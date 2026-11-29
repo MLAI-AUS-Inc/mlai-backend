@@ -71,9 +71,10 @@ class AdminTeamView(MlaiAdminView):
         from . import admin_team
 
         data = request.data if isinstance(request.data, dict) else {}
+        extra = {key: data[key] for key in ("teams", "primary_team") if key in data}
         try:
             member = admin_team.grant(
-                request.user, data.get("account_id"), data.get("role"), data.get("team"),
+                request.user, data.get("account_id"), data.get("role"), data.get("team"), **extra,
             )
         except admin_team.TeamError as exc:
             return Response({"error": exc.code}, status=exc.status)
@@ -87,7 +88,7 @@ class AdminTeamMemberView(MlaiAdminView):
         from . import admin_team
 
         data = request.data if isinstance(request.data, dict) else {}
-        changes = {key: data[key] for key in ("role", "team") if key in data}
+        changes = {key: data[key] for key in ("role", "team", "teams", "primary_team") if key in data}
         try:
             member = admin_team.update(request.user, member_id, **changes)
         except admin_team.TeamError as exc:
@@ -115,3 +116,24 @@ class AdminTeamSearchView(MlaiAdminView):
         except admin_team.TeamError as exc:
             return Response({"error": exc.code}, status=exc.status)
         return Response({"results": results})
+
+
+class AdminTeamDigestView(MlaiAdminView):
+    """``admin/team/digests/<account_id>/``: turn someone's staff report on or off (PATCH).
+
+    Keyed by account (profile id), because a superuser may have no team row.
+    Managers may change anyone's; anyone else only their own.
+    """
+
+    def patch(self, request, account_id):
+        from . import admin_team
+
+        data = request.data if isinstance(request.data, dict) else {}
+        try:
+            member = admin_team.set_digest(
+                request.user, account_id, data.get("notification"), data.get("subscribed"),
+            )
+        except admin_team.TeamError as exc:
+            return Response({"error": exc.code}, status=exc.status)
+        return Response({"member": member})
+

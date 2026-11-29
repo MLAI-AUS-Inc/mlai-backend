@@ -529,8 +529,9 @@ MLAI Slack and Chat members with qualifying earned Roo. It uses the same
 verified account and device binding as the Chat admin console. An active
 account-linked admin or superuser sees `member_progress` in Admin access.
 Locations and all requests with a region filter additionally require
-`member_progress_locations`. That section requires an active committee record
-or explicit committee-authorised enrolment in
+`member_progress_locations`. That section requires an active membership of the
+Community portfolio (on an active points-admin row) or explicit
+committee-authorised enrolment in
 `COMMUNITY_CHAT_MEMBER_PROGRESS_LOCATION_ACCOUNT_IDS`. Report responses are
 private and use `Cache-Control: no-store`.
 

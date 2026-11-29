@@ -16,8 +16,19 @@ Rules:
 * Removing someone deactivates their row (never deletes it), which also ends
   their Roo points-admin role and keeps their ledger history.
 
+Teams (02 §9.3): a person may be on several committee portfolios
+(``roo.CommitteePortfolioMembership``). ``PointsAdmin.portfolio`` stays the
+primary team and is always one of the active memberships, or null; every write
+here keeps that true. Memberships are ended, never deleted.
+
+Daily badge report (``digests.badge_digest``): owners and the Community
+portfolio get it by default; anyone with an MLAI admin role may opt in or out.
+Managers may change anyone's, a committee member only their own, and nobody
+but an owner may turn off an owner's.
+
 Every change is written to ``crm.CrmAuditEvent`` as an ``edit`` with
-``target_type="admin_team_member"``.
+``target_type="admin_team_member"`` (or ``"staff_notification"`` for a report
+change of an account with no row, such as a superuser).
 """
 
 from __future__ import annotations
@@ -28,13 +39,21 @@ import uuid
 from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.db.models import Q
+from django.utils import timezone
 
-from roo.models import PointsAdmin
+from roo.models import CommitteePortfolioMembership, PointsAdmin, StaffNotificationSubscription
 from roo.permissions import MLAI_ADMIN_ROLES, mlai_admin_role
+
+from .volunteer.badges import recipients as digest_recipients
 
 logger = logging.getLogger(__name__)
 
 AUDIT_TARGET = "admin_team_member"
+DIGEST_AUDIT_TARGET = "staff_notification"
+BADGE_DIGEST = digest_recipients.DIGEST
+DIGESTS = ({"key": BADGE_DIGEST, "label": "Daily badge report"},)
+#: Roles that may receive and opt in to staff reports (``mlai_admin_role``).
+DIGEST_ROLES = digest_recipients.RECIPIENT_ROLES
 #: Roles this screen can grant. Other Roo roles show but are set in Django.
 GRANTABLE_ROLES = ("admin", "committee")
 ROLE_LABELS = dict(PointsAdmin.ROLE_CHOICES) | {"superuser": "Superuser"}
@@ -92,9 +111,47 @@ def _account(user) -> dict:
     }
 
 
-def _member(row: PointsAdmin | None, user, actor) -> dict:
-    """One person on the screen: a ``PointsAdmin`` row, a superuser, or both."""
+def _teams(row: PointsAdmin | None, memberships) -> list[dict]:
+    """Active memberships, primary first; the primary is listed even if its membership is missing."""
 
+    if row is None:
+        return []
+    found = {}
+    for key, is_lead in memberships or ():
+        found.setdefault(key, bool(is_lead))
+    if row.portfolio and row.portfolio not in found:
+        found[row.portfolio] = False
+    keys = sorted(found, key=lambda key: (key != row.portfolio, key))
+    return [{"key": key, "is_lead": found[key]} for key in keys]
+
+
+def _digest_state(user, coverage, actor, actor_role) -> dict:
+    """The ``digests.badge_digest`` block for one account."""
+
+    is_self = actor is not None and user.pk == getattr(actor, "pk", None)
+    manager = actor_role in MANAGER_ROLES
+    owner = bool(coverage and coverage.owner)
+    can_change = bool(coverage and coverage.eligible) and (manager or (is_self and actor_role in DIGEST_ROLES))
+    if owner and not is_self:
+        can_change = False
+    return {
+        "subscribed": bool(coverage and coverage.subscribed),
+        "source": coverage.source if coverage else None,
+        "muted": bool(coverage and coverage.muted),
+        "can_change": can_change,
+        "slack_ready": bool(coverage and coverage.slack_id),
+    }
+
+
+def _member(row: PointsAdmin | None, user, actor, context: dict | None = None) -> dict:
+    """One person on the screen: a ``PointsAdmin`` row, a superuser, or both.
+
+    ``context`` carries the prefetched ``memberships`` (by row pk), report
+    ``coverage`` (by account pk) and the actor's ``actor_role``; without it the
+    person shows their primary team only and no report state.
+    """
+
+    context = context or {}
     superuser = bool(user and user.is_active and user.is_superuser)
     role = "superuser" if superuser else row.role
     linked = user is not None
@@ -109,6 +166,11 @@ def _member(row: PointsAdmin | None, user, actor) -> dict:
     }
     is_self = bool(linked and actor is not None and user.pk == actor.pk)
     manageable = row is not None and not superuser
+    digests = {}
+    if admin_access and "coverage" in context:
+        digests[BADGE_DIGEST] = _digest_state(
+            user, context["coverage"].get(user.pk), actor, context.get("actor_role"),
+        )
     return {
         "id": row.pk if row is not None else None,
         **person,
@@ -116,7 +178,11 @@ def _member(row: PointsAdmin | None, user, actor) -> dict:
         "role_label": ROLE_LABELS.get(role, role),
         # A superuser's own Roo role, if they also have a row.
         "points_role": row.role if row is not None else None,
+        # ``team`` is the primary team, kept for clients that know only one.
         "team": row.portfolio if row is not None else None,
+        "primary_team": row.portfolio if row is not None else None,
+        "teams": _teams(row, (context.get("memberships") or {}).get(getattr(row, "pk", None))),
+        "digests": digests,
         "admin_access": admin_access,
         "linked": linked,
         "is_self": is_self,
@@ -125,6 +191,27 @@ def _member(row: PointsAdmin | None, user, actor) -> dict:
         "can_remove": manageable and not is_self,
         "added_at": row.created_at.isoformat() if row is not None and row.created_at else None,
     }
+
+
+def _context(rows, users, actor) -> dict:
+    """Prefetch memberships (one query) and report coverage (``recipients.coverage_for``) for a screen."""
+
+    row_ids = [row.pk for row in rows if row is not None]
+    memberships = {}
+    if row_ids:
+        for row_id, key, is_lead in (CommitteePortfolioMembership.objects
+                                     .filter(points_admin_id__in=row_ids, ended_at__isnull=True)
+                                     .order_by("pk").values_list("points_admin_id", "portfolio", "is_lead")):
+            memberships.setdefault(row_id, []).append((key, is_lead))
+    return {
+        "memberships": memberships,
+        "coverage": digest_recipients.coverage_for(user.pk for user in users if user is not None),
+        "actor_role": mlai_admin_role(actor),
+    }
+
+
+def _one(row, user, actor) -> dict:
+    return _member(row, user, actor, _context([row], [user], actor))
 
 
 def _sort_key(member: dict):
@@ -138,7 +225,7 @@ def list_team(actor) -> dict:
 
     User = get_user_model()
     rows = list(PointsAdmin.objects.filter(is_active=True).select_related("user"))
-    members = []
+    people = []
     seen_users = set()
     for row in rows:
         user = row.user
@@ -146,15 +233,18 @@ def list_team(actor) -> dict:
             if user.pk in seen_users:
                 continue
             seen_users.add(user.pk)
-        members.append(_member(row, user, actor))
+        people.append((row, user))
     for user in User.objects.filter(is_superuser=True, is_active=True).exclude(pk__in=seen_users):
-        members.append(_member(None, user, actor))
+        people.append((None, user))
+    context = _context([row for row, _ in people], [user for _, user in people], actor)
+    members = [_member(row, user, actor, context) for row, user in people]
     members.sort(key=_sort_key)
     return {
-        "can_manage": can_manage(actor),
+        "can_manage": context["actor_role"] in MANAGER_ROLES,
         "members": members,
         "roles": [{"key": key, "label": ROLE_LABELS[key]} for key in GRANTABLE_ROLES],
         "teams": [{"key": key, "label": label} for key, label in PointsAdmin.PORTFOLIO_CHOICES],
+        "digests": [dict(item) for item in DIGESTS],
         "admin_count": sum(1 for member in members if member["admin_access"]),
     }
 
@@ -183,24 +273,51 @@ def search_accounts(actor, query: str) -> list[dict]:
     return results
 
 
-def _audit(actor, row: PointsAdmin, change: str, before: dict, after: dict) -> None:
+def _audit(actor, row: PointsAdmin, change: str, before: dict, after: dict, changes=None) -> None:
+    """One audit event per call. ``changes`` names what moved (``role``, ``portfolio_add``, ...)."""
+
     from crm.models import CrmAuditEvent
 
+    detail = {"change": change, "user_id": row.user_id, "before": before, "after": after}
+    if changes:
+        detail["changes"] = list(changes)
     CrmAuditEvent.objects.create(
         actor=actor,
         action=CrmAuditEvent.Action.EDIT,
         target_type=AUDIT_TARGET,
         target_id=str(row.pk),
-        detail={"change": change, "user_id": row.user_id, "before": before, "after": after},
+        detail=detail,
     )
     logger.info(
-        "admin_team.%s actor=%s row=%s user=%s before=%s after=%s",
-        change, getattr(actor, "pk", None), row.pk, row.user_id, before, after,
+        "admin_team.%s actor=%s row=%s user=%s changes=%s",
+        change, getattr(actor, "pk", None), row.pk, row.user_id, ",".join(changes or ()) or change,
     )
+
+
+def _active_memberships(row: PointsAdmin, *, lock=False) -> list:
+    if row.pk is None:
+        return []
+    query = CommitteePortfolioMembership.objects.filter(points_admin=row, ended_at__isnull=True).order_by("pk")
+    if lock:
+        query = query.select_for_update()
+    return list(query)
+
+
+def _digest_snapshot(user_id) -> dict:
+    coverage = digest_recipients.coverage_for([user_id]).get(user_id) if user_id else None
+    return {BADGE_DIGEST: {
+        "subscribed": bool(coverage and coverage.subscribed),
+        "source": coverage.source if coverage else None,
+        "muted": bool(coverage and coverage.muted),
+    }}
 
 
 def _snapshot(row: PointsAdmin) -> dict:
-    return {"role": row.role, "team": row.portfolio, "is_active": row.is_active}
+    return {
+        "role": row.role, "team": row.portfolio, "is_active": row.is_active,
+        "teams": sorted(membership.portfolio for membership in _active_memberships(row)),
+        "digests": _digest_snapshot(row.user_id),
+    }
 
 
 def _would_strand_admins(row: PointsAdmin) -> bool:
@@ -223,12 +340,109 @@ def _actor_slack_id(actor) -> str | None:
     return str(slack_id)[:50] if slack_id else None
 
 
-def grant(actor, account_id: str, role: str, team=None) -> dict:
-    """Give an account admin or committee access, reusing any row it has."""
+_UNSET = object()
+
+
+def _clean_teams(teams) -> list[str]:
+    """A whole set of teams: known keys, in the order sent, without repeats."""
+
+    if not isinstance(teams, (list, tuple)):
+        raise TeamError("invalid_team")
+    cleaned = []
+    for team in teams:
+        key = _clean_team(team) if isinstance(team, str) else None
+        if key is None:
+            raise TeamError("invalid_team")
+        if key not in cleaned:
+            cleaned.append(key)
+    return cleaned
+
+
+def _plan_teams(row: PointsAdmin, active: list[str], *, team=_UNSET, teams=_UNSET, primary_team=_UNSET):
+    """``(target teams, primary)`` for a change, or None when no team field was sent.
+
+    * ``teams`` replaces the whole set; ``primary_team`` (or ``team``) must be
+      one of them; otherwise the current primary stays if kept, else the first.
+    * ``team`` alone (clients that know one team) sets the primary and makes
+      sure it is a membership. The old primary is ended unless it is the same.
+      ``team=None`` clears the primary and ends its membership.
+    * ``primary_team`` alone must already be one of the person's teams.
+    """
+
+    current = row.portfolio or None
+    if teams is not _UNSET:
+        target = _clean_teams(teams)
+        chosen = primary_team if primary_team is not _UNSET else team
+        if chosen is not _UNSET:
+            primary = _clean_team(chosen)
+            if primary is not None and primary not in target:
+                raise TeamError("invalid_team")
+        else:
+            primary = current if current in target else (target[0] if target else None)
+        return target, primary
+    if team is not _UNSET:
+        primary = _clean_team(team)
+        target = [key for key in active if key != current]
+        if primary is not None and primary not in target:
+            target.append(primary)
+        return target, primary
+    if primary_team is not _UNSET:
+        primary = _clean_team(primary_team)
+        if primary is not None and primary not in active:
+            raise TeamError("invalid_team")
+        return list(active), primary
+    return None
+
+
+def _apply_teams(actor, row: PointsAdmin, memberships: list, plan) -> list[str]:
+    """Write a team plan: end removed memberships, add new ones, set the primary. Returns the change names.
+
+    ``row.portfolio`` is changed in memory; the caller saves it.
+    """
+
+    if plan is None:
+        return []
+    target, primary = plan
+    changes = []
+    now = timezone.now()
+    active = {membership.portfolio for membership in memberships}
+    for membership in memberships:
+        if membership.portfolio not in target:
+            membership.ended_at = now
+            membership.ended_by = actor if getattr(actor, "pk", None) else None
+            membership.save(update_fields=["ended_at", "ended_by"])
+            changes.append("portfolio_remove")
+    for key in target:
+        if key not in active:
+            CommitteePortfolioMembership.objects.create(
+                points_admin=row, portfolio=key, added_by=actor if getattr(actor, "pk", None) else None,
+            )
+            changes.append("portfolio_add")
+    if (row.portfolio or None) != primary:
+        row.portfolio = primary
+        changes.append("primary_team")
+    return changes
+
+
+def _plan_changes(row: PointsAdmin, memberships: list, plan) -> bool:
+    if plan is None:
+        return False
+    target, primary = plan
+    return set(target) != {m.portfolio for m in memberships} or (row.portfolio or None) != primary
+
+
+def grant(actor, account_id: str, role: str, team=None, *, teams=_UNSET, primary_team=_UNSET) -> dict:
+    """Give an account admin or committee access, reusing any row it has.
+
+    ``team`` (one team) makes sure that team is a membership and the primary;
+    ``teams`` sets the whole list. Leaving both out keeps the row's teams.
+    """
 
     _require_manager(actor)
     role = _clean_role(role)
-    team = _clean_team(team)
+    single = _UNSET if team in (None, "") else _clean_team(team)
+    if teams is not _UNSET:
+        _clean_teams(teams)
     try:
         profile_id = uuid.UUID(str(account_id))
     except (TypeError, ValueError):
@@ -251,31 +465,39 @@ def grant(actor, account_id: str, role: str, team=None) -> dict:
         if row is None and user.slack_id:
             row = PointsAdmin.objects.select_for_update().filter(slack_user_id=user.slack_id).first()
         if row is None:
-            row = PointsAdmin.objects.create(
+            row = PointsAdmin(
                 slack_user_id=user.slack_id or f"{ACCOUNT_SLACK_PREFIX}{user.community_chat_profile_id}",
                 user=user,
                 role=role,
-                portfolio=team,
+                portfolio=None,
                 is_active=True,
                 added_by_slack_id=_actor_slack_id(actor),
             )
-            _audit(actor, row, "grant", {}, _snapshot(row))
-            return _member(row, user, actor)
-        before = _snapshot(row)
-        if before["is_active"] and row.role == role and (team is None or row.portfolio == team):
+            plan = _plan_teams(row, [], team=single, teams=teams, primary_team=primary_team)
+            if plan is not None:
+                row.portfolio = plan[1]
+            row.save()
+            changes = ["grant", *_apply_teams(actor, row, [], plan)]
+            _audit(actor, row, "grant", {}, _snapshot(row), changes)
+            return _one(row, user, actor)
+        memberships = _active_memberships(row, lock=True)
+        plan = _plan_teams(row, [m.portfolio for m in memberships], team=single, teams=teams,
+                           primary_team=primary_team)
+        if row.is_active and row.role == role and not _plan_changes(row, memberships, plan):
             if row.user_id != user.pk:
                 row.user = user
                 row.save(update_fields=["user"])
-            return _member(row, user, actor)
+            return _one(row, user, actor)
+        before = _snapshot(row)
         if row.is_active and row.role == "admin" and role != "admin" and _would_strand_admins(row):
             raise TeamError("last_admin", 409)
+        was_active = row.is_active
         row.user = user
         row.role = role
         row.is_active = True
-        if team is not None:
-            row.portfolio = team
+        changes = ["grant", *_apply_teams(actor, row, memberships, plan)]
         fields = ["user", "role", "is_active", "portfolio"]
-        if not before["is_active"]:
+        if not was_active:
             row.added_by_slack_id = _actor_slack_id(actor)
             fields.append("added_by_slack_id")
         if (
@@ -286,8 +508,8 @@ def grant(actor, account_id: str, role: str, team=None) -> dict:
             row.slack_user_id = user.slack_id
             fields.append("slack_user_id")
         row.save(update_fields=fields)
-        _audit(actor, row, "grant", before, _snapshot(row))
-        return _member(row, user, actor)
+        _audit(actor, row, "grant", before, _snapshot(row), changes)
+        return _one(row, user, actor)
 
 
 def _locked_row(row_id) -> PointsAdmin:
@@ -303,38 +525,44 @@ def _locked_row(row_id) -> PointsAdmin:
     return row
 
 
-_UNSET = object()
+def update(actor, row_id, *, role=_UNSET, team=_UNSET, teams=_UNSET, primary_team=_UNSET) -> dict:
+    """Change someone's role (admin or committee) and/or teams.
 
-
-def update(actor, row_id, *, role=_UNSET, team=_UNSET) -> dict:
-    """Change someone's role (admin or committee) and/or team."""
+    ``teams`` replaces the whole set (with an optional ``primary_team`` from
+    it); ``team`` alone sets the primary as older clients expect.
+    """
 
     _require_manager(actor)
-    if role is _UNSET and team is _UNSET:
+    if role is _UNSET and team is _UNSET and teams is _UNSET and primary_team is _UNSET:
         raise TeamError("nothing_to_change")
     if role is not _UNSET:
         role = _clean_role(role)
     if team is not _UNSET:
         team = _clean_team(team)
+    if teams is not _UNSET:
+        teams = _clean_teams(teams)
     with transaction.atomic():
         row = _locked_row(row_id)
         is_self = actor is not None and row.user_id == actor.pk
+        memberships = _active_memberships(row, lock=True)
+        plan = _plan_teams(row, [m.portfolio for m in memberships], team=team, teams=teams,
+                           primary_team=primary_team)
+        role_change = role is not _UNSET and role != row.role
+        if not role_change and not _plan_changes(row, memberships, plan):
+            return _one(row, row.user, actor)
         before = _snapshot(row)
-        fields = []
-        if role is not _UNSET and role != row.role:
+        changes = []
+        if role_change:
             if is_self:
                 raise TeamError("self_change", 409)
             if row.role == "admin" and _would_strand_admins(row):
                 raise TeamError("last_admin", 409)
             row.role = role
-            fields.append("role")
-        if team is not _UNSET and team != row.portfolio:
-            row.portfolio = team
-            fields.append("portfolio")
-        if fields:
-            row.save(update_fields=fields)
-            _audit(actor, row, "update", before, _snapshot(row))
-        return _member(row, row.user, actor)
+            changes.append("role")
+        changes += _apply_teams(actor, row, memberships, plan)
+        row.save(update_fields=["role", "portfolio"])
+        _audit(actor, row, "update", before, _snapshot(row), changes)
+        return _one(row, row.user, actor)
 
 
 def remove(actor, row_id) -> None:
@@ -351,3 +579,86 @@ def remove(actor, row_id) -> None:
         row.is_active = False
         row.save(update_fields=["is_active"])
         _audit(actor, row, "remove", before, _snapshot(row))
+
+
+def set_digest(actor, account_id, notification, subscribed) -> dict:
+    """Turn one person's staff report on or off. Returns their member entry.
+
+    Managers may change anyone's; anyone with an MLAI admin role may change
+    their own (the committee self-service exception). Nobody but an owner
+    turns off, or on, an owner's report (409 ``owner_protected``). Only
+    accounts with an MLAI admin role can hold a report (409 ``not_eligible``).
+
+    On: clears a mute, and opts the person in unless they are already covered
+    as an owner or by the Community portfolio. Off: mutes it.
+    """
+
+    if notification != BADGE_DIGEST:
+        raise TeamError("invalid_notification")
+    if not isinstance(subscribed, bool):
+        raise TeamError("invalid_value")
+    try:
+        profile_id = uuid.UUID(str(account_id))
+    except (TypeError, ValueError):
+        raise TeamError("not_found", 404) from None
+    actor_role = mlai_admin_role(actor)
+    User = get_user_model()
+    with transaction.atomic():
+        user = User.objects.select_for_update().filter(community_chat_profile_id=profile_id, is_active=True).first()
+        if user is None:
+            raise TeamError("not_found", 404)
+        is_self = actor is not None and user.pk == actor.pk
+        if not (actor_role in MANAGER_ROLES or (is_self and actor_role in DIGEST_ROLES)):
+            raise TeamError("not_allowed", 403)
+        coverage = digest_recipients.coverage_for([user.pk]).get(user.pk)
+        if coverage is None or not coverage.eligible:
+            raise TeamError("not_eligible", 409)
+        if coverage.owner and not is_self:
+            raise TeamError("owner_protected", 409)
+        row = (PointsAdmin.objects.filter(user=user, is_active=True)
+               .order_by("role", "pk").first())
+        if coverage.subscribed == subscribed and (subscribed or coverage.muted or not coverage.source):
+            return _one(row, user, actor)
+        before = _digest_snapshot(user.pk)
+        subscription = (StaffNotificationSubscription.objects.select_for_update()
+                        .filter(user=user, notification=notification).first())
+        if subscription is None:
+            subscription = StaffNotificationSubscription(user=user, notification=notification)
+        covered = coverage.owner or coverage.portfolio
+        if subscribed:
+            subscription.muted_at = None
+            if not covered:
+                subscription.enabled = True
+                subscription.source = "opt_in"
+            elif not subscription.source:
+                subscription.source = coverage.source
+        else:
+            subscription.muted_at = timezone.now()
+            subscription.enabled = False
+            subscription.source = subscription.source or coverage.source or "opt_in"
+        subscription.updated_by = actor if getattr(actor, "pk", None) else None
+        subscription.save()
+        change = "digest_subscribe" if subscribed else "digest_unsubscribe"
+        after = _digest_snapshot(user.pk)
+        if row is not None:
+            _audit(actor, row, change, {**_snapshot(row), "digests": before},
+                   {**_snapshot(row), "digests": after}, [change])
+        else:
+            _audit_account(actor, user, change, before, after)
+        return _one(row, user, actor)
+
+
+def _audit_account(actor, user, change: str, before: dict, after: dict) -> None:
+    """Audit a report change for an account with no ``PointsAdmin`` row (a superuser)."""
+
+    from crm.models import CrmAuditEvent
+
+    CrmAuditEvent.objects.create(
+        actor=actor,
+        action=CrmAuditEvent.Action.EDIT,
+        target_type=DIGEST_AUDIT_TARGET,
+        target_id=str(user.community_chat_profile_id),
+        detail={"change": change, "user_id": user.pk, "before": {"digests": before},
+                "after": {"digests": after}, "changes": [change]},
+    )
+    logger.info("admin_team.%s actor=%s user=%s", change, getattr(actor, "pk", None), user.pk)

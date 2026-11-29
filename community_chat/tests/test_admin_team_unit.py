@@ -5,17 +5,19 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
 from django.urls import resolve
 from rest_framework.test import APIRequestFactory, force_authenticate
 
-from community_chat import admin_team
+from community_chat import admin_access, admin_team
 from community_chat.admin_views import (
+    AdminTeamDigestView,
     AdminTeamMemberView,
     AdminTeamSearchView,
     AdminTeamView,
     MlaiAdminView,
 )
+from community_chat.volunteer.badges.recipients import Coverage
 from community_chat.throttles import CommunityChatScopedThrottle
 from core.models import User
 
@@ -45,6 +47,7 @@ class RouteTests(SimpleTestCase):
             (PREFIX, AdminTeamView),
             (PREFIX + "search/", AdminTeamSearchView),
             (PREFIX + "7/", AdminTeamMemberView),
+            (PREFIX + f"digests/{uuid.uuid4()}/", AdminTeamDigestView),
         ):
             with self.subTest(path=path):
                 resolved = resolve(path).func.view_class
@@ -88,6 +91,22 @@ class GateTests(SimpleTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(update.call_args.kwargs, {"team": None})
         self.assertEqual(response["Cache-Control"], "no-store")
+        body = {"teams": ["events", "community"], "primary_team": "community", "is_lead": True}
+        with patch.object(admin_team, "update", return_value={"id": 3}) as update:
+            self.call(AdminTeamMemberView, "patch", PREFIX + "3/", body, member_id=3)
+        self.assertEqual(update.call_args.kwargs, {"teams": ["events", "community"], "primary_team": "community"})
+
+    def test_digest_patch_is_keyed_by_account_and_maps_refusals(self, _throttle):
+        account = uuid.uuid4()
+        with patch.object(admin_team, "set_digest", return_value={"id": None}) as set_digest:
+            response = self.call(AdminTeamDigestView, "patch", PREFIX + f"digests/{account}/",
+                                 {"notification": "badge_digest", "subscribed": False}, account_id=account)
+        self.assertEqual((response.status_code, response.data), (200, {"member": {"id": None}}))
+        self.assertEqual(set_digest.call_args.args[1:], (account, "badge_digest", False))
+        with patch.object(admin_team, "set_digest", side_effect=admin_team.TeamError("owner_protected", 409)):
+            response = self.call(AdminTeamDigestView, "patch", PREFIX + f"digests/{account}/",
+                                 {"notification": "badge_digest", "subscribed": False}, account_id=account)
+        self.assertEqual((response.status_code, response.data), (409, {"error": "owner_protected"}))
 
 
 class RuleTests(SimpleTestCase):
@@ -154,3 +173,77 @@ class RuleTests(SimpleTestCase):
         ]
         members.sort(key=admin_team._sort_key)
         self.assertEqual([m["name"] for m in members], ["Zed", "Ann", "bo", "Al"])
+
+
+class SectionTests(SimpleTestCase):
+    def test_badge_proposals_section_needs_the_daily_flag_and_an_admin_role(self):
+        for flag, role, shown in (
+            (False, "superuser", False), (True, "superuser", True), (True, "admin", True),
+            (True, "committee", True), (True, None, False),
+        ):
+            with self.subTest(flag=flag, role=role), override_settings(COMMUNITY_CHAT_BADGES_DAILY_ENABLED=flag), \
+                    patch.object(admin_access, "mlai_admin_role", return_value=role):
+                self.assertIs(admin_access.badge_proposals_enabled(user()), shown)
+
+
+def coverage(pk=2, **fields):
+    base = dict(user_id=pk, role="committee", slack_id="U0ABC")
+    base.update(fields)
+    return Coverage(**base)
+
+
+class TeamsAndDigestShapeTests(SimpleTestCase):
+    def test_member_lists_every_team_primary_first_and_the_old_team_alias(self):
+        points = row(account=user(2), portfolio="tech")
+        context = {"memberships": {points.pk: [("community", True), ("tech", False)]}, "coverage": {}}
+        member = admin_team._member(points, user(2), user(1), context)
+        self.assertEqual(member["teams"], [{"key": "tech", "is_lead": False}, {"key": "community", "is_lead": True}])
+        self.assertEqual((member["team"], member["primary_team"]), ("tech", "tech"))
+        # A drifted primary with no membership row still shows as a team.
+        self.assertEqual(admin_team._teams(row(portfolio="ops"), []), [{"key": "ops", "is_lead": False}])
+
+    def test_digest_state_and_who_may_change_it(self):
+        me, other = user(1), user(2)
+        cases = (
+            # (coverage, actor role, actor, can_change)
+            (coverage(1, portfolio=True), "committee", me, True),       # committee, own report
+            (coverage(2, portfolio=True), "committee", me, False),      # committee, someone else's
+            (coverage(2, portfolio=True), "admin", me, True),           # admin, anyone's
+            (coverage(2, owner=True), "superuser", me, False),          # nobody but the owner
+            (coverage(1, owner=True), "superuser", me, True),           # the owner, their own
+            (coverage(2, role=None), "admin", me, False),               # not an admin: never a recipient
+        )
+        for cover, actor_role, actor, allowed in cases:
+            with self.subTest(cover=cover, actor_role=actor_role):
+                target = me if cover.user_id == 1 else other
+                state = admin_team._digest_state(target, cover, actor, actor_role)
+                self.assertIs(state["can_change"], allowed)
+        state = admin_team._digest_state(other, coverage(2, portfolio=True, muted=True, slack_id=None), me, "admin")
+        self.assertEqual(state, {"subscribed": False, "source": "portfolio", "muted": True,
+                                 "can_change": True, "slack_ready": False})
+        member = admin_team._member(row(role="portfolio_lead", account=other), other, me,
+                                    {"coverage": {2: coverage(2, portfolio=True, role=None)}})
+        self.assertEqual(member["digests"], {})
+
+    def test_listing_offers_the_daily_badge_report(self):
+        self.assertEqual(admin_team.DIGESTS, ({"key": "badge_digest", "label": "Daily badge report"},))
+
+    def test_team_plans(self):
+        points = row(portfolio="events")
+        plan = admin_team._plan_teams
+        unset = admin_team._UNSET
+        # The whole set: the primary stays when kept, else the first team.
+        self.assertEqual(plan(points, ["events"], teams=["tech", "events"]), (["tech", "events"], "events"))
+        self.assertEqual(plan(points, ["events"], teams=["tech", "ops"]), (["tech", "ops"], "tech"))
+        self.assertEqual(plan(points, ["events"], teams=[]), ([], None))
+        self.assertEqual(plan(points, ["events"], teams=["tech", "ops"], primary_team="ops"), (["tech", "ops"], "ops"))
+        # One team (older clients): set the primary, end the old one, keep the rest.
+        self.assertEqual(plan(points, ["events", "community"], team="tech"), (["community", "tech"], "tech"))
+        self.assertEqual(plan(points, ["events", "community"], team=None), (["community"], None))
+        self.assertEqual(plan(points, ["events"], team="events"), (["events"], "events"))
+        self.assertIsNone(plan(points, ["events"], team=unset))
+        for bad in (dict(teams=["tech"], primary_team="ops"), dict(teams=["catering"]), dict(teams="tech"),
+                    dict(teams=[None]), dict(primary_team="tech")):
+            with self.subTest(bad=bad), self.assertRaises(admin_team.TeamError) as caught:
+                plan(points, ["events"], **bad)
+            self.assertEqual(caught.exception.code, "invalid_team")

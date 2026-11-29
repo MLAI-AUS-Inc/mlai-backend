@@ -84,7 +84,7 @@ def is_points_admin_user(user) -> bool:
 def mlai_admin_role(user) -> Optional[str]:
     """'superuser', 'admin' or 'committee' for an active account, else None.
 
-    Keyed on ``PointsAdmin.user`` (``sync_committee_points_admins`` links it).
+    Keyed on ``PointsAdmin.user`` (Admin → Users and teams links it).
     Portfolio leads and partners are excluded: the admin area holds contact PII.
     Slack-ID-only bootstrap admins don't count either; there is no account to
     key on.

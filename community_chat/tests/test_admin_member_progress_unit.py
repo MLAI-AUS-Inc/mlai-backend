@@ -179,7 +179,7 @@ class MemberProgressTest(SimpleTestCase):
             with patch("community_chat.admin_access.has_verified_installation", return_value=verified), \
                  patch("community_chat.admin_access.is_mlai_admin_user", return_value=bool(role)), \
                  patch("community_chat.admin_access.mlai_admin_role", return_value=role), \
-                 patch("community_chat.admin_access.PointsAdmin.objects.filter") as committee:
+                 patch("community_chat.admin_access.CommitteePortfolioMembership.objects.filter") as committee:
                 committee.return_value.exists.return_value = False
                 return view(request)
 
