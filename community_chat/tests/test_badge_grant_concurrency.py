@@ -67,3 +67,42 @@ class BadgeGrantConcurrencyTests(TransactionTestCase):
         self.assertEqual(statuses, ["created", "exists"])
         rows = VolunteerSourceReceipt.objects.filter(community=SCOPE)
         self.assertEqual(sorted(rows.values_list("kind", flat=True)), [keys.GRANT_KIND, keys.TIER_KIND])
+
+
+@skipUnless(connection.vendor == "postgresql", "PostgreSQL row-lock concurrency test")
+@override_settings(COMMUNITY_CHAT_VOLUNTEER_COMMUNITY=SCOPE)
+class NativeBadgeLinkConcurrencyTests(TransactionTestCase):
+    def test_link_and_concurrent_source_capture_settle_on_one_member(self):
+        from uuid import uuid4
+        from community_chat.models import CommunityChatDevice
+        from community_chat.volunteer.badges.relay_facts import ingest
+        from core.slack_founder_links import create_slack_founder_link_request, complete_slack_founder_link
+
+        User = get_user_model()
+        alias = User.objects.create_user(email="native-alias@example.test", slack_id="UNATIVERACE")
+        founder = User.objects.create_user(email="native-founder@example.test")
+        _, token = create_slack_founder_link_request(alias)
+        then = timezone.now() - timedelta(minutes=10)
+        device = CommunityChatDevice.objects.create(user=alias, public_key="a" * 64, status="verified", verified_at=then)
+        CommunityChatDevice.objects.filter(pk=device.pk).update(created_at=then)
+        room = str(uuid4())
+        body = dict(community=SCOPE, channel_id=room, kind=9, action="post", event_id="1" * 64,
+                    subject_id="1" * 64, signer_pubkey=device.public_key, occurred_at=timezone.now().isoformat())
+        barrier = Barrier(2)
+
+        def parallel(call):
+            close_old_connections()
+            try:
+                barrier.wait(timeout=10)
+                return call()
+            finally:
+                connection.close()
+
+        with self.settings(COMMUNITY_CHAT_BADGE_RELAY_CHANNELS={room: {"public_from": then.isoformat()}}):
+            with ThreadPoolExecutor(max_workers=2) as workers:
+                link = workers.submit(parallel, lambda: complete_slack_founder_link(token, founder_user=founder))
+                fact = workers.submit(parallel, lambda: ingest(body))
+                self.assertEqual(link.result(timeout=15).status, "linked")
+                self.assertEqual(fact.result(timeout=15), "recorded")
+            self.assertEqual(ingest(body), "exists")
+        self.assertEqual(VolunteerSourceReceipt.objects.get(source__event_id=body["event_id"]).actor_id, founder.pk)

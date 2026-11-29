@@ -352,7 +352,7 @@ def complete_slack_founder_link(
     candidate_request = _link_request_for_token(token, for_update=False)
     user_ids = sorted({candidate_request.slack_user_id, founder_user.pk})
     locked_user_rows = list(
-        User.objects.select_for_update()
+        User.objects.select_for_update(no_key=True)
         .filter(pk__in=user_ids)
         .order_by("pk")
     )
@@ -380,6 +380,20 @@ def complete_slack_founder_link(
             slack_user=slack_user,
             founder_user=locked_founder_user,
         )
+        # Public badge facts can predate identity verification. Reassess
+        # affected peers in this transaction before a new grant can use both
+        # principals as distinct people. Wallet ownership stays independent.
+        from community_chat.volunteer.badges.relay_facts import rebind_linked_native_member
+
+        rebind_linked_native_member(slack_user.pk, locked_founder_user.pk)
+        # Slack discovery already holds its directory/room locks when writing
+        # facts. Enter that separate lock order only after releasing user locks.
+        # The source collector also rechecks the verified owner on replay.
+        def rebind_slack_badges():
+            from community_chat.volunteer.badges.slack_facts import rebind_linked_slack_member
+            rebind_linked_slack_member(slack_user.pk, locked_founder_user.pk)
+
+        transaction.on_commit(rebind_slack_badges, robust=True)
 
     request.consumed_at = timezone.now()
     request.consumed_by_user = locked_founder_user

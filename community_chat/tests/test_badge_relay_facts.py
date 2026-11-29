@@ -294,6 +294,113 @@ class RelayFactTests(TestCase):
         self.assertEqual(self.retained("chat.pulse"), set())
         self.assertFalse(relay_facts.relay_rows(self.users[1].pk).exists())
 
+    def test_verified_link_recalculates_existing_peers_and_preserves_original_device_replay(self):
+        from core.slack_founder_links import create_slack_founder_link_request, complete_slack_founder_link
+        from core.models import SlackFounderAccountLink
+
+        alias, founder = self.users[1:3]
+        alias.slack_id = "USIGNEDALIAS"
+        alias.save(update_fields=("slack_id",))
+        root = self.send("post", 0)
+        old = self.payload("reply", 1, root)
+        self.assertEqual(self.client.post(URL, old, format="json").data["outcome"], "recorded")
+        self.send("reply", 2, root)
+        self.send("reply", 3, root)
+        self.assertEqual(self.retained("chat.thread"), {self.users[0].pk})
+        _, token = create_slack_founder_link_request(alias)
+        complete_slack_founder_link(token, founder_user=founder)
+        self.assertTrue(SlackFounderAccountLink.objects.filter(slack_user=alias, founder_user=founder).exists())
+        self.assertEqual(self.retained("chat.thread"), set())
+        self.assertEqual(self.client.post(URL, old, format="json").data["outcome"], "exists")
+        self.assertFalse(relay_facts.relay_rows(alias.pk).exists())
+        self.send("reply", 4, root)
+        self.assertEqual(self.retained("chat.thread"), {self.users[0].pk})
+        owner_root = self.send("forum_post", 1)
+        self.send("forum_comment", 2, owner_root)
+        self.send("forum_comment", 3, owner_root)
+        self.assertEqual(self.retained("chat.forum"), set())
+        self.send("forum_comment", 4, owner_root)
+        self.assertEqual(self.retained("chat.forum"), {founder.pk})
+
+    def test_retry_of_exact_prelink_fact_reassigns_only_its_verified_badge_owner(self):
+        from core.models import SlackFounderAccountLink
+
+        alias, founder = self.users[1:3]
+        data = self.payload("post", 1)
+        self.assertEqual(self.client.post(URL, data, format="json").data["outcome"], "recorded")
+        row = VolunteerSourceReceipt.objects.get(source__event_id=data["event_id"])
+        # Simulate an older committed raw row that predates the link callback.
+        SlackFounderAccountLink.objects.create(slack_user=alias, founder_user=founder)
+        type(alias).objects.filter(pk=alias.pk).update(email="legacyalias@slack.placeholder.com")
+        self.assertEqual(self.client.post(URL, data, format="json").data["outcome"], "exists")
+        row.refresh_from_db()
+        self.assertEqual(row.actor_id, founder.pk)
+        for actor in (2, 3, 4):
+            self.send("reply", actor, data["event_id"])
+        self.assertEqual(self.retained("chat.thread"), set())
+        self.send("reply", 5, data["event_id"])
+        self.assertEqual(self.retained("chat.thread"), {founder.pk})
+        self.assertEqual(self.client.post(URL, {**data, "signer_pubkey": self.keys[6]}, format="json").status_code, 409)
+        # A signed-in founder still cannot count a related alias as a teammate
+        # on a public update from their own startup.
+        SlackFounderAccountLink.objects.create(slack_user=self.users[8], founder_user=self.users[6])
+        for actor in (6, 8):
+            own_pulse = self.payload("pulse_comment", actor, self.root, update_id=self.draft.pk)
+            self.assertEqual(self.client.post(URL, own_pulse, format="json").status_code, 202)
+
+    def test_newly_linked_ownership_reassesses_existing_founder_pulse_evidence(self):
+        from core.slack_founder_links import create_slack_founder_link_request, complete_slack_founder_link
+
+        owner, commenter = self.users[8], self.users[1]
+        owner.slack_id = "UPULSEOWNER"
+        owner.save(update_fields=("slack_id",))
+        self.send("pulse_comment", 1, self.root, update_id=self.draft.pk)
+        self.assertEqual(self.retained("chat.pulse"), {commenter.pk})
+        _, token = create_slack_founder_link_request(owner)
+        complete_slack_founder_link(token, founder_user=commenter)
+        self.assertEqual(self.retained("chat.pulse"), set())
+
+    def test_grant_revalidation_refuses_a_legacy_qualification_still_on_the_alias(self):
+        from core.models import SlackFounderAccountLink
+        from community_chat.volunteer.badges.rules.base import local_date
+
+        rule = next(rule for rule in chat.RULES if rule.badge == "chat.thread")
+        root = self.send("post", 1)
+        for peer in (2, 3, 4):
+            self.send("reply", peer, root)
+        qualified = rule.qualifying().get()
+        alias = self.users[1]
+        item = (alias.pk, rule.badge, None, f"community_chat.volunteersourcereceipt:{qualified.pk}",
+                local_date(qualified.occurred_at))
+        self.assertFalse(rule.stale_qualifications([item]))
+        SlackFounderAccountLink.objects.create(slack_user=alias, founder_user=self.users[5])
+        self.assertTrue(rule.qualifying().filter(pk=qualified.pk).exists())
+        self.assertEqual(rule.stale_qualifications([item]), {item[:3]})
+
+    def test_newly_revealed_staff_alias_withdraws_prior_peer_and_retraction_survives_retry(self):
+        from core.slack_founder_links import create_slack_founder_link_request, complete_slack_founder_link
+
+        alias, staff = self.users[1:3]
+        alias.slack_id = "USTAFFALIAS"
+        alias.save(update_fields=("slack_id",))
+        staff.is_staff = True
+        staff.save(update_fields=("is_staff",))
+        root = self.send("post", 0)
+        earlier = self.payload("reply", 1, root)
+        self.client.post(URL, earlier, format="json")
+        for peer in (3, 4):
+            self.send("reply", peer, root)
+        self.assertEqual(self.retained("chat.thread"), {self.users[0].pk})
+        _, token = create_slack_founder_link_request(alias)
+        complete_slack_founder_link(token, founder_user=staff)
+        self.assertEqual(self.retained("chat.thread"), set())
+        self.send("retract", 7, earlier["event_id"], kind=9005)
+        staff.is_staff = False
+        staff.save(update_fields=("is_staff",))
+        self.assertEqual(self.client.post(URL, earlier, format="json").data["outcome"], "exists")
+        self.assertEqual(self.retained("chat.thread"), set())
+        self.assertEqual(VolunteerSourceReceipt.objects.get(source__event_id=earlier["event_id"]).status, "retracted")
+
     def test_moderator_erasure_preserves_late_target_withdrawal(self):
         from community_chat.deletion_account import BADGE_RECEIPTS, _erase_reviewed_rows
         subject = identifier("late moderated root")

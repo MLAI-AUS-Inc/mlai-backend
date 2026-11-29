@@ -7,6 +7,7 @@ from django.conf import settings
 from django.db.models import Q
 
 from .. import relay_facts, slack_facts
+from ..member_identity import badge_member_ids
 from ...models import VolunteerSourceReceipt
 from .base import Hit, Reversal, Source, SourceRule, keyset, local_date, page, reason_for
 
@@ -38,7 +39,7 @@ def either_provider(native, slack):
 
 
 class ChatRule(SourceRule):
-    version = 4
+    version = 5
 
     def __init__(self, rule_id, badge):
         self.id = f"chat.{rule_id}"
@@ -73,7 +74,9 @@ class ChatRule(SourceRule):
         evidence = {pk: (member, local_date(at)) for pk, member, at in
                     self.qualifying().filter(pk__in=[pk for pk, _ in refs.values() if pk]).select_for_update()
                     .order_by("pk").values_list("pk", "actor_id", "occurred_at")}
-        stale = {key for key, (pk, earned) in refs.items() if evidence.get(pk) != (key[0], earned)}
+        members = badge_member_ids(key[0] for key in refs)
+        stale = {key for key, (pk, earned) in refs.items()
+                 if members.get(key[0]) != key[0] or evidence.get(pk) != (key[0], earned)}
         if self.badge == "chat.huddle":
             history = self.ranked_units({key[0] for key in refs}, top=10)
             for key, (_, earned) in refs.items():

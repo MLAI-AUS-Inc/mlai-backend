@@ -28,4 +28,6 @@ The historical scan dates each threshold by occurrence. The live scan follows ch
 
 Whole-account erasure removes that member's raw and qualified Chat evidence, recomputes affected subjects, and preserves minimal withdrawal watermarks for late arrivals. Account merge combines the canonical actor identities and recounts the distinct people on those subjects. The unrelated volunteer, recognition and financial records keep their existing dispositions.
 
+Native signing devices must belong to one verified account at the event time. A verified Roo-to-Founder association identifies the person who can earn the badge. The signed event and original key stay attached to the evidence. Completing an association reassesses the affected participants, including thread responders, workflow users and Pulse startup membership. Two linked accounts count as one person. Before a live or reviewed grant, the engine checks the current canonical recipient again. An existing holding keeps its original grant record.
+
 Run `community_chat.tests.test_badge_relay_facts` for all eight positive paths, a reviewed SHA replay, subsequent daily run, profile projection, canonical human thresholds, delayed events, and privacy withdrawal before and after vesting. Deployment still requires matching collector registration, monitored shadow receipts and the cohort-specific reviewed cutover.

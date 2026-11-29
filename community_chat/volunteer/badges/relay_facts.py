@@ -13,7 +13,7 @@ from django.utils.dateparse import parse_datetime
 
 from ..access import VolunteerError, community_id, historical_counterparty_for_key, occurrence
 from ..models import BadgeRuleState, VolunteerSourceReceipt
-from .eligibility import ineligible_ids
+from .member_identity import canonical_badge_member
 from . import relay_scopes
 
 RAW = "relay_badge_fact"
@@ -257,21 +257,26 @@ def public_update(update_id):
                                               audience_visibility=["public"])
 
 
-def _outside_startup(update_id, user, when):
+def _outside_startup(update_id, member_id, when):
+    from core.models import SlackFounderAccountLink
     from founder_tools.models import StartupMembership, StartupMembershipEvent, VibeRaisingCompany
     draft = public_update(update_id).filter(published_at__lte=when).values("organization_id").first()
     if not draft:
         return False
+    peers = SlackFounderAccountLink.objects.filter(verified_at__lte=timezone.now()).filter(
+        Q(slack_user_id=member_id) | Q(founder_user_id=member_id)
+    ).values_list("slack_user_id", "founder_user_id")
+    accounts = {member_id} | {uid for pair in peers for uid in pair}
     companies = VibeRaisingCompany.objects.filter(organization_id=draft["organization_id"])
-    if not companies.exists() or companies.filter(profile__user=user).exists():
+    if not companies.exists() or companies.filter(profile__user_id__in=accounts).exists():
         return False
     # Handle removal and readmission: the current membership row alone can
     # only describe its latest spell. Legacy rows without events keep dates.
     membership_events = StartupMembershipEvent.objects.filter(
-        company_id=OuterRef("company_id"), subject=user, created_at__lte=when,
+        company_id=OuterRef("company_id"), subject_id=OuterRef("user_id"), created_at__lte=when,
         kind__in=("joined", "rejoined", "removed", "account_merged"),
     ).order_by("-created_at", "-pk")
-    memberships = StartupMembership.objects.filter(company__in=companies, user=user).annotate(
+    memberships = StartupMembership.objects.filter(company__in=companies, user_id__in=accounts).annotate(
         historical=Subquery(membership_events.values("kind")[:1]))
     return not memberships.filter(Q(historical__in=("joined", "rejoined", "account_merged")) |
         (Q(historical__isnull=True, joined_at__lte=when) &
@@ -369,6 +374,36 @@ def _retract(raw, subject, at, author):
         _refresh(raw, target)
 
 
+def _has_retraction(raw, room, epoch, event, signer, at):
+    keys = [_control_id(room, epoch, "retract", event, author) for author in ("", signer)]
+    if BadgeRuleState.objects.filter(community=community_id(), rule_id__in=keys, cursor_at__gte=at).exists():
+        return True
+    return raw.filter(kind="retract", source__subject_id=event, occurred_at__gte=at).filter(
+        Q(metadata__kind=9005) | Q(metadata__signer=signer)
+    ).exists()
+
+
+def _locked_device_owner(actor_key, when):
+    """Serialize account linking before room locks, preserving source-time device ownership."""
+    from agent_runtime.models import AgentInstallation
+    from django.contrib.auth import get_user_model
+    from core.models import SlackFounderAccountLink
+
+    if not _hex(actor_key) or AgentInstallation.objects.filter(public_key=actor_key).exists():
+        return None
+    try:
+        owner = historical_counterparty_for_key(actor_key, when)
+    except VolunteerError:
+        return None
+    # The link service locks both principals in ascending PK order. A link
+    # racing the first capture either rebinds our committed row or completes
+    # before we read the canonical member under the device owner's lock.
+    related = SlackFounderAccountLink.objects.filter(slack_user_id=owner.pk).values("founder_user_id")
+    locked = list(get_user_model().objects.filter(Q(pk=owner.pk) | Q(pk__in=related))
+                  .select_for_update(no_key=True).order_by("pk").values_list("pk", flat=True))
+    return owner.pk if owner.pk in locked else None
+
+
 @transaction.atomic
 def ingest(body):
     if not isinstance(body, dict) or set(body) - FIELDS:
@@ -379,10 +414,13 @@ def ingest(body):
     # Serialize attestation updates, withdrawals and ingestion before reading scope.
     # An unauthorised room must not allocate a control row.
     _scope(body)
+    at = occurrence(body.get("occurred_at"))
+    owner = None
+    if body.get("action") != "channel_private":
+        owner = _locked_device_owner(body.get("actor_pubkey", body.get("signer_pubkey")), at)
     state = _lock_room(room)
     room, binding, epoch = _scope(body)
     action, event, subject, signer, actor_key = _check(body, room, binding)
-    at = occurrence(body.get("occurred_at"))
     if at < epoch:
         _unavailable()
     if action == "channel_create" and "basis" in binding:
@@ -406,35 +444,52 @@ def ingest(body):
         source["binding_from"] = binding_from
     meta = {"kind": body["kind"], "signer": signer, "actor_key": actor_key}
     raw = _raw(room, epoch)
-    from agent_runtime.models import AgentInstallation
-    try:
-        if AgentInstallation.objects.filter(public_key=actor_key).exists():
-            _unavailable()
-        user = historical_counterparty_for_key(actor_key, at)
-        if ineligible_ids([user.pk], staff_ok=action in ("retract", "channel_archive", "huddle_end", "huddle_leave")):
-            _unavailable()
-    except VolunteerError:
+    key = f"relay-fact:{event}:{action}" + (f":{subject}" if action == "retract" else "")
+    matching = VolunteerSourceReceipt.objects.filter(community=community_id(), source_key=key)
+    staff_ok = action in ("retract", "channel_archive", "huddle_end", "huddle_leave")
+    member = canonical_badge_member([owner], staff_ok=staff_ok)
+    if member is None:
         if action in ("retract", "channel_archive"):
             return _system_control(raw, source, meta, at)
-        raise
-    if action == "pulse_comment" and not _outside_startup(body["update_id"], user, at):
+        # A later exhaustive replay may positively establish that a formerly
+        # valid account no longer participates. Only the exact source may
+        # withdraw its old contribution; provider transport failures propagate.
+        old = matching.filter(occurred_at=at, source=source, metadata=meta, status="recorded").first()
+        if old:
+            old.status = "ineligible"
+            old.save(update_fields=("status", "updated_at"))
+            _refresh(raw, old)
+            return "exists"
         _unavailable()
-    key = f"relay-fact:{event}:{action}" + (f":{subject}" if action == "retract" else "")
+    qualifies = action != "pulse_comment" or _outside_startup(body["update_id"], member, at)
+    if not qualifies and not matching.exists():
+        _unavailable()
     row, created = VolunteerSourceReceipt.objects.get_or_create(
         community=community_id(), source_key=key, defaults=dict(
-            actor=user, origin=f"{RAW}:{room}", kind=action, occurred_at=at, status="recorded", source=source, metadata=meta))
+            actor_id=member, origin=f"{RAW}:{room}", kind=action, occurred_at=at, status="recorded", source=source, metadata=meta))
     if not created:
-        if (row.actor_id, row.occurred_at, row.source, row.metadata) != (user.pk, at, source, meta):
+        if (row.occurred_at, row.source, row.metadata) != (at, source, meta):
             raise VolunteerError("source_conflict", 409)
+        owner_changed = row.actor_id != member
+        next_status = row.status
+        if not qualifies and row.status == "recorded":
+            next_status = "ineligible"
+        elif qualifies and row.status == "ineligible":
+            next_status = "retracted" if _has_retraction(raw, room, epoch, event, signer, at) else "recorded"
+        if owner_changed:
+            if canonical_badge_member([row.actor_id, owner], staff_ok=staff_ok) != member:
+                raise VolunteerError("source_conflict", 409)
+            row.actor_id = member
+        if owner_changed or row.status != next_status:
+            row.status = next_status
+            row.save(update_fields=("actor", "status", "updated_at"))
+            _refresh(raw, row)
         return "exists"
     if action == "retract":
         _retract(raw, subject, at, signer if body["kind"] == 5 else "")
     else:
         # Apply an authorized earlier-delivered tombstone when its target arrives.
-        orphan_keys = [_control_id(room, epoch, "retract", event, author) for author in ("", signer)]
-        orphan = BadgeRuleState.objects.filter(community=community_id(), rule_id__in=orphan_keys, cursor_at__gte=at)
-        if orphan.exists() or raw.filter(kind="retract", source__subject_id=event, occurred_at__gte=at).filter(
-                Q(metadata__kind=9005) | Q(metadata__signer=signer)).exists():
+        if _has_retraction(raw, room, epoch, event, signer, at):
             row.status = "retracted"
             row.save(update_fields=("status", "updated_at"))
         _refresh(raw, row)
@@ -647,13 +702,43 @@ def relay_rows(user_id):
     )
 
 
-def reconcile_account_evidence(source_id, *, target_id=None, erase=None):
+def rebind_linked_native_member(alias_id, founder_id):
+    """Fold native evidence and peer counts after the normal account-link proof succeeds."""
+    community = community_id()
+    if canonical_badge_member((alias_id, founder_id)) != founder_id:
+        # A newly established link may reveal a staff member or a blocked
+        # principal behind what looked like an eligible distinct participant.
+        participants = VolunteerSourceReceipt.objects.filter(community=community, origin__startswith=f"{RAW}:",
+            actor_id__in=(alias_id, founder_id), kind__in=RULES_BY_ACTION, status="recorded")
+        participants = participants.exclude(kind__in=("channel_archive", "huddle_end", "huddle_leave"))
+        for row in participants.order_by("origin", "pk").iterator(chunk_size=200):
+            room, epoch = row.source["channel_id"], parse_datetime(row.source["epoch"])
+            privacy = _lock_room(room)
+            if participants.filter(pk=row.pk).update(status="ineligible", updated_at=timezone.now()):
+                if privacy.cursor_at is None or privacy.cursor_at < epoch:
+                    _refresh(_raw(room, epoch), row)
+        return
+    reconcile_account_evidence(alias_id, target_id=founder_id, community=community)
+    # A previously external founder can now be known to own the startup via
+    # the Slack principal, even if that principal never made a native post.
+    comments = relay_rows(founder_id).filter(community=community, kind="pulse_comment", status="recorded")
+    for comment in comments.order_by("origin", "pk").iterator(chunk_size=200):
+        room = comment.source["channel_id"]
+        _lock_room(room)
+        if not _outside_startup(comment.source["update_id"], founder_id, comment.occurred_at):
+            comments.filter(pk=comment.pk).update(status="ineligible", updated_at=timezone.now())
+            _refresh(_raw(room, parse_datetime(comment.source["epoch"])), comment)
+
+
+def reconcile_account_evidence(source_id, *, target_id=None, erase=None, community=None):
     """Merge device aliases or erase a member, then recalculate affected subjects.
 
     Erasure uses the owning account service's reviewed collector for each bounded
     batch. A removed moderator's withdrawal must still invalidate late evidence.
     """
     rows = relay_rows(source_id)
+    if community is not None:
+        rows = rows.filter(community=community)
     removed = 0
     facts = rows.exclude(origin=QUALIFIED)
     # Acquire each room lock in a common order. Moved/erased facts drop out
@@ -677,7 +762,7 @@ def reconcile_account_evidence(source_id, *, target_id=None, erase=None):
                                      row.status == "recorded" and not _outside_startup(
                                          row.source["update_id"], target_id, row.occurred_at)]
                 as_target.filter(pk__in=no_longer_outside).update(status="ineligible")
-                as_target.update(actor_id=target_id)
+                as_target.update(actor_id=target_id, updated_at=timezone.now())
             changed = {}
             for row in batch:
                 subject = row.source["event_id"] if row.kind == "pulse_comment" else row.source["subject_id"]
