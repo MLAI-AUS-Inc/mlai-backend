@@ -47,8 +47,10 @@ PUT accepts one of two steps:
 {"step":"basics","first_name":"Alex","last_name":"Member","adult_confirmed":true,"accept_rules":true,"policy_version":"2026-09-21"}
 ```
 
-First name and surname are required; each is limited to 80 characters and
-must contain non-whitespace text. Incomplete applications saved without either
+New two-step applications require a first name and surname of up to 80
+characters each. When one-step join is enabled, an existing member who
+accepted an earlier policy with a single name can renew consent with that
+same name and a blank surname. Incomplete applications saved without either
 name resume the basics step and cannot complete or receive committee approval
 until both are present. Already approved members keep access and can update
 optional preferences without repeating onboarding. This validation change

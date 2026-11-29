@@ -283,8 +283,13 @@ def _save_onboarding_step(*, authenticated_session, values):
             last_name = values.get("last_name", "").strip()
             if not first_name:
                 raise ValidationError({"first_name": "Enter the name we should use."})
-            if not last_name:
-                raise ValidationError({"last_name": "Enter your surname."})
+            # A member admitted under one-step join may have a single legal
+            # name. Renew the existing consent without asking for a name change.
+            if not last_name and not (
+                existing_access and one_step_join_enabled() and not user.last_name
+                and profile.adult_confirmed_at and profile.policy_version
+            ):
+                raise ValidationError({"last_name": ["Enter your surname."]})
             # Existing members manage their public name in Profile Settings.
             if existing_access and (first_name, last_name) != (user.first_name, user.last_name):
                 raise ValidationError({"detail": "Change your public name in Profile Settings."})
