@@ -74,10 +74,11 @@ def applicable(target) -> bool:
         return False
     from .website_publishing_inputs import has_candidate
     from .website_sealed_workflow import REQUIRED_VERSION
+    from .website_model_led_setup import ADAPTER
     contract = mapping(getattr(target, "contract", None))
     # The standalone static recipe has to prove the listing anchor, detail and
     # missing route on the deployed source. The listing-only check below cannot.
-    return (contract.get("delivery_adapter") != "static_dropin_v1" and not has_candidate(contract)
+    return (contract.get("delivery_adapter") not in {"static_dropin_v1", ADAPTER} and not has_candidate(contract)
             and REQUIRED_VERSION not in mapping(getattr(target, "capabilities", None)))
 
 

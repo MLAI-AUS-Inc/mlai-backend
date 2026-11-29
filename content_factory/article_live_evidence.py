@@ -9,6 +9,7 @@ from bs4 import BeautifulSoup, UnicodeDammit
 
 VERSION = "2026-09-14.1"
 MAX_BYTES = 2 * 1024 * 1024
+IGNORED_BODY_CONTENT = "script, style, template, noscript, [hidden], [aria-hidden=true]"
 
 
 def public_article_url(url, domain):
@@ -33,13 +34,36 @@ def article_body(raw):
     if not text or decoded.contains_replacement_characters or "\ufffd" in text or any(ord(c) < 32 and c not in "\t\r\n" for c in text):
         raise ValueError("Article encoding is not lossless")
     soup = BeautifulSoup(text, "html.parser")
-    candidates = soup.select("[data-cf-article-body], [data-article-content]") or soup.select("article")
-    if len(candidates) != 1 or len(candidates[0].select("h1")) != 1:
+    marked = soup.select("[data-cf-article-body], [data-article-content]")
+    candidates = marked or soup.select("article")
+    if len(candidates) != 1:
         raise ValueError("A unique article body and title are required")
     body = candidates[0]
-    for ignored in body.select("script, style, template, noscript, [hidden], [aria-hidden=true]"):
+    titles = body.select("h1")
+    prefix = ""
+    if not titles and marked:
+        # A site may mark its exact prose separately from the article header.
+        # Associate that title only inside the one semantic article, and keep
+        # navigation, dates and other surrounding text outside the body hash.
+        articles = soup.select("article")
+        enclosing = body.find_parent("article")
+        titles = enclosing.select("h1") if len(articles) == 1 and enclosing is articles[0] else []
+        if len(titles) == 1:
+            title = titles[0]
+            if any(tag.name in {"aside", "footer", "nav", "template", "noscript"}
+                    or tag.has_attr("hidden") or tag.get("aria-hidden") == "true"
+                    for tag in (title, *title.parents)):
+                raise ValueError("A unique article body and title are required")
+            for ignored in title.select(IGNORED_BODY_CONTENT):
+                ignored.decompose()
+            prefix = title.get_text(" ", strip=True)
+            if not prefix:
+                raise ValueError("A unique article body and title are required")
+    if len(titles) != 1:
+        raise ValueError("A unique article body and title are required")
+    for ignored in body.select(IGNORED_BODY_CONTENT):
         ignored.decompose()
-    normalized = " ".join(unicodedata.normalize("NFC", body.get_text(" ", strip=True)).split())
+    normalized = " ".join(unicodedata.normalize("NFC", prefix + " " + body.get_text(" ", strip=True)).split())
     if len(normalized.split()) < 30:
         raise ValueError("Article body is incomplete")
     if len(normalized) > 200_000:

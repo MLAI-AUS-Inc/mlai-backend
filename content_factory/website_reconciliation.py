@@ -65,7 +65,8 @@ def _owner_merge_vouch(website, run):
     from .website_connections import _verified_setup_run_base, scoped_run_contract, setup_pr_open
     from .website_contract import SHA_PATTERN, connection_contract
     saved = connection_contract(scoped_run_contract(run))
-    head_sha = str(run.result.get("branch_commit_sha") or "") if isinstance(run.result, dict) else ""
+    from .website_model_led_setup import ladder_for
+    head_sha = str(run.result.get("branch_commit_sha") or ladder_for(run.result).get("head_sha") or "") if isinstance(run.result, dict) else ""
     number = _pull_request_number_from_run(run) if setup_pr_open(run) else None
     eligible = bool(number and number > 0 and SHA_PATTERN.fullmatch(head_sha)
         and saved.get("website_connection_id") == str(website.pk)
@@ -276,7 +277,9 @@ def _owner_merge_recordable(website, run, evidence):
     """
     from .vibe_marketing_views import _pull_request_number_from_run
     from .website_content_files import requires_independent_verification
-    if requires_independent_verification(run.result):
+    from .website_model_led_setup import enabled as model_led_enabled, ladder_for, reviewed_base
+    ladder = ladder_for(run.result)
+    if requires_independent_verification(run.result) and (not ladder or not model_led_enabled() or website is None):
         return False
     result = run.result if isinstance(run.result, dict) else {}
     setup = result.get("article_system_setup") if isinstance(result.get("article_system_setup"), dict) else {}
@@ -286,6 +289,10 @@ def _owner_merge_recordable(website, run, evidence):
     number, head_sha = evidence["pr_number"], evidence["head_sha"]
     if "merged" not in {result.get("merge_status"), setup.get("merge_status")}:
         return _owner_merge_vouch(website, run) == (number, head_sha)
+    if ladder:
+        return bool(website and reviewed_base(run, head_sha, website, merged=True)
+            and evidence_digest(run.run_request or {}) == evidence["request_digest"]
+            and _pull_request_number_from_run(run) == number)
     return bool(run.status == "completed" and run.approval_state == "approved"
         and setup.get("setup_run_id") == run.run_id
         and str(run.github_repo or "").casefold() == website.github_repo.casefold()
@@ -1361,8 +1368,8 @@ def _source_rescan_finished(op, website):
     return scan is not None and scan.state in TERMINAL_WORKFLOW_STATES | SETTLED_SOURCE_RESCAN_STATES
 
 
-def _source_rescan_request(op, website, attempt):
-    """Name this source's rescan dispatch, moving past a settled failed one.
+def _source_rescan_request(op, website, attempt, *, replace_completed=False):
+    """Name this source's rescan dispatch, moving past a settled attempt.
 
     The first dispatch keeps ``source-rescan:<op>`` so an in-flight, completed
     or running rescan still replays idempotently. Once its reserved operation
@@ -1373,7 +1380,8 @@ def _source_rescan_request(op, website, attempt):
     count, request_id = _source_rescan_identity(op)
     prior = WebsiteConnectionOperation.objects.filter(
         idempotency_key=f"{website.pk}:workflow:{request_id}").first()
-    if prior is None or prior.state not in SETTLED_SOURCE_RESCAN_STATES:
+    if prior is None or (prior.state not in SETTLED_SOURCE_RESCAN_STATES
+                         and not (replace_completed and prior.state == "completed")):
         return request_id, prior
     from .website_contract import WebsiteAuthorityError
     updated = {**op.payload, "rescan_dispatch": count + 1}
@@ -1630,6 +1638,7 @@ def _process_source_reverification(identifier, now):
         "github_repo": op.connection.github_repo, "expected_source_sha": op.payload["source_sha"]}
     state, receipt = "pending", dict(op.receipt)
     source_moved = False
+    recipe_publication = False
     try:
         with authority_guard(binding, action="read") as website:
             pinned = op.payload.get("target_id")
@@ -1645,8 +1654,23 @@ def _process_source_reverification(identifier, now):
         # First-time scaffold merges have no publishing target yet. Their owned
         # merge receipt proves provenance, but cannot replace the inventory scan
         # that discovers the newly committed integration.
-        scan_required = bool(op.payload.get("scan_required") or target is None)
-        if scan_required and target is not None and not receipt.get("scan_run_id"):
+        from . import website_model_led_setup as model_led
+        recipe_target = getattr(target, "adapter", None) == model_led.ADAPTER
+        recipe_publication = recipe_target and target.source_sha != op.payload["source_sha"]
+        from . import website_source_sync as source_sync
+        replace_recipe_scan = bool(recipe_publication and receipt.get("scan_run_id")
+                                   and source_sync.enabled() and _source_rescan_finished(op, website))
+        if replace_recipe_scan:
+            # The previous source scan can finish while the host still deploys.
+            # Service rescans use the normal daily cap, without reserving founder points.
+            receipt.pop("scan_run_id")
+        if recipe_publication and not receipt.get("scan_run_id"):
+            from .website_model_led_publication import publication_review
+            if not publication_review(website, op.payload["source_sha"]):
+                raise WebsiteAuthorityError("verified_target_required",
+                    "Waiting for proof of the articles publication on the selected branch.", retryable=True)
+        scan_required = bool(op.payload.get("scan_required") or target is None or recipe_publication)
+        if scan_required and target is not None and not recipe_target and not receipt.get("scan_run_id"):
             owned_merge = _find_owned_merge(website, website.organization_id, op.payload["source_sha"])
             if owned_merge:
                 with authority_guard(binding, action="read") as current:
@@ -1670,7 +1694,6 @@ def _process_source_reverification(identifier, now):
             if not remote["enabled"]:
                 raise WebsiteAuthorityError("source_reverification_unavailable", "Repository scanning is unavailable.", retryable=True)
             owner = website.authorized_by
-            from . import website_source_sync as source_sync
             service_rescan = source_sync.enabled()
             if service_rescan:
                 # B13b (D5): MLAI's own service rescans; the founder's account,
@@ -1679,7 +1702,10 @@ def _process_source_reverification(identifier, now):
                     receipt["sync_wait"] = "daily_scan_cap"
                     raise WebsiteAuthorityError("source_reverification_unavailable",
                         "Today's automatic rescans for this website are used up. It continues tomorrow.", retryable=True)
-                request_id, prior = _source_rescan_request(op, website, attempt)
+                if replace_recipe_scan:
+                    request_id, prior = _source_rescan_request(op, website, attempt, replace_completed=True)
+                else:
+                    request_id, prior = _source_rescan_request(op, website, attempt)
                 scan_payload = source_sync.service_scan_payload(binding, website, request_id=request_id, owner=owner)
             else:
                 if owner is None:
@@ -1732,6 +1758,14 @@ def _process_source_reverification(identifier, now):
                 message="No publishing target exists at this source. Setting up articles verifies it.")
         elif target is None:
             raise WebsiteAuthorityError("verified_target_required", "Waiting for a current verified publishing target.", retryable=True)
+        elif recipe_target:
+            if target.source_sha != op.payload["source_sha"] or not model_led.verified_target(website, target, now=now):
+                raise WebsiteAuthorityError("verified_target_required",
+                    "Waiting for the verified articles recipe at this deployment.", retryable=True)
+            deployment = model_led.deployment_operation(website, target)
+            state, receipt = "completed", {**receipt, "status": "verified", "source_sha": target.source_sha,
+                "target_id": target.target_key, "method": model_led.ORIGIN,
+                "deployment_operation_id": str(deployment.pk), "repository_modified": False}
         elif _renews_by_live_url(website, target):
             # New-journey websites have no CI workflow: their proof is the scan's
             # build proof plus the live blog page, observed again here.
@@ -1815,6 +1849,9 @@ def _process_source_reverification(identifier, now):
                 message="The repository scan for this change could not be restarted. Scan the repository again.")
     except Exception:
         receipt.update(status="verification_pending", code="source_reverification_unavailable", retryable=True)
+    if state == "pending" and recipe_publication and now - op.created_at >= VERIFICATION_REFRESH_RETRY_WINDOW:
+        state = "needs_attention"
+        receipt.update(status="needs_attention", retryable=False)
     if state == "pending" and op.payload.get("purpose") == VERIFICATION_REFRESH_PURPOSE and (
             receipt.get("retryable") is False or now - op.created_at >= VERIFICATION_REFRESH_RETRY_WINDOW):
         # A same-source refresh never revoked anything, so stopping it changes

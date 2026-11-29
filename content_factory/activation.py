@@ -150,6 +150,9 @@ def live_deployment_verified(connection, target, *, now=None):
     """Require the current target's exact, fresh, authenticated live receipt."""
     if target is None:
         return False
+    from . import website_model_led_setup as model_led
+    if target.adapter == model_led.ADAPTER:
+        return target.source_sha == connection.verified_sha and model_led.verified_target(connection, target, now=now)
     now = now or timezone.now()
     contract = mapping(target.contract)
     from .website_sealed_workflow import required
@@ -227,7 +230,9 @@ def durable_integration_evidence(config, connection, *, now=None, ignore_age=Fal
         return {**base, "reasonCode": "verification_stale"}
     from .website_sealed_workflow import required
     from .website_live_verification import accepted as live_url_accepted
-    if required(connection, target) and not live_url_accepted(connection, target):
+    from . import website_model_led_setup as model_led
+    recipe = target.adapter == model_led.ADAPTER
+    if not recipe and required(connection, target) and not live_url_accepted(connection, target):
         from .website_verification import current_ci_attestation
         if current_ci_attestation(connection, target) is None:
             return {**base, "reasonCode": "verification_required"}
@@ -239,6 +244,8 @@ def durable_integration_evidence(config, connection, *, now=None, ignore_age=Fal
     # (website_live_status) unless ARTICLES_READY_ON_MERGE_ENABLED is off.
     # A target that needs sealed execution proof keeps its live check.
     from .website_live_status import enabled as ready_on_merge
+    if recipe and not live:
+        return {**base, "reasonCode": "verification_required"}
     proven = ready_on_merge() and not required(connection, target)
     return {**base, "verified": True, "publishingVerified": live or proven, "liveVerified": live,
             "routePath": "/" + route.strip("/"), "verifiedAt": verified_at.isoformat(), "reasonCode": ""}

@@ -163,6 +163,9 @@ def _row_current(website, target):
     if any(mapping(item).get("code") == "repository_source_changed" for item in getattr(website, "blockers", None) or []):
         # A withdrawn carry (or an unverified push) locks the row until a fresh check.
         return False
+    from . import website_model_led_setup as model_led
+    if target.contract.get("delivery_adapter") == model_led.ADAPTER:
+        return model_led.verified_target(website, target)
     if target.contract.get("delivery_adapter") == "custom_contract_v1" or sealed.required(website, target):
         # Custom and sealed targets keep the proof verification itself cached.
         return False

@@ -1273,6 +1273,32 @@
       "pending_owner": null
     },
     {
+      "identity": "content_factory/reconciliation.py:_redrive_fixed_runs:b0c4e7e10b53d1c18be6e48ad6749aa83a2acfc717f44c2f9374d523adefa954:1",
+      "path": "content_factory/reconciliation.py",
+      "function": "_redrive_fixed_runs",
+      "line": 1315,
+      "kind": "model_update",
+      "fields": [
+        "reconciled_at"
+      ],
+      "statement_sha256": "b0c4e7e10b53d1c18be6e48ad6749aa83a2acfc717f44c2f9374d523adefa954",
+      "duplicate_ordinal": 1,
+      "direct_model_chain": true,
+      "inferred_receivers": [
+        "run"
+      ],
+      "local_guard_mentioned": false,
+      "function_sha256": "938607185d1a1aafc68838ccdb9770557eaf68aee0f7442d2165c837124d572c",
+      "classification": "legacy_fenced",
+      "test_refs": [
+        "content_factory/tests_reconciliation_unit.py",
+        "content_factory/tests_website_connections.py"
+      ],
+      "pending_owner": null,
+      "reason": "The scheduler claims a bounded observation of the current blocked legacy Run. This write records reconciled_at only. Worker state and a separate locked authority check control the one resume.",
+      "guard": "The write repeats the legacy delivery predicate, exact status, observed update revision and due probe window."
+    },
+    {
       "identity": "content_factory/run_event_authority.py:_project_steps:3088aeed396d21b9bf27a031752e4c2187c31ba2c82c363c370049cf824dd459:1",
       "path": "content_factory/run_event_authority.py",
       "function": "_project_steps",
@@ -4035,7 +4061,7 @@
       "identity": "content_factory/website_operations.py:advance_workflow_attempt:f0f4db58b1730239a66449bf3f7531a3e24e96686cc337dab5570ec3d0c2e8a7:1",
       "path": "content_factory/website_operations.py",
       "function": "advance_workflow_attempt",
-      "line": 578,
+      "line": 656,
       "kind": "inferred_run_save",
       "fields": [
         "updated_at"
@@ -4047,21 +4073,23 @@
         "op"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "3638f8ab415d8e8f43ed68dceb47a2ff6f0ebab353fa16c9d6f888d5ac08a42e",
+      "function_sha256": "dfdf0f7eb22db2f6abe22691ca4082b2312ff6d35b372f1f796a23a789b2fe8e",
       "classification": "non_cf_model",
       "test_refs": [
         "content_factory/tests_r3_source_operation_control.py",
-        "content_factory/tests_staff_setup_recovery.py"
+        "content_factory/tests_staff_setup_recovery.py",
+        "content_factory/tests_reconciliation_unit.py",
+        "content_factory/tests_website_connections.py"
       ],
-      "reason": "This save is the website Operation ledger, not canonical Run. Re-pinned when #1383 (moved-preview fence) merged into the any-founder branch; neither side adds a ContentFactoryRun write here. The optional expected stopped attempt revalidates the exact original setup source and blocked operation before its existing increment. Ordinary and owned execution attempt semantics are preserved.",
-      "guard": "WebsiteConnectionOperation query/argument.",
+      "reason": "WebsiteConnectionOperation ledger save inside the current website authority check. The sweep compares the claimed Run and rejects an owned or changed attempt before the ledger save.",
+      "guard": "WebsiteConnectionOperation query and current website authorization.",
       "pending_owner": null
     },
     {
       "identity": "content_factory/website_operations.py:advance_workflow_attempt:3a90e99d2c1f8748f4f48f9375199a6fbfb6723adb0c18534689e18f15cb173a:1",
       "path": "content_factory/website_operations.py",
       "function": "advance_workflow_attempt",
-      "line": 597,
+      "line": 682,
       "kind": "inferred_run_save",
       "fields": [
         "run_request",
@@ -4075,14 +4103,16 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "3638f8ab415d8e8f43ed68dceb47a2ff6f0ebab353fa16c9d6f888d5ac08a42e",
+      "function_sha256": "dfdf0f7eb22db2f6abe22691ca4082b2312ff6d35b372f1f796a23a789b2fe8e",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_r3_source_operation_control.py",
-        "content_factory/tests_staff_setup_recovery.py"
+        "content_factory/tests_staff_setup_recovery.py",
+        "content_factory/tests_reconciliation_unit.py",
+        "content_factory/tests_website_connections.py"
       ],
-      "reason": "Owned resume issues exact current backend execution ticket and returns before original request save. Other inferred aliases are Operation rows. Re-pinned when #1383 (moved-preview fence) merged into the any-founder branch; neither side adds a ContentFactoryRun write here. The optional expected stopped attempt revalidates the exact original setup source and blocked operation before its existing increment. Ordinary and owned execution attempt semantics are preserved.",
-      "guard": "Typed owner.event_protocol1 branch with current ticket/fresh principal; legacy request path only else.",
+      "reason": "The event owner issues an execution ticket and returns before this legacy Run write. Explicit and staff continuations keep their existing clocks and scope.",
+      "guard": "Current website authority, original operation attempt fence, and backend ticket handling.",
       "pending_owner": null
     },
     {
@@ -4140,7 +4170,7 @@
       "identity": "content_factory/website_operations.py:advance_workflow_attempt:ba478e226c73c65413f78d91902e3238b6de8a0fca58f0c470a44e5625639b1f:1",
       "path": "content_factory/website_operations.py",
       "function": "advance_workflow_attempt",
-      "line": 596,
+      "line": 674,
       "kind": "inferred_run_save",
       "fields": [
         "updated_at"
@@ -4152,14 +4182,16 @@
         "op"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "3638f8ab415d8e8f43ed68dceb47a2ff6f0ebab353fa16c9d6f888d5ac08a42e",
+      "function_sha256": "dfdf0f7eb22db2f6abe22691ca4082b2312ff6d35b372f1f796a23a789b2fe8e",
       "classification": "non_cf_model",
       "test_refs": [
         "content_factory/tests_r3_source_operation_control.py",
-        "content_factory/tests_staff_setup_recovery.py"
+        "content_factory/tests_staff_setup_recovery.py",
+        "content_factory/tests_reconciliation_unit.py",
+        "content_factory/tests_website_connections.py"
       ],
-      "reason": "This save is the website Operation ledger, not canonical Run. Re-pinned when #1383 (moved-preview fence) merged into the any-founder branch; neither side adds a ContentFactoryRun write here. The optional expected stopped attempt revalidates the exact original setup source and blocked operation before its existing increment. Ordinary and owned execution attempt semantics are preserved.",
-      "guard": "WebsiteConnectionOperation query/argument.",
+      "reason": "WebsiteConnectionOperation ledger save inside the current website authority check. The sweep compares the claimed Run and rejects an owned or changed attempt before the ledger save.",
+      "guard": "WebsiteConnectionOperation query and current website authorization.",
       "pending_owner": null
     },
     {
@@ -4241,6 +4273,34 @@
       "reason": "Operation cancellation/cleanup remains durable; late current owned Run only copies existing typed state into caller and receives no local status/error/clock writes.",
       "guard": "61ae3ae4 authoritative_run(current) joins terminal preservation branch.",
       "pending_owner": null
+    },
+    {
+      "identity": "content_factory/website_operations.py:advance_workflow_attempt:4f47b068fac683a4125e46436a8caf7828b6f4204b65753f7a288d634cbd8e4b:1",
+      "path": "content_factory/website_operations.py",
+      "function": "advance_workflow_attempt",
+      "line": 680,
+      "kind": "inferred_run_save",
+      "fields": [
+        "run_request",
+        "run_request",
+        "updated_at"
+      ],
+      "statement_sha256": "4f47b068fac683a4125e46436a8caf7828b6f4204b65753f7a288d634cbd8e4b",
+      "duplicate_ordinal": 1,
+      "direct_model_chain": false,
+      "inferred_receivers": [
+        "run"
+      ],
+      "local_guard_mentioned": true,
+      "function_sha256": "dfdf0f7eb22db2f6abe22691ca4082b2312ff6d35b372f1f796a23a789b2fe8e",
+      "classification": "legacy_fenced",
+      "test_refs": [
+        "content_factory/tests_reconciliation_unit.py",
+        "content_factory/tests_website_connections.py"
+      ],
+      "pending_owner": null,
+      "reason": "The sweep compares the locked blocked Run and authorized workflow operation before recording the one automatic retry alongside the exact attempt.",
+      "guard": "Current website authority and update-locked Run/operation, exact observed legacy scope, no event ownership, and no already-reserved retry."
     },
     {
       "identity": "content_factory/website_prepare.py:_advance_claimed_prepare:59a558ca649a0f901fe6ee3928fed748c5bfa5405967c2b3e6a15d82f619b69a:1",

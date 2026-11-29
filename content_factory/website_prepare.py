@@ -1030,6 +1030,12 @@ def _dispatch_prepare_step(op, context, config, step, *, user, journey=None):
         target = carry_setup_merge_proof(op, config, target)
     if target is None:
         raise WebsiteAuthorityError("verified_target_required", "Waiting for articles build and render proof.", retryable=True)
+    from . import website_model_led_setup as model_led
+    if target.adapter == model_led.ADAPTER and step in {"ci-attestation", "verify"}:
+        observed = model_led.recheck(config, target)
+        if observed is None:
+            raise WebsiteAuthorityError("live_route_unavailable", "Waiting for the reviewed articles listing to deploy.", retryable=True)
+        return {"status": "completed", "operation_id": str(observed.pk)}
     repository = (journey or {}).get("repository") or {}
     receipt = current_ci_attestation(website, target, capabilities={"repositorySourceSha": repository.get("observedSourceSha"),
         "repositoryBranch": repository.get("branch")}) if step == "verify" else None
@@ -1194,13 +1200,15 @@ def _finish_ready(op, *, now):
     """Check the setup that this operation actually prepared before copying readiness."""
     from .website_content_files import (requires_independent_verification, setup_delivered_not_live, settle_prepare,
                                         static_candidate, verified_static_target)
+    from . import website_model_led_setup as model_led
     from workflow_runs.models import ContentFactoryRun
     setup_id = op.receipt.get("setup_run_id") or op.receipt.get("child_run_id")
     child = ContentFactoryRun.objects.filter(organization_id=op.connection.organization_id,
         workflow="article_system_setup", run_id=setup_id).first() if setup_id else None
     ladder = setup_delivered_not_live(child.result) if child else None
-    if (child and requires_independent_verification(child.result)
-            and (ladder or not verified_static_target(op.connection, static_candidate(child.result)))):
+    if (child and requires_independent_verification(child.result) and (ladder or not (
+            verified_static_target(op.connection, static_candidate(child.result))
+            or model_led.setup_registered(op.connection, model_led.candidate_for(child.result))))):
         if ladder:
             settle_prepare(op, child, ladder, now=now)
         else:

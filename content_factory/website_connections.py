@@ -255,7 +255,9 @@ def summary_for(config, *, company_id=None):
         actions.append("cleanup")
     selected = connection.targets.filter(generation=connection.generation, target_key=config.default_publish_target_id).first() if config.default_publish_target_id else None
     from .website_content_files import has_static_deployment_proof
-    if selected and selected.adapter == "static_dropin_v1" and not has_static_deployment_proof(connection, selected):
+    from . import website_model_led_setup as model_led
+    if selected and ((selected.adapter == "static_dropin_v1" and not has_static_deployment_proof(connection, selected))
+                     or (selected.adapter == model_led.ADAPTER and not model_led.verified_target(connection, selected))):
         capabilities.update(generationReady=False, publishingReady=False)
         actions = [action for action in actions if action not in {"generate", "publish"}]
     custom_target = bool(selected and selected.adapter == "custom_contract_v1")
@@ -517,7 +519,11 @@ def authority_guard(data, *, action="read", domain="", github_repo="", require_s
                             and item.get("delivery_adapter") == "static_dropin_v1" and (item.get("provisional") is True
                             or (isinstance(item.get("verification"), dict)
                                 and item["verification"].get("status") == "awaiting_live_proof"))]
-        if len(static_proposals) > 1:
+        from . import website_model_led_setup as model_led
+        recipe_proposals = [item for item in targets if action == "config_write" and isinstance(item, dict)
+                            and item.get("delivery_adapter") == model_led.ADAPTER]
+        reviewed_proposals = static_proposals + recipe_proposals
+        if len(reviewed_proposals) > 1:
             raise WebsiteAuthorityError("website_configuration_changed", "Recheck the selected static directory.")
         target_promotion = action == "config_write" and any(isinstance(item, dict) and (item.get("verification") or {}).get("status") in {"passed", "verified", "preview_verified"} for item in targets)
         needs_native = action in {"setup", "publish", "merge", "preview"} or target_promotion
@@ -527,7 +533,7 @@ def authority_guard(data, *, action="read", domain="", github_repo="", require_s
         retains_publication_proof = action == "config_write" and bool(expected) and candidate.targets.filter(
             generation=candidate.generation, source_sha=expected, verified_at__isnull=False,
             capabilities__publishingReady=True).exists()
-        needs_head = needs_head or target_promotion or retains_publication_proof or require_current_head or bool(static_proposals)
+        needs_head = needs_head or target_promotion or retains_publication_proof or require_current_head or bool(reviewed_proposals)
         # A reviewed child may pin an independently verified working branch.
         # This never replaces the selected default branch consent/observation.
         from .run_review_source import review_source_preflight, reviewed_source_scope
@@ -547,11 +553,18 @@ def authority_guard(data, *, action="read", domain="", github_repo="", require_s
                     raise
                 # The run's pin is now stale: never record it as GitHub's head.
                 followed = True
-        if static_proposals:
+        setup_run, observed_recipe = None, None
+        if reviewed_proposals:
             from .website_static_setup_review import validate_provisional_target
             if followed or reviewed_source is not None:
                 raise WebsiteAuthorityError("website_source_changed", "The reviewed directory is not on the selected branch head.")
-            validate_provisional_target(candidate, static_proposals[0], expected, payload)
+            proposal = reviewed_proposals[0]
+            setup_run = validate_provisional_target(candidate, proposal, expected, payload,
+                                                    tier=model_led.TIER if recipe_proposals else "static_dropin")
+            if setup_run:
+                observed_recipe = model_led.observe_deployment(candidate, proposal, expected)
+                if observed_recipe:
+                    verify_repository_head(candidate, expected)
         with transaction.atomic():
             # Fence concurrent consent edits without blocking foreign-key references from
             # run mirror writes. These locks guard mutable state, never primary keys.
@@ -560,15 +573,16 @@ def authority_guard(data, *, action="read", domain="", github_repo="", require_s
                 WebsiteConnection.objects.select_for_update(of=("self",), no_key=True)
                 .select_related("organization").get(pk=candidate.pk)
             )
-            if static_proposals:
-                proposed_id = static_proposals[0].get("target_id")
+            if reviewed_proposals:
+                proposed_id = reviewed_proposals[0].get("target_id")
                 selected_id = OrganizationContentConfig.objects.filter(website_connection=connection,
                     organization_id=connection.organization_id).values_list("default_publish_target_id", flat=True).first()
-                if (selected_id and (payload.get("default_publish_target_id") or selected_id) != selected_id
+                selection = payload.get("default_publish_target_id") or selected_id
+                if (selected_id and selection != selected_id
                         and connection.targets.filter(generation=connection.generation, target_key=selected_id,
                                                       verified_at__isnull=False).exists()):
                     raise WebsiteAuthorityError("website_target_changed", "The selected publishing target changed.")
-                if connection.targets.filter(generation=connection.generation, target_key=proposed_id,
+                if static_proposals and connection.targets.filter(generation=connection.generation, target_key=proposed_id,
                                              verified_at__isnull=False).exists():
                     raise WebsiteAuthorityError("website_target_changed", "This target already has independent verification.")
             if action in {"setup", "publish", "merge", "config_write", "preview"}:
@@ -584,6 +598,14 @@ def authority_guard(data, *, action="read", domain="", github_repo="", require_s
                 validate_authority(connection, payload, action=action, domain=domain, github_repo=github_repo)
                 validate_operation(connection, payload)
                 require_repository_write_policy(action=action, domain=connection.organization.domain)
+            if setup_run:
+                from workflow_runs.models import ContentFactoryRun
+                locked_run = ContentFactoryRun.objects.select_for_update().filter(pk=setup_run.pk).first()
+                if (locked_run is None or locked_run.result != setup_run.result or locked_run.run_request != setup_run.run_request
+                        or locked_run.status != setup_run.status or locked_run.approval_state != setup_run.approval_state):
+                    raise WebsiteAuthorityError("website_configuration_changed", "The approved recipe changed during verification.")
+                if observed_recipe and selection == proposed_id:
+                    connection._model_led_deployment_receipt = observed_recipe
             if require_selected and not OrganizationContentConfig.objects.filter(organization_id=connection.organization_id,
                     website_connection=connection, github_repo__iexact=connection.github_repo).exists():
                 raise WebsiteAuthorityError("website_connection_changed", "This website is no longer selected.")
@@ -593,7 +615,8 @@ def authority_guard(data, *, action="read", domain="", github_repo="", require_s
             target = connection.targets.filter(target_key=target_key, generation=connection.generation).first() if target_key else None
             if target_key and target is None:
                 raise WebsiteAuthorityError("website_target_changed", "The publishing target changed.")
-            if target and (action == "publish" or action == "merge" and "requiredProofVersion" in (target.capabilities or {})):
+            if target and target.adapter != model_led.ADAPTER and (
+                    action == "publish" or action == "merge" and "requiredProofVersion" in (target.capabilities or {})):
                 from .website_sealed_workflow import required
                 from .website_verification import current_ci_attestation
                 from .website_live_verification import accepted as live_url_accepted
@@ -604,6 +627,9 @@ def authority_guard(data, *, action="read", domain="", github_repo="", require_s
                 from .website_content_files import has_static_deployment_proof
                 if not has_static_deployment_proof(connection, target):
                     raise WebsiteAuthorityError("live_route_unavailable", "Verify the deployed articles directory and its article before publishing.")
+            if action in {"publish", "merge"} and target and target.adapter == model_led.ADAPTER:
+                if not model_led.verified_target(connection, target):
+                    raise WebsiteAuthorityError("live_route_unavailable", "Verify the deployed articles recipe before publishing.")
             if action in {"publish", "merge"} and target and target.adapter == "custom_contract_v1":
                 raise WebsiteAuthorityError("publishing_adapter_required", "A verified build contract needs an implemented article publishing adapter. Portable drafts remain available.")
             if action in {"publish", "merge"} and (target is None or not target.verified_at or not target.capabilities.get("publishingReady") or target.source_sha != connection.verified_sha):
@@ -1849,6 +1875,13 @@ def record_scan_evidence(connection, data):
         # a detected file/legacy scaffold cache alone is not verification.
         targets = data.get("publish_targets") if isinstance(data.get("publish_targets"), list) else []
         from .website_content_files import has_static_deployment_proof
+        from . import website_model_led_setup as model_led
+        from types import SimpleNamespace
+        deployment = getattr(connection, "_model_led_deployment_receipt", None)
+        if deployment and deployment["source_sha"] == sha and OrganizationContentConfig.objects.filter(
+                website_connection=connection, organization_id=connection.organization_id,
+                default_publish_target_id=deployment["target_id"]).exists():
+            model_led.record_deployment(connection, deployment)
         verified = False
         preview = False
         native_allowed = True
@@ -1870,9 +1903,22 @@ def record_scan_evidence(connection, data):
             ready = native_allowed and proof.get("status") in {"passed", "verified"} and proof.get("source_sha") == sha
             preview_ready = native_allowed and proof.get("status") == "preview_verified" and proof.get("base_sha") == sha and bool(SHA_PATTERN.fullmatch(str(proof.get("source_sha") or "")))
             previous = connection.targets.filter(target_key=str(target["target_id"]), generation=connection.generation).first()
+            recipe_adapter = target.get("delivery_adapter") == model_led.ADAPTER
+            if recipe_adapter:
+                from .website_model_led_publication import MERGE as PUBLICATION
+                preview_ready = False
+                row = SimpleNamespace(contract=target, target_key=target["target_id"], source_sha=sha)
+                ready = model_led.verified_target(connection, row)
+                if ready:
+                    target = model_led.certified_contract(connection, target, sha)
+                    proof = target["verification"]
+                elif PUBLICATION in proof:
+                    # Keep the accepted prior row so the same pending publication
+                    # remains eligible for an authenticated repeat observation.
+                    continue
             from .incident_guards import target_update_allowed, proof_stamp
             from .website_publishing_inputs import candidate_for_target, has_candidate, PublishingInputsError
-            if not target_update_allowed(previous, target, generation=connection.generation, sha=sha):
+            if not (recipe_adapter and ready) and not target_update_allowed(previous, target, generation=connection.generation, sha=sha):
                 from .website_sealed_workflow import required
                 from .website_verification import current_ci_attestation
                 from .website_live_verification import accepted as live_url_accepted
@@ -1880,6 +1926,8 @@ def record_scan_evidence(connection, data):
                     or current_ci_attestation(connection, previous) is not None)
                 if previous.adapter == "static_dropin_v1" and not has_static_deployment_proof(connection, previous):
                     continue
+                if previous.adapter == model_led.ADAPTER:
+                    accepted_proof = model_led.verified_target(connection, previous)
                 verified |= bool(native_allowed and accepted_proof and previous.source_sha == sha and previous.capabilities.get("publishingReady"))
                 preview |= bool(native_allowed and accepted_proof and previous.source_sha == sha and (previous.contract.get("verification") or {}).get("preview_capable"))
                 continue
@@ -1914,7 +1962,10 @@ def record_scan_evidence(connection, data):
             from .website_sealed_workflow import required
             from .website_verification import current_ci_attestation
             from .website_live_verification import accepted as live_url_accepted
-            if (required(connection, accepted) and not live_url_accepted(connection, accepted)
+            if accepted.adapter == model_led.ADAPTER:
+                if not model_led.verified_target(connection, accepted):
+                    continue
+            elif (required(connection, accepted) and not live_url_accepted(connection, accepted)
                     and current_ci_attestation(connection, accepted) is None):
                 continue
             verified |= bool(native_allowed and accepted.capabilities.get("publishingReady"))
@@ -2121,6 +2172,7 @@ def settled_setup_run(connection, *, source_sha):
     back to a second full setup and pull request (La Vie, 16 Nov 2026).
     """
     from workflow_runs.models import ContentFactoryRun
+    from . import website_model_led_setup as model_led
     from .website_live_verification import selected as live_url_selected
     if not source_sha:
         return None
@@ -2128,7 +2180,8 @@ def settled_setup_run(connection, *, source_sha):
     rows = ContentFactoryRun.objects.filter(_current_run_scope_filter(connection),
         organization_id=connection.organization_id, workflow="article_system_setup",
         status="completed").order_by("-updated_at")[:10]
-    return next((row for row in rows if setup_settled_at(row, source_sha) and (kit_optional or setup_installed_kit(row))
+    return next((row for row in rows if setup_settled_at(row, source_sha)
+        and (kit_optional or setup_installed_kit(row) or model_led.enabled() and model_led.candidate_for(row.result))
         and str(row.github_repo or "").casefold() == str(connection.github_repo or "").casefold()), None)
 
 
@@ -2136,7 +2189,8 @@ def _verified_setup_run_base(run, head_sha, website, *, automatic_approval=False
     """Read the worker's exact approved setup proof before a target exists."""
     from .website_content_files import requires_independent_verification
     if requires_independent_verification(run.result):
-        return ""
+        from .website_model_led_setup import reviewed_base
+        return reviewed_base(run, head_sha, website, merged=merged)
     from .website_contract import SHA_PATTERN
     saved = scoped_run_contract(run)
     result = run.result if isinstance(run.result, dict) else {}
@@ -2232,7 +2286,8 @@ def verified_setup_head(run):
         website = WebsiteConnection.objects.get(pk=binding["website_connection_id"]) if binding else None
     except (WebsiteAuthorityError, WebsiteConnection.DoesNotExist):
         return ""
-    head_sha = str((run.result or {}).get("branch_commit_sha") or "") if isinstance(run.result, dict) else ""
+    from .website_model_led_setup import ladder_for
+    head_sha = str((run.result or {}).get("branch_commit_sha") or ladder_for(run.result).get("head_sha") or "") if isinstance(run.result, dict) else ""
     return head_sha if website and head_sha and _verified_setup_run_base(run, head_sha, website) else ""
 
 
