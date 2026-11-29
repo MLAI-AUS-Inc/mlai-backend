@@ -60,6 +60,27 @@ class NativeAgentDeployConfigTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate({**active(), "AGENT_RUNTIME_NATIVE_COMMUNITIES": "{}"})
 
+    def test_pilot_accepts_a_second_distinct_public_channel_in_the_same_community(self):
+        key = "AGENT_RUNTIME_NATIVE_COMMUNITIES"
+        communities = json.loads(COMMUNITIES)
+        config, = communities.values()
+        first, = config["channel_ids"]
+        second = "eda34a64-180b-4243-b784-6419b93626a8"
+        third = "afe3a354-0e3a-491c-9ca7-493df06595a2"
+
+        config["channel_ids"] = [first, second]
+        validate({**active(), key: json.dumps(communities)})
+
+        for channels in ([], [first, first], [first, second, third], [first, "invalid"]):
+            config["channel_ids"] = channels
+            with self.subTest(channels=channels), self.assertRaises(ValueError):
+                validate_single(key, json.dumps(communities))
+
+        config["channel_ids"] = [first, second]
+        communities["1b409eaa-9583-4f01-936d-f9106d8002cd"] = config
+        with self.assertRaises(ValueError):
+            validate_single(key, json.dumps(communities))
+
     def test_invalid_payloads_and_reused_credentials_never_echo_values(self):
         cases = (("AGENT_RUNTIME_NATIVE_SERVICE_PRIVATE_KEY", "sensitive-private-key"),
             ("AGENT_RUNTIME_NATIVE_SERVICE_PRIVATE_KEY", "0" * 64),
