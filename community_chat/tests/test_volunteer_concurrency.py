@@ -33,7 +33,6 @@ from roo.services import PointsService, StartupUpdateRewardService
     COMMUNITY_CHAT_VOLUNTEER_ENABLED=True,
     COMMUNITY_CHAT_VOLUNTEER_RECOGNITION_ENABLED=True,
     COMMUNITY_CHAT_VOLUNTEER_AWARDS_ENABLED=True,
-    COMMUNITY_CHAT_VOLUNTEER_BONUSES_ENABLED=True,
     COMMUNITY_CHAT_VOLUNTEER_COMMUNITY="volunteer-concurrency-tests",
     COMMUNITY_CHAT_VOLUNTEER_CHANNELS={"general": "general"},
 )
@@ -142,7 +141,6 @@ class VolunteerConcurrencyTests(TransactionTestCase):
     @override_settings(
         COMMUNITY_CHAT_VOLUNTEER_AWARDS_ENABLED=False,
         COMMUNITY_CHAT_VOLUNTEER_ADVICE_REWARDS_ENABLED=True,
-        COMMUNITY_CHAT_VOLUNTEER_BONUSES_ENABLED=False,
         COMMUNITY_CHAT_VOLUNTEER_CHANNELS={"help": "help"},
         COMMUNITY_CHAT_VOLUNTEER_ACTIVE_FROM="2020-01-01T00:00:00Z",
     )
@@ -164,7 +162,6 @@ class VolunteerConcurrencyTests(TransactionTestCase):
     @override_settings(
         COMMUNITY_CHAT_VOLUNTEER_AWARDS_ENABLED=False,
         COMMUNITY_CHAT_VOLUNTEER_ADVICE_REWARDS_ENABLED=True,
-        COMMUNITY_CHAT_VOLUNTEER_BONUSES_ENABLED=False,
         COMMUNITY_CHAT_VOLUNTEER_CHANNELS={"help": "help"},
         COMMUNITY_CHAT_VOLUNTEER_ACTIVE_FROM="2020-01-01T00:00:00Z",
     )
@@ -237,12 +234,12 @@ class VolunteerConcurrencyTests(TransactionTestCase):
             ).count(),
             1,
         )
-        self.assertEqual(VolunteerMilestone.objects.filter(user=self.member).count(), 1)
+        self.assertFalse(VolunteerMilestone.objects.filter(user=self.member).exists())
         self.assertEqual(
-            PointsService.get_available_microroo(self.member), microroo("8")
+            PointsService.get_available_microroo(self.member), microroo("6")
         )
 
-    def test_simultaneous_approvals_cannot_credit_or_bonus_twice(self):
+    def test_simultaneous_approvals_credit_once(self):
         record, _ = request_recognition(self.member, self.payload("initial-request"))
         record_id, initial_version = record.pk, record.version
 
@@ -268,9 +265,9 @@ class VolunteerConcurrencyTests(TransactionTestCase):
             ).count(),
             1,
         )
-        self.assertEqual(VolunteerMilestone.objects.filter(user=self.member).count(), 2)
+        self.assertFalse(VolunteerMilestone.objects.filter(user=self.member).exists())
         self.assertEqual(
-            PointsService.get_available_microroo(self.member), microroo("23")
+            PointsService.get_available_microroo(self.member), microroo("18")
         )
 
     def test_two_startups_are_paid_once_each_but_share_monthly_ranking_cap(self):
@@ -338,50 +335,8 @@ class VolunteerConcurrencyTests(TransactionTestCase):
         )
         self.assertEqual(contribution_total(self.member), microroo("20"))
         self.assertEqual(
-            PointsService.get_available_microroo(self.member), microroo("49")
+            PointsService.get_available_microroo(self.member), microroo("40")
         )
-
-    def test_historical_approval_race_credits_each_level_once(self):
-        from community_chat.volunteer.backfill import (
-            award_historical_bonuses,
-            historical_bonus_preview,
-        )
-        from community_chat.volunteer.models import VolunteerSourceReceipt
-        from community_chat.volunteer.services import state_for
-
-        state = state_for(self.member)
-        state.historical_microroo = microroo("10")
-        state.reconciled_by = self.reviewer
-        state.save()
-        preview = historical_bonus_preview(self.member, self.reviewer)
-
-        def award(user, reviewer):
-            return award_historical_bonuses(
-                user,
-                reviewer,
-                expected_opening_roo="10",
-                expected_ledger_cutoff=0,
-                expected_state_token=preview["reviewed_state_token"],
-                approved_level_keys=["level_1", "level_2"],
-                reason="Explicit synthetic approval",
-            )
-
-        results = self.race(award, award)
-        self.assertEqual(
-            sorted(row["outcome"] for row in results), ["already_applied", "applied"]
-        )
-        self.assertEqual(Ledger.objects.filter(user=self.member).count(), 2)
-        self.assertEqual(VolunteerMilestone.objects.filter(user=self.member).count(), 2)
-        self.assertEqual(
-            VolunteerSourceReceipt.objects.filter(
-                kind="historical_bonus_backfill"
-            ).count(),
-            1,
-        )
-        self.assertEqual(
-            PointsService.get_available_microroo(self.member), microroo("5")
-        )
-        self.assertEqual(contribution_total(self.member), microroo("10"))
 
     @override_settings(
         COMMUNITY_CHAT_VOLUNTEER_ACTIVE_FROM="2020-01-01T00:00:00Z",
@@ -417,6 +372,6 @@ class VolunteerConcurrencyTests(TransactionTestCase):
         result = journey(self.member)
         self.assertTrue(result["history_reconciled"])
         self.assertEqual(result["contribution_roo"], "4")
-        self.assertEqual(result["wallet_balance"], "6")
-        self.assertEqual(VolunteerMilestone.objects.filter(user=self.member).count(), 1)
-        self.assertEqual(Ledger.objects.filter(user=self.member).count(), 2)
+        self.assertEqual(result["wallet_balance"], "4")
+        self.assertFalse(VolunteerMilestone.objects.filter(user=self.member).exists())
+        self.assertEqual(Ledger.objects.filter(user=self.member).count(), 1)

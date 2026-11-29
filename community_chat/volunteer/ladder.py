@@ -1,7 +1,7 @@
 """The 200-level volunteer ladder (policy v6). Pure; no Django or database.
 
-The member profile and preview command share this
-policy. Legacy wallet milestone rules live in ``policy.py``.
+The member profile, the journey and the audit command share this policy.
+Level-ups never pay Roo.
 
 The curve is the owner's proposal of 15 November 2026: moving from Level L
 to Level L + 1 costs 12 + L points, so reaching Level L takes
@@ -19,7 +19,6 @@ from .policy import MICROROO, roo
 VERSION = "mlai-volunteer-v6"
 MAX_LEVEL = 200
 FIRST_STEP = 12
-MILESTONE_PREFIX = "ladder_level_"
 
 # (first level, name, flavour). A rank runs until the next rank's first level.
 RANKS = (
@@ -123,12 +122,6 @@ def level_for(total):
     return min(level, MAX_LEVEL)
 
 
-def milestone_key(level):
-    """Level-up record key, kept apart from the seven-level ``level_N`` keys."""
-    _check_level(level)
-    return f"{MILESTONE_PREFIX}{level}"
-
-
 def plain_label(level):
     """A title for use outside the app: certificates, references, reports."""
     _check_level(level)
@@ -218,47 +211,4 @@ def catalogue():
         frames=[
             dict(key=key, name=name, first_level=first) for first, key, name in FRAMES
         ],
-    )
-
-
-def preview(rows, today_level):
-    """Summarise members' levels today and on the ladder, for a read-only report.
-
-    ``rows`` yields ``(member_id, total)`` with ``total`` in microroo or
-    ``None`` for history still being checked. ``today_level`` maps a total to
-    today's level number. Returns aggregate counts and one row per member.
-    """
-    members, today, ladder, ranks, frames = [], {}, {}, {}, {}
-    unknown = 0
-    for member_id, total in rows:
-        if total is None:
-            unknown += 1
-            members.append(dict(member=member_id, total_roo=None, today=None, ladder=None, rank=None))
-            continue
-        now = today_level(total)
-        where = position(total)
-        today[now] = today.get(now, 0) + 1
-        ladder[where["level"]] = ladder.get(where["level"], 0) + 1
-        rank_name = where["rank"]["name"]
-        ranks[rank_name] = ranks.get(rank_name, 0) + 1
-        frame = where["frame"]["key"]
-        frames[frame] = frames.get(frame, 0) + 1
-        members.append(
-            dict(
-                member=member_id,
-                total_roo=roo(total),
-                today=now,
-                ladder=where["level"],
-                rank=rank_name,
-            )
-        )
-    return dict(
-        policy=VERSION,
-        members=len(members),
-        unknown=unknown,
-        today_levels={str(k): today[k] for k in sorted(today)},
-        ladder_levels={str(k): ladder[k] for k in sorted(ladder)},
-        ranks=ranks,
-        frames=frames,
-        rows=members,
     )

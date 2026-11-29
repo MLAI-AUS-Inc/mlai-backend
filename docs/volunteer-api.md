@@ -23,7 +23,7 @@ Volunteer lives under `/api/v1/community-chat/volunteer/`. It reuses account
 sessions and the existing user JWT. Bootstrap and reporter credentials cannot
 award or review. Community scope derives from deployment configuration and
 cannot be supplied in a request. The member page is enabled by default, matching
-its default-visible client tab. Recognition, awards, attendance and bonus flags
+its default-visible client tab. Recognition, awards and attendance flags
 remain independently disabled by default. An explicit
 `COMMUNITY_CHAT_VOLUNTEER_ENABLED=false` still pauses the feature with
 `404 volunteer_disabled`; remove that override or set it to true during an
@@ -53,7 +53,20 @@ or wallet data is included in member search.
 destinations only. Unconfigured/restricted sources fail closed. A source URL
 is never fetched by the backend. Existing app thread navigation stays canonical.
 
-`Level`: `key`, integer `level`, `name`, `threshold_roo`, `bonus_roo`, `pathway`.
+`Level` (**deprecated**, kept only so shipped apps keep parsing): `key`
+(`ladder_level_N`), integer `level`, `name`, `threshold_roo`, `bonus_roo`
+(always `"0"`), `pathway` (the rank's flavour text), `bonus_awarded` and
+`bonus_eligible` (always false). The values come from the 200-level (v6)
+ladder: `name` is the rank that covers that level and `threshold_roo` is the
+total needed to reach it.
+
+`ProfileRank` (the journey's `profile_rank`): `policy` (`mlai-volunteer-v6`),
+`level` (0–200), `rank`, `next_level`, `points_to_next_level`, `next_rank`,
+`points_to_next_rank`, `progress`, plus two fields private to the member's own
+journey: `frame` (`{key, name, first_level}`) and `next_level_threshold_roo`
+(null at Level 200). A rank is `{key, number, name, flavour, first_level,
+last_level, entry_roo, frame}`. The published profile carries the same
+position without `frame` or `next_level_threshold_roo`.
 
 `Action`: `key`, `title`, `description`, `reward_roo`, `reward_max_roo`,
 `requires_attendance`, `period`, `cap`, `cap_group`, `verification`, `channel_key`,
@@ -90,9 +103,10 @@ recognition history remains available.
 
 | Route | Contract |
 | --- | --- |
-| GET `journey/` | `account_id`, `community_id`, `relay_url`, `policy_version`, `contribution_roo`, `wallet_balance`, `profile_rank`, `current_level`, `next_level`, `levels`, `points_to_next`, `progress`, `attendance`, `suggestions`, `actions`, `capabilities`, `feature_flags`, `history_reconciled`, `updated_at` |
-| GET `point-history/` | Private, paginated `{total_roo, results, next_offset}` for the signed-in member. `scope=contribution` includes reviewed historical credits and changes that count toward level. `scope=wallet` lists earned wallet credits, including level bonuses. |
-| GET `policy/` | `{version, levels, actions}` |
+| GET `journey/` | `account_id`, `community_id`, `relay_url`, `policy_version` (`mlai-volunteer-v6`), `contribution_roo`, `wallet_balance`, `profile_rank`, `attendance`, `suggestions`, `actions`, `capabilities`, `feature_flags`, `history_reconciled`, `updated_at`. Deprecated, for shipped apps only: `current_level`, `next_level` (Level shape, v6 values; `next_level` is null at Level 200), `points_to_next`, `progress` (the same values as `profile_rank`) and `levels` (always `[]`). |
+| GET `point-history/` | Private, paginated `{total_roo, results, next_offset}` for the signed-in member. `scope=contribution` includes reviewed historical credits and changes that count toward level. `scope=wallet` lists earned wallet credits, including any retired level bonuses already paid. |
+| GET `policy/` | `{version, ladder, actions}`, sent with `Cache-Control: private, max-age=3600`. `version` is `mlai-volunteer-v6`; `ladder` is the whole catalogue `{policy, max_level, first_step_roo, ranks, frames}` (50 ranks, 8 frames), so clients fetch it once per policy version instead of reading a level list on every journey. |
+| GET `unlocks/` | The signed-in member's own "what's unlocked" card, sent with `Cache-Control: private, no-store`: `{policy, ladder, level, history_reconciled, gates}`. 404 `gates_disabled` unless `COMMUNITY_CHAT_VOLUNTEER_GATES_ENABLED`. See [Level and badge gates](#level-and-badge-gates-november-2026). |
 | GET `opportunities/`, `opportunities/:id/` | Public opportunity list/detail; optional kind/project filter |
 | GET `projects/`, `projects/:id/` | Public project list/detail |
 | GET `contributions/` | Personal list; `filter=conversations\|awaiting_review\|recognised` |
@@ -107,7 +121,8 @@ use Contribution shape with `status=conversation`, no earned points or writable
 capabilities, and a verified source/opportunity. They link to that thread or
 opportunity; their IDs are source-receipt IDs, not recognition receipt IDs.
 
-`progress` has exact `earned_roo`, `required_roo`, and a presentation `fraction`.
+`profile_rank.progress` has exact `earned_roo`, `required_roo`, and a
+presentation `fraction`, measured inside the current level.
 Amounts/rank/progress are **null** when historical contribution classification is
 unreconciled. Wallet balance remains separately available. Clients must show
 pending reconciliation, never silently turn these nulls into Level 0.
@@ -118,7 +133,8 @@ display a switch-community state on mismatch. Never send a body community
 override to make a different relay appear to own the MLAI account's Roo data.
 
 `capabilities`: `can_review`, `can_publish`, `can_correct`, `can_request`.
-`feature_flags`: `enabled`, `awards_enabled`, `bonuses_enabled`. Submission
+`feature_flags`: `enabled`, `awards_enabled`, and the deprecated
+`bonuses_enabled`, which is always false. Submission
 enablement is independent of credit enablement. Pending submissions earn nothing.
 
 ## Committee routes
@@ -134,11 +150,11 @@ enablement is independent of credit enablement. Pending submissions earn nothing
 | GET/POST `manage/opportunities/`, GET/PATCH `manage/opportunities/:id/` | Opportunity fields, with `guide_id`/`reviewer_id`; PATCH requires current `version` |
 | GET/POST `manage/projects/`, GET/PATCH `manage/projects/:id/` | Project fields, with `guide_id`; PATCH requires current `version` |
 | POST `manage/attendance/` | `{member_id,event_id,checked_in_at,source_id,reason}`; audited real missed-scan correction |
-| POST `manage/reconcile/` | `{member_id,historical_roo,ledger_cutoff,reason}`; authorised reviewed opening; no implicit bonus backfill |
+| POST `manage/reconcile/` | `{member_id,historical_roo,ledger_cutoff,reason}`; authorised reviewed opening |
 
 Decisions are `approve`, `needs_update`, `not_approve`, `reverse`. Approval is
-synchronous: canonical recognition, base ledger credit, stable milestone rows
-and wallet-only bonus ledger credits commit together. A receipt says credited
+synchronous: canonical recognition, base ledger credit, any ladder arcade
+rounds and the stored level commit together. Level-ups never pay Roo. A receipt says credited
 only after the ledger is present. First human approval needs personal feedback;
 automatic intro does not consume that rule. Reviewers cannot approve themselves.
 
@@ -150,7 +166,8 @@ aliases map introductions/monthly updates/general posts to the same channel.
 Authoritative introduction sources are reserved before human submission, so a
 pending generic request cannot capture an automatic introduction award.
 
-The recognised feed also includes standalone paid milestone receipts when no
+The recognised feed also includes standalone paid milestone receipts (history
+from the retired seven-level bonuses) when no
 contribution already carries that bonus. These use the milestone UUID with
 `record_type: "level_bonus"`, `action_key: "level_bonus"`, `reward_roo: "0"`
 and the actual ledger amount in `bonus_roo`. They are read-only and have no
@@ -245,55 +262,90 @@ their migrations without the approval described there.
 
 ## Rollout and historical treatment
 
-All feature/recognition/award/bonus flags default false. Configure canonical
+All feature/recognition/award flags default false. Configure canonical
 public channel IDs, supported like semantics, fallback reviewer, campaign start
 and durable source workers first. No seed creates fake events or accounts.
 
 New empty accounts start at zero; unknown legacy earnings remain unreconciled.
 State initialization and journey accounting reads hold the same canonical
 member row lock as issuance, so the first page load cannot race a first award
-into an incomplete historical opening or miss its milestone.
-An audited historical opening must be reviewed before enabling historical
-bonuses. No data migration resets balances or replays old introductions. Level
-milestone uniqueness excludes policy version; corrections/re-crossings cannot
-mint bonuses twice. Reversal recovers remaining earned balance only, preserving
-purchased credits and avoiding inferred debt; it removes the invalid qualifying
-contribution from rank while retaining audit history.
-Levels at or below an audited historical opening are also skipped during later
-new awards, preventing an indirect historical bonus backfill. Journey levels
-include `bonus_awarded` from an actual milestone ledger and `bonus_eligible`
-for eligibility beyond that opening; rank thresholds alone never imply payment.
+into an incomplete historical opening. No data migration resets balances or
+replays old introductions. Reversal recovers remaining earned balance only,
+preserving purchased credits and avoiding inferred debt; it removes the
+invalid qualifying contribution from rank while retaining audit history.
 
-Historical bonuses require a separate, explicit operational approval. The
-`backfill_volunteer_bonuses` command defaults to a read-only member proposal:
+### Seven-level wallet bonuses retired (November 2026)
 
-```sh
-python manage.py backfill_volunteer_bonuses --member-id MEMBER --reviewer-id REVIEWER
-```
+The seven-level (v5) ladder and its wallet-only level bonuses are retired:
+level-ups never pay Roo. `COMMUNITY_CHAT_VOLUNTEER_BONUSES_ENABLED`, the
+`backfill_volunteer_bonuses` and `preview_volunteer_ladder` commands and the
+historical bonus back-fill are removed. `PointsService.credit_volunteer`
+refuses `reference_type="VOLUNTEER_LEVEL_BONUS"` (`level_bonus_retired`).
 
-An authorised operator may run `--execute` only after specific approval of that
-proposal, supplying its `--expected-opening-roo`, `--expected-ledger-cutoff`,
-`--expected-state-token`, each explicit `--approved-level level_N`, and a
-`--reason`. The reviewer must currently have `can_correct` and differ from the
-beneficiary. The opening must have an accountable reconciliation. A changed
-opening, cutoff, reconciliation snapshot, current contribution total or policy
-rejects the old proposal. All visibility/award/bonus flags must permit issuance.
-The whole approval is atomic under the member lock, with an immutable approval
-snapshot in a private source receipt and the same stable milestone/ledger keys
-as ordinary bonuses. Repeats cannot pay twice; contributions and gross lifetime
-earned remain unchanged. This command has not been executed as part of feature
-implementation and is never invoked by reconciliation or ordinary awards.
+Existing `VOLUNTEER_LEVEL_BONUS` ledger rows and `VolunteerMilestone` rows
+(`level_1` to `level_6`, `LEGACY_LEVEL_BONUS_KEYS`) are read-only financial
+history. They still appear as private level-bonus receipts in
+`contributions/` and the wallet history, never count toward level, and are
+never written again. The `volunteer:bonus:{community}:{user}:{level_key}`
+idempotency keys stay reserved; any future level reward needs a new key space.
+Recognitions keep the `mlai-volunteer-v5` action-policy label in their
+`policy_snapshot` (`ACTIONS_VERSION`); levels use `mlai-volunteer-v6`.
 
-`audit_volunteer_journey` separately reports
-`historical_potential_bonus_liability_roo`,
-`prospective_pending_bonus_liability_roo` and `unknown_members`. The legacy
-`unpaid_bonus_liability_roo` key refers only to prospective pending bonuses.
-Unknown members are excluded from calculated liabilities until reconciled.
-Potential historical liability is up to 29 Roo through Level 5 and 49 Roo
-through Level 6 per eligible member, less any already credited milestones.
+`audit_volunteer_journey` is a read-only report (a rolled-back READ ONLY
+transaction on PostgreSQL that creates no member state). It returns
+`community_id`, `policy`, `members`, `unreconciled`, `unknown_members`, a
+sparse v6 `levels` histogram (`{"level": count}`), `ranks` and `frames`
+counts, `legacy_level_bonuses` (`{milestones, ledger_rows, roo}`) and
+`ledger_sources`. The old bonus-liability keys are gone.
 
 Rollback disables new issuance and keeps history/ledger entries. Source receipts
 stay retryable; a failed client refresh cannot repeat a wallet transaction.
+
+## Level and badge gates (November 2026)
+
+Perks can require a v6 level, a badge, or either. The catalogue is
+`community_chat/volunteer/gate_policy.py` (`mlai-gates-v1`), pure data next to
+`ladder.py`; `community_chat/volunteer/gates.py` evaluates it. Both use only the
+200-level (v6) ladder.
+
+- A gate has one or more options and passes when any option holds; an option
+  holds when the member has every badge it names and, if it names a level, has
+  reached that level. `kind` is `perk` or `readiness`. A readiness gate (elected
+  office) is information only and never refuses.
+- Every row ships with `listed=False`. The change that enforces a perk flips its
+  row to `listed=True`; until then members never see it.
+- Gates are read-only. They load `VolunteerMemberState` without
+  `state_for`, so they never lock the member or create a row. No state row,
+  unreconciled history, or `COMMUNITY_CHAT_VOLUNTEER_ENABLED=false` gives an
+  unknown level (`null`), and unknown is never no: the gate is `unconfirmed`,
+  `eligible` is `null`, and callers allow it (`gates.allows`). `gates.require`
+  raises `gate_locked` (403) only when a gate is known to be locked.
+- A badge counts only as a `VolunteerSourceReceipt` with origin
+  `volunteer_badges`, kind `badge_grant`, status `awarded`, source key
+  `volunteer-badge:{user}:{badge}` and the same id at `metadata.badge_id`, for
+  a badge in `badge_catalogue.json`. Proposed, skipped, revoked or pending
+  grants, proposal and tier keys, and other communities never count. A
+  published profile and a reconciled total are not required.
+
+Each `unlocks/` gate is `{id, title, unlocks, kind, status, eligible,
+missing}`. `status` is `eligible`, `locked` or `unconfirmed`. `missing` is empty
+when eligible, and otherwise holds one list per unmet option, to be read as
+"or". Each item is `{type: "level", level, current_level, points_needed}`
+(`points_needed` is exact Roo, `null` while the level is unknown) or `{type:
+"badge", badge_id, name}`. `level` is `null` and `history_reconciled` false
+while the history is being checked. The response only ever holds the caller's
+own data.
+
+Flags, all off by default:
+
+| Flag | Effect |
+| --- | --- |
+| `COMMUNITY_CHAT_VOLUNTEER_GATES_ENABLED` | Serves `unlocks/`. |
+| `COMMUNITY_CHAT_VOLUNTEER_GATES_PREVIEW_ENABLED` | `unlocks/` also lists `listed=False` rows, for staging QA. |
+| `COMMUNITY_CHAT_VOLUNTEER_RELAY_PROGRESS_ENABLED` | `relay-roles/<key>/?include=progress` returns the key's level and badge ids to the trusted relay. Off, it returns `level: null, badges: []` and runs no level queries. |
+
+Set the gates and relay-progress flags as production deployment variables.
+Use the preview flag only in staging.
 
 ## One record per contribution (build step 2, November 2026)
 
@@ -320,16 +372,17 @@ with the flag off nothing reads them and behaviour is unchanged.
   community, paid or unpaid, evidence class, who added it, and reversal fields.
   A member with entries opens at their unreversed sum; one without keeps the
   old single opening, and stays "being checked" if that is empty. The level
-  sum, bonus payer, journey and bonus liability all read the same opening.
-  Opening entries never bring level bonuses, the reconcile endpoint answers
-  `use_opening_entries`, and the one-shot historical bonus path refuses any
-  member with entries (`opening_entries_present`).
+  sum and the journey read the same opening, and the reconcile endpoint
+  answers `use_opening_entries`.
 - **Unlabelled credits.** A credit after the member's cut-off that no label
   covers is left out of the level, logged once at error level and kept as a
   `VolunteerSourceReceipt` with kind `unlabelled_credit` and status `alert`.
   The member's level stays visible.
 - **Stored level.** `VolunteerMemberState.level`, `highest_level` and
-  `level_policy` are written when the journey loads or a bonus check runs.
+  `level_policy` hold the v6 level (`mlai-volunteer-v6`). They are written when
+  the journey loads and after each new contribution. `highest_level` restarts
+  from the current level when the stored `level_policy` differs, so a row left
+  by the retired seven-level ladder is replaced, never mixed.
 
 `VolunteerOpeningEntry` protects its user (and the users who added or reversed
 it), so account deletion must handle it with the other Volunteer records.
@@ -358,7 +411,7 @@ shown on the simplified member pages. This change requires no migration.
 
 The questioner marks a native MLAI answer in the advice thread useful with a check-mark reaction. The trusted collector verifies the signed question, answer and reaction and provides `question_public_key` and `thread_root_id` with the existing reaction receipt. The backend resolves the questioner and helper to active canonical accounts, requires the actor to own the question, rejects self-awards, and credits the helper exactly 2 Roo Points. A helper can earn once per question, including across devices, repeated reactions and multiple answers. Imported Slack questions and answers are excluded from this native-receipt rollout.
 
-`COMMUNITY_CHAT_VOLUNTEER_ADVICE_REWARDS_ENABLED=true` enables this award independently of other Volunteer awards and bonuses. Configure the verified advice UUID as `COMMUNITY_CHAT_VOLUNTEER_CHANNELS["help"]`, a prospective `COMMUNITY_CHAT_VOLUNTEER_ACTIVE_FROM` UTC boundary, and a separate `COMMUNITY_CHAT_VOLUNTEER_RECEIPT_TOKEN` shared only with the trusted collector. The Chat collector activation timestamp must match that boundary. Keep existing unrelated flags unchanged. There is no backend schema change or historical award backfill.
+`COMMUNITY_CHAT_VOLUNTEER_ADVICE_REWARDS_ENABLED=true` enables this award independently of other Volunteer awards. Configure the verified advice UUID as `COMMUNITY_CHAT_VOLUNTEER_CHANNELS["help"]`, a prospective `COMMUNITY_CHAT_VOLUNTEER_ACTIVE_FROM` UTC boundary, and a separate `COMMUNITY_CHAT_VOLUNTEER_RECEIPT_TOKEN` shared only with the trusted collector. The Chat collector activation timestamp must match that boundary. Keep existing unrelated flags unchanged. There is no backend schema change or historical award backfill.
 
 Question, answer and reaction invalidations block deferred awards. Existing credits preserve their audit trail and use the established correction mechanism. Member locks are acquired in canonical account order, and recognition plus wallet credit remain atomic and idempotent.
 
@@ -367,8 +420,9 @@ Question, answer and reaction invalidations block deferred awards. Existing cred
 The private journey returns `profile_rank` from the same ladder as the
 wardrobe and published profile, including when the member has no published
 profile. It is null while the contribution total is unknown. The journey's
-existing `current_level`, `next_level` and `levels` describe the older
-volunteer milestones and their wallet bonuses.
+deprecated `current_level`, `next_level`, `points_to_next`, `progress` and
+`levels` carry the same v6 values for apps shipped before this change and will
+be removed once the minimum supported mobile build reads `profile_rank` only.
 
 Authenticated MLAI Chat clients can set `include_contributions: true` on
 `POST /community-chat/profiles/batch/` for up to ten verified profile keys.

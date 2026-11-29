@@ -989,6 +989,12 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "COMMUNITY_CHAT_NATIVE_BOOST_ADMISSIONS_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-05-31"
+    },
+    {
       "name": "COMMUNITY_CHAT_ONE_STEP_JOIN_ENABLED",
       "default": "false",
       "owner": "platform",
@@ -1043,12 +1049,6 @@
       "expiry": "2027-02-28"
     },
     {
-      "name": "COMMUNITY_CHAT_VOLUNTEER_BONUSES_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
       "name": "COMMUNITY_CHAT_VOLUNTEER_BOOST_REWARDS_ENABLED",
       "default": "false",
       "owner": "platform",
@@ -1059,6 +1059,18 @@
       "default": "true",
       "owner": "platform",
       "expiry": "2027-02-28"
+    },
+    {
+      "name": "COMMUNITY_CHAT_VOLUNTEER_GATES_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-05-31"
+    },
+    {
+      "name": "COMMUNITY_CHAT_VOLUNTEER_GATES_PREVIEW_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-05-31"
     },
     {
       "name": "COMMUNITY_CHAT_VOLUNTEER_INTRO_REWARDS_ENABLED",
@@ -1083,6 +1095,12 @@
       "default": "false",
       "owner": "platform",
       "expiry": "2027-02-28"
+    },
+    {
+      "name": "COMMUNITY_CHAT_VOLUNTEER_RELAY_PROGRESS_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-05-31"
     },
     {
       "name": "CONTENT_ANALYTICS_FIRST_PARTY_PROXY_ENABLED",

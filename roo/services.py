@@ -967,18 +967,19 @@ class PointsService:
         reference_id: str,
         description: str,
         actor_id: str,
-        level_bonus: bool = False,
         reference_type: str | None = None,
     ) -> Tuple[Ledger, bool]:
-        """Credit exact Volunteer Roo, keeping milestone bonuses wallet-only.
+        """Credit exact Volunteer Roo.
 
         The caller records canonical recognition and holds its member lock.
-        Existing gross lifetime semantics stay unchanged for ordinary awards;
-        bonuses neither buy credits nor inflate committee eligibility.
+        Level-up bonuses are retired: existing ``VOLUNTEER_LEVEL_BONUS`` rows
+        are read-only history and no new one is ever written.
         """
         if isinstance(delta_microroo, bool) or not isinstance(delta_microroo, int) or delta_microroo <= 0:
             raise ValueError("Award must be positive integer microroo")
-        reference_type = reference_type or ("VOLUNTEER_LEVEL_BONUS" if level_bonus else "VOLUNTEER_CONTRIBUTION")
+        if reference_type == "VOLUNTEER_LEVEL_BONUS":
+            raise ValueError("level_bonus_retired")
+        reference_type = reference_type or "VOLUNTEER_CONTRIBUTION"
         account, _ = PointsAccount.objects.get_or_create(user=user)
         account = PointsAccount.objects.select_for_update().get(pk=account.pk)
         PointsService._ensure_microroo_account(account)
@@ -989,8 +990,7 @@ class PointsService:
         ledger = Ledger.objects.create(user=user, delta=PointsService.microroo_to_legacy_whole(delta_microroo), delta_microroo=delta_microroo, kind="EARN", source="MANUAL", reference_type=reference_type, reference_id=reference_id, description=description, created_by_slack_id=actor_id, idempotency_key=idempotency_key)
         account.balance_microroo += delta_microroo
         account.earned_balance_microroo += delta_microroo
-        if not level_bonus:
-            account.lifetime_earned_microroo += delta_microroo
+        account.lifetime_earned_microroo += delta_microroo
         PointsService._sync_legacy_account(account)
         account.save()
         return ledger, True
@@ -2227,10 +2227,85 @@ class BoostPostPayloadConflictError(ValueError):
 
 
 class BoostPostAdmissionService:
-    """Atomically price and debit direct Slack boost-channel root posts."""
+    """Atomically price and debit Slack boost-channel root posts.
+
+    A Slack root that the bridge mirrored from a native MLAI Chat post is not
+    charged again when the native post already has a charge ledger
+    (``roo.native_boost``); it is approved against that charge instead.
+    """
 
     BASE_COST_POINTS = 8
     DISCOUNT_COST_POINTS = 4
+
+    @classmethod
+    def price_for(cls, user) -> tuple[int, bool]:
+        """Return ``(price, discount_applied)`` for one boost post by ``user``.
+
+        Slack and native MLAI Chat posts share this so their prices never drift.
+        """
+        discount_applied = CoworkingService._has_ready_monthly_update(
+            user,
+            timezone.localdate(timezone=ZoneInfo("Australia/Melbourne")),
+        )
+        price = cls.DISCOUNT_COST_POINTS if discount_applied else cls.BASE_COST_POINTS
+        return price, discount_applied
+
+    @classmethod
+    def _approve_native_origin(
+        cls, admission, user, *, channel_id, root_message_ts, poster_slack_id, retrying_native_mirror,
+    ):
+        """Approve a Slack mirror of a charged native post without a second debit.
+
+        Returns True when the admission was approved here. Raises
+        ``NativeMirrorPendingError`` while a charged native post is still being
+        linked to its Slack copy. Without a live native charge it returns False
+        and the ordinary Slack charge applies, exactly as before.
+        """
+        from .native_boost import (
+            NativeMirrorPendingError,
+            live_native_charge,
+            native_origin_for_slack_root,
+        )
+
+        native_id, in_flight = native_origin_for_slack_root(
+            channel_id=channel_id,
+            root_message_ts=root_message_ts,
+            poster_slack_id=poster_slack_id,
+            retrying_native_mirror=retrying_native_mirror,
+        )
+        if in_flight:
+            # The atomic rollback also drops this request's 'processing' row.
+            raise NativeMirrorPendingError('native MLAI Chat mirror is not linked yet')
+        ledger = live_native_charge(native_id) if native_id else None
+        if ledger is None or (user is not None and ledger.user_id != user.pk):
+            return False
+        charged = -ledger.delta
+        admission.user = ledger.user
+        admission.status = 'approved'
+        admission.charged_points = charged
+        admission.discount_applied = charged == cls.DISCOUNT_COST_POINTS
+        admission.balance_before = None
+        admission.new_balance = None
+        admission.ledger_entry = (
+            None if BoostPostAdmission.objects.filter(ledger_entry=ledger).exists() else ledger
+        )
+        admission.rejection_message = ''
+        admission.save(
+            update_fields=[
+                'user',
+                'status',
+                'charged_points',
+                'discount_applied',
+                'balance_before',
+                'new_balance',
+                'ledger_entry',
+                'rejection_message',
+                'updated_at',
+            ]
+        )
+        # Transient marker for the view; replays read the ledger reference.
+        admission.native_origin = True
+        return True
 
     @classmethod
     def _validate_payload(
@@ -2283,6 +2358,7 @@ class BoostPostAdmissionService:
         root_text: str,
         social_post_url: str,
         recheck_insufficient_points: bool = False,
+        retrying_native_mirror: bool = False,
     ) -> tuple[BoostPostAdmission, bool]:
         # Campaign content is not an admission rule. Keep the first URL only as
         # optional metadata while points balance remains the sole business gate.
@@ -2332,25 +2408,46 @@ class BoostPostAdmissionService:
         if admission.status != 'processing':
             return admission, False
 
+        if cls._approve_native_origin(
+            admission,
+            user,
+            channel_id=channel_id,
+            root_message_ts=root_message_ts,
+            poster_slack_id=poster_slack_id,
+            retrying_native_mirror=retrying_native_mirror,
+        ):
+            return admission, created
+
         if user is None:
             admission.status = 'member_unlinked'
             admission.rejection_message = 'Slack member is not linked to a Roo Points account'
             admission.save(update_fields=['status', 'rejection_message', 'updated_at'])
             return admission, created
 
-        discount_applied = CoworkingService._has_ready_monthly_update(
-            user,
-            timezone.localdate(timezone=ZoneInfo("Australia/Melbourne")),
-        )
-        charged_points = (
-            cls.DISCOUNT_COST_POINTS if discount_applied else cls.BASE_COST_POINTS
-        )
+        charged_points, discount_applied = cls.price_for(user)
         account = PointsAccount.objects.select_for_update().filter(user=user).first()
         if account is None:
             account = PointsAccount.objects.create(user=user)
             account = PointsAccount.objects.select_for_update().get(user=user)
         balance_before = account.balance
-        if balance_before < charged_points:
+        ledger = None
+        if balance_before >= charged_points:
+            try:
+                ledger, _ = PointsService.spend(
+                    user=user,
+                    delta=charged_points,
+                    source='TOOLS',
+                    description='Boost My Startup post approval',
+                    created_by_slack_id='ROO',
+                    idempotency_key=f'boost_post:{submission_key}',
+                    reference_type='BOOST_POST',
+                    reference_id=submission_key,
+                )
+            except InsufficientBalanceError:
+                # Digital-first spending also honours active reservations, so
+                # it can refuse after the whole-Roo balance check passed.
+                ledger = None
+        if ledger is None:
             admission.user = user
             admission.status = 'insufficient_points'
             admission.charged_points = charged_points
@@ -2375,16 +2472,6 @@ class BoostPostAdmissionService:
             )
             return admission, created
 
-        ledger, _ = PointsService.spend(
-            user=user,
-            delta=charged_points,
-            source='TOOLS',
-            description='Boost My Startup post approval',
-            created_by_slack_id='ROO',
-            idempotency_key=f'boost_post:{submission_key}',
-            reference_type='BOOST_POST',
-            reference_id=submission_key,
-        )
         account.refresh_from_db(fields=['balance'])
         admission.user = user
         admission.status = 'approved'
