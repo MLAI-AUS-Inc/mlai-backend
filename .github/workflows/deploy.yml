@@ -766,6 +766,12 @@ jobs:
           community_chat.tests.test_badge_rule_work_human_work_six_months \
           community_chat.tests.test_badge_rule_work_roo_tasks_approved \
           community_chat.tests.test_badge_rule_work_volunteer_time_hours \
+          community_chat.tests.test_badge_rule_community_profile_complete \
+          community_chat.tests.test_badge_rule_events_registered \
+          community_chat.tests.test_badge_rule_events_hackathon_team \
+          community_chat.tests.test_badge_rule_events_health_hack_diagnosis \
+          community_chat.tests.test_badge_rule_founder_startup_details_confirmed \
+          community_chat.tests.test_badge_auto_plus_capture \
           community_chat.tests.test_badge_backfill \
           community_chat.tests.test_volunteer_events \
           community_chat.tests.test_intro_award_handoff \

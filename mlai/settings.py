@@ -624,6 +624,9 @@ COMMUNITY_CHAT_MEMBER_PROGRESS_LOCATION_ACCOUNT_IDS = {
 COMMUNITY_CHAT_BADGES_DAILY_ENABLED = _env_is_true('COMMUNITY_CHAT_BADGES_DAILY_ENABLED', False)
 COMMUNITY_CHAT_BADGES_AUTO_GRANT_ENABLED = _env_is_true('COMMUNITY_CHAT_BADGES_AUTO_GRANT_ENABLED', False)
 COMMUNITY_CHAT_BADGES_APPROVAL_GRANTS_ENABLED = _env_is_true('COMMUNITY_CHAT_BADGES_APPROVAL_GRANTS_ENABLED', False)
+# Auto+ capture (B10a): record a member-set photo time, hackathon team joins,
+# who confirmed a startup's details, and allow a signed-in Health Hack guess claim.
+COMMUNITY_CHAT_BADGES_AUTO_PLUS_ENABLED = _env_is_true('COMMUNITY_CHAT_BADGES_AUTO_PLUS_ENABLED', False)
 # Automatic event check-in capture, from this ISO date; the first-event Roo
 # reward is paid from the bridge only from ATTEND_REWARD_ACTIVE_FROM (empty: never).
 COMMUNITY_CHAT_VOLUNTEER_ATTENDANCE_AUTO_SYNC_ENABLED = _env_is_true(

@@ -1,4 +1,4 @@
-"""Event rules (``events.*``). First wave: the first verified check-in.
+"""Event rules (``events.*``). First wave: the first verified check-in. Auto+ (B10a): RSVP, team, diagnosis.
 
 Every event rule reads check-ins through ``checkins``: the live scan pages
 ``VolunteerAttendance`` (``scan_attendance``), and "is this their first"
@@ -7,7 +7,9 @@ pre-``AUTO_SYNC_FROM`` CRM history), so a member whose first check-in is in
 CRM history never gets a second "first".
 """
 
-from .base import CountRule, Hit, Reversal, ReversibleCountRule, ReversibleFirstRule, Rule, Source, reason_for
+from .base import (
+    CountRule, FirstRule, Hit, Reversal, ReversibleCountRule, ReversibleFirstRule, Rule, Source, reason_for,
+)
 
 
 class FirstCheckin(Rule):
@@ -188,4 +190,75 @@ class HackathonSubmissions(CountRule):
         )
 
 
-RULES = (FirstCheckin(), CheckedIn(), DiscountRedeemed(), HackathonSubmissions())
+class Registered(FirstRule):
+    """``event.rsvp`` (Auto+): a first approved, not removed, CRM event registration.
+
+    The registration belongs to a CRM contact, so it counts only where the
+    contact is linked to an account (``crm.Contact.user``) whose email is
+    verified. A contact matched by email alone never counts. Not reversible.
+    """
+
+    id = "events.registered"
+    badge = "event.rsvp"
+
+    def sources(self):
+        from crm.models import EventRegistration
+
+        return (Source("crm.eventregistration", lambda: EventRegistration,
+                       lambda: EventRegistration.objects.filter(
+                           approval_status="approved", removed_at__isnull=True, registered_at__isnull=False,
+                           contact__user__isnull=False, contact__user__email_verified_at__isnull=False,
+                       ),
+                       ts="registered_at", user="contact__user_id"),)
+
+
+class HackathonTeam(FirstRule):
+    """``hack.team`` (Auto+): first joined or led a hackathon team (generic hackathons and Health Hack).
+
+    Team members have no join date, so B10a records one join row per
+    (team, member) when they are added. Leading a generic team counts from the
+    team's creation, which also covers teams from before join rows existed.
+    Not reversible: leaving later keeps the badge.
+    """
+
+    id = "events.hackathon_team"
+    badge = "hack.team"
+
+    def sources(self):
+        from generic_hackathons.models import GenericHackathonTeam, GenericHackathonTeamJoin
+        from hospital.models import TeamJoin
+
+        return (
+            Source("generic_hackathons.generichackathonteam", lambda: GenericHackathonTeam,
+                   lambda: GenericHackathonTeam.objects.filter(leader__isnull=False),
+                   ts="created_at", user="leader_id"),
+            Source("generic_hackathons.generichackathonteamjoin", lambda: GenericHackathonTeamJoin,
+                   lambda: GenericHackathonTeamJoin.objects.all(), ts="joined_at", user="user_id"),
+            Source("hospital.teamjoin", lambda: TeamJoin, lambda: TeamJoin.objects.all(),
+                   ts="joined_at", user="user_id"),
+        )
+
+
+class HealthHackDiagnosis(FirstRule):
+    """``hack.diagnosis`` (Auto+): a correct Health Hack sim diagnosis the member claimed while signed in.
+
+    Only guesses bound to an account by the signed-in claim (``user`` set from
+    the request, dated ``user_claimed_at``). The typed prize email is never
+    matched. Not reversible.
+    """
+
+    id = "events.health_hack_diagnosis"
+    badge = "hack.diagnosis"
+
+    def sources(self):
+        from hospital.models import SimDiagnosisGuess
+
+        return (Source("hospital.simdiagnosisguess", lambda: SimDiagnosisGuess,
+                       lambda: SimDiagnosisGuess.objects.filter(
+                           is_correct=True, user__isnull=False, user_claimed_at__isnull=False,
+                       ),
+                       ts="user_claimed_at", user="user_id"),)
+
+
+RULES = (FirstCheckin(), CheckedIn(), DiscountRedeemed(), HackathonSubmissions(), Registered(), HackathonTeam(),
+         HealthHackDiagnosis())

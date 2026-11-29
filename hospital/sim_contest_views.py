@@ -27,7 +27,8 @@ from django.db import IntegrityError, transaction
 from django.utils import timezone
 from rest_framework import serializers, status
 from rest_framework.response import Response
-from rest_framework.throttling import AnonRateThrottle
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.throttling import AnonRateThrottle, UserRateThrottle
 from rest_framework.views import APIView
 
 from core.permissions import HasHealthHackApiKey, HasStrictRooApiKey
@@ -515,3 +516,68 @@ class SimGuessClaimView(APIView):
             'redemption_url': _prize_url(guess.prize_kind, case_id),
             'already_claimed': False,
         })
+
+
+class SimGuessLinkThrottle(UserRateThrottle):
+    """Rate limiting for the signed-in link endpoint (per account)."""
+    rate = '30/hour'
+
+
+class SimGuessLinkSerializer(serializers.Serializer):
+    case_id = serializers.IntegerField(min_value=1)
+    client_id = serializers.UUIDField()
+
+
+class SimGuessLinkView(APIView):
+    """POST sim-guess/link/ — a signed-in member says "this correct guess is mine".
+
+    Sets the guess's ``user`` from the request's account (never from the typed
+    prize email) and dates it ``user_claimed_at``. The anonymous browser id is
+    the proof the player holds, as for the public claim. Only for open cases,
+    one linked guess per account per case, and never moved to a second account.
+    Off (404) unless ``COMMUNITY_CHAT_BADGES_AUTO_PLUS_ENABLED`` is on. Feeds the
+    ``hack.diagnosis`` badge; it awards nothing by itself.
+    """
+    permission_classes = [IsAuthenticated]
+    throttle_classes = [SimGuessLinkThrottle]
+    parser_classes = [LimitedJSONParser]
+
+    def post(self, request):
+        if not getattr(settings, 'COMMUNITY_CHAT_BADGES_AUTO_PLUS_ENABLED', False):
+            return Response({'detail': 'not found', 'code': 'disabled'}, status=status.HTTP_404_NOT_FOUND)
+        serializer = SimGuessLinkSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        client_id = str(data['client_id'])
+        case_id = data['case_id']
+        if case_id not in _open_case_ids():
+            return Response(
+                {'detail': 'case is not open', 'code': 'inactive_case'},
+                status=status.HTTP_409_CONFLICT,
+            )
+        user = request.user
+        with transaction.atomic():
+            guess = (
+                SimDiagnosisGuess.objects.select_for_update()
+                .filter(case_id=case_id, client_id=client_id, is_correct=True)
+                .first()
+            )
+            if guess is None:
+                return Response({'detail': 'nothing to link', 'code': 'not_found'}, status=status.HTTP_404_NOT_FOUND)
+            if guess.user_id == user.pk:
+                return Response({'linked': True, 'already_linked': True})
+            if guess.user_id is not None:
+                return Response(
+                    {'detail': 'this guess is linked to another account', 'code': 'linked_elsewhere'},
+                    status=status.HTTP_409_CONFLICT,
+                )
+            if SimDiagnosisGuess.objects.filter(case_id=case_id, user=user).exclude(pk=guess.pk).exists():
+                return Response(
+                    {'detail': 'you already linked a guess for this case', 'code': 'already_linked_case'},
+                    status=status.HTTP_409_CONFLICT,
+                )
+            guess.user = user
+            guess.user_claimed_at = timezone.now()
+            guess.save(update_fields=['user', 'user_claimed_at'])
+        logger.info("sim-guess link: case=%s participant=%s", case_id, participant_log_id(client_id))
+        return Response({'linked': True, 'already_linked': False})

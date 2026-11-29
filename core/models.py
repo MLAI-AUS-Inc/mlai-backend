@@ -92,6 +92,9 @@ class User(AbstractBaseUser, PermissionsMixin):
     password_set_at = models.DateTimeField(blank=True, null=True)
     auth_version = models.PositiveIntegerField(default=1)
     avatar_url = models.URLField(blank=True, null=True)
+    # When the member last set their own photo through the account profile
+    # (not a Slack copy). Read by the ``profile.complete`` badge rule.
+    avatar_set_by_member_at = models.DateTimeField(blank=True, null=True)
     personas = models.JSONField(default=list, blank=True)
 
     USERNAME_FIELD = 'email'

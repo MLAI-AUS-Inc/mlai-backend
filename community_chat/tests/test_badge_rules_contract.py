@@ -74,22 +74,32 @@ WAVE_TWO = {
     "community.arcade_round_revealed": ("arcade.spin",),
     "community.arcade_top_prize": ("arcade.jackpot",),
 }
+# Auto+ (B10a): the 5 badges of 01 §10.3, each after a small capture change.
+AUTO_PLUS = {
+    "community.profile_complete": ("profile.complete",),
+    "events.registered": ("event.rsvp",),
+    "events.hackathon_team": ("hack.team",),
+    "events.health_hack_diagnosis": ("hack.diagnosis",),
+    "founder.startup_details_confirmed": ("startup.details",),
+}
 MODULES = {"founder": founder, "events": events, "community": community, "mentoring": mentoring,
            "work": volunteer_work, "approval_history": approval_history}
 BACKFILL_ONLY = {"approval_history"}
 
 
 class RegistryContractTests(SimpleTestCase):
-    def test_registry_is_exactly_the_first_and_second_waves(self):
+    def test_registry_is_exactly_the_first_and_second_waves_and_auto_plus(self):
         self.assertEqual({rule_id: rule.badge_ids for rule_id, rule in REGISTRY.items()
                           if rule_id not in BACKFILL_ONLY},
-                         {**{rule_id: (badge_id,) for rule_id, badge_id in WAVE_ONE.items()}, **WAVE_TWO})
+                         {**{rule_id: (badge_id,) for rule_id, badge_id in WAVE_ONE.items()}, **WAVE_TWO,
+                          **AUTO_PLUS})
+        self.assertEqual(len(AUTO_PLUS), 5)
         self.assertEqual(len(WAVE_TWO), 47)
         self.assertEqual(sum(len(badges) for badges in WAVE_TWO.values()), 48)
 
     def test_every_auto_badge_has_its_rule(self):
         auto = {badge_id: entry["rule"] for badge_id, entry in badge_catalogue().items() if entry["mode"] == "auto"}
-        self.assertEqual(len(auto), 54)
+        self.assertEqual(len(auto), 59)
         for badge_id, rule_id in auto.items():
             self.assertIn(badge_id, REGISTRY[rule_id].badge_ids, badge_id)
 
@@ -130,7 +140,7 @@ class RegistryContractTests(SimpleTestCase):
         for badge_id in ("startup.add", "articles.page", "security.scan", "pulse.first"):
             entry = definition(badge_id)
             self.assertEqual((entry["track"], entry["private"], entry["audience"]), ("Founder journey", True, "founder"))
-        self.assertEqual(len(badge_catalogue()), 98)
+        self.assertEqual(len(badge_catalogue()), 103)
 
     def test_rewards_rows_map_to_their_own_category(self):
         from community_chat.admin_member_progress_data import badge_category
@@ -157,7 +167,7 @@ class RegistryContractTests(SimpleTestCase):
         self.assertEqual(cursor_fields((at, None)), (at, None))
 
     def test_public_reasons_come_from_the_template(self):
-        for badge_id in [*WAVE_ONE.values(), *(b for badges in WAVE_TWO.values() for b in badges)]:
+        for badge_id in [*WAVE_ONE.values(), *(b for badges in [*WAVE_TWO.values(), *AUTO_PLUS.values()] for b in badges)]:
             reason = reason_for(badge_id)
             self.assertTrue(12 <= len(reason) <= 280, badge_id)
             self.assertTrue(reason.startswith(definition(badge_id)["name"] + ": "))
@@ -175,7 +185,7 @@ class RegistryContractTests(SimpleTestCase):
         order = [rule.id for rule in daily.ordered_rules()]
         self.assertEqual(order[:4], ["community.intro_approved", "events.first_checkin", "work.human_work_first",
                                      "work.human_work_six_months"])
-        self.assertEqual(sorted(order), sorted([*WAVE_ONE, *WAVE_TWO]))
+        self.assertEqual(sorted(order), sorted([*WAVE_ONE, *WAVE_TWO, *AUTO_PLUS]))
 
 
 class DailyShapeTests(SimpleTestCase):

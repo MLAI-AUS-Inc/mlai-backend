@@ -13,8 +13,8 @@ from django.db.models import CharField, Exists, F, OuterRef, Q, Value
 from content_factory.founder_test_orgs import exclude_test_orgs, test_organization_ids
 
 from .base import (
-    FirstRule, Hit, Reversal, ReversibleCountRule, ReversibleFirstRule, ReversibleProgressRule, Rule, Source,
-    SourceRule, earlier_holders, first_rows, keyset, local_date, page, reason_for,
+    FirstRule, Hit, QualifyingStateRule, Reversal, ReversibleCountRule, ReversibleFirstRule, ReversibleProgressRule,
+    Rule, Source, SourceRule, earlier_holders, first_rows, keyset, local_date, page, reason_for,
 )
 
 SHARED_STATUSES = ("community", "public")
@@ -681,9 +681,54 @@ class AiConnectorLinked(FirstRule):
         ), ts="created_at", user="credential__grant__installation__owner_id"),)
 
 
+CONFIRMED = "pillar_strategy__founder_first_profile__confirmedAt"
+CONFIRMED_BY = "pillar_strategy__founder_first_profile__confirmedBy"
+
+
+class StartupDetailsConfirmed(QualifyingStateRule):
+    """``startup.details`` (Auto+, state rule): the member finished "Check your details" for their startup.
+
+    ``content_factory.startup_onboarding.confirm()`` saves the confirming
+    account as ``confirmedBy`` from B10a (earlier confirmations name nobody
+    and never count). The JSON is read through two key lookups only. Dated by
+    ``confirmedAt`` (a source date), else when first noticed. Test
+    organisations are excluded. Not reversible.
+    """
+
+    id = "founder.startup_details_confirmed"
+    version = 1
+    badge_ids = ("startup.details",)
+    fields = ("pk", CONFIRMED, CONFIRMED_BY)
+
+    def source_model(self):
+        from content_factory.models import OrganizationContentConfig
+
+        return OrganizationContentConfig
+
+    def qualifying(self):
+        return _not_test(self.source_model().objects.filter(
+            pillar_strategy__founder_first_profile__has_key="confirmedBy",
+        ))
+
+    def hit_for(self, row, noticed):
+        from django.utils.dateparse import parse_datetime
+
+        user_id = row[CONFIRMED_BY]
+        if type(user_id) is not int or user_id < 1:
+            return None
+        try:
+            at = parse_datetime(str(row[CONFIRMED] or ""))
+        except ValueError:
+            at = None
+        if at is None or at.tzinfo is None or at > noticed:
+            at = noticed
+        return Hit(user_id, "startup.details", None, at, f"content_factory.organizationcontentconfig:{row['pk']}",
+                   reason_for("startup.details"))
+
+
 RULES = RULES + (
     StartupTeammatesJoined(), StartupAbnVerified(), WebsiteGithubConnected(), LiveArticles(),
     ArticleReviewComment(), ArticleImageSpend(), PulseSharedMonths(), PulsePublic(), FinanceConnected(),
     PulseSourcesConnected(), PulseDocumentUploaded(), SecurityCheckRepeat(), SecurityCheckUpgrade(),
-    DailyResearchWeek(), AiConnectorLinked(),
+    DailyResearchWeek(), AiConnectorLinked(), StartupDetailsConfirmed(),
 )

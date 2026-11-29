@@ -527,6 +527,39 @@ approved tasks, and skip any request or task the recipient approved. The
 wraps around, and its grants carry `awarded_on_source="noticed"`. Roo and
 rewards badges use the `rewards` category in the admin report.
 
+**Auto+ badges.** Five more automatic badges need a detail nothing recorded
+before, so each comes with a small capture change behind
+`COMMUNITY_CHAT_BADGES_AUTO_PLUS_ENABLED` (off by default; capture starts when
+it is switched on and is never backfilled):
+- `profile.complete` (`community.profile_complete`, a state rule): a bio of 40
+  or more characters and a photo the member set themself.
+  `core.User.avatar_set_by_member_at` is written by `PATCH
+  /community-chat/account/` when the photo changes (cleared when it is
+  removed); a photo copied from Slack never sets it.
+- `hack.team` (`events.hackathon_team`): one
+  `generic_hackathons.GenericHackathonTeamJoin` or `hospital.TeamJoin` row per
+  (team, member), written by the `members` change signal (leaving and
+  rejoining keeps the first time), or leading a generic team (from its
+  creation).
+- `hack.diagnosis` (`events.health_hack_diagnosis`): a correct Health Hack
+  guess bound to an account by `POST /api/v1/hackathons/hospital/sim-guess/link/`
+  (signed in, `{case_id, client_id}`; open cases only; one linked guess per
+  account and case; never moved to a second account; 404 while the switch is
+  off). It sets `SimDiagnosisGuess.user` and `user_claimed_at` from the
+  request; the typed prize email is never matched.
+- `startup.details` (`founder.startup_details_confirmed`, a state rule):
+  `startup_onboarding.confirm()` saves `confirmedBy` (the confirming account's
+  id) next to `confirmedAt`. Confirmations from before the switch name nobody
+  and never count.
+- `event.rsvp` (`events.registered`): an approved, not removed CRM
+  registration whose contact is linked to an account with a verified email
+  (rule code only; a contact matched by email alone never counts).
+
+None of the five is reversible. The new join rows and the guess link are user
+relations, so account merge and erasure refuse an account that has them (as
+they already do for hackathon team membership) until a reviewed disposition is
+added.
+
 **Daily badge report delivery.** Once the report is built, the daily job writes
 one `roo.StaffDigestDelivery` row per recipient (key
 `staff-digest:badges:{user_id}:{local_date}`; `skipped` with

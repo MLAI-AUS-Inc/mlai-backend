@@ -9,8 +9,8 @@ from datetime import datetime, time, timedelta
 from django.db.models import F, Q
 
 from .base import (
-    MELBOURNE, CountRule, FirstRule, Hit, OwnerMap, Reversal, ReversibleCountRule, ReversibleFirstRule, Rule,
-    Source, earlier_holders, first_rows, keyset, local_date, page, reason_for,
+    MELBOURNE, CountRule, FirstRule, Hit, OwnerMap, QualifyingStateRule, Reversal, ReversibleCountRule,
+    ReversibleFirstRule, Rule, Source, earlier_holders, first_rows, keyset, local_date, page, reason_for,
 )
 
 INTRO_ACTION = "introduce_yourself"
@@ -512,8 +512,42 @@ class ArcadeTopPrize(FirstRule):
                        ts="updated_at", user="actor_id"),)
 
 
+PROFILE_ABOUT_MIN = 40
+
+
+class ProfileComplete(QualifyingStateRule):
+    """``profile.complete`` (Auto+, state rule): a bio of 40 or more characters and a photo the member set.
+
+    ``avatar_set_by_member_at`` is written only when the member changes their
+    photo through the account profile (B10a); a photo copied from Slack never
+    sets it. The bio is undated, so the badge is dated when first noticed.
+    Not reversible.
+    """
+
+    id = "community.profile_complete"
+    version = 1
+    badge_ids = ("profile.complete",)
+    fields = ("pk",)
+
+    def source_model(self):
+        from django.contrib.auth import get_user_model
+
+        return get_user_model()
+
+    def qualifying(self):
+        from django.db.models.functions import Length, Trim
+
+        return (self.source_model().objects.filter(avatar_set_by_member_at__isnull=False, about__isnull=False)
+                .exclude(avatar_url__isnull=True).exclude(avatar_url="")
+                .annotate(about_length=Length(Trim("about"))).filter(about_length__gte=PROFILE_ABOUT_MIN))
+
+    def hit_for(self, row, noticed):
+        return Hit(row["pk"], "profile.complete", None, noticed, f"core.user:{row['pk']}",
+                   reason_for("profile.complete"))
+
+
 RULES = (
     IntroApproved(), MemberOnboarded(), AppInstalled(), AccountLinked(), MemberAnniversary(), HelpfulAnswers(),
     ChatDays(), BoostedPosts(), CoworkingDays(), MeetingRoomUsed(), RooPurchased(), RewardFulfilled(),
-    MerchFulfilled(), WardrobeSpend(), ArcadeRoundRevealed(), ArcadeTopPrize(),
+    MerchFulfilled(), WardrobeSpend(), ArcadeRoundRevealed(), ArcadeTopPrize(), ProfileComplete(),
 )

@@ -409,3 +409,85 @@ def task_assignment(user, at, *, approver="UAPPROVER", task=None, refunded=False
         if refunded:
             ledger(user, at + timedelta(days=1), kind="REFUND", delta=-5, refund_of=entry)
     return row
+
+
+# --- Auto+ (B10a) ----------------------------------------------------------
+
+def rsvp(user, at, *, approval_status="approved", removed_at=None, verified=True, linked=True):
+    """A CRM registration for a synthetic event, its contact linked to ``user`` (verified email by default)."""
+    from crm.models import Contact, CrmEvent, EventRegistration
+
+    number = next(_numbers)
+    if verified and user.email_verified_at is None:
+        type(user).objects.filter(pk=user.pk).update(email_verified_at=at - timedelta(days=1))
+    elif not verified:
+        type(user).objects.filter(pk=user.pk).update(email_verified_at=None)
+    event = CrmEvent.objects.create(luma_event_id=f"evt-rsvp-{number}", name=f"Synthetic meetup {number}")
+    contact = Contact.objects.filter(email=user.email).first() or Contact.objects.create(
+        email=user.email if linked else f"contact{number}@example.test", source="luma", user=user if linked else None)
+    return EventRegistration.objects.create(event=event, contact=contact, approval_status=approval_status,
+                                            registered_at=at, removed_at=removed_at)
+
+
+def generic_team(leader=None, at=None, *, hackathon=None):
+    from core.models import Hackathon
+    from generic_hackathons.models import GenericHackathonTeam
+
+    number = next(_numbers)
+    hackathon = hackathon or Hackathon.objects.create(name=f"Synthetic hack {number}", slug=f"synthetic-team-{number}",
+                                                      description="Synthetic", start_date="2026-01-01",
+                                                      end_date="2026-12-31")
+    team = GenericHackathonTeam.objects.create(hackathon=hackathon, team_name=f"Team {number}", leader=leader)
+    return stamp(team, created_at=at) if at is not None else team
+
+
+def generic_join(user, at, team=None):
+    from generic_hackathons.models import GenericHackathonTeamJoin
+
+    return GenericHackathonTeamJoin.objects.create(team=team or generic_team(), user=user, joined_at=at)
+
+
+def hospital_team():
+    from hospital.models import HospitalCompetitionRound, Team
+
+    number = next(_numbers)
+    round_ = HospitalCompetitionRound.objects.create(slug=f"synthetic-team-{number}", name=f"Round {number}",
+                                                     status=HospitalCompetitionRound.STATUS_ARCHIVED)
+    return Team.objects.create(round=round_, team_name=f"Ward {number}")
+
+
+def hospital_join(user, at, team=None):
+    from hospital.models import TeamJoin
+
+    return TeamJoin.objects.create(team=team or hospital_team(), user=user, joined_at=at)
+
+
+def sim_guess(user, at, *, correct=True, case_id=1, client_id=None):
+    from hospital.models import SimDiagnosisGuess
+
+    return SimDiagnosisGuess.objects.create(
+        case_id=case_id, client_id=str(client_id or uuid4()), guess_text="Synthetic diagnosis", is_correct=correct,
+        outcome="pending_claim" if correct else "incorrect", user=user, user_claimed_at=at if user else None,
+    )
+
+
+def details_confirmed(user, at, *, org=None, confirmed_by=True):
+    """``founder_first_profile`` with ``confirmedAt`` (and ``confirmedBy``) for a startup ``user`` owns."""
+    from content_factory.models import OrganizationContentConfig
+
+    org = org or company_for(user).organization
+    state = {"confirmedAt": at.isoformat()}
+    if confirmed_by:
+        state["confirmedBy"] = user.pk
+    config, _ = OrganizationContentConfig.objects.get_or_create(organization=org)
+    strategy = dict(config.pillar_strategy or {})
+    strategy["founder_first_profile"] = state
+    OrganizationContentConfig.objects.filter(pk=config.pk).update(pillar_strategy=strategy)
+    return config
+
+
+def complete_profile(user, at, *, about="I build careful machine learning tools for local clinics.", avatar=True):
+    fields = dict(about=about, avatar_url="https://example.test/photo.png" if avatar else None,
+                  avatar_set_by_member_at=at if avatar else None)
+    type(user).objects.filter(pk=user.pk).update(**fields)
+    return user

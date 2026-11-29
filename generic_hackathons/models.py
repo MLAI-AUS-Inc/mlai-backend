@@ -102,6 +102,38 @@ class GenericHackathonJoinRequest(models.Model):
         return f"{self.user} -> {self.team.team_name}"
 
 
+class GenericHackathonTeamJoin(models.Model):
+    """When a member first joined a team (``members`` is a plain M2M with no join date).
+
+    Written by the ``members`` change signal while Auto+ badge capture is on
+    (``COMMUNITY_CHAT_BADGES_AUTO_PLUS_ENABLED``). One row per (team, member):
+    leaving and rejoining keeps the first time. Read by the ``hack.team`` badge rule.
+    """
+    team = models.ForeignKey(
+        GenericHackathonTeam,
+        on_delete=models.CASCADE,
+        related_name='join_events',
+    )
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='generic_hackathon_team_joins',
+    )
+    joined_at = models.DateTimeField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=['team', 'user'],
+                name='unique_generic_hackathon_team_join',
+            ),
+        ]
+        indexes = [models.Index(fields=['joined_at', 'id'], name='generic_team_join_time_idx')]
+
+    def __str__(self):
+        return f"{self.user_id} joined {self.team_id}"
+
+
 class GenericHackathonSubmission(models.Model):
     hackathon = models.ForeignKey(
         'core.Hackathon',

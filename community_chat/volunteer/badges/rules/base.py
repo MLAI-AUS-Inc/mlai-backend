@@ -640,3 +640,43 @@ def threshold_crossings(values, targets):
             badge_id, _, tier = pending.pop(0)
             result.append((index, badge_id, tier))
     return result
+
+
+STATE_EPOCH = datetime(2000, 1, 1, tzinfo=MELBOURNE)
+
+
+class QualifyingStateRule(Rule):
+    """A state rule (4.2) over the rows that qualify now, paged in pk order and wrapping.
+
+    ``qualifying()`` is the queryset of rows whose condition holds today (the
+    filter runs in SQL, so only qualifying rows are read). ``fields`` are the
+    bounded columns ``hit_for(row, noticed)`` needs; it returns a ``Hit`` or
+    None. ``noticed`` (just before ``until``) dates hits whose source has no
+    date. The cursor is ``(STATE_EPOCH, last pk)`` while more rows remain and
+    ``(STATE_EPOCH, None)`` at the end, so the next run starts again from the
+    first row. The held check in the engine makes a repeat a no-op.
+    """
+
+    kind = "state"
+    fields: tuple[str, ...] = ("pk",)
+
+    def qualifying(self):  # pragma: no cover - every rule overrides it
+        raise NotImplementedError
+
+    def hit_for(self, row, noticed):  # pragma: no cover - every rule overrides it
+        raise NotImplementedError
+
+    def scan(self, *, after, until, limit):
+        from datetime import timedelta
+
+        after_pk = after[1] if after is not None else None
+        query = self.qualifying().order_by("pk")
+        if after_pk is not None:
+            query = query.filter(pk__gt=after_pk)
+        rows = list(query.values(*self.fields)[:limit + 1])
+        more = len(rows) > limit
+        rows = rows[:limit]
+        cursor = (STATE_EPOCH, rows[-1]["pk"]) if more else (STATE_EPOCH, None)
+        noticed = until - timedelta(microseconds=1)
+        hits = [hit for hit in (self.hit_for(row, noticed) for row in rows) if hit is not None]
+        return hits, cursor, more

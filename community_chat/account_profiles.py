@@ -12,6 +12,13 @@ from .models import CommunityChatAccountSession
 from .serializers import profile_version_for_user
 
 
+def auto_plus_enabled():
+    """Whether Auto+ badge capture is on (``COMMUNITY_CHAT_BADGES_AUTO_PLUS_ENABLED``, default off)."""
+    from django.conf import settings
+
+    return bool(getattr(settings, "COMMUNITY_CHAT_BADGES_AUTO_PLUS_ENABLED", False))
+
+
 class ProfileVersionConflict(ValueError):
     """The account changed after the client last read its profile."""
 
@@ -60,6 +67,9 @@ def update_account_profile(*, authenticated_session, values):
         for field in ("about", "avatar_url"):
             if field in values:
                 changes[field] = values[field]
+        if "avatar_url" in values and auto_plus_enabled() and (values["avatar_url"] or None) != (user.avatar_url or None):
+            # The member chose this photo themself (Slack copies never pass here).
+            changes["avatar_set_by_member_at"] = now if values["avatar_url"] else None
 
         previous_timestamp = user.updated_at or user.date_joined
         changes["updated_at"] = (
