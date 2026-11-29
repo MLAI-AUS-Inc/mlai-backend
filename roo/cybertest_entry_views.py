@@ -11,6 +11,9 @@ from rest_framework.response import Response
 from rest_framework.throttling import SimpleRateThrottle
 
 from community_chat.account_sessions import _valid_session, _validate_device_owner
+from community_chat.authentication import CommunityChatAccountAuthentication
+from rest_framework.permissions import IsAuthenticated
+from .cybertest_native_session import NativeSecurityAuthentication, issue_native_session, require_native_company
 from community_chat.models import CommunityChatAccountSession
 from community_chat.my_startup_views import MyStartupAccess
 from community_chat.onboarding import require_community_access
@@ -165,22 +168,37 @@ class EntryErrors:
         return super().handle_exception(exc)
 
 
+class NativeSessionView(EntryErrors, PrivateView):
+    """Exchange the installed client's native bearer for a Security-only session."""
+    authentication_classes = (CommunityChatAccountAuthentication,)
+    permission_classes = (IsAuthenticated,)
+
+    def post(self, request):
+        return issue_native_session(request)
+
+
 class EntryView(EntryErrors, MyStartupAccess, PrivateView):
+    authentication_classes = (NativeSecurityAuthentication, *MyStartupAccess.authentication_classes)
+
     def get(self, request):
         origin = local_origin()
         session = request.community_chat_account_session
+        require_native_company(request, self.company.pk)
         identity = authorize(str(session.pk), str(self.company.pk))
         return Response({**identity, **entry_metadata(),
                          'start_url': origin + base_path(getattr(settings,'CYBERTEST_BASE_PATH','')) + '/auth/mlai/start?' + urlencode({'company_id': identity['company_id']})})
 
 
 class AuthorizeView(EntryErrors, MyStartupAccess, PrivateView):
+    authentication_classes = (NativeSecurityAuthentication, *MyStartupAccess.authentication_classes)
+
     def post(self, request):
         origin = local_origin()
         allowed = {'company_id', 'companyId', 'state', 'code_challenge'}
         if not isinstance(request.data, dict) or set(request.data) - allowed:
             raise EntryError('INVALID_ENTRY', 'Unsupported authorization fields.')
         session = request.community_chat_account_session
+        require_native_company(request, self.company.pk)
         code = authority().issue(str(session.pk), str(request.user.pk), str(self.company.pk),
                                  request.data.get('state'), request.data.get('code_challenge'))
         return Response({'callback_url': origin + base_path(getattr(settings,'CYBERTEST_BASE_PATH','')) + '/auth/mlai/callback?' + urlencode(

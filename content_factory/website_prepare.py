@@ -1030,6 +1030,12 @@ def _dispatch_prepare_step(op, context, config, step, *, user, journey=None):
         target = carry_setup_merge_proof(op, config, target)
     if target is None:
         raise WebsiteAuthorityError("verified_target_required", "Waiting for articles build and render proof.", retryable=True)
+    from . import website_model_led_setup as model_led
+    if target.adapter == model_led.ADAPTER and step in {"ci-attestation", "verify"}:
+        observed = model_led.recheck(config, target)
+        if observed is None:
+            raise WebsiteAuthorityError("live_route_unavailable", "Waiting for the reviewed articles listing to deploy.", retryable=True)
+        return {"status": "completed", "operation_id": str(observed.pk)}
     repository = (journey or {}).get("repository") or {}
     receipt = current_ci_attestation(website, target, capabilities={"repositorySourceSha": repository.get("observedSourceSha"),
         "repositoryBranch": repository.get("branch")}) if step == "verify" else None
@@ -1129,6 +1135,14 @@ def _resume_prepare_child(op, child, *, user, context):
 
 def _setup_owner_action(child, setup, connection):
     status = setup.get("status")
+    from . import website_setup_preview as setup_visual
+
+    if setup_visual.required(child) and status in {"code_review_ready", "design_preview_ready", "preview_ready"}:
+        visual = setup_visual.founder_preview(child, connection.organization)
+        if visual:
+            return {"id": "review_setup", "label": "Review setup preview", "run_id": child.run_id,
+                    "integration_pending": not visual["approval_eligible"]}
+        return None
     if status == "code_review_ready":
         return {"id": "review_setup", "label": "Review setup", "run_id": child.run_id,
             "url": setup.get("pr_url") or (child.result or {}).get("pr_url")}
@@ -1194,13 +1208,15 @@ def _finish_ready(op, *, now):
     """Check the setup that this operation actually prepared before copying readiness."""
     from .website_content_files import (requires_independent_verification, setup_delivered_not_live, settle_prepare,
                                         static_candidate, verified_static_target)
+    from . import website_model_led_setup as model_led
     from workflow_runs.models import ContentFactoryRun
     setup_id = op.receipt.get("setup_run_id") or op.receipt.get("child_run_id")
     child = ContentFactoryRun.objects.filter(organization_id=op.connection.organization_id,
         workflow="article_system_setup", run_id=setup_id).first() if setup_id else None
     ladder = setup_delivered_not_live(child.result) if child else None
-    if (child and requires_independent_verification(child.result)
-            and (ladder or not verified_static_target(op.connection, static_candidate(child.result)))):
+    if (child and requires_independent_verification(child.result) and (ladder or not (
+            verified_static_target(op.connection, static_candidate(child.result))
+            or model_led.setup_registered(op.connection, model_led.candidate_for(child.result))))):
         if ladder:
             settle_prepare(op, child, ladder, now=now)
         else:
@@ -1297,8 +1313,9 @@ def _advance_claimed_prepare(op, *, now, handlers):
                 return _finish_prepare(op, now=now)
             owner_action = _setup_owner_action(child, setup, op.connection) if child and child.workflow == "article_system_setup" else None
             if owner_action:
-                if owns_goal(op) and not any(item["name"] == "previewed" and item["state"] == "passed"
-                        for item in op.receipt["goal"]["milestones"]):
+                if (owns_goal(op) and not owner_action.get("integration_pending")
+                        and not any(item["name"] == "previewed" and item["state"] == "passed"
+                            for item in op.receipt["goal"]["milestones"])):
                     raise WebsiteAuthorityError("setup_preview_verification_required", "Waiting for the exact setup preview proof.", retryable=True)
                 op.state, op.next_attempt_at = "needs_user", None
                 op.receipt.update(status="needs_you", failure_class="needs_user", user_action=owner_action,
@@ -1856,6 +1873,9 @@ def approve_prepared_setup(run, context, config, *, user, goal=None):
     preview = (run.result or {}).get("live_preview") or {}
     review = {"status": "needs_user", "user_action": {"id": "review_setup", "label": "Review setup",
         "url": preview.get("url") or (run.result or {}).get("preview_url"), "run_id": run.run_id}}
+    from . import website_setup_preview as setup_visual
+    if setup_visual.required(run):
+        return review if setup_visual.founder_preview(run, context.organization) else {"status": "pending"}
     if config.requires_review:
         return review
     from .website_setup_owner_approval import requires_owner_click, approved_run_choice

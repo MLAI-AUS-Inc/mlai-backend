@@ -507,6 +507,12 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "ARTICLES_MODEL_LED_READY_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
       "name": "ARTICLES_MERGE_WORKER_ENABLED",
       "default": "false",
       "owner": "platform",
@@ -772,6 +778,18 @@
     },
     {
       "name": "ARTICLES_SETUP_LADDER_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
+      "name": "ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS",
+      "default": "",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
+      "name": "ARTICLES_SETUP_VISUAL_PREVIEW_REQUIRED",
       "default": "false",
       "owner": "platform",
       "expiry": "2027-02-28"
@@ -1601,6 +1619,12 @@
     },
     {
       "name": "MENTOR_INSTANT_BOOKING_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
+      "name": "MENTOR_INTRODUCTIONS_ENABLED",
       "default": "false",
       "owner": "platform",
       "expiry": "2027-02-28"

@@ -25,6 +25,7 @@ from .cybertest_entry_views import (
     local_origin,
 )
 from .cybertest_paths import base_path
+from .cybertest_native_session import NativeSecurityAuthentication, require_native_company
 from .cybertest_personal_scope import workspace_id
 from .cybertest_views import PrivateView
 
@@ -62,12 +63,13 @@ def personal_authority():
 
 
 class AuthorizePersonal(EntryErrors, PrivateView):
-    authentication_classes = (CommunityChatAccountAuthentication,)
+    authentication_classes = (NativeSecurityAuthentication, CommunityChatAccountAuthentication)
     permission_classes = (IsAuthenticated,)
 
     def post(self, request):
         if not isinstance(request.data, dict) or set(request.data) != {"state", "code_challenge"}:
             raise EntryError("INVALID_ENTRY", "Restart personal review sign-in.")
+        require_native_company(request, None)
         state = request.data["state"]
         code = personal_authority().issue(
             str(request.community_chat_account_session.pk),

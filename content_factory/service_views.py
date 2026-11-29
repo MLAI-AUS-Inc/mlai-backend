@@ -595,13 +595,24 @@ class ContentFactoryOrgConfigView(APIView):
             response_data["publish_targets"] = worker_publish_targets(config)
             response_data["website_connection"] = {**contract_for(website), "state": website.state, "capabilities": website.capabilities}
             response_data.update(contract_for(website))
-            merge_sha = request.query_params.get("static_setup_source_sha")
-            if (merge_sha and domain and github_repo and self._normalize_domain(domain) == org.domain
+            if (domain and github_repo and self._normalize_domain(domain) == org.domain
                     and github_repo.casefold() == website.github_repo.casefold()):
                 from .website_static_setup_review import current_review
-                review = current_review(website, merge_sha)
-                if review:
-                    response_data["static_setup_review"] = review
+                for prefix, tier in (("static_setup", "static_dropin"), ("model_led_setup", "agentic")):
+                    merge_sha = request.query_params.get(f"{prefix}_source_sha")
+                    if merge_sha and (review := current_review(website, merge_sha, tier=tier)):
+                        response_data[f"{prefix}_review"] = review
+                recipe_sha = request.query_params.get("model_led_setup_source_sha")
+                if recipe_sha and "model_led_setup_review" not in response_data:
+                    from .website_model_led_publication import publication_review
+                    if publication := publication_review(website, recipe_sha):
+                        prior = website.targets.filter(generation=website.generation, adapter="site_recipe_v2",
+                            target_key=config.default_publish_target_id, source_sha=publication["prior_verified_sha"]).first()
+                        if prior:
+                            response_data["model_led_publication_review"] = publication
+                            response_data["publish_targets"] = [prior.contract, *[
+                                item for item in response_data["publish_targets"] or []
+                                if isinstance(item, dict) and item.get("target_id") != prior.target_key]]
             latest_inventory = website.scan_snapshots.filter(generation=website.generation, evidence__has_key="repository_inventory").order_by("-created_at").first()
             response_data["repository_inventory"] = (latest_inventory.evidence or {}).get("repository_inventory") if latest_inventory else None
         return Response(response_data, status=status.HTTP_200_OK)
@@ -2813,6 +2824,8 @@ def _article_system_setup_common_callback_fields(*, data: dict, setup_payload: d
 
 
 def _sync_article_system_setup_callback_to_run(*, data: dict, event_type: str) -> Optional[ContentFactoryRun]:
+    from . import website_setup_preview as setup_visual
+
     data = sanitize_json_for_postgres(data if isinstance(data, dict) else {})
     event_type = str(sanitize_json_for_postgres(event_type) or "")
     run_id = str(data.get("run_id") or data.get("job_id") or "").strip()
@@ -3278,6 +3291,25 @@ def _sync_article_system_setup_callback_to_run(*, data: dict, event_type: str) -
             setup_payload["status"] = result["status"] = "failed"
             run_status = ContentFactoryRunStatus.FAILED
             current_step = "failed"
+    elif (event_type == "article_system_setup_preview_ready"
+            and (record := setup_visual.retained(data)) and record["run_id"] == run_id
+            and (data.get("status") in ("preview_ready", "design_preview_ready")
+                 or setup_payload.get("status") in ("preview_ready", "design_preview_ready"))
+            and (record["candidate_sha"] is None or record["candidate_sha"] == setup_visual.candidate_head({**result, **data}))):
+        # A retained capture can be reviewed when its sandbox has closed and
+        # there is no interactive URL. The exact action still verifies scope.
+        review_status = "preview_ready" if record["kind"] == "exact" else "design_preview_ready"
+        setup_payload = {**setup_payload, **common_fields, "status": review_status,
+            "setup_run_id": run_id, "source_sha": record["source_sha"], "code_review_only": False}
+        result.update(status=review_status, article_system_setup=setup_payload,
+                      source_sha=record["source_sha"], code_review_only=False)
+        for key in ARTICLE_SYSTEM_SETUP_FAILURE_METADATA_KEYS:
+            result.pop(key, None)
+            setup_payload.pop(key, None)
+        run_status = ContentFactoryRunStatus.AWAITING_APPROVAL
+        approval_state = ContentFactoryApprovalState.APPROVAL_REQUIRED
+        current_step = "await_review"
+        error = ""
     elif event_type == "article_system_setup_code_review_ready":
         # Server-rendered stacks (FastAPI/Django/Rails/...) have no hosted preview
         # shape, so Content Factory hands review to the setup branch diff instead.
@@ -3436,6 +3468,7 @@ def _sync_article_system_setup_callback_to_run(*, data: dict, event_type: str) -
         current_step = "await_review"
         error = ""
 
+    result = setup_visual.merge_preview(existing_run.result if existing_run else {}, result, observation=data, incoming=data)
     result = sanitize_json_for_postgres(result)
     setup_payload = sanitize_json_for_postgres(setup_payload)
     live_preview = sanitize_json_for_postgres(live_preview)
@@ -9004,12 +9037,13 @@ def _merge_django_owned_run_result(existing_result, incoming_result):
     from content_factory.article_publication_evidence import SETTLEMENT_RESULT_KEYS
     from .p2_foundation import P2_BACKEND_RESULT_KEYS
     from .run_ownership import R3_BACKEND_RESULT_KEYS
+    from .website_setup_preview import APPROVED, merge_preview
     existing = existing_result if isinstance(existing_result, dict) else {}
     incoming = incoming_result if isinstance(incoming_result, dict) else {}
     backend_merge_keys = {"publish_merge_intent", "merge_response", "merge_status", "merged_at", "article_review_updates", "delivery_v1",
         "article_cancellation_v1", *SETTLEMENT_RESULT_KEYS, *P2_BACKEND_RESULT_KEYS, *R3_BACKEND_RESULT_KEYS,
         # R7 backend records (snapshot drift counter, run event log).
-        "snapshot_drift_v1", "run_events_v1"}
+        "snapshot_drift_v1", "run_events_v1", "sweep_redrive_attempted", "sweep_redrive_version", APPROVED}
     if getattr(settings, "ARTICLES_NO_CODELESS_TERMINAL_ENABLED", False):
         backend_merge_keys.update({"cancellation_reason", "cancelled_by"})
     # Backend-authored receipts a worker snapshot never replaces: a non-empty local
@@ -9062,7 +9096,7 @@ def _merge_django_owned_run_result(existing_result, incoming_result):
             merged["article_system_setup"] = {**incoming_setup,
                 "merge_status": "merged", "mergeStatus": "merged",
                 "merged_at": existing["merged_at"]}
-    return merged
+    return merge_preview(existing, merged, observation=incoming)
 
 
 def _merge_django_owned_run_request(existing_request, incoming_request, *, drift=None, backend_result=None):
@@ -9319,10 +9353,15 @@ def _sync_content_factory_run_snapshot(*, run_id: str, data: dict, step_states: 
         active_snapshot = str(data.get("status") or "").strip().lower() in DURABLE_ACTIVE_RUN_STATUSES
         if active_snapshot:
             data["error"] = ""
+        incoming_result = data.get("result")
         data["result"] = _merge_django_owned_run_result(
             existing_run.result if existing_run is not None else {},
-            data.get("result"),
+            incoming_result,
         )
+        if data["workflow"] in {"article_system_setup", "scaffold_articles"}:
+            from .website_setup_preview import merge_snapshot_preview
+            data["result"] = merge_snapshot_preview(existing_run.result, data["result"],
+                                                    envelope=data, incoming_result=incoming_result)
         if existing_run is not None and existing_run.workflow == "startup_monthly_update":
             # Worker checkpoints cannot replace source receipts, approval inputs,
             # connector authority or founder choices with a stale local copy.

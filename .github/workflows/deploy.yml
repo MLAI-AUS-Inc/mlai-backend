@@ -135,7 +135,7 @@ jobs:
         python -m unittest tests.test_flag_register tests.test_prevention_watch -v
 
     - name: Check Cybertest authority and phase contracts without database access
-      run: python scripts/test_without_database.py roo.test_cybertest_personal roo.test_cybertest_entry roo.tests_cybertest_entry_views roo.tests_cybertest_github roo.test_cybertest_phase_api roo.test_cybertest_notifications roo.test_cybertest_policy roo.test_cybertest_delivery roo.test_cybertest_plan roo.test_cybertest_production_config roo.test_cybertest_staging_config
+      run: python scripts/test_without_database.py roo.test_cybertest_native_session roo.test_cybertest_personal roo.test_cybertest_entry roo.tests_cybertest_entry_views roo.tests_cybertest_github roo.test_cybertest_phase_api roo.test_cybertest_notifications roo.test_cybertest_policy roo.test_cybertest_delivery roo.test_cybertest_plan roo.test_cybertest_production_config roo.test_cybertest_staging_config
 
     - name: Validate selected test labels without database access
       run: python scripts/test_without_database.py --collect-ci-selection
@@ -282,7 +282,7 @@ jobs:
       run: python scripts/test_without_database.py content_factory.tests_setup_example_action_unit
 
     - name: Check Articles failure taxonomy without database access
-      run: python scripts/test_without_database.py content_factory.tests_failure_contract_unit content_factory.tests_failure_registry_rules_unit content_factory.tests_website_staff_fixing_unit content_factory.tests_website_content_files_unit content_factory.tests_website_cms_content_unit content_factory.tests_website_capability_record_unit content_factory.tests_run_command_conflicts_unit content_factory.tests_run_terminal_transport_unit content_factory.tests_run_writer_retirement_unit
+      run: python scripts/test_without_database.py content_factory.tests_failure_contract_unit content_factory.tests_failure_registry_rules_unit content_factory.tests_website_staff_fixing_unit content_factory.tests_website_content_files_unit content_factory.tests_website_model_led_setup_unit content_factory.tests_website_model_led_publication_unit content_factory.tests_website_setup_preview_unit content_factory.tests_article_live_evidence_unit content_factory.tests_website_cms_content_unit content_factory.tests_website_capability_record_unit content_factory.tests_run_command_conflicts_unit content_factory.tests_run_terminal_transport_unit content_factory.tests_run_writer_retirement_unit
 
     - name: Check generated run-status module without database access
       run: |
@@ -308,7 +308,7 @@ jobs:
       run: python scripts/test_without_database.py mentoring.tests.test_calendar_sync_unit mentoring.tests.test_calendar_protection_unit mentoring.tests.test_instant_scheduling_unit mentoring.tests.test_instant_booking_unit mentoring.tests.test_personal_google_unit community_chat.tests.test_mentoring_calendar_views_unit community_chat.tests.test_mentoring_booking_views_unit
 
     - name: Test mentoring booking, points, scheduling, and administration without a database
-      run: python scripts/test_without_database.py mentoring.tests.test_scheduling_unit mentoring.tests.test_dst_unit mentoring.tests.test_google_unit mentoring.tests.test_service_unit mentoring.tests.test_followup_unit mentoring.tests.test_admin_unit mentoring.tests.test_invite_email_unit mentoring.tests.test_feedback_unit community_chat.tests.test_mentoring_views_unit community_chat.tests.test_mentoring_admin_views_unit
+      run: python scripts/test_without_database.py mentoring.tests.test_scheduling_unit mentoring.tests.test_dst_unit mentoring.tests.test_google_unit mentoring.tests.test_service_unit mentoring.tests.test_followup_unit mentoring.tests.test_admin_unit mentoring.tests.test_invite_email_unit mentoring.tests.test_feedback_unit community_chat.tests.test_mentoring_views_unit community_chat.tests.test_mentoring_admin_views_unit mentoring.tests.test_introductions_unit
 
     - name: Check migrations are committed
       run: python manage.py makemigrations --check --dry-run
@@ -583,7 +583,7 @@ jobs:
           tests.test_linear_deployment_wiring \
           tests.test_health_check \
           tests.test_content_factory_org_config \
-          content_factory.tests_website_connections content_factory.tests_setup_merge content_factory.tests_website_articles_reliability_database \
+          content_factory.tests_website_connections content_factory.tests_setup_merge content_factory.tests_website_setup_preview content_factory.tests_website_articles_reliability_database \
           content_factory.tests_one_click_database.OneClickPersistenceTests \
           content_factory.tests_one_click_database.MCPResearchPersistenceTests \
           integrations.tests_github_workflow_permissions \
@@ -627,6 +627,7 @@ jobs:
           content_factory.tests_preview_domain_claim \
           content_factory.tests_repo_health_operations \
           content_factory.tests_website_static_setup_review \
+          content_factory.tests_website_model_led_setup_database \
           content_factory.tests_website_portable \
           content_factory.tests_website_portable_wire \
           integrations.tests_content_factory_website_reads \
@@ -1122,8 +1123,11 @@ jobs:
           integrations.tests_message_sync_member_budgets \
           --verbosity 2
 
+    - name: Install FFmpeg for mentor video integration
+      run: command -v ffmpeg && command -v ffprobe || (sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg)
+
     - name: Run mentoring PostgreSQL booking and ledger tests
-      run: python manage.py test mentoring.tests.test_booking_database mentoring.tests.test_instant_booking_database mentoring.tests.test_calendar_sync_database --verbosity 2
+      run: python manage.py test mentoring.tests.test_booking_database mentoring.tests.test_instant_booking_database mentoring.tests.test_calendar_sync_database mentoring.tests.test_introductions_database mentoring.tests.test_directory_stats_database --verbosity 2
 
     - name: Run meeting-room PostgreSQL tests
       run: python manage.py test roo.tests_meeting_rooms --verbosity 2
@@ -1326,8 +1330,8 @@ jobs:
     - name: Verify the company-scoped research reset and callback fences
       run: python manage.py test content_factory.tests_research_workspace_database --noinput --verbosity 2
 
-    - name: Run first-article and bootstrap-budget PostgreSQL tests
-      run: python manage.py test content_factory.tests_website_first_article_database content_factory.tests_website_sealed_database content_factory.tests_article_publication_observation_database content_factory.tests_dispatch_admission_database content_factory.tests_website_cost_database content_factory.tests_website_cost_recovery_database content_factory.tests_website_operational_alerts_database content_factory.tests_website_repair_alerts_database content_factory.tests_website_stage_stalls_database content_factory.tests_website_preview_cleanup_budget_database content_factory.tests_website_cleanup_failures_database tests.test_articles_bootstrap_endpoint_budget --verbosity 2
+    - name: Run first-article, setup visual and bootstrap-budget PostgreSQL tests
+      run: python manage.py test content_factory.tests_website_first_article_database content_factory.tests_website_setup_preview content_factory.tests_website_sealed_database content_factory.tests_article_publication_observation_database content_factory.tests_dispatch_admission_database content_factory.tests_website_cost_database content_factory.tests_website_cost_recovery_database content_factory.tests_website_operational_alerts_database content_factory.tests_website_repair_alerts_database content_factory.tests_website_stage_stalls_database content_factory.tests_website_preview_cleanup_budget_database content_factory.tests_website_cleanup_failures_database tests.test_articles_bootstrap_endpoint_budget --verbosity 2
 
     - name: Run formerly unassigned and partially selected Django suites
       run: |
@@ -1567,6 +1571,10 @@ jobs:
         XERO_OAUTH_SCOPES: ${{ vars.XERO_OAUTH_SCOPES || '' }}
         ROO_SIM_PATIENT_KEY: ${{ secrets.ROO_SIM_PATIENT_KEY }}
         ROO_API_KEY: ${{ secrets.ROO_API_KEY }}
+        MENTOR_INTRODUCTIONS_ENABLED: ${{ vars.MENTOR_INTRODUCTIONS_ENABLED || 'false' }}
+        MENTOR_INTRO_OWNER_IDS: ${{ vars.MENTOR_INTRO_OWNER_IDS || '' }}
+        MENTOR_INTRO_VIEWER_IDS: ${{ vars.MENTOR_INTRO_VIEWER_IDS || '' }}
+        MENTOR_INTRO_WORKER_DRAIN: ${{ vars.MENTOR_INTRO_WORKER_DRAIN || 'false' }}
         ROO_POINTS_LEVEL_UP_ENABLED: ${{ vars.ROO_POINTS_LEVEL_UP_ENABLED || 'false' }}
         ROO_POINTS_NATIVE_ACTIVE_FROM: ${{ vars.ROO_POINTS_NATIVE_ACTIVE_FROM || '' }}
         ROO_MANUAL_TIME_ENABLED: ${{ vars.ROO_MANUAL_TIME_ENABLED || 'false' }}
@@ -1894,6 +1902,9 @@ jobs:
         ARTICLES_PREPARE_STICKY_STOP_ENABLED: ${{ vars.ARTICLES_PREPARE_STICKY_STOP_ENABLED || '' }}
         ARTICLES_SOURCE_SYNC_ENABLED: ${{ vars.ARTICLES_SOURCE_SYNC_ENABLED || '' }}
         ARTICLES_SETUP_LADDER_ENABLED: ${{ vars.ARTICLES_SETUP_LADDER_ENABLED || '' }}
+        ARTICLES_MODEL_LED_READY_ENABLED: ${{ vars.ARTICLES_MODEL_LED_READY_ENABLED || '' }}
+        ARTICLES_SETUP_VISUAL_PREVIEW_REQUIRED: ${{ vars.ARTICLES_SETUP_VISUAL_PREVIEW_REQUIRED || '' }}
+        ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS: ${{ vars.ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS || '' }}
         ARTICLES_FOUNDER_HEALTH_REPORT_ENABLED: ${{ vars.ARTICLES_FOUNDER_HEALTH_REPORT_ENABLED || '' }}
         MY_STARTUP_WEBSITE_PREFLIGHT_ENABLED: ${{ vars.MY_STARTUP_WEBSITE_PREFLIGHT_ENABLED || '' }}
         ARTICLES_SOURCE_SYNC_DAILY_SCAN_CAP: ${{ vars.ARTICLES_SOURCE_SYNC_DAILY_SCAN_CAP || '' }}

@@ -55,9 +55,9 @@
         <button class="btn" type="submit">{% if comment %}Update{% else %}Send{% endif %}</button>{% if book_url %}<a class="btn grey" href="{{ book_url }}">Book another session</a>{% endif %}
       </form>
       {% if rating == "no_show" %}<p class="small">The MLAI team will look into it and sort out your Roo Points.</p>{% endif %}
-      <p class="small">Saved. Tap another face to change it. Only the MLAI team sees your answer.{% if rating != "no_show" %} Session didn&rsquo;t happen? <a href="{{ no_show_url }}">Let us know</a>.{% endif %}</p>
+      <p class="small">Saved. Tap another face to change it. Only MLAI staff see individual answers. The mentor directory shows an average after three founders rate completed sessions.{% if rating != "no_show" %} Session didn&rsquo;t happen? <a href="{{ no_show_url }}">Let us know</a>.{% endif %}</p>
     {% else %}
-      <p class="small">Only the MLAI team sees your answer. Session didn&rsquo;t happen? <a href="{{ no_show_url }}">Let us know</a>.</p>
+      <p class="small">Only MLAI staff see individual answers. The mentor directory shows an average after three founders rate completed sessions. Session didn&rsquo;t happen? <a href="{{ no_show_url }}">Let us know</a>.</p>
     {% endif %}
   {% elif state == "unsubscribe" %}
     <form method="post" action="{{ action }}">
