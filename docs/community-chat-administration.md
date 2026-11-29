@@ -45,6 +45,13 @@ All paths below are relative to `/api/v1/community-chat/`:
   Requires `Bearer COMMUNITY_CHAT_ROLE_SERVICE_TOKEN`, an
   independent secret of at least 32 bytes; defaults to disabled. Unknown,
   pending, revoked and inactive account/device bindings resolve to `member`.
+  With `?include=progress` the response also has `level` (the v6 level, or
+  `null` when unknown) and `badges` (sorted awarded badge ids), sent only to
+  the relay and only when it asks, and only while
+  `COMMUNITY_CHAT_VOLUNTEER_RELAY_PROGRESS_ENABLED` is on (otherwise `null` and
+  `[]`). Any other `include` value is a 400 `invalid_include`. Without
+  `include` the response is unchanged. Unknown, revoked and inactive bindings
+  get `level: null, badges: []`.
 
 The Chat relay accepts `owner`, `admin`, `moderator` and `member`, pins its
 authority service to one tenant host, rechecks each
