@@ -327,7 +327,7 @@ def execute(op, *, data, by_user, key):
                     current.receipt.update(
                         status="needs_attention",
                         message="The original setup recovery was refused.",
-                        reason_code="setup_recovery_refused",
+                        reason_code="prepare_no_progress",
                         user_action={"id": "open_run", "run_id": run.run_id, "label": "Open setup run"},
                     )
                 current.save(update_fields=["state", "next_attempt_at", "receipt", "updated_at"])
@@ -371,7 +371,7 @@ def follow(op, *, now):
         op.state, op.next_attempt_at = "needs_attention", check_again
         op.receipt.update(
             status="needs_attention",
-            reason_code=reason,
+            reason_code="prepare_no_progress",
             message="The original setup recovery needs attention.",
             user_action={"id": "open_run", "run_id": c["run_id"], "label": "Open setup run"},
         )
