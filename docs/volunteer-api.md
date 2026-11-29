@@ -929,7 +929,10 @@ distinct Luma events with a CRM check-in, joined by account or account email.
 founder can ship several in one month. Mentoring counts completed sessions
 given and received. Badges earned and Latest badge use only badges other
 members can see, for members who published their profile: private badges the
-member hasn't chosen to show and badges the member hid are left out. They
+member hasn't chosen to show and badges the member hid are left out. The
+publication requirement is stricter than the members-only profile view, which
+shows badges whether or not the profile is published, because a Wrapped sheet
+feeds a shareable video that leaves the member community. They
 count badges awarded (or, when undated, recorded) in the year. Busiest month
 counts days with earned Roo credits, volunteer check-ins, co-working bookings,
 visible badges and event check-ins; paid points and purchases don't count. Rank names
