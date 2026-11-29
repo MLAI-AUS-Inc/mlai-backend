@@ -62,7 +62,7 @@ def update_room(update):
     return str(UUID(bytes=raw, version=5))
 
 
-def _verified(payload, tenant, start):
+def verify_envelope(payload, *, kind):
     if (
         not isinstance(payload, dict)
         or set(payload) != {"community", "attestation"}
@@ -81,7 +81,8 @@ def _verified(payload, tenant, start):
     }:
         _deny()
     if (
-        ev["kind"] != KIND
+        type(ev["kind"]) is not int
+        or ev["kind"] != kind
         or ev["content"] != ""
         or ev["pubkey"] != settings.COMMUNITY_CHAT_BADGE_RELAY_PUBKEY
         or not isinstance(ev["id"], str)
@@ -94,13 +95,35 @@ def _verified(payload, tenant, start):
     tags = ev["tags"]
     if (
         not isinstance(tags, list)
-        or not 10 <= len(tags) <= 1034
+        or len(tags) > 1034
         or any(
             not isinstance(tag, list)
             or len(tag) != 2
-            or not all(isinstance(s, str) and len(s) <= 255 for s in tag)
+            or not all(isinstance(value, str) and len(value) <= 255 for value in tag)
             for tag in tags
         )
+    ):
+        _deny()
+    wire = json.dumps(
+        [0, ev["pubkey"], ev["created_at"], kind, tags, ""], separators=(",", ":"), ensure_ascii=False
+    )
+    digest = hashlib.sha256(wire.encode()).digest()
+    try:
+        valid = hmac.compare_digest(digest.hex(), ev["id"]) and PublicKeyXOnly(
+            bytes.fromhex(ev["pubkey"])
+        ).verify(bytes.fromhex(ev["sig"]), digest)
+    except (TypeError, ValueError):
+        valid = False
+    if not valid:
+        _deny()
+    return ev
+
+
+def _verified(payload, tenant, start):
+    ev = verify_envelope(payload, kind=KIND)
+    tags = ev["tags"]
+    if (
+        len(tags) < 10
         or tags[0] != ["t", "mlai-badge-native-scope-v1"]
         or tuple(pair[0] for pair in tags[1:10]) != FIELDS
         or any(tag[0] != "repo" for tag in tags[10:])
@@ -147,18 +170,6 @@ def _verified(payload, tenant, start):
         or (origin and root != origin)
     ):
         _deny()
-    wire = json.dumps(
-        [0, ev["pubkey"], ev["created_at"], KIND, tags, ""], separators=(",", ":"), ensure_ascii=False
-    )
-    digest = hashlib.sha256(wire.encode()).digest()
-    try:
-        valid = hmac.compare_digest(digest.hex(), ev["id"]) and PublicKeyXOnly(
-            bytes.fromhex(ev["pubkey"])
-        ).verify(bytes.fromhex(ev["sig"]), digest)
-    except (TypeError, ValueError):
-        valid = False
-    if not valid:
-        _deny()
     binding = {
         "public_from": epoch.isoformat(),
         "channel_type": fields["channel_type"],
@@ -186,7 +197,14 @@ def stored_scopes(room=None):
     if room is not None:
         rows = rows.filter(room_id=room)
     return {
-        room_id: ({**binding, "binding_observed_at": state["binding_observed_at"]}, epoch)
+        room_id: (
+            {
+                **binding,
+                "binding_observed_at": state["binding_observed_at"],
+                "attestation_id": state["attestation"]["id"],
+            },
+            epoch,
+        )
         for room_id, binding, epoch, state in rows.values_list("room_id", "binding", "public_from", "state")
     }
 

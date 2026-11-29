@@ -242,9 +242,60 @@ class NativeScopeTest(TestCase):
         self.assertFalse(qualified.exists())
         self.assertFalse(relay_facts.public_room_posts().exists())
 
+    def directory(self, proof_rows, *, through=None, tenant=None):
+        through = through or self.now
+        lines = "".join(
+            f"{room}\t{epoch.strftime('%Y-%m-%dT%H:%M:%S.%fZ')}\t{kind}\t{proof}\n"
+            for room, epoch, kind, proof in sorted(proof_rows)
+        )
+        tags = [
+            ["t", "mlai-badge-native-directory-v1"],
+            ["community", COMMUNITY],
+            ["tenant", tenant or self.tenant],
+            ["through", through.strftime("%Y-%m-%dT%H:%M:%S.%fZ")],
+            ["count", str(len(proof_rows))],
+            ["set_digest", hashlib.sha256(lines.encode()).hexdigest()],
+        ]
+        stamp = int(self.now.timestamp())
+        wire = json.dumps([0, self.pubkey, stamp, 29879, tags, ""], separators=(",", ":")).encode()
+        digest = hashlib.sha256(wire).digest()
+        return {
+            "community": COMMUNITY,
+            "attestation": {
+                "id": digest.hex(),
+                "sig": self.key.sign_schnorr(digest).hex(),
+                "pubkey": self.pubkey,
+                "kind": 29879,
+                "created_at": stamp,
+                "tags": tags,
+                "content": "",
+            },
+        }
+
+    def test_current_signed_directory_is_required_including_zero_rooms_and_stale_snapshots(self):
+        from community_chat.volunteer.badges import relay_directory
+
+        target = self.endpoint.replace("scopes", "directory")
+        empty = self.directory([])
+        self.assertEqual(relay_facts.shadow_feed_status("chat.thread", self.now), "waiting")
+        self.assertEqual(self.post(self.directory([], tenant=str(uuid4())), url=target).status_code, 400)
+        self.post(empty, "recorded", target)
+        self.post(empty, "exists", target)
+        self.assertEqual(relay_directory.directory_status(self.now), "ready")
+        self.assertEqual(relay_facts.shadow_feed_status("chat.thread", self.now), "unconfigured")
+        self.post(self.envelope(), "recorded")
+        self.assertEqual(relay_directory.directory_status(self.now), "incomplete")
+        self.assertEqual(self.post(empty, url=target).status_code, 409)
+        self.assertEqual(relay_facts.shadow_feed_status("chat.thread", self.now), "waiting")
+        old = self.directory([], through=self.now - timedelta(days=2))
+        self.post(old, "superseded", target)
+        self.assertEqual(relay_directory.directory_status(self.now + timedelta(days=1)), "stale")
+
     def test_newer_room_does_not_invalidate_completed_coverage_of_existing_room(self):
         end = self.now - timedelta(days=1)
-        self.post(self.envelope(), "recorded")
+        target = self.endpoint.replace("scopes", "directory")
+        first = self.envelope()
+        self.post(first, "recorded")
         self.post(
             {
                 "community": COMMUNITY,
@@ -256,6 +307,99 @@ class NativeScopeTest(TestCase):
             "recorded",
             HEALTH,
         )
+        proof = [(self.room, self.epoch, "stream", first["attestation"]["id"])]
+        self.post(self.directory(proof, through=self.now - timedelta(seconds=1)), "recorded", target)
         self.assertEqual(relay_facts.shadow_feed_status("chat.channel", end), "ready")
-        self.post(self.envelope(room=str(uuid4()), epoch=self.now, at=self.now), "recorded")
+        room = str(uuid4())
+        second = self.envelope(room=room, epoch=self.now, at=self.now)
+        self.post(second, "recorded")
+        self.assertEqual(relay_facts.shadow_feed_status("chat.channel", end), "waiting")
+        proof.append((room, self.now, "stream", second["attestation"]["id"]))
+        self.post(self.directory(proof), "recorded", target)
         self.assertEqual(relay_facts.shadow_feed_status("chat.channel", end), "ready")
+
+    def test_manual_room_in_active_policy_requires_its_independent_health_type(self):
+        from community_chat.volunteer.badges import relay_directory
+
+        with override_settings(
+            COMMUNITY_CHAT_BADGE_RELAY_CHANNELS={self.room: {"public_from": self.epoch.isoformat()}}
+        ):
+            target = self.endpoint.replace("scopes", "directory")
+            signed = self.directory([(self.room, self.epoch, "stream", "manual")])
+            self.assertEqual(self.post(signed, url=target).status_code, 409)
+            self.post(
+                {
+                    "community": COMMUNITY,
+                    "channel_id": self.room,
+                    "channel_type": "stream",
+                    "public_from": self.epoch.isoformat(),
+                    "caught_up_through": self.now.isoformat(),
+                },
+                "recorded",
+                HEALTH,
+            )
+            self.post(signed, "recorded", target)
+            self.assertEqual(relay_directory.directory_status(self.now), "ready")
+
+    def test_aggregate_audit_distinguishes_access_stale_directory_and_withdrawn_only(self):
+        from io import StringIO
+
+        from django.core.management import call_command
+
+        now = self.now
+        team = "TSYNTHETIC"
+        self.post(self.envelope(), "recorded")
+        self.post(
+            {"community": COMMUNITY, "channel_id": str(uuid4()), "withdrawn_at": now.isoformat()},
+            "withdrawn",
+            WITHDRAW,
+        )
+        with override_settings(
+            COMMUNITY_CHAT_BADGE_SLACK_ENABLED=True, MESSAGE_SYNC_SLACK_BOT_WORKSPACE_ID=team
+        ):
+            scope = BadgePublicRoomScope.objects.filter(community=COMMUNITY, provider="slack", workspace=team)
+            for i, (member, through, withdrawn) in enumerate(
+                ((True, now, None), (False, None, None), (True, self.epoch, None), (False, None, now))
+            ):
+                scope.create(
+                    community=COMMUNITY,
+                    provider="slack",
+                    workspace=team,
+                    room_id=f"CSYNTH{i}",
+                    observed_at=now,
+                    public_from=self.epoch,
+                    covered_through=through,
+                    withdrawn_at=withdrawn,
+                    state={"member": member, "thread_gap": i == 2},
+                )
+            scope.create(
+                community=COMMUNITY, provider="slack", workspace=team, room_id="", covered_through=self.epoch
+            )
+            out = StringIO()
+            call_command("badge_room_coverage", stdout=out)
+            body = out.getvalue()
+            self.assertNotIn(self.room, body)
+            self.assertNotIn("CSYNTH", body)
+            self.assertNotIn(self.pubkey, body)
+            data = json.loads(body)["providers"]
+            self.assertEqual(
+                (
+                    data["slack"]["known_open"],
+                    data["slack"]["readable"],
+                    data["slack"]["pending"],
+                    data["slack"]["stale"],
+                    data["slack"]["withdrawn"],
+                    data["slack"]["thread_history_gaps"],
+                    data["slack"]["directory_status"],
+                ),
+                (3, 1, 1, 1, 1, 1, "stale"),
+            )
+            self.assertEqual(
+                (
+                    data["native"]["known_open"],
+                    data["native"]["pending"],
+                    data["native"]["withdrawn"],
+                    data["native"]["directory_status"],
+                ),
+                (1, 1, 1, "unobserved"),
+            )

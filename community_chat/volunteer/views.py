@@ -994,6 +994,9 @@ class BadgeRelayFactView(APIView):
             if self.operation == "scope":
                 from .badges.relay_scopes import attest
                 outcome = attest(request.data)
+            elif self.operation == "directory":
+                from .badges.relay_directory import accept_directory
+                outcome = accept_directory(request.data)
             elif self.operation == "health":
                 outcome = relay_facts.record_health(request.data)
             elif self.operation == "withdraw":
@@ -1006,6 +1009,10 @@ class BadgeRelayFactView(APIView):
             if exc.code in ("source_unavailable", "member_unavailable"):
                 return Response({"outcome": "ignored", "reason": exc.code}, status=202)
             return Response({"error": exc.code}, status=exc.status)
+
+
+class BadgeRelayDirectoryView(BadgeRelayFactView):
+    operation = "directory"
 
 
 class BadgeRelayScopeView(BadgeRelayFactView):

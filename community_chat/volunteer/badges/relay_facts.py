@@ -164,6 +164,10 @@ def record_health(payload):
 def shadow_feed_status(badge, until):
     """A completed scan of every relevant public room in this exact epoch through local midnight."""
     from .state import start_of_local_day
+    from .relay_directory import directory_status
+    directory = directory_status(until)
+    if directory not in ("ready","explicit","disabled"):
+        return "waiting"
     scopes = active_public_scopes()
     if badge == "chat.repo":
         scopes = {room: v for room, v in scopes.items() if v[0].get("repo_coordinates")}
