@@ -1,13 +1,11 @@
 """Member-facing rank and reviewed badge projections."""
 
-import json
 from collections import defaultdict
-from functools import cache
-from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import ladder
 from .access import community_id, flag
+from .badges.catalogue import badge_catalogue  # moved; still imported from here by existing callers
 from .badge_counts import COUNT_KIND, COUNT_ORIGIN, PUBLISHED, count_key, public_count
 from .credits import one_record_enabled
 from .models import VolunteerMemberState, VolunteerSourceReceipt
@@ -22,12 +20,6 @@ PROFILE_STATUS = "published"
 
 def profile_contributions_enabled():
     return flag("enabled") and flag("profile_contributions_enabled") and one_record_enabled()
-
-
-@cache
-def badge_catalogue():
-    with Path(__file__).with_name("badge_catalogue.json").open(encoding="utf-8") as file:
-        return {badge["id"]: badge for badge in json.load(file)}
 
 
 def public_evidence_url(value):

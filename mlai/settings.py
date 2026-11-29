@@ -618,6 +618,25 @@ COMMUNITY_CHAT_MEMBER_PROGRESS_LOCATION_ACCOUNT_IDS = {
     for value in os.getenv('COMMUNITY_CHAT_MEMBER_PROGRESS_LOCATION_ACCOUNT_IDS', '').split(',')
     if value.strip().isdecimal()
 }
+# Badge engine (community_chat/volunteer/badges). Every switch is off by default.
+# DAILY runs the daily job and digest; AUTO_GRANT writes grants (off means the
+# "would have awarded" shadow mode); APPROVAL_GRANTS links badges to approvals.
+COMMUNITY_CHAT_BADGES_DAILY_ENABLED = _env_is_true('COMMUNITY_CHAT_BADGES_DAILY_ENABLED', False)
+COMMUNITY_CHAT_BADGES_AUTO_GRANT_ENABLED = _env_is_true('COMMUNITY_CHAT_BADGES_AUTO_GRANT_ENABLED', False)
+COMMUNITY_CHAT_BADGES_APPROVAL_GRANTS_ENABLED = _env_is_true('COMMUNITY_CHAT_BADGES_APPROVAL_GRANTS_ENABLED', False)
+# Automatic event check-in capture, from this ISO date; the first-event Roo
+# reward is paid from the bridge only from ATTEND_REWARD_ACTIVE_FROM (empty: never).
+COMMUNITY_CHAT_VOLUNTEER_ATTENDANCE_AUTO_SYNC_ENABLED = _env_is_true(
+    'COMMUNITY_CHAT_VOLUNTEER_ATTENDANCE_AUTO_SYNC_ENABLED', False
+)
+COMMUNITY_CHAT_VOLUNTEER_ATTENDANCE_AUTO_SYNC_FROM = os.getenv('COMMUNITY_CHAT_VOLUNTEER_ATTENDANCE_AUTO_SYNC_FROM', '')
+COMMUNITY_CHAT_VOLUNTEER_ATTEND_REWARD_ACTIVE_FROM = os.getenv('COMMUNITY_CHAT_VOLUNTEER_ATTEND_REWARD_ACTIVE_FROM', '')
+# Account pks that always receive the daily badge report (the owner).
+BADGE_DIGEST_OWNER_ACCOUNT_IDS = {
+    value.strip()
+    for value in os.getenv('BADGE_DIGEST_OWNER_ACCOUNT_IDS', '').split(',')
+    if value.strip().isdecimal()
+}
 COMMUNITY_CHAT_VOLUNTEER_ACTIVE_FROM = os.getenv('COMMUNITY_CHAT_VOLUNTEER_ACTIVE_FROM', '')
 COMMUNITY_CHAT_VOLUNTEER_RECEIPT_TOKEN = os.getenv('COMMUNITY_CHAT_VOLUNTEER_RECEIPT_TOKEN', '')
 COMMUNITY_CHAT_VOLUNTEER_REVIEWER_ID = os.getenv('COMMUNITY_CHAT_VOLUNTEER_REVIEWER_ID') or None

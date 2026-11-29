@@ -3,300 +3,700 @@
     "id": "hello.intro",
     "name": "Hello World With Legs",
     "track": "Getting started",
-    "criterion": "First eligible personal introduction"
+    "criterion": "First eligible personal introduction",
+    "mode": "reviewed",
+    "rule": null,
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "everyone",
+    "unit": null,
+    "staff_ok": true
   },
   {
     "id": "hello.attend",
     "name": "Actually Turned Up",
     "track": "Getting started",
-    "criterion": "One held MLAI event with a personal check-in"
+    "criterion": "One held MLAI event with a personal check-in",
+    "mode": "reviewed",
+    "rule": null,
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "everyone",
+    "unit": null,
+    "staff_ok": true
   },
   {
     "id": "hello.induct",
     "name": "Knows Where the Kettle Is",
     "track": "Getting started",
-    "criterion": "One completed induction"
+    "criterion": "One completed induction",
+    "mode": "reviewed",
+    "rule": null,
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "volunteer",
+    "unit": null,
+    "staff_ok": true
   },
   {
     "id": "hello.deliver",
     "name": "Did the Thing",
     "track": "Getting started",
-    "criterion": "One accepted non-social work outcome"
+    "criterion": "One accepted non-social work outcome",
+    "mode": "reviewed",
+    "rule": null,
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "volunteer",
+    "unit": null,
+    "staff_ok": true
   },
   {
     "id": "hello.steady",
     "name": "Still Here Somehow",
     "track": "Getting started",
-    "criterion": "Qualifying work in six distinct calendar months"
+    "criterion": "Qualifying work in six distinct calendar months",
+    "mode": "reviewed",
+    "rule": null,
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "volunteer",
+    "unit": null,
+    "staff_ok": true
   },
   {
     "id": "event.crew",
     "name": "Folding Chair Union",
     "track": "Events",
-    "criterion": "One staffed shift or delivered logistics outcome at a held event"
+    "criterion": "One staffed shift or delivered logistics outcome at a held event",
+    "mode": "reviewed",
+    "rule": null,
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "volunteer",
+    "unit": null,
+    "staff_ok": true
   },
   {
     "id": "event.lead",
     "name": "Lanyard Wrangler",
     "track": "Events",
-    "criterion": "Accountable host or co-lead of one held event"
+    "criterion": "Accountable host or co-lead of one held event",
+    "mode": "reviewed",
+    "rule": null,
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "volunteer",
+    "unit": null,
+    "staff_ok": true
   },
   {
     "id": "event.speak",
     "name": "Mic Is On",
     "track": "Events",
-    "criterion": "One delivered named agenda segment"
+    "criterion": "One delivered named agenda segment",
+    "mode": "reviewed",
+    "rule": null,
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "volunteer",
+    "unit": null,
+    "staff_ok": true
   },
   {
     "id": "event.series",
     "name": "Please Return My Lanyards",
     "track": "Events",
-    "criterion": "Lead five distinct held events across at least two months"
+    "criterion": "Lead five distinct held events across at least two months",
+    "mode": "reviewed",
+    "rule": null,
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "volunteer",
+    "unit": null,
+    "staff_ok": true
   },
   {
     "id": "event.handoff",
     "name": "The Chairs Put Themselves Away",
     "track": "Events",
-    "criterion": "Two event leads trained by member each run a later event independently"
+    "criterion": "Two event leads trained by member each run a later event independently",
+    "mode": "reviewed",
+    "rule": null,
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "volunteer",
+    "unit": null,
+    "staff_ok": true
   },
   {
     "id": "build.bug",
     "name": "Website Pest Control",
     "track": "Engineering",
-    "criterion": "One accepted website fix for a distinct defect, merged to the maintained branch"
+    "criterion": "One accepted website fix for a distinct defect, merged to the maintained branch",
+    "mode": "reviewed",
+    "rule": null,
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "volunteer",
+    "unit": null,
+    "staff_ok": true
   },
   {
     "id": "build.report",
     "name": "Found the Wobble",
     "track": "Engineering",
-    "criterion": "One report accepted by maintainer with reproduction steps"
+    "criterion": "One report accepted by maintainer with reproduction steps",
+    "mode": "reviewed",
+    "rule": null,
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "volunteer",
+    "unit": null,
+    "staff_ok": true
   },
   {
     "id": "build.qa",
     "name": "Professional Button Poker",
     "track": "Engineering",
-    "criterion": "One completed test pass that the owner accepts"
+    "criterion": "One completed test pass that the owner accepts",
+    "mode": "reviewed",
+    "rule": null,
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "volunteer",
+    "unit": null,
+    "staff_ok": true
   },
   {
     "id": "build.ship",
     "name": "The Button Exists",
     "track": "Engineering",
-    "criterion": "One accepted change with identified scope, human contributor and merge or release"
+    "criterion": "One accepted change with identified scope, human contributor and merge or release",
+    "mode": "reviewed",
+    "rule": null,
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "volunteer",
+    "unit": null,
+    "staff_ok": true
   },
   {
     "id": "build.release",
     "name": "It Worked on Someone Else’s Laptop",
     "track": "Engineering",
-    "criterion": "One distinct production fault fixed and recovery independently observable"
+    "criterion": "One distinct production fault fixed and recovery independently observable",
+    "mode": "reviewed",
+    "rule": null,
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "volunteer",
+    "unit": null,
+    "staff_ok": true
   },
   {
     "id": "build.durable",
     "name": "Pest Control Franchise",
     "track": "Engineering",
-    "criterion": "Ten distinct accepted defects across two products with three regression checks"
+    "criterion": "Ten distinct accepted defects across two products with three regression checks",
+    "mode": "reviewed",
+    "rule": null,
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "volunteer",
+    "unit": null,
+    "staff_ok": true
   },
   {
     "id": "design.ux",
     "name": "Rectangle Negotiator",
     "track": "Product and research",
-    "criterion": "One delivered interface or UX design accepted by its owner"
+    "criterion": "One delivered interface or UX design accepted by its owner",
+    "mode": "reviewed",
+    "rule": null,
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "volunteer",
+    "unit": null,
+    "staff_ok": true
   },
   {
     "id": "design.discovery",
     "name": "Asked an Actual Human",
     "track": "Product and research",
-    "criterion": "One completed research interview with usable notes"
+    "criterion": "One completed research interview with usable notes",
+    "mode": "reviewed",
+    "rule": null,
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "volunteer",
+    "unit": null,
+    "staff_ok": true
   },
   {
     "id": "design.finding",
     "name": "Receipts Goblin",
     "track": "Product and research",
-    "criterion": "One accepted synthesis tracing a product decision to three independent interviews"
+    "criterion": "One accepted synthesis tracing a product decision to three independent interviews",
+    "mode": "reviewed",
+    "rule": null,
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "volunteer",
+    "unit": null,
+    "staff_ok": true
   },
   {
     "id": "design.access",
     "name": "Tiny Font Police",
     "track": "Product and research",
-    "criterion": "One accepted accessibility fix verified against the original barrier"
+    "criterion": "One accepted accessibility fix verified against the original barrier",
+    "mode": "reviewed",
+    "rule": null,
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "volunteer",
+    "unit": null,
+    "staff_ok": true
   },
   {
     "id": "design.loop",
     "name": "They Came Back for Round Two",
     "track": "Product and research",
-    "criterion": "One shipped change informed by research, then tested with three users"
+    "criterion": "One shipped change informed by research, then tested with three users",
+    "mode": "reviewed",
+    "rule": null,
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "volunteer",
+    "unit": null,
+    "staff_ok": true
   },
   {
     "id": "community.induct",
     "name": "Kettle Tour Guide",
     "track": "Community and mentoring",
-    "criterion": "One delivered founder induction"
+    "criterion": "One delivered founder induction",
+    "mode": "reviewed",
+    "rule": null,
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "volunteer",
+    "unit": null,
+    "staff_ok": true
   },
   {
     "id": "community.manage",
     "name": "Human Help Desk",
     "track": "Community and mentoring",
-    "criterion": "One defined period of community coverage accepted by a lead"
+    "criterion": "One defined period of community coverage accepted by a lead",
+    "mode": "reviewed",
+    "rule": null,
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "volunteer",
+    "unit": null,
+    "staff_ok": true
   },
   {
     "id": "community.connect",
     "name": "Knows a Person",
     "track": "Community and mentoring",
-    "criterion": "One introduction accepted by both sides, or an approved connector claim naming the work"
+    "criterion": "One introduction accepted by both sides, or an approved connector claim naming the work",
+    "mode": "reviewed",
+    "rule": null,
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "volunteer",
+    "unit": null,
+    "staff_ok": true
   },
   {
     "id": "mentor.session",
     "name": "Office Hours Possum",
     "track": "Community and mentoring",
-    "criterion": "One completed mentor session with a distinct mentee"
+    "criterion": "One completed mentor session with a distinct mentee",
+    "mode": "reviewed",
+    "rule": null,
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "mentor",
+    "unit": null,
+    "staff_ok": true
   },
   {
     "id": "mentor.repeat",
     "name": "Return of the Possum",
     "track": "Community and mentoring",
-    "criterion": "Three distinct mentees across at least two months, with two useful-feedback receipts"
+    "criterion": "Three distinct mentees across at least two months, with two useful-feedback receipts",
+    "mode": "reviewed",
+    "rule": null,
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "mentor",
+    "unit": null,
+    "staff_ok": true
   },
   {
     "id": "mentor.successor",
     "name": "Possum Teaching Possums",
     "track": "Community and mentoring",
-    "criterion": "Two mentees independently deliver accepted help to other people"
+    "criterion": "Two mentees independently deliver accepted help to other people",
+    "mode": "reviewed",
+    "rule": null,
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "volunteer",
+    "unit": null,
+    "staff_ok": true
   },
   {
     "id": "content.story",
     "name": "Camera Goblin",
     "track": "Communications",
-    "criterion": "One completed, attributed contribution to a video or audio piece"
+    "criterion": "One completed, attributed contribution to a video or audio piece",
+    "mode": "reviewed",
+    "rule": null,
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "volunteer",
+    "unit": null,
+    "staff_ok": true
   },
   {
     "id": "content.recap",
     "name": "Previously on MLAI",
     "track": "Communications",
-    "criterion": "One accepted recap of a held event"
+    "criterion": "One accepted recap of a held event",
+    "mode": "reviewed",
+    "rule": null,
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "volunteer",
+    "unit": null,
+    "staff_ok": true
   },
   {
     "id": "content.article",
     "name": "The Newsletter Escaped",
     "track": "Communications",
-    "criterion": "One newsletter edition carrying the member’s accepted article"
+    "criterion": "One newsletter edition carrying the member’s accepted article",
+    "mode": "reviewed",
+    "rule": null,
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "volunteer",
+    "unit": null,
+    "staff_ok": true
   },
   {
     "id": "content.teach",
     "name": "Slide Goblin",
     "track": "Communications",
-    "criterion": "One delivered learning session with an attributed teaching segment"
+    "criterion": "One delivered learning session with an attributed teaching segment",
+    "mode": "reviewed",
+    "rule": null,
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "volunteer",
+    "unit": null,
+    "staff_ok": true
   },
   {
     "id": "content.reuse",
     "name": "Somebody Read the Docs",
     "track": "Communications",
-    "criterion": "Two independent people use the same guide in a later delivery"
+    "criterion": "Two independent people use the same guide in a later delivery",
+    "mode": "reviewed",
+    "rule": null,
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "volunteer",
+    "unit": null,
+    "staff_ok": true
   },
   {
     "id": "ops.chair",
     "name": "Meeting With an Ending",
     "track": "Operations",
-    "criterion": "One completed governance meeting chaired by the member"
+    "criterion": "One completed governance meeting chaired by the member",
+    "mode": "reviewed",
+    "rule": null,
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "volunteer",
+    "unit": null,
+    "staff_ok": true
   },
   {
     "id": "ops.money",
     "name": "Spreadsheet Whisperer",
     "track": "Operations",
-    "criterion": "One accepted reconciliation, close or budget handover"
+    "criterion": "One accepted reconciliation, close or budget handover",
+    "mode": "reviewed",
+    "rule": null,
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "volunteer",
+    "unit": null,
+    "staff_ok": true
   },
   {
     "id": "ops.process",
     "name": "It’s Written Down Now",
     "track": "Operations",
-    "criterion": "One runbook executed successfully by a second person"
+    "criterion": "One runbook executed successfully by a second person",
+    "mode": "reviewed",
+    "rule": null,
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "volunteer",
+    "unit": null,
+    "staff_ok": true
   },
   {
     "id": "ops.logistics",
     "name": "Snack Procurement Department",
     "track": "Operations",
-    "criterion": "One confirmed purchase, delivery or setup for a real activity"
+    "criterion": "One confirmed purchase, delivery or setup for a real activity",
+    "mode": "reviewed",
+    "rule": null,
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "volunteer",
+    "unit": null,
+    "staff_ok": true
   },
   {
     "id": "ops.continuity",
     "name": "Can Finally Take Leave",
     "track": "Operations",
-    "criterion": "Two independent operators complete the same critical process across two cycles"
+    "criterion": "Two independent operators complete the same critical process across two cycles",
+    "mode": "reviewed",
+    "rule": null,
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "volunteer",
+    "unit": null,
+    "staff_ok": true
   },
   {
     "id": "partner.intro",
     "name": "Professional Third Wheel",
     "track": "Partnerships and delivery",
-    "criterion": "One two-sided introduction that leads to a recorded meeting"
+    "criterion": "One two-sided introduction that leads to a recorded meeting",
+    "mode": "reviewed",
+    "rule": null,
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "volunteer",
+    "unit": null,
+    "staff_ok": true
   },
   {
     "id": "partner.sponsor",
     "name": "Logo on the Big Screen",
     "track": "Partnerships and delivery",
-    "criterion": "One agreed partner benefit delivered at a real activity"
+    "criterion": "One agreed partner benefit delivered at a real activity",
+    "mode": "reviewed",
+    "rule": null,
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "volunteer",
+    "unit": null,
+    "staff_ok": true
   },
   {
     "id": "partner.ship",
     "name": "Parcel Has Arrived",
     "track": "Partnerships and delivery",
-    "criterion": "One named project milestone accepted by its owner"
+    "criterion": "One named project milestone accepted by its owner",
+    "mode": "reviewed",
+    "rule": null,
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "volunteer",
+    "unit": null,
+    "staff_ok": true
   },
   {
     "id": "partner.repeat",
     "name": "They Came Back",
     "track": "Partnerships and delivery",
-    "criterion": "Two partners independently renew after fulfilled commitments"
+    "criterion": "Two partners independently renew after fulfilled commitments",
+    "mode": "reviewed",
+    "rule": null,
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "volunteer",
+    "unit": null,
+    "staff_ok": true
   },
   {
     "id": "partner.train",
     "name": "Someone Else Has the Keys",
     "track": "Partnerships and delivery",
-    "criterion": "Two people lead accepted subsequent deliveries after a documented handover"
+    "criterion": "Two people lead accepted subsequent deliveries after a documented handover",
+    "mode": "reviewed",
+    "rule": null,
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "volunteer",
+    "unit": null,
+    "staff_ok": true
   },
   {
     "id": "data.clean",
     "name": "Spreadsheet Archaeologist",
     "track": "Data and evaluation",
-    "criterion": "One accepted dataset repair with traceable before/after validation"
+    "criterion": "One accepted dataset repair with traceable before/after validation",
+    "mode": "reviewed",
+    "rule": null,
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "volunteer",
+    "unit": null,
+    "staff_ok": true
   },
   {
     "id": "data.eval",
     "name": "Actually Ran the Eval",
     "track": "Data and evaluation",
-    "criterion": "One reproducible comparison used to make a project decision"
+    "criterion": "One reproducible comparison used to make a project decision",
+    "mode": "reviewed",
+    "rule": null,
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "volunteer",
+    "unit": null,
+    "staff_ok": true
   },
   {
     "id": "data.reuse",
     "name": "Benchmark With Frequent Flyers",
     "track": "Data and evaluation",
-    "criterion": "Three distinct releases or teams use the member’s evaluation suite"
+    "criterion": "Three distinct releases or teams use the member’s evaluation suite",
+    "mode": "reviewed",
+    "rule": null,
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "volunteer",
+    "unit": null,
+    "staff_ok": true
   },
   {
     "id": "care.access",
     "name": "Quiet Room Quartermaster",
     "track": "Community care",
-    "criterion": "One requested accommodation delivered at a held event"
+    "criterion": "One requested accommodation delivered at a held event",
+    "mode": "reviewed",
+    "rule": null,
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "volunteer",
+    "unit": null,
+    "staff_ok": true
   },
   {
     "id": "care.support",
     "name": "Behind the Curtains",
     "track": "Community care",
-    "criterion": "One completed, independently attested support or moderation shift"
+    "criterion": "One completed, independently attested support or moderation shift",
+    "mode": "reviewed",
+    "rule": null,
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "volunteer",
+    "unit": null,
+    "staff_ok": true
   },
   {
     "id": "care.teach",
     "name": "The Backup Has a Backup",
     "track": "Community care",
-    "criterion": "Two trained successors cover separate shifts independently"
+    "criterion": "Two trained successors cover separate shifts independently",
+    "mode": "reviewed",
+    "rule": null,
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "volunteer",
+    "unit": null,
+    "staff_ok": true
   },
   {
     "id": "build.finalist",
     "name": "Demo Survived Contact",
     "track": "Engineering",
-    "criterion": "One named entrant or team member submits a working project selected as a finalist"
+    "criterion": "One named entrant or team member submits a working project selected as a finalist",
+    "mode": "reviewed",
+    "rule": null,
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "volunteer",
+    "unit": null,
+    "staff_ok": true
   },
   {
     "id": "content.guide",
     "name": "Wrote the Missing Manual",
     "track": "Communications",
-    "criterion": "One practical guide accepted for distribution to members"
+    "criterion": "One practical guide accepted for distribution to members",
+    "mode": "reviewed",
+    "rule": null,
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "volunteer",
+    "unit": null,
+    "staff_ok": true
   }
 ]

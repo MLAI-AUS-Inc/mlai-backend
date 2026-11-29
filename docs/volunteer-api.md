@@ -402,9 +402,29 @@ receive a rank with an empty badge collection. Run the same command with
 retries reuse the existing receipts.
 
 To hide a profile, mark its publication receipt withdrawn. To hide a single
-badge, mark its grant revoked. To hide all contribution profiles, set
-`COMMUNITY_CHAT_VOLUNTEER_PROFILE_CONTRIBUTIONS_ENABLED=false`. This requires
-no database migration.
+badge, revoke it with
+`manage.py revoke_volunteer_badge --member-id <account> --badge <id> [--tier <threshold>] --reason-code <code> --actor-id <account>`.
+It previews by default and writes only with `--apply`. The actor must be an
+active superuser or admin. It prints counts only, and records `manual_revoke`
+so the badge engine never brings the badge back. To hide all contribution
+profiles, set `COMMUNITY_CHAT_VOLUNTEER_PROFILE_CONTRIBUTIONS_ENABLED=false`.
+This requires no database migration.
+
+### Badge engine rows
+
+`community_chat/volunteer/badges/` is the only writer of badge rows apart from
+the reviewed import. Every row is a receipt with `origin=volunteer_badges`:
+grants (`badge_grant`, key `volunteer-badge:{user}:{badge}`, `awarded` or
+`revoked`), tiers (`badge_tier`, key `volunteer-badge-tier:{user}:{badge}:{threshold}`)
+and proposals (`badge_proposal`, key `volunteer-badge-proposal:{user}:{badge}:{n}`,
+`proposed`, then `awarded` or `skipped`). Engine rows carry `metadata.source`
+(`auto`, `approval` or `backfill`); reviewed import rows have none. Readers and
+perk gates must keep filtering on `status="awarded"`. A re-run of
+`import_volunteer_badges` skips badges the engine already holds
+(`skipped_engine`) and revoked rows (`skipped_revoked`), and ignores keys added
+after publication, such as `seen_at`. Reviewed counts attach only to reviewed
+import grants. The engine's switches (`COMMUNITY_CHAT_BADGES_*_ENABLED`) are
+all off by default.
 
 ## Admin Member progress
 

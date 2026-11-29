@@ -1,0 +1,153 @@
+"""Badge proposals: evidence that needs a second person before a grant is written.
+
+A proposal row (``kind="badge_proposal"``) moves ``proposed`` -> ``awarded`` or
+``skipped``. Approving writes the grant through ``grant_badge(source="approval")``.
+A skipped proposal never blocks a later grant, because the grant key differs.
+"""
+
+import hashlib
+from dataclasses import dataclass
+from datetime import date
+
+from django.db import transaction
+from django.utils import timezone
+
+from ..access import VolunteerError, community_id
+from ..models import VolunteerSourceReceipt
+from . import keys
+from .catalogue import definition
+from .eligibility import UNKNOWN_BADGE, ineligible_ids
+from .grants import (
+    BadgeGrantError, GrantResult, _lock_member, _validate, grant_badge,
+)
+
+APPROVER_ROLES = frozenset({"superuser", "admin", "committee"})
+DECISIONS = {"approve": keys.AWARDED, "skip": keys.SKIPPED}
+HELD = "held"
+OPEN = "open"
+
+
+@dataclass(frozen=True)
+class ProposalDecision:
+    outcome: str                # approved | skipped | already_decided | ineligible
+    proposal_key: str
+    grant: GrantResult | None = None
+
+
+def proposal_version(row):
+    """Opaque token for optimistic checks: changes whenever the row changes."""
+    stamp = f"{row.pk}:{row.status}:{row.updated_at.isoformat() if row.updated_at else ''}"
+    return hashlib.sha256(stamp.encode()).hexdigest()[:16]
+
+
+def propose_badge(user, badge_id, *, nominator=None, rule_id=None, evidence_ref, public_reason,
+                  awarded_on, dry_run=False) -> GrantResult:
+    """Write a ``proposed`` row unless the member holds the badge or has one open.
+
+    Returns ``created``, ``exists`` (``reason="held"`` or ``"open"``),
+    ``ineligible``, ``unknown_badge`` or ``dry_run``.
+    """
+    entry = definition(badge_id)
+    if entry is None:
+        return GrantResult("unknown_badge", keys.grant_key(user.pk, badge_id), UNKNOWN_BADGE)
+    if nominator is not None and nominator.pk == user.pk:
+        raise BadgeGrantError("self_nomination")
+    _validate(badge_id, source="approval", awarded_on=awarded_on, evidence_ref=evidence_ref,
+              public_reason=public_reason, public_url=None, rule_id=None, rule_version=None, extra=None)
+    if rule_id is not None and (not isinstance(rule_id, str) or not rule_id):
+        raise BadgeGrantError("invalid_rule_id")
+    reason = ineligible_ids([user.pk], staff_ok=entry["staff_ok"]).get(user.pk)
+    if reason is not None:
+        return GrantResult("ineligible", keys.grant_key(user.pk, badge_id), reason)
+    if dry_run:
+        return GrantResult("dry_run", keys.proposal_prefix(user.pk, badge_id))
+    scope = community_id()
+    with transaction.atomic():
+        if _lock_member(user) is None:
+            return GrantResult("ineligible", keys.grant_key(user.pk, badge_id), "inactive")
+        grant = VolunteerSourceReceipt.objects.filter(
+            community=scope, source_key=keys.grant_key(user.pk, badge_id), status=keys.AWARDED,
+        ).exists()
+        if grant:
+            return GrantResult("exists", keys.grant_key(user.pk, badge_id), HELD)
+        existing = list(VolunteerSourceReceipt.objects.filter(
+            community=scope, origin=keys.ORIGIN, kind=keys.PROPOSAL_KIND, actor_id=user.pk,
+            source_key__startswith=keys.proposal_prefix(user.pk, badge_id),
+        ).values_list("source_key", "status"))
+        open_key = next((key for key, status in existing if status == keys.PROPOSED), None)
+        if open_key is not None:
+            return GrantResult("exists", open_key, OPEN)
+        key = keys.proposal_key(user.pk, badge_id, len(existing) + 1)
+        metadata = dict(
+            badge_id=badge_id, public_reason=public_reason.strip(), evidence_ref=evidence_ref,
+            awarded_on=awarded_on.isoformat(), history=[],
+        )
+        if nominator is not None:
+            metadata["nominated_by"] = nominator.pk
+        if rule_id is not None:
+            metadata["rule_id"] = rule_id
+        VolunteerSourceReceipt.objects.create(
+            community=scope, source_key=key, origin=keys.ORIGIN, kind=keys.PROPOSAL_KIND, actor_id=user.pk,
+            status=keys.PROPOSED, metadata=metadata, occurred_at=timezone.now(),
+        )
+    return GrantResult("created", key)
+
+
+def _approver_role(approver):
+    from roo.permissions import mlai_admin_role
+
+    return mlai_admin_role(approver)
+
+
+def decide_proposal(proposal_id, approver, decision, *, version_token=None) -> ProposalDecision:
+    """Approve or skip one proposal. Raises ``VolunteerError`` for a refused decision.
+
+    The approver must hold an MLAI admin role and be neither the nominator nor
+    the member. Deciding the same way twice returns the earlier outcome. A
+    ``version_token`` from ``proposal_version()``, when given, must still match.
+    """
+    if decision not in DECISIONS:
+        raise VolunteerError("invalid_decision", 400)
+    if _approver_role(approver) not in APPROVER_ROLES:
+        raise VolunteerError("not_allowed", 403)
+    scope = community_id()
+    preview = VolunteerSourceReceipt.objects.filter(
+        community=scope, pk=proposal_id, origin=keys.ORIGIN, kind=keys.PROPOSAL_KIND,
+    ).select_related("actor").first()
+    if preview is None:
+        raise VolunteerError("proposal_not_found", 404)
+    member = preview.actor
+    if approver.pk in (member.pk, preview.metadata.get("nominated_by")):
+        raise VolunteerError("self_decision", 403)
+    with transaction.atomic():
+        _lock_member(member)
+        row = VolunteerSourceReceipt.objects.select_for_update().get(pk=preview.pk)
+        target = DECISIONS[decision]
+        if row.status != keys.PROPOSED:
+            outcome = "approved" if row.status == keys.AWARDED else "skipped"
+            if row.status == target:
+                return ProposalDecision(outcome, row.source_key)
+            return ProposalDecision("already_decided", row.source_key)
+        if version_token is not None and version_token != proposal_version(row):
+            raise VolunteerError("stale_proposal", 409)
+        metadata = dict(row.metadata)
+        grant = None
+        if decision == "approve":
+            extra = {"approved_by": approver.pk}
+            if metadata.get("nominated_by") is not None:
+                extra["nominated_by"] = metadata["nominated_by"]
+            grant = grant_badge(
+                member, metadata["badge_id"], source="approval",
+                awarded_on=date.fromisoformat(metadata["awarded_on"]), evidence_ref=metadata["evidence_ref"],
+                public_reason=metadata["public_reason"], proposal_key=row.source_key, actor=approver, extra=extra,
+            )
+            if grant.status in ("ineligible", "unknown_badge"):
+                return ProposalDecision("ineligible", row.source_key, grant)
+        metadata["history"] = [*metadata.get("history", []),
+                               dict(decision=decision, actor_id=approver.pk, at=timezone.now().isoformat())]
+        if decision == "approve":
+            metadata["approved_by"] = approver.pk
+        row.status = target
+        row.metadata = metadata
+        row.save(update_fields=["status", "metadata", "updated_at"])
+    return ProposalDecision("approved" if decision == "approve" else "skipped", row.source_key, grant)

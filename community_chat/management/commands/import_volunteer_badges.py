@@ -11,6 +11,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from community_chat.volunteer.access import community_id, require_capability
+from community_chat.volunteer.badges.keys import REVOKED, identity_metadata, is_engine_row
 from community_chat.volunteer.models import VolunteerMemberState, VolunteerSourceReceipt
 from community_chat.volunteer.policy import MELBOURNE
 from community_chat.volunteer.profile_progression import (
@@ -64,12 +65,23 @@ class Command(BaseCommand):
 
         audit = dict(reviewer_id=reviewer.pk, evidence_sha256=digest)
         creates = []
+        skipped = dict(engine=0, revoked=0)
 
         def prepare(uid, source_key, kind, status, metadata):
             existing = VolunteerSourceReceipt.objects.filter(community=scope, source_key=source_key).first()
             if existing:
-                if (existing.actor_id != uid or existing.origin != BADGE_ORIGIN or existing.kind != kind
-                        or existing.status != status or (kind == BADGE_KIND and existing.metadata != metadata)):
+                if existing.actor_id != uid or existing.origin != BADGE_ORIGIN or existing.kind != kind:
+                    raise CommandError(f"Review required for existing receipt {source_key}")
+                if kind == BADGE_KIND and is_engine_row(existing.metadata):
+                    # The badge engine already granted it; the engine row stands.
+                    skipped["engine"] += 1
+                    return False
+                if kind == BADGE_KIND and existing.status == REVOKED:
+                    skipped["revoked"] += 1
+                    return False
+                if existing.status != status or (kind == BADGE_KIND and identity_metadata(
+                    existing.metadata, keep_awarded_on="awarded_on" in metadata,
+                ) != metadata):
                     raise CommandError(f"Review required for existing receipt {source_key}")
                 return False
             creates.append(VolunteerSourceReceipt(
@@ -119,5 +131,6 @@ class Command(BaseCommand):
             VolunteerSourceReceipt.objects.bulk_create(creates)
         self.stdout.write(json.dumps(dict(
             profiles_new=profiles_new, profiles_existing=len(members) - profiles_new,
-            new=badges_new, existing=len(seen) - badges_new, applied=options["apply"],
+            new=badges_new, existing=len(seen) - badges_new - skipped["engine"] - skipped["revoked"],
+            skipped_engine=skipped["engine"], skipped_revoked=skipped["revoked"], applied=options["apply"],
         )))
