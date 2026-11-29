@@ -127,10 +127,6 @@ def opening_microroo(user, state):
     return state.historical_microroo
 
 
-def has_opening_entries(user):
-    return opening_entries(user).exists()
-
-
 def _later_credits(user, state):
     """Earned rows after the member's cut-off that no Volunteer record holds yet."""
     from roo.models import Ledger
@@ -232,7 +228,7 @@ def record_wallet_credit(ledger):
         return None
     from .models import VolunteerRecognition
     from .policy import roo
-    from .services import award_milestones, lock_member, state_for
+    from .services import lock_member, state_for
 
     user = lock_member(ledger.user)
     existing = VolunteerRecognition.objects.filter(ledger=ledger).first()
@@ -241,7 +237,7 @@ def record_wallet_credit(ledger):
     state_for(user, before_ledger=ledger)
     amount = ledger_amount(ledger)
     key = hashlib.sha256(f"roo-ledger:{ledger.pk}".encode()).hexdigest()
-    record, created = VolunteerRecognition.objects.get_or_create(
+    record, _ = VolunteerRecognition.objects.get_or_create(
         community=community_id(),
         user=user,
         outcome_key=key,
@@ -275,20 +271,23 @@ def record_wallet_credit(ledger):
             ],
         ),
     )
-    if created:
-        award_milestones(user, record, new_contribution=False)
     return record
 
 
 def store_level(state, total):
-    """Keep the member's level and the highest level reached on their state row."""
-    from .policy import VERSION, progress
+    """Keep the member's v6 level and the highest v6 level reached on their state row.
+
+    A row stored under another policy (the retired seven-level ladder) starts
+    its high-water mark again, so v5 and v6 numbers never mix.
+    """
+    from . import ladder
 
     if not one_record_enabled() or total is None:
         return
-    level = progress(total)["current_level"]["level"]
-    highest = max(level, state.highest_level or 0)
-    if (state.level, state.highest_level, state.level_policy) == (level, highest, VERSION):
+    level = ladder.level_for(total)
+    prior = state.highest_level if state.level_policy == ladder.VERSION else None
+    highest = max(level, prior or 0)
+    if (state.level, state.highest_level, state.level_policy) == (level, highest, ladder.VERSION):
         return
-    state.level, state.highest_level, state.level_policy = level, highest, VERSION
+    state.level, state.highest_level, state.level_policy = level, highest, ladder.VERSION
     state.save(update_fields=("level", "highest_level", "level_policy", "updated_at"))

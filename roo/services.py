@@ -967,18 +967,19 @@ class PointsService:
         reference_id: str,
         description: str,
         actor_id: str,
-        level_bonus: bool = False,
         reference_type: str | None = None,
     ) -> Tuple[Ledger, bool]:
-        """Credit exact Volunteer Roo, keeping milestone bonuses wallet-only.
+        """Credit exact Volunteer Roo.
 
         The caller records canonical recognition and holds its member lock.
-        Existing gross lifetime semantics stay unchanged for ordinary awards;
-        bonuses neither buy credits nor inflate committee eligibility.
+        Level-up bonuses are retired: existing ``VOLUNTEER_LEVEL_BONUS`` rows
+        are read-only history and no new one is ever written.
         """
         if isinstance(delta_microroo, bool) or not isinstance(delta_microroo, int) or delta_microroo <= 0:
             raise ValueError("Award must be positive integer microroo")
-        reference_type = reference_type or ("VOLUNTEER_LEVEL_BONUS" if level_bonus else "VOLUNTEER_CONTRIBUTION")
+        if reference_type == "VOLUNTEER_LEVEL_BONUS":
+            raise ValueError("level_bonus_retired")
+        reference_type = reference_type or "VOLUNTEER_CONTRIBUTION"
         account, _ = PointsAccount.objects.get_or_create(user=user)
         account = PointsAccount.objects.select_for_update().get(pk=account.pk)
         PointsService._ensure_microroo_account(account)
@@ -989,8 +990,7 @@ class PointsService:
         ledger = Ledger.objects.create(user=user, delta=PointsService.microroo_to_legacy_whole(delta_microroo), delta_microroo=delta_microroo, kind="EARN", source="MANUAL", reference_type=reference_type, reference_id=reference_id, description=description, created_by_slack_id=actor_id, idempotency_key=idempotency_key)
         account.balance_microroo += delta_microroo
         account.earned_balance_microroo += delta_microroo
-        if not level_bonus:
-            account.lifetime_earned_microroo += delta_microroo
+        account.lifetime_earned_microroo += delta_microroo
         PointsService._sync_legacy_account(account)
         account.save()
         return ledger, True

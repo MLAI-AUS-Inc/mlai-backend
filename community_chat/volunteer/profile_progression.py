@@ -44,13 +44,33 @@ def public_evidence_url(value):
     return None
 
 
+PUBLIC_POSITION_KEYS = (
+    "policy", "level", "rank", "next_level", "points_to_next_level", "next_rank", "points_to_next_rank", "progress",
+)
+
+
 def public_position(total):
     position = ladder.position(total)
     if position is None:
         return None
-    return {key: position[key] for key in (
-        "policy", "level", "rank", "next_level", "points_to_next_level", "next_rank", "points_to_next_rank", "progress",
-    )}
+    return {key: position[key] for key in PUBLIC_POSITION_KEYS}
+
+
+def journey_position(total):
+    """Private v6 window for the member's own journey; never a 201-level list.
+
+    The public position plus the member's frame, which stays private unless
+    they share it, and the total needed for the next level.
+    """
+    position = ladder.position(total)
+    if position is None:
+        return None
+    following = position["next_level"]
+    return {
+        **{key: position[key] for key in PUBLIC_POSITION_KEYS},
+        "frame": position["frame"],
+        "next_level_threshold_roo": None if following is None else str(ladder.threshold(following)),
+    }
 
 
 def _badge(key, reason, grant, count):

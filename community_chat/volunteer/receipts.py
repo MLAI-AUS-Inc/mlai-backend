@@ -25,10 +25,10 @@ from .access import (
 )
 from .evidence import source_is_invalidated
 from .models import VolunteerAttendance, VolunteerRecognition, VolunteerSourceReceipt
-from .policy import MELBOURNE, VERSION, microroo, roo
+from .policy import ACTIONS_VERSION, MELBOURNE, microroo, roo
 from .services import (
     active_policy,
-    award_milestones,
+    after_contribution,
     decision,
     enforce_cap,
     enforce_source_classification,
@@ -443,7 +443,7 @@ def _mirror_monthly_receipt(receipt, user):
             source=receipt.source,
             policy_snapshot={
                 **action,
-                "version": VERSION,
+                "version": ACTIONS_VERSION,
                 "reward_roo": roo(ledger.delta_microroo),
                 "reward_max_roo": roo(ledger.delta_microroo),
             },
@@ -474,7 +474,7 @@ def _mirror_monthly_receipt(receipt, user):
         record.source = receipt.source
         record.policy_snapshot = {
             **action,
-            "version": VERSION,
+            "version": ACTIONS_VERSION,
             "reward_roo": roo(ledger.delta_microroo),
             "reward_max_roo": roo(ledger.delta_microroo),
         }
@@ -495,7 +495,7 @@ def _mirror_monthly_receipt(receipt, user):
         record.save()
     receipt.recognition, receipt.status, receipt.error = record, "processed", ""
     receipt.save(update_fields=("recognition", "status", "error", "updated_at"))
-    award_milestones(user, record, new_contribution=new_contribution)
+    after_contribution(user, record, new_contribution=new_contribution)
     return receipt
 
 
@@ -631,7 +631,7 @@ def award_legacy_intro(user, slack_user_id, channel_id):
             outcome_key=outcome_key(action, source, ledger.created_at),
             source=source,
             occurred_at=ledger.created_at,
-            policy_snapshot={**action, "version": VERSION},
+            policy_snapshot={**action, "version": ACTIONS_VERSION},
             status="approved",
             reward_microroo=ledger.delta_microroo,
             ledger=ledger,
@@ -639,7 +639,7 @@ def award_legacy_intro(user, slack_user_id, channel_id):
             review_history=[review],
         )
     from .credits import one_record_enabled
-    award_milestones(user, record, new_contribution=not one_record_enabled())
+    after_contribution(user, record, new_contribution=not one_record_enabled())
     return awarded, PointsService.get_balance(user)["balance"]
 
 

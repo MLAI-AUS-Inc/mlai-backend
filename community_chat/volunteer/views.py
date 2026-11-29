@@ -28,7 +28,9 @@ from .access import (
     require_capability,
 )
 from .credits import one_record_enabled
+from . import ladder
 from .models import (
+    LEGACY_LEVEL_BONUS_KEYS,
     VolunteerAttendance,
     VolunteerMilestone,
     VolunteerOpportunity,
@@ -36,7 +38,7 @@ from .models import (
     VolunteerRecognition,
     VolunteerSourceReceipt,
 )
-from .policy import VERSION, levels, microroo, roo
+from .policy import microroo, roo
 from .point_history import contribution_rows, wallet_page
 from .serializers import (
     AttendanceInput,
@@ -57,7 +59,6 @@ from .serializers import (
 )
 from .services import (
     active_policy,
-    award_milestones,
     decision,
     journey,
     lock_member,
@@ -106,7 +107,7 @@ def standalone_bonuses(viewer):
         user=viewer,
         ledger__isnull=False,
         recognition__isnull=True,
-        level_key__in=[level["key"] for level in levels()[1:]],
+        level_key__in=LEGACY_LEVEL_BONUS_KEYS,
     ).select_related("user", "ledger")
 
 
@@ -168,7 +169,7 @@ def contribution_detail(record_id, viewer, *, manage=False):
         community=community_id(),
         ledger__isnull=False,
         recognition__isnull=True,
-        level_key__in=[level["key"] for level in levels()[1:]],
+        level_key__in=LEGACY_LEVEL_BONUS_KEYS,
     ).select_related("user", "ledger")
     if not manage:
         bonuses = bonuses.filter(user=viewer)
@@ -233,8 +234,11 @@ class PolicyView(VolunteerView):
     def get(self, request):
         return Response(
             dict(
-                version=VERSION, levels=levels(), actions=list(active_policy().values())
-            )
+                version=ladder.VERSION,
+                ladder=ladder.catalogue(),
+                actions=list(active_policy().values()),
+            ),
+            headers={"Cache-Control": "private, max-age=3600"},
         )
 
 

@@ -1043,12 +1043,6 @@
       "expiry": "2027-02-28"
     },
     {
-      "name": "COMMUNITY_CHAT_VOLUNTEER_BONUSES_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
       "name": "COMMUNITY_CHAT_VOLUNTEER_BOOST_REWARDS_ENABLED",
       "default": "false",
       "owner": "platform",

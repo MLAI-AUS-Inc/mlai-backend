@@ -701,7 +701,7 @@ jobs:
           community_chat.roo_avatar.tests_api \
           community_chat.tests.test_volunteer_policy \
           community_chat.tests.test_volunteer \
-          community_chat.tests.test_volunteer_backfill \
+          community_chat.tests.test_volunteer_legacy_bonus_history \
           community_chat.tests.test_arcade \
           crm.tests.test_arcade_prize_database \
           community_chat.tests.test_volunteer_one_record \
@@ -1073,7 +1073,6 @@ jobs:
           community_chat.tests.test_onboarding.MemberOnboardingConcurrencyTests \
           integrations.tests_coworking_handoff.CoworkingConsentConcurrencyTests \
           integrations.tests_public_bridge_consent.PublicBridgeConsentConcurrencyTests \
-          community_chat.tests.test_volunteer_backfill.HistoricalBonusBackfillTests \
           community_chat.roo_avatar.tests_api.RooAvatarConcurrencyTests \
           community_chat.tests.test_volunteer_concurrency \
           roo.tests_api.FirstChannelPostAwardConcurrencyTests \
