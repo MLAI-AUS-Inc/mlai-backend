@@ -308,7 +308,7 @@ jobs:
       run: python scripts/test_without_database.py mentoring.tests.test_calendar_sync_unit mentoring.tests.test_calendar_protection_unit mentoring.tests.test_instant_scheduling_unit mentoring.tests.test_instant_booking_unit mentoring.tests.test_personal_google_unit community_chat.tests.test_mentoring_calendar_views_unit community_chat.tests.test_mentoring_booking_views_unit
 
     - name: Test mentoring booking, points, scheduling, and administration without a database
-      run: python scripts/test_without_database.py mentoring.tests.test_scheduling_unit mentoring.tests.test_dst_unit mentoring.tests.test_google_unit mentoring.tests.test_service_unit mentoring.tests.test_followup_unit mentoring.tests.test_admin_unit mentoring.tests.test_invite_email_unit mentoring.tests.test_feedback_unit community_chat.tests.test_mentoring_views_unit community_chat.tests.test_mentoring_admin_views_unit
+      run: python scripts/test_without_database.py mentoring.tests.test_scheduling_unit mentoring.tests.test_dst_unit mentoring.tests.test_google_unit mentoring.tests.test_service_unit mentoring.tests.test_followup_unit mentoring.tests.test_admin_unit mentoring.tests.test_invite_email_unit mentoring.tests.test_feedback_unit community_chat.tests.test_mentoring_views_unit community_chat.tests.test_mentoring_admin_views_unit mentoring.tests.test_introductions_unit
 
     - name: Check migrations are committed
       run: python manage.py makemigrations --check --dry-run
@@ -1051,8 +1051,11 @@ jobs:
           integrations.tests_message_sync_member_budgets \
           --verbosity 2
 
+    - name: Install FFmpeg for mentor video integration
+      run: command -v ffmpeg && command -v ffprobe || (sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg)
+
     - name: Run mentoring PostgreSQL booking and ledger tests
-      run: python manage.py test mentoring.tests.test_booking_database mentoring.tests.test_instant_booking_database mentoring.tests.test_calendar_sync_database --verbosity 2
+      run: python manage.py test mentoring.tests.test_booking_database mentoring.tests.test_instant_booking_database mentoring.tests.test_calendar_sync_database mentoring.tests.test_introductions_database mentoring.tests.test_directory_stats_database --verbosity 2
 
     - name: Run meeting-room PostgreSQL tests
       run: python manage.py test roo.tests_meeting_rooms --verbosity 2
@@ -1492,6 +1495,10 @@ jobs:
         XERO_OAUTH_SCOPES: ${{ vars.XERO_OAUTH_SCOPES || '' }}
         ROO_SIM_PATIENT_KEY: ${{ secrets.ROO_SIM_PATIENT_KEY }}
         ROO_API_KEY: ${{ secrets.ROO_API_KEY }}
+        MENTOR_INTRODUCTIONS_ENABLED: ${{ vars.MENTOR_INTRODUCTIONS_ENABLED || 'false' }}
+        MENTOR_INTRO_OWNER_IDS: ${{ vars.MENTOR_INTRO_OWNER_IDS || '' }}
+        MENTOR_INTRO_VIEWER_IDS: ${{ vars.MENTOR_INTRO_VIEWER_IDS || '' }}
+        MENTOR_INTRO_WORKER_DRAIN: ${{ vars.MENTOR_INTRO_WORKER_DRAIN || 'false' }}
         ROO_POINTS_LEVEL_UP_ENABLED: ${{ vars.ROO_POINTS_LEVEL_UP_ENABLED || 'false' }}
         ROO_POINTS_NATIVE_ACTIVE_FROM: ${{ vars.ROO_POINTS_NATIVE_ACTIVE_FROM || '' }}
         ROO_MANUAL_TIME_ENABLED: ${{ vars.ROO_MANUAL_TIME_ENABLED || 'false' }}

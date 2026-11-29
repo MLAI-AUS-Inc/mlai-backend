@@ -85,7 +85,16 @@ def _parse_day(value, name):
 
 class MentorListView(MentoringBaseView):
     def get(self, request):
-        return Response({'mentors': MentoringService.list_mentors(request.user)})
+        from mentoring import introduction_service as intros
+        mentors = MentoringService.list_mentors(request.user)
+        result = {'mentors': mentors}
+        if intros.enabled(request.user):
+            rows = intros.visible(request.user).filter(mentor_id__in=[m['id'] for m in mentors])
+            intros_by_id = {row.mentor_id: intros.public_summary(row.published) for row in rows}
+            result['introductions_enabled'] = True
+            for mentor in mentors:
+                mentor['introduction'] = intros_by_id.get(mentor['id'])
+        return Response(result)
 
 
 @method_decorator(transaction.non_atomic_requests, name='dispatch')
