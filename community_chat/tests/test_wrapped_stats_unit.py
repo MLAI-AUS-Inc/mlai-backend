@@ -139,15 +139,16 @@ class SheetTest(SimpleTestCase):
         self.assertEqual(standing([5], 5), "")
 
 
-def roster_person(number, *activity, ranks=(None, None), badges=None):
+def roster_person(number, *activity, ranks=(None, None), badges=None, published=True):
     person = Person(number, {number, number + 100}, str(UUID(int=number)), f"Member {number}", ranks=ranks)
     person.activity.extend(activity)
     person.badge_collection = badges
+    person.published = published
     return person
 
 
 class WrappedPeopleTest(SimpleTestCase):
-    def run_export(self, people, **kwargs):
+    def run_export(self, people, visibility=None, **kwargs):
         ledger = {
             1: credit(reference_type="TASK_SUBMISSION"),
             2: credit(description="Weekly committee points remuneration"),
@@ -160,16 +161,20 @@ class WrappedPeopleTest(SimpleTestCase):
                  p.account_id: (p.name, "account") for p in chosen}), \
              patch.object(data, "_ledger_facts", return_value=(ledger, {}, {4: 25})), \
              patch.object(data, "_event_check_ins", return_value={(1, "evt"): date(2026, 6, 2)}), \
-             patch.object(data, "_mentoring", return_value=({(1, "s1")}, set())):
+             patch.object(data, "_mentoring", return_value=({(1, "s1")}, set())), \
+             patch.object(data, "_badge_visibility", return_value=visibility or {}):
             result = data.wrapped_people(2026, NOW, **kwargs)
         return result, load
 
     def test_committee_year_reduces_activity_to_counts(self):
         badges = [
-            dict(name="Camera Goblin", awarded_on=date(2026, 11, 2), recorded_on=date(2026, 11, 20)),
-            dict(name="Folding Chair Union", awarded_on=None, recorded_on=date(2026, 11, 21)),
-            dict(name="Old News", awarded_on=date(2025, 6, 1), recorded_on=date(2026, 11, 20)),
+            dict(id="a", name="Camera Goblin", awarded_on=date(2026, 11, 2), recorded_on=date(2026, 11, 20)),
+            dict(id="b", name="Folding Chair Union", awarded_on=None, recorded_on=date(2026, 11, 21)),
+            dict(id="c", name="Old News", awarded_on=date(2025, 6, 1), recorded_on=date(2026, 11, 20)),
+            dict(id="d", name="Topped Up the Pouch", awarded_on=date(2026, 11, 25), recorded_on=date(2026, 11, 25)),
         ]
+        member = str(UUID(int=1))
+        visibility = {(member, "a"): True, (member, "b"): True, (member, "c"): True, (member, "d"): False}
         committee = roster_person(
             1,
             Activity(date(2026, 2, 3), "roo", "1", 12 * ROO),
@@ -181,7 +186,7 @@ class WrappedPeopleTest(SimpleTestCase):
             ranks=(25_000_000, 12_000_000), badges=badges,
         )
         other = roster_person(2, Activity(date(2026, 2, 3), "roo", "1", ROO))
-        (people, selection), load = self.run_export([committee, other])
+        (people, selection), load = self.run_export([committee, other], visibility)
         start, end_at = load.call_args.args[0], load.call_args.args[2]
         self.assertEqual(start, date(2026, 1, 1))
         self.assertEqual(end_at, NOW)
@@ -195,6 +200,29 @@ class WrappedPeopleTest(SimpleTestCase):
         self.assertEqual((person.level, person.levels_climbed), (2, 1))
         self.assertTrue(person.rank)
         self.assertEqual(selection, dict(unknown_profile_ids=[], without_qualifying_record=[]))
+
+    def test_busiest_month_ignores_paid_points_and_hidden_badges(self):
+        person = roster_person(
+            1,
+            *(Activity(date(2026, 1, day), "roo", "2", 100 * ROO) for day in (5, 12, 19, 26)),
+            *(Activity(date(2026, 3, day), "roo", "1", ROO) for day in (2, 9)),
+            Activity(date(2026, 5, 1), "badge", "hidden"),
+            Activity(date(2026, 5, 2), "badge", "hidden"),
+            Activity(date(2026, 5, 3), "badge", "hidden"),
+            badges=[dict(id="hidden", name="Dear Investors", awarded_on=date(2026, 5, 1),
+                         recorded_on=date(2026, 5, 1))],
+        )
+        (people, _), _ = self.run_export([person], {(str(UUID(int=1)), "hidden"): False})
+        [wrapped] = people
+        rows = parse(sheet(people)["csv"])
+        self.assertEqual(dict(zip(rows[0], rows[1]))["Busiest month"], "March")
+        self.assertEqual((wrapped.badges, wrapped.latest_badge), (0, ""))
+
+    def test_unpublished_members_show_no_badges(self):
+        person = roster_person(1, badges=[dict(id="a", name="Camera Goblin", awarded_on=date(2026, 11, 2),
+                                               recorded_on=date(2026, 11, 2))], published=False)
+        (people, _), _ = self.run_export([person], {(str(UUID(int=1)), "a"): True})
+        self.assertEqual((people[0].badges, people[0].latest_badge), (None, ""))
 
     def test_year_window_closes_at_the_end_of_a_finished_year(self):
         start, end_at = data.year_bounds(2026, datetime(2027, 2, 1, tzinfo=timezone.utc))

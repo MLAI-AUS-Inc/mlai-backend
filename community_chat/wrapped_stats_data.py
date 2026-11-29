@@ -21,9 +21,11 @@ from roo.models import Ledger, PointsAdmin, PointsRequest
 from .admin_member_progress_data import load_people, local_day, midnight
 from .onboarding_models import CommunityMemberProfile
 from .volunteer.access import community_id
+from .volunteer.badges.member import visible_to_others
 from .volunteer.ladder import level_for, rank_for
-from .volunteer.models import VolunteerRecognition
-from .wrapped_stats import FALLBACK_NAME, WrappedPerson, is_monthly_update, points_bucket
+from .volunteer.models import VolunteerRecognition, VolunteerSourceReceipt
+from .volunteer.profile_progression import BADGE_KIND, BADGE_ORIGIN, BADGE_STATUS
+from .wrapped_stats import EARNED, FALLBACK_NAME, WrappedPerson, is_monthly_update, points_bucket
 
 SCOPES = ("committee", "members", "all")
 CHUNK = 500
@@ -58,20 +60,13 @@ def member_account_ids(profile_ids):
     return set(found.values()), sorted(set(map(str, profile_ids)) - set(found))
 
 
-def _committee_roster_names():
-    # The President-supplied 2026 committee names, keyed by account email.
-    from roo.management.commands.sync_committee_points_admins import COMMITTEE
-
-    return {email.lower(): name for name, email in COMMITTEE}
-
-
 def _clean(*parts):
     return " ".join(" ".join(part or "" for part in parts).split())
 
 
 def preferred_names(people, overrides):
     """Return {account_id: (name, source)}: an admin override, the member's own
-    MLAI Chat profile name, the committee roster name, then the account name."""
+    MLAI Chat profile name, then the account name."""
     owners = {person.account_id: person for person in people}
     accounts = {uid: person for person in people for uid in person.source_ids}
     chat_names = {}
@@ -80,24 +75,16 @@ def preferred_names(people, overrides):
     ).values_list("user_id", "first_name", "last_name"):
         if _clean(first, last):
             chat_names[uid] = _clean(first, last)
-    roster = _committee_roster_names()
-    roster_names = {}
-    for uid, email in get_user_model().objects.filter(pk__in=list(accounts)).values_list("pk", "email"):
-        if (email or "").lower() in roster:
-            roster_names[uid] = roster[email.lower()]
 
     names = {}
     for owner_id, person in owners.items():
         ordered = [owner_id, *sorted(person.source_ids - {owner_id})]
         override = _clean(overrides.get(person.id, ""))
         chat = next((chat_names[uid] for uid in ordered if uid in chat_names), "")
-        listed = next((roster_names[uid] for uid in ordered if uid in roster_names), "")
         if override:
             names[owner_id] = (override, "override")
         elif chat:
             names[owner_id] = (chat, "chat_profile")
-        elif listed:
-            names[owner_id] = (listed, "committee_roster")
         elif person.name != FALLBACK_NAME:
             names[owner_id] = (person.name, "account")
         else:
@@ -162,15 +149,34 @@ def _mentoring(selected, start, end_at):
     return given, received
 
 
-def _badges(person, year):
-    if person.badge_collection is None:
-        return None, ""
+def _badge_visibility(people):
+    """{(person id, badge id): whether other members see it}; hidden on any linked account hides it."""
+    owners = {uid: person for person in people for uid in person.source_ids}
+    visible = {}
+    for chunk in _chunks(owners):
+        for actor_id, metadata in VolunteerSourceReceipt.objects.filter(
+            community=community_id(), origin=BADGE_ORIGIN, kind=BADGE_KIND, status=BADGE_STATUS,
+            actor_id__in=chunk,
+        ).values_list("actor_id", "metadata"):
+            if not isinstance(metadata, dict) or not isinstance(metadata.get("badge_id"), str):
+                continue
+            key = (owners[actor_id].id, metadata["badge_id"])
+            shown = visible_to_others(metadata["badge_id"], metadata.get("member_visibility"))
+            visible[key] = visible.get(key, True) and shown
+    return visible
+
+
+def _badges(person, year, visibility):
+    """Badges other members can see, awarded (or, undated, recorded) in ``year``."""
+    if person.badge_collection is None or not person.published:
+        return None, "", set()
     dated = [
-        (badge["awarded_on"] or badge["recorded_on"], badge["name"])
+        (badge["awarded_on"] or badge["recorded_on"], badge["name"], badge["id"])
         for badge in person.badge_collection
-        if (badge["awarded_on"] or badge["recorded_on"]).year == year
+        if visibility.get((person.id, badge["id"]), False)
+        and (badge["awarded_on"] or badge["recorded_on"]).year == year
     ]
-    return len(dated), max(dated)[1] if dated else ""
+    return len(dated), max(dated)[1] if dated else "", {key for _, _, key in dated}
 
 
 def _ranks(person):
@@ -203,10 +209,11 @@ def wrapped_people(year, now, *, scope="committee", member_ids=(), overrides=Non
     people = load_people(start, start, end_at, include_regions=False)
     chosen, uncovered = _select(people, scope, account_ids)
     names = preferred_names(chosen, overrides or {})
-    selected = []
+    visibility = _badge_visibility(chosen)
+    selected, shown_badges = [], {}
     for person in chosen:
         name, source = names[person.account_id]
-        badges, latest = _badges(person, year)
+        badges, latest, shown_badges[person.account_id] = _badges(person, year, visibility)
         level, rank, climbed = _ranks(person)
         selected.append((person, WrappedPerson(
             id=person.id, name=name, name_source=source, badges=badges, latest_badge=latest,
@@ -219,18 +226,23 @@ def wrapped_people(year, now, *, scope="committee", member_ids=(), overrides=Non
         for item in person.activity:
             if not start <= item.day <= local_day(end_at):
                 continue
-            if item.kind in ("roo", "check_in", "booking", "badge"):
-                wrapped.active_days.append(item.day)
             if item.kind == "check_in":
                 wrapped.volunteer_check_ins += 1
+                wrapped.active_days.append(item.day)
             elif item.kind == "booking":
                 wrapped.coworking_days += 1
+                wrapped.active_days.append(item.day)
+            elif item.kind == "badge":
+                if item.identity in shown_badges[person.account_id]:
+                    wrapped.active_days.append(item.day)
             elif item.kind == "roo":
                 pk = int(item.identity)
                 row = rows.get(pk, {})
                 bucket, volunteering = points_bucket(row, actions.get(pk))
                 wrapped.add_credit(item.amount, bucket, volunteering, minutes.get(pk))
                 wrapped.monthly_updates += is_monthly_update(row)
+                if bucket == EARNED:
+                    wrapped.active_days.append(item.day)
 
     by_account = {person.account_id: wrapped for person, wrapped in selected}
     for (account_id, _), day in _event_check_ins(selected, start, end_at).items():
