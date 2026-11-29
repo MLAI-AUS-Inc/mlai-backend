@@ -2048,6 +2048,12 @@
       "expiry": "2027-05-31"
     },
     {
+      "name": "COMMUNITY_CHAT_BADGES_NOMINATIONS_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-05-31"
+    },
+    {
       "name": "COMMUNITY_CHAT_VOLUNTEER_ATTENDANCE_AUTO_SYNC_ENABLED",
       "default": "false",
       "owner": "platform",

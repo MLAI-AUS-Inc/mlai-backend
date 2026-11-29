@@ -773,6 +773,7 @@ jobs:
           community_chat.tests.test_badge_rule_founder_startup_details_confirmed \
           community_chat.tests.test_badge_auto_plus_capture \
           community_chat.tests.test_badge_member_api \
+          community_chat.tests.test_badge_nominations \
           community_chat.tests.test_badge_backfill \
           community_chat.tests.test_volunteer_events \
           community_chat.tests.test_intro_award_handoff \

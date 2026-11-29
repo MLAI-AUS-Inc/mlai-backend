@@ -25,6 +25,8 @@ APPROVER_ROLES = frozenset({"superuser", "admin", "committee"})
 DECISIONS = {"approve": keys.AWARDED, "skip": keys.SKIPPED}
 HELD = "held"
 OPEN = "open"
+NOTE_LIMIT = 500
+IDEMPOTENCY_LIMIT = 100
 
 
 @dataclass(frozen=True)
@@ -41,11 +43,14 @@ def proposal_version(row):
 
 
 def propose_badge(user, badge_id, *, nominator=None, rule_id=None, evidence_ref, public_reason,
-                  awarded_on, dry_run=False, extra=None) -> GrantResult:
+                  awarded_on, dry_run=False, extra=None, nomination=None) -> GrantResult:
     """Write a ``proposed`` row unless the member holds the badge or has one open.
 
     ``extra`` takes the backfill's audit keys (``evidence_sha256``,
     ``reviewer_id``), so a batch revoke can find the batch's open proposals.
+    ``nomination`` (``{"note", "key"}``, committee nominations only) stores the
+    nominator's own words as the admin-only ``nomination_note`` and the
+    request's idempotency key as ``nomination_key``; neither is ever public.
 
     Returns ``created``, ``exists`` (``reason="held"`` or ``"open"``),
     ``ineligible``, ``unknown_badge`` or ``dry_run``.
@@ -89,6 +94,9 @@ def propose_badge(user, badge_id, *, nominator=None, rule_id=None, evidence_ref,
         )
         if nominator is not None:
             metadata["nominated_by"] = nominator.pk
+        if nomination is not None:
+            metadata["nomination_note"] = str(nomination["note"])[:NOTE_LIMIT]
+            metadata["nomination_key"] = str(nomination["key"])[:IDEMPOTENCY_LIMIT]
         if rule_id is not None:
             metadata["rule_id"] = rule_id
         metadata.update(audit)
@@ -157,3 +165,46 @@ def decide_proposal(proposal_id, approver, decision, *, version_token=None) -> P
         row.metadata = metadata
         row.save(update_fields=["status", "metadata", "updated_at"])
     return ProposalDecision("approved" if decision == "approve" else "skipped", row.source_key, grant)
+
+
+def nominate(nominator, member, badge_id, *, note, idempotency_key) -> GrantResult:
+    """A committee nomination for a Confirm badge (B14, plan 4.10).
+
+    The nominator must hold an MLAI admin role (superuser, admin or
+    committee) and cannot nominate themself; the badge must be a ``confirm``
+    badge. The public reason is the catalogue template, never the note. A
+    redelivered request (same ``idempotency_key`` on the open proposal)
+    returns ``created`` again with the same key. Raises ``VolunteerError``
+    with the refusal code.
+    """
+    from .rules.base import MELBOURNE, reason_for
+
+    if _approver_role(nominator) not in APPROVER_ROLES:
+        raise VolunteerError("not_permitted", 403)
+    if nominator.pk == member.pk:
+        raise VolunteerError("self_nomination_forbidden", 403)
+    entry = definition(badge_id) if isinstance(badge_id, str) else None
+    if entry is None:
+        raise VolunteerError("unknown_badge", 404)
+    if entry["mode"] != "confirm":
+        raise VolunteerError("not_confirm_badge", 409)
+    note = " ".join(str(note or "").split()) if isinstance(note, str) else ""
+    if not 3 <= len(note) <= NOTE_LIMIT:
+        raise VolunteerError("invalid_reason")
+    if not isinstance(idempotency_key, str) or not 8 <= len(idempotency_key) <= IDEMPOTENCY_LIMIT:
+        raise VolunteerError("invalid_idempotency_key")
+    replay = VolunteerSourceReceipt.objects.filter(
+        community=community_id(), origin=keys.ORIGIN, kind=keys.PROPOSAL_KIND, actor_id=member.pk,
+        source_key__startswith=keys.proposal_prefix(member.pk, badge_id), metadata__nomination_key=idempotency_key,
+    ).values_list("source_key", flat=True).first()
+    if replay is not None:
+        return GrantResult("created", replay, "replay")
+    digest = hashlib.sha256(idempotency_key.encode()).hexdigest()[:24]
+    result = propose_badge(
+        member, badge_id, nominator=nominator, evidence_ref=f"slack.nomination:{digest}",
+        public_reason=reason_for(badge_id), awarded_on=timezone.localdate(timezone=MELBOURNE),
+        nomination={"note": note, "key": idempotency_key},
+    )
+    if result.status in ("ineligible", "unknown_badge"):
+        raise VolunteerError("ineligible", 409)
+    return result

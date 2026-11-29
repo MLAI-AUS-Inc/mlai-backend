@@ -129,7 +129,8 @@ def list_proposals(viewer, status: str | None = "proposed") -> dict:
             "nominator_role": "Committee" if nominated_by is not None else None,
             "evidence_url": (_frontend("admin/member-progress", member=person["profile_id"])
                              if person["profile_id"] else None),
-            "reason": str(metadata.get("public_reason") or "")[:1000] or None,
+            # Admin-only: a committee nomination shows the nominator's own words.
+            "reason": str(metadata.get("nomination_note") or metadata.get("public_reason") or "")[:1000] or None,
             "proposed_at": row.occurred_at.isoformat() if row.occurred_at else None,
             "awarded_on": metadata.get("awarded_on") if isinstance(metadata.get("awarded_on"), str) else None,
             "version": proposal_version(row),

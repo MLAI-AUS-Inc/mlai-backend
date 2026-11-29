@@ -13,6 +13,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from core.authentication import CustomJWTAuthentication
+from core.permissions import HasStrictRooApiKey
 from community_chat.authentication import CommunityChatAccountAuthentication
 from community_chat.models import CommunityChatDevice
 from community_chat.throttles import CommunityChatScopedThrottle
@@ -852,6 +853,41 @@ class BadgesNextView(MemberBadgeView):
         from .badges import member
 
         return Response(member.next_badges(request.user), headers={"Cache-Control": "private, no-store"})
+
+
+class BadgeNominationView(APIView):
+    """Roo's ``@Roo badge @person <badge id> for <reason>`` (B14). The strict Roo key only, never a session."""
+
+    authentication_classes = ()
+    permission_classes = (HasStrictRooApiKey,)
+    throttle_classes = (CommunityChatScopedThrottle,)
+    community_chat_throttle_scope = "community_chat_home"
+
+    def post(self, request):
+        from .badges.proposals import nominate
+        from .badges.slack_accounts import account_for_slack_id
+
+        if not getattr(settings, "COMMUNITY_CHAT_BADGES_NOMINATIONS_ENABLED", False):
+            return Response({"error": "badges_disabled"}, status=503)
+        body = request.data if isinstance(request.data, dict) else {}
+        nominator = account_for_slack_id(body.get("nominator_slack_user_id"))
+        if nominator is None:
+            return Response({"error": "nominator_not_found"}, status=404)
+        member = account_for_slack_id(body.get("member_slack_user_id"))
+        if member is None:
+            return Response({"error": "member_not_found"}, status=404)
+        try:
+            result = nominate(nominator, member, body.get("badge_id"), note=body.get("reason"),
+                              idempotency_key=body.get("idempotency_key"))
+        except VolunteerError as exc:
+            return Response({"error": exc.code}, status=exc.status)
+        if result.status == "exists":
+            return Response({"outcome": "exists"})
+        proposal_id = VolunteerSourceReceipt.objects.filter(
+            community=community_id(), source_key=result.key,
+        ).values_list("pk", flat=True).first()
+        return Response({"outcome": "proposed", "proposal_id": str(proposal_id) if proposal_id else None},
+                        status=200 if result.reason == "replay" else 201)
 
 
 class ReceiptView(APIView):

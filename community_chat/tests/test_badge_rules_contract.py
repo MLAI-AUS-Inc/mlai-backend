@@ -140,7 +140,7 @@ class RegistryContractTests(SimpleTestCase):
         for badge_id in ("startup.add", "articles.page", "security.scan", "pulse.first"):
             entry = definition(badge_id)
             self.assertEqual((entry["track"], entry["private"], entry["audience"]), ("Founder journey", True, "founder"))
-        self.assertEqual(len(badge_catalogue()), 103)
+        self.assertEqual(len(badge_catalogue()), 106)   # 50 + 56 (B6, B10, B10a, B14)
 
     def test_rewards_rows_map_to_their_own_category(self):
         from community_chat.admin_member_progress_data import badge_category

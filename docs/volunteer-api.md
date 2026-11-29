@@ -585,6 +585,28 @@ for the signed-in member's own rows only (404 `badges_disabled` unless
   mentors, volunteer badges only for members in the volunteer programme. Staff
   and other members who can't earn automatic badges get an empty list.
 
+**Confirm-badge nominations.** The eight Confirm badges (`event.lead`,
+`event.speak`, `community.connect`, `content.teach`, `build.finalist`,
+`community.welcome`, `event.suggest`, `studio.apply`; catalogue `mode:
+"confirm"`, no rule) are earned only through a nomination and a second
+person's approval. Roo's `@Roo badge @person <badge id> for <reason>` calls
+`POST /api/v1/community-chat/volunteer/internal/badge-nominations/` with the
+strict Roo key (`X-API-Key: ROO_API_KEY`) and `{nominator_slack_user_id,
+member_slack_user_id, badge_id, reason, idempotency_key}`. Slack ids resolve to
+active accounts through the account's `slack_id`, an active points-admin row,
+or a verified identity link (never an email). The nominator needs an MLAI
+admin role (superuser, admin or committee). Answers: 201 `{outcome:
+"proposed", proposal_id}` (200 for a redelivered `idempotency_key`), 200
+`{outcome: "exists"}` when the member holds the badge or has an open proposal,
+or `{error}`: `not_permitted`, `nominator_not_found`, `member_not_found`,
+`self_nomination_forbidden`, `unknown_badge`, `not_confirm_badge`,
+`invalid_reason` (3 to 500 characters), `invalid_idempotency_key`,
+`ineligible`, `badges_disabled` (503 unless
+`COMMUNITY_CHAT_BADGES_NOMINATIONS_ENABLED` is on, off by default). The reason
+is stored only as the proposal's admin-only `nomination_note` (Badge proposals
+shows it); the public reason is the catalogue template. The nominator cannot
+decide their own nomination.
+
 **Daily badge report delivery.** Once the report is built, the daily job writes
 one `roo.StaffDigestDelivery` row per recipient (key
 `staff-digest:badges:{user_id}:{local_date}`; `skipped` with
