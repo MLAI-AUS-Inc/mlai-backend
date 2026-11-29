@@ -17,6 +17,8 @@ Company facts, editorial policy, generated articles and history remain company-o
 
 ## Contract
 
+If PostgreSQL aborts the authorization transaction due to a deadlock or serialization conflict, the authorization endpoint returns HTTP 503 with `code=CONNECTION_SERVICE_TRANSIENT`, `allowed=false` and `retryable=true`. A retry performs the full consent check again.
+
 Every repository request, saved run, child run, token request, callback and repository-derived config update carries `website_connection_id` and `connection_generation`. `repository_id` verifies GitHub's immutable identity. `connection_target_id` identifies a verified target for publishing; when omitted the selected default must be verified. Worker retry `generation` is a separate counter.
 
 `GET /api/content-factory/connections/authorize` accepts that tuple, `domain`, `github_repo`, and `action=read|scan|config_write|preview|setup|publish|merge|cleanup`. It uses existing internal API-key authentication. Missing, stale, revoked, cross-company and mismatched repository authority returns a stable 409 error. No legacy OAuth fallback overrides denial. A successful check is not a lease: workers recheck immediately before each external mutation. The backend serializes its writes with lifecycle changes using organization/connection row locks.
