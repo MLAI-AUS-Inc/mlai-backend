@@ -2,6 +2,7 @@
 
 import hashlib
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import timedelta
 from threading import Barrier
 from unittest.mock import Mock, patch
@@ -22,7 +23,11 @@ from .website_models import WebsiteConnectionOperation as Operation
 from .website_prepare import advance_prepare
 
 
-@override_settings(MY_STARTUP_STAFF_CONSOLE_ENABLED=True)
+@override_settings(
+    MY_STARTUP_STAFF_CONSOLE_ENABLED=True,
+    CONTENT_FACTORY_URL="https://worker.example.test",
+    CONTENT_FACTORY_API_KEY="example-service-test-key",
+)
 class StaffSetupRecoveryTests(TransactionTestCase):
     def setUp(self):
         cache.clear()
@@ -231,19 +236,8 @@ class StaffSetupRecoveryTests(TransactionTestCase):
         self.assertEqual(ContentFactoryRun.objects.filter(organization=self.org).count(), 1)
         self.assertEqual(self.action()[1]["receipt"]["state"], "review")
 
-    @override_settings(
-        CONTENT_FACTORY_URL="https://worker.example.test", CONTENT_FACTORY_API_KEY="example-service-test-key"
-    )
-    def test_original_founder_view_posts_only_private_resume_and_records_accepted_receipt(self):
-        self.attest()
-        worker_response = Mock(status_code=202, content=b"accepted")
-        marker = {"version": 1, "evidence_sha256": self.proof["evidence_sha256"]}
-        worker_response.json.return_value = {
-            "status": "queued",
-            "workflow": "article_system_setup",
-            "run_id": self.runid,
-            "staff_setup_recovery_v1": marker,
-        }
+    @contextmanager
+    def worker(self, worker_response):
         with patch(
             "content_factory.website_connections.read_repository_native_target",
             return_value={
@@ -256,6 +250,19 @@ class StaffSetupRecoveryTests(TransactionTestCase):
         ) as source, patch.object(recovery, "fetch_evidence", return_value=self.proof), patch(
             "content_factory.vibe_marketing_views.http_client.post", return_value=worker_response
         ) as send:
+            yield source, send
+
+    def test_original_founder_view_posts_only_private_resume_and_records_accepted_receipt(self):
+        self.attest()
+        worker_response = Mock(status_code=202, content=b"accepted")
+        marker = {"version": 1, "evidence_sha256": self.proof["evidence_sha256"]}
+        worker_response.json.return_value = {
+            "status": "queued",
+            "workflow": "article_system_setup",
+            "run_id": self.runid,
+            "staff_setup_recovery_v1": marker,
+        }
+        with self.worker(worker_response) as (source, send):
             response = self.action()
         self.assertEqual(response[1]["status"], "done", response)
         self.assertEqual(source.call_args.args[1], self.sha)
@@ -270,6 +277,69 @@ class StaffSetupRecoveryTests(TransactionTestCase):
         self.run.refresh_from_db()
         self.assertEqual(self.run.run_request["operation_attempt"], 2)
         self.assertEqual(self.run.run_request["roo_points_cost"], 17)
+
+    def test_old_worker_does_not_acknowledge_or_requeue(self):
+        self.attest()
+        response = Mock(status_code=404, content=b"missing", text="Not Found")
+        response.json.return_value = {"detail": "Not Found"}
+        with self.worker(response) as (_, send):
+            refusal = self.action()[1]
+            self.assertEqual(
+                (refusal["status"], refusal["reason"], refusal["receipt"]["state"]),
+                ("refused", "setup_recovery_refused", "refused"),
+            )
+            self.assertEqual(self.action()[1], refusal)
+            self.assertEqual(send.call_count, 1)
+        self.parent.refresh_from_db()
+        self.assertEqual((self.parent.state, self.parent.next_attempt_at), ("needs_attention", None))
+        self.run.refresh_from_db()
+        self.assertEqual(self.run.status, "failed")
+
+    def test_unverified_success_stays_pending(self):
+        self.attest()
+        response = Mock(status_code=200, content=b"unverified")
+        response.json.return_value = {
+            "status": "queued",
+            "run_id": self.runid,
+            recovery.CLAIM: {"version": True, "evidence_sha256": "d" * 64},
+        }
+        with self.worker(response) as (_, send):
+            self.assertEqual(self.action()[1]["status"], "pending")
+            self.assertEqual(self.action()[1]["status"], "pending")
+            self.assertEqual(send.call_count, 1)
+        self.run.refresh_from_db()
+        self.assertEqual(self.run.status, "failed")
+
+    def test_changed_original_attempt_cannot_be_reused(self):
+        self.attest()
+        response = Mock()
+
+        def raced(run):
+            self.workflow.state = "running"
+            self.workflow.payload["attempt"] = 2
+            self.workflow.save(update_fields=["state", "payload"])
+            return self.proof
+
+        with self.worker(response) as (_, send), patch.object(recovery, "fetch_evidence", side_effect=raced):
+            self.assertEqual(self.action()[1]["status"], "refused")
+            send.assert_not_called()
+        self.workflow.refresh_from_db()
+        self.assertEqual(self.workflow.payload["attempt"], 2)
+
+    def test_owner_cannot_turn_generic_action_into_private_recovery(self):
+        from .vibe_marketing_views import _call_content_factory_run_action
+
+        response = Mock(status_code=200, content=b"normal")
+        response.json.return_value = {"status": "queued"}
+        with patch("content_factory.vibe_marketing_views.http_client.post", return_value=response) as send:
+            _call_content_factory_run_action(
+                run_id=self.runid,
+                workflow=self.run.workflow,
+                action="cancel",
+                payload={recovery.CLAIM: {"version": 1, "evidence_sha256": "d" * 64}},
+            )
+        self.assertEqual(send.call_args.args, (f"https://worker.example.test/api/runs/{self.runid}/cancel",))
+        self.assertNotIn(recovery.CLAIM, send.call_args.kwargs["json"])
 
     def test_unknown_response_becomes_visible_hold_and_late_confirmed_child_completes(self):
         self.attest()
