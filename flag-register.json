@@ -1612,6 +1612,12 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "MENTOR_INTRODUCTIONS_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
       "name": "MENTOR_INVITE_EMAIL_ENABLED",
       "default": "false",
       "owner": "platform",

@@ -8,7 +8,7 @@ Great: {{ url_happy }}
 
 {{ date_long }}, {{ time_range }} Melbourne time · {{ place }}
 
-You can add a comment on the next page. Only the MLAI team sees your answer.
+You can add a comment on the next page. Only MLAI staff see individual answers. The mentor directory shows an average after three founders rate completed sessions.
 Session didn't happen? {{ url_no_show }}
 
 You're getting this because you booked a mentoring session in MLAI Chat.

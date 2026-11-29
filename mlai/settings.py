@@ -764,6 +764,9 @@ MEETING_ROOM_BOOKING_ENABLED = _env_is_true(
 )
 # Vibe Mentoring pilot. Off by default; see docs/mentoring.md.
 MENTOR_BOOKING_ENABLED = _env_is_true('MENTOR_BOOKING_ENABLED', False)
+MENTOR_INTRODUCTIONS_ENABLED = _env_is_true('MENTOR_INTRODUCTIONS_ENABLED', False)
+MENTOR_INTRO_OWNER_IDS = os.environ.get('MENTOR_INTRO_OWNER_IDS', '')
+MENTOR_INTRO_VIEWER_IDS = os.environ.get('MENTOR_INTRO_VIEWER_IDS', '')
 # Independent admission flag: existing request clients never charge implicitly.
 MENTOR_INSTANT_BOOKING_ENABLED = _env_is_true('MENTOR_INSTANT_BOOKING_ENABLED', False)
 # Mentoring admin emails mentor invites (system_email, Resend) instead of only
