@@ -76,6 +76,10 @@ class ModelLedSetupRegistrationTests(TestCase):
         worker = self.client.get(self.url, {"domain": self.org.domain, "github_repo": self.site.github_repo},
                                  HTTP_X_API_KEY="fixture-service")
         self.assertEqual(worker.data["publish_targets"], [row.contract])
+        with patch("content_factory.website_connections.verify_repository_native_target"):
+            same_verified_target = {**self.payload, "publish_targets": worker.data["publish_targets"]}
+            self.assertIn(self._put(same_verified_target).status_code, (200, 201))
+            self.assertEqual(self.site.operations.filter(action="deployment-verify").count(), 1)
 
     def test_forged_worker_promotion_wrong_merge_tree_and_revoked_review_are_refused(self):
         forged = deepcopy(self.payload)
