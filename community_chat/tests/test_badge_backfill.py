@@ -174,9 +174,9 @@ class DryRunTests(BackfillTestCase):
         self.assertEqual(writes(queries.captured_queries), [])
         result = {row["rule_id"]: row for row in json.loads(out.getvalue())["rules"]}
         self.assertEqual(result[INTRO.id], dict(rule_id=INTRO.id, version=INTRO.version, observed=5,
-                                               required=14, shortfall=9, backfill_only=False))
+                                               required=14, shortfall=9, backfill_only=False, source_status="backend"))
         self.assertEqual(result[HISTORY.id], dict(rule_id=HISTORY.id, version=HISTORY.version, observed=0,
-                                                 required=0, shortfall=0, backfill_only=True))
+                                                 required=0, shortfall=0, backfill_only=True, source_status="backfill_only"))
         with self.assertRaisesMessage(CommandError, "unknown_rules"):
             call_command("badge_shadow_status", "--rules", "chat.missing", stdout=StringIO())
 

@@ -312,7 +312,7 @@ class RelayFactTests(TestCase):
         midnight = daily.start_of_local_day(self.now)
         morning = midnight.replace(hour=8)
         second_room = str(uuid4())
-        health = dict(community=COMMUNITY, channel_id=ROOM, public_from=self.binding["public_from"],
+        health = dict(community=COMMUNITY, channel_id=ROOM, channel_type="stream", public_from=self.binding["public_from"],
                       caught_up_through=midnight.isoformat())
         self.assertEqual(APIClient().post(HEALTH, health, format="json").status_code, 403)
         for body, expected in [
@@ -338,6 +338,11 @@ class RelayFactTests(TestCase):
             for delivery in ({**health, "channel_id": second_room}, late):
                 self.assertEqual(self.client.post(HEALTH, delivery, format="json").status_code, 200)
             self.assertEqual(rule.shadow_source_status(midnight), "ready")
+            forum = next(item for item in chat.RULES if item.badge == "chat.forum")
+            self.assertEqual(forum.shadow_source_status(midnight), "unconfigured")
+            self.assertEqual(backfill.shadow_status([forum], now=morning)[0]["source_status"], "unconfigured")
+            with self.settings(COMMUNITY_CHAT_BADGE_RELAY_CHANNELS={ROOM: {**self.binding, "channel_type": "forum"}}):
+                self.assertEqual(self.client.post(HEALTH, health, format="json").status_code, 202)
             self.assertEqual(daily.run_badge_daily(now=morning + timedelta(minutes=5))["digest"], "already_built")
             report.refresh_from_db()
             self.assertEqual((report.payload["shadow_completed"], report.payload["shadow_waiting"]),

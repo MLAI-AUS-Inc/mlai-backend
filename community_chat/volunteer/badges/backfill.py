@@ -101,8 +101,15 @@ def shadow_status(rules, *, now):
     result = []
     for rule in rules:
         required = 0 if rule.backfill_only else SHADOW_DAYS
+        source_check = getattr(rule, "shadow_source_status", None)
+        if source_check:
+            from .state import start_of_local_day
+            source_status = source_check(start_of_local_day(now))
+        else:
+            source_status = "backfill_only" if rule.backfill_only else "backend"
         result.append(dict(rule_id=rule.id, version=rule.version, observed=counts[rule.id], required=required,
-                           shortfall=max(0, required-counts[rule.id]), backfill_only=rule.backfill_only))
+                           shortfall=max(0, required - counts[rule.id]), backfill_only=rule.backfill_only,
+                           source_status=source_status))
     return result
 
 

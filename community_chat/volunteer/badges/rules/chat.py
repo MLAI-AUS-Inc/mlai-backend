@@ -10,7 +10,7 @@ from .base import Hit, Reversal, Source, SourceRule, keyset, local_date, page, r
 
 
 class ChatRule(SourceRule):
-    version = 2  # Shadow review requires collector drain watermarks for every enrolled public scope.
+    version = 3  # Shadow review requires a typed collector watermark for each eligible public room.
 
     def __init__(self, rule_id, badge):
         self.id = f"chat.{rule_id}"

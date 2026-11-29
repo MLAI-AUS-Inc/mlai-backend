@@ -29,6 +29,7 @@ KINDS = {
 RELAY_SIGNED = {"huddle_join", "huddle_leave", "huddle_end", "channel_join"}
 HEX = re.compile(r"[0-9a-f]{64}\Z")
 OBJECT_ID = re.compile(r"[A-Za-z0-9_-]{1,100}\Z")
+CHANNEL_TYPES = {"stream", "forum", "workflow"}
 FIELDS = {"community", "event_id", "kind", "action", "channel_id", "subject_id", "occurred_at",
           "signer_pubkey", "actor_pubkey", "repo_coordinate", "update_id"}
 
@@ -121,9 +122,14 @@ def _lock_room(room, *, community=None):
 @transaction.atomic
 def record_health(payload):
     """Accept a successfully exhausted collector snapshot, including an empty one."""
-    if not isinstance(payload, dict) or set(payload) != {"community", "channel_id", "public_from", "caught_up_through"}:
+    if (not isinstance(payload, dict) or
+            set(payload) != {"community", "channel_id", "public_from", "caught_up_through", "channel_type"} or
+            not isinstance(payload["channel_type"], str) or payload["channel_type"] not in CHANNEL_TYPES):
         raise VolunteerError("invalid_relay_health")
-    room, _, epoch = _scope(payload)
+    room, binding, epoch = _scope(payload)
+    channel_type = payload["channel_type"]
+    if binding.get("channel_type", channel_type) != channel_type:
+        _unavailable()
     stated_epoch = occurrence(payload["public_from"])
     through = occurrence(payload["caught_up_through"])
     privacy = _lock_room(room)
@@ -133,9 +139,10 @@ def record_health(payload):
         community=community_id(), rule_id=f"relay.health.{room}",
         defaults={"rule_version": 1, "initialised_at": epoch},
     )
-    if health.initialised_at != epoch or health.cursor_at is None or health.cursor_at < through:
+    if health.initialised_at != epoch or health.cursor_at is None or health.cursor_at <= through:
         health.initialised_at, health.cursor_at, health.last_run_at = epoch, through, timezone.now()
-        health.save(update_fields=("initialised_at", "cursor_at", "last_run_at", "updated_at"))
+        health.cursor_pk = channel_type
+        health.save(update_fields=("initialised_at", "cursor_at", "cursor_pk", "last_run_at", "updated_at"))
     return "recorded"
 
 
@@ -152,13 +159,29 @@ def shadow_feed_status(badge, until):
                          audience_visibility=["public"]).values_list("pk", flat=True))
         scopes = {room: (binding, epoch) for room, (binding, epoch) in scopes.items()
                   if binding.get("update_id") in public_ids and _hex(binding.get("update_root"))}
+    kinds = {"chat.forum": {"forum"}, "chat.thread": {"stream", "workflow"},
+             "chat.channel": {"stream", "workflow"}, "chat.pulse": {"stream"}}.get(badge, CHANNEL_TYPES)
+    wanted = {f"relay.health.{room}": (binding, epoch) for room, (binding, epoch) in scopes.items()
+              if binding.get("channel_type") is None or binding["channel_type"] in kinds}
+    health = {key: (epoch, kind, at) for key, epoch, kind, at in BadgeRuleState.objects.filter(
+        community=community_id(), rule_id__in=wanted).values_list("rule_id", "initialised_at", "cursor_pk", "cursor_at")}
     yesterday = start_of_local_day(until - timedelta(microseconds=1))
-    if not scopes or any(epoch > yesterday for binding, epoch in scopes.values()):
+    eligible, waiting = False, False
+    for key, (binding, epoch) in wanted.items():
+        reported_epoch, reported_kind, through = health.get(key, (None, None, None))
+        known = reported_kind if reported_epoch == epoch and reported_kind in CHANNEL_TYPES else None
+        if known and known not in kinds:
+            continue
+        if epoch > yesterday:
+            continue
+        # A configured type can rule a scope out. Only a collector's typed
+        # observation can positively establish the room and its coverage.
+        eligible = True
+        if known is None or through is None or through < until:
+            waiting = True
+    if not eligible:
         return "unconfigured"
-    wanted = {f"relay.health.{room}": epoch for room, (_, epoch) in scopes.items()}
-    drained = dict(BadgeRuleState.objects.filter(community=community_id(), rule_id__in=wanted, cursor_at__gte=until)
-                   .values_list("rule_id", "initialised_at"))
-    return "ready" if drained == wanted else "waiting"
+    return "waiting" if waiting else "ready"
 
 
 def _withdraw(room, at, state):
