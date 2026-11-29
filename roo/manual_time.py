@@ -86,8 +86,43 @@ def submit(actor, recipient, data, *, direct=False):
     return row
 
 
+def _picked_badge(row, badge_id, actor):
+    """Validate an optional badge pick against this request's candidates; None when not picked.
+
+    Reject stale selections if approval badge grants have been switched off.
+    """
+    if badge_id is None:
+        return None
+    if not getattr(settings, "COMMUNITY_CHAT_BADGES_APPROVAL_GRANTS_ENABLED", False):
+        raise ManualTimeError("Badge selection is unavailable. Refresh this review.", 409)
+    if not isinstance(badge_id, str) or badge_id not in row.manual_time.get("badge_candidates", []):
+        raise ManualTimeError("Choose one of this request's badges.")
+    if actor.pk == row.native_recipient_id:
+        raise ManualTimeError("Ask another Points Admin to award your badge.", 403)
+    return badge_id
+
+
+def _grant_picked_badge(row, recipient, badge_id, actor):
+    from django.utils import timezone
+
+    from community_chat.volunteer.badges.catalogue import definition
+    from community_chat.volunteer.badges.grants import MELBOURNE, grant_badge
+
+    entry = definition(badge_id)
+    if entry is None:
+        return None
+    return grant_badge(
+        recipient, badge_id, source="approval",
+        awarded_on=timezone.localdate(timezone=MELBOURNE),
+        evidence_ref=f"roo.pointsrequest:{row.pk}",
+        public_reason=entry["criterion"].strip()[:280],
+        extra={"approved_by": actor.pk},
+    )
+
+
 @transaction.atomic
-def approve(actor, request_id, *, direct=False, slack_message=None):
+def approve(actor, request_id, *, direct=False, slack_message=None, badge_id=None):
+    """Approve a pending request. ``badge_id``, one of its ``badge_candidates``, also grants that badge."""
     require_admin(actor)
     row = PointsRequest.objects.select_for_update().filter(
         pk=request_id, manual_time_key__isnull=False,
@@ -103,6 +138,7 @@ def approve(actor, request_id, *, direct=False, slack_message=None):
         return row
     if row.status != "pending" or not row.native_recipient_id:
         raise ManualTimeError("This request is no longer pending.", 409)
+    badge_id = _picked_badge(row, badge_id, actor)
     accounts = {
         user.pk: user for user in User.objects.select_for_update()
         .filter(pk__in={actor.pk, row.native_recipient_id}).order_by("pk")
@@ -124,13 +160,17 @@ def approve(actor, request_id, *, direct=False, slack_message=None):
             allowance = PointsService.get_admin_allowance_status(admin.slack_user_id)
             if row.manual_time["amount_microroo"] > allowance.get("remaining_microroo", 0):
                 raise ManualTimeError("This award exceeds your remaining weekly allowance.", 409)
+    row.manual_time = {**row.manual_time, "approved_by_account_id": actor.pk}
+    row.save(update_fields=["manual_time"])
     approve_locked_request(row, recipient, admin_slack_id=actor.slack_id or None, admin=actor)
+    if badge_id is not None:
+        _grant_picked_badge(row, recipient, badge_id, actor)
     if recipient.slack_id:
         queue_slack(row, SLACK_RECEIPT)
     return row
 
 
-def request_dto(row, *, review=False):
+def request_dto(row, *, review=False, reviewer_id=None, slack_review=False):
     details = row.manual_time
     result = {
         "id": row.pk,
@@ -145,7 +185,18 @@ def request_dto(row, *, review=False):
     if review:
         result["note"] = details["note"]
         if row.status == "approved":
-            result["badge_candidates"] = details["badge_candidates"]
+            result["badge_candidates"] = details.get("badge_candidates", [])
+    can_pick = slack_review or (reviewer_id is not None and reviewer_id != row.native_recipient_id)
+    if (row.status == "pending" and can_pick
+            and getattr(settings, "COMMUNITY_CHAT_BADGES_APPROVAL_GRANTS_ENABLED", False)):
+        from community_chat.volunteer.badges.catalogue import definition
+
+        labels = {}
+        for badge_id in details.get("badge_candidates", []):
+            if entry := definition(badge_id):
+                labels[badge_id] = entry["name"]
+        result["badge_candidates"] = list(labels)
+        result["badge_candidate_labels"] = labels
     return result
 
 

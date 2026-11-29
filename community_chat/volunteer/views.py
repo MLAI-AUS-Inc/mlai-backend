@@ -13,6 +13,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from core.authentication import CustomJWTAuthentication
+from core.permissions import HasStrictRooApiKey
 from community_chat.authentication import CommunityChatAccountAuthentication
 from community_chat.models import CommunityChatDevice
 from community_chat.throttles import CommunityChatScopedThrottle
@@ -478,6 +479,8 @@ class DirectRecognitionView(VolunteerView):
         require_capability(request.user, "can_review")
         payload = validated(DirectInput, request)
         user = linked_member(payload.pop("member_id"))
+        if payload["action_key"] != "fix_bug" or payload.get("website_fix_merged") is not True:
+            payload.pop("website_fix_merged", None)
         if user.pk == request.user.pk:
             raise VolunteerError("self_approval_forbidden", 403)
         with transaction.atomic():
@@ -491,6 +494,8 @@ class DirectRecognitionView(VolunteerView):
                 )
                 if "reward_roo" in payload:
                     review["reward_roo"] = payload["reward_roo"]
+                if "website_fix_merged" in payload:
+                    review["website_fix_merged"] = payload["website_fix_merged"]
                 record, outcome = decision(record, request.user, review)
         return Response(
             dict(outcome=outcome, contribution=contribution_dto(record, request.user))
@@ -829,6 +834,110 @@ class ReconciliationView(VolunteerView):
         return Response(dict(outcome="reconciled", journey=journey(user)))
 
 
+class MemberBadgeView(VolunteerView):
+    """The caller's own badge rows (02 §10.1). 404 ``badges_disabled`` while the member switch is off."""
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        from .badges import member
+
+        if not member.enabled():
+            raise VolunteerError("badges_disabled", 404)
+
+
+class BadgesUnseenView(MemberBadgeView):
+    def get(self, request):
+        from .badges import member
+
+        return Response(member.unseen(request.user), headers={"Cache-Control": "private, no-store"})
+
+
+class BadgesAcknowledgeView(MemberBadgeView):
+    def post(self, request):
+        from .badges import member
+
+        body = request.data if isinstance(request.data, dict) else {}
+        return Response(member.acknowledge(request.user, body.get("keys"), body.get("catch_up", False)))
+
+
+class BadgeVisibilityView(MemberBadgeView):
+    def patch(self, request, badge_id):
+        from .badges import member
+
+        body = request.data if isinstance(request.data, dict) else {}
+        return Response(member.set_visibility(request.user, badge_id, body.get("visibility")))
+
+
+class BadgesNextView(MemberBadgeView):
+    def get(self, request):
+        from .badges import member
+
+        return Response(member.next_badges(request.user), headers={"Cache-Control": "private, no-store"})
+
+
+class BadgeNominationView(APIView):
+    """Roo's ``@Roo badge @person <badge id> for <reason>`` (B14). The strict Roo key only, never a session."""
+
+    authentication_classes = ()
+    permission_classes = (HasStrictRooApiKey,)
+    throttle_classes = (CommunityChatScopedThrottle,)
+    community_chat_throttle_scope = "community_chat_home"
+
+    def post(self, request):
+        from .badges.proposals import nominate, require_nominator
+        from .badges.slack_accounts import account_for_slack_id
+
+        if not getattr(settings, "COMMUNITY_CHAT_BADGES_NOMINATIONS_ENABLED", False):
+            return Response({"error": "badges_disabled"}, status=503)
+        body = request.data if isinstance(request.data, dict) else {}
+        nominator = account_for_slack_id(body.get("nominator_slack_user_id"))
+        if nominator is None:
+            return Response({"error": "nominator_not_found"}, status=404)
+        try:
+            require_nominator(nominator)
+            member = account_for_slack_id(body.get("member_slack_user_id"))
+            if member is None:
+                return Response({"error": "member_not_found"}, status=404)
+            result = nominate(nominator, member, body.get("badge_id"), note=body.get("reason"),
+                              idempotency_key=body.get("idempotency_key"))
+        except VolunteerError as exc:
+            return Response({"error": exc.code}, status=exc.status)
+        if result.status == "exists":
+            return Response({"outcome": "exists"})
+        proposal_id = VolunteerSourceReceipt.objects.filter(
+            community=community_id(), source_key=result.key,
+        ).values_list("pk", flat=True).first()
+        return Response({"outcome": "proposed", "proposal_id": str(proposal_id) if proposal_id else None},
+                        status=200 if result.reason == "replay" else 201)
+
+
+class BadgeProposalDecisionView(APIView):
+    """Roo's signed Approve or Skip from the daily report (B13). The strict Roo key only, never a session.
+
+    Roo has already checked the button; this checks it again, then re-checks
+    the clicker's account and role and that they are neither the member nor
+    the nominator, exactly as the admin app does. Refusals use Roo's codes.
+    """
+
+    authentication_classes = ()
+    permission_classes = (HasStrictRooApiKey,)
+    throttle_classes = (CommunityChatScopedThrottle,)
+    community_chat_throttle_scope = "community_chat_home"
+
+    def post(self, request, proposal_id):
+        from community_chat.admin_badges import BadgeAdminError
+
+        from .badges.actions import decide_from_slack
+
+        body = request.data if isinstance(request.data, dict) else {}
+        try:
+            result = decide_from_slack(proposal_id, slack_user_id=body.get("slack_user_id"),
+                                       decision=body.get("decision"), token=body.get("token"))
+        except BadgeAdminError as exc:
+            return Response({"error": exc.code}, status=exc.status)
+        return Response(result)
+
+
 class ReceiptView(APIView):
     """A separate service credential, never accepted as a member session."""
 
@@ -865,3 +974,55 @@ class ReceiptView(APIView):
                 outcome=receipt.error or receipt.status,
             )
         )
+
+
+class BadgeRelayFactView(APIView):
+    """Only the authenticated relay collector can record public structured facts."""
+    authentication_classes = ()
+    permission_classes = ()
+    # Each receipt represents one signed event. Rate limits for interactive
+    # sessions would prevent the collector from draining an offline backlog.
+    throttle_classes = ()
+    operation = "fact"
+
+    def post(self, request):
+        token = settings.COMMUNITY_CHAT_VOLUNTEER_RECEIPT_TOKEN
+        if not token or not hmac.compare_digest(request.headers.get("Authorization", ""), f"Bearer {token}"):
+            return Response({"error": "not_authorised"}, status=403)
+        from .badges import relay_facts
+        try:
+            if self.operation == "scope":
+                from .badges.relay_scopes import attest
+                outcome = attest(request.data)
+            elif self.operation == "directory":
+                from .badges.relay_directory import accept_directory
+                outcome = accept_directory(request.data)
+            elif self.operation == "health":
+                outcome = relay_facts.record_health(request.data)
+            elif self.operation == "withdraw":
+                relay_facts.withdraw(request.data)
+                outcome = "withdrawn"
+            else:
+                outcome = relay_facts.ingest(request.data)
+            return Response({"outcome": outcome})
+        except VolunteerError as exc:
+            if exc.code in ("source_unavailable", "member_unavailable"):
+                return Response({"outcome": "ignored", "reason": exc.code}, status=202)
+            return Response({"error": exc.code}, status=exc.status)
+
+
+class BadgeRelayDirectoryView(BadgeRelayFactView):
+    operation = "directory"
+
+
+class BadgeRelayScopeView(BadgeRelayFactView):
+    operation = "scope"
+
+
+class BadgeRelayWithdrawalView(BadgeRelayFactView):
+    operation = "withdraw"
+
+
+
+class BadgeRelayHealthView(BadgeRelayFactView):
+    operation = "health"

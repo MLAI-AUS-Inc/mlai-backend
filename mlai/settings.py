@@ -629,9 +629,45 @@ COMMUNITY_CHAT_MEMBER_PROGRESS_LOCATION_ACCOUNT_IDS = {
     for value in os.getenv('COMMUNITY_CHAT_MEMBER_PROGRESS_LOCATION_ACCOUNT_IDS', '').split(',')
     if value.strip().isdecimal()
 }
+# Badge engine (community_chat/volunteer/badges). Every switch is off by default.
+# DAILY runs the daily job and digest; AUTO_GRANT writes grants (off means the
+# "would have awarded" shadow mode); APPROVAL_GRANTS links badges to approvals.
+COMMUNITY_CHAT_BADGES_DAILY_ENABLED = _env_is_true('COMMUNITY_CHAT_BADGES_DAILY_ENABLED', False)
+COMMUNITY_CHAT_BADGES_AUTO_GRANT_ENABLED = _env_is_true('COMMUNITY_CHAT_BADGES_AUTO_GRANT_ENABLED', False)
+COMMUNITY_CHAT_BADGES_APPROVAL_GRANTS_ENABLED = _env_is_true('COMMUNITY_CHAT_BADGES_APPROVAL_GRANTS_ENABLED', False)
+# Auto+ capture (B10a): record a member-set photo time, hackathon team joins,
+# who confirmed a startup's details, and allow a signed-in Health Hack guess claim.
+COMMUNITY_CHAT_BADGES_AUTO_PLUS_ENABLED = _env_is_true('COMMUNITY_CHAT_BADGES_AUTO_PLUS_ENABLED', False)
+# Member badge endpoints (B11): unseen, acknowledge, visibility and Still to earn.
+COMMUNITY_CHAT_BADGES_MEMBER_API_ENABLED = _env_is_true('COMMUNITY_CHAT_BADGES_MEMBER_API_ENABLED', False)
+# Committee nominations for Confirm badges from Roo (B14).
+COMMUNITY_CHAT_BADGES_NOMINATIONS_ENABLED = _env_is_true('COMMUNITY_CHAT_BADGES_NOMINATIONS_ENABLED', False)
+# Signed Approve and Skip buttons in the daily badge report, decided through Roo (B13).
+# Off unless the secret (shared with Roo, at least 32 characters) is also set.
+COMMUNITY_CHAT_BADGES_SLACK_DECISIONS_ENABLED = _env_is_true('COMMUNITY_CHAT_BADGES_SLACK_DECISIONS_ENABLED', False)
+BADGE_ACTION_SIGNING_SECRET = os.getenv('BADGE_ACTION_SIGNING_SECRET', '')
+# Automatic event check-in capture, from this ISO date; the first-event Roo
+# reward is paid from the bridge only from ATTEND_REWARD_ACTIVE_FROM (empty: never).
+COMMUNITY_CHAT_VOLUNTEER_ATTENDANCE_AUTO_SYNC_ENABLED = _env_is_true(
+    'COMMUNITY_CHAT_VOLUNTEER_ATTENDANCE_AUTO_SYNC_ENABLED', False
+)
+COMMUNITY_CHAT_VOLUNTEER_ATTENDANCE_AUTO_SYNC_FROM = os.getenv('COMMUNITY_CHAT_VOLUNTEER_ATTENDANCE_AUTO_SYNC_FROM', '')
+COMMUNITY_CHAT_VOLUNTEER_ATTEND_REWARD_ACTIVE_FROM = os.getenv('COMMUNITY_CHAT_VOLUNTEER_ATTEND_REWARD_ACTIVE_FROM', '')
+# Account pks that always receive the daily badge report (the owner).
+BADGE_DIGEST_OWNER_ACCOUNT_IDS = {
+    value.strip()
+    for value in os.getenv('BADGE_DIGEST_OWNER_ACCOUNT_IDS', '').split(',')
+    if value.strip().isdecimal()
+}
 COMMUNITY_CHAT_VOLUNTEER_ACTIVE_FROM = os.getenv('COMMUNITY_CHAT_VOLUNTEER_ACTIVE_FROM', '')
 COMMUNITY_CHAT_VOLUNTEER_RECEIPT_TOKEN = os.getenv('COMMUNITY_CHAT_VOLUNTEER_RECEIPT_TOKEN', '')
 COMMUNITY_CHAT_VOLUNTEER_REVIEWER_ID = os.getenv('COMMUNITY_CHAT_VOLUNTEER_REVIEWER_ID') or None
+COMMUNITY_CHAT_BADGE_RELAY_CHANNELS = json.loads(os.getenv('COMMUNITY_CHAT_BADGE_RELAY_CHANNELS', '{}'))
+COMMUNITY_CHAT_BADGE_SLACK_ENABLED = _env_is_true('COMMUNITY_CHAT_BADGE_SLACK_ENABLED', False)
+COMMUNITY_CHAT_BADGE_SLACK_AUTO_JOIN = _env_is_true('COMMUNITY_CHAT_BADGE_SLACK_AUTO_JOIN', False)
+COMMUNITY_CHAT_BADGE_RELAY_TENANT = os.getenv('COMMUNITY_CHAT_BADGE_RELAY_TENANT', '').strip()
+COMMUNITY_CHAT_BADGE_RELAY_DISCOVERY_FROM = os.getenv('COMMUNITY_CHAT_BADGE_RELAY_DISCOVERY_FROM', '').strip()
+COMMUNITY_CHAT_BADGE_RELAY_PUBKEY = os.getenv('COMMUNITY_CHAT_BADGE_RELAY_PUBKEY', '').strip()
 COMMUNITY_CHAT_VOLUNTEER_CHANNELS = json.loads(os.getenv('COMMUNITY_CHAT_VOLUNTEER_CHANNELS', '{}'))
 COMMUNITY_CHAT_VOLUNTEER_LIKE_REACTIONS = json.loads(os.getenv('COMMUNITY_CHAT_VOLUNTEER_LIKE_REACTIONS', '[]'))
 # Handed to members in the reporter setup snippet. The tokenmaxer CLI appends
@@ -812,6 +848,7 @@ PASSWORD_RESET_DELIVERY_SECRET = os.getenv(
     SECRET_KEY,
 )
 
+HEALTH_HACK_BADGE_ELIGIBLE_FROM = os.getenv('HEALTH_HACK_BADGE_ELIGIBLE_FROM', '').strip()
 HEALTH_HACK_ACTIVE_CASE_ID = int(os.getenv('HEALTH_HACK_ACTIVE_CASE_ID', '1'))
 # Scoring truth is intentionally stored outside this public repository. The
 # configured file must use the ID,predicted_label,Usage contract validated by

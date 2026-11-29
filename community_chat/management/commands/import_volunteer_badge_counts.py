@@ -154,7 +154,9 @@ class Command(BaseCommand):
                     or grant.kind != BADGE_KIND or grant.status != BADGE_STATUS or not isinstance(grant.metadata, dict)
                     or grant.metadata.get("badge_id") != badge_id
                     or grant.metadata.get("evidence_sha256") != row["grant_evidence_sha256"]
-                    or grant.metadata.get("evidence_ref") != row["grant_evidence_ref"]):
+                    or grant.metadata.get("evidence_ref") != row["grant_evidence_ref"]
+                    # Counts attach only to reviewed-import grants; engine counts come from tier rows.
+                    or grant.metadata.get("source") is not None):
                 raise CommandError("A reviewed badge grant is missing, withdrawn or changed")
             if existing is None:
                 creates.append(VolunteerSourceReceipt(

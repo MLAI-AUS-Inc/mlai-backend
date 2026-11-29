@@ -270,6 +270,78 @@ class VolunteerConcurrencyTests(TransactionTestCase):
             PointsService.get_available_microroo(self.member), microroo("18")
         )
 
+    @override_settings(COMMUNITY_CHAT_BADGES_APPROVAL_GRANTS_ENABLED=True)
+    def test_concurrent_approvals_for_one_member_give_one_badge_grant(self):
+        from community_chat.volunteer.models import VolunteerSourceReceipt
+
+        second_event = VolunteerOpportunity.objects.get(pk=self.event.pk)
+        second_event.pk, second_event.event_id = None, "race-event-2"
+        second_event.source = {**self.event.source, "thread_root_id": "race-root-2", "source_id": "race-event-2"}
+        second_event.save(force_insert=True)
+        records = [
+            request_recognition(self.member, dict(
+                self.payload(f"badge-request-{index}"), opportunity_id=str(event.pk),
+            ))[0]
+            for index, event in enumerate((self.event, second_event))
+        ]
+
+        def approver(record):
+            def approve(user, reviewer):
+                local = VolunteerRecognition.objects.get(pk=record.pk)
+                return decision(local, reviewer, dict(
+                    decision="approve", reward_roo="6", note="Thanks for the event help.",
+                    version=local.version, idempotency_key=f"badge-decision-{record.pk}",
+                ))[0].pk
+            return approve
+
+        self.race(approver(records[0]), approver(records[1]))
+        grants = VolunteerSourceReceipt.objects.filter(
+            origin="volunteer_badges", kind="badge_grant", actor=self.member,
+        )
+        self.assertEqual(grants.count(), 1)
+        self.assertEqual(grants.get().status, "awarded")
+        self.assertIn(grants.get().recognition_id, {record.pk for record in records})
+
+    @override_settings(
+        COMMUNITY_CHAT_BADGES_APPROVAL_GRANTS_ENABLED=True,
+        COMMUNITY_CHAT_BADGES_AUTO_GRANT_ENABLED=True,
+        COMMUNITY_CHAT_VOLUNTEER_ATTENDANCE_AUTO_SYNC_FROM="2020-01-01",
+    )
+    def test_approval_racing_a_daily_grant_gives_both_badges_once(self):
+        from community_chat.volunteer.badges import daily
+        from community_chat.volunteer.badges.rules import REGISTRY
+        from community_chat.volunteer.badges.state import start_of_local_day
+        from community_chat.volunteer.models import BadgeRuleState, VolunteerSourceReceipt
+
+        rule = REGISTRY["events.first_checkin"]
+        # Today's fixture arrived after midnight. The next morning's live scan
+        # includes it, even though the check-in itself happened yesterday.
+        now = start_of_local_day(timezone.now()) + timedelta(days=1, hours=7)
+        BadgeRuleState.objects.create(
+            community="volunteer-concurrency-tests", rule_id=rule.id, rule_version=rule.version,
+            initialised_at=now, cursor_at=now - timedelta(days=3), live_from=now - timedelta(days=3),
+        )
+        record = request_recognition(self.member, self.payload("badge-race-daily"))[0]
+
+        def approve(user, reviewer):
+            local = VolunteerRecognition.objects.get(pk=record.pk)
+            return decision(local, reviewer, dict(
+                decision="approve", reward_roo="6", note="Thanks for the event help.",
+                version=local.version, idempotency_key=f"badge-daily-race-{record.pk}",
+            ))[0].status
+
+        def daily_grant(user, reviewer):
+            tally = daily._Tally()
+            daily.run_rule(rule, now=now, until=start_of_local_day(now), auto_grant=True, tally=tally)
+            return dict(tally.counts)
+
+        results = self.race(approve, daily_grant)
+        self.assertEqual(results, ["approved", {"created": 1}])
+        grants = VolunteerSourceReceipt.objects.filter(
+            origin="volunteer_badges", kind="badge_grant", actor=self.member, status="awarded",
+        )
+        self.assertEqual(sorted(grants.values_list("metadata__badge_id", flat=True)), ["event.crew", "hello.attend"])
+
     def test_two_startups_are_paid_once_each_but_share_monthly_ranking_cap(self):
         from founder_tools.models import VibeRaisingCompany, VibeRaisingProfile
         from organizations.models import Organization

@@ -133,7 +133,7 @@ class AdminGateTests(SimpleTestCase):
         device, role = admin_gate()
         with device, role, patch(
             "community_chat.admin_access.mlai_admin_role", return_value="admin",
-        ), patch("community_chat.admin_access.PointsAdmin.objects.filter") as committee:
+        ), patch("community_chat.admin_access.CommitteePortfolioMembership.objects.filter") as committee:
             committee.return_value.exists.return_value = False
             response = self.call(AdminAccessView, signed_in(pk=123))
         self.assertEqual(response.data, {"is_admin": True, "sections": ["team", "member_progress"]})

@@ -34,6 +34,7 @@ from .models import (
 from .purchase_tax import inclusive_gst_snapshot, validate_gst_payment
 from .services import (
     PointsService, PointsPurchaseService, CoworkingService, CoworkingBatchBookingError,
+    HistoricalCoworkingBookingError,
     BoostPostAdmissionService, BoostPostPayloadConflictError, InvalidBoostPostError,
     TaskService, RewardsService, record_volunteer_credit,
 )
@@ -63,7 +64,6 @@ from core.slack_founder_links import (
 )
 from core.permissions import (
     HasAPIKey,
-    HasIsolatedRooApiKey,
     HasRooApiKey,
     HasStrictRooApiKey,
 )
@@ -2352,26 +2352,11 @@ class CoworkingViewSet(viewsets.ViewSet):
             )
 
         user = PointsService.get_user_by_slack_id(slack_user_id)
-        office_manager_authorized = (
-            HasIsolatedRooApiKey().has_permission(request, self)
-        )
 
         try:
             booking = CoworkingBooking.objects.get(id=booking_id)
         except CoworkingBooking.DoesNotExist:
             return Response({'error': 'Booking not found'}, status=status.HTTP_404_NOT_FOUND)
-
-        # Standard coworking cancellation retains its existing service
-        # contract. Cancelling a historical Office Manager booking still requires
-        # Roo's isolated credential to preserve its financial trust boundary.
-        if (
-            booking.booking_source == 'office_manager'
-            and not office_manager_authorized
-        ):
-            return Response(
-                {'error': 'Office Manager cancellation requires Roo authorization'},
-                status=status.HTTP_403_FORBIDDEN,
-            )
 
         # Check ownership (unless admin)
         if booking.user != user and not is_points_admin(slack_user_id):
@@ -2381,7 +2366,6 @@ class CoworkingViewSet(viewsets.ViewSet):
             booking, refunded = CoworkingService.cancel(
                 str(booking.id),
                 slack_user_id,
-                office_manager_authorized=office_manager_authorized,
             )
             return Response({
                 'booking': CoworkingBookingSerializer(booking).data,
@@ -2391,6 +2375,11 @@ class CoworkingViewSet(viewsets.ViewSet):
                     getattr(booking, '_already_cancelled', False)
                 ),
             })
+        except HistoricalCoworkingBookingError as e:
+            return Response(
+                {'error': e.message, 'code': e.code},
+                status=status.HTTP_409_CONFLICT,
+            )
         except PermissionDeniedError as e:
             return Response({'error': str(e)}, status=status.HTTP_403_FORBIDDEN)
         except ValueError as e:

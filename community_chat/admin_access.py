@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from django.conf import settings
 
-from roo.models import PointsAdmin
+from roo.models import CommitteePortfolioMembership
 from roo.permissions import is_mlai_admin_user, mlai_admin_role
 
 from .permissions import has_verified_installation
@@ -57,17 +57,35 @@ def admin_sections(request) -> list[str]:
     sections.append("team")
     if getattr(settings, "MY_STARTUP_STAFF_CONSOLE_ENABLED", False) and getattr(request.user, "is_staff", False):
         sections.append("startups")
-    return sections + member_progress_capabilities(request.user)
+    sections += member_progress_capabilities(request.user)
+    if badge_proposals_enabled(request.user):
+        sections.append("badge_proposals")
+    return sections
+
+
+BADGE_PROPOSAL_ROLES = frozenset({"superuser", "admin", "committee"})
+
+
+def badge_proposals_enabled(user) -> bool:
+    """Badge proposals: on with the daily badge report, for MLAI admins who may approve badges."""
+    return bool(getattr(settings, "COMMUNITY_CHAT_BADGES_DAILY_ENABLED", False)) and (
+        mlai_admin_role(user) in BADGE_PROPOSAL_ROLES
+    )
 
 
 def member_progress_capabilities(user) -> list[str]:
-    """Keep private location reporting within verified committee authorisation."""
+    """Keep private location reporting within verified committee authorisation.
+
+    Locations need an admin or superuser who is either enrolled by account in
+    ``COMMUNITY_CHAT_MEMBER_PROGRESS_LOCATION_ACCOUNT_IDS`` or on the Community
+    portfolio (an active membership of an active row).
+    """
     if mlai_admin_role(user) not in {"admin", "superuser"}:
         return []
     sections = ["member_progress"]
     authorised = getattr(settings, "COMMUNITY_CHAT_MEMBER_PROGRESS_LOCATION_ACCOUNT_IDS", ())
-    if str(user.pk) in authorised or PointsAdmin.objects.filter(
-        user=user, is_active=True, role="committee",
+    if str(user.pk) in authorised or CommitteePortfolioMembership.objects.filter(
+        points_admin__user=user, points_admin__is_active=True, portfolio="community", ended_at__isnull=True,
     ).exists():
         sections.append("member_progress_locations")
     return sections

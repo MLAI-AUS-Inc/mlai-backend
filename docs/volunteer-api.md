@@ -231,6 +231,32 @@ An authorised missed-scan correction also records durable organiser evidence
 and uses the same once-per-member first-attendance recognition. It still obeys
 the awards switch; repeated corrections cannot mint another first attendance.
 
+**Automatic check-ins from the CRM.** The scheduler's last runner,
+`volunteer_attendance_from_crm`, bridges the check-ins the Luma guest sync
+already stores on `crm.EventRegistration` to attendance receipts. It needs
+`COMMUNITY_CHAT_VOLUNTEER_ENABLED`, `..._ATTENDANCE_ENABLED` and
+`..._ATTENDANCE_AUTO_SYNC_ENABLED` (off by default), plus
+`..._ATTENDANCE_AUTO_SYNC_FROM`, an ISO date (Melbourne midnight). Only
+check-ins on or after that date are bridged, at most 500 a tick on an
+`(updated_at, pk)` cursor, throttled like the Luma sync. A contact counts only
+when its linked account has a verified email, or its email matches a verified
+primary email or verified alias, and the account is active with a verified Chat
+device. The receipt key is the manual command's, so the two never double count.
+Unmatched rows are counted as `no_account`, `unverified_email` or
+`no_chat_device`; a row error is counted by class name and gives `partial`.
+
+**First-event reward boundary.** While
+`COMMUNITY_CHAT_VOLUNTEER_ATTENDANCE_AUTO_SYNC_ENABLED` is on, `attend_first_event`
+pays for Luma check-ins (the bridge and `sync_volunteer_attendance`) only at
+or after `COMMUNITY_CHAT_VOLUNTEER_ATTEND_REWARD_ACTIVE_FROM` (an aware ISO
+timestamp). With auto sync off (the default) the manual command pays as it did
+before. Turning auto sync on also gates receipts still held as `pending`, so set the
+boundary first. Empty, invalid or earlier: the attendance is kept, but the receipt is
+`recorded` with `error="reward_inactive"`, so `retry_volunteer_receipts` never
+pays it. Event badges read older CRM check-ins read-only through
+`badges.checkins.verified_checkins()`, which never pays anything.
+An organiser's missed-scan correction (above) is not gated by this boundary.
+
 Conversation pagination groups persisted eligible replies by public opportunity
 root before applying limits. Continuation URLs preserve the selected filter;
 many replies in one conversation cannot hide an older joined opportunity.
@@ -426,9 +452,16 @@ be removed once the minimum supported mobile build reads `profile_rank` only.
 
 Authenticated MLAI Chat clients can set `include_contributions: true` on
 `POST /community-chat/profiles/batch/` for up to ten verified profile keys.
-The response includes `contributions` only for published, reconciled profiles.
-It contains qualifying Roo, the `mlai-volunteer-v6` ladder position, and reviewed
-badges with member-safe descriptions and optional public event links.
+The response includes `contributions` for published, reconciled profiles and
+for anyone who holds a badge the viewer may see. It contains qualifying Roo and
+the `mlai-volunteer-v6` ladder position (both null unless the profile is
+published and reconciled), and badges with member-safe descriptions, optional
+public event links, `awarded_on` (a date or null) and `next_tier` (the next
+tier threshold or null). Private badges (catalogue `private`) and badges the
+member hid (`member_visibility="hidden"`) show only to the member and to MLAI
+admins; a private badge the member chose to show is visible to everyone. When
+the member views their own profile, each badge also carries `private` and
+`hidden`.
 
 Each awarded badge includes `earn_count` (positive integer or null),
 `earn_count_status` (`exact`, `at_least` or `unresolved`) and
@@ -456,19 +489,335 @@ receive a rank with an empty badge collection. Run the same command with
 retries reuse the existing receipts.
 
 To hide a profile, mark its publication receipt withdrawn. To hide a single
-badge, mark its grant revoked. To hide all contribution profiles, set
-`COMMUNITY_CHAT_VOLUNTEER_PROFILE_CONTRIBUTIONS_ENABLED=false`. This requires
-no database migration.
+badge, revoke it with
+`manage.py revoke_volunteer_badge --member-id <account> --badge <id> [--tier <threshold>] --reason-code <code> --actor-id <account>`.
+It previews by default and writes only with `--apply`. The actor must be an
+active superuser or admin. It prints counts only, and records `manual_revoke`
+so the badge engine never brings the badge back. To hide all contribution
+profiles, set `COMMUNITY_CHAT_VOLUNTEER_PROFILE_CONTRIBUTIONS_ENABLED=false`.
+This requires no database migration.
+
+### Badge engine rows
+
+`community_chat/volunteer/badges/` is the only writer of badge rows apart from
+the reviewed import. Every row is a receipt with `origin=volunteer_badges`:
+grants (`badge_grant`, key `volunteer-badge:{user}:{badge}`, `awarded` or
+`revoked`), tiers (`badge_tier`, key `volunteer-badge-tier:{user}:{badge}:{threshold}`)
+and proposals (`badge_proposal`, key `volunteer-badge-proposal:{user}:{badge}:{n}`,
+`proposed`, then `awarded` or `skipped`). Engine rows carry `metadata.source`
+(`auto`, `approval` or `backfill`); reviewed import rows have none. Readers and
+perk gates must keep filtering on `status="awarded"`. A re-run of
+`import_volunteer_badges` skips badges the engine already holds
+(`skipped_engine`) and revoked rows (`skipped_revoked`), and ignores keys added
+after publication, such as `seen_at`. Reviewed counts attach only to reviewed
+import grants. The engine's switches (`COMMUNITY_CHAT_BADGES_*_ENABLED`) are
+all off by default.
+
+**Approval-linked badges.** Seven badges have `mode="approval"`:
+`coworking_induction` gives `hello.induct`, `volunteer_event` `event.crew`,
+`report_bug` `build.report`, `test_product` `build.qa`, `event_recap`
+`content.recap`, `newsletter_article` `content.article`, and `fix_bug`
+`build.bug`, the last only when the reviewer sends `website_fix_merged: true`
+with the approval (kept in that approval's review history). While
+`COMMUNITY_CHAT_BADGES_APPROVAL_GRANTS_ENABLED` is on (off by default), a human
+approval in `decision()` grants the badge (`source="approval"`, linked to the
+recognition, dated on the work's Melbourne date), and reversing that approval
+revokes only the grant linked to it (`recognition_reversed`). When the member
+has other approved work for the same badge, the grant moves to that approval
+instead. Automatic approvals never grant these badges. Approvals made before the
+switch are caught up later by the reviewed backfill.
+
+Migration `community_chat/0023_badge_engine` adds `BadgeRuleState` (one cursor
+row per rule; a rule stays in shadow mode until a reviewed backfill sets its
+`live_from`), `BadgeDigestRun` (one built daily report per Melbourne date) and
+the `vol_badge_scan_idx` receipt index. Migration `roo/0051_committee_portfolios`
+adds the Community, Partnerships, Governance and Finance portfolios,
+`CommitteePortfolioMembership` (several portfolios per person; it is backfilled
+from each active Points Admin's primary portfolio, which stays one of the active
+memberships), `StaffNotificationSubscription` (an opt-in or mute for the daily
+badge report) and `StaffDigestDelivery` (the report's send ledger). The primary
+portfolio is read-only in Django admin.
+
+**Daily badge job.** The scheduler runner `volunteer_badges_daily`
+(`badges/daily.py:run_badge_daily`) does nothing unless
+`COMMUNITY_CHAT_BADGES_DAILY_ENABLED` is on. From 07:00 Melbourne it gives each
+registered rule one page of at most 500 source rows per tick (one shared
+60-second budget for rules and reversals), with "start of today in Melbourne"
+as the cut-off, then builds the day's `BadgeDigestRun` once every rule has caught
+up, or at the first tick after 10:00 (the report then lists the rules still
+catching up). A rule's first run starts at the beginning of the previous
+Melbourne day; history is the reviewed backfill's job. In shadow mode (the
+default) nothing is written apart from cursors and the report row, and the
+report lists "Would have awarded". A rule writes grants (`source="auto"`, with
+`rule_id` and `rule_version`) only when `COMMUNITY_CHAT_BADGES_AUTO_GRANT_ENABLED`
+is on and its own `live_from` is set. Its first live run rewinds to `live_from`.
+Pausing automatic grants preserves the live cursor while the report previews
+the next page. A failed write leaves the page at its prior checkpoint.
+Already committed rows replay idempotently. A report that closes before a
+rule catches up keeps its original contents while unfinished scans continue.
+Attendance reconciliation scans changes by write time and retains the
+original check-in date.
+Live, reversible rules also revoke engine grants whose condition no longer
+holds. The job returns `disabled`, `not_yet`, `already_ran`, `busy`, `completed`
+or `partial` (rule and row errors are counted by class name) and never raises.
+The first rules are `founder.startup_added` (`startup.add`),
+`founder.first_live_article` (`articles.page`),
+`founder.security_check_delivered` (`security.scan`), `founder.pulse_shared`
+(`pulse.first`), `community.intro_approved` (`hello.intro`) and
+`events.first_checkin` (`hello.attend`). The four founder badges are private and
+use the new Founder journey track (`founders` in the admin report). The report
+holds names, badge ids and account tokens only, never emails.
+
+**Second wave of automatic badges.** The catalogue's 44 further automatic
+badges, and `hello.deliver`, `hello.steady`, `mentor.session` and
+`mentor.repeat` (now automatic), each have a registered rule in
+`badges/rules/` (`community.py`, `events.py`, `founder.py`, `mentoring.py`
+and `volunteer_work.py`; 47 rules in all, ids as in the catalogue's `rule`
+field). They run under the same two flags, in shadow mode until a rule's own
+`live_from` is set. Most rules are declared as sources (`rules/base.py`
+`Source`): a first qualifying row (`FirstRule`), a count of distinct units with
+tiers (`CountRule`), or a member's ordered history (`ProgressRule`, for sums
+and capped counts). A rule with several sources stores a `"<tag>:<pk>"`
+cursor. Each count reads at most the units it needs per member through a
+window-ranked query, so a page costs the same number of queries whatever the
+history. "Undone within 7 days" means the undo happened less than 7 days after
+the condition became true. Mentor and mentee badges count a session only when
+it is completed and the founder's own feedback has a real rating and is not a
+suspected scanner. Volunteer work badges count approved, non-automatic
+recognitions of the seven approval-linked actions, approved manual time and
+approved tasks, and skip any request or task the recipient approved. The
+`member.anniversary` rule pages members in id order and uses the qualifying
+anniversary as its sourced earned date. Present-day observations with an
+unknown historical date are counted as gaps in backfill and dating. The daily
+job can award them with the observation date. Roo and
+rewards badges use the `rewards` category in the admin report.
+
+**Auto+ badges.** Five more automatic badges need a detail nothing recorded
+before, so each comes with a small capture change behind
+`COMMUNITY_CHAT_BADGES_AUTO_PLUS_ENABLED` (off by default; capture starts when
+it is switched on and is never backfilled):
+- `profile.complete` (`community.profile_complete`, a state rule): a bio of 40
+  or more characters and a photo the member set themself.
+  A `community_chat.MemberPhotoChoice` row (one per member, `chosen_at`) is
+  written by `PATCH /community-chat/account/` when the photo changes (deleted
+  when it is removed); a photo copied from Slack never writes one. It moves
+  with an account merge when the target has none and is deleted with an
+  erased account.
+- `hack.team` (`events.hackathon_team`): one
+  `generic_hackathons.GenericHackathonTeamJoin` or `hospital.TeamJoin` row per
+  (team, member), written by the `members` change signal (leaving and
+  rejoining keeps the first time), or leading a generic team (from its
+  creation).
+- `hack.diagnosis` (`events.health_hack_diagnosis`) starts from the fixed,
+  timezone-aware `HEALTH_HACK_BADGE_ELIGIBLE_FROM` rollout instant. Set it
+  when the game and signed-in Chat confirmation are ready. An empty value
+  disables claims. A correct guess made after that instant in an open case
+  lets the game Worker exchange its signed browser participant for a
+  15-minute ticket at `POST /api/v1/hackathons/hospital/sim-guess/link-ticket/`
+  using its existing Health Hack service key. Chat submits `{ticket}` to
+  `POST /api/v1/hackathons/hospital/sim-guess/link/` with the member's own
+  session. Confirmation binds the stored guess to that member, once per case,
+  and records `user_claimed_at`. Only that member can replay the confirmation.
+  Prize registration remains anonymous and independent of badge claims.
+- `startup.details` (`founder.startup_details_confirmed`, a state rule):
+  `startup_onboarding.confirm()` saves `confirmedBy` (the confirming account's
+  id) next to `confirmedAt`. Confirmations from before the switch name nobody
+  and never count.
+- `event.rsvp` (`events.registered`): an approved, not removed CRM
+  registration whose contact is linked to an account with a verified email
+  (rule code only; a contact matched by email alone never counts).
+
+None of the five is reversible. The new join rows and the guess link are user
+relations, so account merge and erasure refuse an account that has them (as
+they already do for hackathon team membership) until a reviewed disposition is
+added.
+
+**Member badge endpoints.** Under `/api/v1/community-chat/volunteer/badges/`,
+for the signed-in member's own rows only (404 `badges_disabled` unless
+`COMMUNITY_CHAT_BADGES_MEMBER_API_ENABLED` is on, off by default):
+- `GET unseen/`: `{badges: [{key, id, name, track, reason, tier, unit,
+  awarded_on}], catch_up: {count} | null}`. At most 10 awarded grant and tier
+  rows from the automatic and approval-linked paths without `seen_at`, oldest
+  first. Backfilled grants are never listed one by one: `catch_up.count` counts
+  them for one "we've caught up your badges" notice. Reviewed-import rows never
+  appear.
+- `POST acknowledge/` `{keys: [...], catch_up: bool}` (at most 50 keys): sets
+  `seen_at` on the caller's own named rows, and on every backfill row when
+  `catch_up` is true. Returns `{acknowledged: n}`; other people's keys are
+  ignored.
+- `PATCH <badge_id>/visibility/` `{visibility: "shown" | "hidden" | "default"}`
+  on the caller's own awarded grant (404 `not_found` otherwise). Returns `{id,
+  visibility, hidden}`, where `hidden` means other members can't see it now.
+  The owner's profile badges carry the same `hidden` (a private badge is hidden
+  until shown).
+- `GET next/`: Still to earn, up to 6 `{id, name, track, criterion, tier, unit,
+  progress: {current, target} | null}`. Automatic badges only: held tiered
+  badges with a next tier first, then badges not held, in catalogue order.
+  Founder badges only for people with an open startup, mentor badges only for
+  mentors, volunteer badges only for members in the volunteer programme. Staff
+  and other members who can't earn automatic badges get an empty list.
+
+**Confirm-badge nominations.** The eight Confirm badges (`event.lead`,
+`event.speak`, `community.connect`, `content.teach`, `build.finalist`,
+`community.welcome`, `event.suggest`, `studio.apply`; catalogue `mode:
+"confirm"`, no rule) are earned only through a nomination and a second
+person's approval. Roo's `@Roo badge @person <badge id> for <reason>` calls
+`POST /api/v1/community-chat/volunteer/internal/badge-nominations/` with the
+strict Roo key (`X-API-Key: ROO_API_KEY`) and `{nominator_slack_user_id,
+member_slack_user_id, badge_id, reason, idempotency_key}`. Slack ids resolve to
+active accounts through the account's `slack_id`, an active points-admin row,
+or a verified identity link (never an email). The nominator needs an MLAI
+admin role (superuser, admin or committee). Answers: 201 `{outcome:
+"proposed", proposal_id}` (200 for a redelivered `idempotency_key`), 200
+`{outcome: "exists"}` when the member holds the badge or has an open proposal,
+or `{error}`: `not_permitted`, `nominator_not_found`, `member_not_found`,
+`self_nomination_forbidden`, `unknown_badge`, `not_confirm_badge`,
+`invalid_reason` (3 to 500 characters), `invalid_idempotency_key`,
+`ineligible`, `badges_disabled` (503 unless
+`COMMUNITY_CHAT_BADGES_NOMINATIONS_ENABLED` is on, off by default). The reason
+is stored only as the proposal's admin-only `nomination_note` (Badge proposals
+shows it); the public reason is the catalogue template. The nominator cannot
+decide their own nomination.
+
+**Approve and Skip from the daily report.** With
+`COMMUNITY_CHAT_BADGES_SLACK_DECISIONS_ENABLED` on (off by default) and
+`BADGE_ACTION_SIGNING_SECRET` set (at least 32 characters, shared with Roo),
+each "Waiting for approval" card in the report gets Approve and Skip buttons
+beside Review. Each button value is a token signed for that one recipient's
+Slack id, that proposal and that decision, and lasts 72 hours (format in
+`community_chat/volunteer/badges/actions.py`, kept in step with Roo). Roo
+checks the button, then calls
+`POST /api/v1/community-chat/volunteer/internal/badge-proposals/<proposal id>/decision/`
+with the strict Roo key and `{slack_user_id, decision, token}`. The backend
+checks the token again (it must name this proposal, this decision and the
+person who clicked), resolves the clicker to an active account the same way
+as nominations, and then makes the same checks as Badge proposals in the admin
+app: an MLAI admin role, and neither the member nor the nominator. Answers:
+200 `{outcome: "awarded" | "skipped"}` (repeating the same decision changes
+nothing), or `{error}`: `invalid_token`, `expired_token`, `account_not_found`,
+`not_permitted`, `self_approval_forbidden`, `nominator_cannot_approve`,
+`not_found`, `already_decided` (409), `ineligible`, `held_back` or
+`recognition_reversed` (409), `badges_disabled`
+(503). Without the switch the report keeps its Review links only.
+
+**Daily badge report delivery.** Once the report is built, the daily job writes
+one `roo.StaffDigestDelivery` row per recipient (key
+`staff-digest:badges:{user_id}:{local_date}`; `skipped` with
+`no_slack_identity` when Roo has no Slack ID for them). Recipients
+(`badges/recipients.py`) are the owner accounts in
+`BADGE_DIGEST_OWNER_ACCOUNT_IDS`, the Community portfolio and anyone who opted
+in, minus anyone who muted it, kept only for active accounts whose MLAI admin
+role is superuser, admin or committee (portfolio leads and partners never get
+it). The Slack ID is the account's own `slack_id`, else its active points-admin
+row's (never the `account:` placeholder, never an email lookup). If nobody, or
+no owner, can receive it, the job returns `partial` with `reason`
+`no_reachable_recipients` or `no_reachable_owner` and posts one line to
+`CONTENT_FACTORY_OPS_SLACK_CHANNEL_ID`. The scheduler runner
+`volunteer_badges_digest_delivery` (`badges/delivery.py`) sends at most 20 DMs a
+tick within a 20-second budget, as Public Roo only (`auth_test` must match
+`public_roo_target()`, and the DM channel must start with `D`). It re-checks
+that each person is still a recipient just before posting. Rate limits retry
+with backoff (five attempts, then `failed_exhausted`); an ambiguous send is
+`unknown` and never repeated. Yesterday's rows still go out until 12:00
+Melbourne, then end `failed_exhausted` (`day_expired`). The next report's
+"Needs attention" line counts yesterday's outcomes. Off unless
+`COMMUNITY_CHAT_BADGES_DAILY_ENABLED`.
+
+Before go-live, run `manage.py badge_digest_preflight`. It checks Public Roo's
+identity and opens (never posts to) each recipient's DM, then prints counts only:
+`recipients`, `reachable`, `no_slack_identity`, `dm_open_failed`,
+`owner_reachable` and `ready`. Turn the daily flag on only when `ready` is true.
+
+**Admin badge proposals.** With the daily flag on, MLAI admins (superuser,
+admin, committee) get the `badge_proposals` Admin section and these routes under
+`/api/v1/community-chat/admin/badges/` (404 `badges_disabled` while it is off):
+
+| Route | Behaviour |
+| --- | --- |
+| `GET proposals/?status=proposed&focus=<uuid>` | Up to 50 open proposals plus `total`. An optional open target from a Review link is shown first. The remaining rows sort by oldest. Rows include `id`, `member` (`name`, `profile_id`, `avatar_url`), `badge` (`id`, `name`, `track`, `private`), `nominator_role`, `evidence_url`, `reason`, `proposed_at`, `awarded_on`, `version`, `can_decide` and `blocked_reason`. |
+| `POST proposals/<uuid>/` | `{"decision": "approve" \| "skip", "version"}` gives `{"outcome": "awarded" \| "skipped"}`. Refusals: 403 `self_approval_forbidden`, `nominator_cannot_approve` or `not_allowed`; 404 `not_found`; 409 `version_conflict`, `already_decided`, `ineligible`, `held_back` (the member's badge was revoked and may not come back) or `recognition_reversed` (the linked approval was reversed). These three leave the proposal open. Deciding the same way twice is harmless. |
+| `GET recent/?date=YYYY-MM-DD&badge=<id>` | Grants and tier-ups in that report's window (every source except the backfill, up to 200, plus `total`), and while in shadow that day's "would have awarded" names (`shadow: true`). |
+
+The report's "Review" buttons link to `#/admin/badges/proposals/<id>`, and its
+"and N more" links to `#/admin/badges/recent?date=&badge=`.
+
+**Inventory, backfill and dating (run by hand, never by the scheduler).** Each
+step needs the owner's OK naming the action and target (02 §5.3).
+
+- `manage.py badge_receipt_inventory` prints JSON counts only (batches by the
+  first 12 hex characters of their plan digest with first and last dates and
+  the cut-off, grants by source, holders per badge, dated and undated grants,
+  proposals and tiers by status, unpublished members with earned Roo,
+  unreconciled members, ineligible members by reason, staff badge holders and
+  total holdings). It runs `READ ONLY` on PostgreSQL and always rolls back.
+- `manage.py backfill_volunteer_badges --rules all|<id,...> --until <ISO ts> [--since <ISO ts>] [--out DIR] [--allow-short-shadow <id,...>]`
+  is the dry run (the default). `--until` must be a fixed time in the past with
+  a time zone. Each rule needs 14 distinct Melbourne dates with a completed shadow scan at its current version.
+  Check the aggregate counts and shortfalls with `manage.py badge_shadow_status --rules all` or a comma-separated set of rule IDs.
+  The daily job records a date after the rule drains all pages successfully. A retry later on the same
+  day can complete it even after the digest was delivered. Live or paused passes, old versions, and
+  historical reports without completion evidence give no credit. Rules awaiting the required dates are refused
+  unless named in `--allow-short-shadow`. First apply checks the same rule versions again.
+  A named exception must also be explicit on first apply. Replays of already applied rule evidence under the exact
+  reviewed SHA remain idempotent after the daily records expire. The backfill-only `approval_history`
+  rule (past human approvals of the seven approval-linked actions, `fix_bug`
+  without the merged tick as proposals) is exempt. It writes nothing to the
+  database and three private files (mode 600) to `--out`
+  (default `/tmp/badge-backfill/`): the plan `badges-backfill-<UTC>.json`
+  (canonical bytes: the same data gives the same sha256), its evidence CSV and
+  `dating-<UTC>.json`. stdout has counts and the sha256s only.
+- `--notify-owner --plan <file>` sends each owner in
+  `BADGE_DIGEST_OWNER_ACCOUNT_IDS` one Public Roo DM with the counts and the
+  full sha256 (a `StaffDigestDelivery` row with
+  `notification="badge_backfill_review"`, keyed on the sha, so it is never
+  sent twice). No names.
+- `--apply --plan <file> --sha256 <hex> --reviewer-id <owner> [--batch-size 200]`
+  refuses a different sha, another community, any changed rule version and a
+  reviewer without `can_publish`. It writes `source="backfill"` grants, tiers
+  and proposals with `evidence_sha256` and `reviewer_id`, one transaction per
+  batch. A rerun continues safely. `ineligible_now` counts members who are no
+  longer eligible, and `evidence_changed` counts candidates whose reversible
+  entitlement disappeared before apply. Use `base_awards` and `tier_awards`
+  to reconcile created and reactivated rows independently, including a base
+  grant created with its first tier. Apply sets each initial
+  `BadgeRuleState.live_from` to the plan's `--until`. It preserves cutovers
+  that have already been armed.
+- `manage.py date_volunteer_badges --plan dating-<UTC>.json [--apply --sha256 <hex> --reviewer-id <id>]`
+  previews by default. It dates only awarded, undated grants whose date is no
+  later than the grant's own day, and sets only `awarded_on`,
+  `awarded_on_source`, `dated_by` and `dated_with_sha256`.
+- `manage.py revoke_volunteer_badge --batch-sha256 <sha> --reason-code <code> --actor-id <account> [--apply]`
+  withdraws one backfill batch: only rows with `metadata.source="backfill"` and
+  that sha (grants and tiers revoked with `backfill_batch_withdrawn`, the
+  batch's open proposals skipped). It does not set `manual_revoke`, so a
+  corrected backfill or a live rule can bring them back.
+
+**Account merge and erasure.** `cleanup_users` moves the source's grants, tiers
+and proposals to the target. Grants dedupe on badge and tiers on badge and
+threshold: the awarded row with the earliest `awarded_on` keeps the target's
+key, and the other is kept revoked with `revoked_reason="account_merge"` under a
+`volunteer-badge-merged:` key. Proposals are renumbered after the target's, and
+an open duplicate is closed as `skipped`. `nominated_by`, `approved_by` and
+`revoked_by` in other badge rows point at the target. Portfolio memberships move
+with a moved Points Admin row; when the target already has one, the source's
+active portfolios are copied to it, ended on the source, and the source row is
+kept unlinked and inactive. Report subscriptions move unless the target has its
+own, editor references are repointed, and report deliveries are dropped. Account
+erasure deletes the account's badge rows (only when they are its only receipts),
+report subscriptions and deliveries, and nulls the editor references. Profile
+publications, reviewed counts and volunteer state still block both paths until
+they get their own reviewed disposition.
 
 ## Admin Member progress
 
 `GET /api/v1/community-chat/admin/member-progress/` reads the current cohort of
-MLAI Slack and Chat members with qualifying earned Roo. It uses the same
+eligible MLAI Slack and Chat members with qualifying earned Roo or an awarded badge. It uses the same
 verified account and device binding as the Chat admin console. An active
 account-linked admin or superuser sees `member_progress` in Admin access.
 Locations and all requests with a region filter additionally require
-`member_progress_locations`. That section requires an active committee record
-or explicit committee-authorised enrolment in
+`member_progress_locations`. That section requires an active membership of the
+Community portfolio (on an active points-admin row) or explicit
+committee-authorised enrolment in
 `COMMUNITY_CHAT_MEMBER_PROGRESS_LOCATION_ACCOUNT_IDS`. Report responses are
 private and use `Cache-Control: no-store`.
 
@@ -488,7 +837,14 @@ the response. Approved manual-time actions map to report categories by their
 catalogue group. Combined or unclassified wallet entries remain visible
 under the appropriate residual.
 
-Current badge holdings read published reviewed grants. Dated reporting uses a
+Current badge holdings read every awarded grant, published or not, and members
+who hold a badge join the cohort even without earned Roo. Each badge carries
+`private` and `source` (`import` for reviewed import grants). The overview
+reports `badge_holders` and `profiles_published` separately. Its summary splits
+`members` into `wallet_earners` and `badge_only_members`. Member explorer summary
+figures include all matching members before pagination. Location summaries expose
+`current_levels_known` and `level_gain_coverage`. The legacy location field
+`levels_known` retains its comparison-denominator meaning. `badges_published` is an alias of `profiles_published`. Dated tier rows count as activity. Dated reporting uses a
 trusted `awarded_on` value only. New reviewed import manifests may supply that
 optional `YYYY-MM-DD` achievement date beside the badge's reviewed evidence
 reference. The receipt's import time remains the publication timestamp.
@@ -497,8 +853,34 @@ unknown badge periods are nullable. Emerging-leader entries require two
 different awards in the qualifying order within 90 calendar days.
 
 Co-working figures read `CoworkingBooking` on the booked-for date, using Roo's
-active `booked` status and including Office Manager reservations. Each person
+active `booked` status and including historical free-day bookings. Each person
 can contribute once per day. The overview uses the monthly chart's calendar
 range, and Locations uses the selected region and rolling window. A member's
 declared base supplies their region. The booking location is irrelevant to
 that attribution. Booking counts provide a separate activity measure.
+
+See [Public Chat badge evidence](volunteer-relay-badges.md) for the eight relay badge rules, collector service contract, privacy epochs and scoped release procedure.
+
+
+## Native public room badge evidence
+
+Set `COMMUNITY_CHAT_BADGE_RELAY_TENANT` to the approved native relay tenant UUID, `COMMUNITY_CHAT_BADGE_RELAY_PUBKEY` to that relay’s x-only public signing key, and `COMMUNITY_CHAT_BADGE_RELAY_DISCOVERY_FROM` to a fixed, timezone-aware prospective policy start. The backend community, relay community label and tenant must agree. A deployment can still use `COMMUNITY_CHAT_BADGE_RELAY_CHANNELS` for individually proven existing public intervals. Production badge grants and the daily job keep their separate release controls.
+
+The collector uses the internal service bearer on the following paths under `/api/v1/community-chat/volunteer/internal/`.
+
+| Path | Durable effect |
+| --- | --- |
+| `badge-relay-withdrawals/` | Records the latest end of a room's public interval. A withdrawal can arrive before its first scope and blocks delayed older enrollments. |
+| `badge-relay-scopes/` | Verifies the pinned relay's NIP-01 kind 29878 signature, claimed tenant, community, public room type, policy start and source identifiers. Stores the current actorless native room binding. |
+| `badge-relay-facts/` | Resolves eligible signed source metadata to canonical human accounts at the event time. Keeps new room creation restricted to its attested original event ID and birth timestamp. |
+| `badge-relay-health/` | Acknowledges a complete scan through the reported time against the current public interval and room type. |
+
+The exporter sends withdrawals before scope attestations, then facts and completed scan records. The first trusted observation of a current room establishes its public baseline. A newly admitted native public room can instead establish its signed creation event and server birth time. A reopened room starts a fresh interval after the recorded withdrawal. The Pulse binding requires the matching canonical discussion UUID and root, and its award additionally requires a published, public local startup update. Project binding changes restrict eligible Git evidence to the period covered by that binding. The scheduler checks the applicable public rooms for each Melbourne date. A room added later contributes only when its own public evidence covers the evaluation period.
+
+### Configure and check public room coverage
+
+1. Migrate the shared `community_chat.0025_badge_public_room_scope` table under the approved release plan. Keep the capture time and confirmed existing public intervals in the release record. Verify the deployed Chat relay, its scoped read-only exporter login, the Django web process and the scheduler revision. The source relay runbook in `deploy/mlai/badge-relay/README.md` describes the tenant discovery policy and filtered reader grants.
+2. Configure the public native policy described above and provision the collector bearer in the two service environments. Both sides independently pin the same signer. On a completed scan, the exporter sends the exact scoped inventory proof to `badge-relay-directory/` after scope, fact and health delivery. Kind 29879 covers the tenant, cutoff, room count, room UUIDs, types, exact public epochs and current scope proof IDs. The backend verifies that its own set matches. A signed empty directory is a measured result. A partial census, stale directory, changed scope set or missed eligible room holds the shadow-day observation.
+3. For Slack, configure the approved workspace service app with `MESSAGE_SYNC_SLACK_APP_ID`, `MESSAGE_SYNC_SLACK_BOT_WORKSPACE_ID`, the linked bot token and, where set, the pinned `SLACK_BRIDGE_BOT_USER_ID`. Enable `COMMUNITY_CHAT_BADGE_SLACK_ENABLED` for the scheduler and verified Slack callback process. Enable `COMMUNITY_CHAT_BADGE_SLACK_AUTO_JOIN` for the approved public-channel join policy. Check the app manifest allows listing and joining public channels and reading the intended public message history. The bot verifies its actual workspace and account before scanning. Capture covers active internal public Slack channels. The importer excludes private, archived, externally shared, DM and multi-party DM sources. Existing rooms start at the first trustworthy observation. Slack timestamps date member joins and messages. At ingestion and replay, the verified workspace identity and any verified Roo-to-Founder association identify the member. A conflicting prior binding at the event time, an unrelated claimant of a stored event or an unresolved identity withholds the fact. Native signing keys are verified against their binding at the event time.
+4. Run `python manage.py badge_room_coverage` or select `--provider native` or `--provider slack`. It returns JSON with aggregate counts only. Inspect the last complete directory time, earliest and latest public scope dates, and oldest and newest completed scans. `known_open` counts the most recently established open scopes. Its `readable`, `pending` and `stale` counts partition those scopes at the current Melbourne midnight cutoff. A confirmed current scan counts as readable. An initial scan or missing read access is pending. Expired authority or a lagging completed scan is stale. Withdrawals and unconfirmed explicit native configuration are reported separately. A Slack thread-history gap is an additional claim-specific shortfall. A disabled provider can still retain an earlier measurement.
+5. Use `python manage.py badge_shadow_status --rules all` to review actual completed Melbourne dates and coverage at the current rule versions. Verify a quiet-day result and the next real interaction on the relevant public surface. Keep the capture, shadow, reviewed backfill and live award controls separate during rollout.

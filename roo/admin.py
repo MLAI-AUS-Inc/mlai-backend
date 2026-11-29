@@ -8,7 +8,6 @@ from .models import (
     PointsAdmin, Minter, Task, Ledger, PointsAccount, PointsPurchase, BoostPostAdmission,
     TaskSubmission, CoworkingBooking, CoworkingDayCapacity,
     MeetingRoom, MeetingRoomBlock, MeetingRoomBooking,
-    OfficeManagerAssignment, OfficeManagerDay,
     RewardsCatalog, RewardRedemption, TaskTemplate, QuestProgress,
 )
 
@@ -20,7 +19,9 @@ class PointsAdminAdmin(admin.ModelAdmin):
     list_select_related = ('user',)
     list_filter = ('role', 'portfolio', 'is_active')
     search_fields = ('slack_user_id', 'user__email', 'user__first_name', 'user__last_name')
-    readonly_fields = ('created_at',)
+    # The primary portfolio must stay one of the person's active portfolio
+    # memberships, so it is edited in MLAI Chat's Users and teams, not here.
+    readonly_fields = ('created_at', 'portfolio')
 
     def admin_name(self, obj):
         if obj.user:
@@ -277,54 +278,6 @@ class MeetingRoomBookingAdmin(admin.ModelAdmin):
     )
     readonly_fields = [field.name for field in MeetingRoomBooking._meta.fields]
     ordering = ('-starts_at',)
-
-    def has_add_permission(self, request):
-        return False
-
-    def has_delete_permission(self, request, obj=None):
-        return False
-
-
-@admin.register(OfficeManagerDay)
-class OfficeManagerDayAdmin(admin.ModelAdmin):
-    list_display = (
-        'date', 'status', 'announcement_status', 'slack_channel_id',
-        'announced_at', 'claim_cutoff_at',
-    )
-    list_filter = ('status', 'announcement_status', 'date')
-    readonly_fields = [field.name for field in OfficeManagerDay._meta.fields]
-    actions = None
-
-    def has_add_permission(self, request):
-        return False
-
-    def has_change_permission(self, request, obj=None):
-        return False
-
-    def has_delete_permission(self, request, obj=None):
-        return False
-
-
-@admin.register(OfficeManagerAssignment)
-class OfficeManagerAssignmentAdmin(admin.ModelAdmin):
-    list_display = (
-        'day', 'user', 'status', 'points_refunded', 'claimed_at',
-        'relinquished_at', 'winner_channel_announcement_status',
-        'winner_dm_status', 'end_of_day_reminder_status',
-    )
-    list_filter = (
-        'status', 'winner_channel_announcement_status', 'winner_dm_status',
-        'end_of_day_reminder_status', 'claimed_at',
-    )
-    search_fields = ('user__email', 'user__slack_id')
-    readonly_fields = [
-        field.name for field in OfficeManagerAssignment._meta.fields
-    ]
-
-    actions = None
-
-    def has_change_permission(self, request, obj=None):
-        return False
 
     def has_add_permission(self, request):
         return False

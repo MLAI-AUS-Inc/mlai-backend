@@ -2612,6 +2612,98 @@ class CoworkingViewSetTests(APITestCase):
         self.assertTrue(response.data['already_booked'])
         self.assertFalse(response.data['monthly_update_discount_applied'])
 
+    @patch('core.permissions.HasAPIKey.has_permission', return_value=True)
+    def test_cancelling_historical_free_day_booking_is_refused(self, mock_permission):
+        booking = CoworkingBooking.objects.create(
+            user=self.user,
+            date=date.today() + timedelta(days=3),
+            status='booked',
+            points_cost=0,
+            original_points_cost=8,
+            booking_source='office_manager',
+        )
+        balance_before = PointsAccount.objects.get(user=self.user).balance
+        ledger_count_before = Ledger.objects.count()
+
+        for slack_user_id in (self.user.slack_id, self.admin_slack_id):
+            with self.subTest(slack_user_id=slack_user_id):
+                response = self.client.post(
+                    reverse('coworking-cancel'),
+                    {'slack_user_id': slack_user_id, 'booking_id': str(booking.id)},
+                    format='json',
+                )
+                self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
+                self.assertEqual(
+                    response.json(),
+                    {
+                        'error': (
+                            "This is a historical Office Manager booking and "
+                            "can't be cancelled."
+                        ),
+                        'code': 'historical_booking',
+                    },
+                )
+
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, 'booked')
+        self.assertEqual(booking.booking_source, 'office_manager')
+        self.assertIsNone(booking.cancelled_at)
+        self.assertEqual(Ledger.objects.count(), ledger_count_before)
+        self.assertEqual(
+            PointsAccount.objects.get(user=self.user).balance, balance_before
+        )
+
+    @patch('core.permissions.HasAPIKey.has_permission', return_value=True)
+    def test_cancelled_historical_free_day_booking_returns_unchanged(
+        self,
+        mock_permission,
+    ):
+        cancelled_at = timezone.now() - timedelta(days=30)
+        booking = CoworkingBooking.objects.create(
+            user=self.user,
+            date=date.today() - timedelta(days=20),
+            status='cancelled',
+            cancelled_at=cancelled_at,
+            points_cost=0,
+            booking_source='office_manager',
+        )
+
+        response = self.client.post(
+            reverse('coworking-cancel'),
+            {'slack_user_id': self.user.slack_id, 'booking_id': str(booking.id)},
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertTrue(response.data['already_cancelled'])
+        self.assertFalse(response.data['refunded'])
+        self.assertEqual(response.data['refund_amount'], 0)
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, 'cancelled')
+        self.assertEqual(booking.cancelled_at, cancelled_at)
+
+    @patch('core.permissions.HasAPIKey.has_permission', return_value=True)
+    def test_points_booking_cancel_still_refunds(self, mock_permission):
+        booking_date = date.today() + timedelta(days=5)
+        booked = self.client.post(
+            self.url,
+            {'slack_user_id': self.user.slack_id, 'date': booking_date.isoformat()},
+            format='json',
+        )
+        self.assertEqual(booked.status_code, status.HTTP_201_CREATED)
+        booking = CoworkingBooking.objects.get(user=self.user, date=booking_date)
+
+        response = self.client.post(
+            reverse('coworking-cancel'),
+            {'slack_user_id': self.user.slack_id, 'booking_id': str(booking.id)},
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertTrue(response.data['refunded'])
+        self.assertFalse(response.data['already_cancelled'])
+        self.assertEqual(PointsAccount.objects.get(user=self.user).balance, 10)
+
     @override_settings(ROO_API_KEY='roo-key', INTERNAL_API_KEY='internal-key')
     def test_batch_book_requires_dedicated_roo_api_key(self):
         target = self._create_member_with_points('UCOSTRICTKEY', balance=10)

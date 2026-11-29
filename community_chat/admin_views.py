@@ -71,9 +71,10 @@ class AdminTeamView(MlaiAdminView):
         from . import admin_team
 
         data = request.data if isinstance(request.data, dict) else {}
+        extra = {key: data[key] for key in ("teams", "primary_team") if key in data}
         try:
             member = admin_team.grant(
-                request.user, data.get("account_id"), data.get("role"), data.get("team"),
+                request.user, data.get("account_id"), data.get("role"), data.get("team"), **extra,
             )
         except admin_team.TeamError as exc:
             return Response({"error": exc.code}, status=exc.status)
@@ -87,7 +88,7 @@ class AdminTeamMemberView(MlaiAdminView):
         from . import admin_team
 
         data = request.data if isinstance(request.data, dict) else {}
-        changes = {key: data[key] for key in ("role", "team") if key in data}
+        changes = {key: data[key] for key in ("role", "team", "teams", "primary_team") if key in data}
         try:
             member = admin_team.update(request.user, member_id, **changes)
         except admin_team.TeamError as exc:
@@ -115,3 +116,81 @@ class AdminTeamSearchView(MlaiAdminView):
         except admin_team.TeamError as exc:
             return Response({"error": exc.code}, status=exc.status)
         return Response({"results": results})
+
+
+class AdminTeamDigestView(MlaiAdminView):
+    """``admin/team/digests/<account_id>/``: turn someone's staff report on or off (PATCH).
+
+    Keyed by account (profile id), because a superuser may have no team row.
+    Managers may change anyone's; anyone else only their own.
+    """
+
+    def patch(self, request, account_id):
+        from . import admin_team
+
+        data = request.data if isinstance(request.data, dict) else {}
+        try:
+            member = admin_team.set_digest(
+                request.user, account_id, data.get("notification"), data.get("subscribed"),
+            )
+        except admin_team.TeamError as exc:
+            return Response({"error": exc.code}, status=exc.status)
+        return Response({"member": member})
+
+
+class BadgeProposalsSectionView(MlaiAdminView):
+    """Shared gate for ``admin/badges/``: the ``badge_proposals`` section must be on.
+
+    404 ``badges_disabled`` while the daily report is off, so the screens stay
+    dark until rollout.
+    """
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        from .admin_access import badge_proposals_enabled
+
+        if not badge_proposals_enabled(request.user):
+            raise _BadgesDisabled()
+
+    def handle_exception(self, exc):
+        from .admin_badges import BadgeAdminError
+
+        if isinstance(exc, _BadgesDisabled):
+            return Response({"error": "badges_disabled"}, status=404)
+        if isinstance(exc, BadgeAdminError):
+            return Response({"error": exc.code}, status=exc.status)
+        return super().handle_exception(exc)
+
+
+class _BadgesDisabled(Exception):
+    pass
+
+
+class AdminBadgeProposalsView(BadgeProposalsSectionView):
+    """``admin/badges/proposals/?status=proposed``: open badge proposals, oldest first."""
+
+    def get(self, request):
+        from . import admin_badges
+
+        return Response(admin_badges.list_proposals(
+            request.user, request.query_params.get("status", "proposed"), focus=request.query_params.get("focus"),
+        ))
+
+
+class AdminBadgeProposalView(BadgeProposalsSectionView):
+    """``admin/badges/proposals/<uuid>/``: approve or skip one (POST ``{decision, version}``)."""
+
+    def post(self, request, proposal_id):
+        from . import admin_badges
+
+        data = request.data if isinstance(request.data, dict) else {}
+        return Response(admin_badges.decide(request.user, proposal_id, data.get("decision"), data.get("version")))
+
+
+class AdminRecentBadgesView(BadgeProposalsSectionView):
+    """``admin/badges/recent/?date=&badge=``: one report's badges (its "and N more" links)."""
+
+    def get(self, request):
+        from . import admin_badges
+
+        return Response(admin_badges.recent(request.query_params.get("date"), request.query_params.get("badge")))

@@ -23,13 +23,18 @@ from .volunteer.profile_progression import (
 MELBOURNE = ZoneInfo("Australia/Melbourne")
 CATEGORY_DEFINITIONS = {
     "data-engineering": ("Data and engineering", ("Engineering", "Data and evaluation")),
-    "community": ("Community", ("Community and mentoring", "Community care")),
+    # One Community track since 29 Nov: the two former community tracks merged.
+    "community": ("Community", ("Community",)),
     "design-product": ("Design and product", ("Product and research",)),
     "events": ("Events", ("Events",)),
     "getting-started": ("Getting started", ("Getting started",)),
     "communications": ("Communications", ("Communications",)),
     "operations": ("Operations", ("Operations",)),
     "partnerships-delivery": ("Partnerships and delivery", ("Partnerships and delivery",)),
+    # The first automatic founder badges (startup, articles, Pulse, security).
+    "founders": ("Founders", ("Founder journey",)),
+    # Roo points, shop, merch and arcade badges (wave 2).
+    "rewards": ("Roo and rewards", ("Roo and rewards",)),
 }
 BADGE_TRACKS = {
     track: key
@@ -37,6 +42,16 @@ BADGE_TRACKS = {
     for track in tracks
 }
 WALLET_RESIDUALS = ("programme-rewards", "multiple-tracks", "unassigned")
+TIER_KIND = "badge_tier"
+
+
+def badge_category(track):
+    """The report category for a catalogue track.
+
+    A database-free test requires every catalogue track to be mapped; this
+    fallback only stops a slip from failing the whole report.
+    """
+    return BADGE_TRACKS.get(track, "unassigned")
 
 REGIONS = {
     "VIC": "Victoria", "NSW": "New South Wales", "QLD": "Queensland",
@@ -57,6 +72,11 @@ ACTION_TRACKS = {
     "helpful_answer": "community",
     "boost_startup": "programme-rewards",
     "monthly_startup_update": "programme-rewards",
+}
+# Reference types with a proven report category, including pre-recognition ledger entries.
+WALLET_REFERENCE_TRACKS = {
+    "VOLUNTEER_LEVEL_BONUS": "programme-rewards", "MONTHLY_UPDATE_DRAFT": "programme-rewards",
+    "MENTOR_SESSION": "community", "MLAI_ARCADE": "rewards", "FIRST_CHANNEL_POST": "getting-started",
 }
 MANUAL_GROUP_TRACKS = {
     "events": "events", "community": "community", "content": "communications",
@@ -88,7 +108,9 @@ class Person:
     region: str | None = None
     ranks: tuple[int | None, int | None] = (None, None)
     badge_collection: list[dict] | None = None
+    published: bool = False
     activity: list[Activity] = field(default_factory=list)
+    has_wallet_earnings: bool = False
 
 
 def midnight(day):
@@ -102,7 +124,7 @@ def local_day(timestamp):
 def categories():
     counts = defaultdict(int)
     for definition in badge_catalogue().values():
-        counts[BADGE_TRACKS[definition["track"]]] += 1
+        counts[badge_category(definition["track"])] += 1
     return [
         dict(id=key, label=label, badge_count=counts[key])
         for key, (label, _) in CATEGORY_DEFINITIONS.items()
@@ -145,6 +167,10 @@ def _roster(now):
         chat_verified=Exists(devices), chat_application=Exists(profiles),
         chat_approved=Exists(profiles.filter(status=CommunityMemberProfile.Status.APPROVED)),
         earned=Exists(earned),
+        holds_badge=Exists(VolunteerSourceReceipt.objects.filter(
+            community=community_id(), origin=BADGE_ORIGIN, kind=BADGE_KIND, status=BADGE_STATUS,
+            actor_id=OuterRef("pk"), occurred_at__lte=now,
+        )),
     )
     # Explicitly verified two-account Slack links exist alongside directly
     # linked User.slack_id records. Use the linked account's canonical ID.
@@ -156,7 +182,7 @@ def _roster(now):
     rows = active.filter(chat_account | slack_account | Q(pk__in=source_ids)).annotate(
         eligible_link=(chat_account | slack_account),
     ).values("pk", "community_chat_profile_id", "first_name", "last_name",
-             "slack_id", "eligible_link", "earned")
+             "slack_id", "eligible_link", "earned", "holds_badge")
     accounts = {row["pk"]: row for row in rows}
     groups = defaultdict(list)
     for account_id in accounts:
@@ -164,16 +190,16 @@ def _roster(now):
 
     people = {}
     for owner_id, group in groups.items():
-        if not (
-            any(row["eligible_link"] for row in group)
-            and any(row["earned"] or row["slack_id"] in legacy_recipients for row in group)
+        has_earnings = any(row["earned"] or row["slack_id"] in legacy_recipients for row in group)
+        if not any(row["eligible_link"] for row in group) or not (
+            has_earnings or any(row["holds_badge"] for row in group)
         ):
             continue
         owner = accounts[owner_id]
         name = " ".join(f'{owner["first_name"]} {owner["last_name"]}'.split())
         people[owner_id] = Person(
             owner_id, {row["pk"] for row in group}, str(owner["community_chat_profile_id"]),
-            name or "MLAI member",
+            name or "MLAI member", has_wallet_earnings=has_earnings,
         )
     account_owners = {uid: person for person in people.values() for uid in person.source_ids}
     slack_owners = {
@@ -228,13 +254,9 @@ def _manual_track(details):
 
 
 def _wallet_track(row, actions, manual):
-    if row["reference_type"] == "VOLUNTEER_LEVEL_BONUS":
-        return "programme-rewards"
     if row["pk"] in manual:
         return _manual_track(manual[row["pk"]])
-    if row["reference_type"] == "FIRST_CHANNEL_POST":
-        return "getting-started"
-    return ACTION_TRACKS.get(actions.get(row["pk"]), "unassigned")
+    return ACTION_TRACKS.get(actions.get(row["pk"]), WALLET_REFERENCE_TRACKS.get(row["reference_type"], "unassigned"))
 
 
 def _assign_wallet(owners, slack_owners, scope, start, now):
@@ -270,18 +292,25 @@ def _award_day(metadata, recorded):
 
 
 def _assign_badges(owners, scope, now):
+    """Give every badge holder a collection, published or not.
+
+    Published members with a rank keep an empty collection, as before, so the
+    report still shows 0 badges for them. ``Person.published`` records the
+    publication separately from holding a badge.
+    """
     receipts = VolunteerSourceReceipt.objects.filter(
         community=scope, origin=BADGE_ORIGIN, actor_id__in=owners.keys(), occurred_at__lte=now,
     )
     published = receipts.filter(kind=PROFILE_KIND, status=PROFILE_STATUS).values("actor_id")
     for uid in published.values_list("actor_id", flat=True).distinct():
         owner = owners[uid]
+        owner.published = True
         if owner.ranks[0] is not None:
             owner.badge_collection = []
     definitions = badge_catalogue()
     seen = set()
     for row in receipts.filter(
-        kind=BADGE_KIND, status=BADGE_STATUS, actor_id__in=published,
+        kind=BADGE_KIND, status=BADGE_STATUS,
     ).order_by("occurred_at", "pk").values("actor_id", "metadata", "occurred_at").iterator():
         owner = owners[row["actor_id"]]
         metadata = row["metadata"]
@@ -290,21 +319,51 @@ def _assign_badges(owners, scope, now):
         key = metadata.get("badge_id")
         reason = metadata.get("public_reason")
         if (
-            owner.badge_collection is None or not isinstance(key, str) or key not in definitions
+            not isinstance(key, str) or key not in definitions
             or not isinstance(reason, str) or not reason.strip() or (owner.id, key) in seen
         ):
             continue
         seen.add((owner.id, key))
+        if owner.badge_collection is None:
+            owner.badge_collection = []
         definition = definitions[key]
-        track = BADGE_TRACKS[definition["track"]]
+        track = badge_category(definition["track"])
         recorded = local_day(row["occurred_at"])
         awarded = _award_day(metadata, recorded)
         owner.badge_collection.append(dict(
             id=key, name=definition["name"], category=track, criterion=definition["criterion"],
             reason=reason, awarded_on=awarded, recorded_on=recorded,
+            private=bool(definition["private"]), source=metadata.get("source") or "import",
         ))
         if awarded is not None:
             owner.activity.append(Activity(awarded, "badge", key, track=track, label=definition["name"]))
+    _assign_tiers(owners, receipts, definitions, seen)
+
+
+def _assign_tiers(owners, receipts, definitions, held):
+    """Dated tier rows become activity (a tier is something the member did)."""
+    seen = set()
+    for row in receipts.filter(
+        kind=TIER_KIND, status=BADGE_STATUS,
+    ).order_by("occurred_at", "pk").values("actor_id", "metadata", "occurred_at").iterator():
+        owner = owners[row["actor_id"]]
+        metadata = row["metadata"]
+        if not isinstance(metadata, dict):
+            continue
+        key, tier = metadata.get("badge_id"), metadata.get("threshold")
+        if (
+            not isinstance(key, str) or key not in definitions or (owner.id, key) not in held
+            or type(tier) is not int or (owner.id, key, tier) in seen
+        ):
+            continue
+        seen.add((owner.id, key, tier))
+        awarded = _award_day(metadata, local_day(row["occurred_at"]))
+        if awarded is not None:
+            definition = definitions[key]
+            owner.activity.append(Activity(
+                awarded, "badge_tier", f"{key}:{tier}", track=badge_category(definition["track"]),
+                label=f"{definition['name']} · {tier}",
+            ))
 
 
 def _assign_attendance(owners, scope, start, now):
@@ -320,7 +379,7 @@ def _assign_attendance(owners, scope, start, now):
 
 
 def coworking_activities(owners, rows):
-    """Project active booking person-days, including Office Manager places."""
+    """Project active booking person-days, including historical free ones."""
     seen = set()
     for row in rows:
         uid, day = row
@@ -346,4 +405,4 @@ def load_people(start, rank_start, now, *, include_regions):
     coworking_activities(owners, CoworkingBooking.objects.filter(
         status="booked", date__range=(start, local_day(now)), user_id__in=owners.keys(),
     ).order_by().values_list("user_id", "date").iterator())
-    return people
+    return [person for person in people if person.has_wallet_earnings or person.badge_collection]

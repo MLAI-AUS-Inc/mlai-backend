@@ -48,10 +48,11 @@ common image. Release checks no longer rebuild every memory search vector or
 write Firebase bucket CORS: those existing commands are explicit maintenance.
 The governed Admin Brain rollout operations remain unchanged.
 
-Office Manager, Victor intake/applicant reporting and committee weekly payouts
-are retired. Models, historical migrations and financial evidence remain.
-Release the Roo consumer retirement and closed Victor website before the backend
-removes their endpoints. See [Office Manager retirement](office-manager.md).
+Victor intake/applicant reporting and committee weekly payouts are retired.
+Models, historical migrations and financial evidence remain. Release the Roo
+consumer retirement and closed Victor website before the backend removes their
+endpoints. See [`feature-lifecycle.md`](feature-lifecycle.md) for removed
+features.
 
 ## Scheduling and Jobs
 

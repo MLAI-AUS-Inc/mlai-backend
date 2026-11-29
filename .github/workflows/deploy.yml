@@ -121,8 +121,8 @@ jobs:
     - name: Check Roo avatar unlock policy without database access
       run: python -m unittest community_chat.roo_avatar.tests_policy -v
 
-    - name: Check the volunteer ladder, gate catalogue, badge counts and member point history without database access
-      run: python scripts/test_without_database.py community_chat.tests.test_volunteer_ladder community_chat.tests.test_volunteer_point_history community_chat.tests.test_badge_counts community_chat.tests.test_volunteer_gate_policy
+    - name: Check the volunteer ladder, gate catalogue, badge counts, badge catalogue, keys, rules and report, and member point history without database access
+      run: python scripts/test_without_database.py community_chat.tests.test_volunteer_ladder community_chat.tests.test_volunteer_point_history community_chat.tests.test_badge_counts community_chat.tests.test_volunteer_gate_policy community_chat.tests.test_badge_catalogue_contract community_chat.tests.test_badge_keys_contract community_chat.tests.test_badge_rules_contract community_chat.tests.test_badge_digest_render tests.test_scheduled_discovery_badges
 
     - name: Check test-module assignment
       run: python scripts/check_test_assignment.py
@@ -533,7 +533,6 @@ jobs:
           roo.tests_cybertest_checkout \
           roo.tests_cybertest_company_binding \
           roo.tests_cybertest_phases \
-          roo.tests_legacy_office_manager \
           tests.test_periodic_command \
           tests.test_retired_runtime_packaging \
           roo.tests_api.TaskViewSetTests \
@@ -707,6 +706,82 @@ jobs:
           crm.tests.test_arcade_prize_database \
           community_chat.tests.test_volunteer_one_record \
           community_chat.tests.test_volunteer_presentation \
+          community_chat.tests.test_badge_grants \
+          community_chat.tests.test_badge_readers \
+          community_chat.tests.test_badge_checkin_bridge \
+          community_chat.tests.test_badge_approval_links \
+          community_chat.tests.test_badge_daily \
+          community_chat.tests.test_badge_delivery \
+          community_chat.tests.test_admin_badges \
+          community_chat.tests.test_badge_rule_founder_startup_added \
+          community_chat.tests.test_badge_rule_founder_first_live_article \
+          community_chat.tests.test_badge_rule_founder_security_check_delivered \
+          community_chat.tests.test_badge_rule_founder_pulse_shared \
+          community_chat.tests.test_badge_rule_community_intro_approved \
+          community_chat.tests.test_badge_rule_events_first_checkin \
+          community_chat.tests.test_badge_rule_approval_history \
+          community_chat.tests.test_badge_rule_community_account_linked \
+          community_chat.tests.test_badge_rule_community_app_installed \
+          community_chat.tests.test_badge_rule_community_arcade_round_revealed \
+          community_chat.tests.test_badge_rule_community_arcade_top_prize \
+          community_chat.tests.test_badge_rule_community_boosts_distinct_posts \
+          community_chat.tests.test_badge_rule_community_chat_days \
+          community_chat.tests.test_badge_rule_community_coworking_days \
+          community_chat.tests.test_badge_rule_community_helpful_answers_distinct_askers \
+          community_chat.tests.test_badge_rule_community_meeting_room_used \
+          community_chat.tests.test_badge_rule_community_member_anniversary \
+          community_chat.tests.test_badge_rule_community_member_onboarded \
+          community_chat.tests.test_badge_rule_community_merch_fulfilled \
+          community_chat.tests.test_badge_rule_community_reward_fulfilled \
+          community_chat.tests.test_badge_rule_community_roo_purchased \
+          community_chat.tests.test_badge_rule_community_roo_wardrobe_spend \
+          community_chat.tests.test_badge_rule_events_checked_in \
+          community_chat.tests.test_badge_rule_events_discount_redeemed \
+          community_chat.tests.test_badge_rule_events_hackathon_submissions \
+          community_chat.tests.test_badge_rule_founder_ai_connector_linked \
+          community_chat.tests.test_badge_rule_founder_article_image_spend \
+          community_chat.tests.test_badge_rule_founder_article_review_comment \
+          community_chat.tests.test_badge_rule_founder_daily_research_week \
+          community_chat.tests.test_badge_rule_founder_finance_connected \
+          community_chat.tests.test_badge_rule_founder_live_articles \
+          community_chat.tests.test_badge_rule_founder_pulse_document_uploaded \
+          community_chat.tests.test_badge_rule_founder_pulse_public \
+          community_chat.tests.test_badge_rule_founder_pulse_shared_months \
+          community_chat.tests.test_badge_rule_founder_pulse_sources_connected \
+          community_chat.tests.test_badge_rule_founder_security_check_repeat \
+          community_chat.tests.test_badge_rule_founder_security_check_upgrade \
+          community_chat.tests.test_badge_rule_founder_startup_abn_verified \
+          community_chat.tests.test_badge_rule_founder_startup_teammates_joined \
+          community_chat.tests.test_badge_rule_founder_website_github_connected \
+          community_chat.tests.test_badge_rule_mentoring_mentee_distinct_mentors \
+          community_chat.tests.test_badge_rule_mentoring_mentee_feedback_given \
+          community_chat.tests.test_badge_rule_mentoring_mentee_session_accepted \
+          community_chat.tests.test_badge_rule_mentoring_mentee_sessions_held \
+          community_chat.tests.test_badge_rule_mentoring_mentor_approved \
+          community_chat.tests.test_badge_rule_mentoring_mentor_calendar_connected \
+          community_chat.tests.test_badge_rule_mentoring_mentor_first_session \
+          community_chat.tests.test_badge_rule_mentoring_mentor_happy_founders \
+          community_chat.tests.test_badge_rule_mentoring_mentor_repeat \
+          community_chat.tests.test_badge_rule_mentoring_mentor_sessions_held \
+          community_chat.tests.test_badge_rule_work_human_work_first \
+          community_chat.tests.test_badge_rule_work_human_work_six_months \
+          community_chat.tests.test_badge_rule_work_roo_tasks_approved \
+          community_chat.tests.test_badge_rule_work_volunteer_time_hours \
+          community_chat.tests.test_badge_rule_community_profile_complete \
+          community_chat.tests.test_badge_rule_events_registered \
+          community_chat.tests.test_badge_rule_events_hackathon_team \
+          community_chat.tests.test_badge_rule_events_health_hack_diagnosis \
+          community_chat.tests.test_badge_rule_founder_startup_details_confirmed \
+          community_chat.tests.test_badge_relay_facts \
+          community_chat.tests.test_badge_native_scopes \
+          community_chat.tests.test_badge_slack_public_scopes \
+          community_chat.tests.test_badge_slack_scheduled_awards \
+          community_chat.tests.test_badge_public_activity \
+          community_chat.tests.test_badge_auto_plus_capture \
+          community_chat.tests.test_badge_member_api \
+          community_chat.tests.test_badge_nominations \
+          community_chat.tests.test_badge_slack_decisions \
+          community_chat.tests.test_badge_backfill \
           community_chat.tests.test_volunteer_events \
           community_chat.tests.test_volunteer_gates \
           community_chat.tests.test_intro_award_handoff \
@@ -960,8 +1035,9 @@ jobs:
         python manage.py migrate --noinput
         python manage.py check_org_memory_search --require-vector --require-installed
         python manage.py test \
-          roo.tests_office_manager_provenance \
-          roo.tests_office_manager_migration \
+          roo.tests_roo_provenance_commands \
+          roo.tests_scheduler_heartbeat_migration \
+          roo.tests_committee_portfolios_migration \
           core.tests_user_merge \
           core.tests_slack_founder_links.SlackFounderLinkConcurrencyTests \
           org_memory.tests.test_search_postgres \
@@ -1082,6 +1158,10 @@ jobs:
           integrations.tests_public_bridge_consent.PublicBridgeConsentConcurrencyTests \
           community_chat.roo_avatar.tests_api.RooAvatarConcurrencyTests \
           community_chat.tests.test_volunteer_concurrency \
+          community_chat.tests.test_badge_grant_concurrency \
+          community_chat.tests.test_badge_backfill \
+          community_chat.tests.test_badge_daily.DailyJobTests.test_shadow_run_writes_no_receipts_and_takes_no_locks \
+          community_chat.tests.test_badge_grants.GrantBadgeTests.test_dry_run_validates_takes_no_lock_and_writes_nothing \
           roo.tests_api.FirstChannelPostAwardConcurrencyTests \
           community_chat.tests.test_slack_dm_io_authority.SlackDmIoAuthorityTransactionTests \
           community_chat.tests.test_slack_dm_registration_ledger.SlackDmDeliveryLeaseTransactionTests \

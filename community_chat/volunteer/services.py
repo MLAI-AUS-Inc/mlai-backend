@@ -777,6 +777,12 @@ def decision(record, actor, payload, *, automatic=False, existing_ledger=None):
                 reason=note,
             )
         record.status = "reversed"
+        from .badges.approval_links import unlink_grant
+
+        # Whatever the approval-grants flag says: grants linked while it was
+        # on, and backfilled approval_history grants, must follow a reversal.
+        # It acts only on an engine grant linked to this record.
+        unlink_grant(user, record)
     else:
         if record.status not in ("pending", "needs_update"):
             raise VolunteerError("conflict", 409)
@@ -853,6 +859,12 @@ def decision(record, actor, payload, *, automatic=False, existing_ledger=None):
             record.status = (
                 "needs_update" if requested == "needs_update" else "not_approved"
             )
+    # The reviewer's "website fix, merged" tick, kept only for fix_bug approvals.
+    website_fix = (
+        dict(website_fix_merged=payload.get("website_fix_merged") is True)
+        if requested == "approve" and record.action_key == "fix_bug"
+        else {}
+    )
     record.review_history = [
         *record.review_history,
         dict(
@@ -863,12 +875,18 @@ def decision(record, actor, payload, *, automatic=False, existing_ledger=None):
             automatic=automatic,
             idempotency_key=key,
             reward_roo=roo(record.reward_microroo),
+            **website_fix,
         ),
     ]
     record.version += 1
     record.save()
     if record.status == "approved":
         after_contribution(user, record)
+    if record.status == "approved" and not automatic:
+        from .badges.approval_links import approval_grants_enabled, link_grant
+
+        if approval_grants_enabled():
+            link_grant(user, record, website_fix_merged=website_fix.get("website_fix_merged", False))
     return record, "approved" if record.status == "approved" else record.status
 
 

@@ -352,6 +352,7 @@ class DirectInput(RequestInput):
     member_id = serializers.IntegerField(min_value=1)
     reward_roo = ExactRooField(max_length=32, required=False)
     feedback = serializers.CharField(max_length=4000)
+    website_fix_merged = serializers.BooleanField(required=False)
 
 
 class DecisionInput(StrictSerializer):
@@ -362,6 +363,8 @@ class DecisionInput(StrictSerializer):
     reward_roo = ExactRooField(max_length=32, required=False)
     version = serializers.IntegerField(min_value=1)
     idempotency_key = serializers.CharField(max_length=128)
+    # The reviewer's "website fix, merged" tick. Read only for fix_bug approvals.
+    website_fix_merged = serializers.BooleanField(required=False)
 
 
 class RevisionInput(StrictSerializer):

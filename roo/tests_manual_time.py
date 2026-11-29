@@ -2,11 +2,14 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from uuid import uuid4
 
+from django.core.cache import cache
 from django.db import connections
 from django.test import override_settings, skipUnlessDBFeature
 from rest_framework.test import APIClient, APITestCase, APITransactionTestCase
 
 from core.models import User
+from community_chat.volunteer.badges.rules.volunteer_work import approved_time
+from community_chat.volunteer.models import VolunteerSourceReceipt
 from roo.manual_time_rules import CATALOGUE
 from roo.models import Ledger, PointsAccount, PointsAdmin, PointsRequest, PointsRequestDelivery
 
@@ -22,6 +25,7 @@ class ManualTimeIntegrationTests(APITestCase):
     slack = "/api/v1/points/manual-time/"
 
     def setUp(self):
+        cache.clear()
         self.member = User.objects.create_user(email="volunteer@example.test", slack_id="UMEMBER")
         self.admin = User.objects.create_user(email="reviewer@example.test", slack_id="UADMIN")
         PointsAdmin.objects.create(
@@ -104,6 +108,39 @@ class ManualTimeIntegrationTests(APITestCase):
         self.assertEqual(second.status_code, 409, second.data)
         self.assertEqual(PointsAccount.objects.get(user=self.member).balance_microroo, 24_000_000)
         self.assertEqual(PointsRequest.objects.filter(manual_time_key__isnull=False).count(), 1)
+
+    @override_settings(COMMUNITY_CHAT_BADGES_APPROVAL_GRANTS_ENABLED=True)
+    def test_candidates_are_scoped_to_review_and_selected_badge_is_granted_once(self):
+        self.client.force_authenticate(self.member)
+        submitted = self.client.post(self.chat, self.payload, format="json")
+        request_id = submitted.data["id"]
+        self.assertNotIn("badge_candidates", submitted.data)
+        self.assertNotIn("badge_candidates", self.client.get(f"{self.chat}{request_id}/").data)
+
+        packet = self.service("claim").data
+        self.assertNotIn("note", packet["request"])
+        self.client.force_authenticate(self.admin)
+        reviewed = self.client.get(self.chat + "?mode=review").data["requests"][0]
+        self.assertEqual(reviewed["badge_candidates"], packet["request"]["badge_candidates"])
+        choice = reviewed["badge_candidates"][0]
+        self.assertTrue(reviewed["badge_candidate_labels"][choice])
+
+        message = {"channel": "CREVIEW", "ts": "1.03"}
+        self.assertEqual(self.service("finish", **message, id=packet["id"], lease=packet["lease"]).status_code, 200)
+        with self.settings(COMMUNITY_CHAT_BADGES_APPROVAL_GRANTS_ENABLED=False):
+            refused = self.service("approve", **message, request_id=request_id, actor="UADMIN", badge_id=choice)
+        self.assertEqual(refused.status_code, 409)
+        self.assertFalse(Ledger.objects.filter(user=self.member).exists())
+
+        response = self.service("approve", **message, request_id=request_id, actor="UADMIN", badge_id=choice)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.client.post(f"{self.chat}{request_id}/", {"badge_id": choice}, format="json")
+        self.assertEqual(VolunteerSourceReceipt.objects.filter(
+            kind="badge_grant", status="awarded", actor=self.member, metadata__badge_id=choice,
+        ).count(), 1)
+        self.assertEqual(approved_time().get(pk=request_id).manual_time["approved_by_account_id"], self.admin.pk)
+        self.assertEqual(Ledger.objects.filter(user=self.member, reference_type="POINTS_REQUEST").count(), 1)
+        self.assertNotIn("badge_candidates", self.service("claim").data["request"])
 
 
 @override_settings(

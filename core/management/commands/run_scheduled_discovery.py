@@ -56,6 +56,10 @@ from roo.cybertest_notifications import drain as drain_security_review_notificat
 from roo.coding import reconcile_coding_reservations
 from mentoring.instant_booking import process_due_bookings
 from community_chat.intro_welcome import run_chat_intro_welcome_sweep
+from community_chat.volunteer.badges.checkins import run_crm_checkin_bridge
+from community_chat.volunteer.badges.daily import run_badge_daily
+from community_chat.volunteer.badges.slack_public_sync import tick as run_slack_public_badges
+from community_chat.volunteer.badges.delivery import run_badge_digest_delivery
 from mentoring.calendar_sync import sync_due_sessions
 from mentoring.feedback import run_scheduler as run_mentor_feedback_scheduler
 from roo.models import ScheduledDiscoveryHeartbeat
@@ -254,6 +258,22 @@ class Command(BaseCommand):
             # Authenticated request paths only reconcile their own account;
             # this production scheduler is the sole global sweep.
             ("coding_reconciliation", lambda: {"status": "completed", **reconcile_coding_reservations()}),
+            # Bridges CRM check-ins (stored by crm_luma_guest_sync above) on or
+            # after ..._ATTENDANCE_AUTO_SYNC_FROM to verified accounts' attendance.
+            # Off unless ..._ATTENDANCE_AUTO_SYNC_ENABLED; throttled like the Luma
+            # sync. Kept last so a fault here can never skip another runner.
+            ("volunteer_attendance_from_crm", run_crm_checkin_bridge),
+            # Runs the badge rules once a Melbourne day from 07:00 and builds
+            # the day's badge report. Off unless COMMUNITY_CHAT_BADGES_DAILY_ENABLED;
+            # writes grants only with ..._AUTO_GRANT_ENABLED and a rule's own
+            # live_from (shadow otherwise). Never raises; kept last.
+            ("volunteer_badges_slack_rooms", run_slack_public_badges),
+            ("volunteer_badges_daily", run_badge_daily),
+            # Sends the day's badge report as one Public Roo DM per recipient
+            # (rows queued by the daily job above). Off unless
+            # COMMUNITY_CHAT_BADGES_DAILY_ENABLED; at most 20 a tick within a
+            # 20 s budget, never retries an ambiguous send. Never raises; kept last.
+            ("volunteer_badges_digest_delivery", run_badge_digest_delivery),
         ))
         self.stdout.write(json.dumps(results, sort_keys=True))
         if failures:

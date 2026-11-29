@@ -47,7 +47,8 @@ class ChatManualTimeView(ManualTimeErrors, VolunteerView):
             private = row.native_recipient_id == actor.pk
             if not private:
                 require_admin(actor)
-            return Response(request_dto(row, review=not private), headers={"Cache-Control": "private, no-store"})
+            return Response(request_dto(row, review=not private, reviewer_id=None if private else actor.pk),
+                            headers={"Cache-Control": "private, no-store"})
         mode = request.query_params.get("mode")
         if mode == "members":
             require_admin(actor)
@@ -82,13 +83,15 @@ class ChatManualTimeView(ManualTimeErrors, VolunteerView):
         return Response({
             "catalogue": CATALOGUE,
             "can_admin": is_points_admin_user(actor),
-            "requests": [request_dto(row, review=review) for row in rows[:50]],
+            "requests": [request_dto(row, review=review, reviewer_id=actor.pk if review else None)
+                         for row in rows[:50]],
         }, headers={"Cache-Control": "private, no-store"})
 
     def post(self, request, request_id=None):
         actor = request.user
         if request_id is not None:
-            return Response(request_dto(approve(actor, request_id)))
+            badge_id = request.data.get("badge_id") if isinstance(request.data, dict) else None
+            return Response(request_dto(approve(actor, request_id, badge_id=badge_id)))
         if not isinstance(request.data, dict):
             raise ManualTimeError("Invalid request.")
         target = request.data.get("target_profile_id")
@@ -130,6 +133,7 @@ class SlackManualTimeView(ManualTimeErrors, APIView):
                 raise ManualTimeError("Invalid request number.")
             return Response(request_dto(approve(
                 actor, data.get("request_id"), slack_message=(data.get("channel"), data.get("ts")),
+                badge_id=data.get("badge_id"),
             )))
         if operation == "award":
             require_admin(actor)
@@ -170,7 +174,8 @@ def claim():
     return {
         "id": row.pk, "stage": row.stage, "lease": token, "attempts": row.attempts,
         "target": user.slack_id if row.stage == SLACK_RECEIPT else "",
-        "request": request_dto(record), "created": record.created_at.timestamp(),
+        "request": request_dto(record, slack_review=row.stage == SLACK_REVIEW),
+        "created": record.created_at.timestamp(),
     }
 
 

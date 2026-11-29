@@ -12,6 +12,13 @@ from .models import CommunityChatAccountSession
 from .serializers import profile_version_for_user
 
 
+def auto_plus_enabled():
+    """Whether Auto+ badge capture is on (``COMMUNITY_CHAT_BADGES_AUTO_PLUS_ENABLED``, default off)."""
+    from django.conf import settings
+
+    return bool(getattr(settings, "COMMUNITY_CHAT_BADGES_AUTO_PLUS_ENABLED", False))
+
+
 class ProfileVersionConflict(ValueError):
     """The account changed after the client last read its profile."""
 
@@ -60,6 +67,11 @@ def update_account_profile(*, authenticated_session, values):
         for field in ("about", "avatar_url"):
             if field in values:
                 changes[field] = values[field]
+        photo_chosen = (
+            "avatar_url" in values
+            and auto_plus_enabled()
+            and (values["avatar_url"] or None) != (user.avatar_url or None)
+        )
 
         previous_timestamp = user.updated_at or user.date_joined
         changes["updated_at"] = (
@@ -73,6 +85,14 @@ def update_account_profile(*, authenticated_session, values):
         # Updating explicit fields also keeps the version monotonic when the
         # wall clock moves backwards. Model.save(auto_now) would replace it.
         user_model.objects.filter(pk=user.pk).update(**changes)
+        if photo_chosen:
+            # The member chose this photo themself (Slack copies never pass here).
+            from .volunteer.models import MemberPhotoChoice
+
+            if values["avatar_url"]:
+                MemberPhotoChoice.objects.update_or_create(user=user, defaults={"chosen_at": now})
+            else:
+                MemberPhotoChoice.objects.filter(user=user).delete()
         for field, value in changes.items():
             setattr(user, field, value)
         return user

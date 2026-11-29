@@ -85,17 +85,22 @@ def award_native_boost(user, source):
         created_by_slack_id="volunteer:verified_source", idempotency_key=native_boost_key(user, root))
 
 
-def legacy_boost_ledgers(user):
-    """Classify fixed programme credits without counting a mirrored ledger twice."""
+def program_boost_ledgers():
+    """Fixed programme credits with a valid native or configured Slack link-love key."""
     from community_chat.volunteer.access import community_id
 
     profile = r"profile:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
     native = r"^native_boost:" + re.escape(community_id()) + r":[0-9a-f]{64}:" + profile + "$"
     channel = re.escape(getattr(settings, "ROO_LINK_LOVE_SLACK_CHANNEL_ID", "C09BQAWJ66R"))
     slack = r"^link_love:" + channel + r":[0-9]{10,}\.[0-9]+:(" + profile + r"|[UW][A-Z0-9]+)$"
-    return Ledger.objects.filter(user=user, kind="EARN", source="EVENT",
+    return Ledger.objects.filter(kind="EARN", source="EVENT",
         delta_microroo=2_000_000, description="link-love").filter(
             Q(idempotency_key__regex=native) | Q(idempotency_key__regex=slack))
+
+
+def legacy_boost_ledgers(user):
+    """Classify one member’s fixed programme credits."""
+    return program_boost_ledgers().filter(user=user)
 
 
 def prepare_link_love_award(user, key, *, points, reason):
