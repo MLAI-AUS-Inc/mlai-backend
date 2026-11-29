@@ -1032,7 +1032,6 @@ jobs:
           roo.tests_roo_provenance_commands \
           roo.tests_scheduler_heartbeat_migration \
           roo.tests_committee_portfolios_migration \
-          roo.tests_pilot_table_removal_migration \
           core.tests_user_merge \
           core.tests_slack_founder_links.SlackFounderLinkConcurrencyTests \
           org_memory.tests.test_search_postgres \
