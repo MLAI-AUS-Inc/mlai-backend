@@ -195,7 +195,9 @@ def _overview(people, end, start, windows, month, category, now):
     )
     result = dict(
         summary=dict(
-            members=len(people), levels_known=sum(levels), level_gains=gains if gain_coverage else None,
+            members=len(people), wallet_earners=sum(p.has_wallet_earnings for p in people),
+            badge_only_members=sum(bool(p.badge_collection) and not p.has_wallet_earnings for p in people),
+            levels_known=sum(levels), level_gains=gains if gain_coverage else None,
             level_gain_coverage=gain_coverage,
             attended=sum(any(item.kind == "check_in" for item in _window(p, snapshot_start, end)) for p in people),
         ),
@@ -244,7 +246,9 @@ def _locations(people, region, start, end, days):
         ),
         summary=dict(
             members=len(group), active=activity["active"],
-            levels_known=comparable, check_ins=activity["check_ins"],
+            levels_known=comparable,  # Legacy clients use this as their comparison denominator.
+            current_levels_known=sum(p.ranks[0] is not None for p in group), level_gain_coverage=comparable,
+            check_ins=activity["check_ins"],
             level_gains=sum((_gain(p.ranks) or 0) > 0 for p in group) if comparable else None,
         ),
         buckets=[
@@ -287,11 +291,6 @@ def _members(people, filters, start, end):
     region, category, level = filters["region"], filters["category"], filters["level"]
     group = [p for p in people if region is None or p.region == region]
     rows = [_member(p, start, end, category=category) for p in group]
-    summary = dict(
-        members=len(group), active=sum(row["last_activity"] is not None for row in rows),
-        roo=_roo(sum(a.amount for p in group for a in _window(p, start, end) if a.kind == "roo")),
-        check_ins=sum(row["check_ins"] for row in rows), bookings=sum(row["bookings"] for row in rows),
-    )
     if level is not None:
         expected = None if level == "pending" else level
         rows = [row for row in rows if row["level"] == expected]
@@ -320,6 +319,12 @@ def _members(people, filters, start, end):
             value = -(row[field] or 0) if field else 0
         return value, row["name"].casefold(), row["id"]
 
+    # Headline figures describe the full filtered result, before pagination.
+    summary = dict(
+        members=len(rows), active=sum(row["last_activity"] is not None for row in rows),
+        roo=sum((row["roo"] for row in rows), Decimal(0)),
+        check_ins=sum(row["check_ins"] for row in rows), bookings=sum(row["bookings"] for row in rows),
+    )
     rows.sort(key=sort_key)
     page = filters["page"]
     offset = (page - 1) * PAGE_SIZE

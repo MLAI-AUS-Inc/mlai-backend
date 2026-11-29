@@ -73,6 +73,11 @@ ACTION_TRACKS = {
     "boost_startup": "programme-rewards",
     "monthly_startup_update": "programme-rewards",
 }
+# Reference types with a proven report category, including pre-recognition ledger entries.
+WALLET_REFERENCE_TRACKS = {
+    "VOLUNTEER_LEVEL_BONUS": "programme-rewards", "MONTHLY_UPDATE_DRAFT": "programme-rewards",
+    "MENTOR_SESSION": "community", "MLAI_ARCADE": "rewards", "FIRST_CHANNEL_POST": "getting-started",
+}
 MANUAL_GROUP_TRACKS = {
     "events": "events", "community": "community", "content": "communications",
     "design": "design-product", "tech": "data-engineering", "operations": "operations",
@@ -105,6 +110,7 @@ class Person:
     badge_collection: list[dict] | None = None
     published: bool = False
     activity: list[Activity] = field(default_factory=list)
+    has_wallet_earnings: bool = False
 
 
 def midnight(day):
@@ -163,7 +169,7 @@ def _roster(now):
         earned=Exists(earned),
         holds_badge=Exists(VolunteerSourceReceipt.objects.filter(
             community=community_id(), origin=BADGE_ORIGIN, kind=BADGE_KIND, status=BADGE_STATUS,
-            actor_id=OuterRef("pk"),
+            actor_id=OuterRef("pk"), occurred_at__lte=now,
         )),
     )
     # Explicitly verified two-account Slack links exist alongside directly
@@ -184,16 +190,16 @@ def _roster(now):
 
     people = {}
     for owner_id, group in groups.items():
-        if not (
-            any(row["eligible_link"] for row in group)
-            and any(row["earned"] or row["holds_badge"] or row["slack_id"] in legacy_recipients for row in group)
+        has_earnings = any(row["earned"] or row["slack_id"] in legacy_recipients for row in group)
+        if not any(row["eligible_link"] for row in group) or not (
+            has_earnings or any(row["holds_badge"] for row in group)
         ):
             continue
         owner = accounts[owner_id]
         name = " ".join(f'{owner["first_name"]} {owner["last_name"]}'.split())
         people[owner_id] = Person(
             owner_id, {row["pk"] for row in group}, str(owner["community_chat_profile_id"]),
-            name or "MLAI member",
+            name or "MLAI member", has_wallet_earnings=has_earnings,
         )
     account_owners = {uid: person for person in people.values() for uid in person.source_ids}
     slack_owners = {
@@ -248,13 +254,9 @@ def _manual_track(details):
 
 
 def _wallet_track(row, actions, manual):
-    if row["reference_type"] == "VOLUNTEER_LEVEL_BONUS":
-        return "programme-rewards"
     if row["pk"] in manual:
         return _manual_track(manual[row["pk"]])
-    if row["reference_type"] == "FIRST_CHANNEL_POST":
-        return "getting-started"
-    return ACTION_TRACKS.get(actions.get(row["pk"]), "unassigned")
+    return ACTION_TRACKS.get(actions.get(row["pk"]), WALLET_REFERENCE_TRACKS.get(row["reference_type"], "unassigned"))
 
 
 def _assign_wallet(owners, slack_owners, scope, start, now):
@@ -403,4 +405,4 @@ def load_people(start, rank_start, now, *, include_regions):
     coworking_activities(owners, CoworkingBooking.objects.filter(
         status="booked", date__range=(start, local_day(now)), user_id__in=owners.keys(),
     ).order_by().values_list("user_id", "date").iterator())
-    return people
+    return [person for person in people if person.has_wallet_earnings or person.badge_collection]

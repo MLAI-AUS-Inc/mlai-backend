@@ -805,7 +805,7 @@ they get their own reviewed disposition.
 ## Admin Member progress
 
 `GET /api/v1/community-chat/admin/member-progress/` reads the current cohort of
-MLAI Slack and Chat members with qualifying earned Roo. It uses the same
+eligible MLAI Slack and Chat members with qualifying earned Roo or an awarded badge. It uses the same
 verified account and device binding as the Chat admin console. An active
 account-linked admin or superuser sees `member_progress` in Admin access.
 Locations and all requests with a region filter additionally require
@@ -834,8 +834,11 @@ under the appropriate residual.
 Current badge holdings read every awarded grant, published or not, and members
 who hold a badge join the cohort even without earned Roo. Each badge carries
 `private` and `source` (`import` for reviewed import grants). The overview
-reports `badge_holders` and `profiles_published` separately; `badges_published`
-is an alias of `profiles_published`. Dated tier rows count as activity. Dated reporting uses a
+reports `badge_holders` and `profiles_published` separately. Its summary splits
+`members` into `wallet_earners` and `badge_only_members`. Member explorer summary
+figures include all matching members before pagination. Location summaries expose
+`current_levels_known` and `level_gain_coverage`. The legacy location field
+`levels_known` retains its comparison-denominator meaning. `badges_published` is an alias of `profiles_published`. Dated tier rows count as activity. Dated reporting uses a
 trusted `awarded_on` value only. New reviewed import manifests may supply that
 optional `YYYY-MM-DD` achievement date beside the badge's reviewed evidence
 reference. The receipt's import time remains the publication timestamp.

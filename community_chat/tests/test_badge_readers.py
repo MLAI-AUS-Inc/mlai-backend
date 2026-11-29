@@ -162,6 +162,7 @@ class AdminReportCohortTests(TestCase):
         grant(self.founder, "build.bug")
         person = self.people()[self.founder.pk]
         self.assertFalse(person.published)
+        self.assertFalse(person.has_wallet_earnings)
         collection = {badge["id"]: badge for badge in person.badge_collection}
         self.assertEqual(set(collection), {"event.crew", "build.bug"})
         self.assertEqual((collection["event.crew"]["source"], collection["build.bug"]["source"]), ("auto", "import"))
@@ -170,6 +171,13 @@ class AdminReportCohortTests(TestCase):
 
     def test_revoked_grants_do_not_bring_a_founder_into_the_cohort(self):
         grant(self.founder, "event.crew", status="revoked")
+        self.assertEqual(self.people(), {})
+
+    def test_invalid_or_future_grants_alone_do_not_add_a_roster_member(self):
+        grant(self.founder, "event.crew", public_reason=" ")
+        grant(self.founder, "absent.catalogue.id")
+        next_day = grant(self.founder, "event.lead")
+        VolunteerSourceReceipt.objects.filter(pk=next_day.pk).update(occurred_at=self.now + timedelta(days=1))
         self.assertEqual(self.people(), {})
 
     def test_dated_tier_rows_become_activity(self):

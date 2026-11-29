@@ -12,7 +12,7 @@ from rest_framework.test import APIRequestFactory, force_authenticate
 
 from community_chat import admin_member_progress as reporting
 from community_chat.admin_member_progress_data import (
-    BADGE_TRACKS, CATEGORY_DEFINITIONS, Activity, Person, _manual_track, badge_category, categories,
+    BADGE_TRACKS, CATEGORY_DEFINITIONS, Activity, Person, _manual_track, _wallet_track, badge_category, categories,
     coworking_activities,
 )
 from community_chat.admin_member_progress_views import AdminMemberProgressView, MemberProgressParameters
@@ -111,6 +111,7 @@ class MemberProgressTest(SimpleTestCase):
             "mentor.calendar", "mentor.many", "mentor.thanks",
             # The Community Confirm badge of 01 §10 loaded in B14.
             "community.welcome",
+            "chat.channel", "chat.huddle",
         ]))
 
     def test_unmapped_track_falls_back_instead_of_failing_the_report(self):
@@ -131,6 +132,32 @@ class MemberProgressTest(SimpleTestCase):
         self.assertEqual(summary["badge_holders"], 2)
         self.assertEqual(summary["profiles_published"], 2)
         self.assertEqual(summary["badges_published"], summary["profiles_published"])
+
+    def test_current_level_coverage_and_filtered_member_totals_are_distinct(self):
+        contributor = person(1, "VIC", 25_000_000, None)
+        contributor.has_wallet_earnings = True
+        contributor.activity = [Activity(TODAY, "roo", "reward", 3_250_000)]
+        holder = person(2, "VIC")
+        holder.badge_collection = [dict(id="event.crew", category="events", awarded_on=None)]
+        holder.activity = [Activity(TODAY, "check_in", "event")]
+        with patch.object(reporting, "load_people", return_value=[contributor, holder]):
+            summary = reporting.member_progress(filters(), NOW)["summary"]
+            location = reporting.member_progress(filters(view="locations"), NOW)["summary"]
+            filtered = reporting.member_progress(filters(view="members", category="events", metric="attendance"), NOW)
+            no_matches = reporting.member_progress(filters(view="members", q="unknown"), NOW)
+        self.assertEqual((summary["members"], summary["wallet_earners"], summary["badge_only_members"]), (2, 1, 1))
+        self.assertEqual((location["current_levels_known"], location["level_gain_coverage"], location["level_gains"]),
+                         (1, 0, None))
+        self.assertEqual(filtered["total"], 1)
+        self.assertEqual(filtered["summary"], dict(members=1, active=1, roo=0, check_ins=1, bookings=0))
+        self.assertEqual(no_matches["summary"]["members"], 0)
+        self.assertEqual(no_matches["summary"]["roo"], 0)
+
+    def test_reference_type_alone_can_identify_several_wallet_activities(self):
+        for reference, expected in (("MENTOR_SESSION", "community"), ("MLAI_ARCADE", "rewards"),
+                                    ("MONTHLY_UPDATE_DRAFT", "programme-rewards"), ("POINTS_REQUEST", "unassigned")):
+            with self.subTest(reference=reference):
+                self.assertEqual(_wallet_track(dict(pk=7, reference_type=reference), {}, {}), expected)
 
     def test_a_badge_tier_counts_as_activity(self):
         member = person(1, "VIC")
