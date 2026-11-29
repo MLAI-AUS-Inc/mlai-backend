@@ -142,7 +142,9 @@ def merge_badge_rows(source, target):
     counts["digest_runs"] = scrub_digest_runs(source.pk, target_id=target.pk)
     counts["auto_plus"] = merge_auto_plus_rows(source, target)
     from .relay_facts import reconcile_account_evidence
+    from .slack_facts import reconcile_account_evidence as reconcile_slack
     reconcile_account_evidence(source.pk, target_id=target.pk)
+    reconcile_slack(source.pk, target_id=target.pk)
     return counts
 
 

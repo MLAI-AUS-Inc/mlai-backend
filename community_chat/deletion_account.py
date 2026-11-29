@@ -68,10 +68,11 @@ def _reviewed_dispositions(user, inventory):
     """
     from .volunteer.badges.accounts import badge_rows
     from .volunteer.badges.relay_facts import relay_rows
+    from .volunteer.badges.slack_facts import slack_rows
 
     allowed = {STAFF_SUBSCRIPTIONS, STAFF_DELIVERIES, PHOTO_CHOICE, *TEAM_JOINS}
     if inventory.get(BADGE_RECEIPTS):
-        reviewed = badge_rows((user.pk,)).count() + relay_rows(user.pk).count()
+        reviewed = badge_rows((user.pk,)).count() + relay_rows(user.pk).count() + slack_rows(user.pk).count()
         if inventory[BADGE_RECEIPTS] == reviewed:
             allowed.add(BADGE_RECEIPTS)
     return allowed
@@ -91,7 +92,9 @@ def _erase_reviewed_rows(user, allowed):
     scrub_digest_runs(user.pk)
     if BADGE_RECEIPTS in allowed:
         from .volunteer.badges.relay_facts import reconcile_account_evidence
+        from .volunteer.badges.slack_facts import reconcile_account_evidence as reconcile_slack
         removed += reconcile_account_evidence(user.pk, erase=_delete_reviewed)
+        removed += reconcile_slack(user.pk, erase=_delete_reviewed)
         removed += _delete_reviewed(badge_rows((user.pk,)))
     CommitteePortfolioMembership.objects.filter(added_by=user).update(added_by=None)
     CommitteePortfolioMembership.objects.filter(ended_by=user).update(ended_by=None)
