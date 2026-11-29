@@ -590,9 +590,11 @@ before, so each comes with a small capture change behind
 it is switched on and is never backfilled):
 - `profile.complete` (`community.profile_complete`, a state rule): a bio of 40
   or more characters and a photo the member set themself.
-  `core.User.avatar_set_by_member_at` is written by `PATCH
-  /community-chat/account/` when the photo changes (cleared when it is
-  removed); a photo copied from Slack never sets it.
+  A `community_chat.MemberPhotoChoice` row (one per member, `chosen_at`) is
+  written by `PATCH /community-chat/account/` when the photo changes (deleted
+  when it is removed); a photo copied from Slack never writes one. It moves
+  with an account merge when the target has none and is deleted with an
+  erased account.
 - `hack.team` (`events.hackathon_team`): one
   `generic_hackathons.GenericHackathonTeamJoin` or `hospital.TeamJoin` row per
   (team, member), written by the `members` change signal (leaving and

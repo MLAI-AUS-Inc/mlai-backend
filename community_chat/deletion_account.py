@@ -56,6 +56,8 @@ STAFF_SUBSCRIPTIONS = "roo.staffnotificationsubscription.user"
 STAFF_DELIVERIES = "roo.staffdigestdelivery.recipient"
 # Auto+ team join times: badge evidence only, deleted with the account.
 TEAM_JOINS = ("generic_hackathons.generichackathonteamjoin.user", "hospital.teamjoin.user")
+# Auto+ photo choice time: badge evidence only, deleted with the account.
+PHOTO_CHOICE = "community_chat.memberphotochoice.user"
 
 
 def _reviewed_dispositions(user, inventory):
@@ -66,7 +68,7 @@ def _reviewed_dispositions(user, inventory):
     """
     from .volunteer.badges.accounts import badge_rows
 
-    allowed = {STAFF_SUBSCRIPTIONS, STAFF_DELIVERIES, *TEAM_JOINS}
+    allowed = {STAFF_SUBSCRIPTIONS, STAFF_DELIVERIES, PHOTO_CHOICE, *TEAM_JOINS}
     if inventory.get(BADGE_RECEIPTS) and inventory[BADGE_RECEIPTS] == badge_rows((user.pk,)).count():
         allowed.add(BADGE_RECEIPTS)
     return allowed
@@ -93,6 +95,9 @@ def _erase_reviewed_rows(user, allowed):
     removed += _delete_reviewed(StaffDigestDelivery.objects.filter(recipient=user))
     for rows in team_join_rows(user.pk):
         removed += _delete_reviewed(rows)
+    from .volunteer.models import MemberPhotoChoice
+
+    removed += _delete_reviewed(MemberPhotoChoice.objects.filter(user=user))
     SimDiagnosisGuess.objects.filter(user=user).update(user=None)
     return removed
 
