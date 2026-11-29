@@ -26,6 +26,9 @@ TIMEZONE_KEY = "AGENT_RUNTIME_NATIVE_LIMIT_TIMEZONE"
 REQUIRED_VALUES = {"AGENT_RUNTIME_NATIVE_COMMUNITIES", "AGENT_RUNTIME_DOT_SETUP_URL", "AGENT_RUNTIME_NATIVE_PERSONAL_LIMIT"}
 VALUES = FLAGS | REQUIRED_VALUES | OPTIONAL_FLAGS | set(BOUNDED_INTEGERS) | set(ENUMS) | {TIMEZONE_KEY}
 SECRETS = {"AGENT_RUNTIME_NATIVE_SERVICE_PRIVATE_KEY", "AGENT_RUNTIME_NATIVE_REGISTRY_KEY", "COMMUNITY_CHAT_ROLE_SERVICE_TOKEN"}
+# The relay's debit-capable boost charge credential. It is optional for the
+# native pilot, but when set it must be independent of every other credential.
+BOOST_TOKEN = "COMMUNITY_CHAT_BOOST_SERVICE_TOKEN"
 ORDER = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
 
 
@@ -83,7 +86,7 @@ def validate_single(key, value):
     elif key == "AGENT_RUNTIME_NATIVE_SERVICE_PRIVATE_KEY":
         if not re.fullmatch("[0-9a-f]{64}", value) or not 0 < int(value, 16) < ORDER:
             raise ValueError(f"{key} requires a dedicated valid secp256k1 private key")
-    elif key in {"AGENT_RUNTIME_NATIVE_REGISTRY_KEY", "COMMUNITY_CHAT_ROLE_SERVICE_TOKEN"}:
+    elif key in {"AGENT_RUNTIME_NATIVE_REGISTRY_KEY", "COMMUNITY_CHAT_ROLE_SERVICE_TOKEN", BOOST_TOKEN}:
         if len(value.encode()) < 32 or any(character.isspace() for character in value):
             raise ValueError(f"{key} requires at least 32 bytes without whitespace")
     else:
@@ -94,9 +97,13 @@ def validate(environment, *, check_provider=False):
     """Keep dormant settings optional and require complete explicit activation."""
     for key in FLAGS | OPTIONAL_FLAGS:
         validate_single(key, environment.get(key, "false"))
-    for key in (VALUES | SECRETS) - FLAGS:
+    for key in (VALUES | SECRETS | {BOOST_TOKEN}) - FLAGS:
         if environment.get(key):
             validate_single(key, environment[key])
+    boost = environment.get(BOOST_TOKEN)
+    if boost and boost in {environment.get(key) for key in (
+            *SECRETS, "ROO_API_KEY", "INTERNAL_API_KEY", "COMMUNITY_CHAT_ADAPTER_TOKEN")}:
+        raise ValueError("The boost charge service requires an independent trust-domain credential")
     community = environment.get("AGENT_RUNTIME_COMMUNITY_ENABLED") == "true"
     personal_context = environment.get("AGENT_RUNTIME_PERSONAL_CONTEXT_ENABLED") == "true"
     if personal_context and any(environment.get(key) != "true" for key in FLAGS):
