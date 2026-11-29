@@ -384,6 +384,13 @@ def prepare_receipt(op):
     from .website_prepare_setup_cap import held_for_staff
     if op.state == "cancelled" and held_for_staff(op.state, receipt):
         receipt["message"] = "Website preparation is stopped. Select Try again to ask the MLAI team to review the setup attempt limit."
+    recovery = receipt.pop("staff_setup_recovery_v1", None)
+    if (isinstance(recovery, dict) and recovery.get("run_id") == receipt.get("child_run_id")
+            and receipt.get("status") in {"recovering_setup", "working", "needs_you", "needs_attention", "setup_merged"}):
+        receipt.update(owner_can_retry=False, retryable=False)
+        for key in ("failure", "failure_class", "blocked_step", "error_code", "last_error"):
+            receipt.pop(key, None)
+        return receipt
     if receipt.get("status") in {"staff_fixing", "cant_be_done_yet", "delivered_not_live", "handoff_prepared"}:
         # B11/B25: ours to fix, or an honest closed-list answer; never "Try again".
         # C7: delivered as content files, not yet live; a retry cannot change that.
@@ -436,6 +443,9 @@ def operation_summary(op):
         if run and run.status in {"completed", "failed", "cancelled", "denied", "blocked"}:
             state = workflow_operation_state(run)
     receipt = prepare_receipt(op) if op.action == "prepare" else op.receipt
+    if op.action == "workflow" and "setup_authorization_incident_v1" in (receipt or {}):
+        receipt = dict(receipt)
+        receipt.pop("setup_authorization_incident_v1")
     if op.action == "prepare":
         from .website_goal_audit import public_receipt
         receipt = public_receipt(op, receipt)
@@ -567,7 +577,7 @@ def observe_workflow_status(run, payload=None):
         wake_prepare_after_commit(op.connection_id)
 
 
-def advance_workflow_attempt(run, *, preserve_run_clock=False, follow_moved_preview=False):
+def advance_workflow_attempt(run, *, preserve_run_clock=False, follow_moved_preview=False, expected_stopped_attempt=None):
     """Fence a resumed attempt; policy commands keep the original activity clock.
 
     ``follow_moved_preview`` is only for the owner's preview retry, which
@@ -579,7 +589,11 @@ def advance_workflow_attempt(run, *, preserve_run_clock=False, follow_moved_prev
     owned = (owner_receipt(run) or {}).get("authority", {}).get("event_protocol") == 1
     original_run = run
     follow = {"follow_moved_preview": True} if follow_moved_preview else {}
-    with authority_guard(binding, action="read", **follow) as website:
+    if expected_stopped_attempt is not None:
+        follow["require_current_head"] = True
+    # A staff continuation needs the original setup source even when ordinary reads can follow a moved head.
+    authority = "setup" if expected_stopped_attempt is not None else "read"
+    with authority_guard(binding, action=authority, **follow) as website:
         if owned:
             from workflow_runs.models import ContentFactoryRun
             from .run_ownership import current_execution_ticket, RunOwnershipConflict
@@ -602,6 +616,9 @@ def advance_workflow_attempt(run, *, preserve_run_clock=False, follow_moved_prev
             )
             identifier = legacy.pk
         op = WebsiteConnectionOperation.objects.select_for_update().get(pk=identifier, connection=website)
+        if expected_stopped_attempt is not None and (op.state != "blocked"
+                or op.payload.get("attempt") != expected_stopped_attempt or binding.get("operation_attempt") != expected_stopped_attempt):
+            raise WebsiteAuthorityError("website_operation_changed", "The stopped website attempt changed.")
         if op.state == "completed":
             if _approved_publish_child_continuation(website, op, run):
                 fields = {key: run.run_request[key] for key in OPERATION_FIELDS}
