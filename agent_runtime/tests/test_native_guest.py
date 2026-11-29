@@ -27,6 +27,9 @@ def mention(event_id="d" * 64, author=GUEST, channel=OTHER_CHANNEL, **extra):
 class GuestReplyTests(SimpleTestCase):
     def setUp(self):
         self.installation, self.grant, _ = fixture()
+        self.installation.owner.full_name = "Sam Donegan"
+        self.devices = self.enterContext(patch.object(native_sources, "verified_devices"))
+        self.devices.return_value.filter.return_value.values_list.return_value = []
         self.pages = [{"events": [mention()], "cursor": {"since": int(NOW.timestamp()), "after_event_id": "d" * 64},
                        "has_more": False}]
         self.queries, self.sent, self.denied = [], [], set()
@@ -74,8 +77,7 @@ class GuestReplyTests(SimpleTestCase):
         self.assertEqual(event["pubkey"], self.installation.public_key)
         self.assertEqual(event["kind"], 9)
         self.assertEqual(event["content"], native_guest.reply_text(self.installation))
-        self.assertIn("My Dot", event["content"])
-        self.assertIn("only take requests", event["content"])
+        self.assertEqual(event["content"], "Sorry, only Sam Donegan can chat with this agent.")
         tags = {tag[0]: tag for tag in event["tags"] if tag[0] != "e"}
         self.assertEqual(tags["h"], ["h", OTHER_CHANNEL])
         self.assertEqual(tags["p"], ["p", GUEST])
@@ -103,6 +105,26 @@ class GuestReplyTests(SimpleTestCase):
                                    mention("2" * 64, channel="not-a-uuid"), mention("3" * 64)]
         self.assertEqual(self.run_tick(), 1)
         self.assertEqual([event["tags"][2][1] for event in self.sent], ["3" * 64])
+
+    def test_owner_on_second_device_is_excluded_in_public_and_private_channels(self):
+        second_device = "e" * 64
+        self.devices.return_value.filter.return_value.values_list.return_value = [second_device]
+        self.pages[0]["events"] = [
+            mention("1" * 64, author=second_device),
+            mention("2" * 64, author=second_device, public=False),
+            mention("3" * 64),
+            mention("4" * 64, public=False),
+        ]
+        self.assertEqual(self.run_tick(), 2)
+        self.devices.assert_called_once_with(self.installation.owner)
+        self.assertEqual([event["tags"][2][1] for event in self.sent], ["3" * 64, "4" * 64])
+        self.assertEqual([call.args[1] for call in self.transport.call_args_list],
+                         ["/query", "/events", "/events"])
+
+    def test_notice_for_unset_owner_name_uses_a_generic_label(self):
+        self.installation.owner.full_name = ""
+        self.assertEqual(native_guest.reply_text(self.installation),
+                         "Sorry, only this agent’s owner can chat with this agent.")
 
     def test_one_refused_mention_does_not_stop_the_rest(self):
         self.pages[0]["events"] = [mention("1" * 64), mention("2" * 64)]

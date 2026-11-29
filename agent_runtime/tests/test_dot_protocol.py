@@ -53,6 +53,8 @@ class DotDiscoveryTests(SimpleTestCase):
     def test_native_catalog_is_installation_bound_and_has_no_broad_message_events(self):
         events = event_webhooks.event_definitions(self.principal)["events"]
         self.assertEqual([event["name"] for event in events], ["agent.mentioned"])
+        self.assertIn("call request_invocation_approval", events[0]["description"])
+        self.assertIn("Keep approval links and controls in ChatGPT", events[0]["description"])
         schema = events[0]["inputSchema"]
         self.assertEqual(schema["properties"]["installation_id"]["enum"], [str(self.grant.installation_id)])
         self.assertEqual(schema["properties"]["resource"]["enum"], self.grant.resources)
@@ -116,8 +118,13 @@ class DotDiscoveryTests(SimpleTestCase):
         result = MCPView().post(request).data["result"]
         tools = {tool["name"]: tool for tool in result["tools"]}
         self.assertEqual(set(tools), {"get_profile", "list_channels", "get_invocation", "list_pending_invocations",
-                                     "read_invocation_thread", "reply_to_invocation", "get_invocation_status"})
+                                     "read_invocation_thread", "reply_to_invocation", "request_invocation_approval",
+                                     "get_invocation_status"})
         self.assertFalse(tools["reply_to_invocation"]["annotations"]["readOnlyHint"])
+        approval = tools["request_invocation_approval"]
+        self.assertFalse(approval["annotations"]["readOnlyHint"])
+        self.assertEqual(approval["inputSchema"]["required"], ["invocation_id"])
+        self.assertEqual(set(approval["inputSchema"]["properties"]), {"invocation_id"})
         self.assertTrue(tools["read_invocation_thread"]["annotations"]["readOnlyHint"])
         self.assertEqual(result["cacheScope"], "private")
         self.assertEqual(result["ttlMs"], 0)

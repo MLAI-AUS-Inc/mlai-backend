@@ -30,7 +30,8 @@ from .config import mlai_url
 NAMES = {"get_agent_account": "get_profile", "list_agent_channels": "list_channels",
          "list_pending_invocations": "list_pending_invocations",
          "get_invocation": "get_invocation", "read_invocation_thread": "read_invocation_thread",
-         "reply_to_invocation": "reply_to_invocation", "get_invocation_status": "get_invocation_status"}
+         "reply_to_invocation": "reply_to_invocation", "request_invocation_approval": "request_invocation_approval",
+         "get_invocation_status": "get_invocation_status"}
 TOOL_SCOPES = {name: sorted(DOT_SCOPES) for name in NAMES}
 MESSAGE_SCOPES = sorted(DOT_SCOPES | {native_messaging.SCOPE})
 TOOL_SCOPES.update({name: MESSAGE_SCOPES for name in native_messaging.NAMES})
@@ -38,7 +39,7 @@ TOOLS = []
 for public_name, native_name in NAMES.items():
     template = deepcopy(next(item for item in broker.TOOLS if item["name"] == native_name))
     template.update(name=public_name, inputSchema=input_schema(native_name))
-    template["annotations"] = {"readOnlyHint": native_name != "reply_to_invocation",
+    template["annotations"] = {"readOnlyHint": native_name not in {"reply_to_invocation", "request_invocation_approval"},
         "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
     if public_name == "get_agent_account":
         template["description"] = "Identify this explicitly connected MLAI account and personal agent installation."
