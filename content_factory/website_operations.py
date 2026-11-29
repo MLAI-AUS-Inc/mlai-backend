@@ -600,12 +600,14 @@ def advance_workflow_attempt(run, *, preserve_run_clock=False, follow_moved_prev
         if sweep_redrive_version is not None:
             from workflow_runs.models import ContentFactoryRun
             from .failure_policy_engine import owns_recovery
+            from .run_reconciliation import authoritative_run
 
             if identifier:
                 op = WebsiteConnectionOperation.objects.select_for_update().get(pk=identifier, connection=website)
             run = ContentFactoryRun.objects.select_for_update().get(pk=run.pk)
             if (run.status != "blocked" or run.updated_at != original_run.updated_at
                     or run.run_request != original_run.run_request or run.organization_id != website.organization_id
+                    or authoritative_run(run)
                     or (op is not None and (op.action != "workflow" or op.payload.get("run_id") != run.run_id))
                     or (run.result or {}).get("sweep_redrive_attempted") or owns_recovery(run)):
                 raise WebsiteAuthorityError("website_operation_changed", "The blocked run changed before automatic resume.")
@@ -670,13 +672,13 @@ def advance_workflow_attempt(run, *, preserve_run_clock=False, follow_moved_prev
         from .setup_delivery_enrollment import enroll_setup_delivery
         if enroll_setup_delivery(op, run.run_request, website, getattr(run, "workflow", "")):
             op.save(update_fields=["payload", "updated_at"])
-        fields_to_save = ["run_request"] if preserve_run_clock else ["run_request", "updated_at"]
         if sweep_redrive_version is not None:
             run.result = {**(run.result or {}), "sweep_redrive_attempted": True,
                           "sweep_redrive_version": sweep_redrive_version}
-            fields_to_save.append("result")
             original_run.result = run.result
             original_run.run_request = run.run_request
-        run.save(update_fields=fields_to_save)
+            run.save(update_fields=["run_request", "result"] if preserve_run_clock else ["run_request", "result", "updated_at"])
+        else:
+            run.save(update_fields=["run_request"] if preserve_run_clock else ["run_request", "updated_at"])
         extend_owner_operation_contract(fields)
         return fields

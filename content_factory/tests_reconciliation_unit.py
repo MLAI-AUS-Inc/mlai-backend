@@ -129,7 +129,9 @@ class FixedRedriveTests(SimpleTestCase):
 
         op = SimpleNamespace(action="workflow", payload={"run_id": self.run.run_id}, save=Mock())
         variants = ({"status": "completed"}, {"updated_at": self.now},
-                    {"result": {"sweep_redrive_attempted": True}})
+                    {"result": {"sweep_redrive_attempted": True}},
+                    {"result": {"run_owner_v1": {"schema_version": 1, "identity": {},
+                                                 "authority": {"event_protocol": 1}}}})
         for changed in variants:
             with self.subTest(changed=changed), ExitStack() as scope:
                 current = SimpleNamespace(**{**vars(self.run), **changed})

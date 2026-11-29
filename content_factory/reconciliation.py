@@ -1314,7 +1314,7 @@ def _redrive_fixed_runs(*, limit, now):
         try:
             claimed_probe = ContentFactoryRun.objects.filter(
                 pk=run.pk, status="blocked", updated_at=run.updated_at,
-            ).filter(due_probe).update(reconciled_at=now)
+            ).filter(_legacy_delivery_rows("run_request"), due_probe).update(reconciled_at=now)
             if not claimed_probe:
                 continue
             if result.get("sweep_redrive_attempted"):
