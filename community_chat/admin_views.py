@@ -137,3 +137,58 @@ class AdminTeamDigestView(MlaiAdminView):
             return Response({"error": exc.code}, status=exc.status)
         return Response({"member": member})
 
+
+class BadgeProposalsSectionView(MlaiAdminView):
+    """Shared gate for ``admin/badges/``: the ``badge_proposals`` section must be on.
+
+    404 ``badges_disabled`` while the daily report is off, so the screens stay
+    dark until rollout.
+    """
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        from .admin_access import badge_proposals_enabled
+
+        if not badge_proposals_enabled(request.user):
+            raise _BadgesDisabled()
+
+    def handle_exception(self, exc):
+        from .admin_badges import BadgeAdminError
+
+        if isinstance(exc, _BadgesDisabled):
+            return Response({"error": "badges_disabled"}, status=404)
+        if isinstance(exc, BadgeAdminError):
+            return Response({"error": exc.code}, status=exc.status)
+        return super().handle_exception(exc)
+
+
+class _BadgesDisabled(Exception):
+    pass
+
+
+class AdminBadgeProposalsView(BadgeProposalsSectionView):
+    """``admin/badges/proposals/?status=proposed``: open badge proposals, oldest first."""
+
+    def get(self, request):
+        from . import admin_badges
+
+        return Response(admin_badges.list_proposals(request.user, request.query_params.get("status", "proposed")))
+
+
+class AdminBadgeProposalView(BadgeProposalsSectionView):
+    """``admin/badges/proposals/<uuid>/``: approve or skip one (POST ``{decision, version}``)."""
+
+    def post(self, request, proposal_id):
+        from . import admin_badges
+
+        data = request.data if isinstance(request.data, dict) else {}
+        return Response(admin_badges.decide(request.user, proposal_id, data.get("decision"), data.get("version")))
+
+
+class AdminRecentBadgesView(BadgeProposalsSectionView):
+    """``admin/badges/recent/?date=&badge=``: one report's badges (its "and N more" links)."""
+
+    def get(self, request):
+        from . import admin_badges
+
+        return Response(admin_badges.recent(request.query_params.get("date"), request.query_params.get("badge")))

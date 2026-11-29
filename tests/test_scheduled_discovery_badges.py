@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 
 from django.test import SimpleTestCase, override_settings
 
-BADGE_RUNNERS = ("volunteer_attendance_from_crm", "volunteer_badges_daily")
+BADGE_RUNNERS = ("volunteer_attendance_from_crm", "volunteer_badges_daily", "volunteer_badges_digest_delivery")
 
 
 @override_settings(
@@ -23,8 +23,7 @@ class BadgeRunnersSmokeTests(SimpleTestCase):
 
         def run_badges_only(runners):
             names = [name for name, _ in runners]
-            self.assertEqual(tuple(names[-2:]), BADGE_RUNNERS)
-            self.assertNotIn("volunteer_badges_digest_delivery", names)
+            self.assertEqual(tuple(names[-3:]), BADGE_RUNNERS)
             results, failures = run_runners([pair for pair in runners if pair[0] in BADGE_RUNNERS])
             seen.update(results)
             self.assertEqual(failures, [])

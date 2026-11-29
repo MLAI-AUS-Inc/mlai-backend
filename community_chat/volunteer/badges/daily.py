@@ -18,7 +18,9 @@ page and row errors are counted by exception class name and give ``partial``.
   ``BadgeRuleState.live_from`` is set; then each hit is written in its own
   savepoint.
 - The report is built once every rule is caught up, or at the first tick
-  after 10:00 (then it says which rules were still catching up).
+  after 10:00 (then it says which rules were still catching up). Then the
+  day's Slack delivery rows are queued (``delivery.queue_deliveries``); the
+  delivery runner sends them.
 """
 
 import logging
@@ -64,8 +66,8 @@ def auto_grant_enabled():
 
 
 def delivery_enabled():
-    """Whether the job queues the day's Slack deliveries. False until B8 adds delivery."""
-    return False
+    """Whether the job queues the day's Slack deliveries: on with the daily job (02 §7.3, B8)."""
+    return daily_enabled()
 
 
 def ordered_rules():
@@ -365,12 +367,14 @@ def _run(now, local):
     mode = "live" if progress["live_rules"] else "shadow"
     BadgeDigestRun.objects.filter(pk=run.pk).update(payload=progress, mode=mode, updated_at=timezone.now())
     built = False
+    delivery = None
     if not tally.pending or local.time() >= BUILD_BY:
         # The window ends at the build time, after this tick's writes, so a grant
         # written by this morning's run is listed today, not tomorrow.
-        build_digest(local.date(), now=max(now, timezone.now()), built_late=tally.pending)
+        report = build_digest(local.date(), now=max(now, timezone.now()), built_late=tally.pending)
         built = True
-        # B8 queues the day's deliveries here, behind ``delivery_enabled()``.
+        if delivery_enabled():
+            delivery = _queue(report, now)
     fields = dict(
         mode=mode, rules=len(rules), digest="built" if built else "pending",
         counts=dict(tally.counts), ineligible=dict(tally.ineligible), row_errors=dict(tally.row_errors),
@@ -378,5 +382,22 @@ def _run(now, local):
     )
     if auto_grant and not progress["live_rules"]:
         fields["reason"] = "no_rule_live"
-    partial = bool(tally.rule_errors or tally.row_errors or tally.pending)
+    if delivery is not None:
+        fields["delivery"] = delivery
+        if delivery.get("reason"):
+            # Nobody (or no owner) can receive the report: say so in the status too.
+            fields["reason"] = delivery["reason"]
+    partial = bool(tally.rule_errors or tally.row_errors or tally.pending or (delivery or {}).get("reason"))
     return _result("partial" if partial else "completed", **fields)
+
+
+def _queue(report, now):
+    """The delivery-row step (7.3). A fault here is reported; the delivery runner queues the rows later."""
+    from .delivery import queue_deliveries
+
+    try:
+        summary = queue_deliveries(report, now)
+    except Exception as exc:  # noqa: BLE001 - the report is built; queuing is retried by the runner
+        logger.warning("badge_digest_queue_failed error_type=%s", type(exc).__name__)
+        return {"reason": "queue_failed", "error_code": type(exc).__name__}
+    return {key: summary.get(key) for key in ("recipients", "reachable", "no_slack_identity", "reason")}

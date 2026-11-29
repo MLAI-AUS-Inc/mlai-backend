@@ -9,8 +9,11 @@ from django.test import SimpleTestCase, override_settings
 from django.urls import resolve
 from rest_framework.test import APIRequestFactory, force_authenticate
 
-from community_chat import admin_access, admin_team
+from community_chat import admin_access, admin_badges, admin_team
 from community_chat.admin_views import (
+    AdminBadgeProposalsView,
+    AdminBadgeProposalView,
+    AdminRecentBadgesView,
     AdminTeamDigestView,
     AdminTeamMemberView,
     AdminTeamSearchView,
@@ -43,11 +46,15 @@ def row(pk=10, role="committee", account=None, portfolio=None):
 
 class RouteTests(SimpleTestCase):
     def test_every_team_route_is_behind_the_admin_gate(self):
+        proposal = str(uuid.uuid4())
         for path, view in (
             (PREFIX, AdminTeamView),
             (PREFIX + "search/", AdminTeamSearchView),
             (PREFIX + "7/", AdminTeamMemberView),
             (PREFIX + f"digests/{uuid.uuid4()}/", AdminTeamDigestView),
+            ("/api/v1/community-chat/admin/badges/proposals/", AdminBadgeProposalsView),
+            (f"/api/v1/community-chat/admin/badges/proposals/{proposal}/", AdminBadgeProposalView),
+            ("/api/v1/community-chat/admin/badges/recent/", AdminRecentBadgesView),
         ):
             with self.subTest(path=path):
                 resolved = resolve(path).func.view_class
@@ -107,6 +114,23 @@ class GateTests(SimpleTestCase):
             response = self.call(AdminTeamDigestView, "patch", PREFIX + f"digests/{account}/",
                                  {"notification": "badge_digest", "subscribed": False}, account_id=account)
         self.assertEqual((response.status_code, response.data), (409, {"error": "owner_protected"}))
+
+    @override_settings(COMMUNITY_CHAT_BADGES_DAILY_ENABLED=False)
+    def test_badge_screens_are_dark_while_the_daily_report_is_off(self, _throttle):
+        with patch.object(admin_badges, "list_proposals") as listing, \
+                patch("community_chat.admin_access.mlai_admin_role", return_value="admin"):
+            response = self.call(AdminBadgeProposalsView, "get", "/api/v1/community-chat/admin/badges/proposals/")
+        self.assertEqual((response.status_code, response.data), (404, {"error": "badges_disabled"}))
+        listing.assert_not_called()
+
+    @override_settings(COMMUNITY_CHAT_BADGES_DAILY_ENABLED=True)
+    def test_badge_refusals_carry_their_code(self, _throttle):
+        proposal = uuid.uuid4()
+        with patch.object(admin_badges, "decide", side_effect=admin_badges.BadgeAdminError("version_conflict", 409)), \
+                patch("community_chat.admin_access.mlai_admin_role", return_value="committee"):
+            response = self.call(AdminBadgeProposalView, "post", f"/api/v1/community-chat/admin/badges/proposals/{proposal}/",
+                                 {"decision": "approve", "version": "abc"}, proposal_id=proposal)
+        self.assertEqual((response.status_code, response.data), (409, {"error": "version_conflict"}))
 
 
 class RuleTests(SimpleTestCase):

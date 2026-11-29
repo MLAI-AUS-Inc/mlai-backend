@@ -40,6 +40,11 @@ class DailyJobTests(TestCase):
     def setUp(self):
         cache.delete(daily.LOCK_KEY)
         self.addCleanup(cache.delete, daily.LOCK_KEY)
+        # These tests cover the rules and the report. The delivery-row step
+        # (B8) is covered in test_badge_delivery, with recipients set up.
+        patcher = mock.patch.object(daily, "delivery_enabled", return_value=False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def run_job(self, now=MORNING):
         result = daily.run_badge_daily(now=now)
@@ -202,7 +207,7 @@ class DailyJobTests(TestCase):
         self.assertFalse(daily.apply_mode(state, auto_grant=True))
         self.assertEqual(state.cursor_mode, "shadow")
 
-    def test_no_delivery_rows_are_created(self):
+    def test_no_delivery_rows_are_created_while_delivery_is_off(self):
         from roo.models import StaffDigestDelivery
 
         attend(make_user(), YESTERDAY)

@@ -11,6 +11,9 @@ from .client_events import ClientEventsView
 from .admin_member_progress_views import AdminMemberProgressView
 from .admin_views import (
     AdminAccessView,
+    AdminBadgeProposalsView,
+    AdminBadgeProposalView,
+    AdminRecentBadgesView,
     AdminTeamDigestView,
     AdminTeamMemberView,
     AdminTeamSearchView,
@@ -200,6 +203,9 @@ urlpatterns = [
     path("admin/team/search/", AdminTeamSearchView.as_view(), name="community_chat_admin_team_search"),
     path("admin/team/<int:member_id>/", AdminTeamMemberView.as_view(), name="community_chat_admin_team_member"),
     path("admin/team/digests/<uuid:account_id>/", AdminTeamDigestView.as_view(), name="community_chat_admin_team_digest"),
+    path("admin/badges/proposals/", AdminBadgeProposalsView.as_view(), name="community_chat_admin_badge_proposals"),
+    path("admin/badges/proposals/<uuid:proposal_id>/", AdminBadgeProposalView.as_view(), name="community_chat_admin_badge_proposal"),
+    path("admin/badges/recent/", AdminRecentBadgesView.as_view(), name="community_chat_admin_badges_recent"),
     path("home/", CommunityHomeView.as_view(), name="community_chat_home"),
     path("coworking/today/", CoworkingTodayView.as_view(), name="community_chat_coworking_today"),
     path("meeting-rooms/rooms/", MeetingRoomListView.as_view(), name="community_chat_meeting_room_list"),

@@ -298,6 +298,8 @@ def _attention_line(payload):
     if ineligible:
         detail = ", ".join(f"{reason} {count}" for reason, count in sorted(ineligible.items()))
         parts.append(f"{sum(ineligible.values())} not eligible ({detail})")
+    if attention.get("no_slack_identity"):
+        parts.append(f"{attention['no_slack_identity']} recipients skipped for no Slack identity")
     if payload.get("built_late"):
         parts.append(f"Built late: {len(payload['built_late'])} rules still catching up")
     if attention.get("rules_in_shadow"):

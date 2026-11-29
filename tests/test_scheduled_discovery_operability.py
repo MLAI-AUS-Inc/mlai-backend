@@ -94,10 +94,13 @@ class ScheduledDiscoveryHeartbeatTests(SimpleTestCase):
 
         def run_bridge_only(runners):
             names = [name for name, _ in runners]
-            # The daily badge job (B6) follows the bridge; both stay after every other runner.
-            self.assertEqual(names[-2:], ["volunteer_attendance_from_crm", "volunteer_badges_daily"])
+            # The daily badge job (B6) and the report delivery (B8) follow the
+            # bridge; all three stay after every other runner.
+            self.assertEqual(names[-3:], [
+                "volunteer_attendance_from_crm", "volunteer_badges_daily", "volunteer_badges_digest_delivery",
+            ])
             self.assertGreater(names.index("volunteer_attendance_from_crm"), names.index("crm_luma_guest_sync"))
-            results, failures = run_runners([runners[-2]])
+            results, failures = run_runners([runners[-3]])
             self.assertEqual(failures, [])
             self.assertFalse(runner_failed(results["volunteer_attendance_from_crm"]))
             self.assertEqual(results["volunteer_attendance_from_crm"], {"status": "disabled", "reason": "flag_off"})

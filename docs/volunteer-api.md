@@ -503,8 +503,48 @@ The first rules are `founder.startup_added` (`startup.add`),
 (`pulse.first`), `community.intro_approved` (`hello.intro`) and
 `events.first_checkin` (`hello.attend`). The four founder badges are private and
 use the new Founder journey track (`founders` in the admin report). The report
-holds names, badge ids and account tokens only, never emails; Slack delivery is
-a later step.
+holds names, badge ids and account tokens only, never emails.
+
+**Daily badge report delivery.** Once the report is built, the daily job writes
+one `roo.StaffDigestDelivery` row per recipient (key
+`staff-digest:badges:{user_id}:{local_date}`; `skipped` with
+`no_slack_identity` when Roo has no Slack ID for them). Recipients
+(`badges/recipients.py`) are the owner accounts in
+`BADGE_DIGEST_OWNER_ACCOUNT_IDS`, the Community portfolio and anyone who opted
+in, minus anyone who muted it, kept only for active accounts whose MLAI admin
+role is superuser, admin or committee (portfolio leads and partners never get
+it). The Slack ID is the account's own `slack_id`, else its active points-admin
+row's (never the `account:` placeholder, never an email lookup). If nobody, or
+no owner, can receive it, the job returns `partial` with `reason`
+`no_reachable_recipients` or `no_reachable_owner` and posts one line to
+`CONTENT_FACTORY_OPS_SLACK_CHANNEL_ID`. The scheduler runner
+`volunteer_badges_digest_delivery` (`badges/delivery.py`) sends at most 20 DMs a
+tick within a 20-second budget, as Public Roo only (`auth_test` must match
+`public_roo_target()`, and the DM channel must start with `D`). It re-checks
+that each person is still a recipient just before posting. Rate limits retry
+with backoff (five attempts, then `failed_exhausted`); an ambiguous send is
+`unknown` and never repeated. Yesterday's rows still go out until 12:00
+Melbourne, then end `failed_exhausted` (`day_expired`). The next report's
+"Needs attention" line counts yesterday's outcomes. Off unless
+`COMMUNITY_CHAT_BADGES_DAILY_ENABLED`.
+
+Before go-live, run `manage.py badge_digest_preflight`. It checks Public Roo's
+identity and opens (never posts to) each recipient's DM, then prints counts only:
+`recipients`, `reachable`, `no_slack_identity`, `dm_open_failed`,
+`owner_reachable` and `ready`. Turn the daily flag on only when `ready` is true.
+
+**Admin badge proposals.** With the daily flag on, MLAI admins (superuser,
+admin, committee) get the `badge_proposals` Admin section and these routes under
+`/api/v1/community-chat/admin/badges/` (404 `badges_disabled` while it is off):
+
+| Route | Behaviour |
+| --- | --- |
+| `GET proposals/?status=proposed` | Open proposals, oldest first (up to 50, plus `total`): `id`, `member` (`name`, `profile_id`, `avatar_url`), `badge` (`id`, `name`, `track`, `private`), `nominator_role` (`Committee`, or null for a rule), `evidence_url` (the member's admin view), `reason`, `proposed_at`, `awarded_on`, `version`, `can_decide` and `blocked_reason`. |
+| `POST proposals/<uuid>/` | `{"decision": "approve" \| "skip", "version"}` gives `{"outcome": "awarded" \| "skipped"}`. Refusals: 403 `self_approval_forbidden`, `nominator_cannot_approve` or `not_allowed`; 404 `not_found`; 409 `version_conflict`, `already_decided` or `ineligible`. Deciding the same way twice is harmless. |
+| `GET recent/?date=YYYY-MM-DD&badge=<id>` | Grants and tier-ups in that report's window (every source except the backfill, up to 200, plus `total`), and while in shadow that day's "would have awarded" names (`shadow: true`). |
+
+The report's "Review" buttons link to `#/admin/badges/proposals/<id>`, and its
+"and N more" links to `#/admin/badges/recent?date=&badge=`.
 
 **Account merge and erasure.** `cleanup_users` moves the source's grants, tiers
 and proposals to the target. Grants dedupe on badge and tiers on badge and
