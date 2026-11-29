@@ -22,7 +22,7 @@ WINDOWS = [{'weekday': 1, 'start': '09:00', 'end': '12:00'}]
 
 def form(**kw):
     base = dict(token=TOKEN, headline='Founder coach', bio='I help.', topics=['pricing'],
-                session_minutes=30, location_type='video', price_roo=40, availability=WINDOWS)
+                session_minutes=30, location_type='video', price_roo=50, availability=WINDOWS)
     base.update(kw)
     return base
 
@@ -48,7 +48,7 @@ class MigrationTests(unittest.TestCase):
 
     def test_reviewed_migration_inventory(self):
         names = sorted(p.name for p in (Path(__file__).resolve().parents[1] / 'migrations').glob('0*.py'))
-        self.assertEqual(names, ['0001_initial.py', '0002_invites_brief_questions_followup.py', '0003_instant_bookings.py', '0004_meeting_capture.py', '0005_invite_email.py', '0006_session_feedback.py'])
+        self.assertEqual(names, ['0001_initial.py', '0002_invites_brief_questions_followup.py', '0003_instant_bookings.py', '0004_meeting_capture.py', '0005_invite_email.py', '0006_session_feedback.py', '0007_mentor_introductions.py'])
 
 
 class InviteFixture(unittest.TestCase):
@@ -57,7 +57,7 @@ class InviteFixture(unittest.TestCase):
         self.invite = SimpleNamespace(
             user_id=5, expires_at=NOW + timedelta(days=14), used_at=None, revoked_at=None, save=MagicMock(),
         )
-        self.profile = SimpleNamespace(pk=9, is_active=False, save=MagicMock(), availability_rules=MagicMock())
+        self.profile = SimpleNamespace(pk=9, is_active=False, price_roo=30, save=MagicMock(), availability_rules=MagicMock())
         self.invites = MagicMock()
         self.invites.objects.get.return_value = self.invite
         self.invites.DoesNotExist = MentorInvite.DoesNotExist
@@ -160,7 +160,7 @@ class InviteLifecycleTests(InviteFixture):
         self.assertEqual(out, {'state': 'submitted'})
         self.assertFalse(self.profile.is_active)
         self.assertEqual((self.profile.headline, self.profile.price_roo, self.profile.topics),
-                         ('Founder coach', 40, ['pricing']))
+                         ('Founder coach', 50, ['pricing']))
         self.profile.save.assert_called_once()
         self.assertEqual(self.invite.used_at, NOW)
         self.rules.objects.bulk_create.assert_called_once()

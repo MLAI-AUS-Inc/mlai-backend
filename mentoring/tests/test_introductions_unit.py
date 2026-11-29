@@ -17,13 +17,21 @@ from mentoring.service import MentoringError
 class IntroductionContractTests(unittest.TestCase):
     def test_signed_upload_pins_size_type_and_first_generation(self):
         v = SimpleNamespace(id=uuid.uuid4(), size_bytes=3583, content_type='video/mp4')
-        with patch.object(store, 'get_storage_bucket') as bucket:
-            contract = store.upload_grant(v, timezone.now() + timedelta(minutes=5))
-            signer = bucket.return_value.blob.return_value.generate_signed_url
-            self.assertEqual(signer.call_args.kwargs['headers'], {
+        def sign(**params):
+            self.assertEqual(params['headers'], {
                 'x-goog-content-length-range': '3583,3583', 'x-goog-if-generation-match': '0'})
-            self.assertEqual(contract['upload_headers']['Content-Type'], 'video/mp4')
-            self.assertEqual(contract['upload_method'], 'PUT')
+            # google-cloud-storage adds Host and Content-Type to its input dict.
+            params['headers'].update({'Host': 'storage.googleapis.com', 'Content-Type': 'video/mp4'})
+            return 'https://storage.googleapis.com/test'
+
+        with patch.object(store, 'get_storage_bucket') as bucket:
+            bucket.return_value.blob.return_value.generate_signed_url.side_effect = sign
+            contract = store.upload_grant(v, timezone.now() + timedelta(minutes=5))
+        self.assertEqual(contract['upload_headers'], {
+            'Content-Type': 'video/mp4', 'x-goog-content-length-range': '3583,3583',
+            'x-goog-if-generation-match': '0',
+        })
+        self.assertEqual(contract['upload_method'], 'PUT')
 
     def test_grants_always_point_to_exact_generation(self):
         with patch.object(store, 'get_storage_bucket') as bucket:

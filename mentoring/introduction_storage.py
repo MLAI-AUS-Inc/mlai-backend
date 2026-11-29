@@ -14,7 +14,7 @@ def upload_grant(version, expiry):
     # Both preconditions are enforced by the GCS XML endpoint on the signed PUT.
     headers = {'x-goog-if-generation-match': '0', 'x-goog-content-length-range': f'{version.size_bytes},{version.size_bytes}'}
     url = get_storage_bucket().blob(source_key(version.id)).generate_signed_url(
-        version='v4', expiration=expiry, method='PUT', content_type=version.content_type, headers=headers)
+        version='v4', expiration=expiry, method='PUT', content_type=version.content_type, headers=headers.copy())
     return {'version': str(version.id), 'upload_method': 'PUT', 'upload_url': url,
             'upload_headers': {'Content-Type': version.content_type, **headers}, 'expires_at': expiry.isoformat()}
 

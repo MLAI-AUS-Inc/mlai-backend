@@ -17,6 +17,7 @@ HTTP layer is `community_chat/mentoring_views.py`.
 - A mentor is a user with an active `MentorProfile`. Only an admin can set
   `is_active` through Mentoring admin or Django admin ("Vibe Mentoring"). Mentors cannot activate
   themselves. An admin can also change a mentor's price.
+- Mentors select a session price of 10, 20, 30, 50, 80 or 130 Roo. A previously saved price remains valid until the mentor chooses a new one. Published quotes, settlement and session snapshots use the actual saved price.
 - Mentors set their own weekly availability (windows per weekday in their own
   timezone), their own session length (30 to 60 minutes, multiples of 5; an existing mentor can keep a saved length), their
   price, bio, topics and location.
@@ -39,7 +40,7 @@ HTTP layer is `community_chat/mentoring_views.py`.
 - A request expires after 48 hours unanswered, or at the session start time if
   that is sooner. Expiry and auto-completion are applied lazily whenever
   sessions or availability are read. There is no worker.
-- No ratings, strikes, testimonials or report button.
+- The directory shows the completed-session count and a three-point average once three distinct founders have rated completed sessions. Individual feedback and comments remain private.
 
 ## Endpoints
 
@@ -326,7 +327,7 @@ edits never change past bookings; older sessions are shown from their four old f
 
 ## Mentor introduction videos
 
-The signed-in active mentor can create a private portrait film and publish it to the signed-in mentoring directory. A published film stays visible while its replacement is recorded, framed and reviewed. URLs expire and are minted for an exact object generation. Access requires both the existing mentoring flag and `MENTOR_INTRODUCTIONS_ENABLED`. Configure `MENTOR_INTRO_OWNER_IDS` and `MENTOR_INTRO_VIEWER_IDS` as comma-separated account IDs for the pilot. Empty values include every eligible account. Use `none` to keep a cohort closed.
+The signed-in active mentor can create a private portrait film and publish it to the signed-in mentoring directory. A published film stays visible while its replacement is recorded, framed and reviewed. URLs expire and are minted for an exact object generation. Access requires both the existing mentoring flag and `MENTOR_INTRODUCTIONS_ENABLED`. The production deploy reads `MENTOR_INTRODUCTIONS_ENABLED` and `MENTOR_INTRO_WORKER_DRAIN` from GitHub Actions repository variables. Configure `MENTOR_INTRO_OWNER_IDS` and `MENTOR_INTRO_VIEWER_IDS` there as comma-separated account IDs for the pilot. Empty values include every eligible account. Use `none` to keep a cohort closed.
 
 All routes are under `/api/v1/community-chat/` with trailing slashes. The directory envelope advertises `introductions_enabled` and includes a nullable per-mentor `introduction` summary with `version`, `duration_ms`, `poster_ref` and `preview_ref`. The owner profile separately advertises the owner capability.
 
@@ -349,3 +350,9 @@ All routes are under `/api/v1/community-chat/` with trailing slashes. The direct
 3. In the bucket’s existing XML API CORS policy merge the following headers into the matching rules for the actual Chat origin (production `https://chat.mlai.au`), staging origin and packaged app origin where applicable (`tauri://localhost` or `http://tauri.localhost`). Keep local dev origins scoped to the development bucket. Preserve unrelated origins, methods and headers. The existing general-purpose `configure_firebase_storage_cors` command replaces the complete rule list; inspect the current bucket policy first. For PUT, permit `Content-Type`, `x-goog-if-generation-match`, and `x-goog-content-length-range`. For GET/HEAD, allow `Range` and expose `Accept-Ranges, Content-Range, Content-Length, Content-Type`. Browser preflights use OPTIONS. Check the first matching origin/method rule. [GCS CORS behaviour](https://cloud.google.com/storage/docs/cross-origin)
 4. Deploy the opt-in Compose service `mentor-intro-worker` (Docker stage `mentor-media`). It runs one resource-limited encoder at a time, recovers expired claims and sweeps private objects. If intake/exposure is rolled back, set `MENTOR_INTRO_WORKER_DRAIN=true` to continue servicing accepted cleanup and erasure. Inspect queue age, expired leases, state counts and overdue cleanup with `python manage.py process_mentor_introductions --status`. The worker never publishes a film.
 5. In a private staging bucket, verify a signed XML PUT, preflight, wrong byte count (400), overwrite (412), full playback, captions and `Range: bytes=0-1023` (206). Exercise expiry and stale-version refresh, pause/removal and storage cleanup. Confirm both browser and packaged app origins. Keep signed links out of shell history, telemetry and test artifacts. On account erasure, rows and cues are removed and durable storage cleanup survives the cascade.
+
+### Mentor directory statistics
+
+Directory entries and the owner profile include `completed_sessions`, `rated_sessions`, `rating_average`, `level` and `rank_name`. The first counter includes sessions whose stored status is completed. Each eligible founder rating contributes one, two or three points for sad, neutral or happy. The aggregate uses the current rating on the completed session, excludes missing, no-show and suspected mail-scanner answers, and rounds to one decimal place. Both the rating count and average are withheld as null until three distinct founders have rated. When there is no eligible feedback the count is zero and the average is null. Neither the mentor’s owner endpoint nor the directory exposes individual votes or comments. Level and rank come from the same reviewed, published community progression used for member profiles. Unpublished or unreconciled values are null.
+
+The owner profile and a ready invitation expose `price_options_roo` in ascending order. Session length remains a separate field. Existing clients may echo an unchanged historical price, and new selections must use one of the offered tiers.
