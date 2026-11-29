@@ -595,13 +595,24 @@ class ContentFactoryOrgConfigView(APIView):
             response_data["publish_targets"] = worker_publish_targets(config)
             response_data["website_connection"] = {**contract_for(website), "state": website.state, "capabilities": website.capabilities}
             response_data.update(contract_for(website))
-            merge_sha = request.query_params.get("static_setup_source_sha")
-            if (merge_sha and domain and github_repo and self._normalize_domain(domain) == org.domain
+            if (domain and github_repo and self._normalize_domain(domain) == org.domain
                     and github_repo.casefold() == website.github_repo.casefold()):
                 from .website_static_setup_review import current_review
-                review = current_review(website, merge_sha)
-                if review:
-                    response_data["static_setup_review"] = review
+                for prefix, tier in (("static_setup", "static_dropin"), ("model_led_setup", "agentic")):
+                    merge_sha = request.query_params.get(f"{prefix}_source_sha")
+                    if merge_sha and (review := current_review(website, merge_sha, tier=tier)):
+                        response_data[f"{prefix}_review"] = review
+                recipe_sha = request.query_params.get("model_led_setup_source_sha")
+                if recipe_sha and "model_led_setup_review" not in response_data:
+                    from .website_model_led_publication import publication_review
+                    if publication := publication_review(website, recipe_sha):
+                        prior = website.targets.filter(generation=website.generation, adapter="site_recipe_v2",
+                            target_key=config.default_publish_target_id, source_sha=publication["prior_verified_sha"]).first()
+                        if prior:
+                            response_data["model_led_publication_review"] = publication
+                            response_data["publish_targets"] = [prior.contract, *[
+                                item for item in response_data["publish_targets"] or []
+                                if isinstance(item, dict) and item.get("target_id") != prior.target_key]]
             latest_inventory = website.scan_snapshots.filter(generation=website.generation, evidence__has_key="repository_inventory").order_by("-created_at").first()
             response_data["repository_inventory"] = (latest_inventory.evidence or {}).get("repository_inventory") if latest_inventory else None
         return Response(response_data, status=status.HTTP_200_OK)
@@ -9009,7 +9020,7 @@ def _merge_django_owned_run_result(existing_result, incoming_result):
     backend_merge_keys = {"publish_merge_intent", "merge_response", "merge_status", "merged_at", "article_review_updates", "delivery_v1",
         "article_cancellation_v1", *SETTLEMENT_RESULT_KEYS, *P2_BACKEND_RESULT_KEYS, *R3_BACKEND_RESULT_KEYS,
         # R7 backend records (snapshot drift counter, run event log).
-        "snapshot_drift_v1", "run_events_v1"}
+        "snapshot_drift_v1", "run_events_v1", "sweep_redrive_attempted", "sweep_redrive_version"}
     if getattr(settings, "ARTICLES_NO_CODELESS_TERMINAL_ENABLED", False):
         backend_merge_keys.update({"cancellation_reason", "cancelled_by"})
     # Backend-authored receipts a worker snapshot never replaces: a non-empty local

@@ -45,13 +45,13 @@ import requests
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import F, Q
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
 from workflow_runs.models import ContentFactoryRun, ContentFactoryRunStatus
 
-from .run_status_contract import ACTIVE
+from .run_status_contract import ACTIVE, EXTERNAL_LABELS, PLATFORM_EXTENSIONS, RUN_STATUSES
 from .nightly_refresh_reconciliation import admitted_nightly_refresh, nightly_refresh_candidates
 from .run_reconciliation import authoritative_run, legacy_event_rows
 
@@ -1225,18 +1225,80 @@ def _operation_has_event_owner(op):
         result__run_owner_v1__identity__dispatch_key=key).exists()
 
 
+def _read_fixed_redrive_state(run, *, url, headers):
+    from .run_state import stale_execution_event
+    from .website_connections import scoped_run_contract
+    from workflow_runs.status import normalize_run_status
+
+    response = requests.get(url, headers=headers, timeout=(3, 10))
+    payload = response.json() if response.status_code == 200 else None
+    if not isinstance(payload, dict) or payload.get("run_id") != run.run_id:
+        return None
+    workflow = payload.get("workflow")
+    if workflow != run.workflow and (run.workflow, workflow) != ("article_generation", "direct_generate"):
+        return None
+    if not isinstance(payload.get("status"), str) or payload["status"] not in (
+        RUN_STATUSES | PLATFORM_EXTENSIONS | set(EXTERNAL_LABELS.values())
+    ):
+        return None
+    binding = scoped_run_contract(run)
+    request = payload.get("run_request") or {}
+    if not isinstance(request, dict):
+        return None
+    for field in ("website_connection_id", "connection_generation", "repository_id",
+                  "operation_id", "operation_attempt", "deletion_epoch", "expected_source_sha"):
+        if any(field in info and info[field] != binding.get(field) for info in (payload, request)):
+            return None
+    for field in ("domain", "github_repo"):
+        saved = str(binding.get(field) or "").casefold()
+        if any(info.get(field) and str(info[field]).casefold() != saved for info in (payload, request)):
+            return None
+    snapshot = {**payload, "status": normalize_run_status(payload["status"]), "workflow": run.workflow}
+    return None if stale_execution_event(run.result, snapshot, saved_status=run.status) else snapshot
+
+
+def _observe_fixed_redrive(run, *, url, headers):
+    """Resolve a response race using the worker snapshot without a second resume."""
+    from .run_state import execution_version
+
+    snapshot = _read_fixed_redrive_state(run, url=url, headers=headers)
+    if snapshot is not None and (
+        snapshot["status"] != "blocked" or execution_version(snapshot) != execution_version(run.result)
+    ):
+        _adopt_remote_payload(run, snapshot)
+
+
 def _redrive_fixed_runs(*, limit, now):
     base_url = _remote_base_url()
     if not base_url:
         return 0
-    candidates = list(ContentFactoryRun.objects.filter(status="blocked", updated_at__lt=now - timedelta(minutes=10),
-        workflow__in=DURABLY_READABLE_WORKFLOWS).filter(_legacy_delivery_rows("run_request")).filter(Q(result__sweep_redrive_attempted__isnull=True) | Q(result__sweep_redrive_attempted=False))[:limit])
     from .failure_policy_engine import owns_recovery
+    from .run_state import execution_version
+    from .website_contract import WebsiteAuthorityError
+    from .website_operations import advance_workflow_attempt
+
+    probe_before = now - _probe_interval()
+    due_probe = Q(reconciled_at__isnull=True) | Q(reconciled_at__lt=probe_before)
+    codes = list({**REDRIVE_AFTER, **getattr(settings, "CONTENT_FACTORY_REDRIVE_AFTER", {})})
+    known_failure = (Q(result__error_code__in=codes) | (
+        (Q(result__error_code__isnull=True) | Q(result__error_code="")) &
+        Q(result__authority_denied__code__in=codes)))
+    first_attempt = (
+        Q(updated_at__lt=now - _stale_after()) & known_failure
+        & (Q(result__sweep_redrive_attempted__isnull=True) | Q(result__sweep_redrive_attempted=False))
+    )
+    # Watch a recent ambiguous submission read-only. A delayed acknowledgement
+    # must not grant another resume, even once this observation window closes.
+    recent_submission = Q(result__sweep_redrive_attempted=True, updated_at__gte=now - timedelta(minutes=15))
+    candidates = list(ContentFactoryRun.objects.filter(status="blocked", workflow__in=DURABLY_READABLE_WORKFLOWS)
+        .filter(_legacy_delivery_rows("run_request"), due_probe, first_attempt | recent_submission)
+        .order_by(F("reconciled_at").asc(nulls_first=True), "pk")[:limit])
     candidates = [run for run in candidates if not owns_recovery(run, now=now)]
     if not candidates:
         return 0
+    headers = _remote_headers()
     try:
-        response = requests.get(f"{base_url}/health", headers=_remote_headers(), timeout=(3, 10))
+        response = requests.get(f"{base_url}/health", headers=headers, timeout=(3, 10))
         if response.status_code != 200:
             return 0
         version = (response.json().get("runtime") or {}).get("version")
@@ -1246,18 +1308,42 @@ def _redrive_fixed_runs(*, limit, now):
     for run in candidates:
         result = run.result or {}
         code = result.get("error_code") or (result.get("authority_denied") or {}).get("code")
-        if not fixed_failure_can_redrive(code, version):
+        if not result.get("sweep_redrive_attempted") and not fixed_failure_can_redrive(code, version):
             continue
+        url = f"{base_url}/api/runs/{run.run_id}"
         try:
-            from .website_connections import authority_guard, scoped_run_contract
-            from .website_operations import advance_workflow_attempt
-            with authority_guard(scoped_run_contract(run), action="read"):
-                advance_workflow_attempt(run)
-                ContentFactoryRun.objects.filter(pk=run.pk, status="blocked").update(
-                    result={**result, "sweep_redrive_attempted": True, "sweep_redrive_version": version})
-            response = requests.post(f"{base_url}/api/runs/{run.run_id}/resume", headers=_remote_headers(), timeout=(3, 30))
-            if response.status_code in {200, 202}:
-                count += 1
+            claimed_probe = ContentFactoryRun.objects.filter(
+                pk=run.pk, status="blocked", updated_at=run.updated_at,
+            ).filter(due_probe).update(reconciled_at=now)
+            if not claimed_probe:
+                continue
+            if result.get("sweep_redrive_attempted"):
+                _observe_fixed_redrive(run, url=url, headers=headers)
+                continue
+            snapshot = _read_fixed_redrive_state(run, url=url, headers=headers)
+            if snapshot is None:
+                continue
+            if snapshot["status"] not in {"blocked", "failed"} or execution_version(snapshot) != execution_version(result):
+                _adopt_remote_payload(run, snapshot)
+                continue
+            if snapshot.get("resume_available") is not True:
+                if snapshot["status"] != "blocked":
+                    _adopt_remote_payload(run, snapshot)
+                continue
+
+            advance_workflow_attempt(run, sweep_redrive_version=version)
+            try:
+                response = requests.post(f"{url}/resume", headers=headers, timeout=(3, 30))
+                if response.status_code in {200, 202}:
+                    reply = response.json()
+                    if (isinstance(reply, dict) and reply.get("run_id") == run.run_id
+                            and reply.get("status") == "queued" and not reply.get("already_queued")):
+                        count += 1
+            except (requests.RequestException, ValueError):
+                pass  # The worker may have accepted the request before the reply was lost.
+            _observe_fixed_redrive(run, url=url, headers=headers)
+        except (WebsiteAuthorityError, requests.RequestException, ValueError):
+            continue
         except Exception:
             logger.warning("content_factory_sweep_redrive_unavailable run_id=%s", run.run_id)
     return count

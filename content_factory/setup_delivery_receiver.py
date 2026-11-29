@@ -282,12 +282,13 @@ def _setup_proof_projection(run, website, envelope):
             projection["result"]["article_system_setup"] = nested
         return projection, True
     from .website_connections import _verified_setup_run_base
+    from .website_model_led_setup import ladder_for
     candidate = copy(run)
     candidate.status, candidate.approval_state = projection["status"], projection["approval_state"]
     if candidate.approval_state in {"approved", "denied"}:
         candidate.approval_state = run.approval_state
     candidate.result = result
-    head = result.get("branch_commit_sha") or result.get("preview_commit_sha") or ""
+    head = result.get("branch_commit_sha") or result.get("preview_commit_sha") or ladder_for(result).get("head_sha") or ""
     if (envelope["workflow"] == "article_system_setup"
             and _verified_setup_run_base(candidate, head, website, automatic_approval=True)):
         return projection, True

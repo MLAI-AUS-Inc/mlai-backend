@@ -444,10 +444,12 @@ def journey_for_context(context, config, *, capabilities=None, owner_view=False)
         # A target that needs sealed execution proof keeps asking for it.
         from .website_live_status import enabled as ready_on_merge_enabled
         from .website_sealed_workflow import required as sealed_required
-        ready_on_merge = ready_on_merge_enabled() and not (selected is not None and sealed_required(connection, selected))
+        from . import website_model_led_setup as model_led
+        recipe = selected is not None and selected.adapter == model_led.ADAPTER
+        ready_on_merge = not recipe and ready_on_merge_enabled() and not (selected is not None and sealed_required(connection, selected))
         proof = {"integrationVerified": prepared, "buildVerified": fresh, "verificationStale": prepared and not fresh,
             "verifiedAdapter": preview_target.adapter if fresh else None,
-            "ciAttestationRequired": bool(not live_selected and not ready_on_merge and fresh
+            "ciAttestationRequired": bool(not recipe and not live_selected and not ready_on_merge and fresh
                 and current_ci_attestation(connection, selected, capabilities=capabilities) is None)}
         if ready_on_merge:
             proof["readyOnMerge"] = True

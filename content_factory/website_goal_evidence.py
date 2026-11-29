@@ -49,6 +49,7 @@ def collect_proofs(op, context, config, journey, *, now):
     from .website_verification import current_ci_attestation
     from .website_prepare import _setup_preview_proven_for_review
     from .website_connections import _verified_setup_run_base
+    from . import website_model_led_setup as model_led
 
     connection = config.website_connection
     scope, source = scope_for(connection, context.company.pk), source_for(connection, journey)
@@ -91,6 +92,14 @@ def collect_proofs(op, context, config, journey, *, now):
                 and target.connection_id == connection.pk and target.generation == connection.generation):
             put("integrated", "verified_target", sha=source, evidence={"target_id": target.target_key,
                 "contract_digest": contract_digest}, at=target.updated_at)
+        if (target.adapter == model_led.ADAPTER and source == connection.verified_sha
+                and model_led.verified_target(connection, target, now=now)):
+            deployment = model_led.deployment_receipt(connection, target)
+            reviewed = mapping(verification.get(model_led.MERGE))
+            put("previewed", "setup_preview", sha=reviewed.get("reviewed_head_sha"),
+                run_id=reviewed.get("setup_run_id"), evidence=reviewed, at=target.verified_at)
+            put("live", "deployment_marker", sha=source, run_id=reviewed.get("setup_run_id"),
+                evidence=deployment, at=deployment.get("checked_at"))
         if ci and build_proof_fresh(connection, target, {"repositorySourceSha": source, "repositoryBranch": connection.branch}, now=now):
             put("previewed", "authenticated_hosted" if ci.get("attestation_origin") == "authenticated_hosted" else "authenticated_ci", sha=source, run_id=ci.get("run_id"), evidence=ci,
                 at=ci.get("checked_at") or ci.get("verified_at"))
@@ -115,13 +124,21 @@ def collect_proofs(op, context, config, journey, *, now):
     if child:
         from .website_run_authority import execution_request
         result, saved = mapping(child.result), mapping(execution_request(child))
-        head = result.get("branch_commit_sha")
+        ladder = model_led.ladder_for(result)
+        head = result.get("branch_commit_sha") or ladder.get("head_sha")
         preview = mapping(result.get("directory_quality_verification"))
+        if ladder and model_led.reviewed_base(child, head, connection, review_pending=True):
+            preview = {"completed_at": child.updated_at, "proof_id": mapping(ladder.get("result_proof")).get("proof_id")}
         exact = (isinstance(head, str) and SHA.fullmatch(head)
             and saved.get("expected_source_sha") == source
             and (_verified_setup_run_base(child, head, connection, automatic_approval=True)
-                 or _setup_preview_proven_for_review(child, head)))
+                 or _setup_preview_proven_for_review(child, head)
+                 or (ladder and preview.get("proof_id"))))
         if exact:
+            at = preview["completed_at"]
+            if not isinstance(at, str):
+                at = at.isoformat()
+            preview = {**preview, "completed_at": at}
             put("integrated", "setup_candidate", sha=head, run_id=child.run_id,
                 evidence={"branch": result.get("branch"), "source_sha": source, "head_sha": head}, at=preview.get("completed_at"))
             put("previewed", "setup_preview", sha=head, run_id=child.run_id,
@@ -142,13 +159,20 @@ def collect_proofs(op, context, config, journey, *, now):
         if merged:
             put("merged", "backend_merge", sha=source, run_id=child.run_id,
                 evidence={"intent": intent, "response": response}, at=result["merged_at"])
+        elif (ladder and result.get("merge_status") == "merged" and result.get("merge_sha") == source
+                and model_led.reviewed_base(child, head, connection, merged=True)
+                and stamp(result.get("merged_at")) and target and target.adapter == model_led.ADAPTER
+                and mapping(mapping(contract.get("verification")).get(model_led.MERGE)).get("setup_run_id") == child.run_id):
+            recorded = mapping(contract["verification"][model_led.MERGE])
+            put("approved", "backend_approval", sha=head, run_id=child.run_id, evidence=recorded, at=result["merged_at"])
+            put("merged", "backend_merge", sha=source, run_id=child.run_id, evidence=recorded, at=result["merged_at"])
     elif "integrated" in proofs and "previewed" in proofs:
         # A currently certified selected-branch surface needs no new mutation.
         # This is an explicit no-change proof, never an invented owner approval.
         for name in ("approved", "merged"):
             put(name, "no_mutation_required", sha=source,
                 evidence={"target_id": target.target_key, "contract_digest": contract_digest,
-                          "ci_evidence_digest": ci.get("evidence_digest")},
+                          "ci_evidence_digest": mapping(ci).get("evidence_digest")},
                 at=proofs["previewed"]["at"])
     if mapping(op.receipt.get("goal")).get("target")=="first_article_live":
         from .website_first_article import proofs as article_proofs

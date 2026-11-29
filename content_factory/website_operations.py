@@ -577,7 +577,8 @@ def observe_workflow_status(run, payload=None):
         wake_prepare_after_commit(op.connection_id)
 
 
-def advance_workflow_attempt(run, *, preserve_run_clock=False, follow_moved_preview=False, expected_stopped_attempt=None):
+def advance_workflow_attempt(run, *, preserve_run_clock=False, follow_moved_preview=False,
+                             expected_stopped_attempt=None, sweep_redrive_version=None):
     """Fence a resumed attempt; policy commands keep the original activity clock.
 
     ``follow_moved_preview`` is only for the owner's preview retry, which
@@ -594,6 +595,20 @@ def advance_workflow_attempt(run, *, preserve_run_clock=False, follow_moved_prev
     # A staff continuation needs the original setup source even when ordinary reads can follow a moved head.
     authority = "setup" if expected_stopped_attempt is not None else "read"
     with authority_guard(binding, action=authority, **follow) as website:
+        identifier = binding.get("operation_id")
+        op = None
+        if sweep_redrive_version is not None:
+            from workflow_runs.models import ContentFactoryRun
+            from .failure_policy_engine import owns_recovery
+
+            if identifier:
+                op = WebsiteConnectionOperation.objects.select_for_update().get(pk=identifier, connection=website)
+            run = ContentFactoryRun.objects.select_for_update().get(pk=run.pk)
+            if (run.status != "blocked" or run.updated_at != original_run.updated_at
+                    or run.run_request != original_run.run_request or run.organization_id != website.organization_id
+                    or (op is not None and (op.action != "workflow" or op.payload.get("run_id") != run.run_id))
+                    or (run.result or {}).get("sweep_redrive_attempted") or owns_recovery(run)):
+                raise WebsiteAuthorityError("website_operation_changed", "The blocked run changed before automatic resume.")
         if owned:
             from workflow_runs.models import ContentFactoryRun
             from .run_ownership import current_execution_ticket, RunOwnershipConflict
@@ -601,7 +616,6 @@ def advance_workflow_attempt(run, *, preserve_run_clock=False, follow_moved_prev
             run = ContentFactoryRun.objects.select_for_update().get(pk=run.pk)
             if current_execution_ticket(run) != expected_ticket:
                 raise RunOwnershipConflict("The authorized execution changed before resume.")
-        identifier = binding.get("operation_id")
         if not identifier:
             # Older saved runs have consent identity but predate the operation
             # ledger. Upgrade only an eligible run under the current consent
@@ -615,7 +629,8 @@ def advance_workflow_attempt(run, *, preserve_run_clock=False, follow_moved_prev
                     "payload": {"workflow": run.workflow, "run_id": run.run_id, "attempt": 1, "deletion_epoch": 0}},
             )
             identifier = legacy.pk
-        op = WebsiteConnectionOperation.objects.select_for_update().get(pk=identifier, connection=website)
+        if op is None:
+            op = WebsiteConnectionOperation.objects.select_for_update().get(pk=identifier, connection=website)
         if expected_stopped_attempt is not None and (op.state != "blocked"
                 or op.payload.get("attempt") != expected_stopped_attempt or binding.get("operation_attempt") != expected_stopped_attempt):
             raise WebsiteAuthorityError("website_operation_changed", "The stopped website attempt changed.")
@@ -655,6 +670,13 @@ def advance_workflow_attempt(run, *, preserve_run_clock=False, follow_moved_prev
         from .setup_delivery_enrollment import enroll_setup_delivery
         if enroll_setup_delivery(op, run.run_request, website, getattr(run, "workflow", "")):
             op.save(update_fields=["payload", "updated_at"])
-        run.save(update_fields=["run_request"] if preserve_run_clock else ["run_request", "updated_at"])
+        fields_to_save = ["run_request"] if preserve_run_clock else ["run_request", "updated_at"]
+        if sweep_redrive_version is not None:
+            run.result = {**(run.result or {}), "sweep_redrive_attempted": True,
+                          "sweep_redrive_version": sweep_redrive_version}
+            fields_to_save.append("result")
+            original_run.result = run.result
+            original_run.run_request = run.run_request
+        run.save(update_fields=fields_to_save)
         extend_owner_operation_contract(fields)
         return fields
