@@ -88,7 +88,8 @@ class ChatManualTimeView(ManualTimeErrors, VolunteerView):
     def post(self, request, request_id=None):
         actor = request.user
         if request_id is not None:
-            return Response(request_dto(approve(actor, request_id)))
+            badge_id = request.data.get("badge_id") if isinstance(request.data, dict) else None
+            return Response(request_dto(approve(actor, request_id, badge_id=badge_id)))
         if not isinstance(request.data, dict):
             raise ManualTimeError("Invalid request.")
         target = request.data.get("target_profile_id")
@@ -130,6 +131,7 @@ class SlackManualTimeView(ManualTimeErrors, APIView):
                 raise ManualTimeError("Invalid request number.")
             return Response(request_dto(approve(
                 actor, data.get("request_id"), slack_message=(data.get("channel"), data.get("ts")),
+                badge_id=data.get("badge_id"),
             )))
         if operation == "award":
             require_admin(actor)

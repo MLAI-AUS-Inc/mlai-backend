@@ -456,6 +456,20 @@ after publication, such as `seen_at`. Reviewed counts attach only to reviewed
 import grants. The engine's switches (`COMMUNITY_CHAT_BADGES_*_ENABLED`) are
 all off by default.
 
+**Approval-linked badges.** Seven badges have `mode="approval"`:
+`coworking_induction` gives `hello.induct`, `volunteer_event` `event.crew`,
+`report_bug` `build.report`, `test_product` `build.qa`, `event_recap`
+`content.recap`, `newsletter_article` `content.article`, and `fix_bug`
+`build.bug`, the last only when the reviewer sends `website_fix_merged: true`
+with the approval (kept in that approval's review history). While
+`COMMUNITY_CHAT_BADGES_APPROVAL_GRANTS_ENABLED` is on (off by default), a human
+approval in `decision()` grants the badge (`source="approval"`, linked to the
+recognition, dated on the work's Melbourne date), and reversing that approval
+revokes only the grant linked to it (`recognition_reversed`). When the member
+has other approved work for the same badge, the grant moves to that approval
+instead. Automatic approvals never grant these badges. Approvals made before the
+switch are caught up later by the reviewed backfill.
+
 Migration `community_chat/0023_badge_engine` adds `BadgeRuleState` (one cursor
 row per rule; a rule stays in shadow mode until a reviewed backfill sets its
 `live_from`), `BadgeDigestRun` (one built daily report per Melbourne date) and

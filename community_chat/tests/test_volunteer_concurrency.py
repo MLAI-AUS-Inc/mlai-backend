@@ -273,6 +273,38 @@ class VolunteerConcurrencyTests(TransactionTestCase):
             PointsService.get_available_microroo(self.member), microroo("23")
         )
 
+    @override_settings(COMMUNITY_CHAT_BADGES_APPROVAL_GRANTS_ENABLED=True)
+    def test_concurrent_approvals_for_one_member_give_one_badge_grant(self):
+        from community_chat.volunteer.models import VolunteerSourceReceipt
+
+        second_event = VolunteerOpportunity.objects.get(pk=self.event.pk)
+        second_event.pk, second_event.event_id = None, "race-event-2"
+        second_event.source = {**self.event.source, "thread_root_id": "race-root-2", "source_id": "race-event-2"}
+        second_event.save(force_insert=True)
+        records = [
+            request_recognition(self.member, dict(
+                self.payload(f"badge-request-{index}"), opportunity_id=str(event.pk),
+            ))[0]
+            for index, event in enumerate((self.event, second_event))
+        ]
+
+        def approver(record):
+            def approve(user, reviewer):
+                local = VolunteerRecognition.objects.get(pk=record.pk)
+                return decision(local, reviewer, dict(
+                    decision="approve", reward_roo="6", note="Thanks for the event help.",
+                    version=local.version, idempotency_key=f"badge-decision-{record.pk}",
+                ))[0].pk
+            return approve
+
+        self.race(approver(records[0]), approver(records[1]))
+        grants = VolunteerSourceReceipt.objects.filter(
+            origin="volunteer_badges", kind="badge_grant", actor=self.member,
+        )
+        self.assertEqual(grants.count(), 1)
+        self.assertEqual(grants.get().status, "awarded")
+        self.assertIn(grants.get().recognition_id, {record.pk for record in records})
+
     def test_two_startups_are_paid_once_each_but_share_monthly_ranking_cap(self):
         from founder_tools.models import VibeRaisingCompany, VibeRaisingProfile
         from organizations.models import Organization

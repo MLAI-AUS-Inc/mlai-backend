@@ -86,8 +86,41 @@ def submit(actor, recipient, data, *, direct=False):
     return row
 
 
+def _picked_badge(row, badge_id, actor):
+    """Validate an optional badge pick against this request's candidates; None when not picked.
+
+    Ignored while ``COMMUNITY_CHAT_BADGES_APPROVAL_GRANTS_ENABLED`` is off.
+    """
+    if badge_id is None or not getattr(settings, "COMMUNITY_CHAT_BADGES_APPROVAL_GRANTS_ENABLED", False):
+        return None
+    if not isinstance(badge_id, str) or badge_id not in row.manual_time.get("badge_candidates", []):
+        raise ManualTimeError("Choose one of this request's badges.")
+    if actor.pk == row.native_recipient_id:
+        raise ManualTimeError("Ask another Points Admin to award your badge.", 403)
+    return badge_id
+
+
+def _grant_picked_badge(row, recipient, badge_id, actor):
+    from django.utils import timezone
+
+    from community_chat.volunteer.badges.catalogue import definition
+    from community_chat.volunteer.badges.grants import MELBOURNE, grant_badge
+
+    entry = definition(badge_id)
+    if entry is None:
+        return None
+    return grant_badge(
+        recipient, badge_id, source="approval",
+        awarded_on=timezone.localdate(timezone=MELBOURNE),
+        evidence_ref=f"roo.pointsrequest:{row.pk}",
+        public_reason=entry["criterion"].strip()[:280],
+        extra={"approved_by": actor.pk},
+    )
+
+
 @transaction.atomic
-def approve(actor, request_id, *, direct=False, slack_message=None):
+def approve(actor, request_id, *, direct=False, slack_message=None, badge_id=None):
+    """Approve a pending request. ``badge_id``, one of its ``badge_candidates``, also grants that badge."""
     require_admin(actor)
     row = PointsRequest.objects.select_for_update().filter(
         pk=request_id, manual_time_key__isnull=False,
@@ -103,6 +136,7 @@ def approve(actor, request_id, *, direct=False, slack_message=None):
         return row
     if row.status != "pending" or not row.native_recipient_id:
         raise ManualTimeError("This request is no longer pending.", 409)
+    badge_id = _picked_badge(row, badge_id, actor)
     accounts = {
         user.pk: user for user in User.objects.select_for_update()
         .filter(pk__in={actor.pk, row.native_recipient_id}).order_by("pk")
@@ -125,6 +159,8 @@ def approve(actor, request_id, *, direct=False, slack_message=None):
             if row.manual_time["amount_microroo"] > allowance.get("remaining_microroo", 0):
                 raise ManualTimeError("This award exceeds your remaining weekly allowance.", 409)
     approve_locked_request(row, recipient, admin_slack_id=actor.slack_id or None, admin=actor)
+    if badge_id is not None:
+        _grant_picked_badge(row, recipient, badge_id, actor)
     if recipient.slack_id:
         queue_slack(row, SLACK_RECEIPT)
     return row
