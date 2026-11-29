@@ -225,3 +225,13 @@ The points service binds a personal quote to that member and their workspace.
 A Basic execution plan is required. The member previews and authorizes the
 price in Chat before starting. Personal reviews use the member's points for
 every repository. Roll out the matching scan service and Chat entry together.
+
+## Native app access to Basic reviews
+
+An authenticated desktop, iOS or Android installation can request a credential for the embedded Security workspace. POST `/api/v1/my-startup/cybertest/native-session/` with the native Chat account bearer and JSON `{"company_id": "<startup UUID>"}`, or `{"company_id": null}` for personal Security. The response contains an opaque `token` and integer `expires_in` in seconds. It carries the current account, native device, and workspace. Its lifetime is at most 15 minutes and is bounded by the original access credential.
+
+Keep the token out of URLs, page storage, logs, and JavaScript. Install it as an HttpOnly, Secure cookie named `mlai_security_access` scoped to the account API host and path `/api/v1/my-startup/cybertest/`. Include the device's `X-MLAI-Public-Key` on requests from the hosted `https://chat.mlai.au` workspace. The general Chat bearer and refresh credential stay in native storage.
+
+Only company entry, the matching personal or company authorization, and Basic checkout preview/confirmation accept this cookie. Checkout capture still requires its original handoff. The stored receipt must match the delegated user, company or personal workspace, workspace ID, Basic phase, and Basic tier. Reopening or refreshing delegated access can only succeed with an active native account session. Sign-out, account switches and app disposal should clear the delegated cookie and embedded review data.
+
+Run the database-free auth and consent regression suite with `python scripts/test_without_database.py roo.test_cybertest_native_session`.

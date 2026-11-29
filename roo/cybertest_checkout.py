@@ -198,15 +198,19 @@ def create_quote(checkout_id, token, intent, *, execution_plan=None):
     return receipt_status(row,include_plan=True)
 
 
-def preview(checkout_id, token, user):
+def preview(checkout_id, token, user, *, native_scope=None):
+    from .cybertest_native_session import require_native_receipt
     row=_get(checkout_id);_handoff(row,token);_current_mode(row);_payer(row,user)
+    require_native_receipt(native_scope, row.binding)
     if row.status in ('quoted','authorized'):_unexpired(row)
     return {**receipt_status(row),'available_points':balance(user,test_mode=row.test_mode)}
 
 
 @transaction.atomic
-def confirm(checkout_id, token, user, *, expected_points):
+def confirm(checkout_id, token, user, *, expected_points, native_scope=None):
+    from .cybertest_native_session import require_native_receipt
     row=_get(checkout_id,lock=True);_current_mode(row);_handoff(row,token);_payer(row,user)
+    require_native_receipt(native_scope, row.binding)
     if price_points(expected_points)!=row.points:
         raise CheckoutError('PRICE_CHANGED','Confirm the displayed quote before continuing.')
     if row.status in ('charged','started'):return receipt_status(row)

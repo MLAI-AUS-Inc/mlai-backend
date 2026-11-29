@@ -5,6 +5,7 @@ from .cybertest_personal import AuthorizePersonal
 from .cybertest_results import ResultsView
 
 urlpatterns=[
+    path('native-session/', entry.NativeSessionView.as_view(), name='cybertest-native-session'),
     path('personal/authorize/', AuthorizePersonal.as_view(), name='personal-security-authorize'),
     path('entry/',entry.EntryView.as_view(),name='cybertest-entry'),
     path('authorize/',entry.AuthorizeView.as_view(),name='cybertest-authorize'),
