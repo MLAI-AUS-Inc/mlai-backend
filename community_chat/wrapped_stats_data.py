@@ -167,7 +167,13 @@ def _badge_visibility(people):
 
 
 def _badges(person, year, visibility):
-    """Badges other members can see, awarded (or, undated, recorded) in ``year``."""
+    """Badges other members can see, awarded (or, undated, recorded) in ``year``.
+
+    Only members who published their profile get badges here. The members-only
+    profile view shows badges whether or not the profile is published, but a
+    Wrapped sheet feeds a shareable video that leaves the member community, so
+    it follows the stricter consent rule.
+    """
     if person.badge_collection is None or not person.published:
         return None, "", set()
     dated = [
