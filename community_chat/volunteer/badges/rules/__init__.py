@@ -2,10 +2,11 @@
 
 The rule id prefix picks the module: ``founder.``, ``events.``,
 ``community.``, ``mentoring.`` and ``work.`` (``volunteer_work``). Each module
-exposes ``RULES``. First wave (B6): four founder rules, the approved
-introduction and the first check-in.
+exposes ``RULES``. ``approval_history`` (its own module, no catalogue badge of
+its own) is backfill-only: the daily job skips it.
 """
 
-from . import community, events, founder
+from . import approval_history, community, events, founder
 
-REGISTRY: dict = {rule.id: rule for module in (founder, events, community) for rule in module.RULES}
+MODULES = (founder, events, community, approval_history)
+REGISTRY: dict = {rule.id: rule for module in MODULES for rule in module.RULES}

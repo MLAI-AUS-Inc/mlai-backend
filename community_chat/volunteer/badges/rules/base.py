@@ -44,6 +44,7 @@ class Hit:
     public_reason: str
     public_url: str | None = None
     propose: bool = False
+    recognition_id: int | None = None   # approval_history only: the recognition the backfill links
 
 
 @dataclass(frozen=True)

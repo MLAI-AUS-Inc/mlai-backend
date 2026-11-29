@@ -718,6 +718,8 @@ jobs:
           community_chat.tests.test_badge_rule_founder_pulse_shared \
           community_chat.tests.test_badge_rule_community_intro_approved \
           community_chat.tests.test_badge_rule_events_first_checkin \
+          community_chat.tests.test_badge_rule_approval_history \
+          community_chat.tests.test_badge_backfill \
           community_chat.tests.test_volunteer_events \
           community_chat.tests.test_intro_award_handoff \
           community_chat.tests.test_native_reward_parity \
@@ -1090,6 +1092,7 @@ jobs:
           community_chat.roo_avatar.tests_api.RooAvatarConcurrencyTests \
           community_chat.tests.test_volunteer_concurrency \
           community_chat.tests.test_badge_grant_concurrency \
+          community_chat.tests.test_badge_backfill \
           roo.tests_api.FirstChannelPostAwardConcurrencyTests \
           community_chat.tests.test_slack_dm_io_authority.SlackDmIoAuthorityTransactionTests \
           community_chat.tests.test_slack_dm_registration_ledger.SlackDmDeliveryLeaseTransactionTests \

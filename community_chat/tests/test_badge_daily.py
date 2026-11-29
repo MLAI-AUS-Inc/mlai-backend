@@ -68,9 +68,11 @@ class DailyJobTests(TestCase):
                                                  members=[dict(user_id=member.pk, tier=None)])])
         self.assertEqual(run.payload["people"][str(member.pk)]["profile_id"], str(member.community_chat_profile_id))
         self.assertNotIn("@", repr(run.payload))
-        # Every first-wave rule got a cursor row, initialised at the start of the previous day.
+        # Every daily rule got a cursor row, initialised at the start of the previous day
+        # (the backfill-only approval_history never runs here).
         states = BadgeRuleState.objects.filter(community=community_id(), rule_id__in=list(REGISTRY))
-        self.assertEqual(states.count(), len(REGISTRY))
+        self.assertEqual(states.count(), len(daily.ordered_rules()))
+        self.assertFalse(states.filter(rule_id="approval_history").exists())
         self.assertEqual(set(states.values_list("cursor_mode", flat=True)), {"shadow"})
 
     def test_first_report_covers_one_day_not_all_history(self):

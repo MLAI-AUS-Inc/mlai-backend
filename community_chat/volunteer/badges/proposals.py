@@ -41,8 +41,11 @@ def proposal_version(row):
 
 
 def propose_badge(user, badge_id, *, nominator=None, rule_id=None, evidence_ref, public_reason,
-                  awarded_on, dry_run=False) -> GrantResult:
+                  awarded_on, dry_run=False, extra=None) -> GrantResult:
     """Write a ``proposed`` row unless the member holds the badge or has one open.
+
+    ``extra`` takes the backfill's audit keys (``evidence_sha256``,
+    ``reviewer_id``), so a batch revoke can find the batch's open proposals.
 
     Returns ``created``, ``exists`` (``reason="held"`` or ``"open"``),
     ``ineligible``, ``unknown_badge`` or ``dry_run``.
@@ -52,8 +55,10 @@ def propose_badge(user, badge_id, *, nominator=None, rule_id=None, evidence_ref,
         return GrantResult("unknown_badge", keys.grant_key(user.pk, badge_id), UNKNOWN_BADGE)
     if nominator is not None and nominator.pk == user.pk:
         raise BadgeGrantError("self_nomination")
-    _validate(badge_id, source="approval", awarded_on=awarded_on, evidence_ref=evidence_ref,
-              public_reason=public_reason, public_url=None, rule_id=None, rule_version=None, extra=None)
+    audit = _validate(badge_id, source="approval", awarded_on=awarded_on, evidence_ref=evidence_ref,
+                      public_reason=public_reason, public_url=None, rule_id=None, rule_version=None, extra=extra)
+    if set(audit) - {"evidence_sha256", "reviewer_id"}:
+        raise BadgeGrantError("invalid_extra")
     if rule_id is not None and (not isinstance(rule_id, str) or not rule_id):
         raise BadgeGrantError("invalid_rule_id")
     reason = ineligible_ids([user.pk], staff_ok=entry["staff_ok"]).get(user.pk)
@@ -86,6 +91,7 @@ def propose_badge(user, badge_id, *, nominator=None, rule_id=None, evidence_ref,
             metadata["nominated_by"] = nominator.pk
         if rule_id is not None:
             metadata["rule_id"] = rule_id
+        metadata.update(audit)
         VolunteerSourceReceipt.objects.create(
             community=scope, source_key=key, origin=keys.ORIGIN, kind=keys.PROPOSAL_KIND, actor_id=user.pk,
             status=keys.PROPOSED, metadata=metadata, occurred_at=timezone.now(),

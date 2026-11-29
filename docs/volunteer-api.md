@@ -546,6 +546,47 @@ admin, committee) get the `badge_proposals` Admin section and these routes under
 The report's "Review" buttons link to `#/admin/badges/proposals/<id>`, and its
 "and N more" links to `#/admin/badges/recent?date=&badge=`.
 
+**Inventory, backfill and dating (run by hand, never by the scheduler).** Each
+step needs the owner's OK naming the action and target (02 §5.3).
+
+- `manage.py badge_receipt_inventory` prints JSON counts only (batches by the
+  first 12 hex characters of their plan digest with first and last dates and
+  the cut-off, grants by source, holders per badge, dated and undated grants,
+  proposals and tiers by status, unpublished members with earned Roo,
+  unreconciled members, ineligible members by reason, staff badge holders and
+  total holdings). It runs `READ ONLY` on PostgreSQL and always rolls back.
+- `manage.py backfill_volunteer_badges --rules all|<id,...> --until <ISO ts> [--since <ISO ts>] [--out DIR] [--allow-short-shadow <id,...>]`
+  is the dry run (the default). `--until` must be a fixed time in the past with
+  a time zone. A rule with fewer than 14 days of shadow (or none) is refused
+  unless named in `--allow-short-shadow`; the backfill-only `approval_history`
+  rule (past human approvals of the seven approval-linked actions, `fix_bug`
+  without the merged tick as proposals) is exempt. It writes nothing to the
+  database and three private files (mode 600) to `--out`
+  (default `/tmp/badge-backfill/`): the plan `badges-backfill-<UTC>.json`
+  (canonical bytes: the same data gives the same sha256), its evidence CSV and
+  `dating-<UTC>.json`. stdout has counts and the sha256s only.
+- `--notify-owner --plan <file>` sends each owner in
+  `BADGE_DIGEST_OWNER_ACCOUNT_IDS` one Public Roo DM with the counts and the
+  full sha256 (a `StaffDigestDelivery` row with
+  `notification="badge_backfill_review"`, keyed on the sha, so it is never
+  sent twice). No names.
+- `--apply --plan <file> --sha256 <hex> --reviewer-id <owner> [--batch-size 200]`
+  refuses a different sha, another community, any changed rule version and a
+  reviewer without `can_publish`. It writes `source="backfill"` grants, tiers
+  and proposals with `evidence_sha256` and `reviewer_id`, one transaction per
+  batch (a re-run continues safely), counts members no longer eligible as
+  `ineligible_now`, and finally sets each daily rule's `BadgeRuleState.live_from`
+  to the plan's `--until`, which lets that rule go live when auto-grant is on.
+- `manage.py date_volunteer_badges --plan dating-<UTC>.json [--apply --sha256 <hex> --reviewer-id <id>]`
+  previews by default. It dates only awarded, undated grants whose date is no
+  later than the grant's own day, and sets only `awarded_on`,
+  `awarded_on_source`, `dated_by` and `dated_with_sha256`.
+- `manage.py revoke_volunteer_badge --batch-sha256 <sha> --reason-code <code> --actor-id <account> [--apply]`
+  withdraws one backfill batch: only rows with `metadata.source="backfill"` and
+  that sha (grants and tiers revoked with `backfill_batch_withdrawn`, the
+  batch's open proposals skipped). It does not set `manual_revoke`, so a
+  corrected backfill or a live rule can bring them back.
+
 **Account merge and erasure.** `cleanup_users` moves the source's grants, tiers
 and proposals to the target. Grants dedupe on badge and tiers on badge and
 threshold: the awarded row with the earliest `awarded_on` keeps the target's

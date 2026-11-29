@@ -99,7 +99,9 @@ def identity_metadata(metadata, *, keep_awarded_on=True):
     """Metadata without post-publication keys, for identity comparisons."""
     if not isinstance(metadata, dict):
         return {}
-    skip = POST_PUBLICATION_KEYS if keep_awarded_on else POST_PUBLICATION_KEYS | {"awarded_on"}
+    # The dating pass (``date_volunteer_badges``) adds ``awarded_on`` with its
+    # ``awarded_on_source``; a manifest without a date ignores both.
+    skip = POST_PUBLICATION_KEYS if keep_awarded_on else POST_PUBLICATION_KEYS | {"awarded_on", "awarded_on_source"}
     return {key: value for key, value in metadata.items() if key not in skip}
 
 

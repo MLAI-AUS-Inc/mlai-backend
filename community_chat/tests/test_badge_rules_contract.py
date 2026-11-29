@@ -9,7 +9,7 @@ from django.test import SimpleTestCase, override_settings
 
 from community_chat.volunteer.badges import daily
 from community_chat.volunteer.badges.catalogue import badge_catalogue, definition
-from community_chat.volunteer.badges.rules import REGISTRY, community, events, founder
+from community_chat.volunteer.badges.rules import REGISTRY, approval_history, community, events, founder
 from community_chat.volunteer.badges.rules.base import Hit, Rule, first_rows, page, reason_for
 from community_chat.volunteer.badges.state import cursor_fields, read_cursor
 from core.scheduling import runner_failed
@@ -22,13 +22,25 @@ WAVE_ONE = {
     "community.intro_approved": "hello.intro",
     "events.first_checkin": "hello.attend",
 }
-MODULES = {"founder": founder, "events": events, "community": community}
+MODULES = {"founder": founder, "events": events, "community": community, "approval_history": approval_history}
+BACKFILL_ONLY = {"approval_history"}
 
 
 class RegistryContractTests(SimpleTestCase):
     def test_first_wave_is_exactly_the_six_rules(self):
-        self.assertEqual({rule_id: rule.badge_ids for rule_id, rule in REGISTRY.items()},
+        self.assertEqual({rule_id: rule.badge_ids for rule_id, rule in REGISTRY.items()
+                          if rule_id not in BACKFILL_ONLY},
                          {rule_id: (badge_id,) for rule_id, badge_id in WAVE_ONE.items()})
+
+    def test_approval_history_is_backfill_only_over_the_approval_badges(self):
+        from community_chat.volunteer.badges.approval_links import APPROVAL_LINKS
+
+        rule = REGISTRY["approval_history"]
+        self.assertTrue(rule.backfill_only)
+        self.assertEqual(set(rule.badge_ids), set(APPROVAL_LINKS.values()))
+        for badge_id in rule.badge_ids:
+            self.assertEqual((definition(badge_id)["mode"], definition(badge_id)["rule"]), ("approval", None))
+        self.assertEqual({rule.id for rule in REGISTRY.values() if rule.backfill_only}, BACKFILL_ONLY)
 
     def test_rule_prefix_picks_the_module(self):
         for rule_id, rule in REGISTRY.items():
@@ -37,6 +49,8 @@ class RegistryContractTests(SimpleTestCase):
 
     def test_rules_meet_the_interface(self):
         for rule_id, rule in REGISTRY.items():
+            if rule_id in BACKFILL_ONLY:
+                continue
             with self.subTest(rule_id):
                 self.assertIsInstance(rule, Rule)
                 self.assertEqual(rule.id, rule_id)
