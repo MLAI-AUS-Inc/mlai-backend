@@ -495,7 +495,12 @@ def details_confirmed(user, at, *, org=None, confirmed_by=True):
 
 
 def complete_profile(user, at, *, about="I build careful machine learning tools for local clinics.", avatar=True):
-    fields = dict(about=about, avatar_url="https://example.test/photo.png" if avatar else None,
-                  avatar_set_by_member_at=at if avatar else None)
+    from community_chat.volunteer.models import MemberPhotoChoice
+
+    fields = dict(about=about, avatar_url="https://example.test/photo.png" if avatar else None)
     type(user).objects.filter(pk=user.pk).update(**fields)
+    if avatar:
+        MemberPhotoChoice.objects.update_or_create(user=user, defaults={"chosen_at": at})
+    else:
+        MemberPhotoChoice.objects.filter(user=user).delete()
     return user

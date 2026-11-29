@@ -542,6 +542,28 @@ class BadgeAndStaffRowMergeTests(TestCase):
         guess.refresh_from_db()
         self.assertEqual(guess.user_id, self.target.pk)
 
+    def test_auto_plus_photo_choice_moves_only_when_the_target_has_none(self):
+        from datetime import datetime, timezone as dt_timezone
+
+        from community_chat.volunteer.models import MemberPhotoChoice
+
+        at = datetime(2026, 3, 1, tzinfo=dt_timezone.utc)
+        MemberPhotoChoice.objects.create(user=self.source, chosen_at=at)
+        self.run_merge()
+        self.assertEqual(list(MemberPhotoChoice.objects.values_list("user_id", "chosen_at")), [(self.target.pk, at)])
+
+    def test_auto_plus_photo_choice_of_the_target_is_kept(self):
+        from datetime import datetime, timezone as dt_timezone
+
+        from community_chat.volunteer.models import MemberPhotoChoice
+
+        early = datetime(2026, 3, 1, tzinfo=dt_timezone.utc)
+        late = datetime(2026, 5, 1, tzinfo=dt_timezone.utc)
+        MemberPhotoChoice.objects.create(user=self.source, chosen_at=late)
+        MemberPhotoChoice.objects.create(user=self.target, chosen_at=early)
+        self.run_merge()
+        self.assertEqual(list(MemberPhotoChoice.objects.values_list("user_id", "chosen_at")), [(self.target.pk, early)])
+
     def test_daily_badge_reports_point_at_the_target_without_duplicates(self):
         from community_chat.tests.test_deletion_account import digest_payload
         from community_chat.volunteer.models import BadgeDigestRun

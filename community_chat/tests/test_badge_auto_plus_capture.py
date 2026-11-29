@@ -25,6 +25,12 @@ OFF = dict(COMMUNITY_CHAT_BADGES_AUTO_PLUS_ENABLED=False)
 
 
 @override_settings(COMMUNITY_CHAT_ALLOWED_ORIGINS=[ORIGIN, "mlaichat://callback"])
+def chosen_at(user):
+    from community_chat.volunteer.models import MemberPhotoChoice
+
+    return MemberPhotoChoice.objects.filter(user=user).values_list("chosen_at", flat=True).first()
+
+
 class MemberSetPhotoTests(TestCase):
     def setUp(self):
         self.user = get_user_model().objects.create_user(
@@ -42,24 +48,19 @@ class MemberSetPhotoTests(TestCase):
     def test_off_records_nothing(self):
         with override_settings(**OFF):
             self.assertEqual(self.patch(avatar_url="https://media.example.test/mine.png").status_code, 200)
-        self.user.refresh_from_db()
-        self.assertIsNone(self.user.avatar_set_by_member_at)
+        self.assertIsNone(chosen_at(self.user))
 
     def test_on_records_a_new_photo_and_clears_on_removal(self):
         with override_settings(**ON):
             self.assertEqual(self.patch(avatar_url="https://media.example.test/mine.png").status_code, 200)
-            self.user.refresh_from_db()
-            first = self.user.avatar_set_by_member_at
+            first = chosen_at(self.user)
             self.assertIsNotNone(first)
             self.assertEqual(self.patch(about="Only the bio changes here, the photo stays.").status_code, 200)
-            self.user.refresh_from_db()
-            self.assertEqual(self.user.avatar_set_by_member_at, first)
+            self.assertEqual(chosen_at(self.user), first)
             self.assertEqual(self.patch(avatar_url="https://media.example.test/mine.png").status_code, 200)
-            self.user.refresh_from_db()
-            self.assertEqual(self.user.avatar_set_by_member_at, first)   # same photo: unchanged
+            self.assertEqual(chosen_at(self.user), first)   # same photo: unchanged
             self.assertEqual(self.patch(avatar_url=None).status_code, 200)
-            self.user.refresh_from_db()
-            self.assertIsNone(self.user.avatar_set_by_member_at)
+            self.assertIsNone(chosen_at(self.user))
 
 
 class TeamJoinTests(TestCase):

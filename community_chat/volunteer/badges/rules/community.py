@@ -641,7 +641,7 @@ PROFILE_ABOUT_MIN = 40
 class ProfileComplete(QualifyingStateRule):
     """``profile.complete`` (Auto+, state rule): a bio of 40 or more characters and a photo the member set.
 
-    ``avatar_set_by_member_at`` is written only when the member changes their
+    A ``MemberPhotoChoice`` row is written only when the member changes their
     photo through the account profile (B10a); a photo copied from Slack never
     sets it. The bio is undated, so the badge is dated when first noticed.
     Not reversible.
@@ -660,7 +660,7 @@ class ProfileComplete(QualifyingStateRule):
     def qualifying(self):
         from django.db.models.functions import Length, Trim
 
-        return (self.source_model().objects.filter(avatar_set_by_member_at__isnull=False, about__isnull=False)
+        return (self.source_model().objects.filter(member_photo_choice__isnull=False, about__isnull=False)
                 .exclude(avatar_url__isnull=True).exclude(avatar_url="")
                 .annotate(about_length=Length(Trim("about"))).filter(about_length__gte=PROFILE_ABOUT_MIN))
 

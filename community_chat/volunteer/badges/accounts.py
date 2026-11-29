@@ -372,6 +372,18 @@ def merge_auto_plus_rows(source, target):
                 row.delete()
             changed += 1
     changed += SimDiagnosisGuess.objects.filter(user=source).update(user=target)
+    # The photo choice follows the account only when the target has none;
+    # otherwise the target keeps its own and the source's is dropped.
+    from community_chat.volunteer.models import MemberPhotoChoice
+
+    choice = MemberPhotoChoice.objects.select_for_update().filter(user=source).first()
+    if choice is not None:
+        if MemberPhotoChoice.objects.filter(user=target).exists():
+            choice.delete()
+        else:
+            choice.user = target
+            choice.save(update_fields=["user"])
+        changed += 1
     return changed
 
 

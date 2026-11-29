@@ -221,6 +221,16 @@ class BadgeAndStaffRowErasureTests(TestCase):
         guess.refresh_from_db()
         self.assertIsNone(guess.user_id)
 
+    def test_auto_plus_photo_choice_is_deleted(self):
+        from community_chat.tests.badge_rule_support import BASE
+        from community_chat.volunteer.models import MemberPhotoChoice
+
+        MemberPhotoChoice.objects.create(user=self.user, chosen_at=BASE)
+        kept = MemberPhotoChoice.objects.create(user=self.other, chosen_at=BASE)
+        self.assertEqual(finish_account(self.case.pk)["status"], "ready_for_review")
+        self.assertEqual(finish_account(self.case.pk, apply=True)["status"], "completed")
+        self.assertEqual(list(MemberPhotoChoice.objects.values_list("pk", flat=True)), [kept.pk])
+
     def test_volunteer_state_is_still_refused_with_the_same_blockers(self):
         VolunteerMemberState.objects.create(community=self.COMMUNITY, user=self.user, historical_ledger_cutoff=0)
         with self.assertRaises(AccountErasureBlocked) as without_badges:

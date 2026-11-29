@@ -451,3 +451,18 @@ class BadgeDigestRun(ScopedRecord):
         constraints = [
             models.UniqueConstraint(fields=("community", "local_date"), name="badge_digest_run_unique")
         ]
+
+
+class MemberPhotoChoice(models.Model):
+    """When the member last chose their own profile photo (Auto+ ``profile.complete`` evidence).
+
+    Written only when the member changes their photo through the account
+    profile, never for a photo copied from Slack. Kept off ``core.User`` so the
+    user table does not gain a column: rewound migration tests load the real
+    user model against an older schema.
+    """
+
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="member_photo_choice"
+    )
+    chosen_at = models.DateTimeField()
