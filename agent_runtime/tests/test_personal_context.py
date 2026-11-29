@@ -2,18 +2,20 @@
 
 from copy import copy
 from datetime import timedelta
+import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 from uuid import UUID, uuid4
 
+from coincurve import PublicKeyXOnly
 from django.test import SimpleTestCase, override_settings
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.test import APIRequestFactory, force_authenticate
 
-from agent_runtime import native_invocations as inv, native_sources, personal_context as pc, serializers
+from agent_runtime import native_crypto, native_invocations as inv, native_sources, personal_context as pc, serializers
 from agent_runtime.native_views import NativePersonalMentionView
 from agent_runtime.policy import AgentPermissionDenied
-from agent_runtime.tests.test_native_pilot import CHANNEL, COMMUNITY, CONFIG, NOW, RESOURCE, fixture
+from agent_runtime.tests.test_native_pilot import CHANNEL, COMMUNITY, CONFIG, NOW, OWNER_KEY, RESOURCE, fixture
 
 OTHER_CHANNEL = "33333333-3333-4333-8333-333333333333"
 
@@ -236,6 +238,99 @@ class PersonalAdmissionTests(SimpleTestCase):
         self.assertEqual(set(self.ingest.call_args.kwargs["payload"]), {"installation_id", "invocation_id", "source_event_id"})
         self.assertEqual(self.grant.resources, [RESOURCE])
         self.authority.assert_called_once_with(self.grant)
+
+    def test_interleaved_owner_tool_requests_keep_their_public_and_private_destinations(self):
+        """Exercise both conversations through admission, native reads, signed replies and relay receipt."""
+        rooms = {CHANNEL: ("1" * 64, "Check my public booking slot", "10:00 available"),
+                 OTHER_CHANNEL: ("2" * 64, "Check my private appointment", "Private clinic at 14:00")}
+        events = {}
+        for channel, (root, question, _) in rooms.items():
+            event = native_crypto.sign_event(OWNER_KEY, kind=9, created_at=int(NOW.timestamp()),
+                tags=[["h", channel], ["e", root, "", "root"], ["p", self.installation.public_key]],
+                content=question)
+            events[channel] = event
+
+        published = {}
+        def relay(config, path, payload):
+            if path == "/events":
+                channel = next(tag[1] for tag in payload["tags"] if tag[0] == "h")
+                self.assertEqual(payload["pubkey"], self.installation.public_key)
+                key = PublicKeyXOnly(bytes.fromhex(payload["pubkey"]))
+                self.assertTrue(key.verify(bytes.fromhex(payload["sig"]), bytes.fromhex(payload["id"])))
+                self.assertNotIn(channel, published)
+                published[channel] = payload
+                return {"event_id": payload["id"], "accepted": True}
+            self.assertEqual(path, "/query")
+            directive = payload[0]["native_agent"]
+            channel = directive["channel_id"]
+            event = events[channel]
+            root = rooms[channel][0]
+            self.assertEqual(directive["owner_pubkey"], event["pubkey"])
+            self.assertEqual(directive["bot_pubkey"], self.installation.public_key)
+            self.assertEqual(directive["trigger_event_id"], event["id"])
+            self.assertEqual(directive.get("root_event_id", root), root)
+            if directive["operation"] == "thread":
+                return {"messages": [event]}
+            self.assertEqual(directive["operation"], "trigger")
+            key = PublicKeyXOnly(bytes.fromhex(event["pubkey"]))
+            self.assertTrue(key.verify(bytes.fromhex(event["sig"]), bytes.fromhex(event["id"])))
+            return {"trigger": {"community_id": COMMUNITY, "channel_id": channel,
+                "event_id": event["id"], "root_event_id": root, "author_pubkey": event["pubkey"],
+                "created_at": event["created_at"], "context_policy": pc.CONTEXT_POLICY, "public": channel == CHANNEL}}
+
+        self.transport.side_effect = relay
+        self.enterContext(patch.object(inv.timezone, "now", return_value=NOW))
+        admitted = {}
+        def create_invocation(**fields):
+            row = SimpleNamespace(pk=uuid4(), grant_id=self.grant.pk, installation_id=self.installation.pk,
+                                  status="pending", created_at=NOW, **fields)
+            admitted[row.pk] = row
+            return row
+        self.rows.create.side_effect = create_invocation
+        self.enterContext(patch.object(inv.runtime, "locked", side_effect=lambda queryset: queryset))
+        def lookup(*, pk, grant, installation):
+            self.assertIs(grant, self.grant)
+            self.assertIs(installation, self.installation)
+            return admitted[pk]
+        self.rows.all.return_value.get.side_effect = lookup
+        principal = SimpleNamespace(grant=self.grant, owner=self.installation.owner,
+            credential=SimpleNamespace(scopes=self.grant.scopes, generation=self.grant.generation))
+        self.enterContext(patch.object(inv, "_current_principal", return_value=principal))
+        replies = self.enterContext(patch.object(inv.AgentInvocationReply, "objects"))
+        replies.filter.return_value.first.return_value = None
+        replies.filter.return_value.exclude.return_value.count.return_value = 0
+        replies.create.side_effect = lambda **fields: SimpleNamespace(invocation_id=fields["invocation"].pk,
+            status="queued", receipt={}, error_code="", **fields)
+
+        asks = {}
+        for channel, event in events.items():
+            data = {**self.data, "channel_id": UUID(channel), "event_id": event["id"]}
+            asks[channel] = pc.submit.__wrapped__(self.installation.owner, self.installation.pk, data, now=NOW)
+        self.assertEqual({call.kwargs["payload"]["invocation_id"] for call in self.ingest.call_args_list},
+                         {str(row.pk) for row in asks.values()})
+
+        # The test provider answers from a synthetic tool after both requests have arrived.
+        calendar = MagicMock(side_effect={question: answer for _, question, answer in rooms.values()}.__getitem__)
+        for channel in reversed(rooms):
+            row = asks[channel]
+            thread = inv.read_invocation_thread.__wrapped__(principal, row.pk)
+            answer = calendar(thread["messages"][0]["content"])
+            receipt = inv.reply_to_invocation.__wrapped__(principal, row.pk, answer, str(row.pk))
+            queued = replies.create.call_args.kwargs
+            relay_receipt = native_sources.send_reply(SimpleNamespace(**queued))
+            self.assertEqual(receipt["invocation_id"], str(row.pk))
+            self.assertEqual(relay_receipt["event_id"], receipt["event_id"])
+            self.assertEqual(relay_receipt["resource"], f"community:{COMMUNITY}:channel:{channel}")
+            self.assertEqual(relay_receipt["thread_id"], rooms[channel][0])
+
+        for channel, (root, _, answer) in rooms.items():
+            event = published[channel]
+            self.assertEqual(event["content"], answer)
+            self.assertIn(["e", root, "", "root"], event["tags"])
+            self.assertIn(["e", events[channel]["id"], "", "reply"], event["tags"])
+            context = json.loads(next(tag[1] for tag in event["tags"] if tag[0] == "native_invocation"))
+            self.assertEqual(context["invocation_id"], str(asks[channel].pk))
+        self.assertEqual(calendar.call_count, 2)
 
     def test_retry_returns_same_invocation_without_second_notification(self):
         self.rows.filter.return_value.first.return_value = self.invocation

@@ -19,6 +19,7 @@ from .policy import AgentPermissionDenied, authorize, canonical_hash, idempotenc
 from .authentication import validate_credential
 
 HEX_ID = re.compile(r"^[0-9a-f]{64}$")
+APPROVAL_REQUIRED = "native.invocation.approval_required"
 
 
 class NativeTriggerRejected(ValueError):
@@ -234,6 +235,23 @@ def read_invocation_thread(principal, invocation_id, *, cursor="", limit=100):
     runtime.audit("native.invocation.fetched", grant=invocation.grant,
                   invocation_id=str(invocation.pk), tool="read_invocation_thread")
     return result
+
+
+@transaction.atomic
+def request_invocation_approval(principal, invocation_id):
+    """Ask the owner to return to the provider without posting to the source thread."""
+    native_sources.require_native(reply=True)
+    _, invocation = _authorized_invocation(principal, invocation_id, "messages:reply")
+    identifier = str(invocation.pk)
+    grant = invocation.grant
+    if AgentInvocationReply.objects.filter(invocation=invocation).exists():
+        raise AgentPermissionDenied("invocation_replied")
+    # _authorized_invocation locks the invocation, so retries cannot race another
+    # marker or a final reply. No provider URL, action text or access token enters Chat.
+    if not AgentAuditEvent.objects.filter(grant=grant, event_type=APPROVAL_REQUIRED,
+                                          metadata__invocation_id=identifier).exists():
+        runtime.audit(APPROVAL_REQUIRED, grant=grant, invocation_id=identifier)
+    return {"invocation_id": identifier, "status": "awaiting_approval"}
 
 
 def reply_event(invocation, text, *, created_at, now=None):
@@ -471,9 +489,8 @@ def poll_native_mentions(*, limit=50, now=None):
                     continue
                 context = {"bot_pubkey": installation.public_key, "installation_id": str(installation.pk),
                            "grant_generation": grant.generation, "limit": 100}
-                from community_chat.models import CommunityChatDevice
-                caller_keys = CommunityChatDevice.objects.filter(user=installation.owner, status="verified",
-                    revoked_at__isnull=True).order_by("pk").values_list("public_key", flat=True).iterator(chunk_size=200)
+                caller_keys = (native_sources.verified_devices(installation.owner)
+                    .order_by("pk").values_list("public_key", flat=True).iterator(chunk_size=200))
                 cursor = installation.native_cursor
                 from .native_mention_scan import scan_mentions
                 events, new_cursor = scan_mentions(device.public_key, caller_keys, cursor,

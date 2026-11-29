@@ -32,7 +32,7 @@ def input_schema(name):
                 "thread_id": {"type": "string"}}, "required": ["text"], "additionalProperties": False},
             "idempotency_key": {"type": "string", "maxLength": 160}})
         required.extend(["kind", "payload", "idempotency_key"])
-    if name in {"get_invocation", "read_invocation_thread", "reply_to_invocation", "get_invocation_status"}:
+    if name in {"get_invocation", "read_invocation_thread", "reply_to_invocation", "request_invocation_approval", "get_invocation_status"}:
         props["invocation_id"] = {"type": "string", "format": "uuid",
                                   "description": "Request ID from this installation's agent.mentioned event."}
         if name != "get_invocation":
@@ -96,7 +96,7 @@ class MCPView(AgentView):
             principal = getattr(request, "agent_principal", None)
             catalogue = available_tools(principal) if principal is not None else []
             result = {"tools": [{**tool, "inputSchema": input_schema(tool["name"]),
-                       "annotations": {"readOnlyHint": tool["name"] not in {"propose_action", "reply_to_invocation"}, "openWorldHint": True}}
+                       "annotations": {"readOnlyHint": tool["name"] not in {"propose_action", "reply_to_invocation", "request_invocation_approval"}, "openWorldHint": True}}
                       for tool in catalogue]}
             if modern:
                 result.update({"ttlMs": 0, "cacheScope": "private"})

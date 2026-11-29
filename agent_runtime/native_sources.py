@@ -90,11 +90,16 @@ def require_native(*, reply=False):
         raise PermissionDenied("Native agent replies are disabled.")
 
 
-def current_device(owner, *, public_key=None):
+def verified_devices(owner):
+    """Return current verified Chat device bindings for an active account."""
     from community_chat.models import CommunityChatDevice
     if not owner.is_active:
         raise PermissionDenied("Account is no longer active.")
-    rows = CommunityChatDevice.objects.filter(user=owner, status="verified", revoked_at__isnull=True)
+    return CommunityChatDevice.objects.filter(user=owner, status="verified", revoked_at__isnull=True)
+
+
+def current_device(owner, *, public_key=None):
+    rows = verified_devices(owner)
     if public_key is not None:
         rows = rows.filter(public_key=public_key)
     device = rows.order_by("-verified_at", "pk").first()

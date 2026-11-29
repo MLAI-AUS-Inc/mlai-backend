@@ -215,6 +215,23 @@ class NativeQueueTests(SimpleTestCase):
         with self.assertRaises(AgentPermissionDenied):
             inv.reply_to_invocation.__wrapped__(None, self.invocation.pk, "synthetic", "same-key")
 
+    def test_approval_handoff_keeps_final_reply_open_and_is_idempotent(self):
+        principal = Obj()
+        with patch.object(inv, "_authorized_invocation", return_value=(principal, self.invocation)) as authorize, \
+                patch.object(inv.AgentInvocationReply, "objects") as replies:
+            replies.filter.return_value.exists.return_value = False
+            self.audits.filter.return_value.exists.side_effect = [False, True]
+            for _ in range(2):
+                self.assertEqual(inv.request_invocation_approval.__wrapped__(principal, self.invocation.pk),
+                    {"invocation_id": str(self.invocation.pk), "status": "awaiting_approval"})
+            authorize.assert_called_with(principal, self.invocation.pk, "messages:reply")
+            self.audit.assert_called_once_with(inv.APPROVAL_REQUIRED, grant=self.grant, invocation_id=str(self.invocation.pk))
+            self.assertEqual(self.invocation.status, "pending")
+            replies.create.assert_not_called()
+            replies.filter.return_value.exists.return_value = True
+            with self.assertRaisesRegex(AgentPermissionDenied, "invocation_replied"):
+                inv.request_invocation_approval.__wrapped__(principal, self.invocation.pk)
+
     def test_accounting_midnight_uses_melbourne_including_dst(self):
         self.assertEqual(inv.native_day_start(NOW).utcoffset(), timedelta(hours=11))
         self.assertEqual(inv.native_day_start(NOW).hour, 0)
@@ -398,6 +415,12 @@ class NativeDeliveryStatusTests(SimpleTestCase):
             self.assertEqual(audits.filter.call_args.kwargs["grant_id__in"], {grant.pk})
             self.assertEqual(result["delivery"]["pending_count"], 1)
             self.assertEqual(result["delivery"]["needs"], "reconnect_required")
+            audits.filter.return_value.order_by.return_value.append(
+                Obj(metadata={"invocation_id": str(invocation.pk)}, event_type=inv.APPROVAL_REQUIRED, created_at=NOW))
+            approval = native_delivery.delivery_payload(installation, grant, now=NOW, authorized=True)
+            self.assertEqual(approval["recent_invocations"][0]["state"], "awaiting_approval")
+            revoked = native_delivery.delivery_payload(installation, grant, now=NOW, authorized=False)
+            self.assertEqual(revoked["recent_invocations"][0]["state"], "delivered")
             invocation.reply = Obj(status="sent", updated_at=NOW)
             self.assertEqual(native_delivery.delivery_payload(installation, grant, now=NOW)["recent_invocations"][0]["state"], "replied")
             invocation.reply = None
