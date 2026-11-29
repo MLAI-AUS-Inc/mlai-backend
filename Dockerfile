@@ -45,5 +45,11 @@ COPY --from=application /app /app
 EXPOSE 8000
 CMD ["sh", "/app/scripts/start-web.sh"]
 
+# Only the dedicated introduction worker decodes untrusted files.
+FROM application AS mentor-media
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
+CMD ["python", "manage.py", "process_mentor_introductions"]
+
 # Keep an ordinary `docker build .` lean too.
 FROM application AS runtime

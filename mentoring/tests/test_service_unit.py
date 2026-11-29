@@ -586,8 +586,16 @@ class ProfileValidationTests(unittest.TestCase):
         self.bad({'session_minutes': 33})
         self.bad({'price_roo': 0})
         self.bad({'price_roo': True})
-        self.assertEqual(service.validate_profile_update({'session_minutes': 45, 'price_roo': 60}, self.cur),
-                         {'session_minutes': 45, 'price_roo': 60})
+        self.assertEqual(service.validate_profile_update({'session_minutes': 45, 'price_roo': 80}, self.cur),
+                         {'session_minutes': 45, 'price_roo': 80})
+
+    def test_price_tiers_and_existing_mentor_price(self):
+        for price in (10, 20, 30, 50, 80, 130):
+            self.assertEqual(service.validate_profile_update({'price_roo':price}, {})['price_roo'], price)
+        for price in (1, 35, 40, 60, 1000, 50.0, False):
+            self.bad({'price_roo': price})
+        self.assertEqual(service.validate_profile_update({'price_roo': 35}, {'price_roo': 35}), {'price_roo': 35})
+        self.bad({'price_roo': 40}, {'price_roo': 35})
 
     def test_existing_mentor_can_keep_a_length_outside_the_limits(self):
         self.assertEqual(service.validate_profile_update({'session_minutes': 15}, {'session_minutes': 15}),

@@ -38,6 +38,7 @@ from . import google, scheduling
 from .models import (
     hash_invite_token,
     mask_email,
+    MENTOR_PRICE_OPTIONS,
     NEW_MENTOR_PRICE_ROO,
     NEW_MENTOR_SESSION_MINUTES,
     LOCATION_MLAI_SPACE,
@@ -54,7 +55,6 @@ logger = logging.getLogger(__name__)
 
 LEDGER_SOURCE = 'MANUAL'
 LEDGER_REFERENCE_TYPE = 'MENTOR_SESSION'
-MAX_PRICE_ROO = 1000
 PAYOUT_ACTOR = 'MENTORING'
 MAX_AVAILABILITY_WINDOWS = 28
 MAX_AWAY_RANGES = 20
@@ -358,8 +358,8 @@ def validate_profile_update(payload, current):
         clean['session_minutes'] = minutes
     if 'price_roo' in payload:
         price = payload['price_roo']
-        if isinstance(price, bool) or not isinstance(price, int) or not 1 <= price <= MAX_PRICE_ROO:
-            raise MentoringError('invalid_field', f'price_roo must be a whole number from 1 to {MAX_PRICE_ROO}.', 400)
+        if type(price) is not int or (price != current.get('price_roo') and price not in MENTOR_PRICE_OPTIONS):
+            raise MentoringError('invalid_field', 'Choose a listed Roo price for the session.', 400)
         clean['price_roo'] = price
     if 'location_type' in payload:
         if payload['location_type'] not in (LOCATION_MLAI_SPACE, LOCATION_VIDEO):
@@ -600,14 +600,16 @@ class MentoringService:
     # ---- reads
 
     @staticmethod
+    def directory_profiles():
+        return MentorProfile.objects.filter(is_active=True).order_by('user__first_name', 'user__last_name', 'pk')[:100]
+
+    @staticmethod
     def list_mentors(viewer):
-        profiles = (
-            MentorProfile.objects.filter(is_active=True)
-            .select_related('user')
-            .order_by('user__first_name', 'user__last_name', 'pk')[:100]
-        )
+        from .directory_stats import directory_statistics
+        profiles = list(MentoringService.directory_profiles().select_related('user'))
+        stats = directory_statistics(profiles)
         return [
-            {**serialize_mentor(p), 'is_me': p.user_id == viewer.pk}
+            {**serialize_mentor(p), **stats[p.pk], 'is_me': p.user_id == viewer.pk}
             for p in profiles
         ]
 
@@ -778,7 +780,12 @@ class MentoringService:
             profile = MentorProfile.objects.select_related('user').get(user=user)
         except MentorProfile.DoesNotExist:
             raise MentoringError('not_a_mentor', 'Your account is not set up as a mentor.', 404)
-        data = serialize_mentor(profile, include_private=True)
+        from .directory_stats import directory_statistics
+        data = {**serialize_mentor(profile, include_private=True), **directory_statistics([profile])[profile.pk],
+                'price_options_roo': list(MENTOR_PRICE_OPTIONS)}
+        from . import introduction_service
+        if profile.is_active and introduction_service.enabled(user, owner=True):
+            data['introductions_enabled'] = True
         data['availability'] = [
             {'weekday': r.weekday, 'start': r.start_time.strftime('%H:%M'), 'end': r.end_time.strftime('%H:%M')}
             for r in profile.availability_rules.all()
@@ -798,7 +805,7 @@ class MentoringService:
         if initial is None:
             raise MentoringError('not_a_mentor', 'Your account is not set up as a mentor.', 404)
         clean_initial = validate_profile_update(
-            payload, {'location_type': initial.location_type, 'session_minutes': initial.session_minutes})
+            payload, {'location_type': initial.location_type, 'session_minutes': initial.session_minutes, 'price_roo': initial.price_roo})
         if clean_initial.get('accepting_bookings') and not initial.accepting_bookings and 'meeting_artifact_policy' not in payload:
             from .meeting_policy import REQUIRED_POLICY
             payload = {**payload, 'meeting_artifact_policy': dict(REQUIRED_POLICY)}
@@ -838,7 +845,7 @@ class MentoringService:
                     setattr(candidate, field, value)
                 if profile.booking_revision != preflight_revision or calendar_target(candidate, verify=False) != preflight_target:
                     raise MentoringError('settings_changed', 'Calendar settings changed. Refresh before saving.', 409)
-            current = {'location_type': profile.location_type, 'session_minutes': profile.session_minutes}
+            current = {'location_type': profile.location_type, 'session_minutes': profile.session_minutes, 'price_roo': profile.price_roo}
             clean = validate_profile_update(payload, current)
             windows = validate_availability(payload['availability']) if 'availability' in payload else None
             for field, value in clean.items():
@@ -908,7 +915,7 @@ class MentoringService:
         return {
             'state': 'ready',
             'expires_at': invite.expires_at.isoformat(),
-            'default_price_roo': NEW_MENTOR_PRICE_ROO,
+            'default_price_roo': NEW_MENTOR_PRICE_ROO, 'price_options_roo': list(MENTOR_PRICE_OPTIONS),
             'default_session_minutes': NEW_MENTOR_SESSION_MINUTES,
         }
 
@@ -927,9 +934,9 @@ class MentoringService:
             if profile is not None and profile.is_active:
                 raise MentoringError('already_a_mentor', 'You are already an active mentor.', 409)
             fields = {k: v for k, v in payload.items() if k not in ('token', 'away_dates', 'is_active', 'accepting_bookings', 'booking_revision')}
-            fields.setdefault('price_roo', NEW_MENTOR_PRICE_ROO)
+            fields.setdefault('price_roo', profile.price_roo if profile else NEW_MENTOR_PRICE_ROO)
             fields.setdefault('session_minutes', NEW_MENTOR_SESSION_MINUTES)
-            clean = validate_profile_update(fields, {})
+            clean = validate_profile_update(fields, {'price_roo': profile.price_roo} if profile else {})
             windows = validate_availability(fields.get('availability'))
             for name in ('headline', 'bio', 'topics', 'session_minutes', 'location_type'):
                 if not clean.get(name):
