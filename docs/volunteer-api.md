@@ -550,7 +550,13 @@ Melbourne day; history is the reviewed backfill's job. In shadow mode (the
 default) nothing is written apart from cursors and the report row, and the
 report lists "Would have awarded". A rule writes grants (`source="auto"`, with
 `rule_id` and `rule_version`) only when `COMMUNITY_CHAT_BADGES_AUTO_GRANT_ENABLED`
-is on and its own `live_from` is set; its first live run rewinds to `live_from`.
+is on and its own `live_from` is set. Its first live run rewinds to `live_from`.
+Pausing automatic grants preserves the live cursor while the report previews
+the next page. A failed write leaves the page at its prior checkpoint.
+Already committed rows replay idempotently. A report that closes before a
+rule catches up keeps its original contents while unfinished scans continue.
+Attendance reconciliation scans changes by write time and retains the
+original check-in date.
 Live, reversible rules also revoke engine grants whose condition no longer
 holds. The job returns `disabled`, `not_yet`, `already_ran`, `busy`, `completed`
 or `partial` (rule and row errors are counted by class name) and never raises.
@@ -580,8 +586,10 @@ it is completed and the founder's own feedback has a real rating and is not a
 suspected scanner. Volunteer work badges count approved, non-automatic
 recognitions of the seven approval-linked actions, approved manual time and
 approved tasks, and skip any request or task the recipient approved. The
-`member.anniversary` rule is a state rule: it pages members in id order,
-wraps around, and its grants carry `awarded_on_source="noticed"`. Roo and
+`member.anniversary` rule pages members in id order and uses the qualifying
+anniversary as its sourced earned date. Present-day observations with an
+unknown historical date are counted as gaps in backfill and dating. The daily
+job can award them with the observation date. Roo and
 rewards badges use the `rewards` category in the admin report.
 
 **Auto+ badges.** Five more automatic badges need a detail nothing recorded
@@ -598,12 +606,17 @@ it is switched on and is never backfilled):
   (team, member), written by the `members` change signal (leaving and
   rejoining keeps the first time), or leading a generic team (from its
   creation).
-- `hack.diagnosis` (`events.health_hack_diagnosis`): a correct Health Hack
-  guess bound to an account by `POST /api/v1/hackathons/hospital/sim-guess/link/`
-  (signed in, `{case_id, client_id}`; open cases only; one linked guess per
-  account and case; never moved to a second account; 404 while the switch is
-  off). It sets `SimDiagnosisGuess.user` and `user_claimed_at` from the
-  request; the typed prize email is never matched.
+- `hack.diagnosis` (`events.health_hack_diagnosis`) starts from the fixed,
+  timezone-aware `HEALTH_HACK_BADGE_ELIGIBLE_FROM` rollout instant. Set it
+  when the game and signed-in Chat confirmation are ready. An empty value
+  disables claims. A correct guess made after that instant in an open case
+  lets the game Worker exchange its signed browser participant for a
+  15-minute ticket at `POST /api/v1/hackathons/hospital/sim-guess/link-ticket/`
+  using its existing Health Hack service key. Chat submits `{ticket}` to
+  `POST /api/v1/hackathons/hospital/sim-guess/link/` with the member's own
+  session. Confirmation binds the stored guess to that member, once per case,
+  and records `user_claimed_at`. Only that member can replay the confirmation.
+  Prize registration remains anonymous and independent of badge claims.
 - `startup.details` (`founder.startup_details_confirmed`, a state rule):
   `startup_onboarding.confirm()` saves `confirmedBy` (the confirming account's
   id) next to `confirmedAt`. Confirmations from before the switch name nobody
@@ -719,7 +732,7 @@ admin, committee) get the `badge_proposals` Admin section and these routes under
 
 | Route | Behaviour |
 | --- | --- |
-| `GET proposals/?status=proposed` | Open proposals, oldest first (up to 50, plus `total`): `id`, `member` (`name`, `profile_id`, `avatar_url`), `badge` (`id`, `name`, `track`, `private`), `nominator_role` (`Committee`, or null for a rule), `evidence_url` (the member's admin view), `reason`, `proposed_at`, `awarded_on`, `version`, `can_decide` and `blocked_reason`. |
+| `GET proposals/?status=proposed&focus=<uuid>` | Up to 50 open proposals plus `total`. An optional open target from a Review link is shown first. The remaining rows sort by oldest. Rows include `id`, `member` (`name`, `profile_id`, `avatar_url`), `badge` (`id`, `name`, `track`, `private`), `nominator_role`, `evidence_url`, `reason`, `proposed_at`, `awarded_on`, `version`, `can_decide` and `blocked_reason`. |
 | `POST proposals/<uuid>/` | `{"decision": "approve" \| "skip", "version"}` gives `{"outcome": "awarded" \| "skipped"}`. Refusals: 403 `self_approval_forbidden`, `nominator_cannot_approve` or `not_allowed`; 404 `not_found`; 409 `version_conflict`, `already_decided`, `ineligible`, `held_back` (the member's badge was revoked and may not come back) or `recognition_reversed` (the linked approval was reversed). These three leave the proposal open. Deciding the same way twice is harmless. |
 | `GET recent/?date=YYYY-MM-DD&badge=<id>` | Grants and tier-ups in that report's window (every source except the backfill, up to 200, plus `total`), and while in shadow that day's "would have awarded" names (`shadow: true`). |
 
@@ -754,9 +767,13 @@ step needs the owner's OK naming the action and target (02 §5.3).
   refuses a different sha, another community, any changed rule version and a
   reviewer without `can_publish`. It writes `source="backfill"` grants, tiers
   and proposals with `evidence_sha256` and `reviewer_id`, one transaction per
-  batch (a re-run continues safely), counts members no longer eligible as
-  `ineligible_now`, and finally sets each daily rule's `BadgeRuleState.live_from`
-  to the plan's `--until`, which lets that rule go live when auto-grant is on.
+  batch. A rerun continues safely. `ineligible_now` counts members who are no
+  longer eligible, and `evidence_changed` counts candidates whose reversible
+  entitlement disappeared before apply. Use `base_awards` and `tier_awards`
+  to reconcile created and reactivated rows independently, including a base
+  grant created with its first tier. Apply sets each initial
+  `BadgeRuleState.live_from` to the plan's `--until`. It preserves cutovers
+  that have already been armed.
 - `manage.py date_volunteer_badges --plan dating-<UTC>.json [--apply --sha256 <hex> --reviewer-id <id>]`
   previews by default. It dates only awarded, undated grants whose date is no
   later than the grant's own day, and sets only `awarded_on`,

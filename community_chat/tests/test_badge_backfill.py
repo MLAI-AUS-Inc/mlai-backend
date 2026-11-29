@@ -7,6 +7,7 @@ from io import StringIO
 from pathlib import Path
 from unittest import mock
 
+from django.core.cache import cache
 from django.core.management import CommandError, call_command
 from django.db import connection
 from django.test import TestCase, override_settings
@@ -22,6 +23,7 @@ from community_chat.volunteer.badges.rules import REGISTRY
 from community_chat.volunteer.badges.rules.base import Hit, Rule, reason_for
 from community_chat.volunteer.badges.state import start_of_local_day
 from community_chat.volunteer.models import BadgeRuleState, VolunteerSourceReceipt
+from roo.models import Ledger
 
 UNTIL = datetime(2026, 11, 1, tzinfo=dt_timezone.utc)
 INTRO = REGISTRY["community.intro_approved"]
@@ -78,7 +80,9 @@ class Twice(Rule):
 class BackfillTestCase(TestCase):
     def setUp(self):
         self.reviewer = make_user("reviewer", is_superuser=True)
-        self.out = Path(tempfile.mkdtemp())
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.out = Path(directory.name)
 
     def dry(self, rules, until=UNTIL, since=None):
         with backfill.read_only():
@@ -334,6 +338,36 @@ class ApplyTests(BackfillTestCase):
                          sorted([early.pk, late.pk]))
         self.assertEqual(badge_rows("hello.intro").get(actor_id=late.pk).metadata["source"], "auto")
 
+    @override_settings(COMMUNITY_CHAT_BADGES_DAILY_ENABLED=True, COMMUNITY_CHAT_BADGES_AUTO_GRANT_ENABLED=False)
+    def test_reviewed_commands_then_scheduled_cutover_and_member_notice(self):
+        from community_chat.volunteer.badges.member import unseen
+
+        cache.delete(daily.LOCK_KEY)
+        early, late = make_user(), make_user()
+        intro(early, BASE)
+        shadowed(*daily.ordered_rules())
+        morning = UNTIL + timedelta(days=2, hours=20)
+        with mock.patch.object(daily, "delivery_enabled", return_value=False):
+            self.assertEqual(daily.run_badge_daily(now=morning)["mode"], "shadow")
+            self.assertFalse(badge_rows("hello.intro").exists())
+            plan = self.command("--rules", "all", "--until", UNTIL.isoformat(), "--out", str(self.out))
+            reviewed = backfill.load_plan(Path(plan["plan"]).read_bytes(), sha256=plan["sha256"])
+            self.assertCountEqual(reviewed["rule_versions"], REGISTRY)
+            intro(late, UNTIL + timedelta(hours=1))
+            args = ("--apply", "--plan", plan["plan"], "--sha256", plan["sha256"],
+                    "--reviewer-id", str(self.reviewer.pk))
+            applied = self.command(*args)
+            self.assertEqual(applied["base_awards"], {"created": 1})
+            self.assertCountEqual(applied["live_from_set"], [rule.id for rule in daily.ordered_rules()])
+            self.assertEqual(self.command(*args)["base_awards"], {})
+            with self.settings(COMMUNITY_CHAT_BADGES_AUTO_GRANT_ENABLED=True):
+                result = daily.run_badge_daily(now=morning + timedelta(days=1))
+                self.assertEqual(result["counts"]["created"], 1)
+                self.assertEqual(daily.run_badge_daily(now=morning + timedelta(days=1))["status"], "already_ran")
+        self.assertEqual(unseen(early)["catch_up"], {"count": 1})
+        self.assertEqual(unseen(late)["badges"][0]["id"], "hello.intro")
+        self.assertFalse(Ledger.objects.filter(user__in=[early, late]).exists())
+
     def test_a_rule_without_live_from_writes_nothing_with_auto_grant_on(self):
         intro(make_user(), BASE)
         now = UNTIL + timedelta(days=2)
@@ -519,7 +553,9 @@ class WaveTwoTierTests(BackfillTestCase):
         member = make_user()
         self.sessions(member, 5)
         data, sha = self.bytes_for([self.RULE])
-        backfill.apply_plan(data, sha256=sha, reviewer_id=self.reviewer.pk)
+        applied = backfill.apply_plan(data, sha256=sha, reviewer_id=self.reviewer.pk)
+        self.assertEqual(applied["base_awards"], {"created": 1})
+        self.assertEqual(applied["tier_awards"], {"created": 2})
         rows = badge_rows("mentee.done").filter(actor_id=member.pk)
         self.assertEqual(sorted((row.kind, row.metadata.get("threshold")) for row in rows),
                          [("badge_grant", None), ("badge_tier", 1), ("badge_tier", 5)])

@@ -91,17 +91,22 @@ def identity_link(user, at, *, slack_user_id=None, revoked_at=None):
     )
 
 
-def slack_message(slack_user_id, at, *, payload=None):
-    from integrations.models import CommunityBridgeChannel, CommunityBridgeMessageLink
+def slack_message(slack_user_id, at, *, payload=None, channel=None, captured_at=None):
+    from integrations.models import CommunityBridgeChannel, CommunityBridgeMessageLink, CommunityBridgeReceipt
 
+    channel = channel or CommunityBridgeChannel.objects.get_or_create(
+        slack_workspace_id="TSYNTH", slack_channel_id="CSYNTH", defaults={"audience": "community"})[0]
     number = next(_numbers)
-    channel, _ = CommunityBridgeChannel.objects.get_or_create(slack_workspace_id="TSYNTH", slack_channel_id="CSYNTH")
+    stamp_id = f"{int(at.timestamp())}.{number:06d}"
+    event = {"type": "message", "user": slack_user_id, "ts": stamp_id, **((payload or {}).get("event") or {})}
+    CommunityBridgeReceipt.objects.create(platform="slack", channel=channel, payload={"event": event},
+                                        receipt_key=f"human-proof-{number}", source_message_id=stamp_id)
     row = CommunityBridgeMessageLink.objects.create(
-        channel=channel, source_platform="slack", source_channel_id="CSYNTH", source_message_id=f"{number}.0001",
-        destination_platform="buzz", destination_channel_id="synthetic", destination_message_id=uuid4().hex,
-        source_author_id=slack_user_id, source_payload=payload or {"event": {"type": "message"}},
+        channel=channel, source_platform="slack", source_channel_id=channel.slack_channel_id,
+        source_message_id=stamp_id, destination_platform="buzz", destination_channel_id="synthetic",
+        destination_message_id=uuid4().hex, source_author_id=slack_user_id, source_payload={"delivery_type": "create"},
     )
-    return stamp(row, created_at=at)
+    return stamp(row, created_at=captured_at or at)
 
 
 def coworking(user, day, *, status="booked"):
@@ -425,8 +430,11 @@ def rsvp(user, at, *, approval_status="approved", removed_at=None, verified=True
     event = CrmEvent.objects.create(luma_event_id=f"evt-rsvp-{number}", name=f"Synthetic meetup {number}")
     contact = Contact.objects.filter(email=user.email).first() or Contact.objects.create(
         email=user.email if linked else f"contact{number}@example.test", source="luma", user=user if linked else None)
-    return EventRegistration.objects.create(event=event, contact=contact, approval_status=approval_status,
-                                            registered_at=at, removed_at=removed_at)
+    registration = EventRegistration.objects.create(event=event, contact=contact, approval_status=approval_status,
+                                                      registered_at=at, removed_at=removed_at)
+    Contact.objects.filter(pk=contact.pk).update(updated_at=at)
+    EventRegistration.objects.filter(pk=registration.pk).update(updated_at=at)
+    return registration
 
 
 def generic_team(leader=None, at=None, *, hackathon=None):

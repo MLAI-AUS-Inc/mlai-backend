@@ -10,7 +10,8 @@ from community_chat.volunteer.badges.rules import REGISTRY
 
 
 def post(user, at, **fields):
-    return f.receipt(user, at, origin="relay", kind="post", **fields)
+    row = f.receipt(user, at, origin="relay", kind="post", **fields)
+    return f.stamp(row, source={"channel_id": "public-tests", "source_id": str(row.pk)})
 
 
 def seed(user, at, days=9):
@@ -18,7 +19,8 @@ def seed(user, at, days=9):
         post(user, at - timedelta(days=day * 2))
 
 
-@override_settings(**SETTINGS)
+@override_settings(**SETTINGS, MESSAGE_SYNC_SLACK_BOT_WORKSPACE_ID="TSYNTH",
+                   COMMUNITY_CHAT_VOLUNTEER_CHANNELS={"general": "public-tests"})
 class ChatDaysRuleTests(RuleContractCases, TestCase):
     rule = REGISTRY["community.chat_days"]
     expected_tier = 10
@@ -38,7 +40,7 @@ class ChatDaysRuleTests(RuleContractCases, TestCase):
 
     def test_slack_messages_count_through_a_verified_link(self):
         member = make_user()
-        link = f.identity_link(member, BASE - timedelta(days=60))
+        link = f.identity_link(member, BASE - timedelta(days=60), slack_user_id="UHUMAN001")
         for day in range(1, 10):
             f.slack_message(link.slack_user_id, BASE - timedelta(days=day * 2))
         row = f.slack_message(link.slack_user_id, BASE)
@@ -48,11 +50,57 @@ class ChatDaysRuleTests(RuleContractCases, TestCase):
 
     def test_bot_ineligible_and_deleted_messages_never_count(self):
         member = make_user()
-        link = f.identity_link(member, BASE - timedelta(days=60))
+        link = f.identity_link(member, BASE - timedelta(days=60), slack_user_id="UHUMAN001")
         seed(member, BASE)
         f.slack_message(link.slack_user_id, BASE, payload={"event": {"subtype": "bot_message"}})
         f.slack_message(link.slack_user_id, BASE, payload={"event": {"bot_id": "B1"}})
         deleted = f.slack_message(link.slack_user_id, BASE)
         f.stamp(deleted, source_deleted_at=BASE)
         post(member, BASE, status="ineligible")
+        self.assertEqual(self.scan()[0], [])
+
+    def test_private_members_only_other_workspace_and_unverified_authorship_never_count(self):
+        from integrations.models import CommunityBridgeChannel, CommunityBridgeReceipt
+
+        member = make_user()
+        link = f.identity_link(member, BASE - timedelta(days=60), slack_user_id="UHUMAN001")
+        seed(member, BASE)
+        for workspace, visibility, audience, channel_id in (
+            ("TSYNTH", "private", "community", "CPRIVATE"),
+            ("TSYNTH", "public", "members", "CMEMBERS"),
+            ("TOTHER", "public", "community", "COTHER"),
+            ("TSYNTH", "public", "community", "DPRIVATE"),
+        ):
+            channel = CommunityBridgeChannel.objects.create(slack_workspace_id=workspace, slack_channel_id=channel_id,
+                                                            slack_visibility=visibility, audience=audience)
+            f.slack_message(link.slack_user_id, BASE, channel=channel)
+        self.assertEqual(self.scan()[0], [])
+        public = f.slack_message(link.slack_user_id, BASE)
+        CommunityBridgeReceipt.objects.filter(channel=public.channel).delete()
+        self.assertEqual(self.scan()[0], [])
+        f.stamp(link, slack_workspace_id="TOTHER")
+        f.slack_message(link.slack_user_id, BASE + timedelta(minutes=5))
+        self.assertEqual(self.scan()[0], [])
+        with self.settings(MESSAGE_SYNC_SLACK_BOT_WORKSPACE_ID=""):
+            self.assertEqual(self.scan()[0], [])
+
+    def test_delayed_delivery_notices_new_qualifying_days_with_real_occurrence_dates(self):
+        member = make_user()
+        link = f.identity_link(member, BASE - timedelta(days=60), slack_user_id="UHUMAN001")
+        for day in range(12, 2, -1):
+            f.slack_message(link.slack_user_id, BASE - timedelta(days=day), captured_at=BASE)
+        hits = self.scan()[0]
+        self.assertEqual([(hit.user_id, hit.tier, hit.became_true_at.date()) for hit in hits],
+                         [(member.pk, 10, (BASE - timedelta(days=3)).date())])
+        self.assertLess(hits[0].became_true_at, BASE)
+
+    def test_relay_unknown_room_deletion_and_service_actor_are_excluded(self):
+        member = make_user()
+        seed(member, BASE)
+        unknown = post(member, BASE)
+        f.stamp(unknown, source={"channel_id": "private", "source_id": "hidden"})
+        deleted = post(member, BASE)
+        invalidation = f.receipt(member, BASE, origin="relay", kind="invalidation", metadata={"deletion_kind": 9005})
+        f.stamp(invalidation, source={"channel_id": "public-tests", "source_id": str(deleted.pk)})
+        post(member, BASE, metadata={"service_account": True})
         self.assertEqual(self.scan()[0], [])

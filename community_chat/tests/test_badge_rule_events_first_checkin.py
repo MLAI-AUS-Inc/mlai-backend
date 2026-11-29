@@ -12,10 +12,12 @@ from community_chat.volunteer.badges.rules import REGISTRY
 def attendance(user, at, event_id=None):
     from community_chat.volunteer.models import VolunteerAttendance
 
-    return VolunteerAttendance.objects.create(
+    row = VolunteerAttendance.objects.create(
         community=community_id(), user=user, event_id=event_id or f"evt-{user.pk}-{int(at.timestamp())}",
         checked_in_at=at, source_id=f"luma:{user.pk}:{at.isoformat()}",
-    ).pk
+    )
+    VolunteerAttendance.objects.filter(pk=row.pk).update(updated_at=at)
+    return row.pk
 
 
 @override_settings(**SETTINGS, COMMUNITY_CHAT_VOLUNTEER_ATTENDANCE_AUTO_SYNC_FROM="2026-06-01")

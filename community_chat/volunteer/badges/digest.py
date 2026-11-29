@@ -207,6 +207,7 @@ def build_digest(local_date, *, now=None, built_late=()):
         version=PAYLOAD_VERSION, complete=True, local_date=local_date.isoformat(), mode=mode,
         built_at=now.isoformat(), window=dict(start=window[0].isoformat(), end=window[1].isoformat()),
         built_late=sorted(built_late),
+        scan_pending=sorted(built_late),
         sections=dict(new_badges=new, tier_ups=tiers, waiting=waiting, revoked=revoked,
                       would_have_awarded=shadow, catch_up=_catch_up(window),
                       state_counts=dict(progress.get("state_counts") or {})),

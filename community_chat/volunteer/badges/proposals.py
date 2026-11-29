@@ -188,6 +188,12 @@ def decide_proposal(proposal_id, approver, decision, *, version_token=None) -> P
     return ProposalDecision("approved" if decision == "approve" else "skipped", row.source_key, grant)
 
 
+def require_nominator(nominator):
+    """Check the staff role before revealing any information about the target."""
+    if _approver_role(nominator) not in APPROVER_ROLES:
+        raise VolunteerError("not_permitted", 403)
+
+
 def nominate(nominator, member, badge_id, *, note, idempotency_key) -> GrantResult:
     """A committee nomination for a Confirm badge (B14, plan 4.10).
 
@@ -200,8 +206,7 @@ def nominate(nominator, member, badge_id, *, note, idempotency_key) -> GrantResu
     """
     from .rules.base import MELBOURNE, reason_for
 
-    if _approver_role(nominator) not in APPROVER_ROLES:
-        raise VolunteerError("not_permitted", 403)
+    require_nominator(nominator)
     if nominator.pk == member.pk:
         raise VolunteerError("self_nomination_forbidden", 403)
     entry = definition(badge_id) if isinstance(badge_id, str) else None

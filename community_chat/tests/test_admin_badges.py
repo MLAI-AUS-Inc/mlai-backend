@@ -2,6 +2,7 @@
 
 import uuid
 from datetime import datetime, timedelta, timezone as dt_timezone
+from unittest import mock
 
 from django.test import TestCase, override_settings
 
@@ -59,6 +60,15 @@ class AdminBadgesTests(TestCase):
         own = admin_badges.list_proposals(self.nominator)["proposals"][0]
         self.assertEqual((own["can_decide"], own["blocked_reason"]), (False, "nominator_cannot_approve"))
         self.assertEqual(self.error(admin_badges.list_proposals, self.approver, "awarded"), ("invalid_status", 400))
+
+    def test_deep_link_pins_an_open_proposal_from_beyond_the_first_page(self):
+        oldest, target = self.propose(), self.propose(make_user())
+        with mock.patch.object(admin_badges, "LIST_LIMIT", 1):
+            ordinary = admin_badges.list_proposals(self.approver)
+            focused = admin_badges.list_proposals(self.approver, focus=str(target.pk))
+        self.assertEqual([row["id"] for row in ordinary["proposals"]], [str(oldest.pk)])
+        self.assertEqual([row["id"] for row in focused["proposals"]], [str(target.pk)])
+        self.assertEqual(focused["total"], 2)
 
     def test_approve_and_skip_round_trip_with_mapped_refusals(self):
         row = self.propose()

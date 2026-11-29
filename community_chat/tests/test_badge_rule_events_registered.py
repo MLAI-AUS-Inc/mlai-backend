@@ -1,5 +1,7 @@
 """Rule ``events.registered`` (``event.rsvp``, Auto+)."""
 
+from datetime import timedelta
+
 from django.test import TestCase, override_settings
 
 from community_chat.tests import badge_rule_factories as f
@@ -27,6 +29,19 @@ class RegisteredRuleTests(RuleContractCases, TestCase):
     def test_a_contact_matched_by_email_alone_never_counts(self):
         f.rsvp(make_user(), BASE, linked=False)
         self.assertEqual(self.scan()[0], [])
+
+    def test_verification_after_the_cursor_recovers_an_older_registration(self):
+        member = make_user()
+        signup = f.rsvp(member, BASE, verified=False)
+        before = BASE + timedelta(days=1)
+        verified = before + timedelta(days=1)
+        type(member).objects.filter(pk=member.pk).update(email_verified_at=verified)
+        hits, cursor, more = self.rule.scan_live(
+            after=(before, None), until=verified + timedelta(days=1), limit=50,
+        )
+        self.assertEqual([(hit.user_id, hit.became_true_at) for hit in hits], [(member.pk, BASE)])
+        self.assertEqual(cursor, (verified, signup.pk))
+        self.assertFalse(more)
 
     def test_only_the_first_registration_hits(self):
         member = make_user()

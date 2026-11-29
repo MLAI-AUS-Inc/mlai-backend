@@ -201,7 +201,7 @@ class DailyShapeTests(SimpleTestCase):
     @override_settings(COMMUNITY_CHAT_BADGES_DAILY_ENABLED=True)
     def test_an_unreachable_claim_is_busy_not_failed(self):
         late = datetime(2026, 11, 28, 21, 0, tzinfo=dt_timezone.utc)
-        with mock.patch.object(daily.BadgeDigestRun.objects, "filter", side_effect=RuntimeError("down")):
+        with mock.patch.object(daily.cache, "add", side_effect=RuntimeError("down")):
             result = daily.run_badge_daily(now=late)
         self.assertEqual(result, {"status": "busy", "reason": "claim_unavailable", "error_code": "RuntimeError"})
 

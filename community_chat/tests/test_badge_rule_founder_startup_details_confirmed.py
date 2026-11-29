@@ -38,11 +38,10 @@ class StartupDetailsConfirmedRuleTests(TestCase):
         with override_settings(FOUNDER_TEST_ORGANIZATION_IDS=str(config.organization_id)):
             self.assertEqual(self.scan()[0], [])
 
-    def test_a_future_or_bad_date_is_dated_when_noticed(self):
+    def test_a_future_date_cannot_qualify_at_the_historical_cutoff(self):
         member = make_user()
         f.details_confirmed(member, UNTIL + timedelta(days=3))
-        hits = self.scan()[0]
-        self.assertLess(hits[0].became_true_at, UNTIL)
+        self.assertEqual(self.scan()[0], [])
 
     def test_the_pointer_pages_and_wraps(self):
         configs = [f.details_confirmed(make_user(), BASE) for _ in range(3)]

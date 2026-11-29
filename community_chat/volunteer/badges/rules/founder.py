@@ -14,7 +14,7 @@ from content_factory.founder_test_orgs import exclude_test_orgs, test_organizati
 
 from .base import (
     FirstRule, Hit, QualifyingStateRule, Reversal, ReversibleCountRule, ReversibleFirstRule, ReversibleProgressRule,
-    Rule, Source, SourceRule, earlier_holders, first_rows, keyset, local_date, page, reason_for,
+    Rule, Source, SourceRule, STATE_EPOCH, earlier_holders, first_rows, keyset, keyset_values, local_date, page, reason_for,
 )
 
 SHARED_STATUSES = ("community", "public")
@@ -22,45 +22,10 @@ SECURITY_STATUSES = ("charged", "started")
 
 
 def startup_people(facts):
-    """Map each ``(organization_id, at)`` fact to the user ids of that startup's people at ``at``.
-
-    Three queries whatever the number of facts. A shared-access company uses
-    its memberships (joined at or before ``at`` and not removed by then); an
-    organisation without one uses its legacy companies' profile owners. A
-    company closed at or before ``at`` contributes nobody.
-    """
-    from founder_tools.models import StartupMembership, VibeRaisingCompany
-
-    org_ids = sorted({org_id for org_id, _ in facts if org_id is not None})
-    if not org_ids:
-        return {fact: set() for fact in facts}
-    companies = list(VibeRaisingCompany.objects.filter(organization_id__in=org_ids).values(
-        "pk", "organization_id", "membership_policy", "profile__user_id", "closed_at",
-    )[:len(org_ids) * 20])
-    shared = {row["pk"]: row for row in companies if row["membership_policy"] == VibeRaisingCompany.SHARED_ACCESS}
-    shared_orgs = {row["organization_id"] for row in shared.values()}
-    members = {}
-    if shared:
-        for row in StartupMembership.objects.filter(company_id__in=list(shared)).values(
-            "company_id", "user_id", "joined_at", "removed_at",
-        )[:len(shared) * 200]:
-            members.setdefault(shared[row["company_id"]]["organization_id"], []).append((row, shared[row["company_id"]]))
-    result = {}
-    for fact in facts:
-        org_id, at = fact
-        people = set()
-        if org_id in shared_orgs:
-            for row, company in members.get(org_id, ()):
-                if (row["joined_at"] <= at and (row["removed_at"] is None or row["removed_at"] > at)
-                        and (company["closed_at"] is None or company["closed_at"] > at)):
-                    people.add(row["user_id"])
-        else:
-            for company in companies:
-                if (company["organization_id"] == org_id and company["profile__user_id"] is not None
-                        and (company["closed_at"] is None or company["closed_at"] > at)):
-                    people.add(company["profile__user_id"])
-        result[fact] = people
-    return result
+    """Return the people with a proven tenure at each organisation fact."""
+    tenures = startup_tenures({org for org, _ in facts})
+    return {(org, at): {user for user, intervals in tenures.get(org, {}).items()
+                        if any(_within(at, start, end) for start, end in intervals)} for org, at in facts}
 
 
 class StartupAdded(Rule):
@@ -96,7 +61,7 @@ class FirstLiveArticle(Rule):
     """``articles.page``: an organisation's first live article, to its people at that moment."""
 
     id = "founder.first_live_article"
-    version = 1
+    version = 2
     badge_ids = ("articles.page",)
 
     def source_model(self):
@@ -215,7 +180,6 @@ FINANCE_PROVIDERS = ("stripe", "xero", "bank_feed")
 PULSE_ON_TIME_DAYS = 45
 SECURITY_REPEAT_DAYS = timedelta(days=30)
 RESEARCH_WEEK = timedelta(days=7)
-ORG_HISTORY_CAP = 500
 
 
 def _model(app_label, name):
@@ -229,35 +193,65 @@ def _not_test(query, field="organization_id"):
 
 
 def startup_tenures(org_ids):
-    """``{organization_id: [(user_id, start, end), ...]}``: who counted as the startup's people, and when.
+    """Recover prior closed intervals from the event log and the latest interval from the membership row.
 
-    The same people as ``startup_people``: a shared-access company's
-    memberships (``joined_at`` to ``removed_at``), otherwise the legacy
-    companies' profile owners (from the start). A company's ``closed_at`` ends
-    every tenure. Two queries whatever the number of organisations.
+    Rejoining overwrites the snapshot. A join event lacking its corresponding removal
+    cannot establish an older, closed interval. The legacy owner fallback applies only
+    to organisations without a shared-access company.
     """
-    from founder_tools.models import StartupMembership, VibeRaisingCompany
+    from founder_tools.models import StartupMembership, StartupMembershipEvent, VibeRaisingCompany
 
-    org_ids = sorted({org_id for org_id in org_ids if org_id is not None})
-    result = {org_id: [] for org_id in org_ids}
-    if not org_ids:
+    org_ids = {org for org in org_ids if org is not None}
+    result = {}
+    companies = VibeRaisingCompany.objects.filter(organization_id__in=org_ids)
+    shared, legacy = {}, []
+    for row in keyset_values(companies, ("organization_id", "membership_policy", "profile__user_id", "closed_at")):
+        if row["membership_policy"] == VibeRaisingCompany.SHARED_ACCESS:
+            shared[row["pk"]] = (row["organization_id"], row["closed_at"])
+        elif row["profile__user_id"] is not None:
+            legacy.append((row["organization_id"], row["profile__user_id"], row["closed_at"]))
+    shared_orgs = {org for org, _ in shared.values()}
+    for org, owner, end in legacy:
+        if org not in shared_orgs:
+            result.setdefault(org, {}).setdefault(owner, []).append((None, end))
+
+    if not shared:
         return result
-    companies = list(VibeRaisingCompany.objects.filter(organization_id__in=org_ids).values(
-        "pk", "organization_id", "membership_policy", "profile__user_id", "closed_at",
-    )[:len(org_ids) * 20])
-    shared = {row["pk"]: row for row in companies if row["membership_policy"] == VibeRaisingCompany.SHARED_ACCESS}
-    shared_orgs = {row["organization_id"] for row in shared.values()}
-    if shared:
-        for row in StartupMembership.objects.filter(company_id__in=list(shared)).values(
-            "company_id", "user_id", "joined_at", "removed_at",
-        )[:len(shared) * 200]:
-            company = shared[row["company_id"]]
-            ends = [moment for moment in (row["removed_at"], company["closed_at"]) if moment is not None]
-            result[company["organization_id"]].append((row["user_id"], row["joined_at"], min(ends) if ends else None))
-    for company in companies:
-        if company["organization_id"] in shared_orgs or company["profile__user_id"] is None:
+    # The latest snapshot is authoritative, including imports with no event trail.
+    # Keep its start so slight differences between event-write and effective times
+    # never extend an older interval through a removal or twice-count the latest one.
+    latest = {}
+    members = StartupMembership.objects.filter(company_id__in=shared)
+    for row in keyset_values(members, ("company_id", "user_id", "joined_at", "removed_at")):
+        company, user = row["company_id"], row["user_id"]
+        start, end = row["joined_at"], row["removed_at"]
+        org, closed_at = shared[company]
+        latest[(company, user)] = start
+        if closed_at is not None and (end is None or closed_at < end):
+            end = closed_at
+        if end is None or start < end:
+            result.setdefault(org, {}).setdefault(user, []).append((start, end))
+
+    events = StartupMembershipEvent.objects.filter(
+        company_id__in=shared, subject_id__isnull=False, kind__in=("joined", "rejoined", "removed"),
+    )
+    previous_key, opened = None, None
+    for row in keyset_values(events, ("kind",), order=("company_id", "subject_id", "created_at", "pk")):
+        company, user, kind, at = row["company_id"], row["subject_id"], row["kind"], row["created_at"]
+        key = (company, user)
+        if key != previous_key:
+            previous_key, opened = key, None
+        current_start = latest.get(key)
+        if current_start is None or at >= current_start:
             continue
-        result[company["organization_id"]].append((company["profile__user_id"], None, company["closed_at"]))
+        if kind in ("joined", "rejoined"):
+            opened = at
+        elif opened is not None:
+            org, closed_at = shared[company]
+            end = min(at, closed_at) if closed_at is not None else at
+            if opened < end:
+                result.setdefault(org, {}).setdefault(user, []).append((opened, end))
+            opened = None
     return result
 
 
@@ -271,6 +265,8 @@ class OrgFirstRule(FirstRule):
     The source's ``user`` is the organisation id; ``scan`` keeps each
     organisation's first row and expands it with ``startup_people``.
     """
+
+    version = 2
 
     def scan(self, *, after, until, limit):
         org_hits, cursor, more = super().scan(after=after, until=until, limit=limit)
@@ -296,6 +292,8 @@ class OrgTenureCountRule(SourceRule):
     reversible (01: kept).
     """
 
+    version = 2
+
     tiered_badge = ""
 
     @property
@@ -307,49 +305,40 @@ class OrgTenureCountRule(SourceRule):
         return True
 
     def org_history(self, org_ids, upto):
-        from django.db.models import Window
-        from django.db.models.functions import RowNumber
-
+        """Stream ordered facts in bounded keyset pages, including facts after the earliest 500."""
         source = self.sources()[0]
-        query = source.query().filter(**{f"{source.user}__in": sorted(org_ids), f"{source.ts}__lte": upto})
+        query = source.query().filter(**{f"{source.user}__in": org_ids, f"{source.ts}__lte": upto})
         fields = ["pk", source.ts, source.user] + [name for name in (source.unit, *source.extra)
                                                    if name and name not in ("pk", source.ts, source.user)]
-        ranked = query.annotate(org_rank=Window(
-            RowNumber(), partition_by=[F(source.user)], order_by=[F(source.ts).asc(), F("pk").asc()],
-        )).filter(org_rank__lte=ORG_HISTORY_CAP)
-        result = {}
-        for row in ranked.order_by(source.user, source.ts, "pk").values(*fields)[:len(org_ids) * ORG_HISTORY_CAP]:
+        for row in keyset_values(query, fields, order=(source.ts, "pk")):
             item = dict(pk=row["pk"], ts=row[source.ts], unit=row[source.unit] if source.unit else row["pk"],
                         **{name: row[name] for name in source.extra})
             if self.qualifies(item):
-                result.setdefault(row[source.user], []).append(item)
-        return result
+                yield row[source.user], item
+
 
     def scan(self, *, after, until, limit):
         from ..catalogue import tiers
 
         rows, cursor, more = self.page_rows(after=after, until=until, limit=limit)
-        rows = [row for row in rows if row["user_id"] is not None and self.qualifies(row)]
-        if not rows:
+        page = {row["pk"]: row for row in rows if row["user_id"] is not None and self.qualifies(row)}
+        if not page:
             return [], cursor, more
-        orgs = {row["user_id"] for row in rows}
-        history = self.org_history(orgs, max(row["ts"] for row in rows))
+        orgs = {row["user_id"] for row in page.values()}
         tenures = startup_tenures(orgs)
         thresholds = set(tiers(self.tiered_badge))
-        hits = []
-        for row in rows:
-            for user_id, start, end in tenures.get(row["user_id"], ()):
-                if not _within(row["ts"], start, end):
+        highest = max(thresholds)
+        counts, hits = {}, []
+        for org, fact in self.org_history(orgs, max(row["ts"] for row in page.values())):
+            for user_id, intervals in tenures.get(org, {}).items():
+                units = counts.setdefault((org, user_id), set())
+                if len(units) >= highest or fact["unit"] in units:
                     continue
-                units, crossed = set(), False
-                for item in history.get(row["user_id"], ()):
-                    if (item["ts"], item["pk"]) > (row["ts"], row["pk"]):
-                        break
-                    if not _within(item["ts"], start, end) or item["unit"] in units:
-                        continue
-                    units.add(item["unit"])
-                    crossed = item["pk"] == row["pk"]
-                if crossed and len(units) in thresholds:
+                if not any(_within(fact["ts"], start, end) for start, end in intervals):
+                    continue
+                units.add(fact["unit"])
+                row = page.get(fact["pk"])
+                if row is not None and len(units) in thresholds:
                     hits.append(Hit(user_id, self.tiered_badge, len(units), row["ts"], row["ref"],
                                     reason_for(self.tiered_badge, len(units))))
         return hits, cursor, more
@@ -367,6 +356,7 @@ def _membership_kept():
 def _independent(subject, joined):
     """The joiner has activity of their own: a device verified before the join, or another badge."""
     from community_chat.models import CommunityChatDevice
+    from community_chat.volunteer.access import community_id
     from community_chat.volunteer.badges import keys
     from community_chat.volunteer.models import VolunteerSourceReceipt
 
@@ -374,7 +364,8 @@ def _independent(subject, joined):
         user_id=OuterRef(subject), status="verified", verified_at__lt=OuterRef(joined),
     )
     award = VolunteerSourceReceipt.objects.filter(
-        origin=keys.ORIGIN, kind=keys.GRANT_KIND, status=keys.AWARDED, actor_id=OuterRef(subject),
+        community=community_id(), origin=keys.ORIGIN, kind=keys.GRANT_KIND,
+        status=keys.AWARDED, actor_id=OuterRef(subject),
     ).exclude(metadata__badge_id="startup.team")
     return Q(Exists(device)) | Q(Exists(award))
 
@@ -389,6 +380,7 @@ class StartupTeammatesJoined(ReversibleCountRule):
     """
 
     id = "founder.startup_teammates_joined"
+    version = 2
     tiered_badge = "startup.team"
     reason_code = "teammate_removed"
 
@@ -416,6 +408,29 @@ class StartupTeammatesJoined(ReversibleCountRule):
             Source("founder_tools.startupteaminvitation", _model("founder_tools", "StartupTeamInvitation"),
                    self._invitations, ts="accepted_at", user="inviter_id", unit="accepted_by_id"),
         )
+
+    def scan_live(self, *, after, until, limit):
+        """Rotate through qualifying inviters, including joiners verified after the original join."""
+        last = int(after[1]) if after and after[1] is not None and after[0] == STATE_EPOCH else 0
+        events, invitations = self.sources()
+        candidates = []
+        for source in (events, invitations):
+            candidates.append(source.query().filter(**{
+                f"{source.user}__gt": last, f"{source.ts}__lt": until,
+            }).annotate(member_id=F(source.user)).order_by().values_list("member_id", flat=True))
+        ids = list(candidates[0].union(candidates[1]).order_by("member_id")[:limit + 1])
+        more = len(ids) > limit
+        ids = ids[:limit]
+        units = self.counted(set(ids), upto=until - timedelta(microseconds=1))
+        hits = []
+        for user_id in ids:
+            history = units.get(user_id, [])
+            for badge_id, threshold, tier in self.targets():
+                if len(history) >= threshold:
+                    at, subject_id = history[threshold - 1]
+                    hits.append(Hit(user_id, badge_id, tier, at,
+                                    f"founder_tools.teammate:{user_id}:{subject_id}", reason_for(badge_id, tier)))
+        return hits, (STATE_EPOCH, str(ids[-1]) if more else None), more
 
 
 class StartupAbnVerified(OrgFirstRule):
@@ -465,19 +480,38 @@ class ArticleReviewComment(FirstRule):
     id = "founder.article_review_comment"
     badge = "articles.review"
 
+    version = 2
+
     def _comments(self):
-        from founder_tools.models import StartupMembership, VibeRaisingCompany
+        from django.db.models import Subquery
+        from founder_tools.models import StartupMembership, StartupMembershipEvent, VibeRaisingCompany
 
         model = _model("content_factory", "VibeMarketingComponentComment")()
-        member = StartupMembership.objects.filter(
+        companies = VibeRaisingCompany.objects.filter(organization_id=OuterRef("run__organization_id"))
+        shared = companies.filter(membership_policy=VibeRaisingCompany.SHARED_ACCESS)
+        legacy_owner = companies.filter(profile__user_id=OuterRef("actor_id")).filter(
+            Q(closed_at__isnull=True) | Q(closed_at__gt=OuterRef("created_at")))
+        members = StartupMembership.objects.filter(
             company__organization_id=OuterRef("run__organization_id"), user_id=OuterRef("actor_id"),
-            removed_at__isnull=True,
+            company__membership_policy=VibeRaisingCompany.SHARED_ACCESS,
+        ).filter(Q(company__closed_at__isnull=True) | Q(company__closed_at__gt=OuterRef("created_at")))
+        current = members.filter(joined_at__lte=OuterRef("created_at")).filter(
+            Q(removed_at__isnull=True) | Q(removed_at__gt=OuterRef("created_at")))
+        # For a comment predating the current snapshot, show that a real join
+        # and subsequent removal bracket the comment, matching startup_tenures().
+        at = OuterRef(OuterRef("created_at"))
+        events = StartupMembershipEvent.objects.filter(
+            company_id=OuterRef("company_id"), subject_id=OuterRef("user_id"),
+            kind__in=("joined", "rejoined", "removed"), created_at__lt=OuterRef("joined_at"),
         )
-        owner = VibeRaisingCompany.objects.filter(
-            organization_id=OuterRef("run__organization_id"), profile__user_id=OuterRef("actor_id"),
-        )
+        before = events.filter(created_at__lte=at).order_by("-created_at", "-pk")
+        after = events.filter(created_at__gt=at).order_by("created_at", "pk")
+        historical = members.filter(joined_at__gt=OuterRef("created_at")).annotate(
+            prior_kind=Subquery(before.values("kind")[:1]), next_kind=Subquery(after.values("kind")[:1]),
+        ).filter(prior_kind__in=("joined", "rejoined"), next_kind="removed")
         return _not_test(model.objects.filter(actor__isnull=False, run__organization__isnull=False)
-                         .filter(Q(Exists(member)) | Q(Exists(owner))), field="run__organization_id")
+                         .filter(Exists(current) | Exists(historical) | (~Exists(shared) & Exists(legacy_owner))),
+                         field="run__organization_id")
 
     def sources(self):
         return (Source("content_factory.vibemarketingcomponentcomment",
@@ -620,6 +654,7 @@ class SecurityCheckRepeat(ReversibleProgressRule):
     """``security.again``: a second real check, for a different audit, 30 or more days after the first."""
 
     id = "founder.security_check_repeat"
+    version = 2
     badge_ids = ("security.again",)
     reason_code = "refunded"
 
@@ -642,12 +677,17 @@ class SecurityCheckUpgrade(ReversibleFirstRule):
     """``security.upgrade``: a real, settled, unrefunded upgrade of a real check."""
 
     id = "founder.security_check_upgrade"
+    version = 2
     badge = "security.upgrade"
     reason_code = "refunded"
 
     def sources(self):
         return (Source("roo.cybertestcheckout", _model("roo", "CybertestCheckout"),
-                       lambda: _security_checks(parent_checkout__isnull=False, parent_checkout__test_mode=False),
+                       lambda: _security_checks(
+                           parent_checkout__in=_security_checks(parent_checkout__isnull=True,
+                                                                delivery_evidence__report__persisted=True),
+                           parent_checkout__user_id=F("user_id"), delivery_evidence__report__persisted=True,
+                       ),
                        ts="settled_at", user="user_id"),)
 
 
@@ -696,7 +736,7 @@ class StartupDetailsConfirmed(QualifyingStateRule):
     """
 
     id = "founder.startup_details_confirmed"
-    version = 1
+    version = 2
     badge_ids = ("startup.details",)
     fields = ("pk", CONFIRMED, CONFIRMED_BY)
 
@@ -720,10 +760,13 @@ class StartupDetailsConfirmed(QualifyingStateRule):
             at = parse_datetime(str(row[CONFIRMED] or ""))
         except ValueError:
             at = None
-        if at is None or at.tzinfo is None or at > noticed:
+        if at is not None and at.tzinfo is not None and at > noticed:
+            return None
+        date_unknown = at is None or at.tzinfo is None
+        if date_unknown:
             at = noticed
         return Hit(user_id, "startup.details", None, at, f"content_factory.organizationcontentconfig:{row['pk']}",
-                   reason_for("startup.details"))
+                   reason_for("startup.details"), noticed=date_unknown)
 
 
 RULES = RULES + (

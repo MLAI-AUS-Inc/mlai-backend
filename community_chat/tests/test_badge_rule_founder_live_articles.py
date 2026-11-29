@@ -56,3 +56,31 @@ class LiveArticlesRuleTests(RuleContractCases, TestCase):
             self.assertEqual(self.scan()[0], [])
         WrittenArticle.objects.filter(pk=row.pk).update(live_verified_at=None)
         self.assertEqual(self.scan()[0], [])
+
+    def test_counts_only_proven_periods_across_a_rejoin(self):
+        owner, returning = make_user(), make_user()
+        company = f.shared_company(owner)
+        f.membership(company, returning, BASE - timedelta(days=3))
+        for offset, kind in ((-12, "joined"), (-7, "removed"), (-3, "rejoined")):
+            f.membership_event(company, owner, returning, BASE + timedelta(days=offset), kind=kind)
+        for offset in (-11, -10, -8, -6, -5, -4, -2, 0):
+            f.article(company.organization, BASE + timedelta(days=offset))
+        hits = self.scan()[0]
+        self.assertEqual([(hit.user_id, hit.tier, hit.became_true_at) for hit in hits], [(returning.pk, 5, BASE)])
+
+    def test_late_joiner_earns_at_the_exact_threshold_after_more_than_500_old_articles(self):
+        from content_factory.models import WrittenArticle
+
+        owner, newcomer = make_user(), make_user()
+        company = f.shared_company(owner)
+        org = company.organization
+        WrittenArticle.objects.bulk_create([
+            WrittenArticle(organization=org, title=f"History {n}", slug=f"history-{n}", category="guides",
+                           primary_keyword="test", live_verified_at=BASE - timedelta(days=20, minutes=n))
+            for n in range(501)
+        ])
+        f.membership(company, newcomer, BASE - timedelta(days=9))
+        for offset in (-8, -7, -6, -5, 0):
+            f.article(org, BASE + timedelta(days=offset))
+        self.assertEqual([(hit.user_id, hit.tier, hit.became_true_at) for hit in self.scan()[0]],
+                         [(newcomer.pk, 5, BASE)])

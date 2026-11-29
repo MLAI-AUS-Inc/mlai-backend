@@ -1,10 +1,8 @@
 """Event rules (``events.*``). First wave: the first verified check-in. Auto+ (B10a): RSVP, team, diagnosis.
 
-Every event rule reads check-ins through ``checkins``: the live scan pages
-``VolunteerAttendance`` (``scan_attendance``), and "is this their first"
-checks both sources (the earliest attendance row, one bounded aggregate, and
-pre-``AUTO_SYNC_FROM`` CRM history), so a member whose first check-in is in
-CRM history never gets a second "first".
+Check-in rules page historical facts by check-in time. Live scans page
+attendance changes by write time and recompute earned dates across both
+attendance and verified CRM history.
 """
 
 from .base import (
@@ -16,7 +14,7 @@ class FirstCheckin(Rule):
     """``hello.attend``: the member's first verified event check-in."""
 
     id = "events.first_checkin"
-    version = 1
+    version = 2
     badge_ids = ("hello.attend",)
 
     def source_model(self):
@@ -39,10 +37,8 @@ class FirstCheckin(Rule):
         if first_at:
             from django.db.models import Min
 
-            from ...access import community_id
-
             earliest = dict(
-                self.source_model().objects.filter(community=community_id(), user_id__in=sorted(first_at))
+                checkins.attendance_queryset().filter(user_id__in=sorted(first_at))
                 .values("user_id").annotate(first=Min("checked_in_at")).order_by("user_id")
                 .values_list("user_id", "first")[:len(first_at)]
             )
@@ -70,16 +66,22 @@ class FirstCheckin(Rule):
         return [Reversal(user_id, badge_id, tier, "attendance_removed")
                 for user_id, badge_id, tier in holders if not counts.get(user_id)]
 
+    def scan_live(self, *, after, until, limit):
+        from .. import checkins
+
+        users, cursor, more = checkins.changed_attendees(after, until, limit)
+        hits = [Hit(item.user_id, "hello.attend", None, item.checked_in_at, _checkin_ref(item),
+                    reason_for("hello.attend"))
+                for item in checkins.iter_verified_checkins(users, until=until, per_member=1)]
+        return hits, cursor, more
+
     def history_hits(self, *, until, since=None):
         """Members whose first verified check-in is in CRM history (backfill only)."""
         from .. import checkins
 
-        first = {}
-        for item in checkins.verified_checkins(until=until):
-            first.setdefault(item.user_id, item)
         return [Hit(item.user_id, "hello.attend", None, item.checked_in_at, _checkin_ref(item),
                     reason_for("hello.attend"))
-                for item in first.values() if item.source == "crm"]
+                for item in checkins.iter_verified_checkins(until=until, per_member=1) if item.source == "crm"]
 
 
 def _checkin_ref(item):
@@ -101,14 +103,15 @@ class CheckedIn(ReversibleCountRule):
     """
 
     id = "events.checked_in"
+    version = 2
     tiered_badge = "event.regular"
     reason_code = "attendance_removed"
 
     def sources(self):
-        from ...access import community_id
+        from ..checkins import attendance_queryset
 
         return (Source("volunteer.attendance", _attendance_model,
-                       lambda: _attendance_model().objects.filter(community=community_id()),
+                       attendance_queryset,
                        ts="checked_in_at", user="user_id", unit="event_id"),)
 
     def counted(self, user_ids, *, upto=None):
@@ -127,21 +130,31 @@ class CheckedIn(ReversibleCountRule):
                                              key=lambda pair: (pair[0], str(pair[1])))[:top]
         return units
 
-    def history_hits(self, *, until, since=None):
-        """Tier crossings made by a CRM history check-in (backfill only)."""
+    def _attendance_hits(self, users, until, *, crm_only=False):
         from .. import checkins
 
-        per_user = {}
-        for item in checkins.verified_checkins(until=until):
-            per_user.setdefault(item.user_id, []).append(item)
+        from collections import Counter
+
+        thresholds = {threshold: tier for _, threshold, tier in self.targets()}
+        counts = Counter()
         hits = []
-        for user_id, items in per_user.items():
-            for _, threshold, tier in self.targets():
-                if len(items) >= threshold and items[threshold - 1].source == "crm":
-                    item = items[threshold - 1]
-                    hits.append(Hit(user_id, self.tiered_badge, tier, item.checked_in_at, _checkin_ref(item),
-                                    reason_for(self.tiered_badge, tier)))
+        for item in checkins.iter_verified_checkins(users, until=until, per_member=max(thresholds)):
+            counts[item.user_id] += 1
+            tier = thresholds.get(counts[item.user_id])
+            if tier is not None and (not crm_only or item.source == "crm"):
+                hits.append(Hit(item.user_id, self.tiered_badge, tier, item.checked_in_at, _checkin_ref(item),
+                                reason_for(self.tiered_badge, tier)))
         return hits
+
+    def scan_live(self, *, after, until, limit):
+        from .. import checkins
+
+        users, cursor, more = checkins.changed_attendees(after, until, limit)
+        return self._attendance_hits(users, until), cursor, more
+
+    def history_hits(self, *, until, since=None):
+        """Tier crossings made by a CRM history check-in (backfill only)."""
+        return self._attendance_hits(None, until, crm_only=True)
 
 
 class DiscountRedeemed(ReversibleFirstRule):
@@ -199,6 +212,7 @@ class Registered(FirstRule):
     """
 
     id = "events.registered"
+    version = 2
     badge = "event.rsvp"
 
     def sources(self):
@@ -210,6 +224,31 @@ class Registered(FirstRule):
                            contact__user__isnull=False, contact__user__email_verified_at__isnull=False,
                        ),
                        ts="registered_at", user="contact__user_id"),)
+
+    def scan_live(self, *, after, until, limit):
+        """Revisit registrations when approval, the signup or verified linkage changes."""
+        from django.db.models import F, Window
+        from django.db.models.functions import Greatest, RowNumber
+
+        from .base import keyset, page
+
+        source = self.sources()[0]
+        eligible = source.query().filter(registered_at__lt=until).annotate(qualified_at=Greatest(
+            "registered_at", "updated_at", "contact__updated_at", "contact__user__email_verified_at",
+        ))
+        rows = list(keyset(eligible, "qualified_at", after, until).values(
+            "pk", source.user, "qualified_at",
+        )[:limit + 1])
+        rows, cursor, more = page(rows, limit, "qualified_at")
+        users = {row[source.user] for row in rows}
+        if not users:
+            return [], cursor, more
+        first = (eligible.filter(qualified_at__lt=until, contact__user_id__in=users).annotate(
+            rank=Window(RowNumber(), partition_by=[F(source.user)],
+                        order_by=[F(source.ts).asc(), F("pk").asc()]),
+        ).filter(rank=1).order_by(source.user).values("pk", source.user, source.ts)[:len(users)])
+        return [Hit(row[source.user], self.badge, None, row[source.ts],
+                    f"{source.tag}:{row['pk']}", reason_for(self.badge)) for row in first], cursor, more
 
 
 class HackathonTeam(FirstRule):

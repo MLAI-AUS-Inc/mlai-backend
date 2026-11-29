@@ -172,7 +172,9 @@ class AdminBadgeProposalsView(BadgeProposalsSectionView):
     def get(self, request):
         from . import admin_badges
 
-        return Response(admin_badges.list_proposals(request.user, request.query_params.get("status", "proposed")))
+        return Response(admin_badges.list_proposals(
+            request.user, request.query_params.get("status", "proposed"), focus=request.query_params.get("focus"),
+        ))
 
 
 class AdminBadgeProposalView(BadgeProposalsSectionView):

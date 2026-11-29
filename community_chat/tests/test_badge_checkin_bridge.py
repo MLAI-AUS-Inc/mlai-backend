@@ -118,6 +118,24 @@ class CheckinBridgeTests(TestCase):
         UserEmailAlias.objects.filter(user=owner).update(verified_at=timezone.now())
         self.assertEqual(verified_users_by_email(["Other-Name@example.test"]), {"other-name@example.test": owner.pk})
 
+    def test_a_checkin_is_revisited_after_the_members_account_becomes_verified(self):
+        member = self.user("late-member", verified=False)
+        self.registration(member.email, guest="late-guest", user=member)
+        self.assertEqual(self.run_bridge()["skipped"], {"unverified_email": 1})
+        self.assertFalse(VolunteerAttendance.objects.filter(user=member).exists())
+        get_user_model().objects.filter(pk=member.pk).update(email_verified_at=timezone.now())
+        self.assertEqual(self.run_bridge()["bridged"], 1)
+        self.assertEqual(self.run_bridge()["bridged"], 0)
+        self.assertEqual(VolunteerAttendance.objects.filter(user=member).count(), 1)
+
+    def test_crm_withdrawal_invalidates_badge_evidence_from_the_bridge(self):
+        registration = self.registration(self.member.email, guest="removed-later")
+        self.assertEqual(self.run_bridge()["bridged"], 1)
+        self.assertEqual(checkins.checkin_counts([self.member.pk]), {self.member.pk: 1})
+        EventRegistration.objects.filter(pk=registration.pk).update(removed_at=timezone.now())
+        self.assertEqual(checkins.checkin_counts([self.member.pk]), {})
+        self.assertTrue(VolunteerAttendance.objects.filter(user=self.member).exists())
+
     def test_dedupes_against_manual_receipt_with_the_same_key(self):
         registration = self.registration("member@example.test", guest="gst-2")
         record_luma_guest(user=self.member, event_id="evt-live",
@@ -194,7 +212,7 @@ class CheckinBridgeTests(TestCase):
         self.assertEqual(VolunteerSourceReceipt.objects.get(origin="luma").error, "reward_inactive")
         self.assertFalse(Ledger.objects.filter(user=self.member).exists())
 
-    def test_row_error_gives_partial_and_the_cursor_moves_on(self):
+    def test_row_error_gives_partial_and_replays_the_failed_page(self):
         first = self.registration("member@example.test", guest="gst-7")
         second_user = self.user("second", "h")
         second = self.registration("second@example.test", guest="gst-8")
@@ -210,10 +228,14 @@ class CheckinBridgeTests(TestCase):
         self.assertEqual(result["status"], "partial")
         self.assertEqual((result["bridged"], result["row_errors"]), (1, {"IntegrityError": 1}))
         state = BadgeRuleState.objects.get(community=COMMUNITY, rule_id=BRIDGE_RULE_ID)
-        self.assertEqual(state.cursor_pk, str(max((first, second), key=lambda r: (r.updated_at, r.pk)).pk))
+        self.assertIsNone(state.cursor_pk)
         self.assertEqual(state.last_error_code, "IntegrityError")
         self.assertTrue(VolunteerAttendance.objects.filter(user=second_user).exists())
-        self.assertEqual(self.run_bridge()["bridged"], 0)
+        self.run_bridge()
+        state.refresh_from_db()
+        self.assertEqual(state.cursor_pk, str(max((first, second), key=lambda r: (r.updated_at, r.pk)).pk))
+        self.assertTrue(VolunteerAttendance.objects.filter(user=self.member).exists())
+        self.assertEqual(VolunteerAttendance.objects.count(), 2)
 
     def test_page_error_gives_partial_and_never_raises(self):
         self.registration("member@example.test")

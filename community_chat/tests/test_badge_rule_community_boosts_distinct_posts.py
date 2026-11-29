@@ -20,7 +20,7 @@ def link_love(user, at, number=1, **fields):
     return f.ledger(user, at, **values)
 
 
-@override_settings(**SETTINGS)
+@override_settings(**SETTINGS, ROO_LINK_LOVE_SLACK_CHANNEL_ID="C0SYNTH")
 class BoostedPostsRuleTests(RuleContractCases, TestCase):
     rule = REGISTRY["community.boosts_distinct_posts"]
     expected_tier = 3
@@ -58,3 +58,29 @@ class BoostedPostsRuleTests(RuleContractCases, TestCase):
             occurred_at__lt=BASE).update(status="reversed")
         f.reverse(self.rule)
         self.assertEqual(f.held_row("community.boost", member, 3).metadata["revoked_reason"], "boost_undone")
+
+    @override_settings(COMMUNITY_CHAT_ROO_SLACK_WORKSPACE_ID="TBOOST")
+    def test_slack_recipient_aliases_and_the_native_mirror_are_one_distinct_post(self):
+        from integrations.models import CommunityBridgeChannel, CommunityBridgeMessageLink
+
+        member = make_user()
+        at = BASE - timedelta(hours=3)
+        ts = "1790000000.012345"
+        prefix = f"link_love:C0SYNTH:{ts}"
+        link_love(member, at, idempotency_key=f"{prefix}:U{member.pk}")
+        link_love(member, at + timedelta(minutes=1), idempotency_key=f"{prefix}:profile:{member.community_chat_profile_id}")
+        mapping = CommunityBridgeChannel.objects.create(
+            slack_workspace_id="TBOOST", slack_channel_id="C0SYNTH", audience="community", slack_visibility="public",
+        )
+        root = "e" * 64
+        CommunityBridgeMessageLink.objects.create(
+            channel=mapping, source_platform="slack", source_channel_id="C0SYNTH", source_message_id=ts,
+            destination_platform="buzz", destination_channel_id="synthetic", destination_message_id=root,
+        )
+        native = boost(member, at + timedelta(minutes=2))
+        type(native).objects.filter(pk=native.pk).update(source={"source_id": root})
+        link_love(member, BASE - timedelta(hours=1), number=2)
+        self.assertEqual(self.scan()[0], [])
+        third = boost(member, BASE)
+        self.assertEqual([(hit.user_id, hit.tier, hit.evidence_ref) for hit in self.scan()[0]],
+                         [(member.pk, 3, f"volunteer.recognition:{third.pk}")])

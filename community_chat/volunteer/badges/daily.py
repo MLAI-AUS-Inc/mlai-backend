@@ -26,6 +26,7 @@ page and row errors are counted by exception class name and give ``partial``.
 
 import logging
 from collections import Counter
+from dataclasses import replace
 from datetime import time as clock, timedelta
 from time import monotonic
 
@@ -44,7 +45,7 @@ from .grants import grant_badge, grant_tier, revoke_badge, revoke_tier, validate
 from .proposals import propose_badge
 from .rules import REGISTRY
 from .rules.base import MELBOURNE, local_date
-from .state import apply_mode, cursor_fields, read_cursor, start_of_local_day, state_for
+from .state import LIVE, apply_mode, cursor_fields, read_cursor, start_of_local_day, state_for
 
 logger = logging.getLogger(__name__)
 
@@ -145,7 +146,7 @@ def _dedupe(hits):
 
 
 def _grant_kwargs(rule, hit):
-    extra = {"awarded_on_source": "noticed"} if rule.kind == "state" else None
+    extra = {"awarded_on_source": "noticed"} if hit.noticed else None
     return dict(source="auto", awarded_on=local_date(hit.became_true_at), evidence_ref=hit.evidence_ref,
                 public_reason=hit.public_reason, public_url=hit.public_url, rule_id=rule.id,
                 rule_version=rule.version, extra=extra)
@@ -187,15 +188,18 @@ NEW_RESULTS = frozenset({"created", "reactivated", "proposed"})
 def run_rule(rule, *, now, until, auto_grant, tally):
     """One engine pass (4.4) for one rule. Returns ``more`` (the cap was hit).
 
-    A raising ``scan`` propagates (the caller records it) and leaves the
-    cursor where it was. Row errors never stop the page: they are counted and
-    the row still counts as processed.
+    Write the remaining hits even when one fails, then keep the page
+    checkpoint for replay. Successful writes are idempotent.
     """
     state = state_for(rule, now)
     live = apply_mode(state, auto_grant=auto_grant)
+    paused = not live and state.cursor_mode == LIVE
     (tally.live_rules if live else tally.shadow_rules).add(rule.id)
-    hits, cursor, more = rule.scan(after=read_cursor(rule, state), until=until, limit=rule.row_cap)
+    scan = rule.scan_live if live or paused else rule.scan
+    hits, cursor, more = scan(after=read_cursor(rule, state), until=until, limit=rule.row_cap)
     hits = _dedupe(hits)
+    if any(hit.noticed for hit in hits):
+        hits = [replace(hit, became_true_at=now) if hit.noticed else hit for hit in hits]
     held = _held_keys(hits)
     bad = _ineligible(hits)
     users = {}
@@ -204,7 +208,7 @@ def run_rule(rule, *, now, until, auto_grant, tally):
     # Only a new hit (not already held, eligible, written or would-award)
     # counts as activity, so a state rule that rescans holders still goes
     # silent in the health check when it finds nobody new.
-    fresh = False
+    fresh, error_code = False, ""
     for hit in hits:
         status = held.get(_key(hit))
         if status == keys.AWARDED or (status is not None and not live):
@@ -224,18 +228,19 @@ def run_rule(rule, *, now, until, auto_grant, tally):
             else:
                 fresh = _preview(rule, hit, tally) or fresh
         except Exception as exc:  # noqa: BLE001 - one bad row never stops the page
-            tally.row_errors[type(exc).__name__] += 1
-            logger.warning("badge_rule_row_error rule=%s error_type=%s", rule.id, type(exc).__name__)
+            error_code = type(exc).__name__
+            tally.row_errors[error_code] += 1
+            logger.warning("badge_rule_row_error rule=%s error_type=%s", rule.id, error_code)
     fields = ["last_run_at", "last_error_code", "updated_at"]
-    state.last_run_at, state.last_error_code = now, ""
-    if cursor is not None:
+    state.last_run_at, state.last_error_code = now, error_code[:64]
+    if cursor is not None and not (paused or error_code):
         state.cursor_at, state.cursor_pk = cursor_fields(cursor)
         fields += ["cursor_at", "cursor_pk"]
     if fresh:
         state.last_hit_at = now
         fields.append("last_hit_at")
     state.save(update_fields=fields)
-    return more
+    return not paused and (more or bool(error_code))
 
 
 def _holders_page(rule, state):
@@ -263,6 +268,7 @@ def run_reversals(rule, *, now, tally):
             continue
         tier = row["metadata__threshold"] if row["kind"] == keys.TIER_KIND else None
         holders.append((row["actor_id"], badge_id, tier))
+    error = False
     for reversal in rule.reversals(holders=holders) if holders else ():
         user = get_user_model()(pk=reversal.user_id)
         try:
@@ -277,8 +283,10 @@ def run_reversals(rule, *, now, tally):
                 tally.counts["revoked"] += 1
         except Exception as exc:  # noqa: BLE001 - one bad row never stops the pass
             tally.row_errors[type(exc).__name__] += 1
-    state.reversal_cursor_pk = str(rows[-1]["pk"]) if len(rows) >= REVERSAL_PAGE else ""
-    state.save(update_fields=["reversal_cursor_pk", "updated_at"])
+            error = True
+    if not error:
+        state.reversal_cursor_pk = str(rows[-1]["pk"]) if len(rows) >= REVERSAL_PAGE else ""
+        state.save(update_fields=["reversal_cursor_pk", "updated_at"])
 
 
 def _reversible(rule):
@@ -322,8 +330,6 @@ def run_badge_daily(now=None):
     if local.time() < START:
         return _result("not_yet")
     try:
-        if BadgeDigestRun.objects.filter(community=community_id(), local_date=local.date(), complete=True).exists():
-            return _result("already_ran")
         if not cache.add(LOCK_KEY, 1, LOCK_SECONDS):
             return _result("busy")
     except Exception as exc:  # noqa: BLE001 - an unreachable store never fails the scheduler
@@ -331,7 +337,7 @@ def run_badge_daily(now=None):
     try:
         return _run(now, local)
     except Exception as exc:  # noqa: BLE001 - the job reports, never raises into the scheduler
-        logger.warning("badge_daily_failed error_type=%s", type(exc).__name__, exc_info=True)
+        logger.warning("badge_daily_failed error_type=%s", type(exc).__name__)
         return _result("partial", error_code=type(exc).__name__)
     finally:
         try:
@@ -349,10 +355,16 @@ def _run(now, local):
         community=community_id(), local_date=local.date(),
         defaults=dict(mode="shadow", payload=empty_progress(), complete=False),
     )
+    current = dict(run.payload or empty_progress())
+    pending = current.get("scan_pending")
+    if run.complete and not pending:
+        return _result("already_ran")
     tally = _Tally()
     deadline = monotonic() + PASS_SECONDS
     rules = ordered_rules()
     for rule in rules:
+        if pending is not None and rule.id not in pending:
+            continue
         if monotonic() >= deadline:
             tally.pending.append(rule.id)
             continue
@@ -362,7 +374,8 @@ def _run(now, local):
         except Exception as exc:  # noqa: BLE001 - one rule's fault never stops the others
             name = type(exc).__name__
             tally.rule_errors[rule.id] = name
-            logger.warning("badge_rule_failed rule=%s error_type=%s", rule.id, name, exc_info=True)
+            tally.pending.append(rule.id)
+            logger.warning("badge_rule_failed rule=%s error_type=%s", rule.id, name)
             try:
                 BadgeRuleState.objects.filter(community=community_id(), rule_id=rule.id).update(
                     last_error_code=name[:64], last_run_at=now, updated_at=now,
@@ -378,7 +391,16 @@ def _run(now, local):
             run_reversals(rule, now=now, tally=tally)
         except Exception as exc:  # noqa: BLE001
             tally.rule_errors.setdefault(rule.id, type(exc).__name__)
-    progress = _merge(dict(run.payload or empty_progress()), tally)
+    if run.complete:
+        # Keep the delivered report immutable. Newly written awards will be
+        # included in the next report's write-time window.
+        current["scan_pending"] = tally.pending
+        BadgeDigestRun.objects.filter(pk=run.pk).update(payload=current, updated_at=timezone.now())
+        return _result("partial" if tally.pending else "completed", digest="already_built",
+                       counts=dict(tally.counts), row_errors=dict(tally.row_errors),
+                       rule_errors=dict(tally.rule_errors), rules_pending=list(tally.pending))
+    progress = _merge(current, tally)
+    progress["scan_pending"] = tally.pending
     mode = "live" if progress["live_rules"] else "shadow"
     BadgeDigestRun.objects.filter(pk=run.pk).update(payload=progress, mode=mode, updated_at=timezone.now())
     built = False

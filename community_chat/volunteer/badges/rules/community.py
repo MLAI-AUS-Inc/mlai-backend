@@ -9,8 +9,8 @@ from datetime import datetime, time, timedelta
 from django.db.models import F, Q
 
 from .base import (
-    MELBOURNE, CountRule, FirstRule, Hit, OwnerMap, QualifyingStateRule, Reversal, ReversibleCountRule,
-    ReversibleFirstRule, Rule, Source, earlier_holders, first_rows, keyset, local_date, page, reason_for,
+    MELBOURNE, CountRule, FirstRule, Hit, QualifyingStateRule, Reversal, ReversibleCountRule,
+    ReversibleFirstRule, Rule, Source, earlier_holders, first_rows, keyset, keyset_values, local_date, page, reason_for,
 )
 
 INTRO_ACTION = "introduce_yourself"
@@ -188,6 +188,30 @@ class AccountLinked(ReversibleFirstRule):
 ANNIVERSARY_EPOCH = datetime(2000, 1, 1, tzinfo=MELBOURNE)
 
 
+def public_relay_posts():
+    """Eligible human posts/replies from trusted public rooms with no author or moderation retraction."""
+    from django.db.models import Exists, OuterRef
+    from django.db.models.fields.json import KeyTextTransform
+    from ...access import channels
+
+    model = _receipt_model()
+    public_rooms = [room for room in channels().values() if room]
+    invalidations = model.objects.filter(community=_scope(), origin="relay", kind="invalidation").exclude(
+        status="ineligible").annotate(original=KeyTextTransform("source_id", "source"),
+                                      original_room=KeyTextTransform("channel_id", "source"))
+    authored = invalidations.filter(original=OuterRef("event_id"), actor_id=OuterRef("actor_id"),
+                                    metadata__deletion_kind=5)
+    moderated = invalidations.filter(original=OuterRef("event_id"), original_room=OuterRef("room"),
+                                     metadata__deletion_kind=9005)
+    return (model.objects.filter(community=_scope(), origin="relay", kind__in=("post", "reply"),
+                                 actor__isnull=False, status__in=("recorded", "processed"))
+            .annotate(room=KeyTextTransform("channel_id", "source"), event_id=KeyTextTransform("source_id", "source"))
+            .filter(room__in=public_rooms, event_id__isnull=False).exclude(event_id="")
+            .exclude(Q(metadata__invalidated=True) & Q(metadata__invalidated__isnull=False))
+            .exclude(Q(metadata__service_account=True) & Q(metadata__service_account__isnull=False))
+            .filter(~Exists(authored), ~Exists(moderated)))
+
+
 class MemberAnniversary(Rule):
     """``member.anniversary`` (state rule): each year since the member first took part, while still active.
 
@@ -199,7 +223,7 @@ class MemberAnniversary(Rule):
     """
 
     id = "community.member_anniversary"
-    version = 1
+    version = 2
     badge_ids = ("member.anniversary",)
     kind = "state"
 
@@ -229,28 +253,41 @@ class MemberAnniversary(Rule):
                     anchors[user_id] = first
         return anchors
 
-    def _active_months(self, user_ids, until):
-        """``{user_id: {(year, month), ...}}`` months with a dated activity. Bounded per member."""
-        from django.db.models.functions import TruncMonth
+    @staticmethod
+    def _birthday(start, years):
+        try:
+            return start.replace(year=start.year + years)
+        except ValueError:  # A 29 February anchor in a non-leap year.
+            return start.replace(year=start.year + years, day=28)
 
+    def _active_anniversaries(self, windows):
+        """Check exact local dates in [previous birthday, anniversary) using attributable human activity."""
+        from django.db.models.functions import TruncDate
         from community_chat.models import CommunityChatDevice
-
         from ...models import VolunteerAttendance
 
-        months = {}
+        matched = set()
+        if not windows:
+            return matched
+        first = min(start for entries in windows.values() for _, start, _ in entries)
+        last = max(day for entries in windows.values() for _, _, day in entries)
+        since = datetime.combine(first, time.min, tzinfo=MELBOURNE)
+        until = datetime.combine(last, time.min, tzinfo=MELBOURNE)
         reads = (
-            (_receipt_model().objects.filter(community=_scope()), "actor_id", "occurred_at"),
+            (_recognition_model().objects.filter(community=_scope(), status="approved"), "user_id", "occurred_at"),
+            (public_relay_posts(), "actor_id", "occurred_at"),
             (VolunteerAttendance.objects.filter(community=_scope()), "user_id", "checked_in_at"),
-            (CommunityChatDevice.objects.filter(status="verified", verified_at__isnull=False), "user_id", "verified_at"),
+            (CommunityChatDevice.objects.filter(status="verified"), "user_id", "verified_at"),
         )
         for query, user_field, ts in reads:
-            rows = (query.filter(**{f"{user_field}__in": user_ids, f"{ts}__lt": until})
-                    .annotate(month=TruncMonth(ts, tzinfo=MELBOURNE)).values_list(user_field, "month")
-                    .distinct().order_by(user_field, "month")[:len(user_ids) * 120])
-            for user_id, month in rows:
-                if month is not None:
-                    months.setdefault(user_id, set()).add((month.year, month.month))
-        return months
+            dates = (query.filter(**{f"{user_field}__in": list(windows), f"{ts}__gte": since, f"{ts}__lt": until})
+                     .annotate(activity_day=TruncDate(ts, tzinfo=MELBOURNE)).order_by()
+                     .values_list(user_field, "activity_day").distinct())
+            for user_id, activity_day in dates.iterator(chunk_size=500):
+                for years, start, day in windows[user_id]:
+                    if start <= activity_day < day:
+                        matched.add((user_id, years))
+        return matched
 
     def scan(self, *, after, until, limit):
         from ..catalogue import tiers
@@ -267,25 +304,22 @@ class MemberAnniversary(Rule):
         if not user_ids:
             return [], cursor, False
         anchors = self._anchors(user_ids, until)
-        months = self._active_months(sorted(anchors), until) if anchors else {}
         today = local_date(until - timedelta(microseconds=1))
-        hits = []
-        for user_id in sorted(anchors):
-            start = local_date(anchors[user_id])
+        windows = {}
+        for user_id, at in anchors.items():
+            start = local_date(at)
             for years in tiers("member.anniversary"):
-                try:
-                    day = start.replace(year=start.year + years)
-                except ValueError:   # 29 Feb
-                    day = start.replace(year=start.year + years, day=28)
+                day = self._birthday(start, years)
                 if day > today:
                     break
-                window = {(day.year - 1, month) for month in range(day.month, 13)} | {
-                    (day.year, month) for month in range(1, day.month + 1)}
-                if not window & months.get(user_id, set()):
-                    continue
-                hits.append(Hit(user_id, "member.anniversary", years,
-                                datetime.combine(day, time.min, tzinfo=MELBOURNE),
-                                f"community.anniversary:{user_id}:{years}", reason_for("member.anniversary", years)))
+                windows.setdefault(user_id, []).append((years, self._birthday(start, years - 1), day))
+        matched = self._active_anniversaries(windows)
+        hits = []
+        for user_id, years in sorted(matched):
+            day = self._birthday(local_date(anchors[user_id]), years)
+            hits.append(Hit(user_id, "member.anniversary", years,
+                            datetime.combine(day, time.min, tzinfo=MELBOURNE),
+                            f"community.anniversary:{user_id}:{years}", reason_for("member.anniversary", years)))
         return hits, cursor, more
 
 
@@ -302,87 +336,174 @@ class HelpfulAnswers(ReversibleCountRule):
                        ts="occurred_at", user="user_id", unit="source_receipts__actor_id"),)
 
 
-class SlackOwners(OwnerMap):
-    """Slack user ids to members through verified, unrevoked identity links."""
-
-    def _links(self):
-        from integrations.models import CommunityBridgeIdentityLink
-
-        return CommunityBridgeIdentityLink.objects.filter(user__isnull=False, verified_at__isnull=False,
-                                                          revoked_at__isnull=True)
-
-    def to_users(self, keys):
-        keys = sorted(key for key in keys if key)
-        if not keys:
-            return {}
-        return dict(self._links().filter(slack_user_id__in=keys).values_list("slack_user_id", "user_id")[:len(keys) * 2])
-
-    def for_users(self, user_ids):
-        if not user_ids:
-            return {}
-        return dict(self._links().filter(user_id__in=sorted(user_ids)).values_list("slack_user_id", "user_id")
-                    [:len(user_ids) * 4])
-
-
 class ChatDays(CountRule):
-    """``community.regular``: distinct Melbourne days with a human message (Slack bridge or the relay)."""
+    """Distinct public, human message days. Cursor on capture; award on the source day."""
 
     id = "community.chat_days"
+    version = 2
     tiered_badge = "community.regular"
 
     def _slack(self):
-        from django.db.models.functions import TruncDate
+        from django.conf import settings
+        from django.db.models import Exists, OuterRef, Subquery
+        from django.db.models.functions import Greatest
+        from django.db.models.fields.json import KT
+        from crm.engagement_sources import SLACK_USER, _public_channel
+        from integrations.models import (
+            CommunityBridgeChannel, CommunityBridgeIdentityLink, CommunityBridgeMessageLink, CommunityBridgeReceipt,
+        )
 
-        from integrations.models import CommunityBridgeMessageLink
-
-        return (CommunityBridgeMessageLink.objects.filter(source_platform="slack", source_deleted_at__isnull=True)
-                .exclude(source_author_id="")
-                # A missing subtype is a human message: the explicit "is not null" keeps a NULL
-                # comparison from excluding it.
-                .exclude(Q(source_payload__event__subtype="bot_message")
-                         & Q(source_payload__event__subtype__isnull=False))
-                .filter(source_payload__event__bot_id__isnull=True)
-                .annotate(day=TruncDate("created_at", tzinfo=MELBOURNE)))
-
-    def _relay(self):
-        from django.db.models.functions import TruncDate
-
-        return (_receipt_model().objects.filter(community=_scope(), origin="relay", kind__in=("post", "reply"),
-                                                actor__isnull=False)
-                .exclude(status="ineligible").annotate(day=TruncDate("occurred_at", tzinfo=MELBOURNE)))
+        workspace = getattr(settings, "MESSAGE_SYNC_SLACK_BOT_WORKSPACE_ID", "")
+        channels = CommunityBridgeChannel.objects.filter(
+            slack_workspace_id=workspace, slack_channel_id__startswith="C", audience="community",
+            slack_visibility="public", slack_deleted=False,
+        ).values("pk", "slack_visibility", "slack_deleted", "slack_channel_name", "pilot_settings")
+        public_ids = [row["pk"] for row in channels if _public_channel(row)] if workspace else []
+        links = CommunityBridgeIdentityLink.objects.filter(
+            slack_workspace_id=workspace, slack_user_id=OuterRef("source_author_id"), user_id__isnull=False,
+            verified_at__isnull=False, revoked_at__isnull=True,
+        )
+        # The link payload is normalised for delivery. Positive human/bot
+        # evidence lives on bridge receipts, as in crm.engagement_sources.
+        receipts = CommunityBridgeReceipt.objects.filter(platform="slack", channel_id__in=public_ids,
+                                                         payload__event__type="message").annotate(
+            original_author=KT("payload__event__user"), edited_author=KT("payload__event__message__user"))
+        human, bot = Q(), Q()
+        for prefix, author_key, shape in (("payload__event__", "original_author", ~Q(payload__event__subtype="message_changed")
+                               | Q(payload__event__subtype__isnull=True)),
+                              ("payload__event__message__", "edited_author", Q(payload__event__subtype="message_changed"))):
+            author = Q(**{author_key: OuterRef("source_author_id")}) & shape
+            subtype = Q(**{prefix + "subtype__isnull": True}) | Q(**{prefix + "subtype__in": ("", "thread_broadcast", "file_share")})
+            human |= author & subtype & Q(**{prefix + "bot_id__isnull": True, prefix + "bot_profile__isnull": True})
+            bot |= author & (Q(**{prefix + "bot_id__isnull": False}) | Q(**{prefix + "bot_profile__isnull": False})
+                             | Q(**{prefix + "subtype": "bot_message"}))
+        return (CommunityBridgeMessageLink.objects.filter(
+            channel_id__in=public_ids, source_platform="slack", source_deleted_at__isnull=True,
+            source_channel_id=F("channel__slack_channel_id"), source_author_id__regex=SLACK_USER.pattern,
+            source_payload__delivery_type__in=("create", "edit"),
+        ).exclude(source_author_id=getattr(settings, "SLACK_BRIDGE_BOT_USER_ID", "") or "")
+                .filter(Exists(links), Exists(receipts.filter(human)), ~Exists(receipts.filter(bot)))
+                .annotate(member=Subquery(links.values("user_id")[:1]),
+                          captured=Greatest("created_at", Subquery(links.values("verified_at")[:1]))))
 
     def sources(self):
         from integrations.models import CommunityBridgeMessageLink
 
         return (
             Source("integrations.communitybridgemessagelink", lambda: CommunityBridgeMessageLink, self._slack,
-                   ts="created_at", user="source_author_id", unit="day", owners=SlackOwners()),
-            Source("volunteer.sourcereceipt", _receipt_model, self._relay, ts="occurred_at", user="actor_id",
-                   unit="day"),
+                   ts="captured", user="member", extra=("source_message_id",)),
+            Source("volunteer.sourcereceipt", _receipt_model, public_relay_posts, ts="occurred_at", user="actor_id"),
         )
 
+    def scan(self, *, after, until, limit):
+        from crm.engagement_sources import slack_message_time
 
-LINK_LOVE = r"^link_love:[A-Z0-9]+:[0-9]{10,}\.[0-9]+:"
+        rows, cursor, more = self.page_rows(after=after, until=until, limit=limit)
+        if not rows:
+            return [], cursor, more
+        users = {row["user_id"] for row in rows}
+        # Compare distinct-day counts before and through the captured page. A
+        # December import of an October post can cross an October threshold.
+        # Keep only the earliest N source days per user (N <= 100).
+        before = {user: set() for user in users}
+        days = {user: {} for user in users}
+        top = self.top()
+        last = (rows[-1]["ts"], rows[-1]["source"].tag, rows[-1]["pk"])
+        for source in self.sources():
+            query = source.query().filter(**{f"{source.user}__in": users, f"{source.ts}__lte": last[0]})
+            previous = None
+            if after is not None and after[1] is not None:
+                tag, _, raw_id = str(after[1]).partition(":")
+                previous = (after[0], tag, source.model()._meta.pk.to_python(raw_id) if source.tag == tag else None)
+            for row in keyset_values(query, (source.user, source.ts, *source.extra)):
+                key = (row[source.ts], source.tag, row["pk"])
+                if key > last:
+                    continue
+                at = slack_message_time(row["source_message_id"]) if source.extra else row[source.ts]
+                if at is None or at >= until:
+                    continue
+                user = row[source.user]
+                day = local_date(at)
+                if after is not None and (key[0] < after[0] or previous is not None and key <= previous):
+                    if len(before[user]) < top:
+                        before[user].add(day)
+                earned = days[user]
+                fact = (at, f"{source.tag}:{row['pk']}")
+                if day in earned:
+                    earned[day] = min(earned[day], fact)
+                elif len(earned) < top:
+                    earned[day] = fact
+                elif day < max(earned):
+                    del earned[max(earned)]
+                    earned[day] = fact
+        hits = []
+        for user in sorted(users):
+            ordered = sorted(days[user].values())
+            for badge, threshold, tier in self.targets():
+                if len(before[user]) < threshold <= len(ordered):
+                    at, ref = ordered[threshold - 1]
+                    hits.append(Hit(user, badge, tier, at, ref, reason_for(badge, tier)))
+        return hits, cursor, more
 
 
 class BoostedPosts(ReversibleCountRule):
-    """``community.boost``: distinct boosted posts (native boosts plus Slack link-love), never reactions."""
+    """Distinct thread roots across both transports, independent of recipient aliases or credit rows."""
 
     id = "community.boosts_distinct_posts"
+    version = 2
     tiered_badge = "community.boost"
     reason_code = "boost_undone"
 
+    @staticmethod
+    def slack_root(key):
+        from django.db.models import Value
+        from django.db.models.functions import StrIndex, Substr
+
+        # link_love:<channel>:<timestamp>:<Slack user or profile:UUID>
+        after_prefix = Substr(key, len("link_love:") + 1)
+        channel_length = StrIndex(after_prefix, Value(":"))
+        from_timestamp = Substr(after_prefix, channel_length + 1)
+        root_length = len("link_love:") + channel_length + StrIndex(from_timestamp, Value(":")) - 1
+        return Substr(key, 1, root_length)
+
     def _ledger(self):
-        return _ledger_model().objects.filter(
-            user__isnull=False, kind="EARN", source="EVENT", delta_microroo=2_000_000, description="link-love",
-            idempotency_key__regex=LINK_LOVE, service_refunds__isnull=True,
+        from roo.system_rewards import program_boost_ledgers
+        return (program_boost_ledgers().filter(idempotency_key__startswith="link_love:", service_refunds__isnull=True)
+                .annotate(boost_root=self.slack_root("idempotency_key")))
+
+    def _native(self):
+        from django.conf import settings
+        from django.db.models import Case, CharField, OuterRef, Subquery, Value, When
+        from django.db.models.fields.json import KeyTextTransform
+        from django.db.models.functions import Coalesce, Concat
+        from integrations.models import CommunityBridgeMessageLink
+
+        channel = getattr(settings, "ROO_LINK_LOVE_SLACK_CHANNEL_ID", "C09BQAWJ66R")
+        links = CommunityBridgeMessageLink.objects.filter(
+            channel__slack_workspace_id=settings.COMMUNITY_CHAT_ROO_SLACK_WORKSPACE_ID,
+            channel__slack_channel_id=channel, channel__audience="community", channel__slack_visibility="public",
+            source_parent_message_id="",
         )
+        slack = links.filter(source_platform="slack", source_channel_id=channel, destination_platform="buzz",
+                             destination_message_id=OuterRef("root_id")).order_by("pk")
+        buzz = links.filter(source_platform="buzz", destination_platform="slack", destination_channel_id=channel,
+                            source_message_id=OuterRef("root_id")).order_by("pk")
+        prefix = Value(f"link_love:{channel}:")
+        return (_recognitions("boost_startup").annotate(root_id=KeyTextTransform("source_id", "source"))
+                .annotate(slack_ts=Coalesce(Subquery(slack.values("source_message_id")[:1]),
+                                            Subquery(buzz.values("destination_message_id")[:1])))
+                .annotate(boost_root=Case(
+                    When(ledger__idempotency_key__startswith=f"link_love:{channel}:",
+                         then=self.slack_root("ledger__idempotency_key")),
+                    When(slack_ts__isnull=False, then=Concat(prefix, F("slack_ts"))),
+                    default=F("outcome_key"), output_field=CharField(),
+                )))
 
     def sources(self):
         return (
-            Source("roo.ledger", _ledger_model, self._ledger, ts="created_at", user="user_id"),
-            Source("volunteer.recognition", _recognition_model, lambda: _recognitions("boost_startup"),
-                   ts="occurred_at", user="user_id", unit="outcome_key"),
+            Source("roo.ledger", _ledger_model, self._ledger, ts="created_at", user="user_id", unit="boost_root"),
+            Source("volunteer.recognition", _recognition_model, self._native,
+                   ts="occurred_at", user="user_id", unit="boost_root"),
         )
 
 
@@ -525,7 +646,7 @@ class ProfileComplete(QualifyingStateRule):
     """
 
     id = "community.profile_complete"
-    version = 1
+    version = 2
     badge_ids = ("profile.complete",)
     fields = ("pk",)
 
@@ -543,7 +664,7 @@ class ProfileComplete(QualifyingStateRule):
 
     def hit_for(self, row, noticed):
         return Hit(row["pk"], "profile.complete", None, noticed, f"core.user:{row['pk']}",
-                   reason_for("profile.complete"))
+                   reason_for("profile.complete"), noticed=True)
 
 
 RULES = (

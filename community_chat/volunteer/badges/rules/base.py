@@ -45,6 +45,7 @@ class Hit:
     public_url: str | None = None
     propose: bool = False
     recognition_id: int | None = None   # approval_history only: the recognition the backfill links
+    noticed: bool = False
 
 
 @dataclass(frozen=True)
@@ -84,6 +85,10 @@ class Rule:
         """Return ``(hits, cursor, more)`` for one page of source rows before ``until``."""
         raise NotImplementedError
 
+    def scan_live(self, *, after: Cursor | None, until: datetime, limit: int):
+        """Use the change feed when it differs from the historical evidence order."""
+        return self.scan(after=after, until=until, limit=limit)
+
     def reversals(self, *, holders):
         """Reversals for ``holders`` (``(user_id, badge_id, tier)`` tuples). None by default."""
         return []
@@ -95,6 +100,23 @@ class Rule:
         its scan loop, and its dedupe keeps the earliest hit.
         """
         return []
+
+
+def keyset_values(query, fields, *, order=("pk",), chunk_size=500):
+    """Stream scalar projections in bounded SQL pages, with a unique final order key."""
+    names = list(dict.fromkeys([*fields, *order]))
+    after = Q()
+    while True:
+        batch = list(query.filter(after).order_by(*order).values(*names)[:chunk_size])
+        yield from batch
+        if len(batch) < chunk_size:
+            return
+        equal = {}
+        after = Q()
+        for field in order:
+            value = batch[-1][field]
+            after |= Q(**equal, **{f"{field}__gt": value})
+            equal[field] = value
 
 
 def keyset(query, ts_field, after, until):
@@ -547,8 +569,8 @@ class ProgressRule(SourceRule):
     ``crossings(rows)`` takes one member's qualifying rows in time order and
     returns ``[(index, badge_id, tier), ...]``: the row at ``index`` is the
     one that made the condition true. A hit is emitted when that row is on
-    this page. The history read is one bounded query per source
-    (``history_cap`` rows per member).
+    this page. Histories are read in bounded pages per member, with additional
+    pages only for members whose first page is full.
     """
 
     history_cap = 200
@@ -559,8 +581,8 @@ class ProgressRule(SourceRule):
     def history(self, user_ids, *, upto=None):
         """``{user_id: [row, ...]}`` in ``(ts, key)`` order, normalised like page rows.
 
-        Each member's first ``history_cap`` rows per source (a window rank), so
-        one busy member never crowds out the others.
+        Each page reads at most ``history_cap`` rows per member using window
+        ranks. Continue full histories, so a threshold crossed late still counts.
         """
         from django.db.models import F, Window
         from django.db.models.functions import RowNumber
@@ -578,20 +600,30 @@ class ProgressRule(SourceRule):
                 query = query.filter(**{f"{source.ts}__lte": source.bound(upto)})
             fields = ["pk", source.ts, source.user] + [name for name in (source.unit, *source.extra)
                                                        if name and name not in ("pk", source.ts, source.user)]
-            count = max(len(user_ids), len(mapping or ()))
-            ranked = query.annotate(history_rank=Window(
-                RowNumber(), partition_by=[F(source.user)], order_by=[F(source.ts).asc(), F("pk").asc()],
-            )).filter(history_rank__lte=self.history_cap)
-            for row in ranked.order_by(source.user, source.ts, "pk").values(*fields)[:count * self.history_cap]:
-                user_id = mapping.get(row[source.user]) if mapping is not None else row[source.user]
-                if user_id is None:
-                    continue
-                ref = f"{source.tag}:{row['pk']}"
-                result.setdefault(user_id, []).append(dict(
-                    key=ref if tagged else row["pk"], pk=row["pk"], ts=source.moment(row[source.ts]),
-                    user_id=user_id, unit=(row[source.unit] if source.unit else ref), ref=ref, source=source,
-                    **{name: row[name] for name in source.extra},
-                ))
+            owners = set(mapping if mapping is not None else user_ids)
+            seen = 0
+            while owners:
+                end = seen + self.history_cap
+                ranked = query.filter(**{f"{source.user}__in": sorted(owners)}).annotate(history_rank=Window(
+                    RowNumber(), partition_by=[F(source.user)], order_by=[F(source.ts).asc(), F("pk").asc()],
+                )).filter(history_rank__gt=seen, history_rank__lte=end)
+                following = set()
+                for row in ranked.order_by(source.user, source.ts, "pk").values(
+                    *fields, "history_rank",
+                )[:len(owners) * self.history_cap]:
+                    raw_owner = row[source.user]
+                    user_id = mapping.get(raw_owner) if mapping is not None else raw_owner
+                    if user_id is None:
+                        continue
+                    ref = f"{source.tag}:{row['pk']}"
+                    result.setdefault(user_id, []).append(dict(
+                        key=ref if tagged else row["pk"], pk=row["pk"], ts=source.moment(row[source.ts]),
+                        user_id=user_id, unit=(row[source.unit] if source.unit else ref), ref=ref, source=source,
+                        **{name: row[name] for name in source.extra},
+                    ))
+                    if row["history_rank"] == end:
+                        following.add(raw_owner)
+                owners, seen = following, end
         for rows in result.values():
             rows.sort(key=lambda row: _sort_value(row, tagged))
         return result

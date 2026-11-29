@@ -72,11 +72,32 @@ class MemberAnniversaryRuleTests(TestCase):
 
         self.assertEqual(measure(2), measure(9))
 
-    def test_live_run_writes_once_and_marks_the_date_as_noticed(self):
+    def test_live_run_writes_once_and_preserves_the_source_date(self):
         member = self.active_member()
         live_engine(self.rule)
         grant = badge_rows("member.anniversary").get(actor_id=member.pk, kind="badge_tier")
-        self.assertEqual((grant.metadata["source"], grant.metadata["awarded_on_source"]), ("auto", "noticed"))
+        self.assertEqual((grant.metadata["source"], grant.metadata["awarded_on_source"]), ("auto", "source"))
         count = badge_rows("member.anniversary").count()
         live_engine(self.rule)
         self.assertEqual(badge_rows("member.anniversary").count(), count)
+
+    def test_badge_engine_output_invalid_receipts_and_pending_work_do_not_renew_an_anniversary(self):
+        member = make_user()
+        f.device(member, BASE - timedelta(days=800))
+        f.receipt(member, BASE - timedelta(days=90), origin="volunteer_badges", kind="badge_grant", status="awarded")
+        f.receipt(member, BASE - timedelta(days=90), origin="relay", kind="post", status="ineligible")
+        f.recognition(member, BASE - timedelta(days=90), "event_recap", status="pending")
+        self.assertEqual([hit.tier for hit in self.scan()[0] if hit.user_id == member.pk], [1])
+        f.recognition(member, BASE - timedelta(days=90), "event_recap")
+        self.assertEqual([hit.tier for hit in self.scan()[0] if hit.user_id == member.pk], [1, 2])
+
+    def test_after_anniversary_is_excluded_even_within_the_same_melbourne_month(self):
+        from datetime import datetime
+        from community_chat.volunteer.badges.rules.base import MELBOURNE
+
+        member = make_user()
+        f.device(member, datetime(2024, 10, 2, 12, tzinfo=MELBOURNE))
+        f.recognition(member, datetime(2026, 10, 2, 16, tzinfo=MELBOURNE), "event_recap")
+        self.assertEqual([hit.tier for hit in self.scan()[0] if hit.user_id == member.pk], [1])
+        f.recognition(member, datetime(2025, 10, 2, 0, tzinfo=MELBOURNE), "event_recap")
+        self.assertEqual([hit.tier for hit in self.scan()[0] if hit.user_id == member.pk], [1, 2])

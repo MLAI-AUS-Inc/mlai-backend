@@ -75,3 +75,40 @@ class FirstLiveArticleRuleTests(RuleContractCases, TestCase):
         article(org, BASE)
         with self.settings(FOUNDER_TEST_ORGANIZATION_IDS=str(org.pk)):
             self.assertEqual(self.scan()[0], [])
+
+    def test_rejoined_members_earn_during_prior_tenure_but_not_in_the_gap(self):
+        from community_chat.tests import badge_rule_factories as f
+
+        owner, returning = make_user(), make_user()
+        for day, expected in ((-9, True), (-5, False), (0, True)):
+            company = f.shared_company(owner)
+            f.membership(company, returning, BASE - timedelta(days=2))
+            for offset, kind in ((-10, "joined"), (-7, "removed"), (-2, "rejoined")):
+                f.membership_event(company, owner, returning, BASE + timedelta(days=offset), kind=kind)
+            row = article(company.organization, BASE + timedelta(days=day))
+            hits = self.scan()[0]
+            self.assertEqual(any(hit.user_id == returning.pk and hit.evidence_ref.endswith(str(row.pk))
+                                 for hit in hits), expected)
+            # Scope the next iteration to its own first article.
+            row.delete()
+
+    def test_all_legacy_companies_and_all_shared_members_are_accounted_for(self):
+        from django.contrib.auth import get_user_model
+        from founder_tools.models import StartupMembership
+        from community_chat.tests import badge_rule_factories as f
+        from community_chat.volunteer.badges.rules.founder import startup_people
+
+        org = organisation()
+        owners = [make_user() for _ in range(21)]
+        for owner in owners:
+            company_for(owner, org=org)
+        shared = f.shared_company(owners[0])
+        members = get_user_model().objects.bulk_create(
+            [get_user_model()(email=f"synthetic-long-roster-{i}@example.test") for i in range(201)])
+        StartupMembership.objects.bulk_create([
+            StartupMembership(company=shared, user=user, joined_at=BASE - timedelta(days=1), source="invite")
+            for user in members
+        ])
+        self.assertEqual(startup_people([(org.pk, BASE)])[(org.pk, BASE)], {user.pk for user in owners})
+        self.assertEqual(startup_people([(shared.organization_id, BASE)])[(shared.organization_id, BASE)],
+                         {user.pk for user in members} | {owners[0].pk})

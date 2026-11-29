@@ -38,3 +38,23 @@ class SecurityCheckUpgradeRuleTests(RuleContractCases, TestCase):
         CybertestCheckout.objects.filter(pk=pk).update(status="refunded")
         f.reverse(self.rule)
         self.assertEqual(f.held_row("security.upgrade", member).status, "revoked")
+
+    def test_parent_must_be_the_same_members_qualifying_delivered_root(self):
+        for invalid in ({"test_mode": True}, {"settled_at": None}, {"status": "refunded"},
+                        {"delivery_evidence": {"report": {"persisted": False}}}, {"audit_id": None}):
+            person = make_user()
+            parent = f.checkout(person, BASE - timedelta(days=5), **invalid)
+            f.checkout(person, BASE, parent_checkout=parent)
+        f.checkout(make_user(), BASE, parent_checkout=f.checkout(make_user(), BASE - timedelta(days=5)))
+        self.assertEqual(self.scan()[0], [])
+
+    def test_parent_refund_revokes_a_previously_qualified_upgrade(self):
+        from roo.cybertest_models import CybertestCheckout
+
+        member = make_user()
+        child_id = self.create(member, BASE)
+        live_engine(self.rule)
+        parent_id = CybertestCheckout.objects.get(pk=child_id).parent_checkout_id
+        CybertestCheckout.objects.filter(pk=parent_id).update(status="refunded")
+        f.reverse(self.rule)
+        self.assertEqual(f.held_row("security.upgrade", member).status, "revoked")

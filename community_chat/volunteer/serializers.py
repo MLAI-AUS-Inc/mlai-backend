@@ -352,6 +352,7 @@ class DirectInput(RequestInput):
     member_id = serializers.IntegerField(min_value=1)
     reward_roo = ExactRooField(max_length=32, required=False)
     feedback = serializers.CharField(max_length=4000)
+    website_fix_merged = serializers.BooleanField(required=False)
 
 
 class DecisionInput(StrictSerializer):

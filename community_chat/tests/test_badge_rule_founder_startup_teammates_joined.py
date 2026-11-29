@@ -74,3 +74,15 @@ class StartupTeammatesJoinedRuleTests(RuleContractCases, TestCase):
         StartupMembership.objects.filter(user=person).update(removed_at=BASE + timedelta(days=3))
         f.reverse(self.rule)
         self.assertEqual(f.held_row("startup.team", member, 1).metadata["revoked_reason"], "teammate_removed")
+
+    def test_live_rotation_recovers_later_independent_activity_for_an_older_join(self):
+        from community_chat.volunteer.badges.grants import grant_badge
+
+        member = make_user()
+        person, _ = joiner(f.shared_company(member), member, BASE, active=False)
+        tomorrow = BASE + timedelta(days=1)
+        self.assertEqual(self.rule.scan_live(after=(tomorrow, None), until=tomorrow, limit=10)[0], [])
+        grant_badge(person, "hello.attend", source="auto", rule_id="events.first_checkin", rule_version=2,
+                    awarded_on=BASE.date(), evidence_ref="synthetic:2", public_reason="Attended the synthetic event.")
+        hits, _, _ = self.rule.scan_live(after=(tomorrow, None), until=tomorrow, limit=10)
+        self.assertEqual([(hit.user_id, hit.became_true_at, hit.tier) for hit in hits], [(member.pk, BASE, 1)])

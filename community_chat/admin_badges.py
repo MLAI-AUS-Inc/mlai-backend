@@ -19,7 +19,7 @@ from urllib.parse import urlencode
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
-from django.db.models import Q
+from django.db.models import Case, Q, Value, When
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
@@ -100,15 +100,22 @@ def _blocked(viewer, actor_id, nominated_by) -> str | None:
     return None
 
 
-def list_proposals(viewer, status: str | None = "proposed") -> dict:
-    """Open proposals, oldest first: at most ``LIST_LIMIT`` rows plus the total. Three queries."""
+def list_proposals(viewer, status: str | None = "proposed", *, focus=None) -> dict:
+    """List open proposals, including an open deep-link target on the first page."""
 
     if status not in (None, "", keys.PROPOSED):
         raise BadgeAdminError("invalid_status")
     query = VolunteerSourceReceipt.objects.filter(
         community=community_id(), origin=keys.ORIGIN, kind=keys.PROPOSAL_KIND, status=keys.PROPOSED,
     )
-    rows = list(query.order_by("occurred_at", "pk").only(
+    ordering = ["occurred_at", "pk"]
+    if focus:
+        try:
+            focused_id = uuid.UUID(str(focus))
+        except (TypeError, ValueError):
+            raise BadgeAdminError("invalid_proposal") from None
+        ordering.insert(0, Case(When(pk=focused_id, then=Value(0)), default=Value(1)))
+    rows = list(query.order_by(*ordering).only(
         "pk", "actor_id", "status", "occurred_at", "updated_at", "metadata",
     )[:LIST_LIMIT])
     people = _people(row.actor_id for row in rows)

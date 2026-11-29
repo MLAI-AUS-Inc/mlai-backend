@@ -6,7 +6,7 @@ the receipt). ``dry_run=True`` validates and checks eligibility but takes no
 lock and writes nothing, so it is safe inside a ``READ ONLY`` transaction.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from typing import Literal
 from zoneinfo import ZoneInfo
@@ -34,6 +34,7 @@ class GrantResult:
     status: Literal["created", "exists", "reactivated", "ineligible", "unknown_badge", "dry_run"]
     key: str
     reason: str | None = None
+    base_status: str | None = None
 
 
 class BadgeGrantError(ValueError):
@@ -255,7 +256,8 @@ def grant_tier(user, badge_id, tier, *, source, awarded_on, evidence_ref, public
                              rule_version=rule_version, recognition=recognition, proposal_key=proposal_key,
                              extra=tier_extra)
         metadata.update(tier=level, threshold=tier)
-        return _write(user, key, keys.TIER_KIND, metadata, recognition=recognition, actor=actor)
+        result = _write(user, key, keys.TIER_KIND, metadata, recognition=recognition, actor=actor)
+        return replace(result, base_status=base.status)
 
 
 def _revoke_row(row, *, reason_code, actor, manual, extra_history=None):

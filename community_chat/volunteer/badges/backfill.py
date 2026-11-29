@@ -145,19 +145,18 @@ def _ineligible(hits):
 
 
 def scan_rule(rule, *, until, since=None):
-    """Every hit of ``rule`` from ``since`` (or the start) to ``until``, page by page."""
+    """Yield historical hits page by page, including separately sourced history."""
     after = (since, None) if since is not None else None
-    hits = []
     while True:
         page, cursor, more = rule.scan(after=after, until=until, limit=rule.row_cap)
-        hits.extend(page)
+        yield from page
         if not more or cursor is None:
             break
+        if cursor == after:
+            raise PlanError("historical_cursor_stalled", rule.id)
         after = cursor
-    extra = [hit for hit in rule.history_hits(until=until, since=since)
-             if since is None or hit.became_true_at >= since]
-    # The earliest hit for a (member, badge, tier) wins the plan's dedupe.
-    return sorted(hits + extra, key=lambda hit: hit.became_true_at) if extra else hits
+    yield from (hit for hit in rule.history_hits(until=until, since=since)
+                if since is None or hit.became_true_at >= since)
 
 
 def _row(rule, hit):
@@ -180,14 +179,15 @@ def build_plan(rules, *, until, since=None):
     ``plan`` is the reviewed file's content, ``dating`` the undated grants a
     rule can date, and ``summary`` counts for stdout (no per-person lines).
     """
-    seen, hits = set(), []
+    unique = {}
     for rule in rules:
         for hit in scan_rule(rule, until=until, since=since):
             identity = (hit.user_id, hit.badge_id, hit.tier, hit.propose)
-            if identity in seen:
-                continue
-            seen.add(identity)
-            hits.append((rule, hit))
+            previous = unique.get(identity)
+            if previous is None or ((hit.noticed, hit.became_true_at, hit.evidence_ref)
+                                    < (previous[1].noticed, previous[1].became_true_at, previous[1].evidence_ref)):
+                unique[identity] = (rule, hit)
+    hits = unique.values()
     existing = _existing({_key(hit.user_id, hit.badge_id, hit.tier) for _, hit in hits})
     bad = _ineligible([hit for _, hit in hits])
     grant_pairs = {(hit.user_id, hit.badge_id) for _, hit in hits if not hit.propose and hit.tier is None}
@@ -196,6 +196,9 @@ def build_plan(rules, *, until, since=None):
     rows, proposals, dating = [], [], {}
     planned = set()
     for rule, hit in hits:
+        if hit.noticed:
+            excluded["historical_date_unknown"] += 1
+            continue
         key = _key(hit.user_id, hit.badge_id, hit.tier)
         held = existing.get(key)
         row = _row(rule, hit)
@@ -321,13 +324,28 @@ def _write_row(row, *, user, recognition, sha, reviewer, propose):
         result = propose_badge(user, row["badge_id"], rule_id=row["rule_id"], evidence_ref=row["evidence_ref"],
                                public_reason=row["public_reason"], awarded_on=awarded_on, extra=extra,
                                recognition=recognition)
-        return "proposed" if result.status == "created" else result.status
+        return ("proposed" if result.status == "created" else result.status), None
     kwargs = dict(source="backfill", awarded_on=awarded_on, evidence_ref=row["evidence_ref"],
                   public_reason=row["public_reason"], public_url=row.get("public_url"), rule_id=row["rule_id"],
                   rule_version=row["rule_version"], recognition=recognition, extra=extra)
     if row.get("tier") is not None:
-        return grant_tier(user, row["badge_id"], row["tier"], **kwargs).status
-    return grant_badge(user, row["badge_id"], **kwargs).status
+        result = grant_tier(user, row["badge_id"], row["tier"], **kwargs)
+        return result.status, result.base_status
+    return grant_badge(user, row["badge_id"], **kwargs).status, None
+
+
+def _stale_awards(batch):
+    """Evaluate reversible entitlement again after the review window."""
+    holders_by_rule = {}
+    for row, propose in batch:
+        entry = definition(row["badge_id"])
+        if not propose and entry and entry["reversible"] and row.get("recognition_id") is None:
+            holders_by_rule.setdefault(row["rule_id"], []).append(
+                (row["member_id"], row["badge_id"], row.get("tier")),
+            )
+    return {(rule_id, reversal.user_id, reversal.badge_id, reversal.tier)
+            for rule_id, holders in holders_by_rule.items()
+            for reversal in REGISTRY[rule_id].reversals(holders=holders)}
 
 
 def apply_plan(data, *, sha256, reviewer_id, batch_size=200, now=None):
@@ -343,16 +361,22 @@ def apply_plan(data, *, sha256, reviewer_id, batch_size=200, now=None):
     if type(batch_size) is not int or batch_size < 1:
         raise PlanError("invalid_batch_size")
     sha = sha256.strip().lower()
-    counts = Counter()
+    counts, base_counts, tier_counts = Counter(), Counter(), Counter()
     entries = [(row, False) for row in plan["rows"]] + [(row, True) for row in plan["proposals"]]
     user_model = get_user_model()
     for start in range(0, len(entries), batch_size):
         batch = entries[start:start + batch_size]
         wanted = {row["recognition_id"] for row, _ in batch if row.get("recognition_id") is not None}
-        recognitions = {str(record.pk): record for record in VolunteerRecognition.objects.filter(
-            community=community_id(), pk__in=sorted(wanted), status="approved",
-        ).only("pk")} if wanted else {}
         with transaction.atomic():
+            if wanted:
+                # Approval and account operations acquire the member lock before recognition.
+                list(user_model.objects.select_for_update().filter(
+                    pk__in={row["member_id"] for row, _ in batch},
+                ).order_by("pk").values_list("pk", flat=True))
+            recognitions = {str(record.pk): record for record in VolunteerRecognition.objects.select_for_update()
+                            .filter(community=community_id(), pk__in=sorted(wanted), status="approved")
+                            .only("pk").order_by("pk")} if wanted else {}
+            stale = _stale_awards(batch)
             for row, propose in batch:
                 recognition = None
                 if row.get("recognition_id") is not None:
@@ -360,8 +384,17 @@ def apply_plan(data, *, sha256, reviewer_id, batch_size=200, now=None):
                     if recognition is None:
                         counts["recognition_reversed"] += 1
                         continue
-                status = _write_row(row, user=user_model(pk=row["member_id"]), recognition=recognition, sha=sha,
-                                    reviewer=reviewer, propose=propose)
+                if (row["rule_id"], row["member_id"], row["badge_id"], row.get("tier")) in stale:
+                    counts["evidence_changed"] += 1
+                    continue
+                status, base_status = _write_row(
+                    row, user=user_model(pk=row["member_id"]), recognition=recognition, sha=sha,
+                    reviewer=reviewer, propose=propose,
+                )
+                if not propose and status in ("created", "reactivated"):
+                    (base_counts if row.get("tier") is None else tier_counts)[status] += 1
+                if base_status in ("created", "reactivated"):
+                    base_counts[base_status] += 1
                 if status in ("created", "reactivated"):
                     status = "created"
                 elif status == "ineligible":
@@ -369,11 +402,11 @@ def apply_plan(data, *, sha256, reviewer_id, batch_size=200, now=None):
                 counts[status] += 1
     live = mark_live(plan, now=now)
     return dict(sorted({"created": 0, "exists": 0, "proposed": 0, "ineligible_now": 0, **counts}.items()),
-                live_from_set=live)
+                base_awards=dict(base_counts), tier_awards=dict(tier_counts), live_from_set=live)
 
 
 def mark_live(plan, *, now=None):
-    """Set ``live_from = plan.until`` on every daily rule in the plan. Returns their ids."""
+    """Set an initial live cutover on each reviewed daily rule. Returns newly armed ids."""
     from .state import state_for
 
     now = now or timezone.now()
@@ -384,8 +417,8 @@ def mark_live(plan, *, now=None):
         if rule.backfill_only:
             continue
         state = state_for(rule, now)
-        BadgeRuleState.objects.filter(pk=state.pk).update(live_from=until, updated_at=now)
-        done.append(rule_id)
+        if BadgeRuleState.objects.filter(pk=state.pk, live_from__isnull=True).update(live_from=until, updated_at=now):
+            done.append(rule_id)
     return done
 
 

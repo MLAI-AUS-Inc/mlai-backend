@@ -33,3 +33,17 @@ class ArticleReviewCommentRuleTests(RuleContractCases, TestCase):
         f.review_comment(member, BASE, org)
         with self.settings(FOUNDER_TEST_ORGANIZATION_IDS=str(org.pk)):
             self.assertEqual(self.scan()[0], [])
+
+    def test_earlier_comments_require_membership_when_written(self):
+        owner, returning = make_user(), make_user()
+        company = f.shared_company(owner)
+        f.membership(company, returning, BASE - timedelta(days=2))
+        for offset, kind in ((-12, "joined"), (-7, "removed"), (-2, "rejoined")):
+            f.membership_event(company, owner, returning, BASE + timedelta(days=offset), kind=kind)
+        f.review_comment(returning, BASE - timedelta(days=15), company.organization)
+        qualifying = f.review_comment(returning, BASE - timedelta(days=9), company.organization)
+        f.review_comment(returning, BASE - timedelta(days=4), company.organization)
+        f.review_comment(returning, BASE, company.organization)
+        hits = self.scan()[0]
+        self.assertEqual([(hit.user_id, hit.evidence_ref) for hit in hits],
+                         [(returning.pk, f"content_factory.vibemarketingcomponentcomment:{qualifying.pk}")])

@@ -479,6 +479,8 @@ class DirectRecognitionView(VolunteerView):
         require_capability(request.user, "can_review")
         payload = validated(DirectInput, request)
         user = linked_member(payload.pop("member_id"))
+        if payload["action_key"] != "fix_bug" or payload.get("website_fix_merged") is not True:
+            payload.pop("website_fix_merged", None)
         if user.pk == request.user.pk:
             raise VolunteerError("self_approval_forbidden", 403)
         with transaction.atomic():
@@ -492,6 +494,8 @@ class DirectRecognitionView(VolunteerView):
                 )
                 if "reward_roo" in payload:
                     review["reward_roo"] = payload["reward_roo"]
+                if "website_fix_merged" in payload:
+                    review["website_fix_merged"] = payload["website_fix_merged"]
                 record, outcome = decision(record, request.user, review)
         return Response(
             dict(outcome=outcome, contribution=contribution_dto(record, request.user))
@@ -880,7 +884,7 @@ class BadgeNominationView(APIView):
     community_chat_throttle_scope = "community_chat_home"
 
     def post(self, request):
-        from .badges.proposals import nominate
+        from .badges.proposals import nominate, require_nominator
         from .badges.slack_accounts import account_for_slack_id
 
         if not getattr(settings, "COMMUNITY_CHAT_BADGES_NOMINATIONS_ENABLED", False):
@@ -889,10 +893,11 @@ class BadgeNominationView(APIView):
         nominator = account_for_slack_id(body.get("nominator_slack_user_id"))
         if nominator is None:
             return Response({"error": "nominator_not_found"}, status=404)
-        member = account_for_slack_id(body.get("member_slack_user_id"))
-        if member is None:
-            return Response({"error": "member_not_found"}, status=404)
         try:
+            require_nominator(nominator)
+            member = account_for_slack_id(body.get("member_slack_user_id"))
+            if member is None:
+                return Response({"error": "member_not_found"}, status=404)
             result = nominate(nominator, member, body.get("badge_id"), note=body.get("reason"),
                               idempotency_key=body.get("idempotency_key"))
         except VolunteerError as exc:

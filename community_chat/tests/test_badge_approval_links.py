@@ -221,6 +221,26 @@ class ApprovalLinkedGrantTests(TestCase):
         self.assertNotIn("website_fix_merged", other.review_history[-1])
         self.assertEqual(grant_row(self.member, "hello.induct").status, "awarded")
 
+    def test_direct_recognition_carries_the_tick_and_replays_once(self):
+        client = APIClient()
+        client.force_authenticate(self.reviewer)
+        url = "/api/v1/community-chat/volunteer/manage/recognitions/"
+        opportunity = self.opportunity("direct-fix", "fix_bug", "project")
+        body = dict(action_key="fix_bug", member_id=self.member.pk, opportunity_id=str(opportunity.pk),
+                    reward_roo="12", note="Fixed the website.", feedback="Verified the merged fix.",
+                    source={"source_id": "direct-fix"},
+                    idempotency_key="direct-fix", website_fix_merged=True)
+        response = client.post(url, body, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        again = client.post(url, body, format="json")
+        self.assertEqual(again.status_code, 200, again.data)
+        grant = grant_row(self.member, "build.bug")
+        self.assertEqual(grant.status, "awarded")
+        self.assertIs(grant.recognition.review_history[-1]["website_fix_merged"], True)
+        self.assertEqual(VolunteerSourceReceipt.objects.filter(
+            community=community_id(), actor=self.member, kind=keys.GRANT_KIND, status=keys.AWARDED,
+        ).count(), 1)
+
     def test_ineligible_member_keeps_the_approval_without_a_badge(self):
         record = self.request("coworking_induction", "banned")
         from core.models import AccountBan
@@ -289,7 +309,8 @@ class ManualTimeBadgePickTests(TestCase):
         self.assertIsNone(grant_row(self.admin, "event.crew"))
 
     @override_settings(COMMUNITY_CHAT_BADGES_APPROVAL_GRANTS_ENABLED=False)
-    def test_flag_off_ignores_the_pick(self):
-        response = self.approve(self.submit(), badge_id="event.crew")
-        self.assertEqual(response.status_code, 200, response.data)
+    def test_flag_off_refuses_a_stale_pick_but_accepts_ordinary_approval(self):
+        request_id = self.submit()
+        self.assertEqual(self.approve(request_id, badge_id="event.crew").status_code, 409)
+        self.assertEqual(self.approve(request_id).data["status"], "approved")
         self.assertIsNone(grant_row(self.member, "event.crew"))

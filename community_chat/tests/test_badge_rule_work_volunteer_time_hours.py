@@ -1,6 +1,7 @@
 """Rule ``work.volunteer_time_hours`` (``volunteer.time``, tiers 1, 10 and 50 hours)."""
 
 from datetime import timedelta
+from unittest.mock import patch
 
 from django.test import TestCase, override_settings
 
@@ -30,6 +31,16 @@ class VolunteerTimeHoursRuleTests(RuleContractCases, TestCase):
         time_request(member, BASE, minutes=540)
         time_request(member, BASE + timedelta(days=1), minutes=60)
         self.assertEqual([hit.tier for hit in self.scan()[0]], [1, 10])
+
+    def test_a_threshold_earned_beyond_the_first_history_page_is_counted(self):
+        member = make_user()
+        time_request(member, BASE, minutes=20)
+        time_request(member, BASE + timedelta(minutes=1), minutes=20)
+        crossing = time_request(member, BASE + timedelta(minutes=2), minutes=20)
+        with patch.object(type(self.rule), "history_cap", 2):
+            hits = self.scan()[0]
+        self.assertEqual([(hit.tier, hit.evidence_ref) for hit in hits],
+                         [(1, f"roo.pointsrequest:{crossing.pk}")])
 
     def test_exclusions(self):
         own = slack_user(make_user())

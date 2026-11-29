@@ -12,13 +12,13 @@ merch or first events):
 - an approved ``TaskAssignment``, dated by ``approved_at``, with its task
   award ledger row in place.
 
-Self-approval fails closed: ``roo/manual_time.py:approve`` stores only the
-approver's Slack id, so a request with no approver Slack id, or with the
-recipient's own, is skipped; so is a task approved by its assignee. A refunded
+Self-approval fails closed. New manual-time approvals carry the canonical
+account ID. Older requests require a distinct Slack reviewer. A refunded
 ledger row undoes the work.
 """
 
 from django.db.models import CharField, Exists, F, OuterRef, Q
+from django.db.models.fields.json import KeyTextTransform
 from django.db.models.functions import Cast, TruncMonth
 
 from ..approval_links import APPROVAL_LINKS
@@ -62,8 +62,14 @@ def approved_time():
     return (_request_model().objects.filter(
         status="approved", manual_time__isnull=False, approved_at__isnull=False, native_recipient__isnull=False,
         ledger_entry__isnull=False, ledger_entry__service_refunds__isnull=True,
-    ).exclude(Q(approved_by_slack_id__isnull=True) | Q(approved_by_slack_id=""))
-        .exclude(approved_by_slack_id=F("native_recipient__slack_id"))
+    ).annotate(approver_account=Cast(KeyTextTransform("approved_by_account_id", "manual_time"), CharField()))
+        .filter(
+            (Q(approver_account__isnull=False)
+             & ~Q(approver_account=Cast("native_recipient_id", CharField())))
+            | (Q(approver_account__isnull=True, approved_by_slack_id__isnull=False)
+               & ~Q(approved_by_slack_id="")
+               & ~Q(approved_by_slack_id=F("native_recipient__slack_id")))
+        )
         .annotate(work_month=TruncMonth("approved_at", tzinfo=MELBOURNE)))
 
 
@@ -94,6 +100,7 @@ class HumanWorkFirst(ReversibleFirstRule):
     """``hello.deliver``: the member's first human-reviewed work outcome."""
 
     id = "work.human_work_first"
+    version = 2
     badge = "hello.deliver"
     reason_code = "work_reversed"
 
@@ -105,6 +112,7 @@ class HumanWorkSixMonths(ReversibleCountRule):
     """``hello.steady``: human-reviewed work in six distinct calendar months (Melbourne)."""
 
     id = "work.human_work_six_months"
+    version = 2
     single = (("hello.steady", 6),)
     reason_code = "work_reversed"
 
@@ -116,6 +124,7 @@ class VolunteerTimeHours(ReversibleProgressRule):
     """``volunteer.time`` tiers 1, 10 and 50: hours of approved volunteer time (minutes summed)."""
 
     id = "work.volunteer_time_hours"
+    version = 3
     badge_ids = ("volunteer.time",)
     reason_code = "refunded"
 

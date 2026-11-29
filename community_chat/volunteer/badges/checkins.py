@@ -19,17 +19,18 @@ device. ``crm.luma_sync.users_by_email`` is not used, because it matches
 aliases whatever their ``verified_at``.
 """
 
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import datetime, time
+from heapq import merge
 from zoneinfo import ZoneInfo
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.db import transaction
-from django.db.models import Q
-from django.db.models.functions import Lower
+from django.db.models import CharField, Exists, F, OuterRef, Q, Value
+from django.db.models.functions import Cast, Coalesce, Concat, Lower, NullIf
 from django.utils import timezone
 from django.utils.dateparse import parse_date, parse_datetime
 
@@ -179,19 +180,36 @@ def _bridge_state(now):
     return state
 
 
-def _page(start, state):
+def _bridge_candidates(start):
     from crm.models import EventRegistration
 
-    query = EventRegistration.objects.filter(
+    return EventRegistration.objects.filter(
         checked_in_at__isnull=False, removed_at__isnull=True, checked_in_at__gte=start,
     )
+
+
+def _page(start, state):
+    query = _bridge_candidates(start)
     if state.cursor_at is not None:
         after = Q(updated_at__gt=state.cursor_at)
         if state.cursor_pk:
-            pk = EventRegistration._meta.pk.to_python(state.cursor_pk)
+            pk = query.model._meta.pk.to_python(state.cursor_pk)
             after |= Q(updated_at=state.cursor_at, pk__gt=pk)
         query = query.filter(after)
     return list(query.order_by("updated_at", "pk").values(*REGISTRATION_FIELDS)[:PAGE_SIZE])
+
+
+def _unmatched_page(start, state):
+    """Revisit prior check-ins when account links or devices arrive after CRM sync."""
+    from ..models import VolunteerSourceReceipt
+
+    receipts = VolunteerSourceReceipt.objects.filter(community=community_id(), source_key=OuterRef("receipt_key"))
+    query = _bridge_candidates(start).exclude(luma_guest_id="").annotate(receipt_key=Concat(
+        Value("luma:"), F("event__luma_event_id"), Value(":"), F("luma_guest_id"),
+    )).filter(~Exists(receipts))
+    if state.state_scan_pk:
+        query = query.filter(pk__gt=query.model._meta.pk.to_python(state.state_scan_pk))
+    return list(query.order_by("pk").values(*REGISTRATION_FIELDS)[:PAGE_SIZE])
 
 
 def _ingest(row, user_id):
@@ -218,8 +236,8 @@ def run_crm_checkin_bridge(now=None):
     ``..._ATTENDANCE_AUTO_SYNC_ENABLED`` and a valid ``..._AUTO_SYNC_FROM``.
     Throttled to once per ``CRM_LUMA_SYNC_INTERVAL_SECONDS``, at most
     ``PAGE_SIZE`` rows a tick, keyset on ``(updated_at, pk)``. Each row runs in
-    its own savepoint; a row error is counted by class name and the cursor
-    still moves past it. Never raises and never reports ``failed``.
+    its own savepoint. Unexpected row errors leave the checkpoint in place
+    for replay while successful rows remain durable. Never raises or reports ``failed``.
     """
     if not (flag("enabled") and flag("attendance_enabled") and flag("attendance_auto_sync_enabled")):
         return {"status": "disabled", "reason": "flag_off"}
@@ -239,6 +257,9 @@ def run_crm_checkin_bridge(now=None):
         state = _bridge_state(now)
         rows = _page(start, state)
         full_page = len(rows) == PAGE_SIZE
+        rescan = not rows
+        if rescan:
+            rows = _unmatched_page(start, state)
         matches = match_registrations(rows)
         last = None
         try:
@@ -257,13 +278,16 @@ def run_crm_checkin_bridge(now=None):
                 except Exception as exc:  # one bad row must not stop the page
                     row_errors[type(exc).__name__] += 1
         finally:
-            if last is not None:
+            if rescan and not row_errors:
+                state.state_scan_pk = str(last["pk"]) if len(rows) == PAGE_SIZE else ""
+            elif last is not None and not row_errors:
                 state.cursor_at, state.cursor_pk = last["updated_at"], str(last["pk"])
+            if last is not None:
                 state.last_hit_at = now if bridged else state.last_hit_at
             state.last_run_at = now
             state.last_error_code = next(iter(row_errors), "")[:64]
             state.save(update_fields=[
-                "cursor_at", "cursor_pk", "last_hit_at", "last_run_at", "last_error_code", "updated_at",
+                "cursor_at", "cursor_pk", "state_scan_pk", "last_hit_at", "last_run_at", "last_error_code", "updated_at",
             ])
     except Exception as exc:  # a page-level fault returns partial, never raises
         row_errors[type(exc).__name__] += 1
@@ -326,31 +350,42 @@ def _history_rows(user_ids, until):
             .annotate(email_key=Lower("email")).values_list("email_key", flat=True)
         )
         query = query.filter(Q(contact__user_id__in=ids) | Q(contact__user__isnull=True, contact__email__in=emails))
-    result = []
     for rows in _keyset_chunks(query, REGISTRATION_FIELDS):
         # Accounts are resolved per chunk: a row's match depends on that row only.
         matches = match_registrations(rows)
         for row in rows:
             user_id = matches.get(row["pk"])
             if isinstance(user_id, int) and (user_ids is None or user_id in user_ids):
-                result.append(Checkin(user_id, str(row["event__luma_event_id"]), row["checked_in_at"], "crm",
-                                      row["pk"]))
-    return result
+                yield Checkin(user_id, str(row["event__luma_event_id"]), row["checked_in_at"], "crm", row["pk"])
 
 
 def _attendance_rows(user_ids, until):
-    from ..models import VolunteerAttendance
-
-    query = VolunteerAttendance.objects.filter(community=community_id())
+    query = attendance_queryset()
     if user_ids is not None:
         query = query.filter(user_id__in=set(user_ids))
     if until is not None:
         query = query.filter(checked_in_at__lt=until)
-    return [
+    return (
         Checkin(row["user_id"], row["event_id"], row["checked_in_at"], "attendance", row["pk"])
         for rows in _keyset_chunks(query, ("user_id", "event_id", "checked_in_at", "pk"))
         for row in rows
-    ]
+    )
+
+
+def attendance_queryset():
+    """Read attendance while respecting a withdrawal of its verified Luma source."""
+    from crm.models import EventRegistration
+    from ..models import VolunteerAttendance
+
+    # A staff-verified check-in has independent provenance. A Luma-derived
+    # row is invalid only when the matching registration has been withdrawn.
+    guest = Coalesce(NullIf(F("luma_guest_id"), Value("")), Cast(OuterRef("user_id"), CharField()))
+    withdrawn = (EventRegistration.objects.filter(event__luma_event_id=OuterRef("event_id"))
+                 .filter(Q(removed_at__isnull=False) | Q(checked_in_at__isnull=True))
+                 .annotate(receipt_key=Concat(Value("luma:"), F("event__luma_event_id"), Value(":"), guest))
+                 .filter(receipt_key=OuterRef("source_id")))
+    query = VolunteerAttendance.objects.filter(community=community_id())
+    return query.exclude(Q(verifier_id__isnull=True) & Exists(withdrawn))
 
 
 def verified_checkins(user_ids=None, *, until=None):
@@ -362,14 +397,20 @@ def verified_checkins(user_ids=None, *, until=None):
     a duplicate. ``user_ids`` limits the members (None means all); ``until``
     excludes check-ins at or after it. Ordered by ``(checked_in_at, user_id)``.
     """
+    return sorted(iter_verified_checkins(user_ids, until=until),
+                  key=lambda item: (item.checked_in_at, item.user_id, str(item.pk)))
+
+
+def iter_verified_checkins(user_ids=None, *, until=None, per_member=None):
+    """Iterate the earliest entry for each event in time order, optionally limited per member."""
     ids = None if user_ids is None else set(user_ids)
-    best = {}
-    for item in [*_attendance_rows(ids, until), *_history_rows(ids, until)]:
-        key = (item.user_id, item.event_id)
-        current = best.get(key)
-        if current is None or item.checked_in_at < current.checked_in_at:
-            best[key] = item
-    return sorted(best.values(), key=lambda item: (item.checked_in_at, item.user_id, str(item.pk)))
+    seen = defaultdict(set)
+    for item in merge(_attendance_rows(ids, until), _history_rows(ids, until),
+                      key=lambda item: item.checked_in_at):
+        events = seen[item.user_id]
+        if item.event_id not in events and (per_member is None or len(events) < per_member):
+            events.add(item.event_id)
+            yield item
 
 
 def crm_history_checkins(user_ids, *, until=None):
@@ -379,18 +420,25 @@ def crm_history_checkins(user_ids, *, until=None):
 
 def checkin_counts(user_ids, *, until=None):
     """``{user_id: distinct events checked in}`` from both sources (tiers and "is this their first")."""
-    return dict(Counter(item.user_id for item in verified_checkins(user_ids, until=until)))
+    return dict(Counter(item.user_id for item in iter_verified_checkins(user_ids, until=until)))
+
+
+def changed_attendees(after, until, limit):
+    """Page attendance changes by write time, including check-ins recorded late."""
+    from ..models import VolunteerAttendance
+    from .rules.base import keyset, page
+
+    query = VolunteerAttendance.objects.filter(community=community_id(), checked_in_at__lt=until)
+    rows = list(keyset(query, "updated_at", after, until).values("pk", "user_id", "updated_at")[:limit + 1])
+    changes, cursor, more = page(rows, limit, "updated_at")
+    return {row["user_id"] for row in changes}, cursor, more
 
 
 def scan_attendance(*, after_at=None, after_pk=None, until=None, limit=PAGE_SIZE):
-    """One live scan page of ``VolunteerAttendance`` on a typed ``(checked_in_at, pk)`` cursor.
-
-    The live daily scan reads attendance only: CRM history is older than
-    ``AUTO_SYNC_FROM``, and a live cursor starts after go-live.
-    """
+    """Historical attendance page in earned order using a typed check-in cursor."""
     from ..models import VolunteerAttendance
 
-    query = VolunteerAttendance.objects.filter(community=community_id())
+    query = attendance_queryset()
     if after_at is not None:
         after = Q(checked_in_at__gt=after_at)
         if after_pk is not None:

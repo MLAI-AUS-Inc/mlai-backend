@@ -24,11 +24,13 @@ FLAGS = dict(SETTINGS, COMMUNITY_CHAT_BADGES_DAILY_ENABLED=True, COMMUNITY_CHAT_
              COMMUNITY_CHAT_FRONTEND_URL="https://chat.example.test")
 
 
-def attend(user, at, event_id=None):
-    return VolunteerAttendance.objects.create(
+def attend(user, at, event_id=None, *, recorded_at=None):
+    row = VolunteerAttendance.objects.create(
         community=community_id(), user=user, event_id=event_id or f"evt-{user.pk}", checked_in_at=at,
         source_id=f"luma:{user.pk}:{at.isoformat()}",
     )
+    VolunteerAttendance.objects.filter(pk=row.pk).update(updated_at=recorded_at or at)
+    return row
 
 
 def engine_receipts():
@@ -96,7 +98,7 @@ class DailyJobTests(TestCase):
         attend(make_user(), YESTERDAY)
         broken = REGISTRY["founder.pulse_shared"]
         with mock.patch.object(type(broken), "scan", side_effect=ValueError("boom")):
-            result = self.run_job()
+            result = self.run_job(LATE)
         self.assertEqual(result["status"], "partial")
         self.assertEqual(result["rule_errors"], {"founder.pulse_shared": "ValueError"})
         state = BadgeRuleState.objects.get(community=community_id(), rule_id="founder.pulse_shared")
@@ -106,13 +108,13 @@ class DailyJobTests(TestCase):
         self.assertEqual(BadgeDigestRun.objects.get().payload["needs_attention"]["rule_errors"],
                          {"founder.pulse_shared": "ValueError"})
 
-    def test_a_row_error_is_counted_and_the_cursor_moves_past_it(self):
+    def test_a_failed_page_is_replayed_even_after_the_digest_was_built(self):
         first, second = make_user(), make_user()
         attend(first, YESTERDAY)
         last = attend(second, YESTERDAY + timedelta(minutes=1))
         rule = REGISTRY["events.first_checkin"]
         BadgeRuleState.objects.create(
-            community=community_id(), rule_id=rule.id, rule_version=1, initialised_at=MORNING,
+            community=community_id(), rule_id=rule.id, rule_version=rule.version, initialised_at=MORNING,
             cursor_at=YESTERDAY - timedelta(days=1), live_from=YESTERDAY - timedelta(days=1),
         )
         real = daily._write_hit
@@ -124,13 +126,46 @@ class DailyJobTests(TestCase):
 
         with self.settings(COMMUNITY_CHAT_BADGES_AUTO_GRANT_ENABLED=True), \
                 mock.patch.object(daily, "_write_hit", side_effect=flaky):
-            result = self.run_job()
+            result = self.run_job(LATE)
         self.assertEqual(result["status"], "partial")
         self.assertEqual(result["row_errors"], {"IntegrityError": 1})
         self.assertEqual(result["counts"], {"created": 1})
         state = BadgeRuleState.objects.get(community=community_id(), rule_id=rule.id)
-        self.assertEqual(state.cursor_pk, str(last.pk))
+        self.assertIsNone(state.cursor_pk)
         self.assertEqual(list(badge_rows("hello.attend").values_list("actor_id", flat=True)), [second.pk])
+        report = BadgeDigestRun.objects.get()
+        self.assertTrue(report.complete)
+        with self.settings(COMMUNITY_CHAT_BADGES_AUTO_GRANT_ENABLED=True):
+            result = self.run_job(LATE + timedelta(minutes=1))
+            self.assertEqual(self.run_job(LATE + timedelta(minutes=2)), {"status": "already_ran"})
+        state.refresh_from_db()
+        self.assertEqual(state.cursor_pk, str(last.pk))
+        self.assertEqual((result["counts"]["created"], result["digest"]), (1, "already_built"))
+        self.assertCountEqual(badge_rows("hello.attend").values_list("actor_id", flat=True), [first.pk, second.pk])
+        self.assertEqual(BadgeDigestRun.objects.count(), 1)
+
+    @override_settings(COMMUNITY_CHAT_BADGES_AUTO_GRANT_ENABLED=True)
+    def test_late_checkin_is_awarded_after_a_pause_using_original_date(self):
+        rule = REGISTRY["events.first_checkin"]
+        first, late = make_user(), make_user()
+        attend(first, YESTERDAY)
+        cutover = YESTERDAY - timedelta(hours=1)
+        BadgeRuleState.objects.create(
+            community=community_id(), rule_id=rule.id, rule_version=rule.version,
+            initialised_at=MORNING, cursor_at=cutover, live_from=cutover,
+        )
+        self.assertEqual(self.run_job()["counts"]["created"], 1)
+        before = BadgeRuleState.objects.get(rule_id=rule.id)
+        old_checkin = cutover - timedelta(days=14)
+        attend(late, old_checkin, recorded_at=MORNING + timedelta(hours=3))
+        with self.settings(COMMUNITY_CHAT_BADGES_AUTO_GRANT_ENABLED=False):
+            self.run_job(MORNING + timedelta(days=1))
+        after_pause = BadgeRuleState.objects.get(pk=before.pk)
+        self.assertEqual((after_pause.cursor_at, after_pause.cursor_pk), (before.cursor_at, before.cursor_pk))
+        self.assertFalse(badge_rows("hello.attend").filter(actor=late).exists())
+        self.assertEqual(self.run_job(MORNING + timedelta(days=2))["counts"]["created"], 1)
+        award = badge_rows("hello.attend").get(actor=late)
+        self.assertEqual(award.metadata["awarded_on"], daily.local_date(old_checkin).isoformat())
 
     def _queries_for(self, rows):
         BadgeRuleState.objects.all().delete()

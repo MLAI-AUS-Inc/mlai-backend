@@ -78,6 +78,7 @@ class MentorRepeat(ReversibleProgressRule):
     """
 
     id = "mentoring.mentor_repeat"
+    version = 2
     badge_ids = ("mentor.repeat",)
     reason_code = "rating_changed"
 
@@ -208,6 +209,7 @@ class MentorSessionsHeld(ReversibleProgressRule):
     """``mentor.many`` tiers 10, 25 and 50: held sessions mentored, at most three per founder."""
 
     id = "mentoring.mentor_sessions_held"
+    version = 2
     badge_ids = ("mentor.many",)
     reason_code = "rating_changed"
 
