@@ -991,7 +991,10 @@ class BadgeRelayFactView(APIView):
             return Response({"error": "not_authorised"}, status=403)
         from .badges import relay_facts
         try:
-            if self.operation == "health":
+            if self.operation == "scope":
+                from .badges.relay_scopes import attest
+                outcome = attest(request.data)
+            elif self.operation == "health":
                 outcome = relay_facts.record_health(request.data)
             elif self.operation == "withdraw":
                 relay_facts.withdraw(request.data)
@@ -1003,6 +1006,10 @@ class BadgeRelayFactView(APIView):
             if exc.code in ("source_unavailable", "member_unavailable"):
                 return Response({"outcome": "ignored", "reason": exc.code}, status=202)
             return Response({"error": exc.code}, status=exc.status)
+
+
+class BadgeRelayScopeView(BadgeRelayFactView):
+    operation = "scope"
 
 
 class BadgeRelayWithdrawalView(BadgeRelayFactView):

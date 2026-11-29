@@ -14,6 +14,7 @@ from django.utils.dateparse import parse_datetime
 from ..access import VolunteerError, community_id, historical_counterparty_for_key, occurrence
 from ..models import BadgeRuleState, VolunteerSourceReceipt
 from .eligibility import ineligible_ids
+from . import relay_scopes
 
 RAW = "relay_badge_fact"
 QUALIFIED = "relay_badge_qualified"
@@ -45,9 +46,11 @@ def _hex(value):
     return isinstance(value, str) and HEX.fullmatch(value)
 
 
-def public_scopes():
+def public_scopes(room_id=None):
     scopes = {}
     for room, binding in settings.COMMUNITY_CHAT_BADGE_RELAY_CHANNELS.items():
+        if room_id is not None and room != room_id:
+            continue
         if not _uuid(room) or not isinstance(binding, dict):
             continue
         try:
@@ -56,6 +59,7 @@ def public_scopes():
             continue
         if at and timezone.is_aware(at):
             scopes[room] = (binding, at)
+    scopes.update(relay_scopes.stored_scopes(room_id))
     return scopes
 
 
@@ -70,9 +74,11 @@ def active_public_scopes():
             if (ended := closed.get(f"relay.privacy.{room}")) is None or ended < epoch}
 
 
-def scope_token(room, epoch, *, repo="", update=None, root=""):
+def scope_token(room, epoch, *, repo="", update=None, root="", binding_from=""):
     """Compact stable identity of this exact public epoch and product binding."""
     parts = (room, epoch, repo, str(update or ""), root)
+    if binding_from:
+        parts += (binding_from,)
     return sha256("\n".join(parts).encode()).hexdigest()
 
 
@@ -88,10 +94,12 @@ def permitted_scope_tokens(badge):
     for room, (binding, epoch) in scopes.items():
         at = epoch.isoformat()
         if badge == "chat.repo":
-            tokens.extend(scope_token(room, at, repo=repo) for repo in binding.get("repo_coordinates", []))
+            tokens.extend(scope_token(room, at, repo=repo, binding_from=binding.get("repo_from", {}).get(repo, ""))
+                          for repo in binding.get("repo_coordinates", []))
         elif badge == "chat.pulse":
             if binding.get("update_id") in updates and _hex(binding.get("update_root")):
-                tokens.append(scope_token(room, at, update=binding["update_id"], root=binding["update_root"]))
+                tokens.append(scope_token(room, at, update=binding["update_id"], root=binding["update_root"],
+                                          binding_from=binding.get("update_from","")))
         else:
             tokens.append(scope_token(room, at))
     return tokens
@@ -103,9 +111,12 @@ def _unavailable():
 
 def _scope(body):
     room = body.get("channel_id")
-    if body.get("community") != community_id() or not _uuid(room) or room not in public_scopes():
+    if body.get("community") != community_id() or not _uuid(room):
         _unavailable()
-    return room, *public_scopes()[room]
+    binding = public_scopes(room).get(room)
+    if not binding:
+        _unavailable()
+    return room, *binding
 
 
 def _lock_room(room, *, community=None):
@@ -126,13 +137,16 @@ def record_health(payload):
             set(payload) != {"community", "channel_id", "public_from", "caught_up_through", "channel_type"} or
             not isinstance(payload["channel_type"], str) or payload["channel_type"] not in CHANNEL_TYPES):
         raise VolunteerError("invalid_relay_health")
+    room, _, _ = _scope(payload)
+    privacy = _lock_room(room)
     room, binding, epoch = _scope(payload)
     channel_type = payload["channel_type"]
     if binding.get("channel_type", channel_type) != channel_type:
         _unavailable()
     stated_epoch = occurrence(payload["public_from"])
     through = occurrence(payload["caught_up_through"])
-    privacy = _lock_room(room)
+    if binding.get("binding_observed_at") and through < parse_datetime(binding["binding_observed_at"]):
+        _unavailable()
     if stated_epoch != epoch or through < epoch or (privacy.cursor_at and privacy.cursor_at >= epoch):
         _unavailable()
     health, _ = BadgeRuleState.objects.get_or_create(
@@ -143,6 +157,7 @@ def record_health(payload):
         health.initialised_at, health.cursor_at, health.last_run_at = epoch, through, timezone.now()
         health.cursor_pk = channel_type
         health.save(update_fields=("initialised_at", "cursor_at", "cursor_pk", "last_run_at", "updated_at"))
+    relay_scopes.record_frontier(room, epoch, through)
     return "recorded"
 
 
@@ -188,12 +203,14 @@ def _withdraw(room, at, state):
     if state.cursor_at is None or at > state.cursor_at:
         state.cursor_at = at
         state.save(update_fields=("cursor_at", "updated_at"))
+    relay_scopes.record_withdrawal(room, at)
     # Preserve qualified evidence for a later independently enrolled epoch.
     # Existing older epochs never become eligible again.
     rows = VolunteerSourceReceipt.objects.filter(community=community_id(), origin=QUALIFIED,
                                                 source__channel_id=room, status="recorded")
-    binding = public_scopes()[room][1]
-    if binding > at:
+    scope = public_scopes(room).get(room)
+    binding = scope[1] if scope else None
+    if binding and binding > at:
         rows = rows.exclude(source__epoch=binding.isoformat())
     rows.update(status="withdrawn", updated_at=timezone.now())
 
@@ -202,8 +219,14 @@ def _withdraw(room, at, state):
 def withdraw(payload):
     if not isinstance(payload, dict) or set(payload) != {"community", "channel_id", "withdrawn_at"}:
         raise VolunteerError("invalid_receipt")
-    room, _, _ = _scope(payload)
-    _withdraw(room, occurrence(payload["withdrawn_at"]), _lock_room(room))
+    room = payload["channel_id"]
+    if payload["community"] != community_id() or not _uuid(room):
+        _unavailable()
+    when = occurrence(payload["withdrawn_at"])
+    active = relay_scopes.policy()
+    if room not in public_scopes(room) and (not active or when < active[1]):
+        _unavailable()
+    _withdraw(room, when, _lock_room(room))
 
 
 def public_update(update_id):
@@ -328,12 +351,21 @@ def _retract(raw, subject, at, author):
 def ingest(body):
     if not isinstance(body, dict) or set(body) - FIELDS:
         raise VolunteerError("invalid_relay_fact")
+    room = body.get("channel_id")
+    if body.get("community") != community_id() or not _uuid(room):
+        _unavailable()
+    # Serialize attestation updates, withdrawals and ingestion before reading scope.
+    # An unauthorised room must not allocate a control row.
+    _scope(body)
+    state = _lock_room(room)
     room, binding, epoch = _scope(body)
     action, event, subject, signer, actor_key = _check(body, room, binding)
     at = occurrence(body.get("occurred_at"))
     if at < epoch:
         _unavailable()
-    state = _lock_room(room)
+    if action == "channel_create" and "basis" in binding:
+        if binding["basis"] != "created" or event != binding["creation_event"] or at != epoch:
+            _unavailable()
     if action == "channel_private":
         _withdraw(room, at, state)
         return "recorded"
@@ -343,6 +375,13 @@ def ingest(body):
     for key in ("repo_coordinate", "update_id"):
         if key in body:
             source[key] = body[key]
+    binding_from = binding.get("repo_from", {}).get(source.get("repo_coordinate"), "")
+    if action == "pulse_comment":
+        binding_from = binding.get("update_from", "")
+    if binding_from:
+        if at < parse_datetime(binding_from):
+            _unavailable()
+        source["binding_from"] = binding_from
     meta = {"kind": body["kind"], "signer": signer, "actor_key": actor_key}
     raw = _raw(room, epoch)
     from agent_runtime.models import AgentInstallation
@@ -454,6 +493,8 @@ def _huddle(rows):
 
 
 def _qualifications(raw, badge, scope, source, community):
+    if badge in ("chat.repo", "chat.pulse") and source.get("binding_from"):
+        raw = raw.filter(source__binding_from=source["binding_from"])
     rows = raw.filter(source__subject_id=scope)
     if badge == "chat.channel":
         return _channel(raw, source, community)
@@ -512,6 +553,9 @@ def _refresh(raw, fact):
         # The prefix isolates subjects, including the same ID reused by two repos.
         coordinate = source.get("repo_coordinate", "") if name == "repo" else ""
         identity = "\n".join((badge, room, source["epoch"], scope, coordinate))
+        binding_from = source.get("binding_from","") if name in ("repo","pulse") else ""
+        if binding_from:
+            identity += "\n" + binding_from
         prefix = f"relay-qual:{sha256(identity.encode()).hexdigest()}:"
         awarded = _qualifications(raw, badge, scope, source, fact.community)
         previous = VolunteerSourceReceipt.objects.filter(community=fact.community, source_key__startswith=prefix)
@@ -522,7 +566,7 @@ def _refresh(raw, fact):
         if name == "pulse":
             evidence.update(update_id=source["update_id"], root=source["subject_id"])
         evidence["scope_token"] = scope_token(room, source["epoch"], repo=coordinate,
-            update=evidence.get("update_id"), root=evidence.get("root", ""))
+            update=evidence.get("update_id"), root=evidence.get("root", ""), binding_from=binding_from)
         for member, when in awarded.items():
             row, new = VolunteerSourceReceipt.objects.get_or_create(
                 community=fact.community, source_key=f"{prefix}{member}", defaults=dict(actor_id=member,
@@ -531,6 +575,16 @@ def _refresh(raw, fact):
                 row.occurred_at, row.status = when, "recorded"
                 row.save(update_fields=("occurred_at", "status", "updated_at"))
 
+
+
+def public_room_posts():
+    """Canonical member public post dates from independently active native room epochs."""
+    rows = VolunteerSourceReceipt.objects.filter(community=community_id(), status="recorded",
+        kind__in=("post","reply","forum_post","forum_comment"), actor__is_active=True)
+    selected = Q(pk__in=[])
+    for room, (_, epoch) in active_public_scopes().items():
+        selected |= Q(origin=f"{RAW}:{room}", source__epoch=epoch.isoformat())
+    return rows.filter(selected)
 
 
 def relay_rows(user_id):

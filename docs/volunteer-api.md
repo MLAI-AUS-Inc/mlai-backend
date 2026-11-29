@@ -860,3 +860,19 @@ declared base supplies their region. The booking location is irrelevant to
 that attribution. Booking counts provide a separate activity measure.
 
 See [Public Chat badge evidence](volunteer-relay-badges.md) for the eight relay badge rules, collector service contract, privacy epochs and scoped release procedure.
+
+
+## Native public room badge evidence
+
+Set `COMMUNITY_CHAT_BADGE_RELAY_TENANT` to the approved native relay tenant UUID, `COMMUNITY_CHAT_BADGE_RELAY_PUBKEY` to that relay’s x-only public signing key, and `COMMUNITY_CHAT_BADGE_RELAY_DISCOVERY_FROM` to a fixed, timezone-aware prospective policy start. The backend community, relay community label and tenant must agree. A deployment can still use `COMMUNITY_CHAT_BADGE_RELAY_CHANNELS` for individually proven existing public intervals. Production badge grants and the daily job keep their separate release controls.
+
+The collector uses the internal service bearer on the following paths under `/api/v1/community-chat/volunteer/internal/`.
+
+| Path | Durable effect |
+| --- | --- |
+| `badge-relay-withdrawals/` | Records the latest end of a room's public interval. A withdrawal can arrive before its first scope and blocks delayed older enrollments. |
+| `badge-relay-scopes/` | Verifies the pinned relay's NIP-01 kind 29878 signature, claimed tenant, community, public room type, policy start and source identifiers. Stores the current actorless native room binding. |
+| `badge-relay-facts/` | Resolves eligible signed source metadata to canonical human accounts at the event time. Keeps new room creation restricted to its attested original event ID and birth timestamp. |
+| `badge-relay-health/` | Acknowledges a complete scan through the reported time against the current public interval and room type. |
+
+The exporter sends withdrawals before scope attestations, then facts and completed scan records. The first trusted observation of a current room establishes its public baseline. A newly admitted native public room can instead establish its signed creation event and server birth time. A reopened room starts a fresh interval after the recorded withdrawal. The Pulse binding requires the matching canonical discussion UUID and root, and its award additionally requires a published, public local startup update. Project binding changes restrict eligible Git evidence to the period covered by that binding. The scheduler checks the applicable public rooms for each Melbourne date. A room added later contributes only when its own public evidence covers the evaluation period.
