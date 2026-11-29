@@ -123,7 +123,8 @@ def _refusal(op, action, *, now, reset_cap=False) -> tuple[str, dict]:
         return reason, founder
     if action not in OPERATION_ACTIONS:
         return "unknown_action", {}
-    if mapping(mapping(op.receipt).get("staff_setup_recovery_v1")).get("state") in {"awaiting_confirmation", "unconfirmed", "resumed", "review"}:
+    from .staff_setup_recovery import retains_child
+    if retains_child(op):
         return "setup_recovery_in_progress", {}
     states = RESCAN_STATES if action == "rescan" else STOPPED_STATES
     if op.state not in states:

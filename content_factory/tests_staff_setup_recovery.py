@@ -94,7 +94,15 @@ class StaffSetupRecoveryTests(TransactionTestCase):
             status="failed",
             current_step=recovery.STEP,
             resume_available=True,
-            run_request={**self.params, "workflow": "article_system_setup", "roo_points_cost": 17},
+            run_request={
+                **self.params,
+                "workflow": "article_system_setup",
+                "roo_points_cost": 0,
+                "roo_points_required": 0,
+                "roo_points_authorized": True,
+                "roo_points_billing_status": "free",
+                "roo_points_action": "article_system_setup",
+            },
             result={"error_code": recovery.ERROR, "generation": 0, "state_version": 13},
         )
         self.capture_time = timezone.now()
@@ -196,13 +204,13 @@ class StaffSetupRecoveryTests(TransactionTestCase):
                 {"version": 1, "evidence_sha256": self.proof["evidence_sha256"]},
             )
         self.run.refresh_from_db()
-        self.assertEqual(self.run.run_request["roo_points_cost"], 17)
+        self.assertEqual(self.run.run_request["roo_points_cost"], 0)
         from .website_prepare import _prepare_context
 
         self.assertEqual(_prepare_context(self.parent)[2].pk, self.site.owner.pk)
         now = timezone.now() + timedelta(minutes=3)
         with patch(
-            "content_factory.vibe_marketing_views._call_content_factory_run_status",
+            "content_factory.staff_setup_recovery.fetch_evidence",
             return_value={
                 "run_id": self.runid,
                 "workflow": "article_system_setup",
@@ -217,11 +225,13 @@ class StaffSetupRecoveryTests(TransactionTestCase):
         self.run.run_request["operation_attempt"] = 2
         self.run.save(update_fields=["run_request"])
         with patch(
-            "content_factory.vibe_marketing_views._call_content_factory_run_status",
+            "content_factory.staff_setup_recovery.fetch_evidence",
             return_value={
                 "run_id": self.runid,
                 "workflow": "article_system_setup",
                 "generation": 1,
+                "state_version": 14,
+                recovery.CLAIM: {"version": 1, "evidence_sha256": self.proof["evidence_sha256"]},
                 "status": "awaiting_approval",
                 "result": {"article_system_setup": {"status": "code_review_ready"}},
             },
@@ -276,7 +286,7 @@ class StaffSetupRecoveryTests(TransactionTestCase):
         self.assertEqual(body[recovery.CLAIM], marker)
         self.run.refresh_from_db()
         self.assertEqual(self.run.run_request["operation_attempt"], 2)
-        self.assertEqual(self.run.run_request["roo_points_cost"], 17)
+        self.assertEqual(self.run.run_request["roo_points_cost"], 0)
 
     def test_old_worker_does_not_acknowledge_or_requeue(self):
         self.attest()
@@ -349,9 +359,7 @@ class StaffSetupRecoveryTests(TransactionTestCase):
         ) as send:
             self.action()
             after = timezone.now() + timedelta(minutes=17)
-            with patch(
-                "content_factory.vibe_marketing_views._call_content_factory_run_status", return_value={}
-            ):
+            with patch("content_factory.staff_setup_recovery.fetch_evidence", return_value={}):
                 held = advance_prepare(self.parent.pk, now=after)
             self.assertEqual((held.state, self.action()[1]["status"]), ("needs_attention", "refused"))
             self.run.run_request["operation_attempt"] = 2
@@ -360,12 +368,12 @@ class StaffSetupRecoveryTests(TransactionTestCase):
                 "run_id": self.runid,
                 "workflow": "article_system_setup",
                 "generation": 1,
+                "state_version": 14,
+                recovery.CLAIM: {"version": 1, "evidence_sha256": self.proof["evidence_sha256"]},
                 "status": "awaiting_approval",
                 "result": {"article_system_setup": {"status": "code_review_ready"}},
             }
-            with patch(
-                "content_factory.vibe_marketing_views._call_content_factory_run_status", return_value=observed
-            ):
+            with patch("content_factory.staff_setup_recovery.fetch_evidence", return_value=observed):
                 review = advance_prepare(self.parent.pk, now=after + timedelta(hours=2))
                 self.assertEqual(review.state, "needs_user")
                 observed.update(status="completed")
@@ -373,6 +381,54 @@ class StaffSetupRecoveryTests(TransactionTestCase):
                 done = advance_prepare(self.parent.pk, now=after + timedelta(hours=2, minutes=3))
             self.assertEqual((done.state, done.receipt[recovery.CLAIM]["state"]), ("completed", "completed"))
             self.assertEqual(send.call_count, 1)
+
+    def test_billing_authority_cannot_be_replaced_for_a_paid_or_released_setup(self):
+        self.attest()
+        for changed in (
+            {"roo_points_authorized": False},
+            {"roo_points_billing_status": "refunded"},
+            {"roo_points_required": 3},
+        ):
+            original = self.run.run_request.copy()
+            self.run.run_request.update(changed)
+            self.run.save(update_fields=["run_request"])
+            with patch.object(recovery, "fetch_evidence") as get:
+                self.assertEqual(self.action()[1]["reason"], "original_setup_billing_required")
+                get.assert_not_called()
+            self.run.run_request = original
+        self.run.save(update_fields=["run_request"])
+
+    def test_normal_prepare_retry_and_source_wakeup_keep_original_child(self):
+        from .website_operations import prepare_receipt
+        from .website_prepare import start_prepare, wake_prepare_for_source
+
+        self.attest()
+        self.parent.idempotency_key = f"{self.website.pk}:prepare:{self.website.generation}"
+        self.parent.save(update_fields=["idempotency_key"])
+        with patch.object(recovery, "fetch_evidence", return_value=self.proof), patch(
+            "content_factory.vibe_marketing_views.VibeMarketingRunControlView.post",
+            side_effect=TimeoutError(),
+        ):
+            self.action()
+        self.parent.refresh_from_db()
+        with patch("content_factory.website_prepare._cancel_prepare_child") as cancel:
+            same = start_prepare(
+                self.config, company_id=self.site.company.pk, user=self.site.owner, retry=True
+            )
+            self.assertEqual(same.pk, self.parent.pk)
+            self.assertIsNone(
+                wake_prepare_for_source(
+                    self.website.pk, organization_id=self.org.pk, owned_merge_run_id=self.runid
+                )
+            )
+            cancel.assert_not_called()
+        self.parent.refresh_from_db()
+        self.assertEqual(
+            (self.parent.payload["attempt"], self.parent.receipt["child_run_id"]), (3, self.runid)
+        )
+        self.assertFalse(prepare_receipt(self.parent)["owner_can_retry"])
+        self.assertNotIn(recovery.CLAIM, prepare_receipt(self.parent))
+        self.assertIn(recovery.CLAIM, self.parent.receipt)
 
     def test_daily_pr_cap_and_current_consent_still_apply(self):
         self.attest()

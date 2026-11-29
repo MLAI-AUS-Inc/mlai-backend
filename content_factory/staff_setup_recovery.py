@@ -44,6 +44,17 @@ def followable():
     )
 
 
+def retains_child(op):
+    """Ordinary retries and push wakeups cannot displace an unresolved same-run recovery."""
+    claim = (op.receipt or {}).get(CLAIM)
+    return isinstance(claim, dict) and claim.get("state") in {
+        "awaiting_confirmation",
+        "resumed",
+        "unconfirmed",
+        "review",
+    }
+
+
 def target(op):
     receipt = op.receipt or {}
     value = receipt.get("child_run_id")
@@ -92,11 +103,24 @@ def eligible(op, wanted=None):
         or run.workflow != "article_system_setup"
         or run.status not in {"failed", "blocked"}
         or run.current_step != STEP
-        or run.result.get("error_code") != ERROR
+        or (run.result or {}).get("error_code") != ERROR
         or owner_receipt(run)
     ):
         return "setup_recovery_run_changed", None, None, {}
+    from .failure_policy_engine import settled_without_delivery
+
     req = run.run_request or {}
+    if (
+        req.get("roo_points_authorized") is not True
+        or req.get("roo_points_action") != "article_system_setup"
+        or req.get("roo_points_billing_status") != "free"
+        or type(req.get("roo_points_required")) is not int
+        or type(req.get("roo_points_cost")) is not int
+        or req["roo_points_required"] != 0
+        or req["roo_points_cost"] != 0
+        or settled_without_delivery(run)
+    ):
+        return "original_setup_billing_required", None, None, {}
     try:
         workflow = WebsiteConnectionOperation.objects.filter(
             pk=req.get("operation_id"),
@@ -122,15 +146,16 @@ def eligible(op, wanted=None):
     return "", run, evidence, founder
 
 
-def fetch_evidence(run):
+def fetch_evidence(run, *, observation=False):
     from .vibe_marketing_views import _content_factory_headers, _content_factory_remote_config, http_client
 
     remote = _content_factory_remote_config()
     if not remote["enabled"] or not remote["api_key_configured"]:
         return {}
     try:
+        endpoint = "staff-setup-recovery" if observation else "setup-recovery-evidence"
         response = http_client.get(
-            f"{remote['base_url']}/api/runs/{run.run_id}/setup-recovery-evidence",
+            f"{remote['base_url']}/api/runs/{run.run_id}/{endpoint}",
             headers=_content_factory_headers(),
             timeout=(3, 10),
             allow_redirects=False,
@@ -263,7 +288,13 @@ def execute(op, *, data, by_user, key):
             "state": "awaiting_confirmation",
         }
         current.state, current.next_attempt_at = "pending", now + timedelta(minutes=1)
-        current.receipt = {**current.receipt, CLAIM: claim, "status": "recovering_setup", "user_action": None}
+        current.receipt = {
+            **current.receipt,
+            CLAIM: claim,
+            "status": "recovering_setup",
+            "user_action": None,
+            "message": "Waiting for confirmation from the original setup run.",
+        }
         current.save(update_fields=["state", "receipt", "next_attempt_at", "updated_at"])
         staff._audit(op.pk, {**entry, "outcome": "claimed", "after": staff.snapshot(current)})
     # Enter through the normal, founder-scoped view. Its consent, admission, billing and
@@ -297,6 +328,7 @@ def execute(op, *, data, by_user, key):
                     current.state, current.next_attempt_at = "needs_attention", None
                     current.receipt.update(
                         status="needs_attention",
+                        message="The original setup recovery was refused.",
                         reason_code="setup_recovery_refused",
                         user_action={"id": "open_run", "run_id": run.run_id, "label": "Open setup run"},
                     )
@@ -309,7 +341,6 @@ def execute(op, *, data, by_user, key):
 
 def follow(op, *, now):
     """The normal prepare sweep follows this exact child; a lost acknowledgement creates no new work."""
-    from .vibe_marketing_views import _call_content_factory_run_status
     from .website_prepare import _persist_prepare_state, _setup_owner_action
 
     c = op.receipt[CLAIM]
@@ -343,17 +374,24 @@ def follow(op, *, now):
         op.receipt.update(
             status="needs_attention",
             reason_code=reason,
+            message="The original setup recovery needs attention.",
             user_action={"id": "open_run", "run_id": c["run_id"], "label": "Open setup run"},
         )
 
     if not same:
         hold("scope_changed", "setup_recovery_scope_changed")
         return _persist_prepare_state(op, now=now)
-    observed = _call_content_factory_run_status(run.run_id, workflow=run.workflow)
+    observed = fetch_evidence(run, observation=True)
     observed = observed if isinstance(observed, dict) else {}
     generation = observed.get("generation")
+    marker = observed.get(CLAIM)
     confirmed = (
-        observed.get("run_id") == run.run_id
+        isinstance(marker, dict)
+        and type(marker.get("version")) is int
+        and marker == {"version": 1, "evidence_sha256": c["evidence_sha256"]}
+        and type(observed.get("state_version")) is int
+        and observed["state_version"] > c["state_version"]
+        and observed.get("run_id") == run.run_id
         and observed.get("workflow") == run.workflow
         and type(generation) is int
         and generation == c["generation"] + 1
@@ -366,11 +404,14 @@ def follow(op, *, now):
         return _persist_prepare_state(op, now=now)
 
     c["confirm_by"] = (now + timedelta(minutes=15)).isoformat()
+    c["observed_generation"] = generation
+    c["observed_state_version"] = observed["state_version"]
+    c["observed_at"] = now.isoformat()
     status = observed.get("status")
     result = observed.get("result") if isinstance(observed.get("result"), dict) else {}
     setup = result.get("article_system_setup") if isinstance(result.get("article_system_setup"), dict) else {}
     action = _setup_owner_action(run, setup, op.connection)
-    if status in {"failed", "blocked", "cancelled", "denied"}:
+    if status in {"failed", "blocked", "cancelled", "denied"} or setup.get("merge_status") == "pr_closed":
         hold("stopped", "recovered_setup_stopped")
     elif status == "completed" and (
         result.get("merge_status") == "merged" or setup.get("merge_status") == "merged"
@@ -391,9 +432,15 @@ def follow(op, *, now):
         op.receipt.update(
             status="needs_you",
             reason_code="",
+            message="Review the original articles setup.",
             user_action=action or {"id": "review_setup", "run_id": run.run_id, "label": "Review setup"},
         )
     else:
         c["state"] = "resumed"
-        op.receipt.update(status="working", reason_code="", user_action=None)
+        op.receipt.update(
+            status="working",
+            reason_code="",
+            message="The original articles setup is running.",
+            user_action=None,
+        )
     return _persist_prepare_state(op, now=now)
