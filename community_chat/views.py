@@ -1157,7 +1157,9 @@ class PublicProfileBatchView(APIView):
         if serializer.validated_data["include_contributions"]:
             from .volunteer.profile_progression import profile_progressions
 
-            progression = profile_progressions({device.user_id: device.user for device in devices_by_key.values()})
+            progression = profile_progressions(
+                {device.user_id: device.user for device in devices_by_key.values()}, viewer=request.user,
+            )
         else:
             progression = {}
         profiles = {

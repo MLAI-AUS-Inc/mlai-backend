@@ -15,6 +15,9 @@ from .volunteer.ladder import MAX_LEVEL, level_for
 from .volunteer.policy import MICROROO
 from .volunteer.profile_progression import public_position
 
+# HARD_BADGES and LEADERSHIP_PAIRS list existing ids only. Badges added by the
+# badge engine do not join them: they are awarded automatically, so they are
+# not "hard" in the committee's sense.
 HARD_BADGES = frozenset({
     "build.durable", "data.reuse", "event.handoff", "event.series",
     "mentor.repeat", "mentor.successor", "ops.continuity", "partner.repeat", "partner.train",
@@ -185,6 +188,7 @@ def _overview(people, end, start, windows, month, category, now):
             levels[level] += 1
     monthly_start = windows[0][0]
     dates_available = _award_dates_available(people)
+    profiles_published = sum(p.published for p in people)
     gain_rows = sorted(
         (_member(p, start, end) for p in people if (_gain(p.ranks) or 0) > 0),
         key=_movement_sort,
@@ -199,7 +203,10 @@ def _overview(people, end, start, windows, month, category, now):
         months=[_bucket(people, lower, upper, tracks=True, award_dates_available=dates_available) for lower, upper in windows],
         booking_summary=_booking_summary(people, monthly_start, end),
         badge_leaders=_boards(people), undated_badges=_undated_badges(people),
-        badges_published=sum(p.badge_collection is not None for p in people),
+        badge_holders=sum(bool(p.badge_collection) for p in people),
+        profiles_published=profiles_published,
+        # Old name, kept as an alias for safety; no client reads it today.
+        badges_published=profiles_published,
     )
     if month:
         month_end = min(_month_start(month, -1) - timedelta(days=1), end)

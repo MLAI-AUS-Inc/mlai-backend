@@ -23,7 +23,8 @@ from .volunteer.profile_progression import (
 MELBOURNE = ZoneInfo("Australia/Melbourne")
 CATEGORY_DEFINITIONS = {
     "data-engineering": ("Data and engineering", ("Engineering", "Data and evaluation")),
-    "community": ("Community", ("Community and mentoring", "Community care")),
+    # One Community track since 29 Nov: the two former community tracks merged.
+    "community": ("Community", ("Community",)),
     "design-product": ("Design and product", ("Product and research",)),
     "events": ("Events", ("Events",)),
     "getting-started": ("Getting started", ("Getting started",)),
@@ -37,6 +38,16 @@ BADGE_TRACKS = {
     for track in tracks
 }
 WALLET_RESIDUALS = ("programme-rewards", "multiple-tracks", "unassigned")
+TIER_KIND = "badge_tier"
+
+
+def badge_category(track):
+    """The report category for a catalogue track.
+
+    A database-free test requires every catalogue track to be mapped; this
+    fallback only stops a slip from failing the whole report.
+    """
+    return BADGE_TRACKS.get(track, "unassigned")
 
 REGIONS = {
     "VIC": "Victoria", "NSW": "New South Wales", "QLD": "Queensland",
@@ -88,6 +99,7 @@ class Person:
     region: str | None = None
     ranks: tuple[int | None, int | None] = (None, None)
     badge_collection: list[dict] | None = None
+    published: bool = False
     activity: list[Activity] = field(default_factory=list)
 
 
@@ -102,7 +114,7 @@ def local_day(timestamp):
 def categories():
     counts = defaultdict(int)
     for definition in badge_catalogue().values():
-        counts[BADGE_TRACKS[definition["track"]]] += 1
+        counts[badge_category(definition["track"])] += 1
     return [
         dict(id=key, label=label, badge_count=counts[key])
         for key, (label, _) in CATEGORY_DEFINITIONS.items()
@@ -145,6 +157,10 @@ def _roster(now):
         chat_verified=Exists(devices), chat_application=Exists(profiles),
         chat_approved=Exists(profiles.filter(status=CommunityMemberProfile.Status.APPROVED)),
         earned=Exists(earned),
+        holds_badge=Exists(VolunteerSourceReceipt.objects.filter(
+            community=community_id(), origin=BADGE_ORIGIN, kind=BADGE_KIND, status=BADGE_STATUS,
+            actor_id=OuterRef("pk"),
+        )),
     )
     # Explicitly verified two-account Slack links exist alongside directly
     # linked User.slack_id records. Use the linked account's canonical ID.
@@ -156,7 +172,7 @@ def _roster(now):
     rows = active.filter(chat_account | slack_account | Q(pk__in=source_ids)).annotate(
         eligible_link=(chat_account | slack_account),
     ).values("pk", "community_chat_profile_id", "first_name", "last_name",
-             "slack_id", "eligible_link", "earned")
+             "slack_id", "eligible_link", "earned", "holds_badge")
     accounts = {row["pk"]: row for row in rows}
     groups = defaultdict(list)
     for account_id in accounts:
@@ -166,7 +182,7 @@ def _roster(now):
     for owner_id, group in groups.items():
         if not (
             any(row["eligible_link"] for row in group)
-            and any(row["earned"] or row["slack_id"] in legacy_recipients for row in group)
+            and any(row["earned"] or row["holds_badge"] or row["slack_id"] in legacy_recipients for row in group)
         ):
             continue
         owner = accounts[owner_id]
@@ -270,18 +286,25 @@ def _award_day(metadata, recorded):
 
 
 def _assign_badges(owners, scope, now):
+    """Give every badge holder a collection, published or not.
+
+    Published members with a rank keep an empty collection, as before, so the
+    report still shows 0 badges for them. ``Person.published`` records the
+    publication separately from holding a badge.
+    """
     receipts = VolunteerSourceReceipt.objects.filter(
         community=scope, origin=BADGE_ORIGIN, actor_id__in=owners.keys(), occurred_at__lte=now,
     )
     published = receipts.filter(kind=PROFILE_KIND, status=PROFILE_STATUS).values("actor_id")
     for uid in published.values_list("actor_id", flat=True).distinct():
         owner = owners[uid]
+        owner.published = True
         if owner.ranks[0] is not None:
             owner.badge_collection = []
     definitions = badge_catalogue()
     seen = set()
     for row in receipts.filter(
-        kind=BADGE_KIND, status=BADGE_STATUS, actor_id__in=published,
+        kind=BADGE_KIND, status=BADGE_STATUS,
     ).order_by("occurred_at", "pk").values("actor_id", "metadata", "occurred_at").iterator():
         owner = owners[row["actor_id"]]
         metadata = row["metadata"]
@@ -290,21 +313,51 @@ def _assign_badges(owners, scope, now):
         key = metadata.get("badge_id")
         reason = metadata.get("public_reason")
         if (
-            owner.badge_collection is None or not isinstance(key, str) or key not in definitions
+            not isinstance(key, str) or key not in definitions
             or not isinstance(reason, str) or not reason.strip() or (owner.id, key) in seen
         ):
             continue
         seen.add((owner.id, key))
+        if owner.badge_collection is None:
+            owner.badge_collection = []
         definition = definitions[key]
-        track = BADGE_TRACKS[definition["track"]]
+        track = badge_category(definition["track"])
         recorded = local_day(row["occurred_at"])
         awarded = _award_day(metadata, recorded)
         owner.badge_collection.append(dict(
             id=key, name=definition["name"], category=track, criterion=definition["criterion"],
             reason=reason, awarded_on=awarded, recorded_on=recorded,
+            private=bool(definition["private"]), source=metadata.get("source") or "import",
         ))
         if awarded is not None:
             owner.activity.append(Activity(awarded, "badge", key, track=track, label=definition["name"]))
+    _assign_tiers(owners, receipts, definitions, seen)
+
+
+def _assign_tiers(owners, receipts, definitions, held):
+    """Dated tier rows become activity (a tier is something the member did)."""
+    seen = set()
+    for row in receipts.filter(
+        kind=TIER_KIND, status=BADGE_STATUS,
+    ).order_by("occurred_at", "pk").values("actor_id", "metadata", "occurred_at").iterator():
+        owner = owners[row["actor_id"]]
+        metadata = row["metadata"]
+        if not isinstance(metadata, dict):
+            continue
+        key, tier = metadata.get("badge_id"), metadata.get("threshold")
+        if (
+            not isinstance(key, str) or key not in definitions or (owner.id, key) not in held
+            or type(tier) is not int or (owner.id, key, tier) in seen
+        ):
+            continue
+        seen.add((owner.id, key, tier))
+        awarded = _award_day(metadata, local_day(row["occurred_at"]))
+        if awarded is not None:
+            definition = definitions[key]
+            owner.activity.append(Activity(
+                awarded, "badge_tier", f"{key}:{tier}", track=badge_category(definition["track"]),
+                label=f"{definition['name']} · {tier}",
+            ))
 
 
 def _assign_attendance(owners, scope, start, now):

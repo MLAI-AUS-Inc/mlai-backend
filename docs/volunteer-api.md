@@ -372,9 +372,16 @@ volunteer milestones and their wallet bonuses.
 
 Authenticated MLAI Chat clients can set `include_contributions: true` on
 `POST /community-chat/profiles/batch/` for up to ten verified profile keys.
-The response includes `contributions` only for published, reconciled profiles.
-It contains qualifying Roo, the `mlai-volunteer-v6` ladder position, and reviewed
-badges with member-safe descriptions and optional public event links.
+The response includes `contributions` for published, reconciled profiles and
+for anyone who holds a badge the viewer may see. It contains qualifying Roo and
+the `mlai-volunteer-v6` ladder position (both null unless the profile is
+published and reconciled), and badges with member-safe descriptions, optional
+public event links, `awarded_on` (a date or null) and `next_tier` (the next
+tier threshold or null). Private badges (catalogue `private`) and badges the
+member hid (`member_visibility="hidden"`) show only to the member and to MLAI
+admins; a private badge the member chose to show is visible to everyone. When
+the member views their own profile, each badge also carries `private` and
+`hidden`.
 
 Each awarded badge includes `earn_count` (positive integer or null),
 `earn_count_status` (`exact`, `at_least` or `unresolved`) and
@@ -465,7 +472,11 @@ the response. Approved manual-time actions map to report categories by their
 catalogue group. Combined or unclassified wallet entries remain visible
 under the appropriate residual.
 
-Current badge holdings read published reviewed grants. Dated reporting uses a
+Current badge holdings read every awarded grant, published or not, and members
+who hold a badge join the cohort even without earned Roo. Each badge carries
+`private` and `source` (`import` for reviewed import grants). The overview
+reports `badge_holders` and `profiles_published` separately; `badges_published`
+is an alias of `profiles_published`. Dated tier rows count as activity. Dated reporting uses a
 trusted `awarded_on` value only. New reviewed import manifests may supply that
 optional `YYYY-MM-DD` achievement date beside the badge's reviewed evidence
 reference. The receipt's import time remains the publication timestamp.

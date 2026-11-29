@@ -296,7 +296,7 @@
   {
     "id": "community.induct",
     "name": "Kettle Tour Guide",
-    "track": "Community and mentoring",
+    "track": "Community",
     "criterion": "One delivered founder induction",
     "mode": "reviewed",
     "rule": null,
@@ -310,7 +310,7 @@
   {
     "id": "community.manage",
     "name": "Human Help Desk",
-    "track": "Community and mentoring",
+    "track": "Community",
     "criterion": "One defined period of community coverage accepted by a lead",
     "mode": "reviewed",
     "rule": null,
@@ -324,7 +324,7 @@
   {
     "id": "community.connect",
     "name": "Knows a Person",
-    "track": "Community and mentoring",
+    "track": "Community",
     "criterion": "One introduction accepted by both sides, or an approved connector claim naming the work",
     "mode": "reviewed",
     "rule": null,
@@ -338,7 +338,7 @@
   {
     "id": "mentor.session",
     "name": "Office Hours Possum",
-    "track": "Community and mentoring",
+    "track": "Community",
     "criterion": "One completed mentor session with a distinct mentee",
     "mode": "reviewed",
     "rule": null,
@@ -352,7 +352,7 @@
   {
     "id": "mentor.repeat",
     "name": "Return of the Possum",
-    "track": "Community and mentoring",
+    "track": "Community",
     "criterion": "Three distinct mentees across at least two months, with two useful-feedback receipts",
     "mode": "reviewed",
     "rule": null,
@@ -366,7 +366,7 @@
   {
     "id": "mentor.successor",
     "name": "Possum Teaching Possums",
-    "track": "Community and mentoring",
+    "track": "Community",
     "criterion": "Two mentees independently deliver accepted help to other people",
     "mode": "reviewed",
     "rule": null,
@@ -632,7 +632,7 @@
   {
     "id": "care.access",
     "name": "Quiet Room Quartermaster",
-    "track": "Community care",
+    "track": "Community",
     "criterion": "One requested accommodation delivered at a held event",
     "mode": "reviewed",
     "rule": null,
@@ -646,7 +646,7 @@
   {
     "id": "care.support",
     "name": "Behind the Curtains",
-    "track": "Community care",
+    "track": "Community",
     "criterion": "One completed, independently attested support or moderation shift",
     "mode": "reviewed",
     "rule": null,
@@ -660,7 +660,7 @@
   {
     "id": "care.teach",
     "name": "The Backup Has a Backup",
-    "track": "Community care",
+    "track": "Community",
     "criterion": "Two trained successors cover separate shifts independently",
     "mode": "reviewed",
     "rule": null,
