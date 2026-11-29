@@ -507,6 +507,12 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "ARTICLES_MODEL_LED_READY_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
       "name": "ARTICLES_MERGE_WORKER_ENABLED",
       "default": "false",
       "owner": "platform",
