@@ -82,8 +82,26 @@ def scope_token(room, epoch, *, repo="", update=None, root="", binding_from=""):
     return sha256("\n".join(parts).encode()).hexdigest()
 
 
-def permitted_scope_tokens(badge):
+def fresh_public_scopes():
+    """Keep explicitly enrolled scopes and require recent independent evidence for dynamic rooms."""
+    from .relay_directory import directory_status
     scopes = active_public_scopes()
+    policy = relay_scopes.policy()
+    if not policy:
+        return scopes
+    fresh = timezone.now() - timedelta(hours=26)
+    manual = {room: scope for room, scope in scopes.items() if not scope[0].get("attestation_id")}
+    if directory_status(fresh) != "ready":
+        return manual
+    healthy = set(relay_scopes.BadgePublicRoomScope.objects.filter(
+        community=community_id(), provider=relay_scopes.NATIVE, workspace=policy[0],
+        withdrawn_at__isnull=True, covered_through__gte=fresh,
+    ).exclude(room_id="").values_list("room_id", flat=True))
+    return {room: scope for room, scope in scopes.items() if room in manual or room in healthy}
+
+
+def permitted_scope_tokens(badge, *, fresh=False):
+    scopes = fresh_public_scopes() if fresh else active_public_scopes()
     updates = set()
     if badge == "chat.pulse":
         from startup_updates.models import MonthlyUpdateDraft
@@ -581,12 +599,42 @@ def _refresh(raw, fact):
 
 
 
-def public_room_posts():
+def native_qualifying(badge):
+    """New grants require current scope and freshly verified dynamic source authority."""
+    return VolunteerSourceReceipt.objects.filter(community=community_id(), origin=QUALIFIED, kind=badge,
+        status="recorded", source__scope_token__in=permitted_scope_tokens(badge, fresh=True))
+
+
+def native_retained(badge):
+    """Existing holdings survive missing coverage. Only affirmative invalidation can revoke."""
+    rows = VolunteerSourceReceipt.objects.filter(community=community_id(), origin=QUALIFIED, kind=badge, status="recorded")
+    if badge == "chat.pulse":
+        from startup_updates.models import MonthlyUpdateDraft
+        from django.db.models.fields.json import KeyTextTransform
+        from django.db.models.functions import Cast
+        from django.db.models import BigIntegerField
+        updates = MonthlyUpdateDraft.objects.filter(published_at__isnull=False, audience_visibility=["public"])
+        rows = rows.annotate(public_update_id=Cast(KeyTextTransform("update_id","source"),BigIntegerField())).filter(
+            public_update_id__in=updates.values("pk"))
+    known = list(public_scopes())
+    return rows.filter(Q(source__scope_token__in=permitted_scope_tokens(badge)) | ~Q(source__channel_id__in=known))
+
+
+def retry_recently_restored_rooms(rooms):
+    """Requeue earlier rows a mixed-provider live cursor could have passed during an outage."""
+    if rooms:
+        VolunteerSourceReceipt.objects.filter(
+            Q(origin=QUALIFIED) | Q(origin__startswith=f"{RAW}:"), community=community_id(),status="recorded",
+            source__channel_id__in=rooms).update(updated_at=timezone.now())
+
+
+def public_room_posts(*, fresh=True):
     """Canonical member public post dates from independently active native room epochs."""
     rows = VolunteerSourceReceipt.objects.filter(community=community_id(), status="recorded",
         kind__in=("post","reply","forum_post","forum_comment"), actor__is_active=True)
     selected = Q(pk__in=[])
-    for room, (_, epoch) in active_public_scopes().items():
+    scopes = fresh_public_scopes() if fresh else active_public_scopes()
+    for room, (_, epoch) in scopes.items():
         selected |= Q(origin=f"{RAW}:{room}", source__epoch=epoch.isoformat())
     return rows.filter(selected)
 

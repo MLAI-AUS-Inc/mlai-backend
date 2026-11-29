@@ -108,10 +108,16 @@ def accept_directory(payload):
         if (tracker.state.get("count"), tracker.state.get("set_digest")) != (count, digest):
             raise VolunteerError("directory_conflict", 409)
         return "exists"
+    fresh = timezone.now() - timedelta(hours=26)
+    restoring = through >= fresh and directory_status(fresh) != "ready"
     tracker.observed_at, tracker.covered_through, tracker.seen_at = signed, through, timezone.now()
     tracker.binding = {"relay_pubkey": ev["pubkey"]}
     tracker.state = {"count": count, "set_digest": digest, "attestation": ev}
     tracker.save(
         update_fields=("observed_at", "covered_through", "seen_at", "binding", "state", "updated_at")
     )
+    if restoring:
+        from .relay_facts import active_public_scopes, retry_recently_restored_rooms
+
+        retry_recently_restored_rooms(list(active_public_scopes()))
     return "recorded"

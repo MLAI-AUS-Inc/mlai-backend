@@ -252,7 +252,38 @@ def attest(payload):
     previous_through = row.covered_through if row and old == binding else None
     changed = old != binding
     if changed:
-        from ..models import BadgeRuleState
+        from ..models import BadgeRuleState, VolunteerSourceReceipt
+        from .relay_facts import QUALIFIED
+
+        def specialized_tokens(binding):
+            if not binding:
+                return set()
+            prior_epoch = binding["public_from"]
+            tokens = {
+                scope_token(room, prior_epoch, repo=coord, binding_from=date)
+                for coord, date in binding.get("repo_from", {}).items()
+            }
+            if binding.get("update_root"):
+                tokens.add(
+                    scope_token(
+                        room,
+                        prior_epoch,
+                        update=binding["update_id"],
+                        root=binding["update_root"],
+                        binding_from=binding["update_from"],
+                    )
+                )
+            return tokens
+
+        retired = specialized_tokens(old) - specialized_tokens(binding)
+        if retired:
+            VolunteerSourceReceipt.objects.filter(
+                community=community_id(),
+                origin=QUALIFIED,
+                status="recorded",
+                source__channel_id=room,
+                source__scope_token__in=retired,
+            ).update(status="withdrawn", updated_at=timezone.now())
 
         BadgeRuleState.objects.filter(community=community_id(), rule_id=f"relay.health.{room}").update(
             cursor_at=None
@@ -280,17 +311,25 @@ def attest(payload):
 
 def record_frontier(room, epoch, through):
     active = policy()
-    if active:
-        BadgePublicRoomScope.objects.filter(
-            community=community_id(),
-            provider=NATIVE,
-            workspace=active[0],
-            room_id=room,
-            public_from=epoch,
-            withdrawn_at__isnull=True,
-        ).filter(Q(covered_through__isnull=True) | Q(covered_through__lt=through)).update(
-            covered_through=through
-        )
+    if not active:
+        return
+    rows = BadgePublicRoomScope.objects.filter(
+        community=community_id(),
+        provider=NATIVE,
+        workspace=active[0],
+        room_id=room,
+        public_from=epoch,
+        withdrawn_at__isnull=True,
+    )
+    current = rows.values("covered_through").first()
+    if not current or (current["covered_through"] and current["covered_through"] >= through):
+        return
+    rows.update(covered_through=through)
+    fresh = timezone.now() - timedelta(hours=26)
+    if through >= fresh and (not current["covered_through"] or current["covered_through"] < fresh):
+        from .relay_facts import retry_recently_restored_rooms
+
+        retry_recently_restored_rooms([room])
 
 
 def record_withdrawal(room, when):

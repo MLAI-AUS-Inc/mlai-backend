@@ -231,7 +231,7 @@ class NativeScopeTest(TestCase):
             {("chat.channel", people[0].pk), ("chat.canvas", people[0].pk)},
         )
         self.assertEqual(
-            set(relay_facts.public_room_posts().values_list("actor_id", flat=True)),
+            set(relay_facts.public_room_posts(fresh=False).values_list("actor_id", flat=True)),
             {m.pk for m in people[1:4]},
         )
         self.post(
@@ -403,3 +403,51 @@ class NativeScopeTest(TestCase):
                 ),
                 (1, 1, 1, "unobserved"),
             )
+
+    def test_missing_directory_or_unavailable_room_pauses_new_awards_and_preserves_existing_holdings(self):
+        from community_chat.tests.badge_rule_support import make_user
+        from community_chat.volunteer.models import VolunteerSourceReceipt
+
+        first = self.envelope()
+        self.post(first, "recorded")
+        member = make_user()
+        token = relay_facts.scope_token(self.room, self.epoch.isoformat())
+        row = VolunteerSourceReceipt.objects.create(
+            community=COMMUNITY,
+            actor=member,
+            origin=relay_facts.QUALIFIED,
+            status="recorded",
+            kind="chat.thread",
+            occurred_at=self.epoch,
+            source_key="synthetic-native-qualification",
+            source={"channel_id": self.room, "epoch": self.epoch.isoformat(), "scope_token": token},
+        )
+        VolunteerSourceReceipt.objects.filter(pk=row.pk).update(updated_at=self.epoch)
+        self.assertFalse(relay_facts.native_qualifying("chat.thread").exists())
+        self.assertTrue(relay_facts.native_retained("chat.thread").exists())
+        sample = self.directory([(self.room, self.epoch, "stream", first["attestation"]["id"])])
+        self.post(sample, "recorded", self.endpoint.replace("scopes", "directory"))
+        self.assertFalse(relay_facts.native_qualifying("chat.thread").exists())
+        self.post(
+            {
+                "community": COMMUNITY,
+                "channel_id": self.room,
+                "channel_type": "stream",
+                "public_from": self.epoch.isoformat(),
+                "caught_up_through": self.now.isoformat(),
+            },
+            "recorded",
+            HEALTH,
+        )
+        self.assertTrue(relay_facts.native_qualifying("chat.thread").exists())
+        row.refresh_from_db()
+        self.assertGreater(row.updated_at, self.epoch)
+        with override_settings(COMMUNITY_CHAT_BADGE_RELAY_DISCOVERY_FROM=""):
+            self.assertFalse(relay_facts.native_qualifying("chat.thread").exists())
+            self.assertTrue(relay_facts.native_retained("chat.thread").exists())
+        self.post(
+            {"community": COMMUNITY, "channel_id": self.room, "withdrawn_at": self.now.isoformat()},
+            "withdrawn",
+            WITHDRAW,
+        )
+        self.assertFalse(relay_facts.native_retained("chat.thread").exists())

@@ -773,6 +773,10 @@ jobs:
           community_chat.tests.test_badge_rule_events_health_hack_diagnosis \
           community_chat.tests.test_badge_rule_founder_startup_details_confirmed \
           community_chat.tests.test_badge_relay_facts \
+          community_chat.tests.test_badge_native_scopes \
+          community_chat.tests.test_badge_slack_public_scopes \
+          community_chat.tests.test_badge_slack_scheduled_awards \
+          community_chat.tests.test_badge_public_activity \
           community_chat.tests.test_badge_auto_plus_capture \
           community_chat.tests.test_badge_member_api \
           community_chat.tests.test_badge_nominations \
