@@ -116,6 +116,7 @@ from .usage_views import (
 
 
 urlpatterns = [
+    path("", include("community_chat.mentoring_introduction_urls")),
     *[
         path(f"account/email-change/{action}/", EmailChangeView.as_view(action=action),
              name=f"community_chat_email_change_{action.replace('-', '_')}")

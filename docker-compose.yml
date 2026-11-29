@@ -12,6 +12,26 @@ x-logging: &default-logging
     max-file: "5"
 
 services:
+  mentor-intro-worker:
+    profiles: [mentor-introductions]
+    build:
+      context: .
+      target: mentor-media
+    image: mlai-backend-mentor-media
+    env_file: [.env]
+    environment:
+      RUN_MIGRATIONS_ON_START: "0"
+    command: ["python", "manage.py", "process_mentor_introductions"]
+    logging: *default-logging
+    cpus: 2
+    mem_limit: 1536m
+    pids_limit: 96
+    tmpfs: ["/tmp:size=512m,mode=1777"]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    restart: unless-stopped
+    depends_on: [db]
+
   managed-channel-worker:
     profiles: [managed-channels]
     image: mlai-backend-web
