@@ -148,7 +148,7 @@ def slack_feed_status(badge, until):
     tracker = scopes().filter(room_id="").first()
     if not tracker or not tracker.covered_through:
         return "unconfigured"
-    if tracker.covered_through < timezone.now() - timedelta(hours=26):
+    if tracker.covered_through < max(until, timezone.now() - timedelta(hours=26)):
         return "waiting"
     rooms = (
         scopes()

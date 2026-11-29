@@ -411,6 +411,11 @@ class PublicSlackBadgeTests(TestCase):
         for badge in ("chat.thread", "chat.channel", "community.regular"):
             self.assertEqual(f.slack_feed_status(badge, until), "ready")
         self.assertEqual(f.slack_feed_status("chat.huddle", until), "disabled")
+        f.scopes().filter(pk=directory.pk).update(
+            covered_through=until - timedelta(microseconds=1)
+        )
+        self.assertEqual(f.slack_feed_status("chat.thread", until), "waiting")
+        f.scopes().filter(pk=directory.pk).update(covered_through=until)
         sync._observe(self.obj("COTHER", is_member=False), self.now, self.now)
         f.scopes().filter(room_id="COTHER").update(public_from=older)
         self.assertEqual(f.slack_feed_status("community.regular", until), "waiting")

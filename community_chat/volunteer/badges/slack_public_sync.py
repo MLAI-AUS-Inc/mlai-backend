@@ -30,13 +30,20 @@ def _bot(client):
     team = facts.workspace()
     if not token or not team or not getattr(settings, "MESSAGE_SYNC_SLACK_APP_ID", ""):
         return False
-    key = "badge-slack-auth:" + sha256((team + "\0" + token).encode()).hexdigest()
+    expected = getattr(settings, "SLACK_BRIDGE_BOT_USER_ID", "")
+    key = (
+        "badge-slack-auth:"
+        + sha256(
+            "\0".join(
+                (team, expected or "", settings.MESSAGE_SYNC_SLACK_APP_ID, token)
+            ).encode()
+        ).hexdigest()
+    )
     if cache.get(key) is True:
         return True
     who = client.auth_test()
     if who.get("ok") is not True or who.get("team_id") != team or not who.get("bot_id"):
         return False
-    expected = getattr(settings, "SLACK_BRIDGE_BOT_USER_ID", "")
     if expected and who.get("user_id") != expected:
         return False
     cache.set(key, True, timeout=600)
