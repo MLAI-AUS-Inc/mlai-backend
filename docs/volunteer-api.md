@@ -443,7 +443,7 @@ unknown badge periods are nullable. Emerging-leader entries require two
 different awards in the qualifying order within 90 calendar days.
 
 Co-working figures read `CoworkingBooking` on the booked-for date, using Roo's
-active `booked` status and including Office Manager reservations. Each person
+active `booked` status and including historical free-day bookings. Each person
 can contribute once per day. The overview uses the monthly chart's calendar
 range, and Locations uses the selected region and rolling window. A member's
 declared base supplies their region. The booking location is irrelevant to

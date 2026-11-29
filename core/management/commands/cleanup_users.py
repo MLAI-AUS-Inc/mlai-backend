@@ -420,14 +420,12 @@ class Command(BaseCommand):
         self._assert_no_external_identity_state(source)
         invalidate_unused_slack_founder_link_requests(source, target)
 
-        # Validate and move durable booking/Office Manager ownership before
-        # touching balances or identity fields. Any ambiguity aborts this
-        # entire account merge instead of cascading away an active owner.
-        moved_bookings, moved_assignments = (
-            CoworkingService.transfer_user_ownership_for_merge(
-                source=source,
-                target=target,
-            )
+        # Validate and move durable booking ownership before touching
+        # balances or identity fields. Any ambiguity aborts this entire
+        # account merge instead of cascading away an active owner.
+        moved_bookings = CoworkingService.transfer_user_ownership_for_merge(
+            source=source,
+            target=target,
         )
 
         # 1. Update Basic Info on Target
@@ -500,11 +498,8 @@ class Command(BaseCommand):
         count = TaskSubmission.objects.filter(user=source).update(user=target)
         self.stdout.write(f"  moved {count} TaskSubmissions")
         
-        # 4. Coworking and Office Manager ownership moved together above.
+        # 4. Coworking ownership moved above.
         self.stdout.write(f"  moved {moved_bookings} CoworkingBookings")
-        self.stdout.write(
-            f"  moved {moved_assignments} OfficeManagerAssignments"
-        )
         
         # 5. Rewards
         count = RewardRedemption.objects.filter(user=source).update(user=target)

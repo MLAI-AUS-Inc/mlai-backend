@@ -18,9 +18,6 @@ from roo.models import (
     Ledger,
     MeetingRoom,
     MeetingRoomBooking,
-    OfficeManagerAssignment,
-    OfficeManagerClaimAttempt,
-    OfficeManagerDay,
     PointsAccount,
     PointsAdmin,
 )
@@ -159,48 +156,6 @@ class MergePairTests(TestCase):
 
         self.target.refresh_from_db()
         self.assertEqual(self.target.slack_id, "UTARGET")
-
-    def test_different_slack_identity_merge_refuses_office_manager_history(self):
-        booking_date = date(2026, 9, 3)
-        booking = CoworkingBooking.objects.create(
-            user=self.source,
-            date=booking_date,
-            points_cost=0,
-            booking_source="office_manager",
-        )
-        day = OfficeManagerDay.objects.create(
-            date=booking_date,
-            status="claimed",
-            slack_channel_id="CCOWORK",
-            claim_cutoff_at=timezone.now() + timedelta(hours=1),
-        )
-        assignment = OfficeManagerAssignment.objects.create(
-            day=day,
-            user=self.source,
-            booking=booking,
-        )
-        attempt = OfficeManagerClaimAttempt.objects.create(
-            attempt_id=uuid4(),
-            slack_user_id="USOURCE",
-            booking_date=booking_date,
-            outcome="claimed",
-            assignment=assignment,
-        )
-
-        with self.assertRaisesMessage(
-            ValueError,
-            "Cannot merge different Slack identities",
-        ):
-            self.run_merge("--commit")
-
-        self.source.refresh_from_db()
-        booking.refresh_from_db()
-        assignment.refresh_from_db()
-        attempt.refresh_from_db()
-        self.assertEqual(self.source.slack_id, "USOURCE")
-        self.assertEqual(booking.user_id, self.source.pk)
-        self.assertEqual(assignment.user_id, self.source.pk)
-        self.assertEqual(attempt.slack_user_id, "USOURCE")
 
     def test_commit_refuses_unhandled_cascade_relation_without_partial_merge(self):
         room = MeetingRoom.objects.create(slug="merge-guard", name="Merge Guard")

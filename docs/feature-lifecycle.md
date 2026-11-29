@@ -21,7 +21,7 @@ has not been measured. No row in this register authorises data deletion.
 | Watt and generic hackathons | hackathons, generic_hackathons | Preserve the previous keep decision; Watt engine shares dependency installation | Review event ownership and archived event retention |
 | Studio | mlai_studio | Recruitment and project website forms consume intake | Keep current consumer contract |
 | Victor AI intake/reporting | victor_ai | Retired by user request on 12 October 2026; historical models/admin remain | Release consumer retirement before backend endpoint removal; decide retention separately |
-| Office Manager | roo | Pilot runtime, scheduling and new-claim APIs retired; historical financial compatibility retained | Preserve ledger/provenance and migration history |
+| Office Manager | roo | Removed: runtime retired 12 October 2026, remaining code removed 29 November 2026. Historical bookings, ledger rows and migrations stay; cancelling an old booking returns 409 `historical_booking`. The six tables stay read-only until an operator runs `archive_office_manager_history` in production and records the artefact's SHA-256 on the approved table-removal migration | Archive, then drop the tables (separate migration approval) |
 | Contacts store and event email | crm | Added 23 October 2026: Luma guest sync runner (off by default), backfill and CSV import commands; holds contact PII and consent evidence; retention undecided | Approve the initial migration; decide retention and erasure handling before the API phase |
 | Committee weekly remuneration | roo | Automatic payout service/command retired; committee authorization remains | Preserve historical ledger entries |
 

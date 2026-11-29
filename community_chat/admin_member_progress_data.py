@@ -320,7 +320,7 @@ def _assign_attendance(owners, scope, start, now):
 
 
 def coworking_activities(owners, rows):
-    """Project active booking person-days, including Office Manager places."""
+    """Project active booking person-days, including historical free ones."""
     seen = set()
     for row in rows:
         uid, day = row

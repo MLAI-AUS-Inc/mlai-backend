@@ -533,7 +533,6 @@ jobs:
           roo.tests_cybertest_checkout \
           roo.tests_cybertest_company_binding \
           roo.tests_cybertest_phases \
-          roo.tests_legacy_office_manager \
           tests.test_periodic_command \
           tests.test_retired_runtime_packaging \
           roo.tests_api.TaskViewSetTests \
@@ -956,8 +955,8 @@ jobs:
         python manage.py migrate --noinput
         python manage.py check_org_memory_search --require-vector --require-installed
         python manage.py test \
-          roo.tests_office_manager_provenance \
-          roo.tests_office_manager_migration \
+          roo.tests_roo_provenance_commands \
+          roo.tests_scheduler_heartbeat_migration \
           core.tests_user_merge \
           core.tests_slack_founder_links.SlackFounderLinkConcurrencyTests \
           org_memory.tests.test_search_postgres \
