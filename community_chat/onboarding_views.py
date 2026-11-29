@@ -67,7 +67,10 @@ class MemberOnboardingSerializer(serializers.Serializer):
         elif any(key in attrs for key in JOIN_ONLY_FIELDS):
             raise serializers.ValidationError("Unknown onboarding fields.")
         for key in ("first_name", "last_name"):
-            if attrs["step"] == "basics" and not attrs.get(key, "").strip():
+            # With one-step join enabled the locked account/profile check decides
+            # whether an existing member may renew with a blank surname.
+            required_here = key == "first_name" or not one_step_join_enabled()
+            if attrs["step"] == "basics" and required_here and not attrs.get(key, "").strip():
                 raise serializers.ValidationError({key: "Enter your first name." if key == "first_name" else "Enter your surname."})
             if any(unicodedata.category(char) in {"Cc", "Cs"} for char in attrs.get(key, "")):
                 raise serializers.ValidationError({key: "Remove control characters from your name."})

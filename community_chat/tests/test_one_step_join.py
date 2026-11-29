@@ -129,6 +129,19 @@ class OneStepJoinTests(_JoinTestCase):
         self.assertTrue(response.data["onboarding"]["basics_complete"])
         self.assertEqual(self.complete().status_code, 200)
 
+    def test_existing_single_name_member_can_renew_their_own_terms(self):
+        self.assertEqual(self.join(first_name="Priya", last_name="", intent="learn").status_code, 200)
+        with self.settings(COMMUNITY_CHAT_MEMBERSHIP_POLICY_VERSION="test-v2"):
+            renewal = {"first_name": "Priya", "last_name": "", "policy_version": "test-v2"}
+            self.assertFalse(self.client.get(self.url).data["onboarding"]["basics_complete"])
+            self.assertEqual(self.basics(**{**renewal, "first_name": "Other"}).status_code, 400)
+            self.assertEqual(self.basics(**{**renewal, "accept_rules": False}).status_code, 400)
+            self.assertEqual(self.basics(**{**renewal, "policy_version": "test-v1"}).status_code, 400)
+            result = self.basics(**renewal)
+            self.assertEqual(result.status_code, 200, result.data)
+            self.assertTrue(result.data["onboarding"]["basics_complete"])
+            self.assertEqual(CommunityMemberProfile.objects.get(user=self.user).policy_version, "test-v2")
+
     def test_two_step_basics_still_needs_a_surname(self):
         for changes in ({"last_name": ""}, {"last_name": "   "}):
             with self.subTest(changes=changes):
