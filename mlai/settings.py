@@ -593,6 +593,12 @@ REST_FRAMEWORK = {
 # only the public relay/client URLs are returned to browsers.
 COMMUNITY_CHAT_RELAY_URL = os.getenv('COMMUNITY_CHAT_RELAY_URL', 'wss://chat.mlai.au')
 COMMUNITY_CHAT_ROLE_SERVICE_TOKEN = os.getenv('COMMUNITY_CHAT_ROLE_SERVICE_TOKEN', '')
+# Native MLAI Chat boost posts: the relay asks the backend to charge each
+# top-level post in the boost room before storing it (roo/native_boost.py).
+# The service token is debit-capable and must differ from the role token.
+COMMUNITY_CHAT_BOOST_SERVICE_TOKEN = os.getenv('COMMUNITY_CHAT_BOOST_SERVICE_TOKEN', '')
+COMMUNITY_CHAT_NATIVE_BOOST_ADMISSIONS_ENABLED = _env_is_true('COMMUNITY_CHAT_NATIVE_BOOST_ADMISSIONS_ENABLED', False)
+COMMUNITY_CHAT_BOOST_CHANNEL_ID = os.getenv('COMMUNITY_CHAT_BOOST_CHANNEL_ID', '1d9af6d1-0b19-5bc1-9246-c85110cf5c8d')
 # Volunteer is a separate, read-first rollout. No UI preference enables awards.
 COMMUNITY_CHAT_VOLUNTEER_ENABLED = _env_is_true('COMMUNITY_CHAT_VOLUNTEER_ENABLED', True)
 COMMUNITY_CHAT_VOLUNTEER_RECOGNITION_ENABLED = _env_is_true('COMMUNITY_CHAT_VOLUNTEER_RECOGNITION_ENABLED', False)

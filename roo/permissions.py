@@ -4,8 +4,10 @@ Provides authorization checks for points system operations.
 """
 from typing import Optional
 from functools import wraps
+import hmac
 import re
 from django.conf import settings
+from rest_framework.permissions import BasePermission
 from .models import PointsAdmin
 
 
@@ -232,3 +234,20 @@ class InsufficientBalanceError(Exception):
 class IdempotencyConflictError(Exception):
     """Raised when a transaction key is reused for a different operation."""
     pass
+
+
+class HasChatBoostServiceToken(BasePermission):
+    """The Chat relay's dedicated, debit-capable boost charge credential.
+
+    It is never an account token. A token shorter than 32 bytes, or one equal
+    to the read-only relay role token, is refused, so the role credential can
+    never charge a member.
+    """
+
+    def has_permission(self, request, view):
+        expected = getattr(settings, "COMMUNITY_CHAT_BOOST_SERVICE_TOKEN", "")
+        role = getattr(settings, "COMMUNITY_CHAT_ROLE_SERVICE_TOKEN", "")
+        if len(expected.encode()) < 32 or hmac.compare_digest(expected.encode(), role.encode()):
+            return False
+        actual = request.headers.get("Authorization", "")
+        return hmac.compare_digest(actual.encode(), f"Bearer {expected}".encode())

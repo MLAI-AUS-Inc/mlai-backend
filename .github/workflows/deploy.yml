@@ -1326,6 +1326,7 @@ jobs:
           roo.tests_api \
           roo.tests_manual_awards \
           roo.tests_boost_post_admission \
+          roo.tests_native_boost_admission \
           roo.tests_coding_migration \
           roo.tests_committee_candidates \
           roo.tests_committee_sync \

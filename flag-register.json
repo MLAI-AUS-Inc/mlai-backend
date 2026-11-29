@@ -989,6 +989,12 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "COMMUNITY_CHAT_NATIVE_BOOST_ADMISSIONS_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-05-31"
+    },
+    {
       "name": "COMMUNITY_CHAT_ONE_STEP_JOIN_ENABLED",
       "default": "false",
       "owner": "platform",

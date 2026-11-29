@@ -37,6 +37,11 @@ from .services import (
     BoostPostAdmissionService, BoostPostPayloadConflictError, InvalidBoostPostError,
     TaskService, RewardsService, record_volunteer_credit,
 )
+from .native_boost import (
+    NATIVE_MIRROR_PENDING_WINDOW,
+    NATIVE_MIRROR_RETRY_AFTER_SECONDS,
+    NativeMirrorPendingError,
+)
 from .coworking_snapshot import build_booking_snapshot
 from .coding import roo_decimal_string
 from .permissions import (
@@ -1572,6 +1577,14 @@ class BoostPostAdmissionView(APIView):
             'new_balance': admission.new_balance,
             'ledger_entry_id': admission.ledger_entry_id,
             'message': admission.rejection_message,
+            # Charged when it was posted natively in MLAI Chat, not on Slack.
+            'native_origin': bool(
+                getattr(admission, 'native_origin', False)
+                or (
+                    admission.ledger_entry_id
+                    and (admission.ledger_entry.reference_id or '').startswith('native:')
+                )
+            ),
         }
 
     def post(self, request):
@@ -1631,6 +1644,19 @@ class BoostPostAdmissionView(APIView):
                 },
                 status=status.HTTP_409_CONFLICT,
             )
+        except NativeMirrorPendingError:
+            response = Response(
+                {
+                    'status': 'processing',
+                    'code': 'native_mirror_pending',
+                    'message': 'Native MLAI Chat mirror is still being linked',
+                    'retry_after_seconds': NATIVE_MIRROR_RETRY_AFTER_SECONDS,
+                    'retry_window_seconds': int(NATIVE_MIRROR_PENDING_WINDOW.total_seconds()),
+                },
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+            response['Retry-After'] = str(NATIVE_MIRROR_RETRY_AFTER_SECONDS)
+            return response
 
         data = self._response(admission)
         data['idempotent_replay'] = not created

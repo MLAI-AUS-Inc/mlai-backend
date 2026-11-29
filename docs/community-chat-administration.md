@@ -102,6 +102,42 @@ Its scope is only the new Moderator table; it changes no existing admin records.
 Production migration/application and deployment still require explicit approval
 under AGENTS.md. No production migration or rollout was performed.
 
+## Native boost charges (relay only)
+
+The relay can charge a native top-level post in #boost-my-startup before it
+stores it, the same way Roo charges a Slack post: 8 Roo, or 4 with a ready
+monthly update, with no admin or owner exemption. Both endpoints live under
+`/api/v1/points/` and need `Bearer COMMUNITY_CHAT_BOOST_SERVICE_TOKEN`, a
+debit-capable secret of at least 32 bytes that must differ from
+`COMMUNITY_CHAT_ROLE_SERVICE_TOKEN`. Post to the exact paths, with the
+trailing slash; a POST without it is not redirected.
+
+- `POST boost-posts/native-admissions/`: body `{"event_id", "public_key",
+  "channel_id", "relay_url", "dry_run"}`. `channel_id` must equal
+  `COMMUNITY_CHAT_BOOST_CHANNEL_ID`. Answers: 201 `approved` (200 on a replay
+  of the same event, which is charged once), 200 `disabled` while
+  `COMMUNITY_CHAT_NATIVE_BOOST_ADMISSIONS_ENABLED` is off (the default), 402
+  `insufficient_points` with the Slack message text, 404 `member_unlinked`, 409
+  `refunded`, `voided` or `idempotency_conflict`, 400 `invalid_post`.
+  `dry_run: true` writes nothing. Every answer echoes `event_id` and
+  `relay_url` and is `Cache-Control: no-store`.
+- `POST boost-posts/native-admissions/refund/`: body `{"event_id",
+  "public_key", "reason"}` with reason `store_failed` or `charge_uncertain`.
+  Answers 200 `refunded`, `already_refunded` or `no_charge`. It locks the
+  member before looking for the charge. With no charge it leaves a 24-hour
+  tombstone, so a charge still in flight is answered `voided`.
+
+The charge is a `TOOLS` ledger row keyed `boost_post:native:<community>:<event>`
+with reference `native:<event>`. When the bridge mirrors a charged native post
+to Slack under the member's own token, Roo's Slack admission is approved
+against that charge with `native_origin: true` and no second debit. It does
+this only when such an unrefunded charge exists; otherwise the Slack charge is
+unchanged. While a charged post's Slack link is not written yet, the Slack
+admission answers 503 `native_mirror_pending` with `retry_after_seconds` (15)
+and `retry_window_seconds` (900) and stores nothing. Roo must keep retrying that
+code for the whole window; its default boost retry budget (about 75 seconds)
+is shorter.
+
 ## Account-wide bans (locally validated, 2026-09-22)
 
 The approved `core.0069_account_ban` creates a retained `AccountBan` record with
