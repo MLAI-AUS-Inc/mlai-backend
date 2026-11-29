@@ -160,9 +160,10 @@ require `MLAI_MCP_NATIVE_AGENTS_ENABLED`, `AGENT_RUNTIME_ENABLED`,
 `AGENT_RUNTIME_NATIVE_ENABLED`, `AGENT_RUNTIME_NATIVE_REPLIES_ENABLED` and
 `AGENT_RUNTIME_MCP_EVENTS_ENABLED`.
 
-Configure one trusted public channel in `AGENT_RUNTIME_NATIVE_COMMUNITIES`, a
-dedicated service signer/registry credential, and the real provider setup URL
-in `AGENT_RUNTIME_DOT_SETUP_URL`. A blank setup URL remains unavailable. In
+Configure one or two trusted public channels in a single community in
+`AGENT_RUNTIME_NATIVE_COMMUNITIES`, a dedicated service signer/registry
+credential, and the real provider setup URL in `AGENT_RUNTIME_DOT_SETUP_URL`.
+A blank setup URL remains unavailable. In
 unified mode the signed enrollment audience defaults to the configured existing
 `/mcp/mlai` audience. The standalone configured-client gate remains unchanged
 when unified mode is disabled. Human setup and private relay classification are
@@ -173,8 +174,9 @@ worker drives profile provisioning, mention admission and bounded delivery.
 The optional Compose `native-agent-worker` runs only when the native gate is
 selected by deployment and participates in writer pausing and rollback. Both
 GitHub Actions configuration and host stdin upserts validate the dedicated
-native credentials and a single pilot community/channel. Secret values travel
-through SSH stdin, never command arguments or log output. Disabling the pilot
+native credentials, a single pilot community, and distinct channel UUIDs.
+Each Dot enrolls against one channel and retains its own consent and thread
+permissions. Secret values travel through SSH stdin. Disabling the pilot
 stops and removes its optional worker.
 
 The first live audit found that native human channel creation also needs the

@@ -77,12 +77,17 @@ def validate_single(key, value):
                 raise ValueError()
             for community, config in communities.items():
                 if (not canonical_uuid(community) or not isinstance(config, dict)
-                        or set(config) != {"relay_url", "channel_ids"} or not https_url(config["relay_url"], origin=True)
-                        or not isinstance(config["channel_ids"], list) or len(config["channel_ids"]) != 1
-                        or not canonical_uuid(config["channel_ids"][0])):
+                        or set(config) != {"relay_url", "channel_ids"} or not https_url(config["relay_url"], origin=True)):
+                    raise ValueError()
+                channels = config["channel_ids"]
+                if (not isinstance(channels, list) or not 1 <= len(channels) <= 2
+                        or not all(canonical_uuid(channel) for channel in channels)
+                        or len(set(channels)) != len(channels)):
                     raise ValueError()
         except (ValueError, TypeError, KeyError, AttributeError) as exc:
-            raise ValueError("The native pilot requires one canonical community, HTTPS relay and public channel") from exc
+            raise ValueError(
+                "The native pilot requires one canonical community, one HTTPS relay and one or two distinct public channel IDs"
+            ) from exc
     elif key == "AGENT_RUNTIME_NATIVE_SERVICE_PRIVATE_KEY":
         if not re.fullmatch("[0-9a-f]{64}", value) or not 0 < int(value, 16) < ORDER:
             raise ValueError(f"{key} requires a dedicated valid secp256k1 private key")
@@ -134,7 +139,7 @@ def validate(environment, *, check_provider=False):
         if not environment.get(key):
             raise ValueError(f"The enabled native pilot requires {key}")
     if not json.loads(environment["AGENT_RUNTIME_NATIVE_COMMUNITIES"]):
-        raise ValueError("The enabled native pilot requires its single approved public channel")
+        raise ValueError("The enabled native pilot requires an approved public channel")
     role = environment["COMMUNITY_CHAT_ROLE_SERVICE_TOKEN"]
     if role in {environment["AGENT_RUNTIME_NATIVE_REGISTRY_KEY"], environment["AGENT_RUNTIME_NATIVE_SERVICE_PRIVATE_KEY"],
             *(environment.get(key) for key in ("ROO_API_KEY", "INTERNAL_API_KEY", "COMMUNITY_CHAT_ADAPTER_TOKEN"))}:
