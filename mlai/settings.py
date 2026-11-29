@@ -631,6 +631,10 @@ COMMUNITY_CHAT_BADGES_AUTO_PLUS_ENABLED = _env_is_true('COMMUNITY_CHAT_BADGES_AU
 COMMUNITY_CHAT_BADGES_MEMBER_API_ENABLED = _env_is_true('COMMUNITY_CHAT_BADGES_MEMBER_API_ENABLED', False)
 # Committee nominations for Confirm badges from Roo (B14).
 COMMUNITY_CHAT_BADGES_NOMINATIONS_ENABLED = _env_is_true('COMMUNITY_CHAT_BADGES_NOMINATIONS_ENABLED', False)
+# Signed Approve and Skip buttons in the daily badge report, decided through Roo (B13).
+# Off unless the secret (shared with Roo, at least 32 characters) is also set.
+COMMUNITY_CHAT_BADGES_SLACK_DECISIONS_ENABLED = _env_is_true('COMMUNITY_CHAT_BADGES_SLACK_DECISIONS_ENABLED', False)
+BADGE_ACTION_SIGNING_SECRET = os.getenv('BADGE_ACTION_SIGNING_SECRET', '')
 # Automatic event check-in capture, from this ISO date; the first-event Roo
 # reward is paid from the bridge only from ATTEND_REWARD_ACTIVE_FROM (empty: never).
 COMMUNITY_CHAT_VOLUNTEER_ATTENDANCE_AUTO_SYNC_ENABLED = _env_is_true(

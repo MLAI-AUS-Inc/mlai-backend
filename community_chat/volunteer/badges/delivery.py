@@ -271,9 +271,11 @@ def deliver_one(delivery_id, *, now, dates, client_factory):
     except Exception:  # noqa: BLE001 - nothing was posted; the ledger retries
         return _retry(row.pk, claim, now, attempt, "preflight_unavailable")
 
+    from .actions import signer_for
     from .digest import render_blocks
 
-    text, blocks = render_blocks(run, {"source": fresh.source})
+    # Signed per recipient: a button only works for the person it was sent to.
+    text, blocks = render_blocks(run, {"source": fresh.source}, sign=signer_for(fresh.slack_id))
     digest_sha = hashlib.sha256(json.dumps(blocks, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
     if not _set_state(row.pk, claim, "sending", channel_id=channel[:32], payload_sha256=digest_sha):
         return "claim_replaced"

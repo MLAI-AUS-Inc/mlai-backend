@@ -311,10 +311,30 @@ def _attention_line(payload):
     return "Needs attention: " + " · ".join(_escape(part) for part in parts) if parts else ""
 
 
-def render_blocks(run, recipient=None):
+def _decision_buttons(sign, proposal_id):
+    """Signed Approve and Skip buttons for one proposal, or none when it cannot be signed."""
+    from .actions import APPROVE_ACTION, SKIP_ACTION, BadgeActionTokenError
+
+    try:
+        approve, skip = sign(proposal_id, "approve"), sign(proposal_id, "skip")
+    except (BadgeActionTokenError, TypeError, ValueError):
+        return []
+    return [
+        {"type": "button", "action_id": APPROVE_ACTION, "style": "primary",
+         "text": {"type": "plain_text", "text": "Approve"}, "value": approve},
+        {"type": "button", "action_id": SKIP_ACTION,
+         "text": {"type": "plain_text", "text": "Skip"}, "value": skip},
+    ]
+
+
+def render_blocks(run, recipient=None, sign=None):
     """``(text, blocks)`` for one recipient. ``recipient`` may carry ``source`` (owner, portfolio, opt_in).
 
-    Pure: reads only ``run.payload``. At most ``MAX_BLOCKS`` blocks; names
+    ``sign(proposal_id, decision) -> token``, when given (B13, signed buttons
+    switched on), adds Approve and Skip buttons beside each Review link; without
+    it the report keeps Review links only.
+
+    Pure: reads only ``run.payload`` (and calls ``sign``). At most ``MAX_BLOCKS`` blocks; names
     never carry ``@``; links go to the admin app only.
     """
     payload = run.payload if isinstance(getattr(run, "payload", None), dict) else {}
@@ -362,9 +382,10 @@ def render_blocks(run, recipient=None):
             link = _frontend(f"admin/badges/proposals/{quote(str(row['proposal_id']))}")
             body.append(_section(f"{_person(people, row['user_id'])} · *{_badge_label(row['badge_id'])}* · "
                                  f"nominated by {_escape(row['nominated_by'])}"))
-            body.append({"type": "actions", "elements": [
-                {"type": "button", "text": {"type": "plain_text", "text": "Review"}, "url": link},
-            ]})
+            elements = [{"type": "button", "text": {"type": "plain_text", "text": "Review"}, "url": link}]
+            if sign is not None:
+                elements += _decision_buttons(sign, row["proposal_id"])
+            body.append({"type": "actions", "elements": elements})
         rest = waiting["total"] - min(len(waiting["rows"]), WAITING_CARDS)
         if rest > 0:
             body.append(_context(f"<{_frontend('admin/badges/proposals')}|and {rest} more>"))

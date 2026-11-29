@@ -607,6 +607,26 @@ is stored only as the proposal's admin-only `nomination_note` (Badge proposals
 shows it); the public reason is the catalogue template. The nominator cannot
 decide their own nomination.
 
+**Approve and Skip from the daily report.** With
+`COMMUNITY_CHAT_BADGES_SLACK_DECISIONS_ENABLED` on (off by default) and
+`BADGE_ACTION_SIGNING_SECRET` set (at least 32 characters, shared with Roo),
+each "Waiting for approval" card in the report gets Approve and Skip buttons
+beside Review. Each button value is a token signed for that one recipient's
+Slack id, that proposal and that decision, and lasts 72 hours (format in
+`community_chat/volunteer/badges/actions.py`, kept in step with Roo). Roo
+checks the button, then calls
+`POST /api/v1/community-chat/volunteer/internal/badge-proposals/<proposal id>/decision/`
+with the strict Roo key and `{slack_user_id, decision, token}`. The backend
+checks the token again (it must name this proposal, this decision and the
+person who clicked), resolves the clicker to an active account the same way
+as nominations, and then makes the same checks as Badge proposals in the admin
+app: an MLAI admin role, and neither the member nor the nominator. Answers:
+200 `{outcome: "awarded" | "skipped"}` (repeating the same decision changes
+nothing), or `{error}`: `invalid_token`, `expired_token`, `account_not_found`,
+`not_permitted`, `self_approval_forbidden`, `nominator_cannot_approve`,
+`not_found`, `already_decided` (409), `ineligible` (409), `badges_disabled`
+(503). Without the switch the report keeps its Review links only.
+
 **Daily badge report delivery.** Once the report is built, the daily job writes
 one `roo.StaffDigestDelivery` row per recipient (key
 `staff-digest:badges:{user_id}:{local_date}`; `skipped` with

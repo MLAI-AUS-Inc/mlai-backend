@@ -890,6 +890,33 @@ class BadgeNominationView(APIView):
                         status=200 if result.reason == "replay" else 201)
 
 
+class BadgeProposalDecisionView(APIView):
+    """Roo's signed Approve or Skip from the daily report (B13). The strict Roo key only, never a session.
+
+    Roo has already checked the button; this checks it again, then re-checks
+    the clicker's account and role and that they are neither the member nor
+    the nominator, exactly as the admin app does. Refusals use Roo's codes.
+    """
+
+    authentication_classes = ()
+    permission_classes = (HasStrictRooApiKey,)
+    throttle_classes = (CommunityChatScopedThrottle,)
+    community_chat_throttle_scope = "community_chat_home"
+
+    def post(self, request, proposal_id):
+        from community_chat.admin_badges import BadgeAdminError
+
+        from .badges.actions import decide_from_slack
+
+        body = request.data if isinstance(request.data, dict) else {}
+        try:
+            result = decide_from_slack(proposal_id, slack_user_id=body.get("slack_user_id"),
+                                       decision=body.get("decision"), token=body.get("token"))
+        except BadgeAdminError as exc:
+            return Response({"error": exc.code}, status=exc.status)
+        return Response(result)
+
+
 class ReceiptView(APIView):
     """A separate service credential, never accepted as a member session."""
 
