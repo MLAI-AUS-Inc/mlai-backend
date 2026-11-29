@@ -5,6 +5,8 @@
 trailing slash). Both need ``Bearer COMMUNITY_CHAT_BOOST_SERVICE_TOKEN``.
 """
 
+from urllib.parse import urlparse
+
 from django.conf import settings
 from rest_framework import status
 from rest_framework.response import Response
@@ -44,9 +46,26 @@ def _text(request, key):
     return value if isinstance(value, str) else ""
 
 
+def _relay_host(url):
+    try:
+        return urlparse(url).hostname or ""
+    except ValueError:
+        return ""
+
+
 def _relay_mismatch(request):
+    """Whether the relay named a different community host than ours.
+
+    Only the host is compared, as the relay does, so a trailing slash, a path
+    or letter case in ``MLAI_CHAT_BOOST_RELAY_URL`` cannot refuse every post.
+    """
     relay_url = request.data.get("relay_url") if hasattr(request.data, "get") else None
-    return relay_url not in (None, settings.COMMUNITY_CHAT_RELAY_URL)
+    if relay_url is None:
+        return False
+    if not isinstance(relay_url, str):
+        return True
+    expected = _relay_host(settings.COMMUNITY_CHAT_RELAY_URL)
+    return not expected or _relay_host(relay_url) != expected
 
 
 class _RelayBoostView(APIView):

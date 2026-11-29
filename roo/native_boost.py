@@ -33,6 +33,9 @@ REFUND_REASONS = frozenset(("store_failed", "charge_uncertain"))
 # copy is treated as an ordinary Slack post. Roo must keep retrying a
 # ``native_mirror_pending`` answer for at least this long (see the 503 body).
 NATIVE_MIRROR_PENDING_WINDOW = timedelta(minutes=15)
+# A mirror delivery that has not finished after this long is treated as stuck,
+# so one stuck row cannot hold every later Slack post by its poster.
+NATIVE_MIRROR_STALE_DELIVERY_AGE = timedelta(hours=24)
 NATIVE_MIRROR_RETRY_AFTER_SECONDS = 15
 VOID_TOMBSTONE_SECONDS = 86400
 REFUND_DESCRIPTIONS = {
@@ -109,11 +112,19 @@ def native_origin_for_slack_root(*, channel_id: str, root_message_ts: str, poste
     """Return ``(nostr_event_id or None, in_flight)`` for one Slack root.
 
     A ``buzz -> slack`` message link is the evidence that the Slack root is a
-    native Chat post. Before the link exists, a recent unlinked ``create``
-    delivery by this poster whose native event already has a live charge means
-    the mirror is in flight, so the caller must wait instead of charging.
+    native Chat post. Before the link exists, an unlinked ``create`` delivery
+    by this poster (still in progress or retrying, or finished within
+    ``NATIVE_MIRROR_PENDING_WINDOW``) whose native event already has a live
+    charge means the mirror is in flight, so the caller must wait instead of
+    charging.
     """
-    from integrations.models import CommunityBridgeDelivery, CommunityBridgeMessageLink
+    from django.db.models import Q
+
+    from integrations.models import (
+        CommunityBridgeDelivery,
+        CommunityBridgeDeliveryStatus,
+        CommunityBridgeMessageLink,
+    )
     from integrations.services.community_bridge.public_echo import _command_lookup
 
     link = (
@@ -129,6 +140,24 @@ def native_origin_for_slack_root(*, channel_id: str, root_message_ts: str, poste
     )
     if link is not None:
         return link.source_message_id, False
+    # A delivery still in progress counts whatever its age (retries and
+    # deferrals can hold it back for a long time). A finished one counts for
+    # the window after it last changed, not after it was created, so a late
+    # Slack post cannot fall through to a second Slack charge.
+    now = timezone.now()
+    in_progress = Q(
+        status__in=(
+            CommunityBridgeDeliveryStatus.PENDING,
+            CommunityBridgeDeliveryStatus.WAITING_FOR_PARENT,
+            CommunityBridgeDeliveryStatus.PROCESSING,
+            CommunityBridgeDeliveryStatus.FAILED,
+        ),
+        created_at__gte=now - NATIVE_MIRROR_STALE_DELIVERY_AGE,
+    )
+    recently_done = Q(
+        status__in=(CommunityBridgeDeliveryStatus.COMPLETED, CommunityBridgeDeliveryStatus.DEAD),
+        updated_at__gte=now - NATIVE_MIRROR_PENDING_WINDOW,
+    )
     candidates = list(
         CommunityBridgeDelivery.objects.filter(
             source_platform="buzz",
@@ -136,9 +165,10 @@ def native_origin_for_slack_root(*, channel_id: str, root_message_ts: str, poste
             delivery_type="create",
             target_channel_id=channel_id,
             source_parent_message_id="",
-            created_at__gte=timezone.now() - NATIVE_MIRROR_PENDING_WINDOW,
         )
+        .filter(in_progress | recently_done)
         .filter(_command_lookup("actor__slack_user_id", poster_slack_id))
+        .order_by("-id")
         .values_list("source_message_id", flat=True)[:50]
     )
     candidates = [event_id for event_id in candidates if HEX64.fullmatch(event_id or "")]
@@ -162,11 +192,33 @@ def native_origin_for_slack_root(*, channel_id: str, root_message_ts: str, poste
     return None, charged
 
 
+def _refund_lock_candidates(key, public_key):
+    """Return the member ids a refund must lock before its decisive lookup.
+
+    The charge's owner when one exists. Otherwise the verified device's
+    member, or, when the device was unlinked mid-admit, every member that
+    ever held this key, so an admission still running is waited for.
+    """
+    from community_chat.models import CommunityChatDevice
+
+    peek = Ledger.objects.filter(idempotency_key=key).only("user_id").first()
+    if peek is not None:
+        return [peek.user_id]
+    user = _verified_user(public_key)
+    if user is not None:
+        return [user.pk]
+    return sorted(set(CommunityChatDevice.objects.filter(public_key=public_key).values_list("user_id", flat=True)))
+
+
 def _validate_identity(event_id, public_key):
     if not isinstance(event_id, str) or not HEX64.fullmatch(event_id):
         raise InvalidNativeBoostError("event_id is invalid")
     if not isinstance(public_key, str) or not HEX64.fullmatch(public_key):
         raise InvalidNativeBoostError("public_key is invalid")
+
+
+class _VoidedDuringAdmit(Exception):
+    """Rolls back a charge whose event a refund tombstoned meanwhile."""
 
 
 def _verified_user(public_key):
@@ -245,14 +297,22 @@ class NativeBoostPostAdmissionService:
                 balance_before=balance_before, new_balance=balance_before - price, dry_run=True,
             )
         try:
-            ledger, _ = PointsService.spend(
-                user=user, delta=price, source="TOOLS",
-                description="Boost My Startup post approval (MLAI Chat)",
-                created_by_slack_id="MLAI_CHAT", idempotency_key=key,
-                reference_type="BOOST_POST", reference_id=f"native:{event_id}",
-            )
+            with transaction.atomic():
+                ledger, _ = PointsService.spend(
+                    user=user, delta=price, source="TOOLS",
+                    description="Boost My Startup post approval (MLAI Chat)",
+                    created_by_slack_id="MLAI_CHAT", idempotency_key=key,
+                    reference_type="BOOST_POST", reference_id=f"native:{event_id}",
+                )
+                # A refund that could not wait for this admission (no device
+                # row left to lock) leaves a tombstone: drop the charge.
+                if cache.get(_void_cache_key(event_id)):
+                    raise _VoidedDuringAdmit
         except InsufficientBalanceError:
             return refused
+        except _VoidedDuringAdmit:
+            return NativeBoostDecision(status="voided", base_cost_points=base,
+                                       discount_cost_points=discount, dry_run=dry_run)
         account.refresh_from_db(fields=["balance"])
         return NativeBoostDecision(
             status="approved", charged_points=price, base_cost_points=base,
@@ -277,15 +337,14 @@ class NativeBoostPostAdmissionService:
         key = native_charge_key(event_id)
         # Lock the member before looking for the charge, so a refund cannot
         # miss an admission that is still uncommitted and tombstone past it.
-        peek = Ledger.objects.filter(idempotency_key=key).only("user_id").first()
-        owner_id = peek.user_id if peek is not None else getattr(_verified_user(public_key), "pk", None)
-        if owner_id is not None:
-            User.objects.select_for_update().get(pk=owner_id)
+        owner_ids = _refund_lock_candidates(key, public_key)
+        if owner_ids:
+            list(User.objects.select_for_update().filter(pk__in=owner_ids).order_by("pk").values_list("pk"))
         original = Ledger.objects.filter(idempotency_key=key).first()
         if original is None:
             cache.add(_void_cache_key(event_id), 1, VOID_TOMBSTONE_SECONDS)
             return "no_charge"
-        if original.user_id != owner_id:
+        if original.user_id not in owner_ids:
             raise NativeBoostConflictError("event_id is already bound to another member")
         _, created = PointsService.refund(
             user=original.user, delta=-original.delta, source="TOOLS",

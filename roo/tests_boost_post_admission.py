@@ -1,3 +1,4 @@
+from datetime import timedelta
 from zoneinfo import ZoneInfo
 
 from django.test import override_settings
@@ -349,6 +350,40 @@ class NativeOriginSlackBoostTests(APITestCase):
         self.assertEqual(response['Retry-After'], '15')
         self.assertFalse(BoostPostAdmission.objects.exists())
         self.assertEqual(self.spends().count(), 1)
+
+    def test_old_in_progress_mirror_is_still_in_flight_not_charged_again(self):
+        # Age is not measured from creation: a delivery held back by retries
+        # for longer than the window must not fall through to a Slack charge.
+        self.native_charge()
+        delivery = self.pending_delivery()
+        old = timezone.now() - timedelta(minutes=40)
+        for delivery_status in ('pending', 'processing', 'failed'):
+            with self.subTest(status=delivery_status):
+                CommunityBridgeDelivery.objects.filter(pk=delivery.pk).update(
+                    status=delivery_status, created_at=old, updated_at=old)
+                response = self.client.post(self.url, self.payload, format='json')
+                self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+                self.assertEqual(response.data['code'], 'native_mirror_pending')
+        # A completed delivery counts from when it last changed.
+        CommunityBridgeDelivery.objects.filter(pk=delivery.pk).update(
+            status='completed', created_at=old, updated_at=timezone.now())
+        response = self.client.post(self.url, self.payload, format='json')
+        self.assertEqual(response.data['code'], 'native_mirror_pending')
+        self.assertEqual(self.spends().count(), 1)
+        self.assertFalse(BoostPostAdmission.objects.exists())
+
+    def test_long_finished_or_stuck_mirror_no_longer_holds_slack_posts(self):
+        self.native_charge()
+        delivery = self.pending_delivery()
+        CommunityBridgeDelivery.objects.filter(pk=delivery.pk).update(
+            status='completed', updated_at=timezone.now() - timedelta(minutes=16))
+        self.assertEqual(self.client.post(self.url, self.payload, format='json').status_code,
+                         status.HTTP_201_CREATED)
+        BoostPostAdmission.objects.all().delete()
+        CommunityBridgeDelivery.objects.filter(pk=delivery.pk).update(
+            status='processing', created_at=timezone.now() - timedelta(hours=25))
+        response = self.client.post(self.url, self.payload, format='json')
+        self.assertNotEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
 
     def test_native_mirror_without_a_charge_keeps_the_slack_charge(self):
         # Flag on or off, no native ledger means the Slack root pays as before.

@@ -197,7 +197,8 @@ class NativeBoostAdmissionAPITests(APITestCase):
 
     def test_invalid_requests_are_400(self):
         for changes in ({"channel_id": "922c3b22-8002-4c3c-a37b-ce406a5e606e"}, {"event_id": "E" * 64},
-                        {"public_key": "short"}, {"dry_run": "true"}, {"relay_url": "wss://other.example"}):
+                        {"public_key": "short"}, {"dry_run": "true"}, {"relay_url": "wss://other.example"},
+                        {"relay_url": 7}):
             with self.subTest(changes=changes):
                 response = self.admit(**changes)
                 self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
@@ -205,6 +206,13 @@ class NativeBoostAdmissionAPITests(APITestCase):
         self.assertEqual(self.admit(channel_id="nope").data["message"], "channel_id is not the boost channel")
         self.assertEqual(self.refund(reason="because").status_code, status.HTTP_400_BAD_REQUEST)
         self.assertFalse(self.charges().exists())
+
+    def test_relay_url_is_compared_by_host_only(self):
+        for relay_url in ("wss://chat.example.test/", "WSS://Chat.Example.Test", "wss://chat.example.test/x"):
+            with self.subTest(relay_url=relay_url):
+                response = self.admit(relay_url=relay_url, dry_run=True)
+                self.assertEqual(response.status_code, status.HTTP_200_OK)
+                self.assertEqual(response.data["status"], "approved")
 
     def test_dry_run_returns_the_decision_and_writes_nothing(self):
         response = self.admit(dry_run=True)
@@ -265,6 +273,33 @@ class NativeBoostAdmissionAPITests(APITestCase):
         # The decisive lookup (the last one) runs only after the member lock.
         self.assertEqual(calls, ["lock"])
         self.assertGreaterEqual(lookups[-1], 1)
+
+    def test_refund_after_unlink_still_locks_the_former_device_owner(self):
+        from roo.native_boost import _refund_lock_candidates
+        self.device.status = "revoked"
+        self.device.revoked_at = timezone.now()
+        self.device.save(update_fields=["status", "revoked_at"])
+        self.assertIsNone(verified_device_user(KEY))
+        self.assertEqual(_refund_lock_candidates(native_charge_key(EVENT), KEY), [self.user.pk])
+        self.assertEqual(_refund_lock_candidates(native_charge_key(EVENT), "f" * 64), [])
+        self.assertEqual(self.refund().data["status"], "no_charge")
+
+    def test_admission_tombstoned_while_charging_is_rolled_back(self):
+        from roo.native_boost import _void_cache_key
+        from roo.services import PointsService as Points
+        real_spend = Points.spend
+
+        def spend_then_tombstone(*args, **kwargs):
+            result = real_spend(*args, **kwargs)
+            cache.add(_void_cache_key(EVENT), 1, 60)
+            return result
+
+        with mock.patch("roo.services.PointsService.spend", side_effect=spend_then_tombstone):
+            response = self.admit()
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(response.data["status"], "voided")
+        self.assertFalse(self.charges().exists())
+        self.assertEqual(self.balance(), 20)
 
     def test_event_bound_to_another_member_is_a_conflict(self):
         self.admit()

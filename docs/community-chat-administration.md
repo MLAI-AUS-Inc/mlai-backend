@@ -134,9 +134,17 @@ against that charge with `native_origin: true` and no second debit. It does
 this only when such an unrefunded charge exists; otherwise the Slack charge is
 unchanged. While a charged post's Slack link is not written yet, the Slack
 admission answers 503 `native_mirror_pending` with `retry_after_seconds` (15)
-and `retry_window_seconds` (900) and stores nothing. Roo must keep retrying that
-code for the whole window; its default boost retry budget (about 75 seconds)
-is shorter.
+and `retry_window_seconds` (900) and stores nothing. A mirror delivery counts
+as in flight while it is pending, processing or retrying (up to 24 hours), and
+for 900 seconds after it last changed once it has completed or died, never by
+its creation time. Roo must keep retrying that code for the whole window; its
+default boost retry budget (about 75 seconds) is shorter, and pending answers
+do not spend that budget for a later ordinary error.
+
+The admission and refund endpoints compare `relay_url` by host only, so a
+trailing slash or path in the relay's `MLAI_CHAT_BOOST_RELAY_URL` is accepted.
+The backend prices exactly one room (`COMMUNITY_CHAT_BOOST_CHANNEL_ID`), and the
+relay refuses to start with more than one `MLAI_CHAT_BOOST_CHANNEL_IDS` entry.
 
 ## Account-wide bans (locally validated, 2026-09-22)
 
