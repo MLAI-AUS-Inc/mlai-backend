@@ -116,6 +116,12 @@ def validate_provisional_target(site, target, expected, data, *, tier="static_dr
     proof = target.get("verification")
     proof = proof if isinstance(proof, dict) else {}
     recipe = tier == model_led.TIER
+    existing = None
+    if recipe and expected and data.get("source_sha") == expected:
+        existing = site.targets.filter(generation=site.generation, adapter=model_led.ADAPTER,
+            target_key=target.get("target_id"), source_sha=expected, verified_at__isnull=False).first()
+        if existing and existing.contract == target and model_led.verified_target(site, existing):
+            return None
     claimed = proof.get(model_led.MERGE if recipe else "static_setup_merge") or {}
     if (not expected or data.get("source_sha") != expected or target.get("provisional") is not True
             or proof.get("status") != "awaiting_live_proof" or proof.get("source_sha") != expected
@@ -127,8 +133,6 @@ def validate_provisional_target(site, target, expected, data, *, tier="static_dr
     if recipe:
         from .website_model_led_publication import MERGE as PUBLICATION, publication_review
         if PUBLICATION in proof:
-            existing = site.targets.filter(generation=site.generation, adapter=model_led.ADAPTER,
-                                            target_key=target.get("target_id"), source_sha=expected).first()
             if existing and model_led.verified_target(site, existing):
                 previous = existing.contract
                 immutable = {key: value for key, value in target.items() if key not in {"verification", "provisional"}}
