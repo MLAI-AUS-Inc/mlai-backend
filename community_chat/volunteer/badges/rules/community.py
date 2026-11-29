@@ -387,16 +387,22 @@ class ChatDays(CountRule):
             slack_workspace_id=workspace, slack_user_id=OuterRef("source_author_id"), user_id__isnull=False,
             verified_at__isnull=False, revoked_at__isnull=True,
         )
-        # The link payload is normalised for delivery. Positive human/bot
-        # evidence lives on bridge receipts, as in crm.engagement_sources.
-        receipts = CommunityBridgeReceipt.objects.filter(platform="slack", channel_id__in=public_ids,
-                                                         payload__event__type="message").annotate(
-            original_author=KT("payload__event__user"), edited_author=KT("payload__event__message__user"))
+        # Legacy bridge links can outlive their raw Slack event. Only the
+        # matching message attests human authorship and internal public scope.
+        receipts = (CommunityBridgeReceipt.objects.filter(
+            platform="slack", channel_id=OuterRef("channel_id"), source_channel_id=OuterRef("source_channel_id"),
+            source_message_id=OuterRef("source_message_id"), payload__event__type="message",
+            payload__event__channel_type="channel", payload__is_ext_shared_channel=False,
+        ).annotate(receipt_room=KT("payload__event__channel"), original_author=KT("payload__event__user"),
+                   edited_author=KT("payload__event__message__user"), original_ts=KT("payload__event__ts"),
+                   edited_ts=KT("payload__event__message__ts")).filter(receipt_room=OuterRef("source_channel_id")))
         human, bot = Q(), Q()
-        for prefix, author_key, shape in (("payload__event__", "original_author", ~Q(payload__event__subtype="message_changed")
-                               | Q(payload__event__subtype__isnull=True)),
-                              ("payload__event__message__", "edited_author", Q(payload__event__subtype="message_changed"))):
-            author = Q(**{author_key: OuterRef("source_author_id")}) & shape
+        for prefix, author_key, ts_key, shape in (
+            ("payload__event__", "original_author", "original_ts",
+             ~Q(payload__event__subtype="message_changed") | Q(payload__event__subtype__isnull=True)),
+            ("payload__event__message__", "edited_author", "edited_ts", Q(payload__event__subtype="message_changed")),
+        ):
+            author = Q(**{author_key: OuterRef("source_author_id"), ts_key: OuterRef("source_message_id")}) & shape
             subtype = Q(**{prefix + "subtype__isnull": True}) | Q(**{prefix + "subtype__in": ("", "thread_broadcast", "file_share")})
             human |= author & subtype & Q(**{prefix + "bot_id__isnull": True, prefix + "bot_profile__isnull": True})
             bot |= author & (Q(**{prefix + "bot_id__isnull": False}) | Q(**{prefix + "bot_profile__isnull": False})

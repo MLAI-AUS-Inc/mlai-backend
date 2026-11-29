@@ -98,9 +98,11 @@ def slack_message(slack_user_id, at, *, payload=None, channel=None, captured_at=
         slack_workspace_id="TSYNTH", slack_channel_id="CSYNTH", defaults={"audience": "community"})[0]
     number = next(_numbers)
     stamp_id = f"{int(at.timestamp())}.{number:06d}"
-    event = {"type": "message", "user": slack_user_id, "ts": stamp_id, **((payload or {}).get("event") or {})}
-    CommunityBridgeReceipt.objects.create(platform="slack", channel=channel, payload={"event": event},
-                                        receipt_key=f"human-proof-{number}", source_message_id=stamp_id)
+    event = {"type": "message", "user": slack_user_id, "ts": stamp_id, "channel_type": "channel",
+             "channel": channel.slack_channel_id, **((payload or {}).get("event") or {})}
+    CommunityBridgeReceipt.objects.create(platform="slack", channel=channel, source_channel_id=channel.slack_channel_id,
+                                         payload={"is_ext_shared_channel": False, **(payload or {}), "event": event},
+                                         receipt_key=f"human-proof-{number}", source_message_id=stamp_id)
     row = CommunityBridgeMessageLink.objects.create(
         channel=channel, source_platform="slack", source_channel_id=channel.slack_channel_id,
         source_message_id=stamp_id, destination_platform="buzz", destination_channel_id="synthetic",

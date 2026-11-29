@@ -94,6 +94,23 @@ class ChatDaysRuleTests(RuleContractCases, TestCase):
                          [(member.pk, 10, (BASE - timedelta(days=3)).date())])
         self.assertLess(hits[0].became_true_at, BASE)
 
+    def test_legacy_proof_matches_the_specific_internal_public_message(self):
+        from integrations.models import CommunityBridgeReceipt
+
+        member = make_user()
+        link = f.identity_link(member, BASE - timedelta(days=60), slack_user_id="UHUMAN001")
+        f.slack_message(link.slack_user_id, BASE - timedelta(days=1))
+        seed(member, BASE, days=8)
+        missing = f.slack_message(link.slack_user_id, BASE)
+        CommunityBridgeReceipt.objects.filter(source_message_id=missing.source_message_id).delete()
+        f.slack_message(link.slack_user_id, BASE, payload={"is_ext_shared_channel": True})
+        f.slack_message(link.slack_user_id, BASE, payload={"event": {"channel_type": "group"}})
+        f.slack_message(link.slack_user_id, BASE, payload={"event": {"ts": "1234567890.123456"}})
+        self.assertEqual(self.scan()[0], [])
+        real = f.slack_message(link.slack_user_id, BASE)
+        self.assertEqual([hit.evidence_ref for hit in self.scan()[0]],
+                         [f"integrations.communitybridgemessagelink:{real.pk}"])
+
     def test_relay_unknown_room_deletion_and_service_actor_are_excluded(self):
         member = make_user()
         seed(member, BASE)
