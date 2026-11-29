@@ -197,6 +197,10 @@ class VolunteerRecognition(ScopedRecord):
         ]
 
 
+# Retired v5 wallet bonuses (Nov 2026). Rows are financial history; never written again.
+LEGACY_LEVEL_BONUS_KEYS = tuple(f"level_{n}" for n in range(1, 7))
+
+
 class VolunteerMilestone(ScopedRecord):
     """A stable once-only bonus identity independent of policy versions."""
 

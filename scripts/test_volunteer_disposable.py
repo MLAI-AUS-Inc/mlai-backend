@@ -182,7 +182,7 @@ def main():
                     "community_chat.tests.test_volunteer_policy",
                     "community_chat.tests.test_volunteer",
                     "community_chat.tests.test_volunteer_concurrency",
-                    "community_chat.tests.test_volunteer_backfill",
+                    "community_chat.tests.test_volunteer_legacy_bonus_history",
                     "community_chat.tests.test_volunteer_presentation",
                     "roo.tests.StartupUpdateRewardServiceTests",
                     "roo.tests_api.FirstChannelPostAwardViewTests",

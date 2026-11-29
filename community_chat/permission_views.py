@@ -22,6 +22,7 @@ from .permissions import (
     role_capabilities,
     is_chat_admin,
     appointed_chat_role,
+    verified_device_user,
 )
 from .throttles import CommunityChatScopedThrottle
 
@@ -291,7 +292,13 @@ class ChatMemberRolesView(APIView):
 
 
 class RelayChatRoleView(APIView):
-    """Resolve a verified key's role without exposing account or profile data."""
+    """Resolve a verified key's role without exposing account or profile data.
+
+    With ``?include=progress`` the response also carries ``level`` and
+    ``badges``: the key's v6 level and badge ids, sent only to the trusted
+    relay and only when it asks. Without ``include`` the response is the
+    four role keys and nothing else.
+    """
 
     authentication_classes = ()
     permission_classes = (IsChatRelay,)
@@ -302,13 +309,19 @@ class RelayChatRoleView(APIView):
     def get(self, request, public_key):
         if not re.fullmatch(r"[0-9a-f]{64}", public_key):
             return Response({"error": "invalid_public_key"}, status=400)
-        response = Response(
-            {
-                "public_key": public_key,
-                "role": device_chat_role(public_key),
-                "protection_role": device_protection_role(public_key),
-                "relay_url": settings.COMMUNITY_CHAT_RELAY_URL,
-            }
-        )
+        include = request.query_params.get("include")
+        if include not in (None, "progress"):
+            return Response({"error": "invalid_include"}, status=400)
+        payload = {
+            "public_key": public_key,
+            "role": device_chat_role(public_key),
+            "protection_role": device_protection_role(public_key),
+            "relay_url": settings.COMMUNITY_CHAT_RELAY_URL,
+        }
+        if include == "progress":
+            from .volunteer.gates import relay_progress
+
+            payload.update(relay_progress(verified_device_user(public_key)))
+        response = Response(payload)
         response["Cache-Control"] = "no-store"
         return response

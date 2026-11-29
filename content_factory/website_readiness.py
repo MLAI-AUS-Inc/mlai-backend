@@ -416,7 +416,9 @@ def _connection(connection_or_pk, *, lock=False):
     from .website_models import WebsiteConnection
     pk = getattr(connection_or_pk, "pk", connection_or_pk)
     rows = WebsiteConnection.objects.select_related("organization")
-    return (rows.select_for_update() if lock else rows).get(pk=pk)
+    # Readiness changes the connection's projection only. Locking the joined organization
+    # here inverts the organization-then-connection order of the consent guard.
+    return (rows.select_for_update(of=("self",), no_key=True) if lock else rows).get(pk=pk)
 
 
 def _config_for(connection):

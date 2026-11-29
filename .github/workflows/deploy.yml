@@ -121,8 +121,8 @@ jobs:
     - name: Check Roo avatar unlock policy without database access
       run: python -m unittest community_chat.roo_avatar.tests_policy -v
 
-    - name: Check the volunteer ladder, badge counts, badge catalogue, keys, rules and report, and member point history without database access
-      run: python scripts/test_without_database.py community_chat.tests.test_volunteer_ladder community_chat.tests.test_volunteer_point_history community_chat.tests.test_badge_counts community_chat.tests.test_badge_catalogue_contract community_chat.tests.test_badge_keys_contract community_chat.tests.test_badge_rules_contract community_chat.tests.test_badge_digest_render tests.test_scheduled_discovery_badges
+    - name: Check the volunteer ladder, gate catalogue, badge counts, badge catalogue, keys, rules and report, and member point history without database access
+      run: python scripts/test_without_database.py community_chat.tests.test_volunteer_ladder community_chat.tests.test_volunteer_point_history community_chat.tests.test_badge_counts community_chat.tests.test_volunteer_gate_policy community_chat.tests.test_badge_catalogue_contract community_chat.tests.test_badge_keys_contract community_chat.tests.test_badge_rules_contract community_chat.tests.test_badge_digest_render tests.test_scheduled_discovery_badges
 
     - name: Check test-module assignment
       run: python scripts/check_test_assignment.py
@@ -700,7 +700,7 @@ jobs:
           community_chat.roo_avatar.tests_api \
           community_chat.tests.test_volunteer_policy \
           community_chat.tests.test_volunteer \
-          community_chat.tests.test_volunteer_backfill \
+          community_chat.tests.test_volunteer_legacy_bonus_history \
           community_chat.tests.test_arcade \
           crm.tests.test_arcade_prize_database \
           community_chat.tests.test_volunteer_one_record \
@@ -777,6 +777,7 @@ jobs:
           community_chat.tests.test_badge_slack_decisions \
           community_chat.tests.test_badge_backfill \
           community_chat.tests.test_volunteer_events \
+          community_chat.tests.test_volunteer_gates \
           community_chat.tests.test_intro_award_handoff \
           community_chat.tests.test_native_reward_parity \
           integrations.tests_bridge_roo_actor_database \
@@ -985,6 +986,8 @@ jobs:
     - name: Verify Founder recovery policy and authority on PostgreSQL
       run: |
         python manage.py test \
+          content_factory.tests_staff_setup_recovery \
+          content_factory.tests_website_readiness_locking \
           content_factory.tests_article_preview_recovery.SavedPreviewRecoveryTests.test_postgres_authority_locks_only_the_historical_run_and_selected_operation \
           content_factory.tests_p2_registry_alerts \
           content_factory.tests_p2_registry_contract \
@@ -1145,7 +1148,6 @@ jobs:
           community_chat.tests.test_onboarding.MemberOnboardingConcurrencyTests \
           integrations.tests_coworking_handoff.CoworkingConsentConcurrencyTests \
           integrations.tests_public_bridge_consent.PublicBridgeConsentConcurrencyTests \
-          community_chat.tests.test_volunteer_backfill.HistoricalBonusBackfillTests \
           community_chat.roo_avatar.tests_api.RooAvatarConcurrencyTests \
           community_chat.tests.test_volunteer_concurrency \
           community_chat.tests.test_badge_grant_concurrency \
@@ -1400,6 +1402,7 @@ jobs:
           roo.tests_api \
           roo.tests_manual_awards \
           roo.tests_boost_post_admission \
+          roo.tests_native_boost_admission \
           roo.tests_coding_migration \
           roo.tests_committee_candidates \
           roo.tests_committee_sync \
@@ -1577,6 +1580,10 @@ jobs:
         COMMUNITY_CHAT_EMAIL_CODE_DELIVERY_SECRET: ${{ secrets.COMMUNITY_CHAT_EMAIL_CODE_DELIVERY_SECRET }}
         COMMUNITY_CHAT_ADAPTER_TOKEN: ${{ secrets.COMMUNITY_CHAT_ADAPTER_TOKEN }}
         COMMUNITY_CHAT_ROLE_SERVICE_TOKEN: ${{ secrets.COMMUNITY_CHAT_ROLE_SERVICE_TOKEN || '' }}
+        COMMUNITY_CHAT_BOOST_SERVICE_TOKEN: ${{ secrets.COMMUNITY_CHAT_BOOST_SERVICE_TOKEN || '' }}
+        COMMUNITY_CHAT_NATIVE_BOOST_ADMISSIONS_ENABLED: ${{ vars.COMMUNITY_CHAT_NATIVE_BOOST_ADMISSIONS_ENABLED || 'false' }}
+        COMMUNITY_CHAT_VOLUNTEER_GATES_ENABLED: ${{ vars.COMMUNITY_CHAT_VOLUNTEER_GATES_ENABLED || 'false' }}
+        COMMUNITY_CHAT_VOLUNTEER_RELAY_PROGRESS_ENABLED: ${{ vars.COMMUNITY_CHAT_VOLUNTEER_RELAY_PROGRESS_ENABLED || 'false' }}
         COMMUNITY_CHAT_ADAPTER_URL: ${{ vars.COMMUNITY_CHAT_ADAPTER_URL }}
         COMMUNITY_CHAT_PASSWORD_AUTH_ENABLED: ${{ vars.COMMUNITY_CHAT_PASSWORD_AUTH_ENABLED || 'false' }}
         COMMUNITY_CHAT_STARTUP_UPDATES_ENABLED: ${{ vars.COMMUNITY_CHAT_STARTUP_UPDATES_ENABLED || '' }}

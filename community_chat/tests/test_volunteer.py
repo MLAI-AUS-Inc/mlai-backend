@@ -40,7 +40,6 @@ from roo.services import PointsService
     COMMUNITY_CHAT_VOLUNTEER_ENABLED=True,
     COMMUNITY_CHAT_VOLUNTEER_RECOGNITION_ENABLED=True,
     COMMUNITY_CHAT_VOLUNTEER_AWARDS_ENABLED=True,
-    COMMUNITY_CHAT_VOLUNTEER_BONUSES_ENABLED=True,
     COMMUNITY_CHAT_VOLUNTEER_ATTENDANCE_ENABLED=True,
     COMMUNITY_CHAT_VOLUNTEER_COMMUNITY="volunteer-tests",
     COMMUNITY_CHAT_VOLUNTEER_CHANNELS={
@@ -144,7 +143,6 @@ class VolunteerTests(TestCase):
         self.assertEqual(Ledger.objects.filter(user=self.other, reference_type="VOLUNTEER_CONTRIBUTION").count(), 1)
         self.assertEqual(PointsService.get_available_microroo(self.other), microroo("2"))
 
-    @override_settings(COMMUNITY_CHAT_VOLUNTEER_BONUSES_ENABLED=False)
     def test_distinct_questions_can_each_reward_the_same_helper(self):
         self.useful_answer()
         self.useful_answer(key="next", question="other-question")
@@ -232,24 +230,25 @@ class VolunteerTests(TestCase):
             ),
         )[0]
 
-    def test_intro_is_four_contribution_six_wallet_and_retry_safe(self):
+    def test_intro_is_four_contribution_four_wallet_and_retry_safe(self):
         receipt = self.receipt()
         self.assertEqual(receipt.status, "processed")
         self.assertEqual(contribution_total(self.member), microroo("4"))
         self.assertEqual(
-            PointsService.get_available_microroo(self.member), microroo("6")
+            PointsService.get_available_microroo(self.member), microroo("4")
         )
         self.assertEqual(PointsService.get_balance(self.member)["lifetime_earned"], 4)
         process_receipt(receipt)
-        self.assertEqual(Ledger.objects.filter(user=self.member).count(), 2)
-        self.assertEqual(VolunteerMilestone.objects.filter(user=self.member).count(), 1)
-        self.assertTrue(journey(self.member)["current_level"]["bonus_awarded"])
+        self.assertEqual(Ledger.objects.filter(user=self.member).count(), 1)
+        self.assertFalse(VolunteerMilestone.objects.filter(user=self.member).exists())
+        result = journey(self.member)
+        self.assertEqual(result["profile_rank"]["level"], 0)
+        self.assertFalse(result["current_level"]["bonus_awarded"])
 
     @override_settings(COMMUNITY_CHAT_VOLUNTEER_AWARDS_ENABLED=False,
                        COMMUNITY_CHAT_VOLUNTEER_INTRO_REWARDS_ENABLED=True,
                        COMMUNITY_CHAT_VOLUNTEER_INTRO_ACTIVE_FROM="2020-01-01T00:00:00Z",
-                       COMMUNITY_CHAT_VOLUNTEER_ADVICE_REWARDS_ENABLED=False,
-                       COMMUNITY_CHAT_VOLUNTEER_BONUSES_ENABLED=False)
+                       COMMUNITY_CHAT_VOLUNTEER_ADVICE_REWARDS_ENABLED=False)
     def test_intro_only_gate_credits_chat_only_wallet_without_other_rewards(self):
         from community_chat.volunteer.access import awards_enabled
 
@@ -264,8 +263,7 @@ class VolunteerTests(TestCase):
 
     @override_settings(COMMUNITY_CHAT_VOLUNTEER_AWARDS_ENABLED=False,
                        COMMUNITY_CHAT_VOLUNTEER_INTRO_REWARDS_ENABLED=True,
-                       COMMUNITY_CHAT_VOLUNTEER_INTRO_ACTIVE_FROM="",
-                       COMMUNITY_CHAT_VOLUNTEER_BONUSES_ENABLED=False)
+                       COMMUNITY_CHAT_VOLUNTEER_INTRO_ACTIVE_FROM="")
     def test_intro_specific_gate_requires_explicit_activation_boundary(self):
         receipt = self.receipt()
         self.assertEqual(receipt.error, "action_inactive")
@@ -273,16 +271,14 @@ class VolunteerTests(TestCase):
 
     @override_settings(COMMUNITY_CHAT_VOLUNTEER_AWARDS_ENABLED=False,
                        COMMUNITY_CHAT_VOLUNTEER_INTRO_REWARDS_ENABLED=True,
-                       COMMUNITY_CHAT_VOLUNTEER_INTRO_ACTIVE_FROM="2099-01-01T00:00:00Z",
-                       COMMUNITY_CHAT_VOLUNTEER_BONUSES_ENABLED=False)
+                       COMMUNITY_CHAT_VOLUNTEER_INTRO_ACTIVE_FROM="2099-01-01T00:00:00Z")
     def test_intro_specific_boundary_does_not_retroactively_pay_old_posts(self):
         self.assertEqual(self.receipt().error, "action_inactive")
         self.assertFalse(Ledger.objects.filter(user=self.member).exists())
 
     @override_settings(COMMUNITY_CHAT_VOLUNTEER_AWARDS_ENABLED=False,
                        COMMUNITY_CHAT_VOLUNTEER_INTRO_REWARDS_ENABLED=True,
-                       COMMUNITY_CHAT_VOLUNTEER_INTRO_ACTIVE_FROM="2020-01-01T00:00:00Z",
-                       COMMUNITY_CHAT_VOLUNTEER_BONUSES_ENABLED=False)
+                       COMMUNITY_CHAT_VOLUNTEER_INTRO_ACTIVE_FROM="2020-01-01T00:00:00Z")
     def test_intro_deduplicates_other_devices_and_a_later_slack_link(self):
         from roo.views import award_first_channel_post_bonus
 
@@ -305,7 +301,10 @@ class VolunteerTests(TestCase):
             self.receipt()
 
     def test_zero_wallet_and_legacy_unknown_are_distinct(self):
-        self.assertEqual(journey(self.member)["current_level"]["name"], "MLAI Curious")
+        result = journey(self.member)
+        self.assertEqual(result["current_level"]["name"], "MLAI Curious")
+        self.assertEqual(result["current_level"]["level"], 0)
+        self.assertEqual(result["levels"], [])
         PointsService.award(
             self.other,
             8,
@@ -328,12 +327,15 @@ class VolunteerTests(TestCase):
             self.member, 2, "TOOLS", "Test spend", "system", "test-spend"
         )
         self.assertEqual(contribution_total(self.member), microroo("4"))
-        self.assertEqual(journey(self.member)["current_level"]["level"], 1)
+        result = journey(self.member)
+        # 4 Roo is still Level 0 on the 200-level ladder (Level 1 needs 12).
+        self.assertEqual(result["profile_rank"]["level"], 0)
+        self.assertEqual(result["current_level"]["level"], 0)
 
-    def test_multi_level_crossing_and_correction_cannot_repay_bonus(self):
+    def test_multi_level_crossing_never_pays_a_bonus(self):
         self.checked_in()
         first = self.approve(self.request_event(), amount="18")
-        self.assertEqual(VolunteerMilestone.objects.filter(user=self.member).count(), 2)
+        self.assertEqual(journey(self.member)["profile_rank"]["level"], 1)
         record, _ = decision(
             first,
             self.reviewer,
@@ -346,13 +348,86 @@ class VolunteerTests(TestCase):
         )
         self.assertEqual(record.status, "reversed")
         self.assertEqual(contribution_total(self.member), 0)
-        second = self.approve(
+        self.approve(
             self.request_event(self.event("event-2")), amount="18", key="decision-2"
         )
-        self.assertEqual(VolunteerMilestone.objects.filter(user=self.member).count(), 2)
+        self.assertEqual(contribution_total(self.member), microroo("18"))
         self.assertEqual(
-            PointsService.get_available_microroo(self.member), microroo("23")
+            PointsService.get_available_microroo(self.member), microroo("18")
         )
+        self.assertFalse(VolunteerMilestone.objects.filter(user=self.member).exists())
+        self.assertFalse(
+            Ledger.objects.filter(
+                user=self.member, reference_type="VOLUNTEER_LEVEL_BONUS"
+            ).exists()
+        )
+
+    def test_journey_legacy_fields_carry_v6_values(self):
+        state = state_for(self.member)
+        state.historical_microroo = microroo("39")
+        state.save()
+        result = journey(self.member)
+        self.assertEqual(result["policy_version"], "mlai-volunteer-v6")
+        self.assertEqual(result["levels"], [])
+        self.assertIs(result["feature_flags"]["bonuses_enabled"], False)
+        rank = result["profile_rank"]
+        self.assertEqual(rank["level"], 3)
+        self.assertEqual(rank["rank"]["name"], "Prompt Heckler")
+        self.assertEqual(rank["frame"]["key"], "none")
+        self.assertEqual(rank["next_level_threshold_roo"], "54")
+        self.assertEqual(rank["points_to_next_level"], "15")
+        current = result["current_level"]
+        self.assertEqual(current["level"], 3)
+        self.assertEqual(current["name"], "Prompt Heckler")
+        self.assertEqual(current["threshold_roo"], "39")
+        self.assertEqual(current["bonus_roo"], "0")
+        self.assertFalse(current["bonus_awarded"])
+        self.assertFalse(current["bonus_eligible"])
+        self.assertEqual(result["next_level"]["level"], 4)
+        self.assertEqual(result["next_level"]["threshold_roo"], "54")
+        self.assertEqual(result["points_to_next"], "15")
+        self.assertEqual(
+            result["progress"],
+            {"earned_roo": "0", "required_roo": "15", "fraction": 0.0},
+        )
+
+    def test_journey_legacy_fields_are_null_while_history_is_checked(self):
+        PointsService.award(
+            self.other, 8, "MANUAL", "Unclassified historical award", "system", "old"
+        )
+        result = journey(self.other)
+        self.assertIsNone(result["profile_rank"])
+        for key in ("current_level", "next_level", "points_to_next", "progress"):
+            self.assertIsNone(result[key], key)
+        self.assertEqual(result["levels"], [])
+
+    def test_journey_at_the_top_has_no_next_level(self):
+        state = state_for(self.member)
+        state.historical_microroo = microroo("30000")
+        state.save()
+        result = journey(self.member)
+        self.assertEqual(result["current_level"]["level"], 200)
+        self.assertIsNone(result["next_level"])
+        self.assertIsNone(result["profile_rank"]["next_level_threshold_roo"])
+
+    def test_policy_view_serves_ladder_catalogue(self):
+        response = self.client.get("/api/v1/community-chat/volunteer/policy/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Cache-Control"], "private, max-age=3600")
+        self.assertEqual(response.data["version"], "mlai-volunteer-v6")
+        self.assertNotIn("levels", response.data)
+        self.assertEqual(len(response.data["ladder"]["ranks"]), 50)
+        self.assertEqual(len(response.data["ladder"]["frames"]), 8)
+        self.assertTrue(response.data["actions"])
+
+    def test_recommended_level_accepts_200_rejects_201(self):
+        from community_chat.volunteer.serializers import OpportunityInput
+
+        accepted = OpportunityInput(data={"recommended_level": 200}, partial=True)
+        self.assertTrue(accepted.is_valid(), accepted.errors)
+        rejected = OpportunityInput(data={"recommended_level": 201}, partial=True)
+        self.assertFalse(rejected.is_valid())
+        self.assertIn("recommended_level", rejected.errors)
 
     def test_event_stays_open_and_multiple_people_can_be_recognised(self):
         event = self.event()
@@ -813,7 +888,7 @@ class VolunteerTests(TestCase):
             award_legacy_intro(self.member, "synthetic-slack-member", "legacy-start")[0]
         )
         self.assertEqual(
-            PointsService.get_available_microroo(self.member), microroo("6")
+            PointsService.get_available_microroo(self.member), microroo("4")
         )
         self.assertTrue(
             award_legacy_intro(self.other, "synthetic-slack-other", "legacy-start")[0]
@@ -821,7 +896,7 @@ class VolunteerTests(TestCase):
         receipt = self.receipt(key="other-intro", actor="b")
         self.assertEqual(receipt.status, "processed")
         self.assertEqual(
-            PointsService.get_available_microroo(self.other), microroo("6")
+            PointsService.get_available_microroo(self.other), microroo("4")
         )
 
     def test_reviewer_deactivation_is_checked_fresh(self):
@@ -895,7 +970,7 @@ class VolunteerTests(TestCase):
         )
         self.assertEqual(contribution_total(self.member), microroo("20"))
         self.assertEqual(
-            PointsService.get_available_microroo(self.member), microroo("49")
+            PointsService.get_available_microroo(self.member), microroo("40")
         )
         from community_chat.arcade import rounds_for
         rounds = rounds_for(self.member)
@@ -926,21 +1001,6 @@ class VolunteerTests(TestCase):
         self.assertEqual(
             VolunteerRecognition.objects.filter(user=self.member).count(), 1
         )
-
-    def test_awards_kill_switch_also_stops_bonus_mirroring(self):
-        from community_chat.volunteer.services import award_milestones
-
-        with override_settings(COMMUNITY_CHAT_VOLUNTEER_BONUSES_ENABLED=False):
-            self.receipt()
-        with override_settings(
-            COMMUNITY_CHAT_VOLUNTEER_AWARDS_ENABLED=False,
-            COMMUNITY_CHAT_VOLUNTEER_BONUSES_ENABLED=True,
-        ):
-            award_milestones(self.member)
-        self.assertEqual(
-            PointsService.get_available_microroo(self.member), microroo("4")
-        )
-        self.assertFalse(VolunteerMilestone.objects.filter(user=self.member).exists())
 
     def test_conversations_paginate_distinct_threads_without_hiding_older_replies(self):
         first, second = self.event("older"), self.event("newer")
@@ -1103,21 +1163,16 @@ class VolunteerTests(TestCase):
         self.approve(record, amount="2")
         self.assertEqual(contribution_total(self.member), microroo("12"))
         self.assertFalse(VolunteerMilestone.objects.filter(user=self.member).exists())
-        current = journey(self.member)["current_level"]
-        self.assertFalse(current["bonus_awarded"])
-        self.assertFalse(current["bonus_eligible"])
+        result = journey(self.member)
+        self.assertEqual(result["profile_rank"]["level"], 1)
+        self.assertFalse(result["current_level"]["bonus_awarded"])
+        self.assertFalse(result["current_level"]["bonus_eligible"])
         self.approve(
             self.request_event(self.event("new-threshold")), amount="8", key="cross-20"
         )
         self.assertEqual(contribution_total(self.member), microroo("20"))
+        self.assertFalse(VolunteerMilestone.objects.filter(user=self.member).exists())
+        self.assertEqual(journey(self.member)["profile_rank"]["level"], 1)
         self.assertEqual(
-            list(
-                VolunteerMilestone.objects.filter(user=self.member).values_list(
-                    "level_key", flat=True
-                )
-            ),
-            ["level_3"],
-        )
-        self.assertEqual(
-            PointsService.get_available_microroo(self.member), microroo("14")
+            PointsService.get_available_microroo(self.member), microroo("10")
         )

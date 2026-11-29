@@ -207,7 +207,12 @@ class RooAvatarApiTests(TestCase):
             occurred_at=timezone.now(),
         )
         published = profile_progressions(users)[self.user.pk]["rank"]
-        self.assertEqual(published, private_rank)
+        # The journey adds two private fields; the frame stays off the profile.
+        private_only = {"frame", "next_level_threshold_roo"}
+        self.assertEqual(
+            published, {k: v for k, v in private_rank.items() if k not in private_only}
+        )
+        self.assertFalse(private_only & set(published))
         wardrobe = self.client.get(self.url).data
         self.assertEqual(
             (wardrobe["current_level"], wardrobe["rank_name"]),

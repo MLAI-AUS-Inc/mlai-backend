@@ -15818,7 +15818,15 @@ def _call_content_factory_run_action(
     control_command_key=None,
     expected_run_binding=None,
     staff_capability=None,
+    staff_setup_recovery=None,
 ):
+    payload = dict(payload or {})
+    payload.pop("staff_setup_recovery_v1", None)
+    from .staff_setup_recovery import Dispatch as SetupRecoveryDispatch
+    guarded_recovery = (action == "resume" and staff_capability is STAFF_ACTION_CAPABILITY
+                        and isinstance(staff_setup_recovery, SetupRecoveryDispatch))
+    if guarded_recovery:
+        payload["staff_setup_recovery_v1"] = staff_setup_recovery.wire()
     if action in STAFF_ONLY_REMOTE_ACTIONS and staff_capability is not STAFF_ACTION_CAPABILITY:
         return {"error": "Unsupported run action.", "errors": ["Unsupported run action."],
                 "content_factory_status_code": 404, "retryable": False}
@@ -15869,8 +15877,10 @@ def _call_content_factory_run_action(
                 saved = scoped_run_contract(scoped_run)
                 if action == "resume":
                     from .website_operations import advance_workflow_attempt
-                    payload.update(advance_workflow_attempt(scoped_run, preserve_run_clock=True)
-                        if preserve_run_clock else advance_workflow_attempt(scoped_run))
+                    attempt_options = {"preserve_run_clock": True} if preserve_run_clock else {}
+                    if guarded_recovery:
+                        attempt_options["expected_stopped_attempt"] = staff_setup_recovery.original_attempt
+                    payload.update(advance_workflow_attempt(scoped_run, **attempt_options))
                     saved = scoped_run_contract(scoped_run)
                 from .website_connections import run_action_authority
                 operation = "read" if parent_consent else run_action_authority(scoped_run, action)
@@ -15935,9 +15945,13 @@ def _call_content_factory_run_action(
     before_transport(run_id=run_id, action=action, payload=payload)
     from . import founder_library_commands
     founder_library_commands.before_transport(run_id=run_id, action=action, payload=payload)
+    endpoint = "staff-setup-recovery" if guarded_recovery else action
+    if guarded_recovery:
+        staff_setup_recovery.submitted = True
     try:
         response = http_client.post(
-            f"{remote_config['base_url']}/api/runs/{run_id}/{action}",
+            f"{remote_config['base_url']}/api/runs/{run_id}/{endpoint}",
+            **({"allow_redirects": False} if guarded_recovery else {}),
             json=payload or {},
             headers=_content_factory_headers(),
             timeout=timeout,
@@ -15980,6 +15994,14 @@ def _call_content_factory_run_action(
             holding = resolve_dispatch_outcome(admitted_child)
             return {"status": "action_pending", "action": action, "child_run_id": holding.json()["run_id"],
                     "child_dispatch_pending_resolution": True, "retryable": True}
+        if guarded_recovery:
+            marker = data.get("staff_setup_recovery_v1") if isinstance(data, dict) else None
+            if not (isinstance(data, dict) and data.get("status") == "queued" and isinstance(marker, dict) and type(marker.get("version")) is int
+                    and marker == staff_setup_recovery.wire() and data.get("run_id") == run_id):
+                return {"status": "blocked", "error": "The resumed run has not been confirmed.",
+                        "content_factory_status_code": 502, "retryable": False}
+            staff_setup_recovery.accepted = True
+            data.pop("staff_setup_recovery_v1")
         observe_acknowledgement(run_id=run_id, action=action, data=data)
         if admitted_child is not None:
             if publication_dispatch:
@@ -15994,6 +16016,8 @@ def _call_content_factory_run_action(
         response_payload = response.json()
     except Exception:
         response_payload = {}
+    if guarded_recovery and response.status_code in {400, 401, 403, 404, 409, 410, 422}:
+        staff_setup_recovery.refused = True
     raw_detail = response_payload.get("detail") or response_payload.get("error") or response.text
     approval_blocker = raw_detail if isinstance(raw_detail, dict) else None
     detail = (
@@ -20658,7 +20682,7 @@ def _project_setup_pr_creation_failure(run, config, remote_data):
     return detail
 
 
-def control_article_run(*, user, context, run, action, data, run_id=None, goal_operation_id=None, idempotency_key=None):
+def control_article_run(*, user, context, run, action, data, run_id=None, goal_operation_id=None, idempotency_key=None, staff_setup_recovery=None):
     """Execute the canonical owned operation for HTTP and MCP transports."""
     from . import founder_run_commands
     if founder_run_commands.applies(run, action, idempotency_key):
@@ -21142,6 +21166,8 @@ def control_article_run(*, user, context, run, action, data, run_id=None, goal_o
         action=action,
         payload=payload,
         workflow=remote_run.workflow,
+        **({"staff_capability": STAFF_ACTION_CAPABILITY, "staff_setup_recovery": staff_setup_recovery}
+           if staff_setup_recovery is not None and action == "resume" else {}),
         # Wait for the worker's durable publication acknowledgement so its exact-review
         # receipt is saved, including an explicit worker rejection.
         timeout=(3, 45) if approval_requires_receipt else (
@@ -21646,7 +21672,8 @@ class VibeMarketingRunControlView(APIView):
             if owner_receipt(run) is not None and request.headers.get("Idempotency-Key"):
                 data = {**request.data, "_backend_control_command_key": request.headers["Idempotency-Key"]}
         return control_article_run(user=request.user, context=context, data=data, run=run, action=action,
-            run_id=run_id, idempotency_key=request.headers.get("Idempotency-Key"))
+            run_id=run_id, idempotency_key=request.headers.get("Idempotency-Key"),
+            **({"staff_setup_recovery": request.staff_setup_recovery} if hasattr(request, "staff_setup_recovery") else {}))
 
 
 class VibeMarketingDailyReplayView(APIView):

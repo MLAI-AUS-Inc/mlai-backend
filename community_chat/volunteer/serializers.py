@@ -3,6 +3,7 @@
 from django.db.models import Q
 from rest_framework import serializers
 
+from . import ladder
 from .access import capabilities, channels, community_id, public_source
 from .events import public_event
 from .evidence import source_is_invalidated
@@ -391,7 +392,9 @@ class OpportunityInput(StrictSerializer):
     ends_at = serializers.DateTimeField(required=False, allow_null=True)
     reward_roo = ExactRooField(max_length=32)
     reward_max_roo = ExactRooField(max_length=32)
-    recommended_level = serializers.IntegerField(min_value=0, max_value=6, default=0)
+    recommended_level = serializers.IntegerField(
+        min_value=0, max_value=ladder.MAX_LEVEL, default=0
+    )
     status = serializers.ChoiceField(
         choices=("open", "closed", "archived"), default="open"
     )

@@ -3636,3 +3636,34 @@ class FirstChannelPostAwardConcurrencyTests(TransactionTestCase):
         self.assertEqual(sum(1 for result in results if result.get('awarded') is False), 1)
         awarded_results = [result for result in results if result.get('awarded') is True]
         self.assertEqual(awarded_results[0].get('points_awarded'), 4)
+
+
+class CreditVolunteerTests(APITestCase):
+    def setUp(self):
+        self.user = get_user_model().objects.create_user(email="volunteer-credit@example.test")
+
+    def test_credit_volunteer_refuses_level_bonus(self):
+        with self.assertRaisesMessage(ValueError, "level_bonus_retired"):
+            PointsService.credit_volunteer(
+                self.user,
+                2_000_000,
+                idempotency_key="retired-level-bonus",
+                reference_id="milestone",
+                description="Retired level bonus",
+                actor_id="volunteer:milestone",
+                reference_type="VOLUNTEER_LEVEL_BONUS",
+            )
+        self.assertFalse(Ledger.objects.filter(idempotency_key="retired-level-bonus").exists())
+
+    def test_credit_volunteer_counts_toward_lifetime_earned(self):
+        ledger, created = PointsService.credit_volunteer(
+            self.user,
+            3_000_000,
+            idempotency_key="volunteer-contribution",
+            reference_id="recognition",
+            description="Contribution",
+            actor_id="volunteer:test",
+        )
+        self.assertTrue(created)
+        self.assertEqual(ledger.reference_type, "VOLUNTEER_CONTRIBUTION")
+        self.assertEqual(PointsService.get_balance(self.user)["lifetime_earned"], 3)

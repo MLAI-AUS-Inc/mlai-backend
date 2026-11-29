@@ -79,6 +79,46 @@ class NativeAgentDeployConfigTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate({**active(), "COMMUNITY_CHAT_ROLE_SERVICE_TOKEN": active()["AGENT_RUNTIME_NATIVE_REGISTRY_KEY"]})
 
+    def test_boost_charge_token_is_optional_and_independent(self):
+        key = "COMMUNITY_CHAT_BOOST_SERVICE_TOKEN"
+        validate({**active(), key: "synthetic-independent-boost-charge-credential"})
+        validate({key: "synthetic-independent-boost-charge-credential"})
+        with self.assertRaises(ValueError) as error:
+            validate_single(key, "sensitive-short")
+        self.assertNotIn("sensitive", str(error.exception))
+        for reused in ("COMMUNITY_CHAT_ROLE_SERVICE_TOKEN", "AGENT_RUNTIME_NATIVE_REGISTRY_KEY"):
+            with self.subTest(reused=reused), self.assertRaises(ValueError):
+                validate({**active(), key: active()[reused]})
+        for other in ("ROO_API_KEY", "INTERNAL_API_KEY", "COMMUNITY_CHAT_ADAPTER_TOKEN"):
+            with self.subTest(other=other), self.assertRaises(ValueError):
+                validate({key: "synthetic-independent-boost-charge-credential",
+                          other: "synthetic-independent-boost-charge-credential"})
+        workflow = (ROOT / ".github/workflows/deploy.yml").read_text()
+        self.assertIn("COMMUNITY_CHAT_BOOST_SERVICE_TOKEN: ${{ secrets.COMMUNITY_CHAT_BOOST_SERVICE_TOKEN || '' }}", workflow)
+        self.assertIn("COMMUNITY_CHAT_NATIVE_BOOST_ADMISSIONS_ENABLED: ${{ vars.COMMUNITY_CHAT_NATIVE_BOOST_ADMISSIONS_ENABLED || 'false' }}", workflow)
+        deploy = (ROOT / "deploy.sh").read_text()
+        self.assertIn('install_remote_env_secret COMMUNITY_CHAT_BOOST_SERVICE_TOKEN "$COMMUNITY_CHAT_BOOST_SERVICE_TOKEN"', deploy)
+
+    def test_boost_charge_token_stdin_write_validates_first(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "scripts").mkdir()
+            for name in ("upsert_env_secret_from_stdin.sh", "validate_native_agent_deploy_config.py"):
+                shutil.copy2(ROOT / "scripts" / name, root / "scripts" / name)
+            env_file = root / ".env"
+            def upsert(value):
+                return subprocess.run(["bash", str(root / "scripts/upsert_env_secret_from_stdin.sh"),
+                    "COMMUNITY_CHAT_BOOST_SERVICE_TOKEN"], input=value, text=True, capture_output=True,
+                    env={"PATH": os.defpath}, check=False)
+            invalid = upsert("sensitive spaced credential" + "x" * 32)
+            self.assertNotEqual(invalid.returncode, 0)
+            self.assertNotIn("sensitive", invalid.stdout + invalid.stderr)
+            self.assertFalse(env_file.exists())
+            valid = upsert("synthetic-independent-boost-charge-credential")
+            self.assertEqual(valid.returncode, 0, valid.stderr)
+            self.assertIn("COMMUNITY_CHAT_BOOST_SERVICE_TOKEN=synthetic-independent-boost-charge-credential\n",
+                          env_file.read_text())
+
     def test_native_stdin_writes_validate_before_atomic_replace_and_do_not_log_secrets(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -250,6 +250,9 @@ def start_prepare(config, *, expected=None, company_id=None, user=None, retry=Fa
                 "receipt": {"status": "working", "current_step": "verify-access", "message": "Preparing your website for articles."}})
         if op.action != "prepare" or op.generation != current.generation:
             raise WebsiteAuthorityError("operation_key_conflict", "The saved preparation belongs to another website.")
+        from .staff_setup_recovery import retains_child
+        if not created and retains_child(op):
+            return op
         if not created and retry:
             from .website_prepare_setup_cap import handle_held_restart
             if handle_held_restart(op):
@@ -312,9 +315,10 @@ def start_prepare(config, *, expected=None, company_id=None, user=None, retry=Fa
 
 
 def _claim_prepare(identifier, now):
+    from .staff_setup_recovery import followable
     with transaction.atomic():
         op = WebsiteConnectionOperation.objects.select_for_update().select_related("connection__organization").filter(
-            Q(state__in=["pending", "running"]) | Q(state="needs_user", receipt__user_action__id__in=["deploy_site","merge_pr","review_draft"]),
+            followable() | Q(state__in=["pending", "running"]) | Q(state="needs_user", receipt__user_action__id__in=["deploy_site","merge_pr","review_draft"]),
             pk=getattr(identifier, "pk", identifier), action="prepare").first()
         if op is None or op.next_attempt_at and op.next_attempt_at > now:
             return None
@@ -1218,6 +1222,9 @@ def _finish_ready(op, *, now):
 def _advance_claimed_prepare(op, *, now, handlers):
     """Advance the original lease inside its saved organization's B1 scope."""
     step = op.receipt.get("current_step") or "verify-access"
+    from . import staff_setup_recovery
+    if staff_setup_recovery.retains_child(op):
+        return staff_setup_recovery.follow(op, now=now)
     try:
         context, config, user = _prepare_context(op)
         if op.receipt.get("source_wait_until") and _repin_to_current_source(op, now=now):
@@ -1520,7 +1527,8 @@ def wake_prepare_for_source(connection_id, *, organization_id, owned_merge_run_i
     latest = connection.operations.filter(generation=connection.generation, action="prepare").order_by("-created_at", "-pk").first()
     # A flag rollback cannot turn the finished original paid goal into legacy
     # source work. A new first article requires an explicit owner submission.
-    if latest and terminal_first_article_goal(latest):
+    from .staff_setup_recovery import retains_child
+    if latest and (terminal_first_article_goal(latest) or retains_child(latest)):
         return None
     from .website_readiness_rules import holds_prepare
     if not owned_merge_run_id and holds_prepare(connection):
@@ -1559,8 +1567,9 @@ def wake_prepare_for_source(connection_id, *, organization_id, owned_merge_run_i
         reopenable.append("cancelled")
     values = _source_recheck_values(op, message="Rechecking the changed website source.",
         merged_setup_run_id=owned_merge_run_id if owned_setup else "")
+    # A recovery or scheduler may have claimed the parent while this webhook prepared its recheck.
     reopened = WebsiteConnectionOperation.objects.filter(pk=op.pk, generation=connection.generation,
-        state__in=reopenable).update(**values, updated_at=timezone.now())
+        updated_at=op.updated_at, state__in=reopenable).update(**values, updated_at=timezone.now())
     if not reopened:
         return None
     _adopt_source_checks(connection, op)
