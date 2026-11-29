@@ -282,7 +282,7 @@ jobs:
       run: python scripts/test_without_database.py content_factory.tests_setup_example_action_unit
 
     - name: Check Articles failure taxonomy without database access
-      run: python scripts/test_without_database.py content_factory.tests_failure_contract_unit content_factory.tests_failure_registry_rules_unit content_factory.tests_website_staff_fixing_unit content_factory.tests_website_content_files_unit content_factory.tests_website_model_led_setup_unit content_factory.tests_website_model_led_publication_unit content_factory.tests_article_live_evidence_unit content_factory.tests_website_cms_content_unit content_factory.tests_website_capability_record_unit content_factory.tests_run_command_conflicts_unit content_factory.tests_run_terminal_transport_unit content_factory.tests_run_writer_retirement_unit
+      run: python scripts/test_without_database.py content_factory.tests_failure_contract_unit content_factory.tests_failure_registry_rules_unit content_factory.tests_website_staff_fixing_unit content_factory.tests_website_content_files_unit content_factory.tests_website_model_led_setup_unit content_factory.tests_website_model_led_publication_unit content_factory.tests_website_setup_preview_unit content_factory.tests_article_live_evidence_unit content_factory.tests_website_cms_content_unit content_factory.tests_website_capability_record_unit content_factory.tests_run_command_conflicts_unit content_factory.tests_run_terminal_transport_unit content_factory.tests_run_writer_retirement_unit
 
     - name: Check generated run-status module without database access
       run: |
@@ -584,7 +584,7 @@ jobs:
           tests.test_linear_deployment_wiring \
           tests.test_health_check \
           tests.test_content_factory_org_config \
-          content_factory.tests_website_connections content_factory.tests_setup_merge content_factory.tests_website_articles_reliability_database \
+          content_factory.tests_website_connections content_factory.tests_setup_merge content_factory.tests_website_setup_preview content_factory.tests_website_articles_reliability_database \
           content_factory.tests_one_click_database.OneClickPersistenceTests \
           content_factory.tests_one_click_database.MCPResearchPersistenceTests \
           integrations.tests_github_workflow_permissions \
@@ -1821,6 +1821,7 @@ jobs:
         ARTICLES_SOURCE_SYNC_ENABLED: ${{ vars.ARTICLES_SOURCE_SYNC_ENABLED || '' }}
         ARTICLES_SETUP_LADDER_ENABLED: ${{ vars.ARTICLES_SETUP_LADDER_ENABLED || '' }}
         ARTICLES_MODEL_LED_READY_ENABLED: ${{ vars.ARTICLES_MODEL_LED_READY_ENABLED || '' }}
+        ARTICLES_SETUP_VISUAL_PREVIEW_REQUIRED: ${{ vars.ARTICLES_SETUP_VISUAL_PREVIEW_REQUIRED || '' }}
         ARTICLES_FOUNDER_HEALTH_REPORT_ENABLED: ${{ vars.ARTICLES_FOUNDER_HEALTH_REPORT_ENABLED || '' }}
         MY_STARTUP_WEBSITE_PREFLIGHT_ENABLED: ${{ vars.MY_STARTUP_WEBSITE_PREFLIGHT_ENABLED || '' }}
         ARTICLES_SOURCE_SYNC_DAILY_SCAN_CAP: ${{ vars.ARTICLES_SOURCE_SYNC_DAILY_SCAN_CAP || '' }}

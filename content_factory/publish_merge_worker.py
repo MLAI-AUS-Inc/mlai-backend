@@ -227,11 +227,13 @@ def _consent(run, receipt):
     from .founder_journey_cohort import read_marker
     result = _mapping(run.result)
     if receipt["kind"] != "article":
+        from .website_setup_preview import merge_allowed
         approval = _mapping(result.get("owner_merge_approval_v1"))
         valid = (approval.get("version") == 1 and approval.get("kind") == receipt["kind"]
             and approval.get("head_sha") == receipt["head_sha"] and approval.get("pr_url") == receipt["pr_url"]
             and bool(approval.get("approved_at"))
-            and _approver(run.organization, approval.get("approved_by_user_id"), owner_only=True))
+            and _approver(run.organization, approval.get("approved_by_user_id"), owner_only=True)
+            and merge_allowed(run, approval=approval))
         return ("owner_merge_approval_v1", approval) if valid else ("merge_waiting_approval", None)
     approval = _mapping(result.get("article_approval_v1"))
     if not approval or approval.get("version") != 1 or not approval.get("approved_at"):
@@ -618,7 +620,7 @@ def run_deployment_watch_sweep(now=None, limit=None):
     return {"checked": checked, "live": live}
 
 
-def record_owner_approval(*, run, organization, user, choice):
+def record_owner_approval(*, run, organization, user, choice, preview_revision=None):
     """Persist head-bound setup/scaffold/proxy consent only for the current owner."""
     if foundation.run_merge_policy(run) != foundation.BACKEND_WORKER:
         return True
@@ -633,6 +635,14 @@ def record_owner_approval(*, run, organization, user, choice):
                 or not SHA.fullmatch(str(receipt.get("head_sha") or ""))
                 or not _approver(org, getattr(user, "pk", None), owner_only=True)):
             return False
+        from . import website_setup_preview as setup_visual
+        if setup_visual.required(current):
+            try:
+                validated = setup_visual.require_reviewed_revision(current, org, preview_revision)
+            except WebsiteAuthorityError:
+                return False
+            if validated["candidate_sha"] != receipt["head_sha"]:
+                return False
         state = deepcopy(_state(current))
         state.update(next_at=timezone.now().isoformat(), manual=choice == "manual")
         state.pop("claim", None)
@@ -642,6 +652,8 @@ def record_owner_approval(*, run, organization, user, choice):
         record = {"version": 1, "kind": receipt["kind"], "pr_url": receipt.get("pr_url"),
             "head_sha": receipt["head_sha"], "approved_by_user_id": user.pk,
             "approved_at": timezone.now().isoformat()}
+        if preview_revision is not None:
+            record[setup_visual.APPROVED] = preview_revision
         _update_locked(current, {**result, "owner_merge_approval_v1": record})
         run.result = current.result
         return True

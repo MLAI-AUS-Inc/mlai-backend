@@ -2861,6 +2861,7 @@ ARTICLES_SOURCE_SYNC_DAILY_SCAN_CAP = max(0, int(os.getenv("ARTICLES_SOURCE_SYNC
 # Factory's CONTENT_FACTORY_SETUP_LADDER.
 ARTICLES_SETUP_LADDER_ENABLED = _env_is_true("ARTICLES_SETUP_LADDER_ENABLED", False)
 ARTICLES_MODEL_LED_READY_ENABLED = _env_is_true("ARTICLES_MODEL_LED_READY_ENABLED", False)
+ARTICLES_SETUP_VISUAL_PREVIEW_REQUIRED = _env_is_true("ARTICLES_SETUP_VISUAL_PREVIEW_REQUIRED", False)
 # Plan E1: the website preflight (POST founder-tools/website-preflight/) says
 # before a startup exists whether its address resolves, what kind of host it
 # is, what it will be called and whether the founder already added it; the

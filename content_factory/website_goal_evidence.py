@@ -141,8 +141,12 @@ def collect_proofs(op, context, config, journey, *, now):
             preview = {**preview, "completed_at": at}
             put("integrated", "setup_candidate", sha=head, run_id=child.run_id,
                 evidence={"branch": result.get("branch"), "source_sha": source, "head_sha": head}, at=preview.get("completed_at"))
-            put("previewed", "setup_preview", sha=head, run_id=child.run_id,
-                evidence=preview, at=preview.get("completed_at"))
+            from . import website_setup_preview as setup_visual
+            review = setup_visual.founder_preview(child, connection.organization) if setup_visual.required(child) else None
+            if not setup_visual.required(child) or mapping(review).get("approval_eligible"):
+                evidence = {**preview, **({"visual_revision": review["revision"]} if review else {})}
+                put("previewed", "setup_preview", sha=head, run_id=child.run_id,
+                    evidence=evidence, at=preview.get("completed_at"))
         intent, response = mapping(result.get("publish_merge_intent")), mapping(result.get("merge_response"))
         # These fields are Django-owned: the receiver refuses worker introduction
         # or replacement. They are written by the existing guarded merge path.

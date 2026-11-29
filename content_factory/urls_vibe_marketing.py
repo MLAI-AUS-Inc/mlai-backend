@@ -2,6 +2,7 @@ from .website_metrics import WebsiteMetricsView
 from .company_billing import CompanyBillingView
 from .article_preview_lease import ArticlePreviewLeaseView, ArticlePreviewLeaseProxyView
 from .article_review_views import VibeMarketingArticleReviewView
+from .website_setup_preview_views import WebsiteSetupPreviewAssetView, WebsiteSetupPreviewRecoveryView
 from .founder_draft_views import FounderDraftCopiedView, FounderDraftDownloadView, FounderDraftPostedLinkView
 from .website_views import WebsiteConnectionView, WebsiteConnectionActionView, WebsiteConnectionOperationView, WebsiteCostUsageView
 from django.urls import include, path
@@ -191,6 +192,8 @@ urlpatterns = [
     path("runs/<str:run_id>/artifacts/", VibeMarketingRunArtifactsView.as_view(), name="vibe-marketing-run-artifacts"),
     path("runs/<str:run_id>/live-preview", VibeMarketingRunLivePreviewView.as_view(), name="vibe-marketing-run-live-preview-no-slash"),
     path("runs/<str:run_id>/live-preview/", VibeMarketingRunLivePreviewView.as_view(), name="vibe-marketing-run-live-preview"),
+    path("runs/<str:run_id>/setup-preview/recover", WebsiteSetupPreviewRecoveryView.as_view(), name="vibe-marketing-setup-preview-recover"),
+    path("runs/<str:run_id>/setup-preview/<str:revision>/<str:artifact_id>", WebsiteSetupPreviewAssetView.as_view(), name="vibe-marketing-setup-preview-asset"),
     path("runs/<str:run_id>/live-preview/proxy/", VibeMarketingRunLivePreviewProxyView.as_view(), name="vibe-marketing-run-live-preview-proxy-root"),
     path("runs/<str:run_id>/live-preview/proxy/<path:proxy_path>", VibeMarketingRunLivePreviewProxyView.as_view(), name="vibe-marketing-run-live-preview-proxy"),
     path("runs/<str:run_id>/live-preview/resource", VibeMarketingRunLivePreviewResourceView.as_view(), name="vibe-marketing-run-live-preview-resource-no-slash"),
