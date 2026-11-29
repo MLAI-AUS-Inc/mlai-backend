@@ -839,6 +839,7 @@ PASSWORD_RESET_DELIVERY_SECRET = os.getenv(
     SECRET_KEY,
 )
 
+HEALTH_HACK_BADGE_ELIGIBLE_FROM = os.getenv('HEALTH_HACK_BADGE_ELIGIBLE_FROM', '').strip()
 HEALTH_HACK_ACTIVE_CASE_ID = int(os.getenv('HEALTH_HACK_ACTIVE_CASE_ID', '1'))
 # Scoring truth is intentionally stored outside this public repository. The
 # configured file must use the ID,predicted_label,Usage contract validated by

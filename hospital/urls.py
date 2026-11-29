@@ -13,6 +13,7 @@ urlpatterns = [
     path('sim-guess/status/', sim_contest_views.SimGuessStatusView.as_view(), name='hospital-sim-guess-status'),
     path('sim-guess/record/', sim_contest_views.SimGuessRecordView.as_view(), name='hospital-sim-guess-record'),
     path('sim-guess/claim/', sim_contest_views.SimGuessClaimView.as_view(), name='hospital-sim-guess-claim'),
+    path('sim-guess/link-ticket/', sim_contest_views.SimGuessLinkTicketView.as_view(), name='hospital-sim-guess-ticket'),
     path('sim-guess/link/', sim_contest_views.SimGuessLinkView.as_view(), name='hospital-sim-guess-link'),
     path('sim-patient/', sim_patient_views.SimPatientProxyView.as_view(), name='hospital-sim-patient'),
     path('teams/', views.TeamListView.as_view(), name='hospital-team-list'),

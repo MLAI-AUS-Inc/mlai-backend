@@ -4,9 +4,13 @@ Every capture is off unless ``COMMUNITY_CHAT_BADGES_AUTO_PLUS_ENABLED`` is on.
 All names, addresses and ids are synthetic.
 """
 
+from datetime import timedelta
+from unittest.mock import patch
 from uuid import uuid4
 
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
+from django.utils import timezone
 from django.test import TestCase, override_settings
 from django.urls import reverse
 from rest_framework.test import APIClient
@@ -113,60 +117,122 @@ class DetailsConfirmerTests(TestCase):
         self.assertIn("confirmedAt", self.state(org))
 
 
-@override_settings(HEALTH_HACK_ACTIVE_CASE_ID=1, HEALTH_HACK_OPEN_CASE_IDS=[1])
+@override_settings(HEALTH_HACK_ACTIVE_CASE_ID=1, HEALTH_HACK_OPEN_CASE_IDS=[1],
+                   HEALTH_HACK_API_KEY="test-game-worker", COMMUNITY_CHAT_ALLOWED_ORIGINS=[ORIGIN],
+                   HEALTH_HACK_BADGE_ELIGIBLE_FROM="2020-01-01T00:00:00+00:00",
+                   COMMUNITY_CHAT_BADGES_AUTO_PLUS_ENABLED=True)
 class SignedInGuessLinkTests(TestCase):
     url = "/api/v1/hackathons/hospital/sim-guess/link/"
+    ticket_url = "/api/v1/hackathons/hospital/sim-guess/link-ticket/"
 
     def setUp(self):
+        from community_chat.account_cookies import ACCESS_COOKIE
+
+        cache.clear()
         self.member = make_user()
         self.client = APIClient()
-        self.client.force_authenticate(self.member)
-        self.client_id = uuid4()
-        self.guess = f.sim_guess(None, BASE, client_id=self.client_id)
+        self.client.cookies[ACCESS_COOKIE] = credentials_for(self.member, web=True).access_token
+        self.client.credentials(HTTP_ORIGIN=ORIGIN, HTTP_X_MLAI_PUBLIC_KEY="a" * 64)
+        self.game = APIClient()
+        self.game.credentials(HTTP_X_API_KEY="test-game-worker")
+        self.guess = self.winning_guess()
 
-    def link(self, client_id=None, case_id=1):
-        return self.client.post(self.url, {"case_id": case_id, "client_id": str(client_id or self.client_id)},
-                                format="json")
+    def winning_guess(self, **kwargs):
+        from hospital.models import SimParticipant
 
-    def test_off_is_not_found(self):
+        participant = SimParticipant.objects.create()
+        guess = f.sim_guess(None, BASE, client_id=participant.pk, **kwargs)
+        guess.participant = participant
+        guess.save(update_fields=["participant"])
+        return guess
+
+    def ticket(self, guess):
+        return self.game.post(self.ticket_url, {"case_id": guess.case_id, "client_id": guess.client_id},
+                              format="json")
+
+    def link(self, proof):
+        return self.client.post(self.url, {"ticket": proof}, format="json")
+
+    def test_verified_game_participant_to_signed_in_chat_account(self):
+        ticket = self.ticket(self.guess)
+        self.assertEqual(ticket.status_code, 200)
+        self.assertEqual(ticket["Cache-Control"], "no-store")
+        proof = ticket.data["ticket"]
+        self.assertEqual(self.link(proof).data, {"linked": True, "already_linked": False})
+        self.guess.refresh_from_db()
+        claimed = self.guess.user_claimed_at
+        self.assertIsNotNone(claimed)
+        self.assertEqual(self.guess.user_id, self.member.pk)
+        self.assertEqual(self.link(proof).data, {"linked": True, "already_linked": True})
+        self.guess.refresh_from_db()
+        self.assertEqual(self.guess.user_claimed_at, claimed)
+        self.assertEqual(self.guess.email, "")
+        self.assertEqual(self.guess.outcome, "pending_claim")
+
+    def test_daily_runner_awards_the_claim_to_the_same_member_once(self):
+        from community_chat.volunteer.badges import daily, keys
+        from community_chat.volunteer.badges.rules import REGISTRY
+        from community_chat.volunteer.badges.rules.base import MELBOURNE
+        from community_chat.volunteer.badges.state import state_for
+        from community_chat.volunteer.models import VolunteerSourceReceipt
+
+        proof = self.ticket(self.guess).data["ticket"]
+        self.assertEqual(self.link(proof).status_code, 200)
+        rule = REGISTRY["events.health_hack_diagnosis"]
+        now = timezone.now().astimezone(MELBOURNE)
+        morning = (now + timedelta(days=1)).replace(hour=8, minute=0, second=0, microsecond=0)
+        state = state_for(rule, now)
+        state.live_from = now - timedelta(days=1)
+        state.save(update_fields=["live_from"])
+        with override_settings(COMMUNITY_CHAT_BADGES_DAILY_ENABLED=True, COMMUNITY_CHAT_BADGES_AUTO_GRANT_ENABLED=True), \
+                patch.object(daily, "ordered_rules", return_value=[rule]), \
+                patch.object(daily, "delivery_enabled", return_value=False):
+            self.assertEqual(daily.run_badge_daily(morning)["status"], "completed")
+            self.assertEqual(daily.run_badge_daily(morning)["status"], "already_ran")
+        receipt = VolunteerSourceReceipt.objects.get(source_key=keys.grant_key(self.member.pk, "hack.diagnosis"))
+        self.assertEqual((receipt.actor_id, receipt.status), (self.member.pk, keys.AWARDED))
+
+    def test_pre_rollout_incorrect_and_unbound_guesses_have_no_ticket(self):
+        from hospital.models import SimDiagnosisGuess
+
+        with override_settings(HEALTH_HACK_BADGE_ELIGIBLE_FROM=(timezone.now() - timedelta(days=1)).isoformat()):
+            SimDiagnosisGuess.objects.filter(pk=self.guess.pk).update(created_at=timezone.now() - timedelta(days=2))
+            self.assertEqual(self.ticket(self.guess).status_code, 404)
+        self.assertEqual(self.ticket(self.winning_guess(correct=False)).status_code, 404)
+        self.assertEqual(self.ticket(f.sim_guess(None, BASE)).status_code, 404)
+
+    def test_disabled_closed_or_unconfigured_returns_no_claim(self):
+        proof = self.ticket(self.guess).data["ticket"]
         with override_settings(**OFF):
-            response = self.link()
-        self.assertEqual(response.status_code, 404)
+            self.assertEqual(self.ticket(self.guess).status_code, 404)
+            self.assertEqual(self.link(proof).status_code, 404)
+        with override_settings(HEALTH_HACK_BADGE_ELIGIBLE_FROM=""):
+            self.assertEqual(self.link(proof).status_code, 404)
+        with override_settings(HEALTH_HACK_OPEN_CASE_IDS=[2], HEALTH_HACK_ACTIVE_CASE_ID=2):
+            self.assertEqual(self.ticket(self.guess).status_code, 409)
+            self.assertEqual(self.link(proof).status_code, 409)
+
+    def test_worker_and_member_credentials_are_separate(self):
+        payload = {"case_id": self.guess.case_id, "client_id": self.guess.client_id}
+        self.assertEqual(self.client.post(self.ticket_url, payload, format="json").status_code, 403)
+        self.assertEqual(self.client.post(self.url, payload, format="json").status_code, 400)
+        self.assertIn(self.game.post(self.url, {"ticket": self.ticket(self.guess).data["ticket"]},
+                                     format="json").status_code, (401, 403))
+
+    def test_expired_ticket(self):
+        import time
+
+        proof = self.ticket(self.guess).data["ticket"]
+        with patch("django.core.signing.time.time", return_value=time.time() + 901):
+            self.assertEqual(self.link(proof).status_code, 400)
         self.guess.refresh_from_db()
         self.assertIsNone(self.guess.user_id)
 
-    def test_links_the_request_account_once(self):
-        with override_settings(**ON):
-            response = self.link()
-            self.assertEqual((response.status_code, response.data["already_linked"]), (200, False))
-            again = self.link()
-        self.assertEqual((again.status_code, again.data["already_linked"]), (200, True))
-        self.guess.refresh_from_db()
-        self.assertEqual(self.guess.user_id, self.member.pk)
-        self.assertIsNotNone(self.guess.user_claimed_at)
-
-    def test_never_moves_to_a_second_account(self):
-        with override_settings(**ON):
-            self.link()
-            other = APIClient()
-            other.force_authenticate(make_user())
-            response = other.post(self.url, {"case_id": 1, "client_id": str(self.client_id)}, format="json")
-        self.assertEqual((response.status_code, response.data["code"]), (409, "linked_elsewhere"))
-        self.guess.refresh_from_db()
-        self.assertEqual(self.guess.user_id, self.member.pk)
-
-    def test_one_linked_guess_per_case_and_only_correct_open_guesses(self):
-        second = uuid4()
-        f.sim_guess(None, BASE, client_id=second)
-        wrong = uuid4()
-        f.sim_guess(None, BASE, client_id=wrong, correct=False)
-        with override_settings(**ON):
-            self.link()
-            self.assertEqual(self.link(client_id=second).data["code"], "already_linked_case")
-            self.assertEqual(self.link(client_id=wrong).status_code, 404)
-            self.assertEqual(self.link(case_id=7).data["code"], "inactive_case")
-
-    def test_signed_out_is_refused(self):
-        with override_settings(**ON):
-            response = APIClient().post(self.url, {"case_id": 1, "client_id": str(self.client_id)}, format="json")
-        self.assertIn(response.status_code, (401, 403))
+    def test_one_claim_per_member_per_case_and_no_transfer(self):
+        proof = self.ticket(self.guess).data["ticket"]
+        second_proof = self.ticket(self.winning_guess()).data["ticket"]
+        self.assertEqual(self.link(proof).status_code, 200)
+        self.assertEqual(self.link(second_proof).data["code"], "already_linked_case")
+        self.client.force_authenticate(make_user())
+        self.assertEqual(self.link(proof).data["code"], "linked_elsewhere")
+        self.assertEqual(self.ticket(self.guess).status_code, 404)
