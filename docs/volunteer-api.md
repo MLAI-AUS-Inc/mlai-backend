@@ -245,10 +245,13 @@ device. The receipt key is the manual command's, so the two never double count.
 Unmatched rows are counted as `no_account`, `unverified_email` or
 `no_chat_device`; a row error is counted by class name and gives `partial`.
 
-**First-event reward boundary.** `attend_first_event` pays for Luma check-ins (the
-bridge and `sync_volunteer_attendance`) only at
+**First-event reward boundary.** While
+`COMMUNITY_CHAT_VOLUNTEER_ATTENDANCE_AUTO_SYNC_ENABLED` is on, `attend_first_event`
+pays for Luma check-ins (the bridge and `sync_volunteer_attendance`) only at
 or after `COMMUNITY_CHAT_VOLUNTEER_ATTEND_REWARD_ACTIVE_FROM` (an aware ISO
-timestamp). Empty, invalid or earlier: the attendance is kept, but the receipt is
+timestamp). With auto sync off (the default) the manual command pays as it did
+before. Turning auto sync on also gates receipts still held as `pending`, so set the
+boundary first. Empty, invalid or earlier: the attendance is kept, but the receipt is
 `recorded` with `error="reward_inactive"`, so `retry_volunteer_receipts` never
 pays it. Event badges read older CRM check-ins read-only through
 `badges.checkins.verified_checkins()`, which never pays anything.
@@ -678,7 +681,8 @@ app: an MLAI admin role, and neither the member nor the nominator. Answers:
 200 `{outcome: "awarded" | "skipped"}` (repeating the same decision changes
 nothing), or `{error}`: `invalid_token`, `expired_token`, `account_not_found`,
 `not_permitted`, `self_approval_forbidden`, `nominator_cannot_approve`,
-`not_found`, `already_decided` (409), `ineligible` (409), `badges_disabled`
+`not_found`, `already_decided` (409), `ineligible`, `held_back` or
+`recognition_reversed` (409), `badges_disabled`
 (503). Without the switch the report keeps its Review links only.
 
 **Daily badge report delivery.** Once the report is built, the daily job writes
@@ -716,7 +720,7 @@ admin, committee) get the `badge_proposals` Admin section and these routes under
 | Route | Behaviour |
 | --- | --- |
 | `GET proposals/?status=proposed` | Open proposals, oldest first (up to 50, plus `total`): `id`, `member` (`name`, `profile_id`, `avatar_url`), `badge` (`id`, `name`, `track`, `private`), `nominator_role` (`Committee`, or null for a rule), `evidence_url` (the member's admin view), `reason`, `proposed_at`, `awarded_on`, `version`, `can_decide` and `blocked_reason`. |
-| `POST proposals/<uuid>/` | `{"decision": "approve" \| "skip", "version"}` gives `{"outcome": "awarded" \| "skipped"}`. Refusals: 403 `self_approval_forbidden`, `nominator_cannot_approve` or `not_allowed`; 404 `not_found`; 409 `version_conflict`, `already_decided` or `ineligible`. Deciding the same way twice is harmless. |
+| `POST proposals/<uuid>/` | `{"decision": "approve" \| "skip", "version"}` gives `{"outcome": "awarded" \| "skipped"}`. Refusals: 403 `self_approval_forbidden`, `nominator_cannot_approve` or `not_allowed`; 404 `not_found`; 409 `version_conflict`, `already_decided`, `ineligible`, `held_back` (the member's badge was revoked and may not come back) or `recognition_reversed` (the linked approval was reversed). These three leave the proposal open. Deciding the same way twice is harmless. |
 | `GET recent/?date=YYYY-MM-DD&badge=<id>` | Grants and tier-ups in that report's window (every source except the backfill, up to 200, plus `total`), and while in shadow that day's "would have awarded" names (`shadow: true`). |
 
 The report's "Review" buttons link to `#/admin/badges/proposals/<id>`, and its

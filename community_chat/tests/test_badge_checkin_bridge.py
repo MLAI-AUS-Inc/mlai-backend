@@ -158,7 +158,7 @@ class CheckinBridgeTests(TestCase):
             with self.subTest(name=name), override_settings(**{name: False}):
                 self.assertEqual(self.run_bridge()["status"], "disabled")
         self.assertEqual(self.run_bridge()["status"], "completed")
-        self.assertEqual(run_crm_checkin_bridge(), {"status": "skipped", "reason": "throttled"})
+        self.assertEqual(run_crm_checkin_bridge(), {"status": "not_yet", "reason": "throttled"})
 
     def test_reward_gate_pays_nothing_before_active_from_now_or_on_retry(self):
         self.registration("member@example.test", guest="gst-4")
@@ -174,6 +174,14 @@ class CheckinBridgeTests(TestCase):
     def test_reward_gate_pays_first_event_from_active_from(self):
         self.registration("member@example.test", guest="gst-5")
         self.run_bridge()
+        receipt = VolunteerSourceReceipt.objects.get(origin="luma")
+        self.assertEqual(receipt.status, "processed", receipt.error)
+        self.assertTrue(Ledger.objects.filter(user=self.member).exists())
+
+    @override_settings(COMMUNITY_CHAT_VOLUNTEER_ATTENDANCE_AUTO_SYNC_ENABLED=False)
+    def test_with_auto_sync_off_the_manual_sync_pays_as_before(self):
+        record_luma_guest(user=self.member, event_id="evt-live",
+                          guest={"id": "gst-manual", "checked_in_at": self.recent.isoformat()})
         receipt = VolunteerSourceReceipt.objects.get(origin="luma")
         self.assertEqual(receipt.status, "processed", receipt.error)
         self.assertTrue(Ledger.objects.filter(user=self.member).exists())
@@ -224,7 +232,7 @@ class CheckinBridgeTests(TestCase):
             second = run_crm_checkin_bridge()
             third = run_crm_checkin_bridge()
         self.assertEqual((first["bridged"], second["bridged"]), (2, 1))
-        self.assertEqual(third, {"status": "skipped", "reason": "throttled"})
+        self.assertEqual(third, {"status": "not_yet", "reason": "throttled"})
         self.assertEqual(VolunteerAttendance.objects.count(), 3)
 
     def test_matching_query_budget_is_flat(self):
@@ -257,6 +265,25 @@ class CheckinBridgeTests(TestCase):
         self.assertEqual(checkin_counts([self.member.pk], until=self.recent), {self.member.pk: 1})
         self.assertEqual(len(verified_checkins()), 2)
         self.assertEqual(verified_checkins([]), [])
+
+    def test_history_is_read_in_bounded_keyset_chunks(self):
+        events = [CrmEvent.objects.create(luma_event_id=f"evt-chunk-{index}", name="Synthetic chunk")
+                  for index in range(5)]
+        for index, event in enumerate(events):
+            self.registration("member@example.test", event=event, at=self.history + timedelta(minutes=index),
+                              guest=f"chunk-{index}")
+            VolunteerAttendance.objects.create(community=COMMUNITY, user=self.member, event_id=f"att-{index}",
+                                               checked_in_at=self.recent, source_id=f"chunk-{index}")
+        whole = [(item.event_id, item.source) for item in verified_checkins()]
+        with patch.object(checkins, "HISTORY_CHUNK", 2), CaptureQueriesContext(connection) as queries:
+            chunked = [(item.event_id, item.source) for item in verified_checkins()]
+        self.assertEqual(chunked, whole)
+        self.assertEqual(len(chunked), 10)
+        reads = [query["sql"] for query in queries.captured_queries
+                 if "crm_eventregistration" in query["sql"] or "volunteerattendance" in query["sql"]]
+        reads = [sql for sql in reads if sql.lstrip().upper().startswith("SELECT") and "ORDER BY" in sql.upper()]
+        self.assertGreaterEqual(len(reads), 6)
+        self.assertTrue(all("LIMIT" in sql.upper() for sql in reads), reads)
 
     def test_scan_attendance_uses_a_typed_cursor(self):
         rows = [VolunteerAttendance.objects.create(community=COMMUNITY, user=self.member, event_id=f"e{index}",

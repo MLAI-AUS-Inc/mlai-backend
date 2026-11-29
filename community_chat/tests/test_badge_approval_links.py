@@ -126,13 +126,19 @@ class ApprovalLinkedGrantTests(TestCase):
         self.assertEqual(VolunteerSourceReceipt.objects.filter(origin=keys.ORIGIN, actor=self.member).count(), 1)
 
     @override_settings(COMMUNITY_CHAT_BADGES_APPROVAL_GRANTS_ENABLED=False)
-    def test_flag_off_grants_and_revokes_nothing(self):
+    def test_flag_off_grants_nothing_but_a_reversal_still_revokes_the_linked_grant(self):
+        # Spec section 3: the flag gates new grants only. A grant linked while
+        # the flag was on (or by the backfill) follows its approval's reversal.
         record, _ = self.approve(self.request("coworking_induction", "off"))
+        self.assertIsNone(grant_row(self.member, "hello.induct"))
+        self.reverse(record)
         self.assertIsNone(grant_row(self.member, "hello.induct"))
         with override_settings(COMMUNITY_CHAT_BADGES_APPROVAL_GRANTS_ENABLED=True):
             record, _ = self.approve(self.event_request("on"), key="decision-2", amount="6")
-        self.reverse(record)
         self.assertEqual(grant_row(self.member, "event.crew").status, "awarded")
+        self.reverse(record, key="reverse-2")
+        row = grant_row(self.member, "event.crew")
+        self.assertEqual((row.status, row.metadata["revoked_reason"]), ("revoked", "recognition_reversed"))
 
     def test_reverse_revokes_only_the_linked_grant(self):
         record, _ = self.approve(self.request("coworking_induction", "induct"))

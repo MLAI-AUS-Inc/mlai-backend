@@ -171,8 +171,8 @@ def decide(viewer, proposal_id, decision, version) -> dict:
         raise BadgeAdminError(*mapped) from None
     if result.outcome == "already_decided":
         raise BadgeAdminError("already_decided", 409)
-    if result.outcome == "ineligible":
-        raise BadgeAdminError("ineligible", 409)
+    if result.outcome in ("ineligible", "held_back", "recognition_reversed"):
+        raise BadgeAdminError(result.outcome, 409)
     return {"outcome": OUTCOMES[result.outcome]}
 
 

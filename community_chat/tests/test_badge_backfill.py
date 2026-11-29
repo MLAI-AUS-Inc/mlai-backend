@@ -217,6 +217,49 @@ class ApplyTests(BackfillTestCase):
         self.assertEqual((proposal.status, proposal.metadata["evidence_sha256"]), (keys.PROPOSED, sha))
         self.assertFalse(badge_rows("build.bug").filter(kind=keys.GRANT_KIND).exists())
 
+    def test_an_approved_fix_bug_proposal_is_linked_and_revoked_on_reversal(self):
+        from community_chat.volunteer.badges.approval_links import unlink_grant
+        from community_chat.volunteer.badges.proposals import decide_proposal
+        from community_chat.volunteer.models import VolunteerRecognition
+        from roo.models import PointsAdmin
+
+        member = make_user()
+        pk = recognition(member, BASE, action="fix_bug")
+        data, sha = self.bytes_for([HISTORY])
+        backfill.apply_plan(data, sha256=sha, reviewer_id=self.reviewer.pk)
+        proposal = VolunteerSourceReceipt.objects.get(kind=keys.PROPOSAL_KIND)
+        self.assertEqual(proposal.metadata["recognition_id"], str(pk))
+        approver = make_user("approver")
+        PointsAdmin.objects.create(user=approver, slack_user_id="UAPPROVER", role="committee")
+        self.assertEqual(decide_proposal(proposal.pk, approver, "approve").outcome, "approved")
+        grant = badge_rows("build.bug").get(kind=keys.GRANT_KIND)
+        self.assertEqual((grant.status, grant.recognition_id, grant.metadata["recognition_id"]),
+                         (keys.AWARDED, pk, str(pk)))
+        record = VolunteerRecognition.objects.get(pk=pk)
+        record.status = "reversed"
+        record.save(update_fields=["status"])
+        self.assertTrue(unlink_grant(member, record))
+        grant.refresh_from_db()
+        self.assertEqual((grant.status, grant.metadata["revoked_reason"]), (keys.REVOKED, "recognition_reversed"))
+
+    def test_a_fix_bug_proposal_whose_recognition_was_reversed_is_not_approved(self):
+        from community_chat.volunteer.badges.proposals import decide_proposal
+        from community_chat.volunteer.models import VolunteerRecognition
+        from roo.models import PointsAdmin
+
+        member = make_user()
+        pk = recognition(member, BASE, action="fix_bug")
+        data, sha = self.bytes_for([HISTORY])
+        backfill.apply_plan(data, sha256=sha, reviewer_id=self.reviewer.pk)
+        proposal = VolunteerSourceReceipt.objects.get(kind=keys.PROPOSAL_KIND)
+        VolunteerRecognition.objects.filter(pk=pk).update(status="reversed")
+        approver = make_user("approver")
+        PointsAdmin.objects.create(user=approver, slack_user_id="UAPPROVER", role="committee")
+        self.assertEqual(decide_proposal(proposal.pk, approver, "approve").outcome, "recognition_reversed")
+        proposal.refresh_from_db()
+        self.assertEqual(proposal.status, keys.PROPOSED)
+        self.assertFalse(badge_rows("build.bug").filter(kind=keys.GRANT_KIND).exists())
+
     def test_apply_refuses_a_wrong_sha_community_or_rule_version(self):
         intro(make_user(), BASE)
         data, sha = self.bytes_for([INTRO])

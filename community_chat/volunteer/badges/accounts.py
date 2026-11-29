@@ -1,6 +1,8 @@
 """Badge rows on account merge and account erasure (build spec 2.5).
 
 Badge rows are grants, tiers and proposals (``origin=volunteer_badges``).
+Daily report rows (``BadgeDigestRun.payload``) name members by user id and
+display name; both paths rewrite them too (``scrub_digest_runs``).
 Profile publications and reviewed counts belong to the wider volunteer record,
 which neither path handles yet, so they are left in place and the callers'
 existing guards still refuse those accounts.
@@ -9,7 +11,7 @@ existing guards still refuse those accounts.
 from django.db.models import Q
 from django.utils import timezone
 
-from ..models import VolunteerSourceReceipt
+from ..models import BadgeDigestRun, VolunteerSourceReceipt
 from . import keys
 
 BADGE_KINDS = (keys.GRANT_KIND, keys.TIER_KIND, keys.PROPOSAL_KIND)
@@ -137,6 +139,8 @@ def merge_badge_rows(source, target):
             counts["moved"] += 1
         counts["proposals"] += _merge_proposals(scope_rows, source, target, renamed)
     counts["references"] = _repoint_references(source.pk, target.pk, renamed)
+    counts["digest_runs"] = scrub_digest_runs(source.pk, target_id=target.pk)
+    counts["auto_plus"] = merge_auto_plus_rows(source, target)
     return counts
 
 
@@ -220,3 +224,157 @@ def unlink_badge_references(user_id):
         row.save(update_fields=["metadata", "updated_at"])
         changed += 1
     return changed
+
+
+# Daily report payloads. Sections whose groups list ``members`` and sections
+# that list ``rows``, each entry carrying ``user_id``.
+GROUP_SECTIONS = ("new_badges", "tier_ups", "would_have_awarded")
+ROW_SECTIONS = ("waiting", "revoked")
+
+
+def _rewrite_entries(entries, user_id, target_id, identity):
+    """Drop (erasure) or repoint and dedupe (merge) entries naming ``user_id``. Returns (entries, removed)."""
+    kept, seen, removed = [], set(), 0
+    for entry in entries:
+        if target_id is not None and identity(entry)[0] == user_id:
+            entry = _repoint_entry(entry, target_id)
+        elif identity(entry)[0] == user_id:
+            removed += 1
+            continue
+        if target_id is not None and identity(entry)[0] == target_id:
+            if identity(entry) in seen:
+                removed += 1
+                continue
+            seen.add(identity(entry))
+        kept.append(entry)
+    return kept, removed
+
+
+def _repoint_entry(entry, target_id):
+    if isinstance(entry, list):
+        return [target_id, *entry[1:]]
+    return {**entry, "user_id": target_id}
+
+
+def _entry_identity(entry):
+    if isinstance(entry, list):
+        return (entry[0] if entry else None, entry[1] if len(entry) > 1 else None)
+    if isinstance(entry, dict):
+        return (entry.get("user_id"), entry.get("tier"), entry.get("badge_id"), entry.get("proposal_id"))
+    return (None,)
+
+
+def _scrub_payload(payload, user_id, target_id):
+    """A copy of one report payload without ``user_id`` (or with it repointed). None when unchanged."""
+    changed = False
+    payload = dict(payload)
+    people = dict(payload.get("people") or {})
+    if str(user_id) in people:
+        people.pop(str(user_id))
+        changed = True
+    sections = dict(payload.get("sections") or {})
+    for name in GROUP_SECTIONS:
+        section = sections.get(name)
+        if not isinstance(section, dict):
+            continue
+        groups, section_removed = [], 0
+        for group in section.get("groups") or ():
+            members, removed = _rewrite_entries(group.get("members") or [], user_id, target_id, _entry_identity)
+            if removed or members != (group.get("members") or []):
+                changed = True
+            section_removed += removed
+            total = max(int(group.get("total") or 0) - removed, 0)
+            if total or members:
+                groups.append({**group, "members": members, "total": total})
+        sections[name] = {**section, "groups": groups,
+                          "total": max(int(section.get("total") or 0) - section_removed, 0)}
+    for name in ROW_SECTIONS:
+        section = sections.get(name)
+        if not isinstance(section, dict):
+            continue
+        rows, removed = _rewrite_entries(section.get("rows") or [], user_id, target_id, _entry_identity)
+        if removed or rows != (section.get("rows") or []):
+            changed = True
+        sections[name] = {**section, "rows": rows, "total": max(int(section.get("total") or 0) - removed, 0)}
+    if sections:
+        payload["sections"] = sections
+    # A report still in progress keeps shadow previews as [user_id, tier, awarded_on].
+    shadow = dict(payload.get("shadow") or {})
+    for badge_id, section in list(shadow.items()):
+        if not isinstance(section, dict):
+            continue
+        rows, removed = _rewrite_entries(section.get("rows") or [], user_id, target_id, _entry_identity)
+        if removed or rows != (section.get("rows") or []):
+            changed = True
+        shadow[badge_id] = {**section, "rows": rows, "total": max(int(section.get("total") or 0) - removed, 0)}
+    if shadow:
+        payload["shadow"] = shadow
+    if not changed:
+        return None
+    if target_id is not None and "people" in payload and str(target_id) not in people:
+        from .digest import _people
+
+        people.update({str(uid): person for uid, person in _people([target_id]).items()})
+    if "people" in payload:
+        payload["people"] = people
+    return payload
+
+
+def scrub_digest_runs(user_id, *, target_id=None):
+    """Remove an erased account from every daily report payload, or repoint it on merge.
+
+    Erasure (``target_id=None``) drops the member's name entry and every
+    section entry naming them; merge points those entries at ``target_id``
+    and drops duplicates. Section totals shrink by what was removed. Report
+    rows are kept for ``daily.DIGEST_RETENTION_DAYS``, so this reads a bounded
+    set. Returns the number of runs changed.
+    """
+    changed = 0
+    for run in BadgeDigestRun.objects.select_for_update().order_by("pk"):
+        if not isinstance(run.payload, dict):
+            continue
+        payload = _scrub_payload(run.payload, user_id, target_id)
+        if payload is None:
+            continue
+        BadgeDigestRun.objects.filter(pk=run.pk).update(payload=payload, updated_at=timezone.now())
+        changed += 1
+    return changed
+
+
+# Auto+ capture rows (B10a): team join times and linked Sim Ward guesses.
+def _team_join_models():
+    from generic_hackathons.models import GenericHackathonTeamJoin
+    from hospital.models import TeamJoin
+
+    return (GenericHackathonTeamJoin, TeamJoin)
+
+
+def merge_auto_plus_rows(source, target):
+    """Move the source's team join rows and linked Sim Ward guesses to the target.
+
+    Join rows dedupe on team: the target keeps one row with the earlier
+    ``joined_at``. Returns the number of rows changed.
+    """
+    from hospital.models import SimDiagnosisGuess
+
+    changed = 0
+    for model in _team_join_models():
+        held = {row.team_id: row for row in model.objects.select_for_update().filter(user=target)}
+        for row in model.objects.select_for_update().filter(user=source).order_by("pk"):
+            kept = held.get(row.team_id)
+            if kept is None:
+                row.user = target
+                row.save(update_fields=["user"])
+            else:
+                if row.joined_at < kept.joined_at:
+                    kept.joined_at = row.joined_at
+                    kept.save(update_fields=["joined_at"])
+                row.delete()
+            changed += 1
+    changed += SimDiagnosisGuess.objects.filter(user=source).update(user=target)
+    return changed
+
+
+def team_join_rows(user_id):
+    """The account's Auto+ team join rows, one queryset per model."""
+    return [model.objects.filter(user_id=user_id) for model in _team_join_models()]

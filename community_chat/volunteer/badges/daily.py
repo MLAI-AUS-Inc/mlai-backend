@@ -20,12 +20,13 @@ page and row errors are counted by exception class name and give ``partial``.
 - The report is built once every rule is caught up, or at the first tick
   after 10:00 (then it says which rules were still catching up). Then the
   day's Slack delivery rows are queued (``delivery.queue_deliveries``); the
-  delivery runner sends them.
+  delivery runner sends them. Report rows older than
+  ``DIGEST_RETENTION_DAYS`` are deleted when a report is built.
 """
 
 import logging
 from collections import Counter
-from datetime import time as clock
+from datetime import time as clock, timedelta
 from time import monotonic
 
 from django.conf import settings
@@ -55,6 +56,8 @@ LOCK_SECONDS = 300
 START = clock(7, 0)
 BUILD_BY = clock(10, 0)
 PAYLOAD_VERSION = 1
+#: Report rows name members, so they are kept only this many days (02 2.5).
+DIGEST_RETENTION_DAYS = 30
 
 
 def daily_enabled():
@@ -160,19 +163,25 @@ def _write_hit(rule, hit, user):
 
 
 def _preview(rule, hit, tally):
+    """Count one shadow hit. True when it would award."""
     kwargs = _grant_kwargs(rule, hit)
     problem = validate_grant(hit.badge_id, tier=hit.tier, **kwargs)
     if problem is not None:
         tally.counts[problem] += 1
-        return
+        return False
     tally.counts["would_award"] += 1
     if rule.kind == "state":
         # A wraparound scan writes nothing in shadow, so names would repeat on
         # every wrap: state rules report a count only (4.2).
         tally.state_counts[rule.id] += 1
-        return
+        return True
     rows = tally.shadow.setdefault(hit.badge_id, [])
     rows.append([hit.user_id, hit.tier, kwargs["awarded_on"].isoformat()])
+    return True
+
+
+#: Live write results that mean the rule found something new.
+NEW_RESULTS = frozenset({"created", "reactivated", "proposed"})
 
 
 def run_rule(rule, *, now, until, auto_grant, tally):
@@ -192,6 +201,10 @@ def run_rule(rule, *, now, until, auto_grant, tally):
     users = {}
     if live:
         users = {uid: get_user_model()(pk=uid) for uid in {hit.user_id for hit in hits}}
+    # Only a new hit (not already held, eligible, written or would-award)
+    # counts as activity, so a state rule that rescans holders still goes
+    # silent in the health check when it finds nobody new.
+    fresh = False
     for hit in hits:
         status = held.get(_key(hit))
         if status == keys.AWARDED or (status is not None and not live):
@@ -205,9 +218,11 @@ def run_rule(rule, *, now, until, auto_grant, tally):
         try:
             if live:
                 with transaction.atomic():
-                    tally.counts[_write_hit(rule, hit, users[hit.user_id])] += 1
+                    status = _write_hit(rule, hit, users[hit.user_id])
+                tally.counts[status] += 1
+                fresh = fresh or status in NEW_RESULTS
             else:
-                _preview(rule, hit, tally)
+                fresh = _preview(rule, hit, tally) or fresh
         except Exception as exc:  # noqa: BLE001 - one bad row never stops the page
             tally.row_errors[type(exc).__name__] += 1
             logger.warning("badge_rule_row_error rule=%s error_type=%s", rule.id, type(exc).__name__)
@@ -216,7 +231,7 @@ def run_rule(rule, *, now, until, auto_grant, tally):
     if cursor is not None:
         state.cursor_at, state.cursor_pk = cursor_fields(cursor)
         fields += ["cursor_at", "cursor_pk"]
-    if hits:
+    if fresh:
         state.last_hit_at = now
         fields.append("last_hit_at")
     state.save(update_fields=fields)
@@ -373,6 +388,7 @@ def _run(now, local):
         # written by this morning's run is listed today, not tomorrow.
         report = build_digest(local.date(), now=max(now, timezone.now()), built_late=tally.pending)
         built = True
+        prune_digest_runs(local.date())
         if delivery_enabled():
             delivery = _queue(report, now)
     fields = dict(
@@ -389,6 +405,13 @@ def _run(now, local):
             fields["reason"] = delivery["reason"]
     partial = bool(tally.rule_errors or tally.row_errors or tally.pending or (delivery or {}).get("reason"))
     return _result("partial" if partial else "completed", **fields)
+
+
+def prune_digest_runs(today):
+    """Delete this community's report rows older than ``DIGEST_RETENTION_DAYS``. Returns the count."""
+    cutoff = today - timedelta(days=DIGEST_RETENTION_DAYS)
+    deleted, _ = BadgeDigestRun.objects.filter(community=community_id(), local_date__lt=cutoff).delete()
+    return deleted
 
 
 def _queue(report, now):

@@ -39,6 +39,8 @@ MELBOURNE = ZoneInfo("Australia/Melbourne")
 BRIDGE_RULE_ID = "bridge.crm_checkins"
 BRIDGE_RULE_VERSION = 1
 PAGE_SIZE = 500
+#: Rows per keyset read of the full check-in history (backfill, tier counts).
+HISTORY_CHUNK = 500
 THROTTLE_KEY = "community_chat:volunteer:crm_checkin_bridge"
 
 NO_ACCOUNT = "no_account"
@@ -227,9 +229,9 @@ def run_crm_checkin_bridge(now=None):
     try:
         claimed = cache.add(THROTTLE_KEY, 1, timeout=settings.CRM_LUMA_SYNC_INTERVAL_SECONDS)
     except Exception:  # an unreachable cache must not fail the shared scheduler
-        return {"status": "skipped", "reason": "cache_unavailable"}
+        return {"status": "not_yet", "reason": "cache_unavailable"}
     if not claimed:
-        return {"status": "skipped", "reason": "throttled"}
+        return {"status": "not_yet", "reason": "throttled"}
     now = now or timezone.now()
     bridged, skipped, row_errors = 0, Counter(), Counter()
     full_page = False
@@ -280,6 +282,26 @@ def run_crm_checkin_bridge(now=None):
     }
 
 
+def _keyset_chunks(query, fields, chunk=None):
+    """Yield ``values()`` pages of ``query`` on a ``(checked_in_at, pk)`` keyset, ``chunk`` rows each.
+
+    Each read is bounded, so a full-history scan (the backfill dry run) never
+    issues one unlimited query.
+    """
+    size = chunk or HISTORY_CHUNK
+    last = None
+    while True:
+        page = query
+        if last is not None:
+            page = page.filter(Q(checked_in_at__gt=last[0]) | Q(checked_in_at=last[0], pk__gt=last[1]))
+        rows = list(page.order_by("checked_in_at", "pk").values(*fields)[:size])
+        if rows:
+            yield rows
+        if len(rows) < size:
+            return
+        last = (rows[-1]["checked_in_at"], rows[-1]["pk"])
+
+
 def _history_rows(user_ids, until):
     """CRM check-ins before ``AUTO_SYNC_FROM`` (all of them while it is unset), matched to accounts."""
     from crm.models import EventRegistration
@@ -304,13 +326,15 @@ def _history_rows(user_ids, until):
             .annotate(email_key=Lower("email")).values_list("email_key", flat=True)
         )
         query = query.filter(Q(contact__user_id__in=ids) | Q(contact__user__isnull=True, contact__email__in=emails))
-    rows = list(query.order_by("checked_in_at", "pk").values(*REGISTRATION_FIELDS))
-    matches = match_registrations(rows)
     result = []
-    for row in rows:
-        user_id = matches.get(row["pk"])
-        if isinstance(user_id, int) and (user_ids is None or user_id in user_ids):
-            result.append(Checkin(user_id, str(row["event__luma_event_id"]), row["checked_in_at"], "crm", row["pk"]))
+    for rows in _keyset_chunks(query, REGISTRATION_FIELDS):
+        # Accounts are resolved per chunk: a row's match depends on that row only.
+        matches = match_registrations(rows)
+        for row in rows:
+            user_id = matches.get(row["pk"])
+            if isinstance(user_id, int) and (user_ids is None or user_id in user_ids):
+                result.append(Checkin(user_id, str(row["event__luma_event_id"]), row["checked_in_at"], "crm",
+                                      row["pk"]))
     return result
 
 
@@ -323,9 +347,9 @@ def _attendance_rows(user_ids, until):
     if until is not None:
         query = query.filter(checked_in_at__lt=until)
     return [
-        Checkin(user_id, event_id, checked_in_at, "attendance", pk)
-        for user_id, event_id, checked_in_at, pk in query.order_by("checked_in_at", "pk")
-        .values_list("user_id", "event_id", "checked_in_at", "pk")
+        Checkin(row["user_id"], row["event_id"], row["checked_in_at"], "attendance", row["pk"])
+        for rows in _keyset_chunks(query, ("user_id", "event_id", "checked_in_at", "pk"))
+        for row in rows
     ]
 
 

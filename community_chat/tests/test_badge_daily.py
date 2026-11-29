@@ -151,6 +151,44 @@ class DailyJobTests(TestCase):
         self.assertEqual(result["digest"], "built")
         return len(queries.captured_queries), result
 
+    def test_building_a_report_prunes_rows_past_retention(self):
+        today = MORNING.astimezone(daily.MELBOURNE).date()
+        old = BadgeDigestRun.objects.create(community=community_id(), local_date=today - timedelta(days=31),
+                                            mode="shadow", payload={}, complete=True)
+        kept = BadgeDigestRun.objects.create(community=community_id(), local_date=today - timedelta(days=30),
+                                             mode="shadow", payload={}, complete=True)
+        elsewhere = BadgeDigestRun.objects.create(community="another-community", local_date=old.local_date,
+                                                  mode="shadow", payload={}, complete=True)
+        self.assertEqual(self.run_job()["digest"], "built")
+        self.assertFalse(BadgeDigestRun.objects.filter(pk=old.pk).exists())
+        self.assertTrue(BadgeDigestRun.objects.filter(pk__in=[kept.pk, elsewhere.pk]).count() == 2)
+
+    def test_last_hit_moves_only_when_a_hit_is_new(self):
+        from community_chat.volunteer.badges import keys
+        from community_chat.volunteer.badges.rules.base import Hit, reason_for
+
+        holder, newcomer = make_user(), make_user()
+        VolunteerSourceReceipt.objects.create(
+            community=community_id(), source_key=keys.grant_key(holder.pk, "hello.attend"), origin=keys.ORIGIN,
+            kind=keys.GRANT_KIND, actor=holder, status=keys.AWARDED, occurred_at=YESTERDAY,
+            metadata={"badge_id": "hello.attend", "source": "auto"},
+        )
+        rule = REGISTRY["events.first_checkin"]
+
+        def hit(user):
+            return Hit(user.pk, "hello.attend", None, YESTERDAY, f"test.row:{user.pk}", reason_for("hello.attend"))
+
+        until = MORNING - timedelta(hours=8)
+        with mock.patch.object(type(rule), "scan", return_value=([hit(holder)], None, False)):
+            daily.run_rule(rule, now=MORNING, until=until, auto_grant=False, tally=daily._Tally())
+        state = BadgeRuleState.objects.get(community=community_id(), rule_id=rule.id)
+        self.assertIsNone(state.last_hit_at)
+        later = MORNING + timedelta(minutes=5)
+        with mock.patch.object(type(rule), "scan", return_value=([hit(holder), hit(newcomer)], None, False)):
+            daily.run_rule(rule, now=later, until=until, auto_grant=False, tally=daily._Tally())
+        state.refresh_from_db()
+        self.assertEqual(state.last_hit_at, later)
+
     def test_query_count_is_flat_with_ten_or_a_thousand_rows(self):
         small, small_result = self._queries_for(10)
         large, large_result = self._queries_for(1000)

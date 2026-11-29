@@ -186,12 +186,24 @@ class PortfolioAndDigestDatabaseTests(TestCase):
         admin_team.grant(self.manager, self.account(another), "committee", teams=["community", "ops"])
         row = PointsAdmin.objects.get(user=another)
         self.assertEqual((row.portfolio, self.active(row)), ("community", ["community", "ops"]))
-        # Re-granting a deactivated row with one team ends its old primary.
+        # Removal ends every team, so a re-grant with one team gets only that team:
+        # the old Community membership (location access) never comes back by itself.
         admin_team.remove(self.manager, row.pk)
+        row.refresh_from_db()
+        self.assertEqual((row.is_active, row.portfolio, self.active(row)), (False, None, []))
+        removal = CrmAuditEvent.objects.filter(target_type="admin_team_member").order_by("pk").last()
+        self.assertEqual((removal.detail["before"]["teams"], removal.detail["after"]["teams"]),
+                         (["community", "ops"], []))
+        self.assertEqual(removal.detail["changes"], ["remove", "portfolio_remove", "portfolio_remove", "primary_team"])
         admin_team.grant(self.manager, self.account(another), "admin", "finance")
         row.refresh_from_db()
         self.assertEqual((row.is_active, row.role, row.portfolio, self.active(row)),
-                         (True, "admin", "finance", ["finance", "ops"]))
+                         (True, "admin", "finance", ["finance"]))
+        # An older client that sends no team gets no team back either.
+        admin_team.remove(self.manager, row.pk)
+        admin_team.grant(self.manager, self.account(another), "committee")
+        row.refresh_from_db()
+        self.assertEqual((row.portfolio, self.active(row)), (None, []))
         for points_row in PointsAdmin.objects.all():
             self.assert_primary_is_a_membership(points_row)
 

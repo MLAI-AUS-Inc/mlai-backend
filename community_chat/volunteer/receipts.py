@@ -398,11 +398,14 @@ def _process_receipt(receipt_id):
                 or receipt.occurred_at < boundary):
             raise VolunteerError("action_inactive", 409)
     if (action_key == "attend_first_event" and receipt.origin == "luma"
+            and flag("attendance_auto_sync_enabled")
             and not attend_reward_active(metadata["checked_in_at"])):
-        # Luma check-ins (the CRM bridge and the manual sync command) pay only
-        # from the boundary. Attendance is kept; the retry command skips
-        # ``recorded`` receipts, so history never pays later either. An
-        # organiser's accountable correction is not history and is not gated.
+        # While automatic check-in sync is on, Luma check-ins (the CRM bridge
+        # and the manual sync command) pay only from the boundary. Attendance
+        # is kept; the retry command skips ``recorded`` receipts, so history
+        # never pays later either. With auto sync off (the default) nothing
+        # changes: the manual command pays as before. An organiser's
+        # accountable correction is not history and is not gated.
         receipt.status, receipt.error = "recorded", "reward_inactive"
         receipt.save(update_fields=("status", "error", "updated_at"))
         return receipt

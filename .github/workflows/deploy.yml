@@ -1152,6 +1152,8 @@ jobs:
           community_chat.tests.test_volunteer_concurrency \
           community_chat.tests.test_badge_grant_concurrency \
           community_chat.tests.test_badge_backfill \
+          community_chat.tests.test_badge_daily.DailyJobTests.test_shadow_run_writes_no_receipts_and_takes_no_locks \
+          community_chat.tests.test_badge_grants.GrantBadgeTests.test_dry_run_validates_takes_no_lock_and_writes_nothing \
           roo.tests_api.FirstChannelPostAwardConcurrencyTests \
           community_chat.tests.test_slack_dm_io_authority.SlackDmIoAuthorityTransactionTests \
           community_chat.tests.test_slack_dm_registration_ledger.SlackDmDeliveryLeaseTransactionTests \

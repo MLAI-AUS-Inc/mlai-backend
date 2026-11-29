@@ -5,6 +5,8 @@ the shared scheduler heartbeat table must survive the drop unchanged.
 """
 
 import datetime
+import os
+from unittest import mock
 
 from django.db import connection
 from django.db.migrations.executor import MigrationExecutor
@@ -79,8 +81,15 @@ class PilotTableRemovalMigrationTests(TransactionTestCase):
             refund_ledger_entry=refund,
         )
 
+        # Without the archive's SHA-256 the drop refuses to touch rows.
+        with mock.patch.dict(os.environ, {"OFFICE_MANAGER_ARCHIVE_SHA256": ""}):
+            with self.assertRaisesMessage(RuntimeError, "OFFICE_MANAGER_ARCHIVE_SHA256"):
+                MigrationExecutor(connection).migrate([self.migrate_to])
+        self.assertLessEqual(PILOT_TABLES, set(connection.introspection.table_names()))
+
         executor = MigrationExecutor(connection)
-        executor.migrate([self.migrate_to])
+        with mock.patch.dict(os.environ, {"OFFICE_MANAGER_ARCHIVE_SHA256": "a" * 64}):
+            executor.migrate([self.migrate_to])
 
         tables = set(connection.introspection.table_names())
         self.assertEqual(PILOT_TABLES & tables, set())

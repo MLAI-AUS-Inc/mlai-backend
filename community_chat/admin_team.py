@@ -566,7 +566,13 @@ def update(actor, row_id, *, role=_UNSET, team=_UNSET, teams=_UNSET, primary_tea
 
 
 def remove(actor, row_id) -> None:
-    """Take someone off the team: deactivate their row, keep its history."""
+    """Take someone off the team: deactivate their row, keep its history.
+
+    Their team memberships end too (and the primary team is cleared), so a
+    later grant starts from no teams unless it names them. A Community
+    membership carries member-location access and the daily report, so it
+    must never come back by itself.
+    """
 
     _require_manager(actor)
     with transaction.atomic():
@@ -576,9 +582,11 @@ def remove(actor, row_id) -> None:
         if _would_strand_admins(row):
             raise TeamError("last_admin", 409)
         before = _snapshot(row)
+        memberships = _active_memberships(row, lock=True)
+        changes = ["remove", *_apply_teams(actor, row, memberships, ([], None))]
         row.is_active = False
-        row.save(update_fields=["is_active"])
-        _audit(actor, row, "remove", before, _snapshot(row))
+        row.save(update_fields=["is_active", "portfolio"])
+        _audit(actor, row, "remove", before, _snapshot(row), changes)
 
 
 def set_digest(actor, account_id, notification, subscribed) -> dict:

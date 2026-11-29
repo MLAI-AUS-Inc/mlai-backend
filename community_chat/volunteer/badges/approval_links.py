@@ -2,8 +2,10 @@
 
 ``services.decision()`` calls ``link_grant`` after a human (non-automatic)
 approval and ``unlink_grant`` when that approval is reversed, inside its own
-transaction and member lock. Both run only while
-``COMMUNITY_CHAT_BADGES_APPROVAL_GRANTS_ENABLED`` is on (default off).
+transaction and member lock. ``link_grant`` runs only while
+``COMMUNITY_CHAT_BADGES_APPROVAL_GRANTS_ENABLED`` is on (default off);
+``unlink_grant`` runs on every reversal, so a grant linked while the flag was
+on (or by the backfill) is revoked even after the flag is turned off.
 
 Automatic approvals (boosts, intros, answers, merch, first events) never feed
 these badges. Badges those actions earn come from rules.

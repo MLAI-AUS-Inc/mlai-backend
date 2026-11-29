@@ -777,10 +777,12 @@ def decision(record, actor, payload, *, automatic=False, existing_ledger=None):
                 reason=note,
             )
         record.status = "reversed"
-        from .badges.approval_links import approval_grants_enabled, unlink_grant
+        from .badges.approval_links import unlink_grant
 
-        if approval_grants_enabled():
-            unlink_grant(user, record)
+        # Whatever the approval-grants flag says: grants linked while it was
+        # on, and backfilled approval_history grants, must follow a reversal.
+        # It acts only on an engine grant linked to this record.
+        unlink_grant(user, record)
     else:
         if record.status not in ("pending", "needs_update"):
             raise VolunteerError("conflict", 409)

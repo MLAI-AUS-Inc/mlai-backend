@@ -13,12 +13,12 @@ from django.db import transaction
 from django.utils import timezone
 
 from ..access import VolunteerError, community_id
-from ..models import VolunteerSourceReceipt
+from ..models import VolunteerRecognition, VolunteerSourceReceipt
 from . import keys
 from .catalogue import definition
 from .eligibility import UNKNOWN_BADGE, ineligible_ids
 from .grants import (
-    BadgeGrantError, GrantResult, _lock_member, _validate, grant_badge,
+    REVOKED_HOLD, BadgeGrantError, GrantResult, _lock_member, _validate, grant_badge,
 )
 
 APPROVER_ROLES = frozenset({"superuser", "admin", "committee"})
@@ -31,7 +31,8 @@ IDEMPOTENCY_LIMIT = 100
 
 @dataclass(frozen=True)
 class ProposalDecision:
-    outcome: str                # approved | skipped | already_decided | ineligible
+    # approved | skipped | already_decided | ineligible | held_back | recognition_reversed
+    outcome: str
     proposal_key: str
     grant: GrantResult | None = None
 
@@ -43,7 +44,7 @@ def proposal_version(row):
 
 
 def propose_badge(user, badge_id, *, nominator=None, rule_id=None, evidence_ref, public_reason,
-                  awarded_on, dry_run=False, extra=None, nomination=None) -> GrantResult:
+                  awarded_on, dry_run=False, extra=None, nomination=None, recognition=None) -> GrantResult:
     """Write a ``proposed`` row unless the member holds the badge or has one open.
 
     ``extra`` takes the backfill's audit keys (``evidence_sha256``,
@@ -51,6 +52,9 @@ def propose_badge(user, badge_id, *, nominator=None, rule_id=None, evidence_ref,
     ``nomination`` (``{"note", "key"}``, committee nominations only) stores the
     nominator's own words as the admin-only ``nomination_note`` and the
     request's idempotency key as ``nomination_key``; neither is ever public.
+    ``recognition`` (the backfill's ``approval_history`` proposals) is stored
+    as ``recognition_id``, so approving links the grant to that approval and
+    reversing the approval later revokes it.
 
     Returns ``created``, ``exists`` (``reason="held"`` or ``"open"``),
     ``ineligible``, ``unknown_badge`` or ``dry_run``.
@@ -99,6 +103,8 @@ def propose_badge(user, badge_id, *, nominator=None, rule_id=None, evidence_ref,
             metadata["nomination_key"] = str(nomination["key"])[:IDEMPOTENCY_LIMIT]
         if rule_id is not None:
             metadata["rule_id"] = rule_id
+        if recognition is not None:
+            metadata["recognition_id"] = str(recognition.pk)
         metadata.update(audit)
         VolunteerSourceReceipt.objects.create(
             community=scope, source_key=key, origin=keys.ORIGIN, kind=keys.PROPOSAL_KIND, actor_id=user.pk,
@@ -119,6 +125,11 @@ def decide_proposal(proposal_id, approver, decision, *, version_token=None) -> P
     The approver must hold an MLAI admin role and be neither the nominator nor
     the member. Deciding the same way twice returns the earlier outcome. A
     ``version_token`` from ``proposal_version()``, when given, must still match.
+
+    An approval that writes no grant leaves the proposal open: ``ineligible``,
+    ``held_back`` (the member's grant was revoked and may not come back, for
+    example a manual revoke) or ``recognition_reversed`` (the linked approval
+    was reversed since the proposal was made).
     """
     if decision not in DECISIONS:
         raise VolunteerError("invalid_decision", 400)
@@ -150,13 +161,23 @@ def decide_proposal(proposal_id, approver, decision, *, version_token=None) -> P
             extra = {"approved_by": approver.pk}
             if metadata.get("nominated_by") is not None:
                 extra["nominated_by"] = metadata["nominated_by"]
+            recognition = None
+            if metadata.get("recognition_id") is not None:
+                recognition = VolunteerRecognition.objects.filter(
+                    community=scope, pk=metadata["recognition_id"], user=member, status="approved",
+                ).first()
+                if recognition is None:
+                    return ProposalDecision("recognition_reversed", row.source_key)
             grant = grant_badge(
                 member, metadata["badge_id"], source="approval",
                 awarded_on=date.fromisoformat(metadata["awarded_on"]), evidence_ref=metadata["evidence_ref"],
                 public_reason=metadata["public_reason"], proposal_key=row.source_key, actor=approver, extra=extra,
+                recognition=recognition,
             )
             if grant.status in ("ineligible", "unknown_badge"):
                 return ProposalDecision("ineligible", row.source_key, grant)
+            if grant.reason == REVOKED_HOLD:
+                return ProposalDecision("held_back", row.source_key, grant)
         metadata["history"] = [*metadata.get("history", []),
                                dict(decision=decision, actor_id=approver.pk, at=timezone.now().isoformat())]
         if decision == "approve":

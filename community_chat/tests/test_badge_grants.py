@@ -371,6 +371,19 @@ class ProposalTests(BadgeServiceTestCase):
             decide_proposal(row.pk, self.member, "approve")
         self.assertEqual(raised.exception.code, "self_decision")
 
+    def test_approving_a_manually_revoked_badge_is_held_back_and_stays_open(self):
+        first = self.row(self.propose().key)
+        decide_proposal(first.pk, self.approver, "approve")
+        self.assertTrue(revoke_badge(self.member, REVIEWED, reason_code="committee_review", manual=True))
+        row = self.row(self.propose().key)
+        decision = decide_proposal(row.pk, self.approver, "approve")
+        self.assertEqual((decision.outcome, decision.grant.reason), ("held_back", "revoked_hold"))
+        row.refresh_from_db()
+        self.assertEqual(row.status, keys.PROPOSED)
+        self.assertNotIn("approved_by", row.metadata)
+        self.assertEqual(self.row(keys.grant_key(self.member.pk, REVIEWED)).status, keys.REVOKED)
+        self.assertEqual(decide_proposal(row.pk, self.approver, "skip").outcome, "skipped")
+
     def test_ineligible_member_is_not_proposed(self):
         self.member.is_active = False
         self.member.save(update_fields=["is_active"])

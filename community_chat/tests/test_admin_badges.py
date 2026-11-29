@@ -9,7 +9,7 @@ from community_chat import admin_badges
 from community_chat.tests.badge_rule_support import SETTINGS, make_user
 from community_chat.volunteer.access import community_id
 from community_chat.volunteer.badges import digest, keys
-from community_chat.volunteer.badges.grants import grant_badge
+from community_chat.volunteer.badges.grants import grant_badge, revoke_badge
 from community_chat.volunteer.badges.proposals import propose_badge
 from community_chat.volunteer.models import BadgeDigestRun, VolunteerSourceReceipt
 from roo.models import PointsAdmin
@@ -85,6 +85,15 @@ class AdminBadgesTests(TestCase):
                          ("self_approval_forbidden", 403))
         lead = self.admin("lead", "ULEAD", role="portfolio_lead")
         self.assertEqual(self.error(admin_badges.decide, lead, skipped.pk, "approve", None), ("not_allowed", 403))
+
+    def test_approving_a_manually_revoked_badge_is_refused_as_held_back(self):
+        first = self.propose()
+        self.assertEqual(admin_badges.decide(self.approver, first.pk, "approve", None), {"outcome": "awarded"})
+        self.assertTrue(revoke_badge(self.member, BADGE, reason_code="committee_review", manual=True))
+        row = self.propose()
+        self.assertEqual(self.error(admin_badges.decide, self.approver, row.pk, "approve", None), ("held_back", 409))
+        row.refresh_from_db()
+        self.assertEqual(row.status, keys.PROPOSED)
 
     def test_recent_lists_one_reports_badges(self):
         grant_badge(self.member, BADGE, source="approval", awarded_on=MORNING.date() - timedelta(days=1),

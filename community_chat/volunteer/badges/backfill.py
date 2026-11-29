@@ -319,7 +319,8 @@ def _write_row(row, *, user, recognition, sha, reviewer, propose):
     awarded_on = date.fromisoformat(row["awarded_on"])
     if propose:
         result = propose_badge(user, row["badge_id"], rule_id=row["rule_id"], evidence_ref=row["evidence_ref"],
-                               public_reason=row["public_reason"], awarded_on=awarded_on, extra=extra)
+                               public_reason=row["public_reason"], awarded_on=awarded_on, extra=extra,
+                               recognition=recognition)
         return "proposed" if result.status == "created" else result.status
     kwargs = dict(source="backfill", awarded_on=awarded_on, evidence_ref=row["evidence_ref"],
                   public_reason=row["public_reason"], public_url=row.get("public_url"), rule_id=row["rule_id"],

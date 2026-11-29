@@ -519,6 +519,46 @@ class BadgeAndStaffRowMergeTests(TestCase):
         return self.row(user, f"volunteer-badge-proposal:{user.pk}:{badge}:{number}", "badge_proposal",
                         status=status, badge_id=badge, **metadata)
 
+    def test_auto_plus_join_rows_and_linked_guesses_move_to_the_target(self):
+        from datetime import datetime, timezone as dt_timezone
+
+        from community_chat.tests import badge_rule_factories as f
+        from generic_hackathons.models import GenericHackathonTeamJoin
+        from hospital.models import TeamJoin
+
+        early = datetime(2026, 3, 1, tzinfo=dt_timezone.utc)
+        late = datetime(2026, 5, 1, tzinfo=dt_timezone.utc)
+        shared, own, ward = f.generic_team(), f.generic_team(), f.hospital_team()
+        GenericHackathonTeamJoin.objects.create(team=shared, user=self.source, joined_at=early)
+        kept = GenericHackathonTeamJoin.objects.create(team=shared, user=self.target, joined_at=late)
+        GenericHackathonTeamJoin.objects.create(team=own, user=self.source, joined_at=late)
+        TeamJoin.objects.create(team=ward, user=self.source, joined_at=early)
+        guess = f.sim_guess(self.source, early)
+        self.run_merge()
+        joins = sorted(GenericHackathonTeamJoin.objects.values_list("team_id", "user_id", "joined_at"))
+        self.assertEqual(joins, sorted([(shared.pk, self.target.pk, early), (own.pk, self.target.pk, late)]))
+        self.assertEqual(GenericHackathonTeamJoin.objects.get(team=shared).pk, kept.pk)
+        self.assertEqual(list(TeamJoin.objects.values_list("user_id", flat=True)), [self.target.pk])
+        guess.refresh_from_db()
+        self.assertEqual(guess.user_id, self.target.pk)
+
+    def test_daily_badge_reports_point_at_the_target_without_duplicates(self):
+        from community_chat.tests.test_deletion_account import digest_payload
+        from community_chat.volunteer.models import BadgeDigestRun
+
+        source, target = self.source.pk, self.target.pk
+        run = BadgeDigestRun.objects.create(community=self.COMMUNITY, local_date=timezone.localdate(),
+                                            mode="shadow", complete=True, payload=digest_payload(source, target))
+        self.run_merge()
+        run.refresh_from_db()
+        self.assertNotIn(str(source), run.payload["people"])
+        self.assertIn(str(target), run.payload["people"])
+        sections = run.payload["sections"]
+        self.assertEqual(sections["new_badges"]["groups"][0]["members"], [dict(user_id=target, tier=None)])
+        self.assertEqual(sections["new_badges"]["total"], 1)
+        self.assertEqual([row["user_id"] for row in sections["revoked"]["rows"]], [target])
+        self.assertNotIn(f"'user_id': {source}", repr(run.payload))
+
     def test_badge_rows_move_dedupe_and_keep_the_earliest_award(self):
         from community_chat.volunteer.models import VolunteerSourceReceipt
 

@@ -173,6 +173,54 @@ class BadgeAndStaffRowErasureTests(TestCase):
         self.assertIsNone(edited.updated_by_id)
         self.assertEqual((membership.added_by_id, membership.ended_by_id), (None, None))
 
+    def test_erasure_removes_the_member_from_daily_badge_reports(self):
+        from community_chat.tests.test_deletion_account import digest_payload
+        from community_chat.volunteer.models import BadgeDigestRun
+
+        uid, kept = self.user.pk, self.other.pk
+        built = BadgeDigestRun.objects.create(community=self.COMMUNITY, local_date=timezone.localdate(),
+                                              mode="shadow", complete=True, payload=digest_payload(uid, kept))
+        progress = BadgeDigestRun.objects.create(
+            community=self.COMMUNITY, local_date=timezone.localdate() - timedelta(days=1), mode="shadow",
+            complete=False, payload=dict(shadow={"hello.attend": dict(total=2, rows=[[uid, None, "2026-11-28"],
+                                                                                     [kept, None, "2026-11-28"]])}),
+        )
+        self.assertEqual(finish_account(self.case.pk, apply=True)["status"], "completed")
+        built.refresh_from_db()
+        progress.refresh_from_db()
+        self.assertNotIn(str(uid), built.payload["people"])
+        self.assertIn(str(kept), built.payload["people"])
+        sections = built.payload["sections"]
+        for name in ("new_badges", "would_have_awarded"):
+            self.assertEqual(sections[name]["total"], 1)
+            self.assertEqual(sections[name]["groups"][0]["members"], [dict(user_id=kept, tier=None)])
+        self.assertEqual([row["user_id"] for row in sections["revoked"]["rows"]], [kept])
+        self.assertEqual(sections["revoked"]["total"], 1)
+        self.assertEqual(progress.payload["shadow"]["hello.attend"],
+                         dict(total=1, rows=[[kept, None, "2026-11-28"]]))
+        self.assertNotIn("Synthetic " + str(uid), repr(built.payload))
+
+    def test_auto_plus_join_rows_are_deleted_and_linked_guesses_unlinked(self):
+        from community_chat.tests import badge_rule_factories as f
+        from community_chat.tests.badge_rule_support import BASE
+        from generic_hackathons.models import GenericHackathonTeamJoin
+        from hospital.models import TeamJoin
+
+        uid = self.user.pk
+        generic, ward = f.generic_team(), f.hospital_team()
+        # Joined, then left: only the join time is left behind.
+        GenericHackathonTeamJoin.objects.create(team=generic, user=self.user, joined_at=BASE)
+        TeamJoin.objects.create(team=ward, user=self.user, joined_at=BASE)
+        kept = GenericHackathonTeamJoin.objects.create(team=generic, user=self.other, joined_at=BASE)
+        guess = f.sim_guess(self.user, BASE)
+        self.assertEqual(finish_account(self.case.pk)["status"], "ready_for_review")
+        self.assertEqual(finish_account(self.case.pk, apply=True)["status"], "completed")
+        self.assertFalse(GenericHackathonTeamJoin.objects.filter(user_id=uid).exists())
+        self.assertFalse(TeamJoin.objects.exists())
+        self.assertTrue(GenericHackathonTeamJoin.objects.filter(pk=kept.pk).exists())
+        guess.refresh_from_db()
+        self.assertIsNone(guess.user_id)
+
     def test_volunteer_state_is_still_refused_with_the_same_blockers(self):
         VolunteerMemberState.objects.create(community=self.COMMUNITY, user=self.user, historical_ledger_cutoff=0)
         with self.assertRaises(AccountErasureBlocked) as without_badges:
@@ -191,3 +239,22 @@ class BadgeAndStaffRowErasureTests(TestCase):
             finish_account(self.case.pk, apply=True)
         self.assertEqual(blocked.exception.dependencies, ("community_chat.volunteersourcereceipt.actor",))
         self.assertEqual(VolunteerSourceReceipt.objects.filter(actor=self.user).count(), 2)
+
+
+def digest_payload(*user_ids, tiers=(None,)):
+    """A built daily badge report naming ``user_ids`` in every section (synthetic)."""
+    members = [dict(user_id=uid, tier=tier) for uid in user_ids for tier in tiers]
+    rows = [dict(user_id=uid, badge_id="event.crew", reason="recognition_reversed") for uid in user_ids]
+    return dict(
+        complete=True, mode="shadow",
+        people={str(uid): dict(name=f"Synthetic {uid}", profile_id=f"profile-{uid}") for uid in user_ids},
+        sections=dict(
+            new_badges=dict(total=len(members), groups=[dict(badge_id="event.crew", total=len(members),
+                                                             members=members)]),
+            tier_ups=dict(total=0, groups=[]),
+            would_have_awarded=dict(total=len(members), groups=[dict(badge_id="hello.attend", total=len(members),
+                                                                     members=list(members))]),
+            waiting=dict(total=0, rows=[]),
+            revoked=dict(total=len(rows), rows=rows),
+        ),
+    )

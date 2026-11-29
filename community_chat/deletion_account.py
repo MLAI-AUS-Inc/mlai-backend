@@ -46,11 +46,16 @@ UNLINK_ONLY = {
     "roo.committeeportfoliomembership.added_by",
     "roo.committeeportfoliomembership.ended_by",
     "roo.staffnotificationsubscription.updated_by",
+    # A Sim Ward guess the member linked to their account (Auto+ capture):
+    # the guess stays as an anonymous contest row.
+    "hospital.simdiagnosisguess.user",
 }
 # Reviewed dispositions: rows the account owns that erasure deletes outright.
 BADGE_RECEIPTS = "community_chat.volunteersourcereceipt.actor"
 STAFF_SUBSCRIPTIONS = "roo.staffnotificationsubscription.user"
 STAFF_DELIVERIES = "roo.staffdigestdelivery.recipient"
+# Auto+ team join times: badge evidence only, deleted with the account.
+TEAM_JOINS = ("generic_hackathons.generichackathonteamjoin.user", "hospital.teamjoin.user")
 
 
 def _reviewed_dispositions(user, inventory):
@@ -61,20 +66,24 @@ def _reviewed_dispositions(user, inventory):
     """
     from .volunteer.badges.accounts import badge_rows
 
-    allowed = {STAFF_SUBSCRIPTIONS, STAFF_DELIVERIES}
+    allowed = {STAFF_SUBSCRIPTIONS, STAFF_DELIVERIES, *TEAM_JOINS}
     if inventory.get(BADGE_RECEIPTS) and inventory[BADGE_RECEIPTS] == badge_rows((user.pk,)).count():
         allowed.add(BADGE_RECEIPTS)
     return allowed
 
 
 def _erase_reviewed_rows(user, allowed):
-    """Delete the account's badge and staff report rows; null editor references."""
+    """Delete the account's badge, staff report and Auto+ team join rows; null editor references."""
     from roo.models import CommitteePortfolioMembership, StaffDigestDelivery, StaffNotificationSubscription
 
-    from .volunteer.badges.accounts import badge_rows, unlink_badge_references
+    from hospital.models import SimDiagnosisGuess
+
+    from .volunteer.badges.accounts import badge_rows, scrub_digest_runs, team_join_rows, unlink_badge_references
 
     removed = 0
     unlink_badge_references(user.pk)
+    # Daily badge report rows name members (ids and display names) in their payload.
+    scrub_digest_runs(user.pk)
     if BADGE_RECEIPTS in allowed:
         removed += _delete_reviewed(badge_rows((user.pk,)))
     CommitteePortfolioMembership.objects.filter(added_by=user).update(added_by=None)
@@ -82,6 +91,9 @@ def _erase_reviewed_rows(user, allowed):
     StaffNotificationSubscription.objects.filter(updated_by=user).update(updated_by=None)
     removed += _delete_reviewed(StaffNotificationSubscription.objects.filter(user=user))
     removed += _delete_reviewed(StaffDigestDelivery.objects.filter(recipient=user))
+    for rows in team_join_rows(user.pk):
+        removed += _delete_reviewed(rows)
+    SimDiagnosisGuess.objects.filter(user=user).update(user=None)
     return removed
 
 
