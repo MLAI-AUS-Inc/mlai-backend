@@ -209,6 +209,7 @@ def build_digest(local_date, *, now=None, built_late=()):
         built_late=sorted(built_late),
         scan_pending=sorted(built_late),
         shadow_completed=dict(progress.get("shadow_completed") or {}),
+        shadow_waiting=list(progress.get("shadow_waiting") or []),
         sections=dict(new_badges=new, tier_ups=tiers, waiting=waiting, revoked=revoked,
                       would_have_awarded=shadow, catch_up=_catch_up(window),
                       state_counts=dict(progress.get("state_counts") or {})),

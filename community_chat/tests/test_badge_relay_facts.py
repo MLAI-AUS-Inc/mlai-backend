@@ -21,6 +21,7 @@ COMMUNITY = "relay.example.test"
 ROOM = "00000000-0000-4000-8000-000000000001"
 SESSION = "00000000-0000-4000-8000-000000000002"
 URL = "/api/v1/community-chat/volunteer/internal/badge-relay-facts/"
+HEALTH = "/api/v1/community-chat/volunteer/internal/badge-relay-health/"
 WITHDRAW = "/api/v1/community-chat/volunteer/internal/badge-relay-withdrawals/"
 RELAY = "f" * 64
 
@@ -235,22 +236,66 @@ class RelayFactTests(TestCase):
 
     def test_metadata_only_privacy_withdrawal_reenrollment_and_cross_scope(self):
         rule = next(rule for rule in chat.RULES if rule.badge == "chat.forum")
-        self.assertFalse(rule.shadow_source_ready())
+        self.assertEqual(rule.shadow_source_status(daily.start_of_local_day(self.now)), "waiting")
         root = self.send("forum_post", 0)
         for i in (1, 2):
             self.send("forum_comment", i, root)
         self.assertTrue(self.retained("chat.forum"))
-        self.assertTrue(rule.shadow_source_ready())
+        self.assertEqual(rule.shadow_source_status(daily.start_of_local_day(self.now)), "waiting")
         body = {"community": COMMUNITY, "channel_id": ROOM, "withdrawn_at": (self.at+timedelta(days=1)).isoformat()}
         for _ in range(2):
             self.assertEqual(self.client.post(WITHDRAW, body, format="json").status_code, 200)
         self.assertEqual(self.retained("chat.forum"), set())
-        self.assertFalse(rule.shadow_source_ready())
+        self.assertEqual(rule.shadow_source_status(daily.start_of_local_day(self.now)), "unconfigured")
         self.assertEqual(self.client.post(URL, self.payload("post", 1), format="json").status_code, 202)
         binding = {**self.binding, "public_from": (self.at + timedelta(days=2)).isoformat()}
         with override_settings(COMMUNITY_CHAT_BADGE_RELAY_CHANNELS={ROOM: binding}):
             self.assertEqual(self.retained("chat.forum"), set())
             self.send("post", 1, second=3*86400)
+
+    def test_drained_healthy_empty_scopes_count_once_after_digest_and_stale_sources_do_not(self):
+        from community_chat.volunteer.models import BadgeDigestRun
+        from django.core.cache import cache
+        cache.clear()
+        rule = next(rule for rule in chat.RULES if rule.badge == "chat.thread")
+        midnight = daily.start_of_local_day(self.now)
+        morning = midnight.replace(hour=8)
+        second_room = str(uuid4())
+        health = dict(community=COMMUNITY, channel_id=ROOM, public_from=self.binding["public_from"],
+                      caught_up_through=midnight.isoformat())
+        self.assertEqual(APIClient().post(HEALTH, health, format="json").status_code, 403)
+        for body, expected in [
+            ({**health, "channel_id": str(uuid4())}, 202),
+            ({**health, "public_from": self.at.isoformat()}, 202),
+            ({**health, "caught_up_through": (self.now + timedelta(days=1)).isoformat()}, 400),
+            ({**health, "content": "unneeded"}, 400),
+        ]:
+            self.assertEqual(self.client.post(HEALTH, body, format="json").status_code, expected)
+        with override_settings(COMMUNITY_CHAT_BADGE_RELAY_CHANNELS={ROOM: self.binding, second_room: self.binding},
+                               COMMUNITY_CHAT_BADGES_DAILY_ENABLED=True), mock.patch.object(
+                                   daily, "ordered_rules", return_value=[rule]), mock.patch.object(
+                                       daily, "delivery_enabled", return_value=False):
+            self.client.post(HEALTH, health, format="json")
+            late = {**health, "channel_id": second_room,
+                    "caught_up_through": (midnight - timedelta(seconds=1)).isoformat()}
+            self.client.post(HEALTH, late, format="json")
+            self.assertEqual(rule.shadow_source_status(midnight), "waiting")
+            self.assertEqual(daily.run_badge_daily(now=morning)["digest"], "built")
+            report = BadgeDigestRun.objects.get(local_date=midnight.date())
+            self.assertEqual((report.payload["shadow_completed"], report.payload["shadow_waiting"]), ({}, [rule.id]))
+            # The collector drained this room even though nobody posted.
+            for delivery in ({**health, "channel_id": second_room}, late):
+                self.assertEqual(self.client.post(HEALTH, delivery, format="json").status_code, 200)
+            self.assertEqual(rule.shadow_source_status(midnight), "ready")
+            self.assertEqual(daily.run_badge_daily(now=morning + timedelta(minutes=5))["digest"], "already_built")
+            report.refresh_from_db()
+            self.assertEqual((report.payload["shadow_completed"], report.payload["shadow_waiting"]),
+                             ({rule.id: rule.version}, []))
+            self.assertEqual(daily.run_badge_daily(now=morning + timedelta(minutes=10))["status"], "already_ran")
+            daily.run_badge_daily(now=morning + timedelta(days=1))
+            tomorrow = BadgeDigestRun.objects.get(local_date=(midnight + timedelta(days=1)).date())
+            self.assertEqual(tomorrow.payload["shadow_completed"], {})
+            self.assertEqual(backfill.shadow_status([rule], now=morning + timedelta(days=1))[0]["observed"], 1)
 
     def test_withdrawal_prevents_pending_grants_and_only_reverses_reversible_holdings(self):
         from roo.models import PointsAdmin

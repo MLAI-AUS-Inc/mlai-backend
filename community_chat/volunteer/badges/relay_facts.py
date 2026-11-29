@@ -118,6 +118,49 @@ def _lock_room(room):
     return state
 
 
+@transaction.atomic
+def record_health(payload):
+    """Accept a successfully exhausted collector snapshot, including an empty one."""
+    if not isinstance(payload, dict) or set(payload) != {"community", "channel_id", "public_from", "caught_up_through"}:
+        raise VolunteerError("invalid_relay_health")
+    room, _, epoch = _scope(payload)
+    stated_epoch = occurrence(payload["public_from"])
+    through = occurrence(payload["caught_up_through"])
+    privacy = _lock_room(room)
+    if stated_epoch != epoch or through < epoch or (privacy.cursor_at and privacy.cursor_at >= epoch):
+        _unavailable()
+    health, _ = BadgeRuleState.objects.get_or_create(
+        community=community_id(), rule_id=f"relay.health.{room}",
+        defaults={"rule_version": 1, "initialised_at": epoch},
+    )
+    if health.initialised_at != epoch or health.cursor_at is None or health.cursor_at < through:
+        health.initialised_at, health.cursor_at, health.last_run_at = epoch, through, timezone.now()
+        health.save(update_fields=("initialised_at", "cursor_at", "last_run_at", "updated_at"))
+    return "recorded"
+
+
+def shadow_feed_status(badge, until):
+    """A completed scan of every relevant public room in this exact epoch through local midnight."""
+    from .state import start_of_local_day
+    scopes = active_public_scopes()
+    if badge == "chat.repo":
+        scopes = {room: v for room, v in scopes.items() if v[0].get("repo_coordinates")}
+    elif badge == "chat.pulse":
+        from startup_updates.models import MonthlyUpdateDraft
+        updates = {binding.get("update_id") for binding, _ in scopes.values() if type(binding.get("update_id")) is int}
+        public_ids = set(MonthlyUpdateDraft.objects.filter(pk__in=updates, published_at__isnull=False,
+                         audience_visibility=["public"]).values_list("pk", flat=True))
+        scopes = {room: (binding, epoch) for room, (binding, epoch) in scopes.items()
+                  if binding.get("update_id") in public_ids and _hex(binding.get("update_root"))}
+    yesterday = start_of_local_day(until - timedelta(microseconds=1))
+    if not scopes or any(epoch > yesterday for binding, epoch in scopes.values()):
+        return "unconfigured"
+    wanted = {f"relay.health.{room}": epoch for room, (_, epoch) in scopes.items()}
+    drained = dict(BadgeRuleState.objects.filter(community=community_id(), rule_id__in=wanted, cursor_at__gte=until)
+                   .values_list("rule_id", "initialised_at"))
+    return "ready" if drained == wanted else "waiting"
+
+
 def _withdraw(room, at, state):
     if state.cursor_at is None or at > state.cursor_at:
         state.cursor_at = at

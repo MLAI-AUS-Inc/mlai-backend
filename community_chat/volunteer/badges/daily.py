@@ -103,6 +103,7 @@ class _Tally:
         self.state_counts = Counter()
         self.shadow_rules = set()
         self.shadow_completed = {}
+        self.shadow_waiting = set()
         self.live_rules = set()
         self.pending = []
 
@@ -237,9 +238,12 @@ def run_rule(rule, *, now, until, auto_grant, tally):
             tally.row_errors[error_code] += 1
             logger.warning("badge_rule_row_error rule=%s error_type=%s", rule.id, error_code)
     if not live and not paused and not more and not error_code:
-        ready = getattr(rule, "shadow_source_ready", None)
-        if ready is None or ready():
+        source_status = getattr(rule, "shadow_source_status", None)
+        status = source_status(until) if source_status else "ready"
+        if status == "ready":
             tally.shadow_completed[rule.id] = rule.version
+        elif status == "waiting":
+            tally.shadow_waiting.add(rule.id)
     fields = ["last_run_at", "last_error_code", "updated_at"]
     state.last_run_at, state.last_error_code = now, error_code[:64]
     if cursor is not None and not (paused or error_code):
@@ -366,6 +370,13 @@ def _run(now, local):
     )
     current = dict(run.payload or empty_progress())
     pending = current.get("scan_pending")
+    waiting = set(current.get("shadow_waiting") or ())
+    if pending is not None and waiting:
+        # A slow collector can catch up after the staff digest was delivered.
+        # Re-scan only those rules that now have a complete source frontier.
+        resumed = {rule_id for rule_id in waiting if rule_id in REGISTRY and
+                   REGISTRY[rule_id].shadow_source_status(until) == "ready"}
+        pending = set(pending) | resumed
     if run.complete and not pending:
         return _result("already_ran")
     tally = _Tally()
@@ -403,6 +414,7 @@ def _run(now, local):
     # This audit field survives rendering and later retries. Repeated ticks
     # on one local date can contribute exactly one version per rule.
     current["shadow_completed"] = {**(current.get("shadow_completed") or {}), **tally.shadow_completed}
+    current["shadow_waiting"] = sorted((waiting - set(tally.shadow_completed) - tally.live_rules) | tally.shadow_waiting)
     if run.complete:
         # Keep the delivered report immutable. Newly written awards will be
         # included in the next report's write-time window.

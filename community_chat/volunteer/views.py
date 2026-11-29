@@ -983,7 +983,7 @@ class BadgeRelayFactView(APIView):
     # Each receipt represents one signed event. Rate limits for interactive
     # sessions would prevent the collector from draining an offline backlog.
     throttle_classes = ()
-    withdrawal = False
+    operation = "fact"
 
     def post(self, request):
         token = settings.COMMUNITY_CHAT_VOLUNTEER_RECEIPT_TOKEN
@@ -991,7 +991,9 @@ class BadgeRelayFactView(APIView):
             return Response({"error": "not_authorised"}, status=403)
         from .badges import relay_facts
         try:
-            if self.withdrawal:
+            if self.operation == "health":
+                outcome = relay_facts.record_health(request.data)
+            elif self.operation == "withdraw":
                 relay_facts.withdraw(request.data)
                 outcome = "withdrawn"
             else:
@@ -1004,4 +1006,9 @@ class BadgeRelayFactView(APIView):
 
 
 class BadgeRelayWithdrawalView(BadgeRelayFactView):
-    withdrawal = True
+    operation = "withdraw"
+
+
+
+class BadgeRelayHealthView(BadgeRelayFactView):
+    operation = "health"

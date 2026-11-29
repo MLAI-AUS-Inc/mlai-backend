@@ -3,41 +3,22 @@
 from datetime import timedelta
 from uuid import UUID
 
-from ..relay_facts import QUALIFIED, permitted_scope_tokens
+from ..relay_facts import QUALIFIED, permitted_scope_tokens, shadow_feed_status
 from ...access import community_id
 from ...models import VolunteerSourceReceipt
 from .base import Hit, Reversal, Source, SourceRule, keyset, local_date, page, reason_for
 
 
 class ChatRule(SourceRule):
+    version = 2  # Shadow review requires collector drain watermarks for every enrolled public scope.
+
     def __init__(self, rule_id, badge):
         self.id = f"chat.{rule_id}"
         self.badge = f"chat.{badge}"
         self.badge_ids = (self.badge,)
 
-    def shadow_source_ready(self):
-        """A dormant collector cannot accumulate evidence-review days."""
-        from django.db.models import Q
-        from ..relay_facts import RAW, active_public_scopes
-
-        actions = {"chat.huddle": "huddle_join", "chat.channel": "channel_join", "chat.thread": "reply",
-                   "chat.forum": "forum_comment", "chat.canvas": "canvas_edit", "chat.pulse": "pulse_comment",
-                   "chat.workflow": "workflow_trigger", "chat.repo": "pr_merge"}
-        scopes = Q(pk__in=[])
-        for room, (binding, epoch) in active_public_scopes().items():
-            scope = Q(origin=f"{RAW}:{room}", source__epoch=epoch.isoformat())
-            if self.badge == "chat.repo":
-                scope &= Q(source__repo_coordinate__in=binding.get("repo_coordinates", []))
-            elif self.badge == "chat.pulse":
-                if not binding.get("update_id"):
-                    continue
-                from ..relay_facts import public_update
-                if not public_update(binding["update_id"]).exists():
-                    continue
-                scope &= Q(source__update_id=binding.get("update_id"), source__subject_id=binding.get("update_root"))
-            scopes |= scope
-        return VolunteerSourceReceipt.objects.filter(scopes, community=community_id(), kind=actions[self.badge],
-                                                     status="recorded").exists()
+    def shadow_source_status(self, until):
+        return shadow_feed_status(self.badge, until)
 
     def qualifying(self):
         """Recheck the operator-approved public epoch and narrower project/update binding."""
