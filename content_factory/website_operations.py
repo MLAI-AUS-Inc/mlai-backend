@@ -591,7 +591,9 @@ def advance_workflow_attempt(run, *, preserve_run_clock=False, follow_moved_prev
     follow = {"follow_moved_preview": True} if follow_moved_preview else {}
     if expected_stopped_attempt is not None:
         follow["require_current_head"] = True
-    with authority_guard(binding, action="read", **follow) as website:
+    # A staff continuation needs the original setup source even when ordinary reads can follow a moved head.
+    authority = "setup" if expected_stopped_attempt is not None else "read"
+    with authority_guard(binding, action=authority, **follow) as website:
         if owned:
             from workflow_runs.models import ContentFactoryRun
             from .run_ownership import current_execution_ticket, RunOwnershipConflict

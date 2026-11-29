@@ -336,6 +336,18 @@ class StaffSetupRecoveryTests(TransactionTestCase):
         self.workflow.refresh_from_db()
         self.assertEqual(self.workflow.payload["attempt"], 2)
 
+    @override_settings(ARTICLES_SINGLE_SOURCE_RESOLVER_ENABLED=True)
+    def test_read_policy_cannot_follow_a_changed_source_for_staff_continuation(self):
+        from .website_contract import WebsiteAuthorityError
+
+        self.attest()
+        with self.worker(Mock()) as (source, send):
+            source.side_effect = WebsiteAuthorityError("website_source_changed", "Source changed.")
+            self.assertEqual(self.action()[1]["status"], "refused")
+            send.assert_not_called()
+        self.workflow.refresh_from_db()
+        self.assertEqual(self.workflow.payload["attempt"], 1)
+
     def test_owner_cannot_turn_generic_action_into_private_recovery(self):
         from .vibe_marketing_views import _call_content_factory_run_action
 
@@ -429,6 +441,42 @@ class StaffSetupRecoveryTests(TransactionTestCase):
         self.assertFalse(prepare_receipt(self.parent)["owner_can_retry"])
         self.assertNotIn(recovery.CLAIM, prepare_receipt(self.parent))
         self.assertIn(recovery.CLAIM, self.parent.receipt)
+
+    def test_verified_django_merge_follows_the_matching_pr_only(self):
+        from .vibe_marketing_views import _save_setup_merge_result
+
+        self.attest()
+        with patch.object(recovery, "fetch_evidence", return_value=self.proof), patch(
+            "content_factory.vibe_marketing_views.VibeMarketingRunControlView.post",
+            side_effect=TimeoutError(),
+        ):
+            self.action()
+        self.run.run_request["operation_attempt"] = 2
+        self.run.result.update(pr_url="https://github.com/example/site/pull/5", pr_number=5)
+        self.run.save(update_fields=["run_request", "result"])
+        _save_setup_merge_result(self.run, checks_status="passed")
+        now = timezone.now() + timedelta(minutes=3)
+        observed = {
+            "run_id": self.runid,
+            "workflow": "article_system_setup",
+            "generation": 1,
+            "state_version": 20,
+            recovery.CLAIM: {"version": 1, "evidence_sha256": self.proof["evidence_sha256"]},
+            "status": "awaiting_approval",
+            "result": {
+                "article_system_setup": {
+                    "status": "code_review_ready",
+                    "pr_url": "https://github.com/example/site/pull/4",
+                    "pr_number": 4,
+                }
+            },
+        }
+        with patch.object(recovery, "fetch_evidence", return_value=observed):
+            wrong = advance_prepare(self.parent.pk, now=now)
+            self.assertEqual(wrong.state, "needs_user")
+            observed["result"]["article_system_setup"].update(pr_url=self.run.result["pr_url"], pr_number=5)
+            done = advance_prepare(self.parent.pk, now=now + timedelta(minutes=3))
+        self.assertEqual((done.state, done.receipt["merged_setup_run_id"]), ("completed", self.runid))
 
     def test_daily_pr_cap_and_current_consent_still_apply(self):
         self.attest()

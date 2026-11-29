@@ -410,11 +410,40 @@ def follow(op, *, now):
     status = observed.get("status")
     result = observed.get("result") if isinstance(observed.get("result"), dict) else {}
     setup = result.get("article_system_setup") if isinstance(result.get("article_system_setup"), dict) else {}
+    from .vibe_marketing_views import _pull_request_number_from_run, _pull_request_url_from_run
+
+    same_pr = (
+        bool(setup.get("pr_url"))
+        and setup.get("pr_url") == _pull_request_url_from_run(run)
+        and type(setup.get("pr_number")) is int
+        and setup["pr_number"] == _pull_request_number_from_run(run)
+    )
+    provider = (run.result or {}).get("article_system_setup") or {}
+    provider_merge = (
+        provider.get("merge_status")
+        if same_pr and isinstance(provider, dict) and provider.get("setup_run_id") == run.run_id
+        else None
+    )
+    github_merged = (
+        provider_merge == "merged"
+        and run.status == "completed"
+        and run.current_step == "merged"
+        and run.approval_state == "approved"
+    )
     action = _setup_owner_action(run, setup, op.connection)
-    if status in {"failed", "blocked", "cancelled", "denied"} or setup.get("merge_status") == "pr_closed":
+    if action:
+        action["url"] = setup.get("pr_url")
+        if "pr_number" in action:
+            action["pr_number"] = setup.get("pr_number")
+    if (
+        (provider_merge == "pr_closed" and run.current_step == "pr_closed")
+        or status in {"failed", "blocked", "cancelled", "denied"}
+        or setup.get("merge_status") in {"pr_closed", "closed"}
+    ):
         hold("stopped", "recovered_setup_stopped")
-    elif status == "completed" and (
-        result.get("merge_status") == "merged" or setup.get("merge_status") == "merged"
+    elif github_merged or (
+        status == "completed"
+        and (result.get("merge_status") == "merged" or setup.get("merge_status") == "merged")
     ):
         c["state"] = "completed"
         op.state, op.next_attempt_at = "completed", None
