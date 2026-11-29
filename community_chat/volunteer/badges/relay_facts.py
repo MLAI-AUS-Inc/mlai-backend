@@ -391,10 +391,7 @@ def _locked_device_owner(actor_key, when):
 
     if not _hex(actor_key) or AgentInstallation.objects.filter(public_key=actor_key).exists():
         return None
-    try:
-        owner = historical_counterparty_for_key(actor_key, when)
-    except VolunteerError:
-        return None
+    owner = historical_counterparty_for_key(actor_key, when)
     # The link service locks both principals in ascending PK order. A link
     # racing the first capture either rebinds our committed row or completes
     # before we read the canonical member under the device owner's lock.
@@ -416,8 +413,12 @@ def ingest(body):
     _scope(body)
     at = occurrence(body.get("occurred_at"))
     owner = None
+    owner_error = None
     if body.get("action") != "channel_private":
-        owner = _locked_device_owner(body.get("actor_pubkey", body.get("signer_pubkey")), at)
+        try:
+            owner = _locked_device_owner(body.get("actor_pubkey", body.get("signer_pubkey")), at)
+        except VolunteerError as exc:
+            owner_error = exc
     state = _lock_room(room)
     room, binding, epoch = _scope(body)
     action, event, subject, signer, actor_key = _check(body, room, binding)
@@ -460,6 +461,8 @@ def ingest(body):
             old.save(update_fields=("status", "updated_at"))
             _refresh(raw, old)
             return "exists"
+        if owner_error:
+            raise owner_error
         _unavailable()
     qualifies = action != "pulse_comment" or _outside_startup(body["update_id"], member, at)
     if not qualifies and not matching.exists():
