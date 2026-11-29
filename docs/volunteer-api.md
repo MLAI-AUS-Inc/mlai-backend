@@ -106,6 +106,7 @@ recognition history remains available.
 | GET `journey/` | `account_id`, `community_id`, `relay_url`, `policy_version` (`mlai-volunteer-v6`), `contribution_roo`, `wallet_balance`, `profile_rank`, `attendance`, `suggestions`, `actions`, `capabilities`, `feature_flags`, `history_reconciled`, `updated_at`. Deprecated, for shipped apps only: `current_level`, `next_level` (Level shape, v6 values; `next_level` is null at Level 200), `points_to_next`, `progress` (the same values as `profile_rank`) and `levels` (always `[]`). |
 | GET `point-history/` | Private, paginated `{total_roo, results, next_offset}` for the signed-in member. `scope=contribution` includes reviewed historical credits and changes that count toward level. `scope=wallet` lists earned wallet credits, including any retired level bonuses already paid. |
 | GET `policy/` | `{version, ladder, actions}`, sent with `Cache-Control: private, max-age=3600`. `version` is `mlai-volunteer-v6`; `ladder` is the whole catalogue `{policy, max_level, first_step_roo, ranks, frames}` (50 ranks, 8 frames), so clients fetch it once per policy version instead of reading a level list on every journey. |
+| GET `unlocks/` | The signed-in member's own "what's unlocked" card, sent with `Cache-Control: private, no-store`: `{policy, ladder, level, history_reconciled, gates}`. 404 `gates_disabled` unless `COMMUNITY_CHAT_VOLUNTEER_GATES_ENABLED`. See [Level and badge gates](#level-and-badge-gates-november-2026). |
 | GET `opportunities/`, `opportunities/:id/` | Public opportunity list/detail; optional kind/project filter |
 | GET `projects/`, `projects/:id/` | Public project list/detail |
 | GET `contributions/` | Personal list; `filter=conversations\|awaiting_review\|recognised` |
@@ -299,6 +300,49 @@ counts, `legacy_level_bonuses` (`{milestones, ledger_rows, roo}`) and
 
 Rollback disables new issuance and keeps history/ledger entries. Source receipts
 stay retryable; a failed client refresh cannot repeat a wallet transaction.
+
+## Level and badge gates (November 2026)
+
+Perks can require a v6 level, a badge, or either. The catalogue is
+`community_chat/volunteer/gate_policy.py` (`mlai-gates-v1`), pure data next to
+`ladder.py`; `community_chat/volunteer/gates.py` evaluates it. Both use only the
+200-level (v6) ladder.
+
+- A gate has one or more options and passes when any option holds; an option
+  holds when the member has every badge it names and, if it names a level, has
+  reached that level. `kind` is `perk` or `readiness`. A readiness gate (elected
+  office) is information only and never refuses.
+- Every row ships with `listed=False`. The change that enforces a perk flips its
+  row to `listed=True`; until then members never see it.
+- Gates are read-only. They load `VolunteerMemberState` without
+  `state_for`, so they never lock the member or create a row. No state row,
+  unreconciled history, or `COMMUNITY_CHAT_VOLUNTEER_ENABLED=false` gives an
+  unknown level (`null`), and unknown is never no: the gate is `unconfirmed`,
+  `eligible` is `null`, and callers allow it (`gates.allows`). `gates.require`
+  raises `gate_locked` (403) only when a gate is known to be locked.
+- A badge counts only as a `VolunteerSourceReceipt` with origin
+  `volunteer_badges`, kind `badge_grant`, status `awarded`, source key
+  `volunteer-badge:{user}:{badge}` and the same id at `metadata.badge_id`, for
+  a badge in `badge_catalogue.json`. Proposed, skipped, revoked or pending
+  grants, proposal and tier keys, and other communities never count. A
+  published profile and a reconciled total are not required.
+
+Each `unlocks/` gate is `{id, title, unlocks, kind, status, eligible,
+missing}`. `status` is `eligible`, `locked` or `unconfirmed`. `missing` is empty
+when eligible, and otherwise holds one list per unmet option, to be read as
+"or". Each item is `{type: "level", level, current_level, points_needed}`
+(`points_needed` is exact Roo, `null` while the level is unknown) or `{type:
+"badge", badge_id, name}`. `level` is `null` and `history_reconciled` false
+while the history is being checked. The response only ever holds the caller's
+own data.
+
+Flags, all off by default:
+
+| Flag | Effect |
+| --- | --- |
+| `COMMUNITY_CHAT_VOLUNTEER_GATES_ENABLED` | Serves `unlocks/`. |
+| `COMMUNITY_CHAT_VOLUNTEER_GATES_PREVIEW_ENABLED` | `unlocks/` also lists `listed=False` rows, for staging QA. |
+| `COMMUNITY_CHAT_VOLUNTEER_RELAY_PROGRESS_ENABLED` | `relay-roles/<key>/?include=progress` returns the key's level and badge ids to the trusted relay. Off, it returns `level: null, badges: []` and runs no level queries. |
 
 ## One record per contribution (build step 2, November 2026)
 

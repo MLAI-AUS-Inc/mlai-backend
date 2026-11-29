@@ -28,7 +28,7 @@ from .access import (
     require_capability,
 )
 from .credits import one_record_enabled
-from . import ladder
+from . import gates, ladder
 from .models import (
     LEGACY_LEVEL_BONUS_KEYS,
     VolunteerAttendance,
@@ -239,6 +239,18 @@ class PolicyView(VolunteerView):
                 actions=list(active_policy().values()),
             ),
             headers={"Cache-Control": "private, max-age=3600"},
+        )
+
+
+class UnlocksView(VolunteerView):
+    """The signed-in member's own "what's unlocked" card; nobody else's data."""
+
+    def get(self, request):
+        if not flag("gates_enabled"):
+            raise VolunteerError("gates_disabled", 404)
+        return Response(
+            gates.unlocks(request.user),
+            headers={"Cache-Control": "private, no-store"},
         )
 
 
