@@ -190,7 +190,8 @@ ANNIVERSARY_EPOCH = datetime(2000, 1, 1, tzinfo=MELBOURNE)
 
 def public_relay_posts():
     """Eligible human posts/replies from trusted public rooms with no author or moderation retraction."""
-    from django.db.models import Exists, OuterRef
+    from django.db.models import Exists, OuterRef, TextField
+    from django.db.models.functions import Cast
     from django.db.models.fields.json import KeyTextTransform
     from ...access import channels
 
@@ -205,7 +206,8 @@ def public_relay_posts():
                                      metadata__deletion_kind=9005)
     return (model.objects.filter(community=_scope(), origin="relay", kind__in=("post", "reply"),
                                  actor__isnull=False, status__in=("recorded", "processed"))
-            .annotate(room=KeyTextTransform("channel_id", "source"), event_id=KeyTextTransform("source_id", "source"))
+            .annotate(room=Cast(KeyTextTransform("channel_id", "source"), TextField()),
+                      event_id=Cast(KeyTextTransform("source_id", "source"), TextField()))
             .filter(room__in=public_rooms, event_id__isnull=False).exclude(event_id="")
             .exclude(Q(metadata__invalidated=True) & Q(metadata__invalidated__isnull=False))
             .exclude(Q(metadata__service_account=True) & Q(metadata__service_account__isnull=False))
