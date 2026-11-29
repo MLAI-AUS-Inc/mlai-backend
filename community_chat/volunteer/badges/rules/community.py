@@ -229,6 +229,19 @@ def public_activity_enabled():
     return native_configured() or enabled()
 
 
+def _activity_members(account_ids):
+    """Resolve the bounded page and include both verified source accounts for each person."""
+    from django.utils import timezone
+    from core.models import SlackFounderAccountLink
+    from ..member_identity import badge_member_ids
+
+    ids = {uid for uid in account_ids if uid is not None}
+    pairs = SlackFounderAccountLink.objects.filter(
+        Q(slack_user_id__in=ids) | Q(founder_user_id__in=ids), verified_at__lte=timezone.now(),
+    ).values_list("slack_user_id", "founder_user_id")
+    return badge_member_ids(ids | {uid for pair in pairs for uid in pair})
+
+
 class MemberAnniversary(Rule):
     """``member.anniversary`` (state rule): each year since the member first took part, while still active.
 
@@ -240,7 +253,7 @@ class MemberAnniversary(Rule):
     """
 
     id = "community.member_anniversary"
-    version = 3
+    version = 4
     badge_ids = ("member.anniversary",)
     kind = "state"
 
@@ -254,7 +267,7 @@ class MemberAnniversary(Rule):
 
         return public_feed_status("community.regular", until, legacy=True)
 
-    def _anchors(self, user_ids, until):
+    def _anchors(self, members, until):
         from django.db.models import Min
 
         from community_chat.models import CommunityChatDevice
@@ -268,9 +281,10 @@ class MemberAnniversary(Rule):
             (VolunteerAttendance.objects.filter(community=_scope()), "user_id", "checked_in_at"),
         )
         for query, user_field, ts in reads:
-            for user_id, first in (query.filter(**{f"{user_field}__in": user_ids, f"{ts}__lt": until})
+            for account_id, first in (query.filter(**{f"{user_field}__in": list(members), f"{ts}__lt": until})
                                    .values(user_field).annotate(first=Min(ts)).order_by(user_field)
-                                   .values_list(user_field, "first")[:len(user_ids)]):
+                                   .values_list(user_field, "first")[:len(members)]):
+                user_id = members[account_id]
                 if first is not None and (user_id not in anchors or first < anchors[user_id]):
                     anchors[user_id] = first
         return anchors
@@ -282,7 +296,7 @@ class MemberAnniversary(Rule):
         except ValueError:  # A 29 February anchor in a non-leap year.
             return start.replace(year=start.year + years, day=28)
 
-    def _active_anniversaries(self, windows):
+    def _active_anniversaries(self, windows, members):
         """Check exact local dates in [previous birthday, anniversary) using attributable human activity."""
         from django.db.models.functions import TruncDate
         from community_chat.models import CommunityChatDevice
@@ -304,10 +318,11 @@ class MemberAnniversary(Rule):
         if public_activity_enabled():
             reads += ((public_activity_posts(), "actor_id", "occurred_at"),)
         for query, user_field, ts in reads:
-            dates = (query.filter(**{f"{user_field}__in": list(windows), f"{ts}__gte": since, f"{ts}__lt": until})
+            dates = (query.filter(**{f"{user_field}__in": [uid for uid, member in members.items() if member in windows], f"{ts}__gte": since, f"{ts}__lt": until})
                      .annotate(activity_day=TruncDate(ts, tzinfo=MELBOURNE)).order_by()
                      .values_list(user_field, "activity_day").distinct())
-            for user_id, activity_day in dates.iterator(chunk_size=500):
+            for account_id, activity_day in dates.iterator(chunk_size=500):
+                user_id = members[account_id]
                 for years, start, day in windows[user_id]:
                     if start <= activity_day < day:
                         matched.add((user_id, years))
@@ -327,7 +342,9 @@ class MemberAnniversary(Rule):
         cursor = (ANNIVERSARY_EPOCH, user_ids[-1]) if more else (ANNIVERSARY_EPOCH, None)
         if not user_ids:
             return [], cursor, False
-        anchors = self._anchors(user_ids, until)
+        page_ids = set(user_ids)
+        members = {uid: owner for uid, owner in _activity_members(page_ids).items() if owner in page_ids}
+        anchors = self._anchors(members, until)
         today = local_date(until - timedelta(microseconds=1))
         windows = {}
         for user_id, at in anchors.items():
@@ -337,7 +354,7 @@ class MemberAnniversary(Rule):
                 if day > today:
                     break
                 windows.setdefault(user_id, []).append((years, self._birthday(start, years - 1), day))
-        matched = self._active_anniversaries(windows)
+        matched = self._active_anniversaries(windows, members)
         hits = []
         for user_id, years in sorted(matched):
             day = self._birthday(local_date(anchors[user_id]), years)
@@ -364,13 +381,15 @@ class ChatDays(CountRule):
     """Distinct public, human message days. Cursor on capture; award on the source day."""
 
     id = "community.chat_days"
-    version = 3
+    version = 4
     tiered_badge = "community.regular"
 
     def _slack(self):
         from django.conf import settings
         from django.db.models import Exists, OuterRef, Subquery
-        from django.db.models.functions import Greatest
+        from django.db.models.functions import Coalesce, Greatest
+        from django.contrib.auth import get_user_model
+        from django.utils import timezone
         from django.db.models.fields.json import KT
         from crm.engagement_sources import SLACK_USER, _public_channel
         from integrations.models import (
@@ -387,6 +406,21 @@ class ChatDays(CountRule):
             slack_workspace_id=workspace, slack_user_id=OuterRef("source_author_id"), user_id__isnull=False,
             verified_at__isnull=False, revoked_at__isnull=True,
         )
+        if workspace and workspace == getattr(settings, "COMMUNITY_CHAT_ROO_SLACK_WORKSPACE_ID", ""):
+            # The direct Slack login and verified bridge binding must describe the same person.
+            links = links.annotate(direct=Subquery(get_user_model().objects.filter(
+                slack_id=OuterRef("slack_user_id"),
+            ).values("pk")[:1])).filter(
+                Q(direct__isnull=True) | Q(direct=F("user_id")) |
+                Q(direct=F("user__slack_founder_account_link__founder_user_id"),
+                  user__slack_founder_account_link__verified_at__lte=timezone.now()) |
+                Q(direct=F("user__founder_slack_account_link__slack_user_id"),
+                  user__founder_slack_account_link__verified_at__lte=timezone.now())
+            )
+        links = links.annotate(linked_at=Greatest(
+            "verified_at", Coalesce("user__slack_founder_account_link__verified_at", "verified_at"),
+            Coalesce("user__founder_slack_account_link__verified_at", "verified_at"),
+        ))
         # Legacy bridge links can outlive their raw Slack event. Only the
         # matching message attests human authorship and internal public scope.
         receipts = (CommunityBridgeReceipt.objects.filter(
@@ -414,7 +448,15 @@ class ChatDays(CountRule):
         ).exclude(source_author_id=getattr(settings, "SLACK_BRIDGE_BOT_USER_ID", "") or "")
                 .filter(Exists(links), Exists(receipts.filter(human)), ~Exists(receipts.filter(bot)))
                 .annotate(member=Subquery(links.values("user_id")[:1]),
-                          captured=Greatest("created_at", Subquery(links.values("verified_at")[:1]))))
+                          captured=Greatest("created_at", Subquery(links.values("linked_at")[:1]))))
+
+    def _legacy_relay(self):
+        from django.db.models.functions import Coalesce, Greatest
+
+        return public_relay_posts().annotate(captured=Greatest(
+            "occurred_at", Coalesce("actor__slack_founder_account_link__verified_at", "occurred_at"),
+            Coalesce("actor__founder_slack_account_link__verified_at", "occurred_at"),
+        ))
 
     def sources(self):
         from integrations.models import CommunityBridgeMessageLink
@@ -422,7 +464,8 @@ class ChatDays(CountRule):
         sources = (
             Source("integrations.communitybridgemessagelink", lambda: CommunityBridgeMessageLink, self._slack,
                    ts="captured", user="member", extra=("source_message_id",)),
-            Source("volunteer.sourcereceipt", _receipt_model, public_relay_posts, ts="occurred_at", user="actor_id"),
+            Source("volunteer.sourcereceipt", _receipt_model, self._legacy_relay, ts="captured", user="actor_id",
+                   extra=("occurred_at",)),
         )
         if public_activity_enabled():
             sources += (Source("public.post", _receipt_model, public_activity_posts, ts="updated_at",
@@ -457,13 +500,14 @@ class ChatDays(CountRule):
     def stale_qualifications(self, items):
         """Recheck the reviewed threshold and earned date against still-public activity."""
         days = {member: {} for member, *_ in items}
+        members = {uid: owner for uid, owner in _activity_members(days).items() if owner in days}
         top = self.top()
         for source in self.sources():
-            query = source.query().filter(**{f"{source.user}__in": days})
+            query = source.query().filter(**{f"{source.user}__in": list(members)})
             for row in keyset_values(query, (source.user, source.ts, *source.extra)):
                 at = self._occurrence(source, row)
                 if at is not None:
-                    self._remember(days[row[source.user]], source, row, at, top)
+                    self._remember(days[members[row[source.user]]], source, row, at, top)
         stale = set()
         thresholds = {tier for _, _, tier in self.targets()}
         for member, badge, tier, ref, earned in items:
@@ -480,7 +524,8 @@ class ChatDays(CountRule):
         rows, cursor, more = self.page_rows(after=after, until=until, limit=limit)
         if not rows:
             return [], cursor, more
-        users = {row["user_id"] for row in rows}
+        members = _activity_members({row["user_id"] for row in rows})
+        users = set(members.values())
         # Compare distinct-day counts before and through the captured page. A
         # December import of an October post can cross an October threshold.
         # Keep only the earliest N source days per user (N <= 100).
@@ -489,7 +534,7 @@ class ChatDays(CountRule):
         top = self.top()
         last = (rows[-1]["ts"], rows[-1]["source"].tag, rows[-1]["pk"])
         for source in self.sources():
-            query = source.query().filter(**{f"{source.user}__in": users, f"{source.ts}__lte": last[0]})
+            query = source.query().filter(**{f"{source.user}__in": list(members), f"{source.ts}__lte": last[0]})
             previous = None
             if after is not None and after[1] is not None:
                 tag, _, raw_id = str(after[1]).partition(":")
@@ -501,7 +546,7 @@ class ChatDays(CountRule):
                 at = self._occurrence(source, row)
                 if at is None or at >= until:
                     continue
-                user = row[source.user]
+                user = members[row[source.user]]
                 day = local_date(at)
                 if after is not None and (key[0] < after[0] or previous is not None and key <= previous):
                     if len(before[user]) < top:

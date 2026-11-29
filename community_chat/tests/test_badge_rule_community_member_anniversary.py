@@ -101,3 +101,15 @@ class MemberAnniversaryRuleTests(TestCase):
         self.assertEqual([hit.tier for hit in self.scan()[0] if hit.user_id == member.pk], [1])
         f.recognition(member, datetime(2025, 10, 2, 0, tzinfo=MELBOURNE), "event_recap")
         self.assertEqual([hit.tier for hit in self.scan()[0] if hit.user_id == member.pk], [1, 2])
+
+    def test_verified_alias_anchor_and_recent_founder_activity_share_one_anniversary(self):
+        from core.models import SlackFounderAccountLink
+
+        alias, founder = make_user(), make_user()
+        f.device(alias, BASE - timedelta(days=800))
+        f.recognition(founder, BASE - timedelta(days=90), "event_recap")
+        SlackFounderAccountLink.objects.create(slack_user=alias, founder_user=founder, verified_at=BASE)
+        self.assertEqual([(hit.user_id, hit.tier) for hit in self.scan()[0]],
+                         [(founder.pk, 1), (founder.pk, 2)])
+        f.stamp(alias, is_active=False)
+        self.assertEqual(self.scan()[0], [])

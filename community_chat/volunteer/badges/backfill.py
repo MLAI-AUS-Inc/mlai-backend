@@ -27,6 +27,7 @@ import json
 from collections import Counter
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta
+from uuid import UUID
 
 from django.contrib.auth import get_user_model
 from django.db import connection, transaction
@@ -404,6 +405,19 @@ def _stale_awards(batch):
             for reversal in REGISTRY[rule_id].reversals(holders=holders)}
 
 
+def _approval_still_matches(row, recognition, propose):
+    from .approval_links import APPROVAL_LINKS, _human_approval, badge_for
+
+    return (
+        recognition.user_id == row["member_id"]
+        and APPROVAL_LINKS.get(recognition.action_key) == row["badge_id"]
+        and _human_approval(recognition) is not None
+        and (badge_for(recognition) is None) == propose
+        and local_date(recognition.occurred_at).isoformat() == row["awarded_on"]
+        and row["evidence_ref"] == f"volunteer.recognition:{recognition.pk}"
+    )
+
+
 def apply_plan(data, *, sha256, reviewer_id, batch_size=200, now=None):
     """Write a reviewed plan. Returns counts: created, exists, proposed, ineligible_now and others.
 
@@ -431,7 +445,7 @@ def apply_plan(data, *, sha256, reviewer_id, batch_size=200, now=None):
                 ).order_by("pk").values_list("pk", flat=True))
             recognitions = {str(record.pk): record for record in VolunteerRecognition.objects.select_for_update()
                             .filter(community=community_id(), pk__in=sorted(wanted), status="approved")
-                            .only("pk").order_by("pk")} if wanted else {}
+                            .only("pk", "user_id", "action_key", "occurred_at", "review_history").order_by("pk")} if wanted else {}
             stale = _stale_awards(batch)
             for row, propose in batch:
                 recognition = None
@@ -439,6 +453,9 @@ def apply_plan(data, *, sha256, reviewer_id, batch_size=200, now=None):
                     recognition = recognitions.get(row["recognition_id"])
                     if recognition is None:
                         counts["recognition_reversed"] += 1
+                        continue
+                    if row["rule_id"] == "approval_history" and not _approval_still_matches(row, recognition, propose):
+                        counts["evidence_changed"] += 1
                         continue
                 if (row["rule_id"], row["member_id"], row["badge_id"], row.get("tier")) in stale:
                     counts["evidence_changed"] += 1
@@ -492,7 +509,30 @@ def load_dating(data, *, sha256):
     return plan
 
 
-def _dating_problem(row, receipt):
+def _approval_dating_sources(rows, *, lock=False):
+    """Read approval evidence in batches. Acquire recognition locks before badge locks."""
+    from .approval_links import APPROVAL_LINKS
+
+    ids = set()
+    for row in rows:
+        badge = row["source_key"].rsplit(":", 1)[-1]
+        if badge not in APPROVAL_LINKS.values():
+            continue
+        ref = row.get("evidence_ref")
+        if isinstance(ref, str) and ref.startswith("volunteer.recognition:"):
+            try:
+                ids.add(UUID(ref.split(":", 1)[1]))
+            except ValueError:
+                continue
+    query = VolunteerRecognition.objects.filter(community=community_id(), status="approved")
+    if lock:
+        query = query.select_for_update()
+    return {f"volunteer.recognition:{record.pk}": record for chunk in _chunks(sorted(ids))
+            for record in query.filter(pk__in=chunk).only("pk", "user_id", "action_key", "occurred_at",
+                                                         "review_history").order_by("pk")}
+
+
+def _dating_problem(row, receipt, approvals):
     """Why a dating row cannot be applied to ``receipt``, or None."""
     if receipt is None or receipt.kind != keys.GRANT_KIND or receipt.origin != keys.ORIGIN:
         return "missing"
@@ -506,6 +546,16 @@ def _dating_problem(row, receipt):
         return "invalid_date"
     if awarded_on > timezone.localtime(receipt.occurred_at, MELBOURNE).date():
         return "after_grant"
+    from .approval_links import APPROVAL_LINKS
+
+    badge = receipt.metadata.get("badge_id")
+    if badge in APPROVAL_LINKS.values():
+        ref = row.get("evidence_ref")
+        recognition = approvals.get(ref) if isinstance(ref, str) else None
+        if recognition is None or not _approval_still_matches(
+            dict(row, badge_id=badge, member_id=receipt.actor_id), recognition, False,
+        ):
+            return "evidence_changed"
     return None
 
 
@@ -515,14 +565,15 @@ def preview_dating(plan):
     rows = [row for row in plan["rows"] if isinstance(row, dict) and isinstance(row.get("source_key"), str)]
     if len(plan["rows"]) != len(rows):
         counts["invalid"] += len(plan["rows"]) - len(rows)
+    approvals = _approval_dating_sources(rows)
     receipts = {}
     for chunk in _chunks([row["source_key"] for row in rows]):
         for receipt in VolunteerSourceReceipt.objects.filter(community=community_id(), source_key__in=chunk).only(
-            "pk", "source_key", "kind", "origin", "status", "metadata", "occurred_at",
+            "pk", "source_key", "kind", "origin", "status", "metadata", "occurred_at", "actor_id",
         ):
             receipts[receipt.source_key] = receipt
     for row in rows:
-        counts[_dating_problem(row, receipts.get(row["source_key"])) or "would_date"] += 1
+        counts[_dating_problem(row, receipts.get(row["source_key"]), approvals) or "would_date"] += 1
     return dict(sorted(counts.items()))
 
 
@@ -536,12 +587,14 @@ def apply_dating(data, *, sha256, reviewer_id, batch_size=200):
     if len(plan["rows"]) != len(rows):
         counts["invalid"] += len(plan["rows"]) - len(rows)
     for start in range(0, len(rows), batch_size):
+        batch = rows[start:start + batch_size]
         with transaction.atomic():
-            for row in rows[start:start + batch_size]:
+            approvals = _approval_dating_sources(batch, lock=True)
+            for row in batch:
                 receipt = VolunteerSourceReceipt.objects.select_for_update().filter(
                     community=community_id(), source_key=row["source_key"],
                 ).first()
-                problem = _dating_problem(row, receipt)
+                problem = _dating_problem(row, receipt, approvals)
                 if problem is not None:
                     counts[problem] += 1
                     continue

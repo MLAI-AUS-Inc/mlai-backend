@@ -121,3 +121,31 @@ class ChatDaysRuleTests(RuleContractCases, TestCase):
         f.stamp(invalidation, source={"channel_id": "public-tests", "source_id": str(deleted.pk)})
         post(member, BASE, metadata={"service_account": True})
         self.assertEqual(self.scan()[0], [])
+
+    @override_settings(COMMUNITY_CHAT_ROO_SLACK_WORKSPACE_ID="TSYNTH")
+    def test_linked_slack_and_native_accounts_have_one_activity_calendar(self):
+        from core.models import SlackFounderAccountLink
+        from community_chat.volunteer.badges.rules.base import local_date
+
+        alias, founder = make_user(slack_id="UHUMAN001"), make_user()
+        f.stamp(alias, email="uhuman001@slack.placeholder.com")
+        binding = f.identity_link(founder, BASE - timedelta(days=60), slack_user_id=alias.slack_id)
+        for day in range(5):
+            post(alias, BASE - timedelta(days=day + 5))
+        for day in range(5):
+            f.slack_message(alias.slack_id, BASE - timedelta(days=day))
+        self.assertEqual(self.scan()[0], [])
+        association = SlackFounderAccountLink.objects.create(slack_user=alias, founder_user=founder, verified_at=BASE)
+        hits = self.scan()[0]
+        self.assertEqual([(hit.user_id, hit.tier, local_date(hit.became_true_at)) for hit in hits],
+                         [(founder.pk, 10, local_date(BASE))])
+        evidence = [(founder.pk, "community.regular", 10, hits[0].evidence_ref, local_date(BASE))]
+        self.assertFalse(self.rule.stale_qualifications(evidence))
+        f.stamp(alias, is_staff=True)
+        self.assertEqual(self.scan()[0], [])
+        self.assertTrue(self.rule.stale_qualifications(evidence))
+        f.stamp(alias, is_staff=False)
+        f.stamp(binding, user=make_user())
+        self.assertEqual(self.scan()[0], [])
+        association.delete()
+        self.assertTrue(self.rule.stale_qualifications(evidence))

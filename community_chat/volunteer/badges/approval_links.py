@@ -48,10 +48,14 @@ def approval_grants_enabled():
 
 def _human_approval(record):
     """The latest approve entry in ``record.review_history`` when a person made it, else None."""
-    approvals = [entry for entry in record.review_history if entry.get("decision") == "approve"]
-    if not approvals or approvals[-1].get("automatic"):
-        return None
-    return approvals[-1]
+    history = record.review_history
+    if isinstance(history, list):
+        for entry in reversed(history):
+            if isinstance(entry, dict) and entry.get("decision") == "approve":
+                if entry.get("automatic") is False or ("automatic" not in entry and entry.get("actor_id")):
+                    return entry
+                break
+    return None
 
 
 def badge_for(record, *, website_fix_merged=None):

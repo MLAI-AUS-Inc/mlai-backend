@@ -264,6 +264,23 @@ class ApplyTests(BackfillTestCase):
         self.assertEqual(state.live_from, UNTIL)
         self.assertFalse(BadgeRuleState.objects.filter(rule_id="approval_history").exists())
 
+    def test_apply_rechecks_approval_owner_decision_action_date_and_fix_tick(self):
+        from community_chat.volunteer.models import VolunteerRecognition
+
+        updates = [
+            {"review_history": []}, {"user_id": make_user().pk}, {"action_key": "test_product"},
+            {"occurred_at": BASE + timedelta(days=1)},
+            {"review_history": [{"decision": "approve", "automatic": False}]},
+        ]
+        records = [recognition(make_user(), BASE, action="fix_bug", history=[
+            {"decision": "approve", "automatic": False, "website_fix_merged": True},
+        ]) for _ in updates]
+        data, sha = self.bytes_for([HISTORY])
+        for pk, changes in zip(records, updates):
+            VolunteerRecognition.objects.filter(pk=pk).update(**changes)
+        result = backfill.apply_plan(data, sha256=sha, reviewer_id=self.reviewer.pk)
+        self.assertEqual((result["created"], result["evidence_changed"]), (0, len(updates)))
+
     def test_apply_writes_proposals_never_grants_for_fix_bug(self):
         member = make_user()
         recognition(member, BASE, action="fix_bug")
@@ -515,6 +532,21 @@ class DatingTests(BackfillTestCase):
                                        dated_by=self.reviewer.pk, dated_with_sha256=sha))
         self.assertEqual(backfill.apply_dating(data, sha256=sha, reviewer_id=self.reviewer.pk),
                          {"already_dated": 1, "dated": 0})
+
+    def test_dating_does_not_use_an_approval_reassigned_after_review(self):
+        from community_chat.volunteer.models import VolunteerRecognition
+
+        member = make_user()
+        grant = import_grant(member, "content.recap")
+        pk = recognition(member, BASE)
+        _, dating, _ = self.dry([HISTORY])
+        VolunteerRecognition.objects.filter(pk=pk).update(user=make_user())
+        data = backfill.canonical_bytes(dating)
+        self.assertEqual(backfill.preview_dating(dating), {"evidence_changed": 1})
+        result = backfill.apply_dating(data, sha256=backfill.sha256_hex(data), reviewer_id=self.reviewer.pk)
+        self.assertEqual(result, {"evidence_changed": 1, "dated": 0})
+        grant.refresh_from_db()
+        self.assertNotIn("awarded_on", grant.metadata)
 
     def test_a_date_after_the_grant_day_is_refused(self):
         member = make_user()

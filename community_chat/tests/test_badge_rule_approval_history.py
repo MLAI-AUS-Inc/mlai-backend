@@ -85,3 +85,17 @@ class ApprovalHistoryRuleTests(RuleContractCases, TestCase):
                     history=[{"decision": "approve", "automatic": False, "website_fix_merged": False}])
         hits = {hit.user_id: hit.propose for hit in self.scan()[0]}
         self.assertEqual(hits, {past.pk: True, ticked.pk: False, unticked.pk: True})
+
+    def test_latest_approval_controls_whether_human_review_is_evidenced(self):
+        human, auto = HUMAN[0], {"decision": "approve", "automatic": True}
+        expected = set()
+        for history, qualifies in (
+            ([], False), ({"decision": "approve"}, False), (["unstructured", None], False),
+            ([{"decision": "approve"}], False), ([{"decision": "approve", "actor_id": "32"}], True),
+            ([auto, human, {"decision": "note"}], True), ([human, auto], False),
+            ([{"decision": "approve", "automatic": "false"}], False),
+        ):
+            pk = recognition(make_user(), BASE, history=history)
+            if qualifies:
+                expected.add(pk)
+        self.assertEqual({hit.recognition_id for hit in self.scan()[0]}, expected)
