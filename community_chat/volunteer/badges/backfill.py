@@ -336,14 +336,20 @@ def _write_row(row, *, user, recognition, sha, reviewer, propose):
 
 def _stale_awards(batch):
     """Evaluate reversible entitlement again after the review window."""
-    holders_by_rule = {}
+    holders_by_rule, reviewed = {}, {}
     for row, propose in batch:
         entry = definition(row["badge_id"])
-        if not propose and entry and entry["reversible"] and row.get("recognition_id") is None:
+        rule = REGISTRY[row["rule_id"]]
+        if not propose and hasattr(rule, "stale_qualifications"):
+            reviewed.setdefault(rule.id, []).append((row["member_id"], row["badge_id"], row.get("tier"),
+                                                    row["evidence_ref"], date.fromisoformat(row["awarded_on"])))
+        elif not propose and entry and entry["reversible"] and row.get("recognition_id") is None:
             holders_by_rule.setdefault(row["rule_id"], []).append(
                 (row["member_id"], row["badge_id"], row.get("tier")),
             )
-    return {(rule_id, reversal.user_id, reversal.badge_id, reversal.tier)
+    stale = {(rule_id, *identity) for rule_id, items in reviewed.items()
+             for identity in REGISTRY[rule_id].stale_qualifications(items)}
+    return stale | {(rule_id, reversal.user_id, reversal.badge_id, reversal.tier)
             for rule_id, holders in holders_by_rule.items()
             for reversal in REGISTRY[rule_id].reversals(holders=holders)}
 

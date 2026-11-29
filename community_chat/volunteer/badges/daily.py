@@ -154,6 +154,10 @@ def _grant_kwargs(rule, hit):
 
 def _write_hit(rule, hit, user):
     kwargs = _grant_kwargs(rule, hit)
+    if hasattr(rule, "stale_qualifications") and rule.stale_qualifications([
+        (hit.user_id, hit.badge_id, hit.tier, hit.evidence_ref, kwargs["awarded_on"]),
+    ]):
+        return "evidence_changed"
     if hit.propose:
         result = propose_badge(user, hit.badge_id, rule_id=rule.id, evidence_ref=hit.evidence_ref,
                                public_reason=hit.public_reason, awarded_on=kwargs["awarded_on"])

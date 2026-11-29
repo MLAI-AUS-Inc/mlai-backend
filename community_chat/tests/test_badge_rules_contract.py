@@ -10,7 +10,7 @@ from django.test import SimpleTestCase, override_settings
 from community_chat.volunteer.badges import daily
 from community_chat.volunteer.badges.catalogue import badge_catalogue, definition
 from community_chat.volunteer.badges.rules import (
-    REGISTRY, approval_history, community, events, founder, mentoring, volunteer_work,
+    REGISTRY, approval_history, chat, community, events, founder, mentoring, volunteer_work,
 )
 from community_chat.volunteer.badges.rules.base import Hit, Rule, first_rows, page, reason_for
 from community_chat.volunteer.badges.state import cursor_fields, read_cursor
@@ -82,7 +82,17 @@ AUTO_PLUS = {
     "events.health_hack_diagnosis": ("hack.diagnosis",),
     "founder.startup_details_confirmed": ("startup.details",),
 }
-MODULES = {"founder": founder, "events": events, "community": community, "mentoring": mentoring,
+CHAT = {
+    "chat.huddles_shared": ("chat.huddle",),
+    "chat.channel_adopted": ("chat.channel",),
+    "chat.thread_three_repliers": ("chat.thread",),
+    "chat.forum_discussed": ("chat.forum",),
+    "chat.canvas_shared": ("chat.canvas",),
+    "chat.pulse_comment": ("chat.pulse",),
+    "chat.workflow_used": ("chat.workflow",),
+    "chat.pr_merged": ("chat.repo",),
+}
+MODULES = {"chat": chat, "founder": founder, "events": events, "community": community, "mentoring": mentoring,
            "work": volunteer_work, "approval_history": approval_history}
 BACKFILL_ONLY = {"approval_history"}
 
@@ -92,14 +102,14 @@ class RegistryContractTests(SimpleTestCase):
         self.assertEqual({rule_id: rule.badge_ids for rule_id, rule in REGISTRY.items()
                           if rule_id not in BACKFILL_ONLY},
                          {**{rule_id: (badge_id,) for rule_id, badge_id in WAVE_ONE.items()}, **WAVE_TWO,
-                          **AUTO_PLUS})
+                          **AUTO_PLUS, **CHAT})
         self.assertEqual(len(AUTO_PLUS), 5)
         self.assertEqual(len(WAVE_TWO), 47)
         self.assertEqual(sum(len(badges) for badges in WAVE_TWO.values()), 48)
 
     def test_every_auto_badge_has_its_rule(self):
         auto = {badge_id: entry["rule"] for badge_id, entry in badge_catalogue().items() if entry["mode"] == "auto"}
-        self.assertEqual(len(auto), 59)
+        self.assertEqual(len(auto), 67)
         for badge_id, rule_id in auto.items():
             self.assertIn(badge_id, REGISTRY[rule_id].badge_ids, badge_id)
 
@@ -140,7 +150,7 @@ class RegistryContractTests(SimpleTestCase):
         for badge_id in ("startup.add", "articles.page", "security.scan", "pulse.first"):
             entry = definition(badge_id)
             self.assertEqual((entry["track"], entry["private"], entry["audience"]), ("Founder journey", True, "founder"))
-        self.assertEqual(len(badge_catalogue()), 106)   # 50 + 56 (B6, B10, B10a, B14)
+        self.assertEqual(len(badge_catalogue()), 114)
 
     def test_rewards_rows_map_to_their_own_category(self):
         from community_chat.admin_member_progress_data import badge_category
@@ -167,7 +177,7 @@ class RegistryContractTests(SimpleTestCase):
         self.assertEqual(cursor_fields((at, None)), (at, None))
 
     def test_public_reasons_come_from_the_template(self):
-        for badge_id in [*WAVE_ONE.values(), *(b for badges in [*WAVE_TWO.values(), *AUTO_PLUS.values()] for b in badges)]:
+        for badge_id in [*WAVE_ONE.values(), *(b for badges in [*WAVE_TWO.values(), *AUTO_PLUS.values(), *CHAT.values()] for b in badges)]:
             reason = reason_for(badge_id)
             self.assertTrue(12 <= len(reason) <= 280, badge_id)
             self.assertTrue(reason.startswith(definition(badge_id)["name"] + ": "))
@@ -185,7 +195,7 @@ class RegistryContractTests(SimpleTestCase):
         order = [rule.id for rule in daily.ordered_rules()]
         self.assertEqual(order[:4], ["community.intro_approved", "events.first_checkin", "work.human_work_first",
                                      "work.human_work_six_months"])
-        self.assertEqual(sorted(order), sorted([*WAVE_ONE, *WAVE_TWO, *AUTO_PLUS]))
+        self.assertEqual(sorted(order), sorted([*WAVE_ONE, *WAVE_TWO, *AUTO_PLUS, *CHAT]))
 
 
 class DailyShapeTests(SimpleTestCase):

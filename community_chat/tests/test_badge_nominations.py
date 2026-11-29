@@ -32,7 +32,7 @@ class ConfirmCatalogueTests(TestCase):
         self.assertEqual(found, CONFIRM)
         for badge_id in CONFIRM:
             self.assertEqual((definition(badge_id)["rule"], definition(badge_id)["staff_ok"]), (None, True))
-        self.assertEqual(len(badge_catalogue()), 106)
+        self.assertEqual(len(badge_catalogue()), 114)
 
 
 @override_settings(**FLAGS)

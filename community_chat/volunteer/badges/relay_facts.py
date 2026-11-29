@@ -1,0 +1,452 @@
+"""Authenticated, content-free public relay evidence. All IDs are scoped to a trusted deployment."""
+
+from datetime import timedelta
+from hashlib import sha256
+import re
+from uuid import UUID
+
+from django.conf import settings
+from django.db import transaction
+from django.db.models import Exists, Min, OuterRef, Q, Subquery
+from django.utils import timezone
+from django.utils.dateparse import parse_datetime
+
+from ..access import VolunteerError, community_id, historical_counterparty_for_key, occurrence
+from ..models import BadgeRuleState, VolunteerSourceReceipt
+from .eligibility import ineligible_ids
+
+RAW = "relay_badge_fact"
+QUALIFIED = "relay_badge_qualified"
+KINDS = {
+    "huddle_join": (48101,), "huddle_leave": (48102,), "huddle_end": (48103,),
+    "channel_create": (9007,), "channel_join": (44100,), "channel_archive": (9002,),
+    "channel_private": (9002,), "post": (9,), "reply": (9,), "forum_post": (45001,),
+    "forum_comment": (45003,), "canvas_create": (40100,), "canvas_edit": (40100,), "pulse_comment": (9,),
+    "workflow_create": (30620,), "workflow_trigger": (46020,),
+    "pr_open": (1618,), "pr_merge": (1631,), "pr_reopen": (1630, 1632, 1633),
+    "retract": (5, 9005),
+}
+RELAY_SIGNED = {"huddle_join", "huddle_leave", "huddle_end", "channel_join"}
+HEX = re.compile(r"[0-9a-f]{64}\Z")
+OBJECT_ID = re.compile(r"[A-Za-z0-9_-]{1,100}\Z")
+FIELDS = {"community", "event_id", "kind", "action", "channel_id", "subject_id", "occurred_at",
+          "signer_pubkey", "actor_pubkey", "repo_coordinate", "update_id"}
+
+
+def _uuid(value):
+    try:
+        return isinstance(value, str) and str(UUID(value)) == value
+    except ValueError:
+        return False
+
+
+def _hex(value):
+    return isinstance(value, str) and HEX.fullmatch(value)
+
+
+def public_scopes():
+    scopes = {}
+    for room, binding in settings.COMMUNITY_CHAT_BADGE_RELAY_CHANNELS.items():
+        if not _uuid(room) or not isinstance(binding, dict):
+            continue
+        try:
+            at = parse_datetime(binding["public_from"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if at and timezone.is_aware(at):
+            scopes[room] = (binding, at)
+    return scopes
+
+
+def scope_token(room, epoch, *, repo="", update=None, root=""):
+    """Compact stable identity of this exact public epoch and product binding."""
+    parts = (room, epoch, repo, str(update or ""), root)
+    return sha256("\n".join(parts).encode()).hexdigest()
+
+
+def permitted_scope_tokens(badge):
+    scopes = public_scopes()
+    updates = set()
+    if badge == "chat.pulse":
+        from startup_updates.models import MonthlyUpdateDraft
+        ids = {b.get("update_id") for b, epoch in scopes.values() if type(b.get("update_id")) is int}
+        updates = set(MonthlyUpdateDraft.objects.filter(pk__in=ids, published_at__isnull=False,
+                      audience_visibility=["public"]).values_list("pk", flat=True))
+    tokens = []
+    for room, (binding, epoch) in scopes.items():
+        at = epoch.isoformat()
+        if badge == "chat.repo":
+            tokens.extend(scope_token(room, at, repo=repo) for repo in binding.get("repo_coordinates", []))
+        elif badge == "chat.pulse":
+            if binding.get("update_id") in updates and _hex(binding.get("update_root")):
+                tokens.append(scope_token(room, at, update=binding["update_id"], root=binding["update_root"]))
+        else:
+            tokens.append(scope_token(room, at))
+    return tokens
+
+
+def _unavailable():
+    raise VolunteerError("source_unavailable", 403)
+
+
+def _scope(body):
+    room = body.get("channel_id")
+    if body.get("community") != community_id() or not _uuid(room) or room not in public_scopes():
+        _unavailable()
+    return room, *public_scopes()[room]
+
+
+def _lock_room(room):
+    # This is the collection cursor for one privacy epoch. Persist it even
+    # when the room has no attributable member events yet. It also serializes
+    # independent origins/participants racing to qualify the same subject.
+    state, _ = BadgeRuleState.objects.select_for_update().get_or_create(
+        community=community_id(), rule_id=f"relay.privacy.{room}",
+        defaults={"rule_version": 1, "initialised_at": timezone.now()},
+    )
+    return state
+
+
+def _withdraw(room, at, state):
+    if state.cursor_at is None or at > state.cursor_at:
+        state.cursor_at = at
+        state.save(update_fields=("cursor_at", "updated_at"))
+    # Preserve qualified evidence for a later independently enrolled epoch.
+    # Existing older epochs never become eligible again.
+    rows = VolunteerSourceReceipt.objects.filter(community=community_id(), origin=QUALIFIED,
+                                                source__channel_id=room, status="recorded")
+    binding = public_scopes()[room][1]
+    if binding > at:
+        rows = rows.exclude(source__epoch=binding.isoformat())
+    rows.update(status="withdrawn", updated_at=timezone.now())
+
+
+@transaction.atomic
+def withdraw(payload):
+    if not isinstance(payload, dict) or set(payload) != {"community", "channel_id", "withdrawn_at"}:
+        raise VolunteerError("invalid_receipt")
+    room, _, _ = _scope(payload)
+    _withdraw(room, occurrence(payload["withdrawn_at"]), _lock_room(room))
+
+
+def public_update(update_id):
+    from startup_updates.models import MonthlyUpdateDraft
+    return MonthlyUpdateDraft.objects.filter(pk=update_id, published_at__isnull=False,
+                                              audience_visibility=["public"])
+
+
+def _outside_startup(update_id, user, when):
+    from founder_tools.models import StartupMembership, StartupMembershipEvent, VibeRaisingCompany
+    draft = public_update(update_id).filter(published_at__lte=when).values("organization_id").first()
+    if not draft:
+        return False
+    companies = VibeRaisingCompany.objects.filter(organization_id=draft["organization_id"])
+    if not companies.exists() or companies.filter(profile__user=user).exists():
+        return False
+    # Handle removal and readmission: the current membership row alone can
+    # only describe its latest spell. Legacy rows without events keep dates.
+    membership_events = StartupMembershipEvent.objects.filter(
+        company_id=OuterRef("company_id"), subject=user, created_at__lte=when,
+        kind__in=("joined", "rejoined", "removed", "account_merged"),
+    ).order_by("-created_at", "-pk")
+    memberships = StartupMembership.objects.filter(company__in=companies, user=user).annotate(
+        historical=Subquery(membership_events.values("kind")[:1]))
+    return not memberships.filter(Q(historical__in=("joined", "rejoined", "account_merged")) |
+        (Q(historical__isnull=True, joined_at__lte=when) &
+         (Q(removed_at__isnull=True) | Q(removed_at__gt=when)))).exists()
+
+
+def _check(body, room, binding):
+    action, kind = body.get("action"), body.get("kind")
+    event, subject, signer = body.get("event_id"), body.get("subject_id"), body.get("signer_pubkey")
+    actor = body.get("actor_pubkey", signer)
+    if (not isinstance(action, str) or type(kind) is not int or kind not in KINDS.get(action, ()) or
+            not _hex(event) or not _hex(signer) or not _hex(actor) or not isinstance(subject, str)):
+        raise VolunteerError("invalid_relay_fact")
+    if action in RELAY_SIGNED:
+        if signer != settings.COMMUNITY_CHAT_BADGE_RELAY_PUBKEY or not body.get("actor_pubkey"):
+            _unavailable()
+    elif actor != signer:
+        _unavailable()
+    if action.startswith("channel_"):
+        okay = subject == room
+    elif action.startswith("huddle_"):
+        okay = _uuid(subject)
+    elif action in ("canvas_edit", "canvas_create"):
+        okay = subject == room
+    elif action in ("workflow_create", "workflow_trigger"):
+        okay = OBJECT_ID.fullmatch(subject)
+    else:
+        okay = _hex(subject)
+    if not okay or (action in ("post", "forum_post", "pr_open") and subject != event):
+        raise VolunteerError("invalid_relay_subject")
+    repo = body.get("repo_coordinate")
+    if action.startswith("pr_") or (repo is not None and action == "retract"):
+        if (not isinstance(repo, str) or repo not in binding.get("repo_coordinates", []) or
+                not re.fullmatch(r"30617:[0-9a-f]{64}:[A-Za-z0-9._/-]{1,180}", repo)):
+            _unavailable()
+        if action in ("pr_merge", "pr_reopen") and signer != repo.split(":", 2)[1]:
+            _unavailable()
+    elif repo is not None:
+        raise VolunteerError("invalid_relay_fact")
+    update = body.get("update_id")
+    if action == "pulse_comment":
+        if type(update) is not int or update != binding.get("update_id") or subject != binding.get("update_root"):
+            _unavailable()
+    elif update is not None:
+        raise VolunteerError("invalid_relay_fact")
+    return action, event, subject, signer, actor
+
+
+def _raw(room, epoch):
+    return VolunteerSourceReceipt.objects.filter(
+        community=community_id(), origin=f"{RAW}:{room}", status="recorded", source__channel_id=room,
+        source__epoch=epoch.isoformat(),
+    )
+
+
+def _control_id(room, epoch, action, subject, signer=""):
+    parts = (room, epoch.isoformat(), action, subject, signer)
+    return "relay.control." + sha256("\n".join(parts).encode()).hexdigest()[:48]
+
+
+def _system_control(raw, source, meta, at):
+    """Keep accepted removal/archival signals from unlinked moderators and retired authors.
+
+    These terminal events need no beneficiary. The scoped collection watermark
+    stores enough to invalidate a target even when it arrives after the removal.
+    """
+    from types import SimpleNamespace
+    room, subject = source["channel_id"], source["subject_id"]
+    epoch = parse_datetime(source["epoch"])
+    action = "channel_archive" if meta["kind"] == 9002 else "retract"
+    signer = meta["signer"] if meta["kind"] == 5 else ""
+    key = _control_id(room, epoch, action, subject, signer)
+    control, created = BadgeRuleState.objects.get_or_create(community=community_id(), rule_id=key,
+        defaults={"initialised_at": timezone.now(), "rule_version": 1, "cursor_at": at})
+    if not created:
+        at = min(control.cursor_at, at) if action == "channel_archive" else max(control.cursor_at, at)
+        if control.cursor_at != at:
+            control.cursor_at = at
+            control.save(update_fields=("cursor_at", "updated_at"))
+    if action == "channel_archive":
+        _refresh(raw, SimpleNamespace(kind=action, source=source))
+    else:
+        _retract(raw, subject, at, signer)
+    return "recorded"
+
+
+def _retract(raw, subject, at, author):
+    targets = raw.filter(source__event_id=subject, occurred_at__lte=at).exclude(kind="retract")
+    if author:
+        targets = targets.filter(metadata__signer=author)
+    for target in targets.order_by("pk"):
+        target.status = "retracted"
+        target.save(update_fields=("status", "updated_at"))
+        _refresh(raw, target)
+
+
+@transaction.atomic
+def ingest(body):
+    if not isinstance(body, dict) or set(body) - FIELDS:
+        raise VolunteerError("invalid_relay_fact")
+    room, binding, epoch = _scope(body)
+    action, event, subject, signer, actor_key = _check(body, room, binding)
+    at = occurrence(body.get("occurred_at"))
+    if at < epoch:
+        _unavailable()
+    state = _lock_room(room)
+    if action == "channel_private":
+        _withdraw(room, at, state)
+        return "recorded"
+    if state.cursor_at and state.cursor_at >= epoch:
+        _unavailable()
+    source = {"channel_id": room, "epoch": epoch.isoformat(), "event_id": event, "subject_id": subject}
+    for key in ("repo_coordinate", "update_id"):
+        if key in body:
+            source[key] = body[key]
+    meta = {"kind": body["kind"], "signer": signer, "actor_key": actor_key}
+    raw = _raw(room, epoch)
+    from agent_runtime.models import AgentInstallation
+    try:
+        if AgentInstallation.objects.filter(public_key=actor_key).exists():
+            _unavailable()
+        user = historical_counterparty_for_key(actor_key, at)
+        if ineligible_ids([user.pk], staff_ok=action in ("retract", "channel_archive", "huddle_end", "huddle_leave")):
+            _unavailable()
+    except VolunteerError:
+        if action in ("retract", "channel_archive"):
+            return _system_control(raw, source, meta, at)
+        raise
+    if action == "pulse_comment" and not _outside_startup(body["update_id"], user, at):
+        _unavailable()
+    key = f"relay-fact:{event}:{action}" + (f":{subject}" if action == "retract" else "")
+    row, created = VolunteerSourceReceipt.objects.get_or_create(
+        community=community_id(), source_key=key, defaults=dict(
+            actor=user, origin=f"{RAW}:{room}", kind=action, occurred_at=at, status="recorded", source=source, metadata=meta))
+    if not created:
+        if (row.actor_id, row.occurred_at, row.source, row.metadata) != (user.pk, at, source, meta):
+            raise VolunteerError("source_conflict", 409)
+        return "exists"
+    if action == "retract":
+        _retract(raw, subject, at, signer if body["kind"] == 5 else "")
+    else:
+        # Apply an authorized earlier-delivered tombstone when its target arrives.
+        orphan_keys = [_control_id(room, epoch, "retract", event, author) for author in ("", signer)]
+        orphan = BadgeRuleState.objects.filter(community=community_id(), rule_id__in=orphan_keys, cursor_at__gte=at)
+        if orphan.exists() or raw.filter(kind="retract", source__subject_id=event, occurred_at__gte=at).filter(
+                Q(metadata__kind=9005) | Q(metadata__signer=signer)).exists():
+            row.status = "retracted"
+            row.save(update_fields=("status", "updated_at"))
+        _refresh(raw, row)
+    return "recorded"
+
+
+def _first(query):
+    return query.order_by("occurred_at", "source_key").values("actor_id", "occurred_at", "source_key").first()
+
+
+def _discussed(rows, root_kind, reply_kind, needed):
+    root = _first(rows.filter(kind=root_kind))
+    if not root:
+        return {}
+    # One earliest contribution per other canonical human. The DB returns
+    # at most the threshold, even in a long-lived busy thread.
+    responders = (rows.filter(kind=reply_kind, occurred_at__gte=root["occurred_at"])
+                  .exclude(actor_id=root["actor_id"]).values("actor_id")
+                  .annotate(at=Min("occurred_at")).order_by("at", "actor_id"))
+    first = list(responders.values_list("at", flat=True)[:needed])
+    return {root["actor_id"]: first[-1]} if len(first) == needed else {}
+
+
+def _channel(raw, source):
+    root = _first(raw.filter(kind="channel_create"))
+    if not root:
+        return {}
+    start, owner = root["occurred_at"], root["actor_id"]
+    end = start + timedelta(days=30)
+    archive_id = _control_id(source["channel_id"], parse_datetime(source["epoch"]), "channel_archive", source["channel_id"])
+    if BadgeRuleState.objects.filter(community=community_id(), rule_id=archive_id, cursor_at__lte=end).exists():
+        return {}
+    if raw.filter(kind="channel_archive", occurred_at__gte=start, occurred_at__lte=end).exists():
+        return {}
+    joins = raw.filter(kind="channel_join", occurred_at__gte=start, occurred_at__lte=end).exclude(actor_id=owner)
+    five = list(joins.values("actor_id").annotate(first=Min("occurred_at")).order_by("first", "actor_id")
+                .values_list("first", flat=True)[:5])
+    if len(five) < 5:
+        return {}
+    prior_join = joins.filter(actor_id=OuterRef("actor_id"), occurred_at__lte=OuterRef("occurred_at"))
+    posters = (raw.filter(kind__in=("post", "reply"), occurred_at__range=(start, end)).filter(Exists(prior_join))
+               .values("actor_id").annotate(first=Min("occurred_at")).order_by("first", "actor_id"))
+    three = list(posters.values_list("first", flat=True)[:3])
+    return {owner: max(five[-1], three[-1])} if len(three) == 3 else {}
+
+
+def _huddle(rows):
+    # A participant's join needs an explicit leave or a trusted room end.
+    # A new join by the same device starts a fresh interval. Compare only
+    # positive-duration intersections, including at most one unit per human.
+    terminal = _first(rows.filter(kind="huddle_end"))
+    room_end = terminal["occurred_at"] if terminal else None
+    events = rows.filter(kind__in=("huddle_join", "huddle_leave", "huddle_end"))
+    if room_end:
+        events = events.filter(occurred_at__lte=room_end)
+    from django.db.models.fields.json import KeyTextTransform
+    from django.db.models import TextField
+    from django.db.models.functions import Cast
+    events = events.annotate(device=Cast(KeyTextTransform("actor_key", "metadata"), TextField()))
+    following = events.filter(device=OuterRef("device"), occurred_at__gt=OuterRef("occurred_at")).order_by(
+        "occurred_at", "source_key")
+    simultaneous_exit = events.filter(device=OuterRef("device"), occurred_at=OuterRef("occurred_at"),
+                                      kind__in=("huddle_leave", "huddle_end"))
+    joins = (events.filter(kind="huddle_join").filter(~Exists(simultaneous_exit)).annotate(next_at=Subquery(following.values("occurred_at")[:1]),
+        next_kind=Subquery(following.values("kind")[:1])).order_by("occurred_at", "source_key"))
+    active, hits = [], {}
+    for user, start, next_at, next_kind in joins.values_list("actor_id", "occurred_at", "next_at", "next_kind").iterator():
+        end = next_at if next_kind in ("huddle_leave", "huddle_end") else None
+        if end is None or end <= start:
+            continue
+        active = [(other, until) for other, until in active if until > start]
+        for other, _ in active:
+            if other != user:
+                hits.setdefault(other, start)
+                hits.setdefault(user, start)
+        active.append((user, end))
+    return hits
+
+
+def _qualifications(raw, badge, scope, source):
+    rows = raw.filter(source__subject_id=scope)
+    if badge == "chat.channel":
+        return _channel(raw, source)
+    if badge == "chat.huddle":
+        return _huddle(rows)
+    if badge == "chat.thread":
+        return _discussed(rows, "post", "reply", 3)
+    if badge == "chat.forum":
+        return _discussed(rows, "forum_post", "forum_comment", 2)
+    if badge == "chat.workflow":
+        return _discussed(rows, "workflow_create", "workflow_trigger", 3)
+    if badge == "chat.canvas":
+        first = _first(rows.filter(kind="canvas_create"))
+        if first:
+            edit = _first(rows.filter(kind="canvas_edit", occurred_at__gt=first["occurred_at"])
+                          .exclude(actor_id=first["actor_id"]))
+            if edit:
+                # If owner provenance at the earliest timestamp is ambiguous,
+                # avoid selecting a creator using an arbitrary event-id tie.
+                if not rows.filter(kind="canvas_create").exclude(
+                        actor_id=first["actor_id"]).exists():
+                    return {first["actor_id"]: edit["occurred_at"]}
+    elif badge == "chat.repo":
+        rows = rows.filter(source__repo_coordinate=source["repo_coordinate"])
+        pr = _first(rows.filter(kind="pr_open"))
+        if pr:
+            latest = rows.filter(kind__in=("pr_merge", "pr_reopen"), occurred_at__gte=pr["occurred_at"]).order_by(
+                "-occurred_at", "-source_key").values("kind", "actor_id", "occurred_at").first()
+            if latest and latest["kind"] == "pr_merge" and latest["actor_id"] != pr["actor_id"]:
+                return {pr["actor_id"]: latest["occurred_at"]}
+    elif badge == "chat.pulse":
+        comment = _first(raw.filter(kind="pulse_comment", source__event_id=scope))
+        if comment:
+            return {comment["actor_id"]: comment["occurred_at"]}
+    return {}
+
+
+RULES_BY_ACTION = {
+    "huddle_join": ("huddle",), "huddle_leave": ("huddle",), "huddle_end": ("huddle",),
+    "channel_create": ("channel",), "channel_join": ("channel",), "channel_archive": ("channel",),
+    "post": ("thread", "channel"), "reply": ("thread", "channel"),
+    "forum_post": ("forum",), "forum_comment": ("forum",), "canvas_create": ("canvas",), "canvas_edit": ("canvas",),
+    "pulse_comment": ("pulse",), "workflow_create": ("workflow",), "workflow_trigger": ("workflow",),
+    "pr_open": ("repo",), "pr_merge": ("repo",), "pr_reopen": ("repo",),
+}
+
+
+def _refresh(raw, fact):
+    for name in RULES_BY_ACTION.get(fact.kind, ()):
+        badge = f"chat.{name}"
+        source = fact.source
+        room = source["channel_id"]
+        scope = (room if name == "channel" else source["event_id"] if name == "pulse" else source["subject_id"])
+        # The prefix isolates subjects, including the same ID reused by two repos.
+        coordinate = source.get("repo_coordinate", "") if name == "repo" else ""
+        identity = "\n".join((badge, room, source["epoch"], scope, coordinate))
+        prefix = f"relay-qual:{sha256(identity.encode()).hexdigest()}:"
+        awarded = _qualifications(raw, badge, scope, source)
+        previous = VolunteerSourceReceipt.objects.filter(community=community_id(), source_key__startswith=prefix)
+        previous.filter(status="recorded").exclude(actor_id__in=awarded).update(status="withdrawn", updated_at=timezone.now())
+        evidence = {"channel_id": room, "epoch": source["epoch"]}
+        if name == "repo":
+            evidence["repo_coordinate"] = coordinate
+        if name == "pulse":
+            evidence.update(update_id=source["update_id"], root=source["subject_id"])
+        evidence["scope_token"] = scope_token(room, source["epoch"], repo=coordinate,
+            update=evidence.get("update_id"), root=evidence.get("root", ""))
+        for member, when in awarded.items():
+            row, new = VolunteerSourceReceipt.objects.get_or_create(
+                community=community_id(), source_key=f"{prefix}{member}", defaults=dict(actor_id=member,
+                    origin=QUALIFIED, kind=badge, occurred_at=when, status="recorded", source=evidence))
+            if not new and (row.status != "recorded" or row.occurred_at != when):
+                row.occurred_at, row.status = when, "recorded"
+                row.save(update_fields=("occurred_at", "status", "updated_at"))

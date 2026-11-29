@@ -6,7 +6,7 @@ exposes ``RULES``. ``approval_history`` (its own module, no catalogue badge of
 its own) is backfill-only: the daily job skips it.
 """
 
-from . import approval_history, community, events, founder, mentoring, volunteer_work
+from . import approval_history, chat, community, events, founder, mentoring, volunteer_work
 
-MODULES = (founder, events, community, mentoring, volunteer_work, approval_history)
+MODULES = (founder, events, community, mentoring, volunteer_work, approval_history, chat)
 REGISTRY: dict = {rule.id: rule for module in MODULES for rule in module.RULES}

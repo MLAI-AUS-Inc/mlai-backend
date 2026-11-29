@@ -1592,5 +1592,123 @@
     "audience": "everyone",
     "unit": null,
     "staff_ok": true
+  },
+  {
+    "id": "chat.huddle",
+    "name": "Said It Out Loud",
+    "track": "Community",
+    "criterion": "Joined huddles with at least one other person",
+    "mode": "auto",
+    "rule": "chat.huddles_shared",
+    "tiers": [
+      1,
+      10
+    ],
+    "private": false,
+    "reversible": false,
+    "audience": "everyone",
+    "unit": [
+      "huddle",
+      "huddles"
+    ],
+    "staff_ok": false
+  },
+  {
+    "id": "chat.channel",
+    "name": "Built a Clubhouse",
+    "track": "Community",
+    "criterion": "Started a public channel that five others joined",
+    "mode": "auto",
+    "rule": "chat.channel_adopted",
+    "tiers": [],
+    "private": false,
+    "reversible": true,
+    "audience": "everyone",
+    "unit": null,
+    "staff_ok": false
+  },
+  {
+    "id": "chat.thread",
+    "name": "Started Something",
+    "track": "Communications",
+    "criterion": "Started a thread that three other people replied to",
+    "mode": "auto",
+    "rule": "chat.thread_three_repliers",
+    "tiers": [],
+    "private": false,
+    "reversible": true,
+    "audience": "everyone",
+    "unit": null,
+    "staff_ok": false
+  },
+  {
+    "id": "chat.forum",
+    "name": "Pinned to the Corkboard",
+    "track": "Communications",
+    "criterion": "Wrote a forum post that two other people commented on",
+    "mode": "auto",
+    "rule": "chat.forum_discussed",
+    "tiers": [],
+    "private": false,
+    "reversible": true,
+    "audience": "everyone",
+    "unit": null,
+    "staff_ok": false
+  },
+  {
+    "id": "chat.canvas",
+    "name": "Drew on the Whiteboard",
+    "track": "Communications",
+    "criterion": "Made a canvas that someone else worked on",
+    "mode": "auto",
+    "rule": "chat.canvas_shared",
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "everyone",
+    "unit": null,
+    "staff_ok": false
+  },
+  {
+    "id": "chat.pulse",
+    "name": "Asked the Founder a Question",
+    "track": "Communications",
+    "criterion": "Commented on another startup's monthly update",
+    "mode": "auto",
+    "rule": "chat.pulse_comment",
+    "tiers": [],
+    "private": false,
+    "reversible": true,
+    "audience": "everyone",
+    "unit": null,
+    "staff_ok": false
+  },
+  {
+    "id": "chat.workflow",
+    "name": "Made the Robot Do It",
+    "track": "Engineering",
+    "criterion": "Built a workflow that three other people used",
+    "mode": "auto",
+    "rule": "chat.workflow_used",
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "everyone",
+    "unit": null,
+    "staff_ok": false
+  },
+  {
+    "id": "chat.repo",
+    "name": "Pushed to the Burrow",
+    "track": "Engineering",
+    "criterion": "Had a pull request merged in an MLAI Chat project",
+    "mode": "auto",
+    "rule": "chat.pr_merged",
+    "tiers": [],
+    "private": false,
+    "reversible": true,
+    "audience": "everyone",
+    "unit": null,
+    "staff_ok": false
   }
 ]

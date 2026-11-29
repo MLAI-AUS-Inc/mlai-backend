@@ -974,3 +974,34 @@ class ReceiptView(APIView):
                 outcome=receipt.error or receipt.status,
             )
         )
+
+
+class BadgeRelayFactView(APIView):
+    """Only the authenticated relay collector can record public structured facts."""
+    authentication_classes = ()
+    permission_classes = ()
+    # Each receipt represents one signed event. Rate limits for interactive
+    # sessions would prevent the collector from draining an offline backlog.
+    throttle_classes = ()
+    withdrawal = False
+
+    def post(self, request):
+        token = settings.COMMUNITY_CHAT_VOLUNTEER_RECEIPT_TOKEN
+        if not token or not hmac.compare_digest(request.headers.get("Authorization", ""), f"Bearer {token}"):
+            return Response({"error": "not_authorised"}, status=403)
+        from .badges import relay_facts
+        try:
+            if self.withdrawal:
+                relay_facts.withdraw(request.data)
+                outcome = "withdrawn"
+            else:
+                outcome = relay_facts.ingest(request.data)
+            return Response({"outcome": outcome})
+        except VolunteerError as exc:
+            if exc.code in ("source_unavailable", "member_unavailable"):
+                return Response({"outcome": "ignored", "reason": exc.code}, status=202)
+            return Response({"error": exc.code}, status=exc.status)
+
+
+class BadgeRelayWithdrawalView(BadgeRelayFactView):
+    withdrawal = True

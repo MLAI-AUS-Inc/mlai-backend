@@ -852,3 +852,5 @@ can contribute once per day. The overview uses the monthly chart's calendar
 range, and Locations uses the selected region and rolling window. A member's
 declared base supplies their region. The booking location is irrelevant to
 that attribution. Booking counts provide a separate activity measure.
+
+See [Public Chat badge evidence](volunteer-relay-badges.md) for the eight relay badge rules, collector service contract, privacy epochs and scoped release procedure.
