@@ -929,7 +929,7 @@ ssh "$DEPLOY_SSH_TARGET" <<EOF | tee "$remote_deploy_log"
     fi
 
     # Retired features have no runtime entry points or credential consumers.
-    sed -i -E '/^(OFFICE_MANAGER_|VICTOR_AI_ROO_|COMMITTEE_REMUNERATION_)[A-Z0-9_]*=/d; /^CUSTOMERIO_VICTOR_REGISTRATION_TEMPLATE_ID=/d' .env
+    sed -i -E '/^(VICTOR_AI_ROO_|COMMITTEE_REMUNERATION_)[A-Z0-9_]*=/d; /^CUSTOMERIO_VICTOR_REGISTRATION_TEMPLATE_ID=/d' .env
 
     # Update .env with production values (Run on every deploy)
     upsert_env_value DEBUG "False"

@@ -1,7 +1,7 @@
 """Read-only audit of Roo migration identities and paid coworking provenance.
 
 The audit never writes. It checks four things before an operator runs
-migrations or retires historical tables:
+migrations:
 
 1. Colliding historical migration identities, which need an attestation.
 2. Schema markers for the boost, microroo and meeting-room migrations.
@@ -10,9 +10,8 @@ migrations or retires historical tables:
    retired free-day pilot's history and are kept here only as identities.
 4. That every future paid coworking booking records its purchased/earned
    split (``unreconciled_paid_bookings``). This check reads only
-   ``roo_coworkingbooking`` and ``roo_ledger``, so it keeps running after the
-   pilot's tables are removed. ``reconcile_coworking_provenance`` repairs
-   what it reports.
+   ``roo_coworkingbooking`` and ``roo_ledger``, so it keeps running now the
+   pilot's tables are removed. A reported booking needs a reviewed data fix.
 """
 
 import hashlib

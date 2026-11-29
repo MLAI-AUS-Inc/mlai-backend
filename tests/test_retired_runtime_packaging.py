@@ -40,7 +40,7 @@ class RetiredRuntimePackagingTests(unittest.TestCase):
                     if line.strip().startswith("sed -i -E"))
         expression = shlex.split(line)[3]
         fixture = ("ROO_API_KEY=synthetic-shared\nINTERNAL_API_KEY=synthetic-internal\n"
-                   "OFFICE_MANAGER_SLACK_BOT_TOKEN=synthetic-retired\nVICTOR_AI_ROO_ENABLED=true\n"
+                   "VICTOR_AI_ROO_ENABLED=true\n"
                    "COMMITTEE_REMUNERATION_ENABLED=true\nCUSTOMERIO_VICTOR_REGISTRATION_TEMPLATE_ID=4\n"
                    "ORG_MEMORY_PRODUCTION_DEPLOY_ENABLED=true\n")
         result = subprocess.run(["sed", "-E", expression], input=fixture, capture_output=True,

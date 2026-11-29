@@ -93,18 +93,10 @@ never repairs data or applies migrations. Historical colliding identities need
 `--attestation-file` tied to the report fingerprint. An unsafe result needs an
 operator review, not an edit to an applied migration.
 
-For each reported booking, an operator records the audited split. Without
-`--commit` the command only validates and reports. Running it against a
-persistent environment needs its own explicit operational approval.
-
-```bash
-python manage.py reconcile_coworking_provenance \
-  --booking-id <uuid> \
-  --purchased-microroo <exact-value> \
-  --reviewed-by <operator-identity>
-```
-
-It handles paid points bookings only and never infers an allocation.
+There is no repair command any more. Every booking made since the
+provenance column was added records its split at creation, and the reviewed
+repair step ran before the pilot's tables were removed (roo migration 0052).
+An unsafe result now needs an operator review and a reviewed data fix.
 
 ## Roo-Founder Tools account-link API
 
