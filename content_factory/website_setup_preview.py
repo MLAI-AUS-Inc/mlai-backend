@@ -22,8 +22,13 @@ SCOPED_FIELDS = ("run_id", "website_connection_id", "connection_generation", "re
 
 
 def required(run):
-    return (getattr(settings, "ARTICLES_SETUP_VISUAL_PREVIEW_REQUIRED", False) is True
-            and _setup_run(run))
+    if getattr(settings, "ARTICLES_SETUP_VISUAL_PREVIEW_REQUIRED", False) is not True or not _setup_run(run):
+        return False
+    configured = str(getattr(settings, "ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS", "") or "").strip()
+    if not configured:
+        return True
+    allowed = {item.strip().lower().rstrip(".") for item in configured.split(",") if item.strip()}
+    return str(getattr(run, "domain", "") or "").strip().lower().rstrip(".") in allowed
 
 
 def _setup_run(run):

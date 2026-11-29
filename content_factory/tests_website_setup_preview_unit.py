@@ -96,6 +96,16 @@ class SetupApprovalTests(SimpleTestCase):
         self.enterContext(patch.object(visual, "bound_site", return_value=(self.site, self.run.run_request)))
         self.observed = self.enterContext(patch("content_factory.website_connections.observed_source_sha", return_value=SOURCE))
 
+    @override_settings(ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS=" example.test, mlai.au ")
+    def test_preview_enforcement_stays_within_the_enrolled_sites(self):
+        self.assertTrue(visual.required(self.run))
+        self.run.domain = "mlai.au"
+        self.assertTrue(visual.required(self.run))
+        self.run.domain = "www.mlai.au"
+        self.assertFalse(visual.required(self.run))
+        self.run.domain = ""
+        self.assertFalse(visual.required(self.run))
+
     def test_current_exact_revision_can_approve_and_sticky_receipt_can_merge(self):
         revision = self.run.result[visual.KEY]["revision"]
         self.assertEqual(visual.require_reviewed_revision(self.run, self.organization, revision)["candidate_sha"], HEAD)

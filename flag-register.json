@@ -783,6 +783,12 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS",
+      "default": "",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
       "name": "ARTICLES_SETUP_VISUAL_PREVIEW_REQUIRED",
       "default": "false",
       "owner": "platform",
