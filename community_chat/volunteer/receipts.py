@@ -270,6 +270,22 @@ def process_receipt(receipt):
         return receipt
 
 
+def attend_reward_active(checked_in_at):
+    """Whether a check-in at ``checked_in_at`` may pay the first-event reward.
+
+    ``COMMUNITY_CHAT_VOLUNTEER_ATTEND_REWARD_ACTIVE_FROM`` is an aware ISO
+    timestamp. Empty or invalid means never, and so does a check-in before it.
+    """
+    start = getattr(settings, "COMMUNITY_CHAT_VOLUNTEER_ATTEND_REWARD_ACTIVE_FROM", "")
+    try:
+        boundary = parse_datetime(start) if isinstance(start, str) else start
+        when = occurrence(checked_in_at)
+    except (TypeError, ValueError):
+        return False
+    return (isinstance(boundary, datetime) and not timezone.is_naive(boundary)
+            and when >= boundary)
+
+
 @transaction.atomic
 def _process_receipt(receipt_id):
     # Lock member before receipt consistently with source persistence/reviews.
@@ -381,6 +397,15 @@ def _process_receipt(receipt_id):
         if (not isinstance(boundary, datetime) or timezone.is_naive(boundary)
                 or receipt.occurred_at < boundary):
             raise VolunteerError("action_inactive", 409)
+    if (action_key == "attend_first_event" and receipt.origin == "luma"
+            and not attend_reward_active(metadata["checked_in_at"])):
+        # Luma check-ins (the CRM bridge and the manual sync command) pay only
+        # from the boundary. Attendance is kept; the retry command skips
+        # ``recorded`` receipts, so history never pays later either. An
+        # organiser's accountable correction is not history and is not gated.
+        receipt.status, receipt.error = "recorded", "reward_inactive"
+        receipt.save(update_fields=("status", "error", "updated_at"))
+        return receipt
     if not awards_enabled(action_key):
         receipt.status, receipt.error = "pending", "awards_disabled"
         receipt.save(update_fields=("status", "error", "updated_at"))

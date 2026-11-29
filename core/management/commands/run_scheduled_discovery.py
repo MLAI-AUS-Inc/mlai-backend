@@ -56,6 +56,7 @@ from roo.cybertest_notifications import drain as drain_security_review_notificat
 from roo.coding import reconcile_coding_reservations
 from mentoring.instant_booking import process_due_bookings
 from community_chat.intro_welcome import run_chat_intro_welcome_sweep
+from community_chat.volunteer.badges.checkins import run_crm_checkin_bridge
 from mentoring.calendar_sync import sync_due_sessions
 from mentoring.feedback import run_scheduler as run_mentor_feedback_scheduler
 from roo.models import ScheduledDiscoveryHeartbeat
@@ -254,6 +255,11 @@ class Command(BaseCommand):
             # Authenticated request paths only reconcile their own account;
             # this production scheduler is the sole global sweep.
             ("coding_reconciliation", lambda: {"status": "completed", **reconcile_coding_reservations()}),
+            # Bridges CRM check-ins (stored by crm_luma_guest_sync above) on or
+            # after ..._ATTENDANCE_AUTO_SYNC_FROM to verified accounts' attendance.
+            # Off unless ..._ATTENDANCE_AUTO_SYNC_ENABLED; throttled like the Luma
+            # sync. Kept last so a fault here can never skip another runner.
+            ("volunteer_attendance_from_crm", run_crm_checkin_bridge),
         ))
         self.stdout.write(json.dumps(results, sort_keys=True))
         if failures:

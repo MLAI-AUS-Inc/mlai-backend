@@ -214,6 +214,29 @@ An authorised missed-scan correction also records durable organiser evidence
 and uses the same once-per-member first-attendance recognition. It still obeys
 the awards switch; repeated corrections cannot mint another first attendance.
 
+**Automatic check-ins from the CRM.** The scheduler's last runner,
+`volunteer_attendance_from_crm`, bridges the check-ins the Luma guest sync
+already stores on `crm.EventRegistration` to attendance receipts. It needs
+`COMMUNITY_CHAT_VOLUNTEER_ENABLED`, `..._ATTENDANCE_ENABLED` and
+`..._ATTENDANCE_AUTO_SYNC_ENABLED` (off by default), plus
+`..._ATTENDANCE_AUTO_SYNC_FROM`, an ISO date (Melbourne midnight). Only
+check-ins on or after that date are bridged, at most 500 a tick on an
+`(updated_at, pk)` cursor, throttled like the Luma sync. A contact counts only
+when its linked account has a verified email, or its email matches a verified
+primary email or verified alias, and the account is active with a verified Chat
+device. The receipt key is the manual command's, so the two never double count.
+Unmatched rows are counted as `no_account`, `unverified_email` or
+`no_chat_device`; a row error is counted by class name and gives `partial`.
+
+**First-event reward boundary.** `attend_first_event` pays for Luma check-ins (the
+bridge and `sync_volunteer_attendance`) only at
+or after `COMMUNITY_CHAT_VOLUNTEER_ATTEND_REWARD_ACTIVE_FROM` (an aware ISO
+timestamp). Empty, invalid or earlier: the attendance is kept, but the receipt is
+`recorded` with `error="reward_inactive"`, so `retry_volunteer_receipts` never
+pays it. Event badges read older CRM check-ins read-only through
+`badges.checkins.verified_checkins()`, which never pays anything.
+An organiser's missed-scan correction (above) is not gated by this boundary.
+
 Conversation pagination groups persisted eligible replies by public opportunity
 root before applying limits. Continuation URLs preserve the selected filter;
 many replies in one conversation cannot hide an older joined opportunity.
