@@ -12,6 +12,7 @@ from .onboarding_models import (  # noqa: F401 -- Django model discovery
     CommunityMemberReviewRule,
 )
 
+from .volunteer.badges.public_room_scope import BadgePublicRoomScope  # noqa: F401 -- model discovery
 from .volunteer.models import (  # noqa: F401 -- Django model discovery
     BadgeDigestRun,
     BadgeRuleState,
