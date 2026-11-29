@@ -32,7 +32,7 @@ def synthetic_ids():
     return frozenset(str(token).strip().lower() for token in tokens if str(token).strip())
 
 
-def ineligible_ids(user_ids, *, staff_ok=False):
+def ineligible_ids(user_ids, *, staff_ok=False, verified_placeholder_aliases=()):
     """Map each ineligible user id to its first reason code.
 
     One query per condition (accounts, deletion requests, bans), never one per
@@ -68,7 +68,7 @@ def ineligible_ids(user_ids, *, staff_ok=False):
             result[uid] = BANNED
         elif row["is_staff"] and not staff_ok:
             result[uid] = STAFF
-        elif is_placeholder_email(row["email"]):
+        elif uid not in verified_placeholder_aliases and is_placeholder_email(row["email"]):
             result[uid] = PLACEHOLDER
         elif str(row["community_chat_profile_id"]).lower() in synthetic:
             result[uid] = SYNTHETIC

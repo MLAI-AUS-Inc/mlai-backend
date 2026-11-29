@@ -13,7 +13,7 @@ from django.utils import timezone
 
 from ..access import community_id
 from ..models import BadgeRuleState, VolunteerSourceReceipt
-from .eligibility import ineligible_ids
+from .member_identity import canonical_badge_member
 from .public_room_scope import BadgePublicRoomScope
 
 RAW = "slack_badge_fact"
@@ -172,7 +172,7 @@ def digest(*parts):
     return sha256("\0".join(map(str, parts)).encode()).hexdigest()
 
 
-def _actor(uid):
+def _actor(uid, at):
     """Only an active, unambiguous canonical account in this exact workspace."""
     from django.contrib.auth import get_user_model
 
@@ -187,21 +187,28 @@ def _actor(uid):
     links = CommunityBridgeIdentityLink.objects.filter(
         slack_workspace_id=workspace(),
         slack_user_id=uid,
-        revoked_at__isnull=True,
         verified_at__isnull=False,
         user_id__isnull=False,
     )
-    ids = set(links.values_list("user_id", flat=True).distinct()[:2])
-    # The legacy direct Slack id is only meaningful for the one MLAI workspace it belongs to.
+    candidates = set(
+        links.filter(revoked_at__isnull=True).values_list("user_id", flat=True)
+    )
+    # A direct identity belongs to this single workspace. Check disabled
+    # candidates as well so an unrelated active link cannot override them.
     if workspace() == getattr(settings, "COMMUNITY_CHAT_ROO_SLACK_WORKSPACE_ID", ""):
-        ids.update(
-            get_user_model()
-            .objects.filter(slack_id=uid, is_active=True)
-            .values_list("pk", flat=True)[:2]
+        candidates.update(
+            get_user_model().objects.filter(slack_id=uid).values_list("pk", flat=True)
         )
-    if len(ids) != 1 or ineligible_ids(ids):
+    if not candidates:
         return None
-    return ids.pop()
+    # Reconcile delayed evidence using today's proven person. If there is
+    # evidence that someone ELSE owned this source at the time, refuse it.
+    candidates.update(
+        links.filter(verified_at__lte=at, revoked_at__gte=at).values_list(
+            "user_id", flat=True
+        )
+    )
+    return canonical_badge_member(candidates)
 
 
 def _raw(room):
@@ -364,10 +371,17 @@ def record(room, kind, uid, ts, subject, *, observed, scan=None):
             destination_message_id=ts,
         ).exists():
             return
-    actor = _actor(uid)
-    if not actor:
+    if not isinstance(uid, str) or not USER.fullmatch(uid):
         return
+    actor = _actor(uid, at)
     key = "slack-fact:" + digest(room.scope_token, kind, ts, uid)
+    if actor is None:
+        existing = VolunteerSourceReceipt.objects.filter(
+            community=room.community, source_key=key, origin=RAW
+        ).first()
+        if existing and _align_actor(existing, None):
+            recompute(room, subject if kind in ("post", "reply") else None)
+        return
     receipt, created = VolunteerSourceReceipt.objects.get_or_create(
         community=room.community,
         source_key=key,
@@ -390,8 +404,107 @@ def record(room, kind, uid, ts, subject, *, observed, scan=None):
         VolunteerSourceReceipt.objects.filter(pk=receipt.pk).update(
             metadata={"scan": scan}
         )
-    if created:
+    changed = created or _align_actor(receipt, actor)
+    if changed:
         recompute(room, subject if kind in ("post", "reply") else None)
+        if receipt.status == "recorded":
+            # Either transaction that commits last can repair an alias observed
+            # concurrently with the verified link. Acquire no account locks
+            # while holding the source-room lock.
+            transaction.on_commit(lambda: _repair_concurrent_link(actor), robust=True)
+
+
+def _align_actor(receipt, actor):
+    """Allow a stored witness to move only between its verified account aliases."""
+    status = receipt.status
+    if status not in ("recorded", "unresolved"):
+        return False
+    if (
+        actor
+        and actor != receipt.actor_id
+        and canonical_badge_member({actor, receipt.actor_id}) != actor
+    ):
+        actor = None
+    next_status = "recorded" if actor else "unresolved"
+    if next_status == status and (not actor or receipt.actor_id == actor):
+        return False
+    receipt.status = next_status
+    if actor:
+        receipt.actor_id = actor
+    receipt.save(update_fields=("actor", "status", "updated_at"))
+    return True
+
+
+def _repair_concurrent_link(actor):
+    from core.models import SlackFounderAccountLink
+
+    founder = (
+        SlackFounderAccountLink.objects.filter(
+            slack_user_id=actor, verified_at__lte=timezone.now()
+        )
+        .values_list("founder_user_id", flat=True)
+        .first()
+    )
+    if founder:
+        rebind_linked_slack_member(actor, founder)
+
+
+@transaction.atomic
+def rebind_linked_slack_member(slack_user_id, founder_user_id):
+    """Reconsider existing Slack witnesses upon a newly proven two-account link."""
+    from core.models import SlackFounderAccountLink
+
+    pair = SlackFounderAccountLink.objects.filter(
+        slack_user_id=slack_user_id,
+        founder_user_id=founder_user_id,
+        verified_at__lte=timezone.now(),
+    )
+    uid = pair.values_list("slack_user__slack_id", flat=True).first()
+    if not uid or not USER.fullmatch(uid):
+        return
+    raws = VolunteerSourceReceipt.objects.filter(
+        community=community_id(),
+        origin=RAW,
+        actor_id=slack_user_id,
+        status__in=("recorded", "unresolved"),
+        source__workspace=workspace(),
+    )
+    epochs = raws.annotate(epoch=Cast(KT("source__scope_token"), CharField())).values(
+        "epoch"
+    )
+    for room in (
+        scopes()
+        .filter(scope_token__in=epochs, withdrawn_at__isnull=True)
+        .select_for_update()
+        .order_by("pk")
+    ):
+        affected = raws.filter(source__scope_token=room.scope_token)
+        last = None
+        while True:
+            batch = list(
+                (affected.filter(pk__gt=last) if last else affected).order_by("pk")[
+                    :100
+                ]
+            )
+            if not batch:
+                break
+            subjects = set()
+            for item in batch:
+                event_ts = item.source.get("event_ts")
+                if item.source_key != "slack-fact:" + digest(
+                    room.scope_token, item.kind, event_ts, uid
+                ):
+                    continue
+                actor = _actor(uid, item.occurred_at)
+                if _align_actor(item, actor if actor == founder_user_id else None):
+                    subjects.add(
+                        item.source.get("subject_id")
+                        if item.kind in ("post", "reply")
+                        else None
+                    )
+            for subject in subjects:
+                recompute(room, subject)
+            last = batch[-1].pk
 
 
 def message(room, event, observed, *, scan=None):

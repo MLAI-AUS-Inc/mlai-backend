@@ -490,3 +490,175 @@ class PublicSlackBadgeTests(TestCase):
         self.assertEqual(f.slack_retained("chat.thread").count(), 1)
         f.withdraw(room, recovered + timedelta(seconds=1), "closed")
         self.assertFalse(f.slack_retained("chat.thread").exists())
+
+    def bridge(self, person, target, *, old=False):
+        from integrations.models import CommunityBridgeIdentityLink
+
+        return CommunityBridgeIdentityLink.objects.create(
+            slack_workspace_id=TEAM,
+            slack_user_id=f"UHUMAN{person}",
+            user=target,
+            buzz_pubkey=f"{person + 1:064x}",
+            display_name="fixture",
+            verification_method="account_challenge",
+            verification_reference="fixture-proof",
+            verified_at=self.start - timedelta(days=1) if old else self.now,
+            revoked_at=self.now if old else None,
+        )
+
+    def test_explicit_roo_placeholder_and_verified_bridge_both_resolve_to_founder(self):
+        from community_chat.volunteer.badges.member_identity import badge_member_ids
+        from core.models import SlackFounderAccountLink
+
+        alias = self.users[0]
+        founder = make_user()
+        alias.slack_id = None
+        alias.save(update_fields=["slack_id"])
+        alias = type(alias).objects.create_user(
+            email="identity-test@slack.placeholder.com", slack_id="UHUMAN0"
+        )
+        self.open()
+        self.bridge(0, founder)
+        self.message(0, 1)
+        self.assertFalse(f.slack_public_posts().exists())
+        # One person has a previously proven direct Roo user and an independently
+        # verified Chat-side account. The link can be proven after the source date.
+        SlackFounderAccountLink.objects.create(slack_user=alias, founder_user=founder)
+        self.message(0, 1)
+        self.assertEqual(f.slack_public_posts().get().actor_id, founder.pk)
+        self.assertEqual(
+            badge_member_ids([alias.pk, founder.pk]),
+            {alias.pk: founder.pk, founder.pk: founder.pk},
+        )
+        self.message(0, 1)
+        self.assertEqual(f.slack_public_posts().count(), 1)
+
+    def test_link_rebinds_old_award_owner_on_source_replay_and_coalesces_two_reply_identities(
+        self,
+    ):
+        from core.models import SlackFounderAccountLink
+
+        self.open()
+        self.message(0, 1)
+        # Owner and a responder are two database accounts until they prove an explicit association.
+        for n in (1, 2, 3):
+            self.message(n, 10 + n, 1)
+        self.assertEqual(
+            f.slack_retained("chat.thread").get().actor_id, self.users[0].pk
+        )
+        SlackFounderAccountLink.objects.create(
+            slack_user=self.users[0], founder_user=self.users[1]
+        )
+        f.rebind_linked_slack_member(self.users[0].pk, self.users[1].pk)
+        self.assertFalse(f.slack_retained("chat.thread").exists())
+        self.assertFalse(
+            f.slack_public_posts().filter(actor_id=self.users[0].pk).exists()
+        )
+        self.message(4, 20, 1)
+        self.assertEqual(
+            f.slack_qualifying("chat.thread").get().actor_id, self.users[1].pk
+        )
+        self.message(0, 1)
+        f.rebind_linked_slack_member(self.users[0].pk, self.users[1].pk)
+        self.assertEqual(f.slack_qualifying("chat.thread").count(), 1)
+
+    def test_concurrent_link_after_persisted_receipt_repairs_owner_on_commit(self):
+        from core.models import SlackFounderAccountLink
+
+        self.open()
+        with self.captureOnCommitCallbacks(execute=True):
+            self.message(0, 1)
+            SlackFounderAccountLink.objects.create(
+                slack_user=self.users[0], founder_user=self.users[1]
+            )
+        self.assertEqual(f.slack_public_posts().get().actor_id, self.users[1].pk)
+
+    def test_unrelated_reassignment_or_contradictory_event_time_witness_cannot_inherit_history(
+        self,
+    ):
+        room = self.open()
+        self.message(0, 1)
+        self.users[0].slack_id = None
+        self.users[0].save(update_fields=["slack_id"])
+        self.bridge(0, self.users[6])
+        self.message(0, 1)
+        self.assertFalse(f.slack_public_posts().exists())
+        self.assertEqual(
+            VolunteerSourceReceipt.objects.get(origin=f.RAW).status, "unresolved"
+        )
+        # A revoked witness positively identifies somebody else at the source time.
+        self.bridge(1, self.users[5], old=True)
+        self.message(1, 2)
+        self.assertFalse(f.slack_public_posts().exists())
+        self.assertTrue(room.scope_token)
+
+    def test_canonical_identity_enforces_both_sides_and_refuses_chains(self):
+        from community_chat.models import AccountDeletionRequest
+        from community_chat.volunteer.badges.member_identity import (
+            canonical_badge_member,
+        )
+        from core.models import AccountBan, SlackFounderAccountLink
+
+        founder = self.users[1]
+        alias = type(founder).objects.create_user(
+            email="roowitness@slack.placeholder.com", slack_id="UALIAS"
+        )
+        SlackFounderAccountLink.objects.create(slack_user=alias, founder_user=founder)
+        for principal in (alias, founder):
+            principal.is_staff = True
+            principal.save(update_fields=["is_staff"])
+            self.assertIsNone(canonical_badge_member([alias.pk, founder.pk]))
+            self.assertEqual(
+                canonical_badge_member([alias.pk], staff_ok=True), founder.pk
+            )
+            principal.is_staff = False
+            principal.save(update_fields=["is_staff"])
+            ban = AccountBan.objects.create(user=principal, email=principal.email)
+            self.assertIsNone(canonical_badge_member([founder.pk]))
+            ban.delete()
+            deletion = AccountDeletionRequest.objects.create(
+                user=principal, scope="shared_mlai_account", policy_version="fixture"
+            )
+            self.assertIsNone(canonical_badge_member([alias.pk]))
+            deletion.delete()
+        with self.settings(
+            APPLE_IAP_SANDBOX_ACCOUNT_TOKENS=[str(alias.community_chat_profile_id)]
+        ):
+            self.assertIsNone(canonical_badge_member([founder.pk]))
+        self.assertIsNone(canonical_badge_member([alias.pk, self.users[6].pk]))
+        SlackFounderAccountLink.objects.create(
+            slack_user=founder, founder_user=self.users[2]
+        )
+        self.assertIsNone(canonical_badge_member([alias.pk]))
+
+    def test_attested_new_channel_creator_can_link_after_birth(self):
+        from core.models import SlackFounderAccountLink
+
+        alias = self.users[0]
+        founder = make_user()
+        self.bridge(0, founder)
+        directory = sync._room("")
+        f.scopes().filter(pk=directory.pk).update(
+            created_at=self.start - timedelta(minutes=10)
+        )
+        self.event(
+            "channel_created",
+            channel={
+                "id": ROOM,
+                "creator": "UHUMAN0",
+                "created": int(self.start.timestamp()),
+            },
+        )
+        sync._observe(self.obj(), self.now, self.now)
+        self.assertFalse(
+            VolunteerSourceReceipt.objects.filter(
+                origin=f.RAW, kind="channel_create"
+            ).exists()
+        )
+        SlackFounderAccountLink.objects.create(slack_user=alias, founder_user=founder)
+        sync._observe(self.obj(), self.now + timedelta(minutes=1), self.now)
+        birth = VolunteerSourceReceipt.objects.get(origin=f.RAW, kind="channel_create")
+        self.assertEqual(birth.actor_id, founder.pk)
+        self.assertEqual(
+            int(birth.occurred_at.timestamp()), int(self.start.timestamp())
+        )

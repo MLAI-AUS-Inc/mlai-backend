@@ -92,6 +92,7 @@ def _observe(obj, now, sweep, *, allow_birth=True):
     prior_close = row.withdrawn_at
     starting = not row.public_from or bool(prior_close)
     if starting:
+        row.binding = {}
         birth = row.state.get("birth") if not prior_close and allow_birth else None
         row.scope_token = "slack-" + uuid4().hex
         row.public_from = now
@@ -110,17 +111,10 @@ def _observe(obj, now, sweep, *, allow_birth=True):
             at = datetime.fromtimestamp(obj["created"], tz=UTC)
             if at <= now:
                 row.public_from = at
-                facts.record(
-                    row,
-                    "channel_create",
-                    obj["creator"],
-                    facts.source_ts(at),
-                    channel,
-                    observed=now,
-                )
+                row.binding = {**_binding(obj, row.workspace), "birth_verified": True}
     else:
         row.state = {**row.state, "member": obj.get("is_member") is True}
-    row.binding = _binding(obj, row.workspace)
+    _refresh_binding(row, obj, now)
     row.observed_at = now
     row.save()
 
@@ -131,6 +125,27 @@ def _binding(obj, team):
         "created": obj.get("created"),
         "creator_hash": facts.digest(team, creator) if isinstance(creator, str) else "",
     }
+
+
+def _refresh_binding(row, obj, now):
+    binding = _binding(obj, row.workspace)
+    # Once positively corroborated, a birth remains replayable if the human
+    # links their two accounts later. Directory metadata alone cannot set it.
+    if row.binding.get("birth_verified") and all(
+        row.binding.get(k) == v for k, v in binding.items()
+    ):
+        binding["birth_verified"] = True
+        if obj.get("is_member") is True:
+            created = datetime.fromtimestamp(binding["created"], tz=UTC)
+            facts.record(
+                row,
+                "channel_create",
+                obj["creator"],
+                facts.source_ts(created),
+                row.room_id,
+                observed=now,
+            )
+    row.binding = binding
 
 
 def _close_or_create(payload, event, channel, observed):
@@ -189,15 +204,17 @@ def _close_or_create(payload, event, channel, observed):
             at = datetime.fromtimestamp(created, tz=UTC)
             if row.public_from >= at and row.public_from - at < timedelta(minutes=10):
                 row.public_from = at
-                row.save(update_fields=("public_from", "updated_at"))
-                facts.record(
-                    row,
-                    "channel_create",
-                    creator,
-                    facts.source_ts(at),
-                    channel,
-                    observed=observed,
-                )
+                row.binding = {**row.binding, "birth_verified": True}
+                row.save(update_fields=("public_from", "binding", "updated_at"))
+                if row.state.get("member"):
+                    facts.record(
+                        row,
+                        "channel_create",
+                        creator,
+                        facts.source_ts(at),
+                        channel,
+                        observed=observed,
+                    )
         return True
     return False
 
@@ -426,7 +443,7 @@ def _scan_room(client, snapshot, now):
         with transaction.atomic():
             if row := _locked(snapshot):
                 row.observed_at = now
-                row.binding = _binding(obj, row.workspace)
+                _refresh_binding(row, obj, now)
                 if state.pop("verify", False):
                     _finish_scan(row, state, parse_datetime(state["window"]), now)
                 else:
