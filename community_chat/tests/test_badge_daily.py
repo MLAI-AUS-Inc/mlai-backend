@@ -53,6 +53,37 @@ class DailyJobTests(TestCase):
         self.assertFalse(runner_failed(result), result)
         return result
 
+    def test_shadow_qualification_survives_a_late_report_and_recovers_on_the_last_page(self):
+        rule = REGISTRY["events.first_checkin"]
+        for _ in range(2):
+            attend(make_user(), YESTERDAY)
+        day = LATE.astimezone(daily.MELBOURNE).date()
+        with mock.patch.object(daily, "ordered_rules", return_value=[rule]), mock.patch.object(rule, "row_cap", 1):
+            with mock.patch.object(rule, "scan", side_effect=RuntimeError("temporary")):
+                self.assertEqual(self.run_job(LATE)["rules_pending"], [rule.id])
+            report = BadgeDigestRun.objects.get(community=community_id(), local_date=day)
+            self.assertTrue(report.complete)
+            self.assertEqual(report.payload["shadow_completed"], {})
+            self.assertEqual(self.run_job(LATE + timedelta(minutes=1))["rules_pending"], [rule.id])
+            report.refresh_from_db()
+            self.assertEqual(report.payload["shadow_completed"], {})
+            self.assertEqual(self.run_job(LATE + timedelta(minutes=2))["rules_pending"], [])
+            report.refresh_from_db()
+            self.assertEqual(report.payload["shadow_completed"], {rule.id: rule.version})
+            self.assertEqual(self.run_job(LATE + timedelta(minutes=3))["status"], "already_ran")
+        self.assertEqual(BadgeDigestRun.objects.filter(local_date=day).count(), 1)
+
+    def test_paused_and_live_rules_do_not_accrue_shadow_completion(self):
+        rule = REGISTRY["events.first_checkin"]
+        BadgeRuleState.objects.create(community=community_id(), rule_id=rule.id, rule_version=rule.version,
+                                      initialised_at=MORNING, live_from=YESTERDAY, cursor_at=YESTERDAY, cursor_mode="live")
+        with mock.patch.object(daily, "ordered_rules", return_value=[rule]):
+            self.run_job(MORNING)
+            with self.settings(COMMUNITY_CHAT_BADGES_AUTO_GRANT_ENABLED=True):
+                self.run_job(MORNING + timedelta(days=1))
+        for payload in BadgeDigestRun.objects.values_list("payload", flat=True):
+            self.assertEqual(payload["shadow_completed"], {})
+
     def test_shadow_run_writes_no_receipts_and_takes_no_locks(self):
         member = make_user()
         attend(member, YESTERDAY)

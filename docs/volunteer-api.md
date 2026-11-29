@@ -752,8 +752,14 @@ step needs the owner's OK naming the action and target (02 §5.3).
   total holdings). It runs `READ ONLY` on PostgreSQL and always rolls back.
 - `manage.py backfill_volunteer_badges --rules all|<id,...> --until <ISO ts> [--since <ISO ts>] [--out DIR] [--allow-short-shadow <id,...>]`
   is the dry run (the default). `--until` must be a fixed time in the past with
-  a time zone. A rule with fewer than 14 days of shadow (or none) is refused
-  unless named in `--allow-short-shadow`; the backfill-only `approval_history`
+  a time zone. Each rule needs 14 distinct Melbourne dates with a completed shadow scan at its current version.
+  Check the aggregate counts and shortfalls with `manage.py badge_shadow_status --rules all` or a comma-separated set of rule IDs.
+  The daily job records a date after the rule drains all pages successfully. A retry later on the same
+  day can complete it even after the digest was delivered. Live or paused passes, old versions, and
+  historical reports without completion evidence give no credit. Rules awaiting the required dates are refused
+  unless named in `--allow-short-shadow`. First apply checks the same rule versions again.
+  A named exception must also be explicit on first apply. Replays of already applied rule evidence under the exact
+  reviewed SHA remain idempotent after the daily records expire. The backfill-only `approval_history`
   rule (past human approvals of the seven approval-linked actions, `fix_bug`
   without the merged tick as proposals) is exempt. It writes nothing to the
   database and three private files (mode 600) to `--out`

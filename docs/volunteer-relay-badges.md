@@ -8,7 +8,7 @@ Set `COMMUNITY_CHAT_BADGE_RELAY_PUBKEY` to the relay's authoritative signing pub
 
 ## Service requests
 
-`POST badge-relay-facts/` accepts one JSON object. Required fields are `community`, `event_id`, integer `kind`, `action`, `channel_id`, `subject_id`, `signer_pubkey` and aware `occurred_at`. Lifecycle and accepted-join events also require `actor_pubkey`. Repo operations require `repo_coordinate`; a Pulse comment requires `update_id`. The collector must resolve h-less repository events through the public project binding and verify applied merge state and maintainer authority. Backend independently enforces the bound coordinate and its owner for status changes. A subject is an event ID for roots/threads, the channel UUID for a canvas or channel lifecycle, the unique room instance UUID for a huddle, and the workflow identifier for use/creation events.
+`POST badge-relay-facts/` accepts one JSON object. Required fields are `community`, `event_id`, integer `kind`, `action`, `channel_id`, `subject_id`, `signer_pubkey` and aware `occurred_at`. Lifecycle and accepted-join events also require `actor_pubkey`. Repo operations require `repo_coordinate`; a Pulse comment requires `update_id`. The collector must resolve h-less repository events through the public project binding and verify applied merge state and maintainer authority. Backend independently enforces the bound coordinate and its owner for merges. Reopen/closure status must come from the original PR author or the validated repository owner. A subject is an event ID for roots/threads, the channel UUID for a canvas or channel lifecycle, the unique room instance UUID for a huddle, and the workflow identifier for use/creation events.
 
 | Evidence | Required relationship |
 |---|---|

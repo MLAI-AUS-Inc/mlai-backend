@@ -87,7 +87,7 @@ def empty_progress():
     return dict(
         version=PAYLOAD_VERSION, complete=False,
         shadow={}, state_counts={}, ineligible={}, row_errors={}, rule_errors={},
-        counts={}, shadow_rules=[], live_rules=[],
+        counts={}, shadow_rules=[], live_rules=[], shadow_completed={},
     )
 
 
@@ -102,6 +102,7 @@ class _Tally:
         self.shadow = {}           # badge_id -> list of [user_id, tier, awarded_on]
         self.state_counts = Counter()
         self.shadow_rules = set()
+        self.shadow_completed = {}
         self.live_rules = set()
         self.pending = []
 
@@ -235,6 +236,10 @@ def run_rule(rule, *, now, until, auto_grant, tally):
             error_code = type(exc).__name__
             tally.row_errors[error_code] += 1
             logger.warning("badge_rule_row_error rule=%s error_type=%s", rule.id, error_code)
+    if not live and not paused and not more and not error_code:
+        ready = getattr(rule, "shadow_source_ready", None)
+        if ready is None or ready():
+            tally.shadow_completed[rule.id] = rule.version
     fields = ["last_run_at", "last_error_code", "updated_at"]
     state.last_run_at, state.last_error_code = now, error_code[:64]
     if cursor is not None and not (paused or error_code):
@@ -395,6 +400,9 @@ def _run(now, local):
             run_reversals(rule, now=now, tally=tally)
         except Exception as exc:  # noqa: BLE001
             tally.rule_errors.setdefault(rule.id, type(exc).__name__)
+    # This audit field survives rendering and later retries. Repeated ticks
+    # on one local date can contribute exactly one version per rule.
+    current["shadow_completed"] = {**(current.get("shadow_completed") or {}), **tally.shadow_completed}
     if run.complete:
         # Keep the delivered report immutable. Newly written awards will be
         # included in the next report's write-time window.

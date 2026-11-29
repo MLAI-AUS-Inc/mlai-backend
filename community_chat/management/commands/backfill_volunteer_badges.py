@@ -77,8 +77,22 @@ class Command(BaseCommand):
     def _apply(self, options):
         if not options["sha256"] or options["reviewer_id"] is None:
             raise CommandError("--apply needs --plan, --sha256 and --reviewer-id")
-        return backfill.apply_plan(self._read_plan(options), sha256=options["sha256"],
-                                   reviewer_id=options["reviewer_id"], batch_size=options["batch_size"])
+        data = self._read_plan(options)
+        plan = backfill.load_plan(data, sha256=options["sha256"])
+        with backfill.read_only():
+            proven = backfill.previously_applied_rules(plan, options["sha256"])
+            rules = [rule for rule in backfill.resolve_rules(",".join(plan["rule_versions"])) if rule.id not in proven]
+            self._check_shadow(rules, options, timezone.now())
+        return backfill.apply_plan(data, sha256=options["sha256"], reviewer_id=options["reviewer_id"],
+                                   batch_size=options["batch_size"])
+
+    def _check_shadow(self, rules, options, now):
+        allow = [part.strip() for part in options["allow_short_shadow"].split(",") if part.strip()]
+        short = backfill.short_shadow(rules, now=now, allow=allow)
+        if short:
+            raise CommandError(f"Fewer than {backfill.SHADOW_DAYS} shadow days: {','.join(short)} "
+                               "(name them in --allow-short-shadow to proceed)")
+
 
     def _notify(self, options):
         return backfill.notify_owner(self._read_plan(options))
@@ -94,12 +108,8 @@ class Command(BaseCommand):
         if since is not None and since >= until:
             raise CommandError("--since must be before --until")
         rules = backfill.resolve_rules(options["rules"])
-        allow = [part.strip() for part in options["allow_short_shadow"].split(",") if part.strip()]
         with backfill.read_only():
-            short = backfill.short_shadow(rules, now=now, allow=allow)
-            if short:
-                raise CommandError(f"Fewer than {backfill.SHADOW_DAYS} shadow days: {','.join(short)} "
-                                   "(name them in --allow-short-shadow to proceed)")
+            self._check_shadow(rules, options, now)
             plan, dating, summary = backfill.build_plan(rules, until=until, since=since)
         data = backfill.canonical_bytes(plan)
         dating_data = backfill.canonical_bytes(dating)

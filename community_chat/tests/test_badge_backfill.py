@@ -22,7 +22,7 @@ from community_chat.volunteer.badges import backfill, daily, keys
 from community_chat.volunteer.badges.rules import REGISTRY
 from community_chat.volunteer.badges.rules.base import Hit, Rule, reason_for
 from community_chat.volunteer.badges.state import start_of_local_day
-from community_chat.volunteer.models import BadgeRuleState, VolunteerSourceReceipt
+from community_chat.volunteer.models import BadgeDigestRun, BadgeRuleState, VolunteerSourceReceipt
 from roo.models import Ledger
 
 UNTIL = datetime(2026, 11, 1, tzinfo=dt_timezone.utc)
@@ -52,6 +52,12 @@ def shadowed(*rules, days=20):
             community=community_id(), rule_id=rule.id, rule_version=rule.version,
             initialised_at=timezone.now() - timedelta(days=days), cursor_at=BASE,
         )
+
+    today = timezone.localdate(timezone=backfill.MELBOURNE)
+    versions = {rule.id: rule.version for rule in rules}
+    for offset in range(1, days + 1):
+        BadgeDigestRun.objects.create(community=community_id(), local_date=today - timedelta(days=offset),
+                                     mode="shadow", complete=True, payload={"shadow_completed": versions})
 
 
 class Twice(Rule):
@@ -140,6 +146,53 @@ class DryRunTests(BackfillTestCase):
                                       "--out", str(self.out))["rows"], 0)
         with self.assertRaisesMessage(CommandError, "community.intro_approved"):
             self.command(*args)
+
+    def test_fourteen_observed_dates_and_current_version_required(self):
+        now = timezone.now()
+        today = timezone.localdate(now, timezone=backfill.MELBOURNE)
+        shadowed(INTRO, days=15)
+        days = BadgeDigestRun.objects.filter(community=community_id()).order_by("local_date")
+        days.filter(local_date=today-timedelta(days=5)).delete()
+        self.assertEqual(backfill.short_shadow([INTRO], now=now), [])
+        # A pre-version report without a completion marker cannot fill the gap.
+        days.filter(local_date=today-timedelta(days=4)).update(payload={"shadow_rules": [INTRO.id]})
+        self.assertEqual(backfill.short_shadow([INTRO], now=now), [INTRO.id])
+        with mock.patch.object(INTRO, "version", INTRO.version + 1):
+            self.assertEqual(backfill.short_shadow([INTRO], now=now), [INTRO.id])
+        BadgeDigestRun.objects.create(community=community_id(), local_date=today + timedelta(days=1),
+                                     mode="shadow", complete=True, payload={"shadow_completed": {INTRO.id: INTRO.version}})
+        self.assertEqual(backfill.short_shadow([INTRO], now=now), [INTRO.id])
+        # The fifteenth elapsed day without any successful scan also gives no credit.
+        days.update(payload={})
+        self.assertEqual(backfill.short_shadow([INTRO], now=now), [INTRO.id])
+
+    def test_status_command_is_read_only_and_aggregate(self):
+        shadowed(INTRO, days=5)
+        out = StringIO()
+        with CaptureQueriesContext(connection) as queries:
+            call_command("badge_shadow_status", "--rules", f"{INTRO.id},{HISTORY.id}", stdout=out)
+        self.assertEqual(writes(queries.captured_queries), [])
+        result = {row["rule_id"]: row for row in json.loads(out.getvalue())["rules"]}
+        self.assertEqual(result[INTRO.id], dict(rule_id=INTRO.id, version=INTRO.version, observed=5,
+                                               required=14, shortfall=9, backfill_only=False))
+        self.assertEqual(result[HISTORY.id], dict(rule_id=HISTORY.id, version=HISTORY.version, observed=0,
+                                                 required=0, shortfall=0, backfill_only=True))
+        with self.assertRaisesMessage(CommandError, "unknown_rules"):
+            call_command("badge_shadow_status", "--rules", "chat.missing", stdout=StringIO())
+
+    def test_first_cli_apply_rechecks_observed_days_and_replays_the_exact_reviewed_sha(self):
+        member = make_user()
+        intro(member, BASE)
+        data, sha = self.bytes_for([INTRO])
+        path = self.out / "unobserved.json"
+        path.write_bytes(data)
+        args = ("--apply", "--plan", str(path), "--sha256", sha, "--reviewer-id", str(self.reviewer.pk))
+        with self.assertRaisesMessage(CommandError, INTRO.id):
+            self.command(*args)
+        self.assertFalse(badge_rows("hello.intro").exists())
+        self.assertEqual(self.command(*args, "--allow-short-shadow", INTRO.id)["created"], 1)
+        # This exact reviewed SHA has already written the badge.
+        self.assertEqual(self.command(*args)["created"], 0)
 
     def test_all_includes_approval_history(self):
         self.assertIn(HISTORY, backfill.resolve_rules("all"))

@@ -33,7 +33,7 @@ from django.db import connection, transaction
 from django.utils import timezone
 
 from ..access import community_id
-from ..models import BadgeRuleState, VolunteerRecognition, VolunteerSourceReceipt
+from ..models import BadgeDigestRun, BadgeRuleState, VolunteerRecognition, VolunteerSourceReceipt
 from . import keys
 from .catalogue import definition
 from .eligibility import ineligible_ids
@@ -83,17 +83,38 @@ def resolve_rules(spec):
     return [rule for rule_id, rule in REGISTRY.items() if rule_id in wanted]
 
 
-def short_shadow(rules, *, now, allow=()):
-    """Rule ids with less than ``SHADOW_DAYS`` of shadow review, not named in ``allow``.
+def shadow_status(rules, *, now):
+    """Aggregate completed Melbourne shadow dates from current-version retained evidence."""
+    rules = list(rules)
+    versions = {rule.id: rule.version for rule in rules if not rule.backfill_only}
+    counts = Counter()
+    if versions:
+        days = BadgeDigestRun.objects.filter(community=community_id(), local_date__lte=local_date(now)).order_by(
+            "-local_date").values_list("payload__shadow_completed", flat=True)
+        for completed in days.iterator(chunk_size=30):
+            if not isinstance(completed, dict):
+                continue
+            for rule_id, version in versions.items():
+                value = completed.get(rule_id)
+                if type(value) is int and value == version:
+                    counts[rule_id] += 1
+    result = []
+    for rule in rules:
+        required = 0 if rule.backfill_only else SHADOW_DAYS
+        result.append(dict(rule_id=rule.id, version=rule.version, observed=counts[rule.id], required=required,
+                           shortfall=max(0, required-counts[rule.id]), backfill_only=rule.backfill_only))
+    return result
 
-    Backfill-only rules never run in shadow, so they are exempt. A rule that
-    has never run has had no shadow at all.
+
+def short_shadow(rules, *, now, allow=()):
+    """Rules without fourteen completed local shadow dates at the reviewed version.
+
+    Each digest contributes one per-rule marker after its final successful
+    page. Historical unversioned digests and elapsed age cannot prove a pass.
     """
-    needed = [rule.id for rule in rules if not rule.backfill_only and rule.id not in set(allow)]
-    started = dict(BadgeRuleState.objects.filter(community=community_id(), rule_id__in=needed)
-                   .values_list("rule_id", "initialised_at"))
-    cutoff = now - timedelta(days=SHADOW_DAYS)
-    return sorted(rule_id for rule_id in needed if started.get(rule_id) is None or started[rule_id] > cutoff)
+    allowed = set(allow)
+    return sorted(row["rule_id"] for row in shadow_status(rules, now=now)
+                  if row["shortfall"] and row["rule_id"] not in allowed)
 
 
 def _key(member_id, badge_id, tier):
@@ -296,11 +317,33 @@ def load_plan(data, *, sha256):
                      if rule_id not in REGISTRY or REGISTRY[rule_id].version != version)
     if changed:
         raise PlanError("rule_version_changed", ",".join(changed))
+    for rows in (plan["rows"], plan["proposals"]):
+        if any(not isinstance(row, dict) or row.get("rule_id") not in plan["rule_versions"]
+               or row.get("rule_version") != plan["rule_versions"][row["rule_id"]] for row in rows):
+            raise PlanError("invalid_plan")
     try:
         datetime.fromisoformat(plan["until"])
     except (KeyError, TypeError, ValueError):
         raise PlanError("invalid_plan") from None
     return plan
+
+
+def previously_applied_rules(plan, sha):
+    """Rules demonstrably covered by this exact previous reviewed apply.
+
+    This preserves resumable SHA replays when old daily reports have expired.
+    A zero-row rule can only be replaying its exact original version/cutover.
+    """
+    from django.db.models.fields.json import KeyTextTransform
+    touched = set(VolunteerSourceReceipt.objects.filter(
+        community=community_id(), origin=keys.ORIGIN, metadata__evidence_sha256=sha,
+    ).annotate(applied_rule=KeyTextTransform("rule_id", "metadata"))
+      .values_list("applied_rule", flat=True).order_by().distinct())
+    with_rows = {row["rule_id"] for group in (plan["rows"], plan["proposals"]) for row in group}
+    no_rows = set(plan["rule_versions"]) - with_rows
+    versions = BadgeRuleState.objects.filter(community=community_id(), rule_id__in=no_rows,
+        live_from=datetime.fromisoformat(plan["until"])).values_list("rule_id", "rule_version")
+    return touched | {rule_id for rule_id, version in versions if version == plan["rule_versions"][rule_id]}
 
 
 def check_reviewer(reviewer_id):

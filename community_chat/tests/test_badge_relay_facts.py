@@ -223,7 +223,9 @@ class RelayFactTests(TestCase):
         self.assertEqual(response.status_code, 202)
         merge = self.send("pr_merge", 7, pr)
         self.assertEqual(self.retained("chat.repo"), {self.users[0].pk})
-        self.send("pr_reopen", 7, pr)
+        self.send("pr_reopen", 1, pr)
+        self.assertEqual(self.retained("chat.repo"), {self.users[0].pk})
+        self.send("pr_reopen", 0, pr)
         self.assertEqual(self.retained("chat.repo"), set())
         self.send("retract", 7, merge)
         self.assertEqual(self.retained("chat.repo"), set())
@@ -232,14 +234,18 @@ class RelayFactTests(TestCase):
         self.assertEqual(self.retained("chat.repo"), set())
 
     def test_metadata_only_privacy_withdrawal_reenrollment_and_cross_scope(self):
+        rule = next(rule for rule in chat.RULES if rule.badge == "chat.forum")
+        self.assertFalse(rule.shadow_source_ready())
         root = self.send("forum_post", 0)
         for i in (1, 2):
             self.send("forum_comment", i, root)
         self.assertTrue(self.retained("chat.forum"))
+        self.assertTrue(rule.shadow_source_ready())
         body = {"community": COMMUNITY, "channel_id": ROOM, "withdrawn_at": (self.at+timedelta(days=1)).isoformat()}
         for _ in range(2):
             self.assertEqual(self.client.post(WITHDRAW, body, format="json").status_code, 200)
         self.assertEqual(self.retained("chat.forum"), set())
+        self.assertFalse(rule.shadow_source_ready())
         self.assertEqual(self.client.post(URL, self.payload("post", 1), format="json").status_code, 202)
         binding = {**self.binding, "public_from": (self.at + timedelta(days=2)).isoformat()}
         with override_settings(COMMUNITY_CHAT_BADGE_RELAY_CHANNELS={ROOM: binding}):

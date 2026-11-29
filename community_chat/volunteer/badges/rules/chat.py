@@ -15,6 +15,30 @@ class ChatRule(SourceRule):
         self.badge = f"chat.{badge}"
         self.badge_ids = (self.badge,)
 
+    def shadow_source_ready(self):
+        """A dormant collector cannot accumulate evidence-review days."""
+        from django.db.models import Q
+        from ..relay_facts import RAW, active_public_scopes
+
+        actions = {"chat.huddle": "huddle_join", "chat.channel": "channel_join", "chat.thread": "reply",
+                   "chat.forum": "forum_comment", "chat.canvas": "canvas_edit", "chat.pulse": "pulse_comment",
+                   "chat.workflow": "workflow_trigger", "chat.repo": "pr_merge"}
+        scopes = Q(pk__in=[])
+        for room, (binding, epoch) in active_public_scopes().items():
+            scope = Q(origin=f"{RAW}:{room}", source__epoch=epoch.isoformat())
+            if self.badge == "chat.repo":
+                scope &= Q(source__repo_coordinate__in=binding.get("repo_coordinates", []))
+            elif self.badge == "chat.pulse":
+                if not binding.get("update_id"):
+                    continue
+                from ..relay_facts import public_update
+                if not public_update(binding["update_id"]).exists():
+                    continue
+                scope &= Q(source__update_id=binding.get("update_id"), source__subject_id=binding.get("update_root"))
+            scopes |= scope
+        return VolunteerSourceReceipt.objects.filter(scopes, community=community_id(), kind=actions[self.badge],
+                                                     status="recorded").exists()
+
     def qualifying(self):
         """Recheck the operator-approved public epoch and narrower project/update binding."""
         return VolunteerSourceReceipt.objects.filter(

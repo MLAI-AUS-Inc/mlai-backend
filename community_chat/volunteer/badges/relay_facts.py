@@ -58,6 +58,17 @@ def public_scopes():
     return scopes
 
 
+def active_public_scopes():
+    scopes = public_scopes()
+    if not scopes:
+        return {}
+    closed = dict(BadgeRuleState.objects.filter(community=community_id(),
+        rule_id__in=[f"relay.privacy.{room}" for room in scopes], cursor_at__isnull=False)
+        .values_list("rule_id", "cursor_at"))
+    return {room: (binding, epoch) for room, (binding, epoch) in scopes.items()
+            if (ended := closed.get(f"relay.privacy.{room}")) is None or ended < epoch}
+
+
 def scope_token(room, epoch, *, repo="", update=None, root=""):
     """Compact stable identity of this exact public epoch and product binding."""
     parts = (room, epoch, repo, str(update or ""), root)
@@ -185,7 +196,7 @@ def _check(body, room, binding):
         if (not isinstance(repo, str) or repo not in binding.get("repo_coordinates", []) or
                 not re.fullmatch(r"30617:[0-9a-f]{64}:[A-Za-z0-9._/-]{1,180}", repo)):
             _unavailable()
-        if action in ("pr_merge", "pr_reopen") and signer != repo.split(":", 2)[1]:
+        if action == "pr_merge" and signer != repo.split(":", 2)[1]:
             _unavailable()
     elif repo is not None:
         raise VolunteerError("invalid_relay_fact")
@@ -303,7 +314,7 @@ def ingest(body):
 
 
 def _first(query):
-    return query.order_by("occurred_at", "source_key").values("actor_id", "occurred_at", "source_key").first()
+    return query.order_by("occurred_at", "source_key").values("actor_id", "occurred_at", "source_key", "metadata__signer").first()
 
 
 def _discussed(rows, root_kind, reply_kind, needed):
@@ -402,7 +413,9 @@ def _qualifications(raw, badge, scope, source):
         rows = rows.filter(source__repo_coordinate=source["repo_coordinate"])
         pr = _first(rows.filter(kind="pr_open"))
         if pr:
-            latest = rows.filter(kind__in=("pr_merge", "pr_reopen"), occurred_at__gte=pr["occurred_at"]).order_by(
+            owner = source["repo_coordinate"].split(":", 2)[1]
+            latest = rows.filter(kind__in=("pr_merge", "pr_reopen"), occurred_at__gte=pr["occurred_at"],
+                                 metadata__signer__in=[owner, pr["metadata__signer"]]).order_by(
                 "-occurred_at", "-source_key").values("kind", "actor_id", "occurred_at").first()
             if latest and latest["kind"] == "pr_merge" and latest["actor_id"] != pr["actor_id"]:
                 return {pr["actor_id"]: latest["occurred_at"]}
