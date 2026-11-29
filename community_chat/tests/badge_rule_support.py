@@ -7,8 +7,16 @@ covers: a positive hit with the right ``awarded_on``, cursor monotonicity, the
 row cap, ties on time resolved by pk, a flat query budget with bounded SELECTs,
 and idempotency through the live engine. Exclusions and reversals stay in each
 rule's own file.
+
+Wave-2 rules set three optional attributes: ``expected_badge`` and
+``expected_tier`` (the hit one ``create`` call produces, for tiered and
+multi-badge rules), and ``scan_from``, the default page start for rules whose
+``create`` seeds the earlier units a count needs (seeded before ``scan_from``,
+so the contract pages see only the crossing rows). A rule with several
+sources returns the tagged key ``"<tag>:<pk>"`` from ``create``.
 """
 
+import re
 from datetime import datetime, timedelta, timezone as dt_timezone
 from itertools import count
 
@@ -77,11 +85,32 @@ class RuleContractCases:
 
     rule = None
     query_budget = 8
+    expected_badge = None
+    expected_tier = None
+    scan_from = None
 
     def create(self, user, at):  # pragma: no cover - each rule test supplies it
         raise NotImplementedError
 
+    def tie_key(self, key):
+        """The order of two rows at the same time: the typed pk, or ``(tag, typed pk)`` across sources."""
+        if getattr(self.rule, "tagged", False):
+            tag, _, raw = str(key).partition(":")
+            source = next(source for source in self.rule.sources() if source.tag == tag)
+            return tag, source.model()._meta.pk.to_python(raw)
+        return self.rule.pk_field.to_python(key)
+
+    def cursor_at(self, at):
+        """The cursor time a row created at ``at`` gives (a date rule overrides it)."""
+        return at
+
+    @property
+    def badge(self):
+        return self.expected_badge or self.rule.badge_ids[0]
+
     def scan(self, after=None, limit=500, until=UNTIL):
+        if after is None and self.scan_from is not None:
+            after = (self.scan_from, None)
         return self.rule.scan(after=after, until=until, limit=limit)
 
     def test_contract_positive_hit_has_the_right_date(self):
@@ -90,7 +119,7 @@ class RuleContractCases:
         pk = self.create(member, at)
         hits, cursor, more = self.scan()
         self.assertEqual([(hit.user_id, hit.badge_id, hit.tier) for hit in hits],
-                         [(member.pk, self.rule.badge_ids[0], None)])
+                         [(member.pk, self.badge, self.expected_tier)])
         self.assertEqual(local_date(hits[0].became_true_at).isoformat(), "2026-10-06")
         self.assertIn(str(pk), hits[0].evidence_ref)
         self.assertLessEqual(len(hits[0].evidence_ref), 100)
@@ -116,7 +145,7 @@ class RuleContractCases:
         hits, cursor, more = self.scan(limit=2)
         self.assertEqual([hit.user_id for hit in hits], [member.pk for member in members[:2]])
         self.assertTrue(more)
-        self.assertEqual(cursor, (BASE + timedelta(minutes=1), self.rule.pk_field.to_python(pks[1])))
+        self.assertEqual(cursor, (self.cursor_at(BASE + timedelta(minutes=1)), self.rule.pk_field.to_python(pks[1])))
         hits, cursor, more = self.scan(after=cursor, limit=2)
         self.assertEqual([hit.user_id for hit in hits], [member.pk for member in members[2:4]])
         self.assertTrue(more)
@@ -126,7 +155,7 @@ class RuleContractCases:
 
     def test_contract_ties_on_time_are_resolved_by_pk(self):
         members = [make_user() for _ in range(3)]
-        pks = [self.rule.pk_field.to_python(self.create(member, BASE)) for member in members]
+        pks = [self.tie_key(self.create(member, BASE)) for member in members]
         order = [member.pk for _, member in sorted(zip(pks, members), key=lambda pair: pair[0])]
         seen, cursor = [], None
         for _ in range(3):
@@ -160,19 +189,25 @@ class RuleContractCases:
             if len(head) < 2 or not head[1].lstrip().startswith(f'"{table}"'):
                 continue
             self.assertIn("LIMIT", sql)
+            # Key lookups (``column -> 'key'``, ``JSON_EXTRACT(column, '$.key')``) are allowed; the
+            # whole column never is.
+            selected = re.sub(r"JSON_\w+\(\"[^\"]+\"\.\"[^\"]+\", '[^']*'\)", "", head[0])
+            selected = re.sub(r"\"[^\"]+\"\.\"[^\"]+\" #?->>? '[^']*'", "", selected)
             for column in json_columns:
-                self.assertNotIn(f'"{table}"."{column}"', head[0], sql)
+                self.assertNotIn(f'"{table}"."{column}"', selected, sql)
 
     def test_contract_live_rerun_writes_nothing(self):
         member = make_user()
         self.create(member, BASE)
         first = live_engine(self.rule)
         self.assertEqual(first.counts.get("created"), 1, dict(first.counts))
-        grant = badge_rows(self.rule.badge_ids[0]).get(actor_id=member.pk)
+        kind = "badge_tier" if self.expected_tier is not None else "badge_grant"
+        grant = badge_rows(self.badge).get(actor_id=member.pk, kind=kind)
         self.assertEqual(grant.metadata["source"], "auto")
         self.assertEqual(grant.metadata["rule_id"], self.rule.id)
         self.assertEqual(grant.metadata["awarded_on"], local_date(BASE).isoformat())
+        rows = badge_rows(self.badge).count()
         again = live_engine(self.rule)
         self.assertNotIn("created", again.counts)
-        self.assertEqual(badge_rows(self.rule.badge_ids[0]).count(), 1)
+        self.assertEqual(badge_rows(self.badge).count(), rows)
 

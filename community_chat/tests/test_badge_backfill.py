@@ -449,3 +449,37 @@ class SchedulerBoundaryTests(TestCase):
         source = Path(scheduler.__file__).read_text(encoding="utf-8")
         for name in ("backfill", "badge_receipt_inventory", "date_volunteer_badges", "revoke_volunteer_badge"):
             self.assertNotIn(name, source)
+
+
+@override_settings(**SETTINGS)
+class WaveTwoTierTests(BackfillTestCase):
+    """B10: tiered rules in the backfill. Each tier is its own plan row, dated by its crossing."""
+
+    RULE = REGISTRY["mentoring.mentee_sessions_held"]
+
+    def sessions(self, member, count):
+        from community_chat.tests.badge_rule_factories import held, mentor
+
+        for day in range(count):
+            held(mentor(), member, BASE + timedelta(days=day))
+
+    def test_tier_rows_are_planned_once_across_small_pages(self):
+        member = make_user()
+        self.sessions(member, 6)
+        with mock.patch.object(type(self.RULE), "row_cap", 2):
+            plan, _, summary = self.dry([self.RULE])
+        self.assertEqual([(row["badge_id"], row["tier"], row["awarded_on"]) for row in plan["rows"]],
+                         [("mentee.done", 1, "2026-10-01"), ("mentee.done", 5, "2026-10-05")])
+        self.assertEqual(summary["rows"], 2)
+
+    def test_apply_writes_the_base_grant_and_each_tier(self):
+        member = make_user()
+        self.sessions(member, 5)
+        data, sha = self.bytes_for([self.RULE])
+        backfill.apply_plan(data, sha256=sha, reviewer_id=self.reviewer.pk)
+        rows = badge_rows("mentee.done").filter(actor_id=member.pk)
+        self.assertEqual(sorted((row.kind, row.metadata.get("threshold")) for row in rows),
+                         [("badge_grant", None), ("badge_tier", 1), ("badge_tier", 5)])
+        self.assertEqual({row.metadata["source"] for row in rows}, {"backfill"})
+        again, sha_again = self.bytes_for([self.RULE])
+        self.assertEqual(backfill.load_plan(again, sha256=sha_again)["rows"], [])

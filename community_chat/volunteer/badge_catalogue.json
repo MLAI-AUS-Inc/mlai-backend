@@ -46,28 +46,28 @@
     "name": "Did the Thing",
     "track": "Getting started",
     "criterion": "One accepted non-social work outcome",
-    "mode": "reviewed",
-    "rule": null,
+    "mode": "auto",
+    "rule": "work.human_work_first",
     "tiers": [],
     "private": false,
-    "reversible": false,
+    "reversible": true,
     "audience": "volunteer",
     "unit": null,
-    "staff_ok": true
+    "staff_ok": false
   },
   {
     "id": "hello.steady",
     "name": "Still Here Somehow",
     "track": "Getting started",
     "criterion": "Qualifying work in six distinct calendar months",
-    "mode": "reviewed",
-    "rule": null,
+    "mode": "auto",
+    "rule": "work.human_work_six_months",
     "tiers": [],
     "private": false,
-    "reversible": false,
+    "reversible": true,
     "audience": "volunteer",
     "unit": null,
-    "staff_ok": true
+    "staff_ok": false
   },
   {
     "id": "event.crew",
@@ -340,28 +340,28 @@
     "name": "Office Hours Possum",
     "track": "Community",
     "criterion": "One completed mentor session with a distinct mentee",
-    "mode": "reviewed",
-    "rule": null,
+    "mode": "auto",
+    "rule": "mentoring.mentor_first_session",
     "tiers": [],
     "private": false,
-    "reversible": false,
+    "reversible": true,
     "audience": "mentor",
     "unit": null,
-    "staff_ok": true
+    "staff_ok": false
   },
   {
     "id": "mentor.repeat",
     "name": "Return of the Possum",
     "track": "Community",
     "criterion": "Three distinct mentees across at least two months, with two useful-feedback receipts",
-    "mode": "reviewed",
-    "rule": null,
+    "mode": "auto",
+    "rule": "mentoring.mentor_repeat",
     "tiers": [],
     "private": false,
-    "reversible": false,
+    "reversible": true,
     "audience": "mentor",
     "unit": null,
-    "staff_ok": true
+    "staff_ok": false
   },
   {
     "id": "mentor.successor",
@@ -752,6 +752,732 @@
     "private": true,
     "reversible": false,
     "audience": "founder",
+    "unit": null,
+    "staff_ok": false
+  },
+  {
+    "id": "member.onboarded",
+    "name": "Filled In the Name Tag",
+    "track": "Getting started",
+    "criterion": "Finished the MLAI Chat join form and was approved",
+    "mode": "auto",
+    "rule": "community.member_onboarded",
+    "tiers": [],
+    "private": false,
+    "reversible": true,
+    "audience": "everyone",
+    "unit": null,
+    "staff_ok": false
+  },
+  {
+    "id": "app.installed",
+    "name": "Pocket MLAI",
+    "track": "Getting started",
+    "criterion": "Signed in on the MLAI Chat desktop or phone app",
+    "mode": "auto",
+    "rule": "community.app_installed",
+    "tiers": [],
+    "private": false,
+    "reversible": true,
+    "audience": "everyone",
+    "unit": null,
+    "staff_ok": false
+  },
+  {
+    "id": "account.linked",
+    "name": "Same Roo, Two Pouches",
+    "track": "Getting started",
+    "criterion": "Linked their Slack identity to their MLAI Chat account",
+    "mode": "auto",
+    "rule": "community.account_linked",
+    "tiers": [],
+    "private": false,
+    "reversible": true,
+    "audience": "everyone",
+    "unit": null,
+    "staff_ok": false
+  },
+  {
+    "id": "member.anniversary",
+    "name": "Still Here, Year N",
+    "track": "Getting started",
+    "criterion": "Each year since first taking part, while still active",
+    "mode": "auto",
+    "rule": "community.member_anniversary",
+    "tiers": [
+      1,
+      2,
+      3,
+      5
+    ],
+    "private": false,
+    "reversible": false,
+    "audience": "everyone",
+    "unit": [
+      "year",
+      "years"
+    ],
+    "staff_ok": false
+  },
+  {
+    "id": "volunteer.time",
+    "name": "Clocked In",
+    "track": "Getting started",
+    "criterion": "Hours of approved volunteer time",
+    "mode": "auto",
+    "rule": "work.volunteer_time_hours",
+    "tiers": [
+      1,
+      10,
+      50
+    ],
+    "private": false,
+    "reversible": true,
+    "audience": "volunteer",
+    "unit": [
+      "hour",
+      "hours"
+    ],
+    "staff_ok": false
+  },
+  {
+    "id": "roo.task",
+    "name": "Took a Ticket",
+    "track": "Getting started",
+    "criterion": "Roo tasks completed and approved",
+    "mode": "auto",
+    "rule": "work.roo_tasks_approved",
+    "tiers": [
+      1,
+      5,
+      20
+    ],
+    "private": false,
+    "reversible": true,
+    "audience": "volunteer",
+    "unit": [
+      "task",
+      "tasks"
+    ],
+    "staff_ok": false
+  },
+  {
+    "id": "community.answer",
+    "name": "Actually Helpful",
+    "track": "Community",
+    "criterion": "Answers marked helpful by distinct askers",
+    "mode": "auto",
+    "rule": "community.helpful_answers_distinct_askers",
+    "tiers": [
+      1,
+      5,
+      25
+    ],
+    "private": false,
+    "reversible": true,
+    "audience": "everyone",
+    "unit": [
+      "asker",
+      "askers"
+    ],
+    "staff_ok": false
+  },
+  {
+    "id": "community.regular",
+    "name": "Regular in the Group Chat",
+    "track": "Community",
+    "criterion": "Took part in community chat on many different days",
+    "mode": "auto",
+    "rule": "community.chat_days",
+    "tiers": [
+      10,
+      50,
+      100
+    ],
+    "private": false,
+    "reversible": false,
+    "audience": "everyone",
+    "unit": [
+      "day",
+      "days"
+    ],
+    "staff_ok": false
+  },
+  {
+    "id": "community.boost",
+    "name": "Hype Machine",
+    "track": "Communications",
+    "criterion": "Boosted distinct startup posts by other members",
+    "mode": "auto",
+    "rule": "community.boosts_distinct_posts",
+    "tiers": [
+      3,
+      10,
+      50
+    ],
+    "private": false,
+    "reversible": true,
+    "audience": "everyone",
+    "unit": [
+      "post",
+      "posts"
+    ],
+    "staff_ok": false
+  },
+  {
+    "id": "event.regular",
+    "name": "Knows the Wi-Fi Password",
+    "track": "Events",
+    "criterion": "Checked in to distinct MLAI events",
+    "mode": "auto",
+    "rule": "events.checked_in",
+    "tiers": [
+      5,
+      10,
+      25,
+      50
+    ],
+    "private": false,
+    "reversible": true,
+    "audience": "everyone",
+    "unit": [
+      "event",
+      "events"
+    ],
+    "staff_ok": false
+  },
+  {
+    "id": "roo.event",
+    "name": "Spent It on Snacks",
+    "track": "Events",
+    "criterion": "Used Roo for an event discount",
+    "mode": "auto",
+    "rule": "events.discount_redeemed",
+    "tiers": [],
+    "private": false,
+    "reversible": true,
+    "audience": "everyone",
+    "unit": null,
+    "staff_ok": false
+  },
+  {
+    "id": "hack.submit",
+    "name": "Shipped Under Pressure",
+    "track": "Events",
+    "criterion": "Submitted a project to distinct hackathons",
+    "mode": "auto",
+    "rule": "events.hackathon_submissions",
+    "tiers": [
+      1,
+      3,
+      5
+    ],
+    "private": false,
+    "reversible": false,
+    "audience": "everyone",
+    "unit": [
+      "hackathon",
+      "hackathons"
+    ],
+    "staff_ok": false
+  },
+  {
+    "id": "cowork.first",
+    "name": "Found a Desk",
+    "track": "Community",
+    "criterion": "First coworking day",
+    "mode": "auto",
+    "rule": "community.coworking_days",
+    "tiers": [],
+    "private": false,
+    "reversible": true,
+    "audience": "everyone",
+    "unit": null,
+    "staff_ok": false
+  },
+  {
+    "id": "cowork.regular",
+    "name": "Has a Favourite Cushion",
+    "track": "Community",
+    "criterion": "Coworking days",
+    "mode": "auto",
+    "rule": "community.coworking_days",
+    "tiers": [
+      10,
+      25,
+      50
+    ],
+    "private": false,
+    "reversible": true,
+    "audience": "everyone",
+    "unit": [
+      "day",
+      "days"
+    ],
+    "staff_ok": false
+  },
+  {
+    "id": "room.booked",
+    "name": "Booked the Big Table",
+    "track": "Operations",
+    "criterion": "Used a meeting room",
+    "mode": "auto",
+    "rule": "community.meeting_room_used",
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "everyone",
+    "unit": null,
+    "staff_ok": false
+  },
+  {
+    "id": "mentee.booked",
+    "name": "Asked for Help",
+    "track": "Founder journey",
+    "criterion": "First mentor session accepted",
+    "mode": "auto",
+    "rule": "mentoring.mentee_session_accepted",
+    "tiers": [],
+    "private": true,
+    "reversible": true,
+    "audience": "founder",
+    "unit": null,
+    "staff_ok": false
+  },
+  {
+    "id": "mentee.done",
+    "name": "Got Mentored",
+    "track": "Founder journey",
+    "criterion": "Mentor sessions that happened, confirmed by feedback",
+    "mode": "auto",
+    "rule": "mentoring.mentee_sessions_held",
+    "tiers": [
+      1,
+      5
+    ],
+    "private": true,
+    "reversible": true,
+    "audience": "founder",
+    "unit": [
+      "session",
+      "sessions"
+    ],
+    "staff_ok": false
+  },
+  {
+    "id": "mentee.feedback",
+    "name": "Left a Review",
+    "track": "Founder journey",
+    "criterion": "Gave feedback on a mentor session",
+    "mode": "auto",
+    "rule": "mentoring.mentee_feedback_given",
+    "tiers": [],
+    "private": true,
+    "reversible": false,
+    "audience": "founder",
+    "unit": null,
+    "staff_ok": false
+  },
+  {
+    "id": "mentee.variety",
+    "name": "Collects Possums",
+    "track": "Founder journey",
+    "criterion": "Met three different mentors in sessions that happened",
+    "mode": "auto",
+    "rule": "mentoring.mentee_distinct_mentors",
+    "tiers": [],
+    "private": true,
+    "reversible": true,
+    "audience": "founder",
+    "unit": null,
+    "staff_ok": false
+  },
+  {
+    "id": "mentor.approved",
+    "name": "Hung Out the Shingle",
+    "track": "Community",
+    "criterion": "Became an approved MLAI mentor",
+    "mode": "auto",
+    "rule": "mentoring.mentor_approved",
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "everyone",
+    "unit": null,
+    "staff_ok": false
+  },
+  {
+    "id": "mentor.calendar",
+    "name": "Calendar Tamer",
+    "track": "Community",
+    "criterion": "Connected a calendar for mentor bookings",
+    "mode": "auto",
+    "rule": "mentoring.mentor_calendar_connected",
+    "tiers": [],
+    "private": false,
+    "reversible": true,
+    "audience": "mentor",
+    "unit": null,
+    "staff_ok": false
+  },
+  {
+    "id": "mentor.many",
+    "name": "Possum Emeritus",
+    "track": "Community",
+    "criterion": "Mentor sessions that happened, confirmed by the founder",
+    "mode": "auto",
+    "rule": "mentoring.mentor_sessions_held",
+    "tiers": [
+      10,
+      25,
+      50
+    ],
+    "private": false,
+    "reversible": true,
+    "audience": "mentor",
+    "unit": [
+      "session",
+      "sessions"
+    ],
+    "staff_ok": false
+  },
+  {
+    "id": "mentor.thanks",
+    "name": "Founders Left Smiling",
+    "track": "Community",
+    "criterion": "Distinct founders who rated a session Great",
+    "mode": "auto",
+    "rule": "mentoring.mentor_happy_founders",
+    "tiers": [
+      5,
+      20
+    ],
+    "private": false,
+    "reversible": true,
+    "audience": "mentor",
+    "unit": [
+      "founder",
+      "founders"
+    ],
+    "staff_ok": false
+  },
+  {
+    "id": "startup.team",
+    "name": "Brought a Friend",
+    "track": "Founder journey",
+    "criterion": "Invited teammates who joined the startup",
+    "mode": "auto",
+    "rule": "founder.startup_teammates_joined",
+    "tiers": [
+      1,
+      3
+    ],
+    "private": true,
+    "reversible": true,
+    "audience": "founder",
+    "unit": [
+      "teammate",
+      "teammates"
+    ],
+    "staff_ok": false
+  },
+  {
+    "id": "startup.abn",
+    "name": "Officially a Company",
+    "track": "Founder journey",
+    "criterion": "Their startup's ABN was verified",
+    "mode": "auto",
+    "rule": "founder.startup_abn_verified",
+    "tiers": [],
+    "private": true,
+    "reversible": false,
+    "audience": "founder",
+    "unit": null,
+    "staff_ok": false
+  },
+  {
+    "id": "articles.connect",
+    "name": "Gave Roo the Spanner",
+    "track": "Founder journey",
+    "criterion": "Connected GitHub for their startup's website",
+    "mode": "auto",
+    "rule": "founder.website_github_connected",
+    "tiers": [],
+    "private": true,
+    "reversible": true,
+    "audience": "founder",
+    "unit": null,
+    "staff_ok": false
+  },
+  {
+    "id": "articles.many",
+    "name": "Content Machine",
+    "track": "Founder journey",
+    "criterion": "Live articles on their startup's site",
+    "mode": "auto",
+    "rule": "founder.live_articles",
+    "tiers": [
+      5,
+      10,
+      25
+    ],
+    "private": true,
+    "reversible": false,
+    "audience": "founder",
+    "unit": [
+      "article",
+      "articles"
+    ],
+    "staff_ok": false
+  },
+  {
+    "id": "articles.review",
+    "name": "Red Pen Energy",
+    "track": "Founder journey",
+    "criterion": "Left review comments on an article draft",
+    "mode": "auto",
+    "rule": "founder.article_review_comment",
+    "tiers": [],
+    "private": true,
+    "reversible": false,
+    "audience": "founder",
+    "unit": null,
+    "staff_ok": false
+  },
+  {
+    "id": "articles.image",
+    "name": "Commissioned a Masterpiece",
+    "track": "Founder journey",
+    "criterion": "Spent Roo on article images",
+    "mode": "auto",
+    "rule": "founder.article_image_spend",
+    "tiers": [],
+    "private": true,
+    "reversible": true,
+    "audience": "founder",
+    "unit": null,
+    "staff_ok": false
+  },
+  {
+    "id": "pulse.streak",
+    "name": "Still Sending Updates",
+    "track": "Founder journey",
+    "criterion": "Shared monthly updates on time for distinct reporting months",
+    "mode": "auto",
+    "rule": "founder.pulse_shared_months",
+    "tiers": [
+      3,
+      6,
+      12
+    ],
+    "private": true,
+    "reversible": false,
+    "audience": "founder",
+    "unit": [
+      "month",
+      "months"
+    ],
+    "staff_ok": false
+  },
+  {
+    "id": "pulse.public",
+    "name": "Said It in Public",
+    "track": "Founder journey",
+    "criterion": "Shared a monthly update publicly",
+    "mode": "auto",
+    "rule": "founder.pulse_public",
+    "tiers": [],
+    "private": true,
+    "reversible": false,
+    "audience": "founder",
+    "unit": null,
+    "staff_ok": false
+  },
+  {
+    "id": "pulse.numbers",
+    "name": "Showed the Numbers",
+    "track": "Founder journey",
+    "criterion": "Connected Stripe, Xero or a bank feed",
+    "mode": "auto",
+    "rule": "founder.finance_connected",
+    "tiers": [],
+    "private": true,
+    "reversible": true,
+    "audience": "founder",
+    "unit": null,
+    "staff_ok": false
+  },
+  {
+    "id": "pulse.sources",
+    "name": "Plugged Everything In",
+    "track": "Founder journey",
+    "criterion": "Connected distinct data sources to Pulse",
+    "mode": "auto",
+    "rule": "founder.pulse_sources_connected",
+    "tiers": [
+      3,
+      6
+    ],
+    "private": true,
+    "reversible": true,
+    "audience": "founder",
+    "unit": [
+      "source",
+      "sources"
+    ],
+    "staff_ok": false
+  },
+  {
+    "id": "pulse.docs",
+    "name": "Fed the Filing Cabinet",
+    "track": "Founder journey",
+    "criterion": "Uploaded documents for their monthly update",
+    "mode": "auto",
+    "rule": "founder.pulse_document_uploaded",
+    "tiers": [],
+    "private": true,
+    "reversible": false,
+    "audience": "founder",
+    "unit": null,
+    "staff_ok": false
+  },
+  {
+    "id": "security.again",
+    "name": "Checked Again",
+    "track": "Founder journey",
+    "criterion": "A second real security check at least 30 days later",
+    "mode": "auto",
+    "rule": "founder.security_check_repeat",
+    "tiers": [],
+    "private": true,
+    "reversible": true,
+    "audience": "founder",
+    "unit": null,
+    "staff_ok": false
+  },
+  {
+    "id": "security.upgrade",
+    "name": "Checked Under the Floorboards",
+    "track": "Founder journey",
+    "criterion": "Bought a deeper security check",
+    "mode": "auto",
+    "rule": "founder.security_check_upgrade",
+    "tiers": [],
+    "private": true,
+    "reversible": true,
+    "audience": "founder",
+    "unit": null,
+    "staff_ok": false
+  },
+  {
+    "id": "research.daily",
+    "name": "Morning Briefing",
+    "track": "Founder journey",
+    "criterion": "Kept daily research running for a week",
+    "mode": "auto",
+    "rule": "founder.daily_research_week",
+    "tiers": [],
+    "private": true,
+    "reversible": false,
+    "audience": "founder",
+    "unit": null,
+    "staff_ok": false
+  },
+  {
+    "id": "connector.ai",
+    "name": "Brought MLAI to the Chatbot",
+    "track": "Founder journey",
+    "criterion": "Connected MLAI in ChatGPT or Claude",
+    "mode": "auto",
+    "rule": "founder.ai_connector_linked",
+    "tiers": [],
+    "private": true,
+    "reversible": false,
+    "audience": "founder",
+    "unit": null,
+    "staff_ok": false
+  },
+  {
+    "id": "roo.topup",
+    "name": "Topped Up the Pouch",
+    "track": "Roo and rewards",
+    "criterion": "Bought Roo points",
+    "mode": "auto",
+    "rule": "community.roo_purchased",
+    "tiers": [],
+    "private": true,
+    "reversible": true,
+    "audience": "everyone",
+    "unit": null,
+    "staff_ok": false
+  },
+  {
+    "id": "roo.reward",
+    "name": "Cashed In",
+    "track": "Roo and rewards",
+    "criterion": "Redeemed a reward from the catalogue",
+    "mode": "auto",
+    "rule": "community.reward_fulfilled",
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "everyone",
+    "unit": null,
+    "staff_ok": false
+  },
+  {
+    "id": "merch.first",
+    "name": "Wears the Logo",
+    "track": "Roo and rewards",
+    "criterion": "First merch order fulfilled",
+    "mode": "auto",
+    "rule": "community.merch_fulfilled",
+    "tiers": [],
+    "private": false,
+    "reversible": true,
+    "audience": "everyone",
+    "unit": null,
+    "staff_ok": false
+  },
+  {
+    "id": "roo.wardrobe",
+    "name": "Dressed the Roo",
+    "track": "Roo and rewards",
+    "criterion": "Bought a first outfit for their Roo avatar",
+    "mode": "auto",
+    "rule": "community.roo_wardrobe_spend",
+    "tiers": [],
+    "private": false,
+    "reversible": true,
+    "audience": "everyone",
+    "unit": null,
+    "staff_ok": false
+  },
+  {
+    "id": "arcade.spin",
+    "name": "Pulled the Lever",
+    "track": "Roo and rewards",
+    "criterion": "Played the MLAI arcade for the first time",
+    "mode": "auto",
+    "rule": "community.arcade_round_revealed",
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "everyone",
+    "unit": null,
+    "staff_ok": false
+  },
+  {
+    "id": "arcade.jackpot",
+    "name": "Jackpot Joey",
+    "track": "Roo and rewards",
+    "criterion": "Won a top arcade prize",
+    "mode": "auto",
+    "rule": "community.arcade_top_prize",
+    "tiers": [],
+    "private": false,
+    "reversible": false,
+    "audience": "everyone",
     "unit": null,
     "staff_ok": false
   }

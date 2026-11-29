@@ -9,7 +9,9 @@ from django.test import SimpleTestCase, override_settings
 
 from community_chat.volunteer.badges import daily
 from community_chat.volunteer.badges.catalogue import badge_catalogue, definition
-from community_chat.volunteer.badges.rules import REGISTRY, approval_history, community, events, founder
+from community_chat.volunteer.badges.rules import (
+    REGISTRY, approval_history, community, events, founder, mentoring, volunteer_work,
+)
 from community_chat.volunteer.badges.rules.base import Hit, Rule, first_rows, page, reason_for
 from community_chat.volunteer.badges.state import cursor_fields, read_cursor
 from core.scheduling import runner_failed
@@ -22,15 +24,74 @@ WAVE_ONE = {
     "community.intro_approved": "hello.intro",
     "events.first_checkin": "hello.attend",
 }
-MODULES = {"founder": founder, "events": events, "community": community, "approval_history": approval_history}
+# Wave 2 (B10): the 44 new auto badges of 01 §10.2 and the four existing badges made automatic (01 §10.1).
+WAVE_TWO = {
+    "work.human_work_first": ("hello.deliver",),
+    "work.human_work_six_months": ("hello.steady",),
+    "mentoring.mentor_first_session": ("mentor.session",),
+    "mentoring.mentor_repeat": ("mentor.repeat",),
+    "community.member_onboarded": ("member.onboarded",),
+    "community.app_installed": ("app.installed",),
+    "community.account_linked": ("account.linked",),
+    "community.member_anniversary": ("member.anniversary",),
+    "work.volunteer_time_hours": ("volunteer.time",),
+    "work.roo_tasks_approved": ("roo.task",),
+    "community.helpful_answers_distinct_askers": ("community.answer",),
+    "community.chat_days": ("community.regular",),
+    "community.boosts_distinct_posts": ("community.boost",),
+    "events.checked_in": ("event.regular",),
+    "events.discount_redeemed": ("roo.event",),
+    "events.hackathon_submissions": ("hack.submit",),
+    "community.coworking_days": ("cowork.first", "cowork.regular"),
+    "community.meeting_room_used": ("room.booked",),
+    "mentoring.mentee_session_accepted": ("mentee.booked",),
+    "mentoring.mentee_sessions_held": ("mentee.done",),
+    "mentoring.mentee_feedback_given": ("mentee.feedback",),
+    "mentoring.mentee_distinct_mentors": ("mentee.variety",),
+    "mentoring.mentor_approved": ("mentor.approved",),
+    "mentoring.mentor_calendar_connected": ("mentor.calendar",),
+    "mentoring.mentor_sessions_held": ("mentor.many",),
+    "mentoring.mentor_happy_founders": ("mentor.thanks",),
+    "founder.startup_teammates_joined": ("startup.team",),
+    "founder.startup_abn_verified": ("startup.abn",),
+    "founder.website_github_connected": ("articles.connect",),
+    "founder.live_articles": ("articles.many",),
+    "founder.article_review_comment": ("articles.review",),
+    "founder.article_image_spend": ("articles.image",),
+    "founder.pulse_shared_months": ("pulse.streak",),
+    "founder.pulse_public": ("pulse.public",),
+    "founder.finance_connected": ("pulse.numbers",),
+    "founder.pulse_sources_connected": ("pulse.sources",),
+    "founder.pulse_document_uploaded": ("pulse.docs",),
+    "founder.security_check_repeat": ("security.again",),
+    "founder.security_check_upgrade": ("security.upgrade",),
+    "founder.daily_research_week": ("research.daily",),
+    "founder.ai_connector_linked": ("connector.ai",),
+    "community.roo_purchased": ("roo.topup",),
+    "community.reward_fulfilled": ("roo.reward",),
+    "community.merch_fulfilled": ("merch.first",),
+    "community.roo_wardrobe_spend": ("roo.wardrobe",),
+    "community.arcade_round_revealed": ("arcade.spin",),
+    "community.arcade_top_prize": ("arcade.jackpot",),
+}
+MODULES = {"founder": founder, "events": events, "community": community, "mentoring": mentoring,
+           "work": volunteer_work, "approval_history": approval_history}
 BACKFILL_ONLY = {"approval_history"}
 
 
 class RegistryContractTests(SimpleTestCase):
-    def test_first_wave_is_exactly_the_six_rules(self):
+    def test_registry_is_exactly_the_first_and_second_waves(self):
         self.assertEqual({rule_id: rule.badge_ids for rule_id, rule in REGISTRY.items()
                           if rule_id not in BACKFILL_ONLY},
-                         {rule_id: (badge_id,) for rule_id, badge_id in WAVE_ONE.items()})
+                         {**{rule_id: (badge_id,) for rule_id, badge_id in WAVE_ONE.items()}, **WAVE_TWO})
+        self.assertEqual(len(WAVE_TWO), 47)
+        self.assertEqual(sum(len(badges) for badges in WAVE_TWO.values()), 48)
+
+    def test_every_auto_badge_has_its_rule(self):
+        auto = {badge_id: entry["rule"] for badge_id, entry in badge_catalogue().items() if entry["mode"] == "auto"}
+        self.assertEqual(len(auto), 54)
+        for badge_id, rule_id in auto.items():
+            self.assertIn(badge_id, REGISTRY[rule_id].badge_ids, badge_id)
 
     def test_approval_history_is_backfill_only_over_the_approval_badges(self):
         from community_chat.volunteer.badges.approval_links import APPROVAL_LINKS
@@ -69,7 +130,16 @@ class RegistryContractTests(SimpleTestCase):
         for badge_id in ("startup.add", "articles.page", "security.scan", "pulse.first"):
             entry = definition(badge_id)
             self.assertEqual((entry["track"], entry["private"], entry["audience"]), ("Founder journey", True, "founder"))
-        self.assertEqual(len(badge_catalogue()), 54)
+        self.assertEqual(len(badge_catalogue()), 98)
+
+    def test_rewards_rows_map_to_their_own_category(self):
+        from community_chat.admin_member_progress_data import badge_category
+
+        rewards = [badge_id for badge_id, entry in badge_catalogue().items() if entry["track"] == "Roo and rewards"]
+        self.assertEqual(sorted(rewards), ["arcade.jackpot", "arcade.spin", "merch.first", "roo.reward",
+                                           "roo.topup", "roo.wardrobe"])
+        for badge_id in rewards:
+            self.assertEqual(badge_category(definition(badge_id)["track"]), "rewards")
 
     def test_cursor_pks_keep_their_type(self):
         integer = REGISTRY["founder.pulse_shared"]
@@ -87,7 +157,7 @@ class RegistryContractTests(SimpleTestCase):
         self.assertEqual(cursor_fields((at, None)), (at, None))
 
     def test_public_reasons_come_from_the_template(self):
-        for badge_id in WAVE_ONE.values():
+        for badge_id in [*WAVE_ONE.values(), *(b for badges in WAVE_TWO.values() for b in badges)]:
             reason = reason_for(badge_id)
             self.assertTrue(12 <= len(reason) <= 280, badge_id)
             self.assertTrue(reason.startswith(definition(badge_id)["name"] + ": "))
@@ -103,8 +173,9 @@ class RegistryContractTests(SimpleTestCase):
 
     def test_rules_run_in_catalogue_order(self):
         order = [rule.id for rule in daily.ordered_rules()]
-        self.assertEqual(order[:2], ["community.intro_approved", "events.first_checkin"])
-        self.assertEqual(sorted(order), sorted(WAVE_ONE))
+        self.assertEqual(order[:4], ["community.intro_approved", "events.first_checkin", "work.human_work_first",
+                                     "work.human_work_six_months"])
+        self.assertEqual(sorted(order), sorted([*WAVE_ONE, *WAVE_TWO]))
 
 
 class DailyShapeTests(SimpleTestCase):

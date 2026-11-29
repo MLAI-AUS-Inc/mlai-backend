@@ -33,6 +33,8 @@ CATEGORY_DEFINITIONS = {
     "partnerships-delivery": ("Partnerships and delivery", ("Partnerships and delivery",)),
     # The first automatic founder badges (startup, articles, Pulse, security).
     "founders": ("Founders", ("Founder journey",)),
+    # Roo points, shop, merch and arcade badges (wave 2).
+    "rewards": ("Roo and rewards", ("Roo and rewards",)),
 }
 BADGE_TRACKS = {
     track: key

@@ -7,7 +7,7 @@ pre-``AUTO_SYNC_FROM`` CRM history), so a member whose first check-in is in
 CRM history never gets a second "first".
 """
 
-from .base import Hit, Reversal, Rule, reason_for
+from .base import CountRule, Hit, Reversal, ReversibleCountRule, ReversibleFirstRule, Rule, Source, reason_for
 
 
 class FirstCheckin(Rule):
@@ -68,5 +68,124 @@ class FirstCheckin(Rule):
         return [Reversal(user_id, badge_id, tier, "attendance_removed")
                 for user_id, badge_id, tier in holders if not counts.get(user_id)]
 
+    def history_hits(self, *, until, since=None):
+        """Members whose first verified check-in is in CRM history (backfill only)."""
+        from .. import checkins
 
-RULES = (FirstCheckin(),)
+        first = {}
+        for item in checkins.verified_checkins(until=until):
+            first.setdefault(item.user_id, item)
+        return [Hit(item.user_id, "hello.attend", None, item.checked_in_at, _checkin_ref(item),
+                    reason_for("hello.attend"))
+                for item in first.values() if item.source == "crm"]
+
+
+def _checkin_ref(item):
+    label = "crm.eventregistration" if item.source == "crm" else "volunteer.attendance"
+    return f"{label}:{item.pk}"
+
+
+def _attendance_model():
+    from ...models import VolunteerAttendance
+
+    return VolunteerAttendance
+
+
+class CheckedIn(ReversibleCountRule):
+    """``event.regular``: distinct events checked in, from attendance and pre-``AUTO_SYNC_FROM`` CRM history.
+
+    Pages read attendance; counts read both sources (``checkins``), in every
+    mode, so the backfill and a live reversal pass count the same check-ins.
+    """
+
+    id = "events.checked_in"
+    tiered_badge = "event.regular"
+    reason_code = "attendance_removed"
+
+    def sources(self):
+        from ...access import community_id
+
+        return (Source("volunteer.attendance", _attendance_model,
+                       lambda: _attendance_model().objects.filter(community=community_id()),
+                       ts="checked_in_at", user="user_id", unit="event_id"),)
+
+    def counted(self, user_ids, *, upto=None):
+        from datetime import timedelta
+
+        from .. import checkins
+
+        top = self.top()
+        units = self.ranked_units(user_ids, top=top, upto=upto)
+        history = checkins.crm_history_checkins(user_ids, until=upto + timedelta(microseconds=1) if upto else None)
+        for item in history:
+            known = dict((unit, at) for at, unit in units.get(item.user_id, []))
+            if item.event_id not in known or item.checked_in_at < known[item.event_id]:
+                known[item.event_id] = item.checked_in_at
+                units[item.user_id] = sorted(((at, unit) for unit, at in known.items()),
+                                             key=lambda pair: (pair[0], str(pair[1])))[:top]
+        return units
+
+    def history_hits(self, *, until, since=None):
+        """Tier crossings made by a CRM history check-in (backfill only)."""
+        from .. import checkins
+
+        per_user = {}
+        for item in checkins.verified_checkins(until=until):
+            per_user.setdefault(item.user_id, []).append(item)
+        hits = []
+        for user_id, items in per_user.items():
+            for _, threshold, tier in self.targets():
+                if len(items) >= threshold and items[threshold - 1].source == "crm":
+                    item = items[threshold - 1]
+                    hits.append(Hit(user_id, self.tiered_badge, tier, item.checked_in_at, _checkin_ref(item),
+                                    reason_for(self.tiered_badge, tier)))
+        return hits
+
+
+class DiscountRedeemed(ReversibleFirstRule):
+    """``roo.event``: a fulfilled Roo event discount, not cancelled or failed since."""
+
+    id = "events.discount_redeemed"
+    badge = "roo.event"
+    reason_code = "cancelled"
+
+    def sources(self):
+        from roo.models import EventDiscountRedemption
+
+        return (Source("roo.eventdiscountredemption", lambda: EventDiscountRedemption,
+                       lambda: EventDiscountRedemption.objects.filter(status="fulfilled", fulfilled_at__isnull=False),
+                       ts="fulfilled_at", user="user_id"),)
+
+
+class HackathonSubmissions(CountRule):
+    """``hack.submit``: distinct hackathons with a submission (generic hackathons, Health Hack, eSafety)."""
+
+    id = "events.hackathon_submissions"
+    tiered_badge = "hack.submit"
+
+    def sources(self):
+        from django.db.models import CharField, Value
+        from django.db.models.functions import Cast, Concat
+
+        from esafety.models import Submission as EsafetySubmission
+        from generic_hackathons.models import GenericHackathonSubmission
+        from hospital.models import Submission as HospitalSubmission
+
+        def unit(prefix, field):
+            return Concat(Value(prefix), Cast(field, CharField()), output_field=CharField())
+
+        return (
+            Source("esafety.submission", lambda: EsafetySubmission,
+                   lambda: EsafetySubmission.objects.annotate(hackathon_key=Value("esafety", output_field=CharField())),
+                   ts="submitted_at", user="user_id", unit="hackathon_key"),
+            Source("generic_hackathons.generichackathonsubmission", lambda: GenericHackathonSubmission,
+                   lambda: GenericHackathonSubmission.objects.filter(user__isnull=False).annotate(
+                       hackathon_key=unit("generic:", "hackathon_id")),
+                   ts="created_at", user="user_id", unit="hackathon_key"),
+            Source("hospital.submission", lambda: HospitalSubmission,
+                   lambda: HospitalSubmission.objects.annotate(hackathon_key=unit("hospital:", "round_id")),
+                   ts="submitted_at", user="user_id", unit="hackathon_key"),
+        )
+
+
+RULES = (FirstCheckin(), CheckedIn(), DiscountRedeemed(), HackathonSubmissions())

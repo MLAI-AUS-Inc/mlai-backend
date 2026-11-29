@@ -152,8 +152,12 @@ def scan_rule(rule, *, until, since=None):
         page, cursor, more = rule.scan(after=after, until=until, limit=rule.row_cap)
         hits.extend(page)
         if not more or cursor is None:
-            return hits
+            break
         after = cursor
+    extra = [hit for hit in rule.history_hits(until=until, since=since)
+             if since is None or hit.became_true_at >= since]
+    # The earliest hit for a (member, badge, tier) wins the plan's dedupe.
+    return sorted(hits + extra, key=lambda hit: hit.became_true_at) if extra else hits
 
 
 def _row(rule, hit):

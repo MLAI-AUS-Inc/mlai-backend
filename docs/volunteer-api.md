@@ -505,6 +505,28 @@ The first rules are `founder.startup_added` (`startup.add`),
 use the new Founder journey track (`founders` in the admin report). The report
 holds names, badge ids and account tokens only, never emails.
 
+**Second wave of automatic badges.** The catalogue's 44 further automatic
+badges, and `hello.deliver`, `hello.steady`, `mentor.session` and
+`mentor.repeat` (now automatic), each have a registered rule in
+`badges/rules/` (`community.py`, `events.py`, `founder.py`, `mentoring.py`
+and `volunteer_work.py`; 47 rules in all, ids as in the catalogue's `rule`
+field). They run under the same two flags, in shadow mode until a rule's own
+`live_from` is set. Most rules are declared as sources (`rules/base.py`
+`Source`): a first qualifying row (`FirstRule`), a count of distinct units with
+tiers (`CountRule`), or a member's ordered history (`ProgressRule`, for sums
+and capped counts). A rule with several sources stores a `"<tag>:<pk>"`
+cursor. Each count reads at most the units it needs per member through a
+window-ranked query, so a page costs the same number of queries whatever the
+history. "Undone within 7 days" means the undo happened less than 7 days after
+the condition became true. Mentor and mentee badges count a session only when
+it is completed and the founder's own feedback has a real rating and is not a
+suspected scanner. Volunteer work badges count approved, non-automatic
+recognitions of the seven approval-linked actions, approved manual time and
+approved tasks, and skip any request or task the recipient approved. The
+`member.anniversary` rule is a state rule: it pages members in id order,
+wraps around, and its grants carry `awarded_on_source="noticed"`. Roo and
+rewards badges use the `rewards` category in the admin report.
+
 **Daily badge report delivery.** Once the report is built, the daily job writes
 one `roo.StaffDigestDelivery` row per recipient (key
 `staff-digest:badges:{user_id}:{local_date}`; `skipped` with

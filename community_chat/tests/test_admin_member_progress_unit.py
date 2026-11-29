@@ -106,6 +106,9 @@ class MemberProgressTest(SimpleTestCase):
         self.assertEqual(community, sorted([
             "care.access", "care.support", "care.teach", "community.connect", "community.induct",
             "community.manage", "mentor.repeat", "mentor.session", "mentor.successor",
+            # The new Community auto badges of 01 §10.2 loaded in B10.
+            "community.answer", "community.regular", "cowork.first", "cowork.regular", "mentor.approved",
+            "mentor.calendar", "mentor.many", "mentor.thanks",
         ]))
 
     def test_unmapped_track_falls_back_instead_of_failing_the_report(self):

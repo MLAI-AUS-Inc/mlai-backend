@@ -156,8 +156,11 @@ class DailyJobTests(TestCase):
         large, large_result = self._queries_for(1000)
         self.assertEqual(small_result["counts"], {"would_award": 10})
         self.assertEqual(large_result["counts"], {"would_award": 500})
-        self.assertEqual(large_result["rules_pending"], ["events.first_checkin"])
-        self.assertEqual(BadgeDigestRun.objects.get().payload["built_late"], ["events.first_checkin"])
+        # The rules that page 1000 rows (or members) at a 500 row cap: two attendance rules and the
+        # anniversary state rule.
+        capped = ["events.first_checkin", "community.member_anniversary", "events.checked_in"]
+        self.assertEqual(sorted(large_result["rules_pending"]), sorted(capped))
+        self.assertEqual(sorted(BadgeDigestRun.objects.get().payload["built_late"]), sorted(capped))
         self.assertEqual(small, large)
         rows = BadgeDigestRun.objects.get().payload["sections"]["would_have_awarded"]["groups"][0]
         self.assertEqual((rows["total"], len(rows["members"])), (500, digest.SECTION_CAP))
