@@ -198,8 +198,8 @@ def public_relay_posts():
     model = _receipt_model()
     public_rooms = [room for room in channels().values() if room]
     invalidations = model.objects.filter(community=_scope(), origin="relay", kind="invalidation").exclude(
-        status="ineligible").annotate(original=KeyTextTransform("source_id", "source"),
-                                      original_room=KeyTextTransform("channel_id", "source"))
+        status="ineligible").annotate(original=Cast(KeyTextTransform("source_id", "source"), TextField()),
+                                      original_room=Cast(KeyTextTransform("channel_id", "source"), TextField()))
     authored = invalidations.filter(original=OuterRef("event_id"), actor_id=OuterRef("actor_id"),
                                     metadata__deletion_kind=5)
     moderated = invalidations.filter(original=OuterRef("event_id"), original_room=OuterRef("room"),
