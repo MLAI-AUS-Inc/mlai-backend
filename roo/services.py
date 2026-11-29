@@ -2251,7 +2251,9 @@ class BoostPostAdmissionService:
         return price, discount_applied
 
     @classmethod
-    def _approve_native_origin(cls, admission, user, *, channel_id, root_message_ts, poster_slack_id):
+    def _approve_native_origin(
+        cls, admission, user, *, channel_id, root_message_ts, poster_slack_id, retrying_native_mirror,
+    ):
         """Approve a Slack mirror of a charged native post without a second debit.
 
         Returns True when the admission was approved here. Raises
@@ -2269,6 +2271,7 @@ class BoostPostAdmissionService:
             channel_id=channel_id,
             root_message_ts=root_message_ts,
             poster_slack_id=poster_slack_id,
+            retrying_native_mirror=retrying_native_mirror,
         )
         if in_flight:
             # The atomic rollback also drops this request's 'processing' row.
@@ -2355,6 +2358,7 @@ class BoostPostAdmissionService:
         root_text: str,
         social_post_url: str,
         recheck_insufficient_points: bool = False,
+        retrying_native_mirror: bool = False,
     ) -> tuple[BoostPostAdmission, bool]:
         # Campaign content is not an admission rule. Keep the first URL only as
         # optional metadata while points balance remains the sole business gate.
@@ -2410,6 +2414,7 @@ class BoostPostAdmissionService:
             channel_id=channel_id,
             root_message_ts=root_message_ts,
             poster_slack_id=poster_slack_id,
+            retrying_native_mirror=retrying_native_mirror,
         ):
             return admission, created
 

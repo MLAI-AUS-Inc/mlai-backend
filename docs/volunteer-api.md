@@ -344,6 +344,9 @@ Flags, all off by default:
 | `COMMUNITY_CHAT_VOLUNTEER_GATES_PREVIEW_ENABLED` | `unlocks/` also lists `listed=False` rows, for staging QA. |
 | `COMMUNITY_CHAT_VOLUNTEER_RELAY_PROGRESS_ENABLED` | `relay-roles/<key>/?include=progress` returns the key's level and badge ids to the trusted relay. Off, it returns `level: null, badges: []` and runs no level queries. |
 
+Set the gates and relay-progress flags as production deployment variables.
+Use the preview flag only in staging.
+
 ## One record per contribution (build step 2, November 2026)
 
 `COMMUNITY_CHAT_VOLUNTEER_ONE_RECORD_ENABLED` (default false) switches the level

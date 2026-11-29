@@ -134,12 +134,13 @@ against that charge with `native_origin: true` and no second debit. It does
 this only when such an unrefunded charge exists; otherwise the Slack charge is
 unchanged. While a charged post's Slack link is not written yet, the Slack
 admission answers 503 `native_mirror_pending` with `retry_after_seconds` (15)
-and `retry_window_seconds` (900) and stores nothing. A mirror delivery counts
-as in flight while it is pending, processing or retrying (up to 24 hours), and
-for 900 seconds after it last changed once it has completed or died, never by
-its creation time. Roo must keep retrying that code for the whole window; its
-default boost retry budget (about 75 seconds) is shorter, and pending answers
-do not spend that budget for a later ordinary error.
+and `retry_window_seconds` (87300) and stores nothing. This covers up to
+24 hours of active delivery and up to 15 minutes after it completes or dies.
+Roo sends `retrying_native_mirror: true` once it has observed this response.
+The backend keeps checking the original delivery candidates for that Slack
+root as they age out. An unresolved live debit can then be reconciled after Roo
+exhausts its bounded retry window. Pending answers leave the ordinary Slack
+retry budget available for other errors.
 
 The admission and refund endpoints compare `relay_url` by host only, so a
 trailing slash or path in the relay's `MLAI_CHAT_BOOST_RELAY_URL` is accepted.

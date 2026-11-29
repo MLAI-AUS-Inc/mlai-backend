@@ -38,8 +38,8 @@ from .services import (
     TaskService, RewardsService, record_volunteer_credit,
 )
 from .native_boost import (
-    NATIVE_MIRROR_PENDING_WINDOW,
     NATIVE_MIRROR_RETRY_AFTER_SECONDS,
+    NATIVE_MIRROR_RETRY_WINDOW,
     NativeMirrorPendingError,
 )
 from .coworking_snapshot import build_booking_snapshot
@@ -1619,12 +1619,23 @@ class BoostPostAdmissionView(APIView):
                 },
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        retrying_native_mirror = request.data.get('retrying_native_mirror', False)
+        if not isinstance(retrying_native_mirror, bool):
+            return Response(
+                {
+                    'status': 'invalid_post',
+                    'code': 'invalid_post',
+                    'message': 'retrying_native_mirror must be a boolean',
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         try:
             admission, created = BoostPostAdmissionService.admit(
                 **values,
                 root_text=root_text,
                 recheck_insufficient_points=recheck_insufficient_points,
+                retrying_native_mirror=retrying_native_mirror,
             )
         except InvalidBoostPostError as exc:
             return Response(
@@ -1651,7 +1662,7 @@ class BoostPostAdmissionView(APIView):
                     'code': 'native_mirror_pending',
                     'message': 'Native MLAI Chat mirror is still being linked',
                     'retry_after_seconds': NATIVE_MIRROR_RETRY_AFTER_SECONDS,
-                    'retry_window_seconds': int(NATIVE_MIRROR_PENDING_WINDOW.total_seconds()),
+                    'retry_window_seconds': int(NATIVE_MIRROR_RETRY_WINDOW.total_seconds()),
                 },
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )

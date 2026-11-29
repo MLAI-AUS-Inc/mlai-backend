@@ -15,7 +15,7 @@ Everything is off until ``COMMUNITY_CHAT_NATIVE_BOOST_ADMISSIONS_ENABLED``.
 
 import re
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone as datetime_timezone
 
 from django.conf import settings
 from django.core.cache import cache
@@ -29,13 +29,13 @@ from .models import Ledger, PointsAccount
 HEX64 = re.compile(r"[0-9a-f]{64}")
 NATIVE_STATUS = ("approved", "insufficient_points", "member_unlinked", "disabled", "refunded", "voided")
 REFUND_REASONS = frozenset(("store_failed", "charge_uncertain"))
-# How long a charged native post may wait for its Slack link before the Slack
-# copy is treated as an ordinary Slack post. Roo must keep retrying a
-# ``native_mirror_pending`` answer for at least this long (see the 503 body).
+# Keep checking recently finished deliveries in case the Slack link is late.
 NATIVE_MIRROR_PENDING_WINDOW = timedelta(minutes=15)
 # A mirror delivery that has not finished after this long is treated as stuck,
 # so one stuck row cannot hold every later Slack post by its poster.
 NATIVE_MIRROR_STALE_DELIVERY_AGE = timedelta(hours=24)
+# A delivery can transition from active to recently finished near the age limit.
+NATIVE_MIRROR_RETRY_WINDOW = NATIVE_MIRROR_STALE_DELIVERY_AGE + NATIVE_MIRROR_PENDING_WINDOW
 NATIVE_MIRROR_RETRY_AFTER_SECONDS = 15
 VOID_TOMBSTONE_SECONDS = 86400
 REFUND_DESCRIPTIONS = {
@@ -108,7 +108,10 @@ def live_native_charge(event_id: str):
     return ledger
 
 
-def native_origin_for_slack_root(*, channel_id: str, root_message_ts: str, poster_slack_id: str):
+def native_origin_for_slack_root(
+    *, channel_id: str, root_message_ts: str, poster_slack_id: str,
+    retrying_native_mirror: bool = False,
+):
     """Return ``(nostr_event_id or None, in_flight)`` for one Slack root.
 
     A ``buzz -> slack`` message link is the evidence that the Slack root is a
@@ -127,24 +130,26 @@ def native_origin_for_slack_root(*, channel_id: str, root_message_ts: str, poste
     )
     from integrations.services.community_bridge.public_echo import _command_lookup
 
-    link = (
-        CommunityBridgeMessageLink.objects.filter(
-            source_platform="buzz",
-            destination_platform="slack",
-            destination_channel_id=channel_id,
-            destination_message_id=root_message_ts,
-            source_parent_message_id="",
-        )
-        .order_by("id")
-        .first()
+    room_links = CommunityBridgeMessageLink.objects.filter(
+        source_platform="buzz",
+        destination_platform="slack",
+        destination_channel_id=channel_id,
+        source_parent_message_id="",
     )
-    if link is not None:
-        return link.source_message_id, False
-    # A delivery still in progress counts whatever its age (retries and
-    # deferrals can hold it back for a long time). A finished one counts for
-    # the window after it last changed, not after it was created, so a late
-    # Slack post cannot fall through to a second Slack charge.
-    now = timezone.now()
+    exact_link = room_links.filter(destination_message_id=root_message_ts).order_by("id")
+    event_id = exact_link.values_list("source_message_id", flat=True).first()
+    if event_id is not None:
+        return event_id, False
+    # For a root already classified as ambiguous, keep the original delivery
+    # candidates when they age out. An unlinked charge still needs reconciliation.
+    reference_time = timezone.now()
+    if retrying_native_mirror:
+        try:
+            root_time = datetime.fromtimestamp(int(root_message_ts.split(".")[0]), tz=datetime_timezone.utc)
+        except (OverflowError, ValueError, OSError):
+            root_time = reference_time
+        reference_time = min(reference_time, root_time)
+
     in_progress = Q(
         status__in=(
             CommunityBridgeDeliveryStatus.PENDING,
@@ -152,11 +157,11 @@ def native_origin_for_slack_root(*, channel_id: str, root_message_ts: str, poste
             CommunityBridgeDeliveryStatus.PROCESSING,
             CommunityBridgeDeliveryStatus.FAILED,
         ),
-        created_at__gte=now - NATIVE_MIRROR_STALE_DELIVERY_AGE,
+        created_at__gte=reference_time - NATIVE_MIRROR_STALE_DELIVERY_AGE,
     )
     recently_done = Q(
         status__in=(CommunityBridgeDeliveryStatus.COMPLETED, CommunityBridgeDeliveryStatus.DEAD),
-        updated_at__gte=now - NATIVE_MIRROR_PENDING_WINDOW,
+        updated_at__gte=reference_time - NATIVE_MIRROR_PENDING_WINDOW,
     )
     candidates = list(
         CommunityBridgeDelivery.objects.filter(
@@ -172,16 +177,15 @@ def native_origin_for_slack_root(*, channel_id: str, root_message_ts: str, poste
         .values_list("source_message_id", flat=True)[:50]
     )
     candidates = [event_id for event_id in candidates if HEX64.fullmatch(event_id or "")]
-    if not candidates:
-        return None, False
     linked = set(
-        CommunityBridgeMessageLink.objects.filter(
-            source_platform="buzz",
-            destination_platform="slack",
-            destination_channel_id=channel_id,
-            source_message_id__in=candidates,
-        ).values_list("source_message_id", flat=True)
+        room_links.filter(source_message_id__in=candidates)
+        .values_list("source_message_id", flat=True)
     )
+    # The exact link can commit during the candidate scan. Prefer it to
+    # falling through to an ordinary Slack debit after excluding linked rows.
+    event_id = exact_link.values_list("source_message_id", flat=True).first()
+    if event_id is not None:
+        return event_id, False
     pending = [event_id for event_id in candidates if event_id not in linked]
     charged = Ledger.objects.filter(
         idempotency_key__in=[native_charge_key(event_id) for event_id in pending],

@@ -346,7 +346,7 @@ class NativeOriginSlackBoostTests(APITestCase):
         response = self.client.post(self.url, self.payload, format='json')
         self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
         self.assertEqual(response.data['code'], 'native_mirror_pending')
-        self.assertEqual(response.data['retry_window_seconds'], 900)
+        self.assertEqual(response.data['retry_window_seconds'], 24 * 60 * 60 + 15 * 60)
         self.assertEqual(response['Retry-After'], '15')
         self.assertFalse(BoostPostAdmission.objects.exists())
         self.assertEqual(self.spends().count(), 1)
@@ -384,6 +384,33 @@ class NativeOriginSlackBoostTests(APITestCase):
             status='processing', created_at=timezone.now() - timedelta(hours=25))
         response = self.client.post(self.url, self.payload, format='json')
         self.assertNotEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+
+    def test_previously_pending_root_never_falls_through_when_delivery_ages_out(self):
+        ledger = self.native_charge()
+        delivery = self.pending_delivery()
+        now = timezone.now()
+        root_ts = f'{int(now.timestamp()) - 25 * 60 * 60}.000200'
+        self.payload.update(
+            root_message_ts=root_ts,
+            submission_key=f'boost-post:TTEAM123:CBOOST123:{root_ts}',
+            retrying_native_mirror=True,
+        )
+        stale = now - timedelta(hours=25, minutes=10)
+        for delivery_status in ('processing', 'completed'):
+            with self.subTest(status=delivery_status):
+                CommunityBridgeDelivery.objects.filter(pk=delivery.pk).update(
+                    status=delivery_status, created_at=stale, updated_at=stale,
+                )
+                response = self.client.post(self.url, self.payload, format='json')
+                self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+                self.assertEqual(response.data['code'], 'native_mirror_pending')
+                self.assertEqual(self.spends().count(), 1)
+        self.link()
+        response = self.client.post(self.url, self.payload, format='json')
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertTrue(response.data['native_origin'])
+        self.assertEqual(response.data['ledger_entry_id'], ledger.pk)
+        self.assertEqual(self.spends().count(), 1)
 
     def test_native_mirror_without_a_charge_keeps_the_slack_charge(self):
         # Flag on or off, no native ledger means the Slack root pays as before.
