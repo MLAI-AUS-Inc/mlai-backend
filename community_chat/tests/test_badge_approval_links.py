@@ -4,6 +4,7 @@ from datetime import timedelta
 from uuid import uuid4
 
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
 from django.test import TestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
@@ -45,6 +46,8 @@ def grant_row(user, badge_id):
 @override_settings(**SETTINGS)
 class ApprovalLinkedGrantTests(TestCase):
     def setUp(self):
+        cache.clear()  # shared community_chat_home throttle bucket
+        self.addCleanup(cache.clear)
         self.member = self.user("member")
         self.reviewer = self.user("reviewer", admin=True)
         self.override = override_settings(COMMUNITY_CHAT_VOLUNTEER_REVIEWER_ID=self.reviewer.pk)
@@ -238,6 +241,8 @@ class ManualTimeBadgePickTests(TestCase):
     chat = "/api/v1/community-chat/volunteer/manual-time/"
 
     def setUp(self):
+        cache.clear()  # shared community_chat_home throttle bucket
+        self.addCleanup(cache.clear)
         User = get_user_model()
         self.member = User.objects.create_user(email="volunteer@example.test", slack_id="UMEMBER")
         self.admin = User.objects.create_user(email="reviewer@example.test", slack_id="UADMIN")

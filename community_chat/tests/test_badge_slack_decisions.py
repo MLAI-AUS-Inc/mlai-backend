@@ -7,6 +7,7 @@ import time
 import uuid
 
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
 from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
@@ -108,6 +109,8 @@ class ReportButtonTests(TestCase):
 @override_settings(**FLAGS)
 class DecisionRouteTests(TestCase):
     def setUp(self):
+        cache.clear()  # shared community_chat_home throttle bucket
+        self.addCleanup(cache.clear)
         from roo.models import PointsAdmin
 
         users = get_user_model().objects

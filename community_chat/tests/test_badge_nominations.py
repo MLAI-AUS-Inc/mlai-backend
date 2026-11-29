@@ -4,6 +4,7 @@ DB-backed (SQLite lane). All names, Slack ids and addresses are synthetic.
 """
 
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
 from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
@@ -37,6 +38,8 @@ class ConfirmCatalogueTests(TestCase):
 @override_settings(**FLAGS)
 class NominationTests(TestCase):
     def setUp(self):
+        cache.clear()  # shared community_chat_home throttle bucket
+        self.addCleanup(cache.clear)
         from roo.models import PointsAdmin
 
         users = get_user_model().objects

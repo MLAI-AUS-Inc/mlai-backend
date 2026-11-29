@@ -5,6 +5,7 @@ All names and addresses are synthetic.
 """
 
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
 from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
@@ -30,6 +31,10 @@ def live(user, badge, source="auto", **metadata):
 @override_settings(**FLAGS)
 class MemberBadgeApiTests(TestCase):
     def setUp(self):
+        # The member endpoints share the community_chat_home throttle bucket,
+        # keyed by user id, and SQLite reuses ids between tests.
+        cache.clear()
+        self.addCleanup(cache.clear)
         users = get_user_model().objects
         self.member = users.create_user(email="badge-member@example.test", first_name="Sam")
         self.other = users.create_user(email="badge-other@example.test", first_name="Alex")
