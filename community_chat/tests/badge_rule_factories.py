@@ -243,11 +243,22 @@ def held(profile, founder, at, *, rating="happy"):
     return feedback(session(profile, founder, at), at, rating=rating)
 
 
+def interval(row):
+    from integrations.models import BadgeConnectionInterval
+
+    source = {"mentorcalendarconnection": "calendar", "externalserviceconnection": "external",
+              "googleconnection": "google"}[row._meta.model_name]
+    return BadgeConnectionInterval.objects.get(source=source, source_id=row.pk, ended_at__isnull=True)
+
+
 def calendar(user, at, *, status="connected", updated_at=None):
     from mentoring.calendar_models import MentorCalendarConnection
 
-    row = MentorCalendarConnection.objects.create(user=user, provider_subject=uuid4().hex,
-                                                  email=f"cal{next(_numbers)}@example.test", status=status)
+    from unittest.mock import patch
+
+    with patch("django.utils.timezone.now", return_value=at):
+        row = MentorCalendarConnection.objects.create(user=user, provider_subject=uuid4().hex,
+                                                      email=f"cal{next(_numbers)}@example.test", status=status)
     return stamp(row, created_at=at, updated_at=updated_at or at)
 
 
@@ -329,15 +340,21 @@ def approval(user, at, *, audience=("community",), org=None, month=date(2026, 9,
 def external(user, at, provider, *, status="connected", updated_at=None):
     from integrations.models import ExternalServiceConnection
 
-    row = ExternalServiceConnection.objects.create(user=user, provider=provider, status=status)
+    from unittest.mock import patch
+
+    with patch("django.utils.timezone.now", return_value=at):
+        row = ExternalServiceConnection.objects.create(user=user, provider=provider, status=status)
     return stamp(row, created_at=at, updated_at=updated_at or at)
 
 
 def google(user, at):
     from integrations.models import GoogleConnection
 
-    row = GoogleConnection.objects.create(user=user, google_email=f"g{next(_numbers)}@example.test",
-                                          refresh_token="synthetic", scope="openid")
+    from unittest.mock import patch
+
+    with patch("django.utils.timezone.now", return_value=at):
+        row = GoogleConnection.objects.create(user=user, google_email=f"g{next(_numbers)}@example.test",
+                                              refresh_token="synthetic", scope="openid")
     return stamp(row, created_at=at)
 
 

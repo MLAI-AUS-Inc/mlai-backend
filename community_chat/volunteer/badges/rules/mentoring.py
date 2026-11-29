@@ -12,6 +12,7 @@ from datetime import timedelta
 
 from django.db.models import F, Q
 
+from .connection_intervals import ConnectionIntervals
 from .base import (
     MELBOURNE, FirstRule, ReversibleCountRule, ReversibleFirstRule, ReversibleProgressRule, Source,
     threshold_crossings,
@@ -173,36 +174,13 @@ class MentorApproved(FirstRule):
                        ts="approved_at", user="user_id"),)
 
 
-class MentorCalendarConnected(ReversibleFirstRule):
-    """``mentor.calendar``: an approved mentor's connected booking calendar.
-
-    The connection has no disconnect time, so a connection that is no longer
-    connected keeps the badge only when it was last changed 7 or more days
-    after it was made.
-    """
+class MentorCalendarConnected(ConnectionIntervals, ReversibleFirstRule):
+    """An approved mentor connected a calendar for bookings."""
 
     id = "mentoring.mentor_calendar_connected"
     badge = "mentor.calendar"
-    reason_code = "disconnected"
-
-    def _model(self):
-        from mentoring.calendar_models import MentorCalendarConnection
-
-        return MentorCalendarConnection
-
-    def _approved(self):
-        return self._model().objects.filter(
-            user__mentor_profile__approved_at__isnull=False, user__mentor_profile__rejected_at__isnull=True,
-        )
-
-    def sources(self):
-        return (Source("mentoring.mentorcalendarconnection", self._model,
-                       lambda: self._approved().filter(status="connected"), ts="created_at", user="user_id"),)
-
-    def keep_sources(self):
-        kept = lambda: self._approved().filter(  # noqa: E731 - a one-line queryset factory
-            Q(status="connected") | Q(updated_at__gte=F("created_at") + SETTLE_DAYS))
-        return (Source("mentoring.mentorcalendarconnection", self._model, kept, ts="created_at", user="user_id"),)
+    connection_types = ("calendar",)
+    mentor_only = True
 
 
 class MentorSessionsHeld(ReversibleProgressRule):

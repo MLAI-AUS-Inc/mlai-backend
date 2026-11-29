@@ -424,10 +424,14 @@ class FirstRule(SourceRule):
         return (self.badge,)
 
     def hit_for(self, row):
-        return Hit(row["user_id"], self.badge, None, row["ts"], row["ref"], reason_for(self.badge))
+        return Hit(row["user_id"], self.badge, None, row["ts"], row["ref"], reason_for(self.badge),
+                   noticed=bool(row.get("observed_start")))
 
     def scan(self, *, after, until, limit):
         rows, cursor, more = self.page_rows(after=after, until=until, limit=limit)
+        return self.hits_for_rows(rows, until), cursor, more
+
+    def hits_for_rows(self, rows, until):
         first_at = {}
         for row in rows:
             if row["user_id"] is not None:
@@ -442,7 +446,7 @@ class FirstRule(SourceRule):
             if earliest.get(user_id) is not None and earliest[user_id] < first_at[user_id]:
                 continue
             hits.append(self.hit_for(row))
-        return hits, cursor, more
+        return hits
 
 
 class ReversibleFirstRule(FirstRule):
@@ -512,9 +516,12 @@ class CountRule(SourceRule):
 
     def scan(self, *, after, until, limit):
         rows, cursor, more = self.page_rows(after=after, until=until, limit=limit)
+        return self.hits_for_rows(rows, until), cursor, more
+
+    def hits_for_rows(self, rows, until):
         users = {row["user_id"] for row in rows if row["user_id"] is not None}
         if not users:
-            return [], cursor, more
+            return []
         last = max(row["ts"] for row in rows)
         units = self.counted(users, upto=last)
         on_page = {}
@@ -532,8 +539,9 @@ class CountRule(SourceRule):
                 if row is None:
                     continue
                 reason = reason_for(badge_id, tier)
-                hits.append(Hit(user_id, badge_id, tier, at, row["ref"], reason))
-        return hits, cursor, more
+                hits.append(Hit(user_id, badge_id, tier, at, row["ref"], reason,
+                                noticed=bool(row.get("observed_start"))))
+        return hits
 
     def recount(self, user_ids):
         return {user_id: len(units) for user_id, units in self.counted(user_ids).items()}

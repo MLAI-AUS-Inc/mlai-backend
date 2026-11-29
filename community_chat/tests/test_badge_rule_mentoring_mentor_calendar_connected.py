@@ -5,7 +5,7 @@ from datetime import timedelta
 from django.test import TestCase, override_settings
 
 from community_chat.tests.badge_rule_factories import (
-    calendar, held_row, mentor, reverse,
+    calendar, held_row, interval, mentor, reverse, stamp,
 )
 from community_chat.tests.badge_rule_support import BASE, SETTINGS, RuleContractCases, live_engine, make_user
 from community_chat.volunteer.badges.rules import REGISTRY
@@ -18,7 +18,7 @@ class MentorCalendarConnectedRuleTests(RuleContractCases, TestCase):
 
     def create(self, user, at):
         mentor(user, approved_at=at - timedelta(days=30))
-        return calendar(user, at).pk
+        return interval(calendar(user, at)).pk
 
     def test_only_approved_mentors_with_a_connected_calendar_count(self):
         pending = make_user()
@@ -38,12 +38,35 @@ class MentorCalendarConnectedRuleTests(RuleContractCases, TestCase):
 
         quick, late = make_user(), make_user()
         first = self.create(quick, BASE)
-        second = self.create(late, BASE + timedelta(minutes=1))
+        self.create(late, BASE + timedelta(minutes=1))
         live_engine(self.rule)
-        MentorCalendarConnection.objects.filter(pk=first).update(status="disconnected",
-                                                                 updated_at=BASE + timedelta(days=1))
-        MentorCalendarConnection.objects.filter(pk=second).update(status="disconnected",
-                                                                  updated_at=BASE + timedelta(days=9))
+        from django.utils import timezone
+        from integrations.models import BadgeConnectionInterval
+
+        stamp(BadgeConnectionInterval.objects.get(pk=first), started_at=timezone.now() - timedelta(days=1))
+        MentorCalendarConnection.objects.filter(user__in=(quick, late)).update(status="disconnected")
+        MentorCalendarConnection.objects.filter(user=quick).update(updated_at=timezone.now() + timedelta(days=30))
         reverse(self.rule)
         self.assertEqual(held_row("mentor.calendar", quick).metadata["revoked_reason"], "disconnected")
         self.assertEqual(held_row("mentor.calendar", late).status, "awarded")
+
+    def test_calendar_disconnect_and_reconnect_on_same_row_preserve_first_period(self):
+        from django.utils import timezone
+        from mentoring.calendars.service import disconnect
+
+        member = make_user()
+        stamp(mentor(member, approved_at=BASE), is_active=True)
+        row = calendar(member, timezone.now() - timedelta(days=8))
+        original = interval(row)
+        disconnect(member, row.pk)
+        original.refresh_from_db()
+        first_end = original.ended_at
+        self.assertIsNotNone(first_end)
+        self.assertEqual(self.rule.still({member.pk}), {member.pk})
+        disconnect(member, row.pk)
+        original.refresh_from_db()
+        self.assertEqual(original.ended_at, first_end)
+        stamp(row, status="connected")
+        second = interval(row)
+        self.assertGreaterEqual(second.started_at, first_end)
+        self.assertNotEqual(original.pk, second.pk)

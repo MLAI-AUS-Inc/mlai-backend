@@ -8,10 +8,11 @@ startup's people at the moment the fact became true: active
 
 from datetime import timedelta
 
-from django.db.models import CharField, Exists, F, OuterRef, Q, Value
+from django.db.models import Exists, F, OuterRef, Q
 
 from content_factory.founder_test_orgs import exclude_test_orgs, test_organization_ids
 
+from .connection_intervals import ConnectionIntervals
 from .base import (
     FirstRule, Hit, QualifyingStateRule, Reversal, ReversibleCountRule, ReversibleFirstRule, ReversibleProgressRule,
     Rule, Source, SourceRule, STATE_EPOCH, earlier_holders, first_rows, keyset, keyset_values, local_date, page, reason_for,
@@ -580,52 +581,21 @@ class PulsePublic(FirstRule):
                        lambda: _shared_approvals(("public",)), ts="approved_at", user="actor_id"),)
 
 
-class FinanceConnected(ReversibleFirstRule):
-    """``pulse.numbers``: Stripe, Xero or a bank feed connected, not disconnected within 7 days."""
+class FinanceConnected(ConnectionIntervals, ReversibleFirstRule):
+    """First connected financial source, retained once its seven-day interval is complete."""
 
     id = "founder.finance_connected"
     badge = "pulse.numbers"
-    reason_code = "disconnected"
-
-    def sources(self):
-        model = _model("integrations", "ExternalServiceConnection")
-        return (Source("integrations.externalserviceconnection", model, lambda: model().objects.filter(
-            user__isnull=False, provider__in=FINANCE_PROVIDERS, status__in=("connected", "syncing"),
-        ), ts="created_at", user="user_id"),)
-
-    def keep_sources(self):
-        model = _model("integrations", "ExternalServiceConnection")
-        return (Source("integrations.externalserviceconnection", model, lambda: model().objects.filter(
-            user__isnull=False, provider__in=FINANCE_PROVIDERS,
-        ).filter(~Q(status="disconnected") | Q(updated_at__gte=F("created_at") + SETTLE_DAYS)),
-            ts="created_at", user="user_id"),)
+    connection_types = ("external",)
+    providers = FINANCE_PROVIDERS
 
 
-class PulseSourcesConnected(ReversibleCountRule):
-    """``pulse.sources`` tiers 3 and 6: distinct data sources connected (Google counted once).
-
-    A Google sign-in connection counts as ``google_drive``, so it adds one
-    source only when there is no Google Drive connection. A source
-    disconnected 7 or more days after it was made still counts.
-    """
+class PulseSourcesConnected(ConnectionIntervals, ReversibleCountRule):
+    """Count distinct providers. A standalone Google credential counts as Google Drive."""
 
     id = "founder.pulse_sources_connected"
     tiered_badge = "pulse.sources"
-    reason_code = "disconnected"
-
-    def sources(self):
-        external = _model("integrations", "ExternalServiceConnection")
-        google = _model("integrations", "GoogleConnection")
-        return (
-            Source("integrations.externalserviceconnection", external, lambda: external().objects.filter(
-                user__isnull=False,
-            ).filter(~Q(status="disconnected") | Q(updated_at__gte=F("created_at") + SETTLE_DAYS)),
-                ts="created_at", user="user_id", unit="provider"),
-            Source("integrations.googleconnection", google, lambda: google().objects.filter(
-                user__isnull=False,
-            ).annotate(source_unit=Value("google_drive", output_field=CharField())),
-                ts="created_at", user="user_id", unit="source_unit"),
-        )
+    connection_types = ("external", "google")
 
 
 class PulseDocumentUploaded(FirstRule):
