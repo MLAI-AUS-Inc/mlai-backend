@@ -905,8 +905,7 @@ answers with `Cache-Control: no-store`.
 People, ranks, badges, volunteer check-ins and co-working days come from
 the Member progress roster and loader, so the two reports agree on who a
 member is. Each member's name is, in order: an override, their own MLAI Chat
-profile name, the 2026 committee roster name, then the account's first and
-last name. media-intel matches `Name` exactly (ignoring case and spacing), so
+profile name, then the account's first and last name. media-intel matches `Name` exactly (ignoring case and spacing), so
 names are reviewed before upload. Members with the same name stay as separate
 rows and are listed under `review.name_collisions` for one-by-one handling;
 `review.needs_name` lists members with no usable name, and
@@ -928,8 +927,12 @@ member's volunteer level. It uses logged manual-time minutes where they exist
 distinct Luma events with a CRM check-in, joined by account or account email.
 **Monthly updates shipped** counts approved monthly startup updates, so a
 founder can ship several in one month. Mentoring counts completed sessions
-given and received. Badges earned counts
-published badges awarded (or, when undated, recorded) in the year. Rank names
+given and received. Badges earned and Latest badge use only badges other
+members can see, for members who published their profile: private badges the
+member hasn't chosen to show and badges the member hid are left out. They
+count badges awarded (or, when undated, recorded) in the year. Busiest month
+counts days with earned Roo credits, volunteer check-ins, co-working bookings,
+visible badges and event check-ins; paid points and purchases don't count. Rank names
 come from the volunteer ladder. The three names still awaiting a committee
 decision (`PENDING_RANK_NAMES` in `community_chat/volunteer/ladder.py`) are
 kept, and each member holding one is listed in the review as "rank name

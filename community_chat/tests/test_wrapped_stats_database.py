@@ -5,9 +5,11 @@ import io
 import uuid
 from datetime import date, datetime, timedelta, timezone
 
+from django.core.management import call_command
 from django.test import TestCase, override_settings
 
 from community_chat.onboarding_models import CommunityMemberProfile
+from community_chat.volunteer.models import VolunteerSourceReceipt
 from community_chat.wrapped_stats import sheet
 from community_chat.wrapped_stats_data import preferred_names, wrapped_people
 from core.models import User
@@ -99,6 +101,40 @@ class WrappedStatsDatabaseTests(TestCase):
         [bob] = people
         self.assertEqual((bob.name, bob.mentoring_received, bob.roo_earned_microroo), ("Bob Ng", 1, 1_000_000))
         self.assertEqual(selection["unknown_profile_ids"], [missing])
+
+    def receipt(self, user, key, kind, status, **metadata):
+        VolunteerSourceReceipt.objects.create(
+            community="wrapped.example.test", actor=user, source_key=key, origin="volunteer_badges",
+            kind=kind, status=status, metadata=metadata, occurred_at=at(date(2026, 11, 20)),
+        )
+
+    def grant(self, user, badge, **metadata):
+        self.receipt(user, f"wrapped-badge:{user.pk}:{badge}", "badge_grant", "awarded",
+                     badge_id=badge, public_reason="Helped out.", awarded_on="2026-11-10", **metadata)
+
+    def test_only_badges_other_members_can_see_reach_the_sheet(self):
+        self.receipt(self.ada, f"wrapped-profile:{self.ada.pk}", "profile_publication", "published")
+        self.grant(self.ada, "hello.intro")
+        self.grant(self.ada, "hello.attend", member_visibility="hidden")
+        self.grant(self.ada, "pulse.first")
+        self.grant(self.ada, "startup.add", member_visibility="shown")
+        [ada] = wrapped_people(2026, NOW)[0]
+        self.assertEqual(ada.badges, 2)
+        self.assertIn(ada.latest_badge, {"Hello World With Legs", "Has a Startup Now"})
+
+    def test_command_exports_the_committee_without_private_details(self):
+        out, err = io.StringIO(), io.StringIO()
+        call_command("export_wrapped_stats", "--year", "2026", stdout=out, stderr=err)
+        rows = list(csv.reader(io.StringIO(out.getvalue())))
+        self.assertEqual(rows[0][0], "Name")
+        self.assertEqual([row[0] for row in rows[1:]], ["Ada Lovelace"])
+        ada = dict(zip(rows[0], rows[1]))
+        self.assertEqual(ada["Roo points earned"], "20")
+        self.assertEqual(ada["Events attended"], "1")
+        text = out.getvalue().lower()
+        for private in ("@", str(self.ada.community_chat_profile_id), "uada"):
+            self.assertNotIn(private, text)
+        self.assertIn(str(self.ada.community_chat_profile_id), err.getvalue())
 
     def test_names_fall_back_from_override_to_chat_profile_to_account(self):
         people, _ = wrapped_people(2026, NOW, scope="all")
