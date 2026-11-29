@@ -13,7 +13,7 @@ from django.utils.dateparse import parse_datetime
 from django.utils import timezone
 
 from . import setup_authorization_incident as incidents
-from .website_models import WebsiteConnectionOperation
+from .website_models import WebsiteConnection, WebsiteConnectionOperation
 from workflow_runs.models import ContentFactoryRun
 
 
@@ -21,6 +21,7 @@ ACTION = "resume_setup_run"
 CLAIM = "staff_setup_recovery_v1"
 ERROR = "CONNECTION_AUTHORIZATION_FAILED"
 STEP = "refresh_repo_auth"
+WATCHED = {"awaiting_confirmation", "resumed", "unconfirmed", "review"}
 
 
 @dataclass
@@ -47,12 +48,7 @@ def followable():
 def retains_child(op):
     """Ordinary retries and push wakeups cannot displace an unresolved same-run recovery."""
     claim = (op.receipt or {}).get(CLAIM)
-    return isinstance(claim, dict) and claim.get("state") in {
-        "awaiting_confirmation",
-        "resumed",
-        "unconfirmed",
-        "review",
-    }
+    return isinstance(claim, dict) and claim.get("state") in WATCHED
 
 
 def target(op):
@@ -259,6 +255,8 @@ def execute(op, *, data, by_user, key):
     # The database claim survives process loss and cache expiry. It applies to the original
     # failure regardless of staff actor or key. Nothing re-sends a claimed dispatch.
     with transaction.atomic():
+        # Normal prepare reentry holds the connection while it saves this same parent receipt.
+        WebsiteConnection.objects.select_for_update().only("pk").get(pk=op.connection_id)
         current = (
             WebsiteConnectionOperation.objects.select_for_update(of=("self",))
             .select_related("connection__organization", "connection__authorized_by")

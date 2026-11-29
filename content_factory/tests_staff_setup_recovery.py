@@ -442,6 +442,33 @@ class StaffSetupRecoveryTests(TransactionTestCase):
         self.assertNotIn(recovery.CLAIM, prepare_receipt(self.parent))
         self.assertIn(recovery.CLAIM, self.parent.receipt)
 
+    def test_wakeup_cannot_overwrite_a_recovery_claimed_after_its_initial_read(self):
+        from . import website_prepare
+
+        self.attest()
+        self.parent.idempotency_key = f"{self.website.pk}:prepare:{self.website.generation}"
+        self.parent.save(update_fields=["idempotency_key"])
+        stale_values = website_prepare._source_recheck_values
+
+        def interleave(op, **options):
+            values = stale_values(op, **options)
+            self.assertEqual(self.action()[1]["status"], "pending")
+            return values
+
+        with patch.object(recovery, "fetch_evidence", return_value=self.proof), patch(
+            "content_factory.vibe_marketing_views.VibeMarketingRunControlView.post",
+            side_effect=TimeoutError(),
+        ), patch.object(website_prepare, "_source_recheck_values", side_effect=interleave) as wake:
+            self.assertIsNone(
+                website_prepare.wake_prepare_for_source(
+                    self.website.pk, organization_id=self.org.pk, owned_merge_run_id=self.runid
+                )
+            )
+            wake.assert_called_once()
+        self.parent.refresh_from_db()
+        self.assertEqual(self.parent.receipt[recovery.CLAIM]["state"], "awaiting_confirmation")
+        self.assertEqual(self.parent.receipt["child_run_id"], self.runid)
+
     def test_verified_django_merge_follows_the_matching_pr_only(self):
         from .vibe_marketing_views import _save_setup_merge_result
 

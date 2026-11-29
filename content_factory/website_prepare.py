@@ -1567,8 +1567,9 @@ def wake_prepare_for_source(connection_id, *, organization_id, owned_merge_run_i
         reopenable.append("cancelled")
     values = _source_recheck_values(op, message="Rechecking the changed website source.",
         merged_setup_run_id=owned_merge_run_id if owned_setup else "")
+    # A recovery or scheduler may have claimed the parent while this webhook prepared its recheck.
     reopened = WebsiteConnectionOperation.objects.filter(pk=op.pk, generation=connection.generation,
-        state__in=reopenable).update(**values, updated_at=timezone.now())
+        updated_at=op.updated_at, state__in=reopenable).update(**values, updated_at=timezone.now())
     if not reopened:
         return None
     _adopt_source_checks(connection, op)
