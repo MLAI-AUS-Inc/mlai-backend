@@ -5,6 +5,7 @@ import importlib
 import re
 import uuid
 
+from django.db import OperationalError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -415,6 +416,14 @@ class WebsiteConnectionAuthorizeView(APIView):
                     "expected_source_sha": str(request.query_params.get("expected_source_sha") or request.query_params.get("source_sha") or request.query_params.get("repo_head_sha") or "").lower()})
         except WebsiteAuthorityError as exc:
             return Response(exc.as_dict(), status=exc.status)
+        except OperationalError as exc:
+            # PostgreSQL aborted the transaction. A new request must check consent again.
+            if getattr(exc.__cause__, "sqlstate", None) not in {"40P01", "40001"}:
+                raise
+            return Response({
+                "allowed": False, "code": "CONNECTION_SERVICE_TRANSIENT", "retryable": True,
+                "message": "Website authorization was interrupted. Retry the authorization check.",
+            }, status=503)
 
 
 class WebsiteMutationView(APIView):

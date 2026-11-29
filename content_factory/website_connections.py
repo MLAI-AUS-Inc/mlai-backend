@@ -553,8 +553,13 @@ def authority_guard(data, *, action="read", domain="", github_repo="", require_s
                 raise WebsiteAuthorityError("website_source_changed", "The reviewed directory is not on the selected branch head.")
             validate_provisional_target(candidate, static_proposals[0], expected, payload)
         with transaction.atomic():
-            Organization.objects.select_for_update().get(pk=candidate.organization_id)
-            connection = WebsiteConnection.objects.select_for_update().select_related("organization").get(pk=candidate.pk)
+            # Fence concurrent consent edits without blocking foreign-key references from
+            # run mirror writes. These locks guard mutable state, never primary keys.
+            Organization.objects.select_for_update(no_key=True).get(pk=candidate.organization_id)
+            connection = (
+                WebsiteConnection.objects.select_for_update(of=("self",), no_key=True)
+                .select_related("organization").get(pk=candidate.pk)
+            )
             if static_proposals:
                 proposed_id = static_proposals[0].get("target_id")
                 selected_id = OrganizationContentConfig.objects.filter(website_connection=connection,
