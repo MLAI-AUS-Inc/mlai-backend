@@ -627,6 +627,8 @@ COMMUNITY_CHAT_BADGES_APPROVAL_GRANTS_ENABLED = _env_is_true('COMMUNITY_CHAT_BAD
 # Auto+ capture (B10a): record a member-set photo time, hackathon team joins,
 # who confirmed a startup's details, and allow a signed-in Health Hack guess claim.
 COMMUNITY_CHAT_BADGES_AUTO_PLUS_ENABLED = _env_is_true('COMMUNITY_CHAT_BADGES_AUTO_PLUS_ENABLED', False)
+# Member badge endpoints (B11): unseen, acknowledge, visibility and Still to earn.
+COMMUNITY_CHAT_BADGES_MEMBER_API_ENABLED = _env_is_true('COMMUNITY_CHAT_BADGES_MEMBER_API_ENABLED', False)
 # Automatic event check-in capture, from this ISO date; the first-event Roo
 # reward is paid from the bridge only from ATTEND_REWARD_ACTIVE_FROM (empty: never).
 COMMUNITY_CHAT_VOLUNTEER_ATTENDANCE_AUTO_SYNC_ENABLED = _env_is_true(

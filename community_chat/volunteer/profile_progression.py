@@ -82,7 +82,9 @@ def _badge(key, reason, grant, count, *, top_tier=None, own=False):
                   awarded_on=_award_date(grant.metadata), next_tier=None)
     result.update(public_count(grant, key, count, top_tier=top_tier))
     if own:
-        result.update(private=bool(definition["private"]), hidden=_hidden(grant))
+        # ``hidden``: other members cannot see it now (a private badge is hidden
+        # until the member shows it), the shape the apps' toggle reads.
+        result.update(private=bool(definition["private"]), hidden=not _visible_to_others(definition, grant))
     return result
 
 

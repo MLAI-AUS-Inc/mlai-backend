@@ -108,9 +108,11 @@ class ProfileProgressionTests(TestCase):
         self.assertEqual(sorted(badge["id"] for badge in others), ["build.bug", "build.qa"])
         self.assertEqual(anonymous, others)
         self.assertEqual(sorted(badge["id"] for badge in admin), ["build.bug", "build.qa", "event.crew", "event.lead"])
+        # ``hidden`` on the owner's view means "other members cannot see it now":
+        # the badge they hid and the private badge they have not shown (B11, the apps' toggle).
         flags = {badge["id"]: (badge["private"], badge["hidden"]) for badge in own}
         self.assertEqual(flags, {
-            key: (private.get(key, False), key == "event.lead")
+            key: (private.get(key, False), key in ("event.lead", "event.crew"))
             for key in ("event.crew", "event.lead", "build.bug", "build.qa")
         })
 

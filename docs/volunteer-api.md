@@ -560,6 +560,31 @@ relations, so account merge and erasure refuse an account that has them (as
 they already do for hackathon team membership) until a reviewed disposition is
 added.
 
+**Member badge endpoints.** Under `/api/v1/community-chat/volunteer/badges/`,
+for the signed-in member's own rows only (404 `badges_disabled` unless
+`COMMUNITY_CHAT_BADGES_MEMBER_API_ENABLED` is on, off by default):
+- `GET unseen/`: `{badges: [{key, id, name, track, reason, tier, unit,
+  awarded_on}], catch_up: {count} | null}`. At most 10 awarded grant and tier
+  rows from the automatic and approval-linked paths without `seen_at`, oldest
+  first. Backfilled grants are never listed one by one: `catch_up.count` counts
+  them for one "we've caught up your badges" notice. Reviewed-import rows never
+  appear.
+- `POST acknowledge/` `{keys: [...], catch_up: bool}` (at most 50 keys): sets
+  `seen_at` on the caller's own named rows, and on every backfill row when
+  `catch_up` is true. Returns `{acknowledged: n}`; other people's keys are
+  ignored.
+- `PATCH <badge_id>/visibility/` `{visibility: "shown" | "hidden" | "default"}`
+  on the caller's own awarded grant (404 `not_found` otherwise). Returns `{id,
+  visibility, hidden}`, where `hidden` means other members can't see it now.
+  The owner's profile badges carry the same `hidden` (a private badge is hidden
+  until shown).
+- `GET next/`: Still to earn, up to 6 `{id, name, track, criterion, tier, unit,
+  progress: {current, target} | null}`. Automatic badges only: held tiered
+  badges with a next tier first, then badges not held, in catalogue order.
+  Founder badges only for people with an open startup, mentor badges only for
+  mentors, volunteer badges only for members in the volunteer programme. Staff
+  and other members who can't earn automatic badges get an empty list.
+
 **Daily badge report delivery.** Once the report is built, the daily job writes
 one `roo.StaffDigestDelivery` row per recipient (key
 `staff-digest:badges:{user_id}:{local_date}`; `skipped` with

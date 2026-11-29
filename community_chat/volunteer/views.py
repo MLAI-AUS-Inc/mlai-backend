@@ -813,6 +813,47 @@ class ReconciliationView(VolunteerView):
         return Response(dict(outcome="reconciled", journey=journey(user)))
 
 
+class MemberBadgeView(VolunteerView):
+    """The caller's own badge rows (02 §10.1). 404 ``badges_disabled`` while the member switch is off."""
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        from .badges import member
+
+        if not member.enabled():
+            raise VolunteerError("badges_disabled", 404)
+
+
+class BadgesUnseenView(MemberBadgeView):
+    def get(self, request):
+        from .badges import member
+
+        return Response(member.unseen(request.user), headers={"Cache-Control": "private, no-store"})
+
+
+class BadgesAcknowledgeView(MemberBadgeView):
+    def post(self, request):
+        from .badges import member
+
+        body = request.data if isinstance(request.data, dict) else {}
+        return Response(member.acknowledge(request.user, body.get("keys"), body.get("catch_up", False)))
+
+
+class BadgeVisibilityView(MemberBadgeView):
+    def patch(self, request, badge_id):
+        from .badges import member
+
+        body = request.data if isinstance(request.data, dict) else {}
+        return Response(member.set_visibility(request.user, badge_id, body.get("visibility")))
+
+
+class BadgesNextView(MemberBadgeView):
+    def get(self, request):
+        from .badges import member
+
+        return Response(member.next_badges(request.user), headers={"Cache-Control": "private, no-store"})
+
+
 class ReceiptView(APIView):
     """A separate service credential, never accepted as a member session."""
 
