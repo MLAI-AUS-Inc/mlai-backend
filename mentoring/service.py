@@ -600,12 +600,12 @@ class MentoringService:
     # ---- reads
 
     @staticmethod
+    def directory_profiles():
+        return MentorProfile.objects.filter(is_active=True).order_by('user__first_name', 'user__last_name', 'pk')[:100]
+
+    @staticmethod
     def list_mentors(viewer):
-        profiles = (
-            MentorProfile.objects.filter(is_active=True)
-            .select_related('user')
-            .order_by('user__first_name', 'user__last_name', 'pk')[:100]
-        )
+        profiles = MentoringService.directory_profiles().select_related('user')
         return [
             {**serialize_mentor(p), 'is_me': p.user_id == viewer.pk}
             for p in profiles
@@ -779,6 +779,9 @@ class MentoringService:
         except MentorProfile.DoesNotExist:
             raise MentoringError('not_a_mentor', 'Your account is not set up as a mentor.', 404)
         data = serialize_mentor(profile, include_private=True)
+        from . import introduction_service
+        if profile.is_active and introduction_service.enabled(user, owner=True):
+            data['introductions_enabled'] = True
         data['availability'] = [
             {'weekday': r.weekday, 'start': r.start_time.strftime('%H:%M'), 'end': r.end_time.strftime('%H:%M')}
             for r in profile.availability_rules.all()

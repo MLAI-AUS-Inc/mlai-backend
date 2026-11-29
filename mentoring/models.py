@@ -519,3 +519,7 @@ class MentorFeedbackOptOut(models.Model):
 
     def __str__(self):
         return f'Feedback email opt-out for user {self.user_id}'
+
+
+# Register the video lifecycle models under the owning app.
+from .introduction_models import MentorIntroCleanup, MentorIntroState, MentorIntroVersion  # noqa: F401, E402

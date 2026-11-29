@@ -323,3 +323,29 @@ https link). The founder sends `brief.answers` as `[{id, answer}]` (the old
 `{stage, struggle, outcome, link}` shape still works for the default questions). The
 question text is copied onto the session with the answers (`brief_answers`), so later
 edits never change past bookings; older sessions are shown from their four old fields.
+
+## Mentor introduction videos
+
+The signed-in active mentor can create a private portrait film and publish it to the signed-in mentoring directory. A published film stays visible while its replacement is recorded, framed and reviewed. URLs expire and are minted for an exact object generation. Access requires both the existing mentoring flag and `MENTOR_INTRODUCTIONS_ENABLED`. Configure `MENTOR_INTRO_OWNER_IDS` and `MENTOR_INTRO_VIEWER_IDS` as comma-separated account IDs for the pilot. Empty values include every eligible account. Use `none` to keep a cohort closed.
+
+All routes are under `/api/v1/community-chat/` with trailing slashes. The directory envelope advertises `introductions_enabled` and includes a nullable per-mentor `introduction` summary with `version`, `duration_ms`, `poster_ref` and `preview_ref`. The owner profile separately advertises the owner capability.
+
+| Action | Route and request |
+| --- | --- |
+| Owner status | GET `mentor/profile/introduction/` returns revision, limits and published/draft descriptors including state, source dimensions, error code and timed caption cues. |
+| Begin | POST `mentor/profile/introduction/uploads/` with `client_request_id` (UUID), `content_type`, `size_bytes`, optional boolean `capture`. PUT the bytes to `upload_url` using exactly the returned `upload_headers`, with no Chat credentials. Identical retries recover the intent. The source must be at most 200 MiB; up to eight new intents per mentor per rolling hour. |
+| Complete | POST `mentor/profile/introduction/uploads/{version}/complete/` with optional normalized `crop: {x, y, width, height}`. An omitted crop requests an uncropped private proxy. |
+| Frame | PUT `mentor/profile/introduction/{version}/framing/` with `revision` and the confirmed `crop`. Poll owner status after the worker receives the draft. |
+| Owner review | GET `mentor/profile/introduction/{version}/playback/` returns short-lived derivative URLs. A proxy-only draft returns `framing_url` and null final-film fields. |
+| Captions | PUT `mentor/profile/introduction/{version}/captions/` with `revision, cues, language, silent`; cues contain integer `start_ms, end_ms, text`. Store timed, ordered plain text, or send an empty cue list and an explicit `silent: true`. |
+| Publish / retry | POST `mentor/profile/introduction/{version}/publish/` or `retry/` with `revision`. A stale revision returns 409. |
+| Discard / unpublish | DELETE `mentor/profile/introduction/drafts/{version}/` or `published/{version}/` with `revision`. |
+| Directory grants | POST `mentors/introduction/posters/` with `versions` (up to 32 UUIDs). The response maps visible version IDs to poster URLs in `posters`. GET `mentors/{id}/introduction/preview/` on intentional hover. GET `mentors/{id}/introduction/playback/` on profile playback. Supply `?version={expected UUID}` when refreshing a grant; a replaced version returns 409. |
+
+### Private storage and worker setup
+
+1. Review the [schema proposal](migration-proposals/mentoring-0007-mentor-introductions.md) and the target migration inventory. Apply the approved schema before enabling worker or clients. Apply a separate target-specific migration approval for production.
+2. Give the backend signing identity access to the private `mentor-introductions/` prefix and the worker object read/write/list/delete on that prefix. Keep public ACLs and long-lived Firebase download tokens off these objects. Confirm any bucket soft-delete or retention period with the operator. New read grants expire in five minutes, upload grants in fifteen.
+3. In the bucket’s existing XML API CORS policy merge the following headers into the matching rules for the actual Chat origin (production `https://chat.mlai.au`), staging origin and packaged app origin where applicable (`tauri://localhost` or `http://tauri.localhost`). Keep local dev origins scoped to the development bucket. Preserve unrelated origins, methods and headers. The existing general-purpose `configure_firebase_storage_cors` command replaces the complete rule list; inspect the current bucket policy first. For PUT, permit `Content-Type`, `x-goog-if-generation-match`, and `x-goog-content-length-range`. For GET/HEAD, allow `Range` and expose `Accept-Ranges, Content-Range, Content-Length, Content-Type`. Browser preflights use OPTIONS. Check the first matching origin/method rule. [GCS CORS behaviour](https://cloud.google.com/storage/docs/cross-origin)
+4. Deploy the opt-in Compose service `mentor-intro-worker` (Docker stage `mentor-media`). It runs one resource-limited encoder at a time, recovers expired claims and sweeps private objects. If intake/exposure is rolled back, set `MENTOR_INTRO_WORKER_DRAIN=true` to continue servicing accepted cleanup and erasure. Inspect queue age, expired leases, state counts and overdue cleanup with `python manage.py process_mentor_introductions --status`. The worker never publishes a film.
+5. In a private staging bucket, verify a signed XML PUT, preflight, wrong byte count (400), overwrite (412), full playback, captions and `Range: bytes=0-1023` (206). Exercise expiry and stale-version refresh, pause/removal and storage cleanup. Confirm both browser and packaged app origins. Keep signed links out of shell history, telemetry and test artifacts. On account erasure, rows and cues are removed and durable storage cleanup survives the cascade.

@@ -1102,6 +1102,11 @@ ssh "$DEPLOY_SSH_TARGET" <<EOF | tee "$remote_deploy_log"
     unset retired_committee_container_ids
 
     source scripts/runtime-services.sh
+    if [ "\$(read_env_value MENTOR_INTRODUCTIONS_ENABLED)" = "true" ] || [ "\$(read_env_value MENTOR_INTRO_WORKER_DRAIN)" = "true" ]; then
+        runtime_services+=("\${mentor_intro_runtime_services[@]}")
+    else
+        docker compose stop mentor-intro-worker || true
+    fi
     if [ "\$(read_env_value MANAGED_CHANNEL_WORKER_ENABLED)" = "true" ]; then
         runtime_services+=("\${managed_channel_runtime_services[@]}")
     else
@@ -1202,6 +1207,9 @@ ssh "$DEPLOY_SSH_TARGET" <<EOF | tee "$remote_deploy_log"
     echo "🏗️ Building shared backend and Jobs browser images..."
     verify_current_main_release_on_host
     docker compose build web jobs-worker
+    if [ "\$(read_env_value MENTOR_INTRODUCTIONS_ENABLED)" = "true" ] || [ "\$(read_env_value MENTOR_INTRO_WORKER_DRAIN)" = "true" ]; then
+        docker compose build mentor-intro-worker
+    fi
 
     # Every pre-migration gate (Redis security state, production URLs and
     # service connectivity, memory provider governance, PostgreSQL vector
