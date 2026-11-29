@@ -7309,7 +7309,7 @@ def _attempt_setup_publish_merge_authorized(*, run, context, automatic=False):
 
     from .website_setup_preview import merge_allowed as setup_visual_merge_allowed
     if not setup_visual_merge_allowed(run):
-        return {"outcome": "error", "code": "setup_visual_preview_required",
+        return {"outcome": "error", "code": "website_owner_review_required",
                 "detail": "Review and approve the current website preview before merging.", "checks": checks, "run": run}
 
     from .website_connections import validate_setup_merge_source

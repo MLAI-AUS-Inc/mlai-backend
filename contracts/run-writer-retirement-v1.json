@@ -7229,7 +7229,7 @@
     {
       "path": "content_factory/website_setup_preview.py",
       "function": "remember_owned_approval",
-      "function_sha256": "f798f988a7888324028d0edc990c892dceea108dc8a9a22ebb4202f7827199c7",
+      "function_sha256": "49c0daafb9063ee02ae70e5b6a4e1c6607b2494858c0836f2360c0ba5a4d8a2b",
       "reason": "Only an acknowledged command on the same current owned execution and exact retained visual can record its approved revision.",
       "test_refs": [
         "content_factory/tests_website_setup_preview_unit.py",
@@ -7288,7 +7288,7 @@
     {
       "path": "content_factory/website_setup_preview.py",
       "function": "require_reviewed_revision",
-      "function_sha256": "74a198495adcee5083e60dd469ee7892596ca732f34cf4003cdff8677f525522",
+      "function_sha256": "7c05e3cc4f23fd8f7b7b25cbfa87efc37b37add0425a5b2b3253c320dd54dedf",
       "reason": "Approval qualification requires the revision displayed to the founder, still-current connection and candidate, independent integration evidence, and current source identity.",
       "test_refs": [
         "content_factory/tests_website_setup_preview_unit.py",
@@ -7307,7 +7307,7 @@
     {
       "path": "content_factory/vibe_marketing_views.py",
       "function": "_attempt_setup_publish_merge_authorized",
-      "function_sha256": "bc527a5b6c0bac296fee561ecf0d0b5555a9ec32d9706a96bd91902c656c0695",
+      "function_sha256": "c741cf31c80a8d607496ebd818144cba506e3ff3dc424cf48370cb8cf3753945",
       "reason": "New setup merges require the exact current preview revision previously acknowledged by this founder. Existing merged GitHub effects may be observed without granting a new mutation.",
       "test_refs": [
         "content_factory/tests_website_setup_preview_unit.py"

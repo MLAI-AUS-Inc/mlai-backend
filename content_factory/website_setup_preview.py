@@ -266,10 +266,10 @@ def require_reviewed_revision(run, organization, revision, *, verify_source=Fals
     preview, site = visual_for(run, organization)
     if (not _visible_for_approval(run, preview, site)
             or run.status in {"cancelled", "denied", "failed"}):
-        raise WebsiteAuthorityError("setup_visual_preview_required",
+        raise WebsiteAuthorityError("website_owner_review_required",
             "The verified website preview is still being prepared. Review it before adding articles to your website.")
     if revision != preview["revision"]:
-        raise WebsiteAuthorityError("setup_visual_preview_changed",
+        raise WebsiteAuthorityError("website_run_changed",
             "The website preview changed. Open the current preview before approving.")
     if verify_source:
         from .website_connections import verify_repository_head
@@ -351,7 +351,7 @@ def remember_owned_approval(run, organization, revision, acknowledgement):
         require_event_execution(current, acknowledgement, current=True)
         preview, _ = visual_for(current, org)
         if not preview or preview["kind"] != "exact" or preview["revision"] != revision:
-            raise WebsiteAuthorityError("setup_visual_preview_changed", "The website preview changed before approval.")
+            raise WebsiteAuthorityError("website_run_changed", "The website preview changed before approval.")
         if mapping(current.result).get(APPROVED) != revision:
             current.result = {**current.result, APPROVED: revision}
             current.save(update_fields=["result"])
