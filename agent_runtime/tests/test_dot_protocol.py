@@ -53,6 +53,8 @@ class DotDiscoveryTests(SimpleTestCase):
     def test_native_catalog_is_installation_bound_and_has_no_broad_message_events(self):
         events = event_webhooks.event_definitions(self.principal)["events"]
         self.assertEqual([event["name"] for event in events], ["agent.mentioned"])
+        self.assertIn("call request_invocation_approval", events[0]["description"])
+        self.assertIn("Keep approval links and controls in ChatGPT", events[0]["description"])
         schema = events[0]["inputSchema"]
         self.assertEqual(schema["properties"]["installation_id"]["enum"], [str(self.grant.installation_id)])
         self.assertEqual(schema["properties"]["resource"]["enum"], self.grant.resources)
