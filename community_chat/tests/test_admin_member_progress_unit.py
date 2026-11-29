@@ -109,6 +109,8 @@ class MemberProgressTest(SimpleTestCase):
             # The new Community auto badges of 01 §10.2 loaded in B10.
             "community.answer", "community.regular", "cowork.first", "cowork.regular", "mentor.approved",
             "mentor.calendar", "mentor.many", "mentor.thanks",
+            # The Community Confirm badge of 01 §10 loaded in B14.
+            "community.welcome",
         ]))
 
     def test_unmapped_track_falls_back_instead_of_failing_the_report(self):
