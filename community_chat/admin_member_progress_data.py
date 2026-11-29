@@ -31,6 +31,8 @@ CATEGORY_DEFINITIONS = {
     "communications": ("Communications", ("Communications",)),
     "operations": ("Operations", ("Operations",)),
     "partnerships-delivery": ("Partnerships and delivery", ("Partnerships and delivery",)),
+    # The first automatic founder badges (startup, articles, Pulse, security).
+    "founders": ("Founders", ("Founder journey",)),
 }
 BADGE_TRACKS = {
     track: key

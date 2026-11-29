@@ -4,28 +4,28 @@
     "name": "Hello World With Legs",
     "track": "Getting started",
     "criterion": "First eligible personal introduction",
-    "mode": "reviewed",
-    "rule": null,
+    "mode": "auto",
+    "rule": "community.intro_approved",
     "tiers": [],
     "private": false,
-    "reversible": false,
+    "reversible": true,
     "audience": "everyone",
     "unit": null,
-    "staff_ok": true
+    "staff_ok": false
   },
   {
     "id": "hello.attend",
     "name": "Actually Turned Up",
     "track": "Getting started",
     "criterion": "One held MLAI event with a personal check-in",
-    "mode": "reviewed",
-    "rule": null,
+    "mode": "auto",
+    "rule": "events.first_checkin",
     "tiers": [],
     "private": false,
-    "reversible": false,
+    "reversible": true,
     "audience": "everyone",
     "unit": null,
-    "staff_ok": true
+    "staff_ok": false
   },
   {
     "id": "hello.induct",
@@ -698,5 +698,61 @@
     "audience": "volunteer",
     "unit": null,
     "staff_ok": true
+  },
+  {
+    "id": "startup.add",
+    "name": "Has a Startup Now",
+    "track": "Founder journey",
+    "criterion": "Added a first startup",
+    "mode": "auto",
+    "rule": "founder.startup_added",
+    "tiers": [],
+    "private": true,
+    "reversible": false,
+    "audience": "founder",
+    "unit": null,
+    "staff_ok": false
+  },
+  {
+    "id": "articles.page",
+    "name": "Has an Articles Page",
+    "track": "Founder journey",
+    "criterion": "Their startup's articles page has its first live article",
+    "mode": "auto",
+    "rule": "founder.first_live_article",
+    "tiers": [],
+    "private": true,
+    "reversible": false,
+    "audience": "founder",
+    "unit": null,
+    "staff_ok": false
+  },
+  {
+    "id": "security.scan",
+    "name": "Checked the Locks",
+    "track": "Founder journey",
+    "criterion": "First real security check delivered",
+    "mode": "auto",
+    "rule": "founder.security_check_delivered",
+    "tiers": [],
+    "private": true,
+    "reversible": true,
+    "audience": "founder",
+    "unit": null,
+    "staff_ok": false
+  },
+  {
+    "id": "pulse.first",
+    "name": "Dear Investors",
+    "track": "Founder journey",
+    "criterion": "First monthly update shared beyond just me",
+    "mode": "auto",
+    "rule": "founder.pulse_shared",
+    "tiers": [],
+    "private": true,
+    "reversible": false,
+    "audience": "founder",
+    "unit": null,
+    "staff_ok": false
   }
 ]

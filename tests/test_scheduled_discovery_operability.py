@@ -88,15 +88,16 @@ class ScheduledDiscoveryHeartbeatTests(SimpleTestCase):
                     self.assertEqual(update["last_error"], "")
 
     @override_settings(COMMUNITY_CHAT_VOLUNTEER_ATTENDANCE_AUTO_SYNC_ENABLED=False)
-    def test_crm_checkin_bridge_runs_last_and_is_off_by_default(self):
+    def test_crm_checkin_bridge_runs_after_other_runners_and_is_off_by_default(self):
         from core.management.commands import run_scheduled_discovery as scheduler
         from core.scheduling import run_runners, runner_failed
 
         def run_bridge_only(runners):
             names = [name for name, _ in runners]
-            self.assertEqual(names[-1], "volunteer_attendance_from_crm")
+            # The daily badge job (B6) follows the bridge; both stay after every other runner.
+            self.assertEqual(names[-2:], ["volunteer_attendance_from_crm", "volunteer_badges_daily"])
             self.assertGreater(names.index("volunteer_attendance_from_crm"), names.index("crm_luma_guest_sync"))
-            results, failures = run_runners([runners[-1]])
+            results, failures = run_runners([runners[-2]])
             self.assertEqual(failures, [])
             self.assertFalse(runner_failed(results["volunteer_attendance_from_crm"]))
             self.assertEqual(results["volunteer_attendance_from_crm"], {"status": "disabled", "reason": "flag_off"})

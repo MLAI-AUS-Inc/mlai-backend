@@ -481,6 +481,31 @@ memberships), `StaffNotificationSubscription` (an opt-in or mute for the daily
 badge report) and `StaffDigestDelivery` (the report's send ledger). The primary
 portfolio is read-only in Django admin.
 
+**Daily badge job.** The scheduler runner `volunteer_badges_daily`
+(`badges/daily.py:run_badge_daily`) does nothing unless
+`COMMUNITY_CHAT_BADGES_DAILY_ENABLED` is on. From 07:00 Melbourne it gives each
+registered rule one page of at most 500 source rows per tick (one shared
+60-second budget for rules and reversals), with "start of today in Melbourne"
+as the cut-off, then builds the day's `BadgeDigestRun` once every rule has caught
+up, or at the first tick after 10:00 (the report then lists the rules still
+catching up). A rule's first run starts at the beginning of the previous
+Melbourne day; history is the reviewed backfill's job. In shadow mode (the
+default) nothing is written apart from cursors and the report row, and the
+report lists "Would have awarded". A rule writes grants (`source="auto"`, with
+`rule_id` and `rule_version`) only when `COMMUNITY_CHAT_BADGES_AUTO_GRANT_ENABLED`
+is on and its own `live_from` is set; its first live run rewinds to `live_from`.
+Live, reversible rules also revoke engine grants whose condition no longer
+holds. The job returns `disabled`, `not_yet`, `already_ran`, `busy`, `completed`
+or `partial` (rule and row errors are counted by class name) and never raises.
+The first rules are `founder.startup_added` (`startup.add`),
+`founder.first_live_article` (`articles.page`),
+`founder.security_check_delivered` (`security.scan`), `founder.pulse_shared`
+(`pulse.first`), `community.intro_approved` (`hello.intro`) and
+`events.first_checkin` (`hello.attend`). The four founder badges are private and
+use the new Founder journey track (`founders` in the admin report). The report
+holds names, badge ids and account tokens only, never emails; Slack delivery is
+a later step.
+
 **Account merge and erasure.** `cleanup_users` moves the source's grants, tiers
 and proposals to the target. Grants dedupe on badge and tiers on badge and
 threshold: the awarded row with the earliest `awarded_on` keeps the target's

@@ -172,6 +172,29 @@ def _precheck(user, badge_id, source):
     return entry, reason
 
 
+def validate_grant(badge_id, *, tier=None, source, awarded_on, evidence_ref, public_reason, public_url=None,
+                   rule_id=None, rule_version=None, extra=None):
+    """The input and catalogue checks of a grant, with no query and no lock.
+
+    For callers that already ran ``ineligible_ids`` for a whole page (the
+    daily job's shadow mode), so a preview costs no query per row. Returns
+    None when the grant would be accepted, else ``unknown_badge`` or
+    ``inactive_rule``. Raises ``BadgeGrantError`` on invalid input, as
+    ``grant_badge`` would.
+    """
+    _validate(badge_id, source=source, awarded_on=awarded_on, evidence_ref=evidence_ref,
+              public_reason=public_reason, public_url=public_url, rule_id=rule_id,
+              rule_version=rule_version, extra=extra)
+    entry = definition(badge_id)
+    if entry is None:
+        return UNKNOWN_BADGE
+    if source in ("auto", "backfill") and entry["mode"] == "auto" and is_inactive(badge_id):
+        return INACTIVE_RULE
+    if tier is not None and tier_level(badge_id, tier) is None:
+        raise BadgeGrantError("unknown_tier")
+    return None
+
+
 def grant_badge(user, badge_id, *, source, awarded_on, evidence_ref, public_reason,
                 public_url=None, rule_id=None, rule_version=None, recognition=None,
                 proposal_key=None, actor=None, extra=None, dry_run=False) -> GrantResult:

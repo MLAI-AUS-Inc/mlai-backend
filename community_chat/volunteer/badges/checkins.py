@@ -348,6 +348,11 @@ def verified_checkins(user_ids=None, *, until=None):
     return sorted(best.values(), key=lambda item: (item.checked_in_at, item.user_id, str(item.pk)))
 
 
+def crm_history_checkins(user_ids, *, until=None):
+    """Pre-``AUTO_SYNC_FROM`` CRM check-ins of ``user_ids`` (read only, never ingested)."""
+    return _history_rows(set(user_ids), until)
+
+
 def checkin_counts(user_ids, *, until=None):
     """``{user_id: distinct events checked in}`` from both sources (tiers and "is this their first")."""
     return dict(Counter(item.user_id for item in verified_checkins(user_ids, until=until)))
