@@ -312,9 +312,10 @@ def start_prepare(config, *, expected=None, company_id=None, user=None, retry=Fa
 
 
 def _claim_prepare(identifier, now):
+    from .staff_setup_recovery import followable
     with transaction.atomic():
         op = WebsiteConnectionOperation.objects.select_for_update().select_related("connection__organization").filter(
-            Q(state__in=["pending", "running"]) | Q(state="needs_user", receipt__user_action__id__in=["deploy_site","merge_pr","review_draft"]),
+            followable() | Q(state__in=["pending", "running"]) | Q(state="needs_user", receipt__user_action__id__in=["deploy_site","merge_pr","review_draft"]),
             pk=getattr(identifier, "pk", identifier), action="prepare").first()
         if op is None or op.next_attempt_at and op.next_attempt_at > now:
             return None
@@ -1218,6 +1219,9 @@ def _finish_ready(op, *, now):
 def _advance_claimed_prepare(op, *, now, handlers):
     """Advance the original lease inside its saved organization's B1 scope."""
     step = op.receipt.get("current_step") or "verify-access"
+    from . import staff_setup_recovery
+    if staff_setup_recovery.CLAIM in op.receipt:
+        return staff_setup_recovery.follow(op, now=now)
     try:
         context, config, user = _prepare_context(op)
         if op.receipt.get("source_wait_until") and _repin_to_current_source(op, now=now):

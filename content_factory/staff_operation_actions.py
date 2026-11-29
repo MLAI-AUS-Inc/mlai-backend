@@ -50,7 +50,7 @@ from .website_goal import mapping
 
 logger = logging.getLogger(__name__)
 
-OPERATION_ACTIONS = ("restart_prepare", "rescan", "reset_setup", "replay_current_build")
+OPERATION_ACTIONS = ("restart_prepare", "rescan", "reset_setup", "replay_current_build", "resume_setup_run")
 # Requests that would stand in for the founder's setup consent. Always refused.
 CONSENT_ACTIONS = frozenset({"approve_setup", "approve_setup_pr", "merge_setup_pr", "merge_pr", "approve_on_github",
                              "review_setup", "approve_pr"})
@@ -117,8 +117,14 @@ def _refusal(op, action, *, now, reset_cap=False) -> tuple[str, dict]:
     """Why staff may not take ``action`` on ``op`` now ("" when they may), and the founder context."""
     from .stopped_replay import RECEIPT_KEY as REPLAY_KEY, founder_context, reopen_guard
     from .website_prepare_sticky_stop import budget_hold_active, scan_budget_reached
+    if action == "resume_setup_run":
+        from .staff_setup_recovery import eligible
+        reason, _, _, founder = eligible(op)
+        return reason, founder
     if action not in OPERATION_ACTIONS:
         return "unknown_action", {}
+    if mapping(mapping(op.receipt).get("staff_setup_recovery_v1")).get("state") in {"awaiting_confirmation", "unconfirmed", "resumed", "review"}:
+        return "setup_recovery_in_progress", {}
     states = RESCAN_STATES if action == "rescan" else STOPPED_STATES
     if op.state not in states:
         return "not_stopped", {}
@@ -175,7 +181,10 @@ def offered(op, *, now=None) -> dict:
 def operation_summary(op, *, now=None) -> dict:
     """The staff console's view of one preparation: state, offered actions and the audit trail."""
     trail = mapping(op.receipt).get(AUDIT_KEY)
-    return {"id": str(op.pk), "generation": op.generation, **snapshot(op), **offered(op, now=now),
+    from .staff_setup_recovery import target
+    options = offered(op, now=now)
+    return {"id": str(op.pk), "generation": op.generation, **snapshot(op), **options,
+            **({"setupRunId": target(op)} if "resume_setup_run" in options["actions"] else {}),
             "staffActions": [entry for entry in trail if isinstance(entry, dict)][-AUDIT_LIMIT:]
             if isinstance(trail, list) else []}
 
@@ -279,6 +288,9 @@ def _audit(op_pk, entry):
 
 
 def _execute(op, action, *, data, by_user, now, key):
+    if action == "resume_setup_run":
+        from .staff_setup_recovery import execute
+        return execute(op, data=data, by_user=by_user, key=key)
     before = snapshot(op)
     reset_cap = action == "restart_prepare" and data.get("resetAttemptCap") is True
     entry = {"action": action, "at": now.isoformat(), "by_user_id": by_user.pk, "idempotency_key": key,
@@ -345,6 +357,11 @@ def perform_operation_action(organization_id, data, *, by_user):
         raise ValueError("This action is not offered by the staff console.")
     if (action not in OPERATION_ACTIONS and action not in CONSENT_ACTIONS) or not isinstance(data.get("operationId"), str):
         raise ValueError("Choose an operation action and operationId.")
+    if action == "resume_setup_run":
+        from uuid import UUID
+        if (not isinstance(data.get("note"), str) or not isinstance(data.get("runId"), str) or str(UUID(data["runId"])) != data["runId"]
+                or set(data) - {"operationId", "runId", "action", "idempotencyKey", "note"}):
+            raise ValueError("Supply the exact original setup run, a note and an idempotency key.")
     if not str(data.get("note") or "").strip():
         raise ValueError("Say why in a note.")
     if "resetAttemptCap" in data and (action != "restart_prepare" or not isinstance(data["resetAttemptCap"], bool)):
