@@ -63,14 +63,17 @@ PHOTO_CHOICE = "community_chat.memberphotochoice.user"
 def _reviewed_dispositions(user, inventory):
     """Labels this erasure may remove: the account's badge rows and staff report rows.
 
-    Badge rows (grants, tiers, proposals) are allowed only when they are the
-    account's only receipts; any other receipt still needs its own review.
+    Badge rows and structured relay badge evidence are the only permitted
+    receipt types. Other receipts remain protected.
     """
     from .volunteer.badges.accounts import badge_rows
+    from .volunteer.badges.relay_facts import relay_rows
 
     allowed = {STAFF_SUBSCRIPTIONS, STAFF_DELIVERIES, PHOTO_CHOICE, *TEAM_JOINS}
-    if inventory.get(BADGE_RECEIPTS) and inventory[BADGE_RECEIPTS] == badge_rows((user.pk,)).count():
-        allowed.add(BADGE_RECEIPTS)
+    if inventory.get(BADGE_RECEIPTS):
+        reviewed = badge_rows((user.pk,)).count() + relay_rows(user.pk).count()
+        if inventory[BADGE_RECEIPTS] == reviewed:
+            allowed.add(BADGE_RECEIPTS)
     return allowed
 
 
@@ -87,6 +90,8 @@ def _erase_reviewed_rows(user, allowed):
     # Daily badge report rows name members (ids and display names) in their payload.
     scrub_digest_runs(user.pk)
     if BADGE_RECEIPTS in allowed:
+        from .volunteer.badges.relay_facts import reconcile_account_evidence
+        removed += reconcile_account_evidence(user.pk, erase=_delete_reviewed)
         removed += _delete_reviewed(badge_rows((user.pk,)))
     CommitteePortfolioMembership.objects.filter(added_by=user).update(added_by=None)
     CommitteePortfolioMembership.objects.filter(ended_by=user).update(ended_by=None)

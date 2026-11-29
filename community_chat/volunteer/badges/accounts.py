@@ -141,6 +141,8 @@ def merge_badge_rows(source, target):
     counts["references"] = _repoint_references(source.pk, target.pk, renamed)
     counts["digest_runs"] = scrub_digest_runs(source.pk, target_id=target.pk)
     counts["auto_plus"] = merge_auto_plus_rows(source, target)
+    from .relay_facts import reconcile_account_evidence
+    reconcile_account_evidence(source.pk, target_id=target.pk)
     return counts
 
 

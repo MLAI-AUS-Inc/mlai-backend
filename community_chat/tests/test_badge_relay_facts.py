@@ -253,6 +253,57 @@ class RelayFactTests(TestCase):
             self.assertEqual(self.retained("chat.forum"), set())
             self.send("post", 1, second=3*86400)
 
+    def test_erasing_or_merging_public_fact_owners_recomputes_distinct_members(self):
+        from community_chat.deletion_account import BADGE_RECEIPTS, _reviewed_dispositions, finish_account
+        from community_chat import deletion_tasks
+        from community_chat.models import AccountDeletionRequest
+        from community_chat.volunteer.badges.accounts import merge_badge_rows
+        thread = self.send("post", 0)
+        for who in (1, 2, 3):
+            self.send("reply", who, thread)
+        self.assertTrue(self.retained("chat.thread"))
+        merge_badge_rows(self.users[1], self.users[2])
+        self.assertFalse(relay_facts.relay_rows(self.users[1].pk).exists())
+        self.assertEqual(self.retained("chat.thread"), set())
+        self.send("reply", 4, thread)
+        self.assertTrue(self.retained("chat.thread"))
+        target = self.users[3]
+        inventory = {BADGE_RECEIPTS: VolunteerSourceReceipt.objects.filter(actor=target).count()}
+        allowed = _reviewed_dispositions(target, inventory)
+        self.assertIn(BADGE_RECEIPTS, allowed)
+        self.assertNotIn(BADGE_RECEIPTS, _reviewed_dispositions(target, {BADGE_RECEIPTS: inventory[BADGE_RECEIPTS]+1}))
+        CommunityChatDevice.objects.filter(user=target).update(status="revoked", revoked_at=self.now)
+        case = AccountDeletionRequest.objects.create(user=target, scope=AccountDeletionRequest.Scope.ACCOUNT,
+                                                    policy_version="synthetic-relay-test")
+        deletion_tasks.schedule_deletion(case)
+        for subsystem in deletion_tasks.CHAT_TARGETS:
+            task = deletion_tasks.claim_task(case.tasks.get(target=subsystem).pk)
+            self.assertTrue(deletion_tasks.complete_task(task.pk, attempt=task.attempts,
+                                                        verified_counts={"remaining_rows": 0, "verified_targets": 1}))
+        self.assertEqual(finish_account(case.pk)["status"], "ready_for_review")
+        self.assertEqual(finish_account(case.pk, apply=True)["status"], "completed")
+        self.assertFalse(type(target).objects.filter(pk=target.pk).exists())
+        self.assertFalse(relay_facts.relay_rows(target.pk).exists())
+        self.assertEqual(self.retained("chat.thread"), set())
+
+    def test_merged_identity_on_own_startup_can_no_longer_claim_the_pulse_comment(self):
+        from community_chat.volunteer.badges.accounts import merge_badge_rows
+        self.send("pulse_comment", 1, self.root, update_id=self.draft.pk)
+        self.assertEqual(self.retained("chat.pulse"), {self.users[1].pk})
+        merge_badge_rows(self.users[1], self.users[8])
+        self.assertEqual(self.retained("chat.pulse"), set())
+        self.assertFalse(relay_facts.relay_rows(self.users[1].pk).exists())
+
+    def test_moderator_erasure_preserves_late_target_withdrawal(self):
+        from community_chat.deletion_account import BADGE_RECEIPTS, _erase_reviewed_rows
+        subject = identifier("late moderated root")
+        self.send("retract", 7, subject, kind=9005, second=100)
+        self.assertGreater(_erase_reviewed_rows(self.users[7], {BADGE_RECEIPTS}), 0)
+        self.send("forum_post", 0, event=subject, second=10)
+        for i in (1, 2):
+            self.send("forum_comment", i, subject, second=15+i)
+        self.assertEqual(self.retained("chat.forum"), set())
+
     def test_drained_healthy_empty_scopes_count_once_after_digest_and_stale_sources_do_not(self):
         from community_chat.volunteer.models import BadgeDigestRun
         from django.core.cache import cache

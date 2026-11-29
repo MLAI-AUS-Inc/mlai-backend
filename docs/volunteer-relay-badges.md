@@ -26,4 +26,6 @@ After all selected events and dependencies through a relay snapshot have been de
 
 The historical scan dates each threshold by occurrence. The live scan follows changes to qualification rows, so late submissions retain the historical earned date. Reviewed apply and daily issuance recheck pending evidence. Moderation and privacy remove reversible holdings through the existing daily reversal pass. Already vested canvas, workflow and huddle awards retain their generic public criterion. Member projections never include a link to the room or the source message.
 
+Whole-account erasure removes that member's raw and qualified Chat evidence, recomputes affected subjects, and preserves minimal withdrawal watermarks for late arrivals. Account merge combines the canonical actor identities and recounts the distinct people on those subjects. The unrelated volunteer, recognition and financial records keep their existing dispositions.
+
 Run `community_chat.tests.test_badge_relay_facts` for all eight positive paths, a reviewed SHA replay, subsequent daily run, profile projection, canonical human thresholds, delayed events, and privacy withdrawal before and after vesting. Deployment still requires matching collector registration, monitored shadow receipts and the cohort-specific reviewed cutover.

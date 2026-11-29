@@ -76,7 +76,7 @@ def scope_token(room, epoch, *, repo="", update=None, root=""):
 
 
 def permitted_scope_tokens(badge):
-    scopes = public_scopes()
+    scopes = active_public_scopes()
     updates = set()
     if badge == "chat.pulse":
         from startup_updates.models import MonthlyUpdateDraft
@@ -107,12 +107,12 @@ def _scope(body):
     return room, *public_scopes()[room]
 
 
-def _lock_room(room):
+def _lock_room(room, *, community=None):
     # This is the collection cursor for one privacy epoch. Persist it even
     # when the room has no attributable member events yet. It also serializes
     # independent origins/participants racing to qualify the same subject.
     state, _ = BadgeRuleState.objects.select_for_update().get_or_create(
-        community=community_id(), rule_id=f"relay.privacy.{room}",
+        community=community or community_id(), rule_id=f"relay.privacy.{room}",
         defaults={"rule_version": 1, "initialised_at": timezone.now()},
     )
     return state
@@ -252,9 +252,9 @@ def _check(body, room, binding):
     return action, event, subject, signer, actor
 
 
-def _raw(room, epoch):
+def _raw(room, epoch, *, community=None):
     return VolunteerSourceReceipt.objects.filter(
-        community=community_id(), origin=f"{RAW}:{room}", status="recorded", source__channel_id=room,
+        community=community or community_id(), origin=f"{RAW}:{room}", status="recorded", source__channel_id=room,
         source__epoch=epoch.isoformat(),
     )
 
@@ -264,19 +264,20 @@ def _control_id(room, epoch, action, subject, signer=""):
     return "relay.control." + sha256("\n".join(parts).encode()).hexdigest()[:48]
 
 
-def _system_control(raw, source, meta, at):
+def _system_control(raw, source, meta, at, *, community=None):
     """Keep accepted removal/archival signals from unlinked moderators and retired authors.
 
     These terminal events need no beneficiary. The scoped collection watermark
     stores enough to invalidate a target even when it arrives after the removal.
     """
     from types import SimpleNamespace
+    community = community or community_id()
     room, subject = source["channel_id"], source["subject_id"]
     epoch = parse_datetime(source["epoch"])
     action = "channel_archive" if meta["kind"] == 9002 else "retract"
     signer = meta["signer"] if meta["kind"] == 5 else ""
     key = _control_id(room, epoch, action, subject, signer)
-    control, created = BadgeRuleState.objects.get_or_create(community=community_id(), rule_id=key,
+    control, created = BadgeRuleState.objects.get_or_create(community=community, rule_id=key,
         defaults={"initialised_at": timezone.now(), "rule_version": 1, "cursor_at": at})
     if not created:
         at = min(control.cursor_at, at) if action == "channel_archive" else max(control.cursor_at, at)
@@ -284,7 +285,7 @@ def _system_control(raw, source, meta, at):
             control.cursor_at = at
             control.save(update_fields=("cursor_at", "updated_at"))
     if action == "channel_archive":
-        _refresh(raw, SimpleNamespace(kind=action, source=source))
+        _refresh(raw, SimpleNamespace(kind=action, source=source, community=community))
     else:
         _retract(raw, subject, at, signer)
     return "recorded"
@@ -373,14 +374,14 @@ def _discussed(rows, root_kind, reply_kind, needed):
     return {root["actor_id"]: first[-1]} if len(first) == needed else {}
 
 
-def _channel(raw, source):
+def _channel(raw, source, community):
     root = _first(raw.filter(kind="channel_create"))
     if not root:
         return {}
     start, owner = root["occurred_at"], root["actor_id"]
     end = start + timedelta(days=30)
     archive_id = _control_id(source["channel_id"], parse_datetime(source["epoch"]), "channel_archive", source["channel_id"])
-    if BadgeRuleState.objects.filter(community=community_id(), rule_id=archive_id, cursor_at__lte=end).exists():
+    if BadgeRuleState.objects.filter(community=community, rule_id=archive_id, cursor_at__lte=end).exists():
         return {}
     if raw.filter(kind="channel_archive", occurred_at__gte=start, occurred_at__lte=end).exists():
         return {}
@@ -429,10 +430,10 @@ def _huddle(rows):
     return hits
 
 
-def _qualifications(raw, badge, scope, source):
+def _qualifications(raw, badge, scope, source, community):
     rows = raw.filter(source__subject_id=scope)
     if badge == "chat.channel":
-        return _channel(raw, source)
+        return _channel(raw, source, community)
     if badge == "chat.huddle":
         return _huddle(rows)
     if badge == "chat.thread":
@@ -489,8 +490,8 @@ def _refresh(raw, fact):
         coordinate = source.get("repo_coordinate", "") if name == "repo" else ""
         identity = "\n".join((badge, room, source["epoch"], scope, coordinate))
         prefix = f"relay-qual:{sha256(identity.encode()).hexdigest()}:"
-        awarded = _qualifications(raw, badge, scope, source)
-        previous = VolunteerSourceReceipt.objects.filter(community=community_id(), source_key__startswith=prefix)
+        awarded = _qualifications(raw, badge, scope, source, fact.community)
+        previous = VolunteerSourceReceipt.objects.filter(community=fact.community, source_key__startswith=prefix)
         previous.filter(status="recorded").exclude(actor_id__in=awarded).update(status="withdrawn", updated_at=timezone.now())
         evidence = {"channel_id": room, "epoch": source["epoch"]}
         if name == "repo":
@@ -501,8 +502,76 @@ def _refresh(raw, fact):
             update=evidence.get("update_id"), root=evidence.get("root", ""))
         for member, when in awarded.items():
             row, new = VolunteerSourceReceipt.objects.get_or_create(
-                community=community_id(), source_key=f"{prefix}{member}", defaults=dict(actor_id=member,
+                community=fact.community, source_key=f"{prefix}{member}", defaults=dict(actor_id=member,
                     origin=QUALIFIED, kind=badge, occurred_at=when, status="recorded", source=evidence))
             if not new and (row.status != "recorded" or row.occurred_at != when):
                 row.occurred_at, row.status = when, "recorded"
                 row.save(update_fields=("occurred_at", "status", "updated_at"))
+
+
+
+def relay_rows(user_id):
+    """Only the new structured badge facts/qualifications owned by this account."""
+    return VolunteerSourceReceipt.objects.filter(
+        Q(origin__startswith=f"{RAW}:", kind__in=KINDS) | Q(origin=QUALIFIED, kind__startswith="chat."),
+        actor_id=user_id,
+    )
+
+
+def reconcile_account_evidence(source_id, *, target_id=None, erase=None):
+    """Merge device aliases or erase a member, then recalculate affected subjects.
+
+    Erasure uses the owning account service's reviewed collector for each bounded
+    batch. A removed moderator's withdrawal must still invalidate late evidence.
+    """
+    rows = relay_rows(source_id)
+    removed = 0
+    facts = rows.exclude(origin=QUALIFIED)
+    # Acquire each room lock in a common order. Moved/erased facts drop out
+    # of the source queryset, so every loop advances without an offset.
+    rooms = facts.order_by("community", "origin").values_list("community", "origin").distinct()
+    for community, origin in rooms.iterator(chunk_size=200):
+        room = origin.removeprefix(f"{RAW}:")
+        privacy = _lock_room(room, community=community)
+        records = facts.filter(community=community, origin=origin)
+        while batch := list(records.order_by("pk")[:200]):
+            if target_id is None:
+                for row in batch:
+                    if row.kind in ("retract", "channel_archive") and row.status == "recorded":
+                        epoch = parse_datetime(row.source["epoch"])
+                        raw = _raw(room, epoch, community=community)
+                        _system_control(raw, row.source, row.metadata, row.occurred_at, community=community)
+                removed += erase(batch)
+            else:
+                as_target = records.filter(pk__in=[row.pk for row in batch])
+                no_longer_outside = [row.pk for row in batch if row.kind == "pulse_comment" and
+                                     row.status == "recorded" and not _outside_startup(
+                                         row.source["update_id"], target_id, row.occurred_at)]
+                as_target.filter(pk__in=no_longer_outside).update(status="ineligible")
+                as_target.update(actor_id=target_id)
+            changed = {}
+            for row in batch:
+                subject = row.source["event_id"] if row.kind == "pulse_comment" else row.source["subject_id"]
+                changed[(row.source["epoch"], row.kind, subject, row.source.get("repo_coordinate"))] = row
+            for (period, _, _, _), row in changed.items():
+                epoch = parse_datetime(period)
+                if privacy.cursor_at is None or privacy.cursor_at < epoch:
+                    _refresh(_raw(room, epoch, community=community), row)
+
+    # Finalize evidence only after the last source fact has been moved/erased.
+    # Retain old evidence references on a merge. A collision remains audit-only.
+    qualified = rows.filter(origin=QUALIFIED)
+    while batch := list(qualified.order_by("pk")[:200]):
+        if target_id is None:
+            removed += erase(batch)
+            continue
+        for row in batch:
+            prefix = row.source_key.rsplit(":", 1)[0]
+            canonical = f"{prefix}:{target_id}"
+            if not prefix.startswith("relay-qual:") or VolunteerSourceReceipt.objects.filter(
+                    community=row.community, source_key=canonical).exists():
+                canonical = f"relay-qual-merged:{row.pk}"
+                row.status = "withdrawn"
+            row.actor_id, row.source_key = target_id, canonical
+            row.save(update_fields=("actor", "source_key", "status", "updated_at"))
+    return removed
