@@ -304,6 +304,11 @@ class VolunteerSourceReceipt(ScopedRecord):
                 fields=("community", "kind", "status"), name="vol_source_processing_idx"
             ),
             models.Index(fields=("actor", "occurred_at"), name="vol_source_actor_idx"),
+            # The badge digest's "awarded yesterday" read and the reversal pass.
+            models.Index(
+                fields=("community", "origin", "kind", "status", "occurred_at"),
+                name="vol_badge_scan_idx",
+            ),
         ]
 
 
@@ -398,3 +403,47 @@ class ChatIntroWelcome(models.Model):
     last_error = models.CharField(max_length=120, blank=True, default="")
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+
+class BadgeRuleState(ScopedRecord):
+    """Cursor and health of one badge rule (one row per rule per community).
+
+    ``(cursor_at, cursor_pk)`` is the last processed source row, on the time the
+    rule's condition became true. ``cursor_pk`` is the source pk as a string,
+    converted back with the rule's ``pk_field.to_python()`` so integer and UUID
+    pks compare as their own type; ``None`` means "from the start of
+    ``cursor_at``". ``live_from`` is set only by the reviewed backfill apply;
+    while it is null the rule stays in shadow mode.
+    """
+
+    rule_id = models.CharField(max_length=64)
+    rule_version = models.PositiveIntegerField()
+    cursor_at = models.DateTimeField(null=True)
+    cursor_pk = models.CharField(max_length=64, null=True, blank=True)
+    cursor_mode = models.CharField(max_length=10, default="shadow")
+    live_from = models.DateTimeField(null=True)
+    initialised_at = models.DateTimeField()
+    last_run_at = models.DateTimeField(null=True)
+    last_hit_at = models.DateTimeField(null=True)
+    last_error_code = models.CharField(max_length=64, blank=True)
+    reversal_cursor_pk = models.CharField(max_length=64, blank=True)
+    state_scan_pk = models.CharField(max_length=64, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("community", "rule_id"), name="badge_rule_state_unique")
+        ]
+
+
+class BadgeDigestRun(ScopedRecord):
+    """One built daily badge report per Melbourne date (ids and names only, bounded)."""
+
+    local_date = models.DateField()
+    mode = models.CharField(max_length=10)
+    payload = models.JSONField()
+    complete = models.BooleanField(default=False)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("community", "local_date"), name="badge_digest_run_unique")
+        ]

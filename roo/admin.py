@@ -19,7 +19,9 @@ class PointsAdminAdmin(admin.ModelAdmin):
     list_select_related = ('user',)
     list_filter = ('role', 'portfolio', 'is_active')
     search_fields = ('slack_user_id', 'user__email', 'user__first_name', 'user__last_name')
-    readonly_fields = ('created_at',)
+    # The primary portfolio must stay one of the person's active portfolio
+    # memberships, so it is edited in MLAI Chat's Users and teams, not here.
+    readonly_fields = ('created_at', 'portfolio')
 
     def admin_name(self, obj):
         if obj.user:

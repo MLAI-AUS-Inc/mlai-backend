@@ -426,6 +426,17 @@ after publication, such as `seen_at`. Reviewed counts attach only to reviewed
 import grants. The engine's switches (`COMMUNITY_CHAT_BADGES_*_ENABLED`) are
 all off by default.
 
+Migration `community_chat/0023_badge_engine` adds `BadgeRuleState` (one cursor
+row per rule; a rule stays in shadow mode until a reviewed backfill sets its
+`live_from`), `BadgeDigestRun` (one built daily report per Melbourne date) and
+the `vol_badge_scan_idx` receipt index. Migration `roo/0051_committee_portfolios`
+adds the Community, Partnerships, Governance and Finance portfolios,
+`CommitteePortfolioMembership` (several portfolios per person; it is backfilled
+from each active Points Admin's primary portfolio, which stays one of the active
+memberships), `StaffNotificationSubscription` (an opt-in or mute for the daily
+badge report) and `StaffDigestDelivery` (the report's send ledger). The primary
+portfolio is read-only in Django admin.
+
 ## Admin Member progress
 
 `GET /api/v1/community-chat/admin/member-progress/` reads the current cohort of

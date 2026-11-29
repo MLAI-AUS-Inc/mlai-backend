@@ -107,8 +107,10 @@ class RuleTests(SimpleTestCase):
                 admin_team._clean_role(bad)
         self.assertEqual(admin_team._clean_team("tech"), "tech")
         self.assertIsNone(admin_team._clean_team(""))
+        for added in ("community", "partnerships", "governance", "finance"):
+            self.assertEqual(admin_team._clean_team(added), added)
         with self.assertRaises(admin_team.TeamError):
-            admin_team._clean_team("finance")
+            admin_team._clean_team("catering")
 
     def test_member_shape_for_a_committee_member(self):
         member = admin_team._member(row(account=user(2), portfolio="tech"), user(2), user(1))
