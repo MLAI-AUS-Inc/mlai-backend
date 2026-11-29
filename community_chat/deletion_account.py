@@ -39,7 +39,50 @@ OWNED_CASCADES = {
     "community_chat.communitychatemailcodechallenge": {"community_chat.communitychatemailcodedelivery"},
 }
 AUTH_EMAIL_LOG_KEYS = ("chat_sign_in_code", "magic_link", "password_reset")
-UNLINK_ONLY = {"community_chat.accountdeletionrequest.user"}
+UNLINK_ONLY = {
+    "community_chat.accountdeletionrequest.user",
+    # Staff report bookkeeping that names the account as an editor. Nulled
+    # explicitly before the account row is deleted.
+    "roo.committeeportfoliomembership.added_by",
+    "roo.committeeportfoliomembership.ended_by",
+    "roo.staffnotificationsubscription.updated_by",
+}
+# Reviewed dispositions: rows the account owns that erasure deletes outright.
+BADGE_RECEIPTS = "community_chat.volunteersourcereceipt.actor"
+STAFF_SUBSCRIPTIONS = "roo.staffnotificationsubscription.user"
+STAFF_DELIVERIES = "roo.staffdigestdelivery.recipient"
+
+
+def _reviewed_dispositions(user, inventory):
+    """Labels this erasure may remove: the account's badge rows and staff report rows.
+
+    Badge rows (grants, tiers, proposals) are allowed only when they are the
+    account's only receipts; any other receipt still needs its own review.
+    """
+    from .volunteer.badges.accounts import badge_rows
+
+    allowed = {STAFF_SUBSCRIPTIONS, STAFF_DELIVERIES}
+    if inventory.get(BADGE_RECEIPTS) and inventory[BADGE_RECEIPTS] == badge_rows((user.pk,)).count():
+        allowed.add(BADGE_RECEIPTS)
+    return allowed
+
+
+def _erase_reviewed_rows(user, allowed):
+    """Delete the account's badge and staff report rows; null editor references."""
+    from roo.models import CommitteePortfolioMembership, StaffDigestDelivery, StaffNotificationSubscription
+
+    from .volunteer.badges.accounts import badge_rows, unlink_badge_references
+
+    removed = 0
+    unlink_badge_references(user.pk)
+    if BADGE_RECEIPTS in allowed:
+        removed += _delete_reviewed(badge_rows((user.pk,)))
+    CommitteePortfolioMembership.objects.filter(added_by=user).update(added_by=None)
+    CommitteePortfolioMembership.objects.filter(ended_by=user).update(ended_by=None)
+    StaffNotificationSubscription.objects.filter(updated_by=user).update(updated_by=None)
+    removed += _delete_reviewed(StaffNotificationSubscription.objects.filter(user=user))
+    removed += _delete_reviewed(StaffDigestDelivery.objects.filter(recipient=user))
+    return removed
 
 
 class AccountErasureBlocked(ValueError):
@@ -124,6 +167,8 @@ def finish_account(request_id, *, apply=False):
 
     inventory = related_record_counts(user.pk)
     allowed = {f"{model._meta.label_lower}.user" for model in PROTECTED_IDENTITY} | UNLINK_ONLY
+    reviewed = _reviewed_dispositions(user, inventory)
+    allowed |= reviewed
     own_revocation = "community_chat.communitychatdevice.revoked_by"
     if not CommunityChatDevice.objects.filter(revoked_by=user).exclude(user=user).exists():
         allowed.add(own_revocation)
@@ -167,6 +212,7 @@ def finish_account(request_id, *, apply=False):
     CommunityChatDevice.objects.filter(user=user, revoked_by=user).update(revoked_by=None)
     for model in PROTECTED_IDENTITY:
         removed += _delete_reviewed(model.objects.filter(user=user))
+    removed += _erase_reviewed_rows(user, reviewed)
     user_id = user.pk
     auth_logs.update(to_email="", user_id=None)
     removed += _delete_reviewed([user])

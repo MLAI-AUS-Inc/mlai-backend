@@ -15,6 +15,7 @@ from community_chat.models import (
     CommunityChatInviteAudit,
     DeviceBindingStatus,
 )
+from community_chat.volunteer.models import VolunteerMemberState, VolunteerSourceReceipt
 from core.models import PasswordResetChallenge, PasswordResetEmailDelivery, UserEmailAlias
 from system_email.models import SystemEmail
 
@@ -109,3 +110,84 @@ class AccountErasureTests(TestCase):
         self.case.refresh_from_db()
         self.assertIsNone(self.case.completed_at)
         self.assertEqual(self.case.user_id, self.user.pk)
+
+
+class BadgeAndStaffRowErasureTests(TestCase):
+    """Badge rows and the staff report rows have a reviewed disposition (spec 2.5)."""
+
+    COMMUNITY = "badge-erasure-tests"
+
+    def setUp(self):
+        self.user = get_user_model().objects.create_user(email="delete-badges@example.test")
+        self.other = get_user_model().objects.create_user(email="keep-badges@example.test")
+        self.case = AccountDeletionRequest.objects.create(
+            user=self.user, scope=AccountDeletionRequest.Scope.ACCOUNT, policy_version="fixture",
+        )
+        deletion_tasks.schedule_deletion(self.case)
+        for target in deletion_tasks.CHAT_TARGETS:
+            task = deletion_tasks.claim_task(self.case.tasks.get(target=target).pk)
+            deletion_tasks.complete_task(task.pk, attempt=task.attempts,
+                                         verified_counts={"remaining_rows": 0, "verified_targets": 1})
+
+    def row(self, user, key, kind, status="awarded", **metadata):
+        return VolunteerSourceReceipt.objects.create(
+            community=self.COMMUNITY, actor=user, source_key=key, origin="volunteer_badges", kind=kind,
+            status=status, metadata=metadata, occurred_at=timezone.now(),
+        )
+
+    def test_badge_and_staff_report_rows_no_longer_block_erasure(self):
+        from roo.models import (
+            CommitteePortfolioMembership, PointsAdmin, StaffDigestDelivery, StaffNotificationSubscription,
+        )
+
+        uid = self.user.pk
+        self.row(self.user, f"volunteer-badge:{uid}:event.crew", "badge_grant", badge_id="event.crew")
+        self.row(self.user, f"volunteer-badge-tier:{uid}:event.crew:5", "badge_tier", badge_id="event.crew", threshold=5)
+        self.row(self.user, f"volunteer-badge-proposal:{uid}:event.lead:1", "badge_proposal", status="skipped")
+        nominated = self.row(self.other, f"volunteer-badge:{self.other.pk}:build.qa", "badge_grant",
+                             nominated_by=uid, approved_by=uid, badge_id="build.qa")
+        StaffNotificationSubscription.objects.create(user=self.user, notification="badge_digest", source="opt_in")
+        edited = StaffNotificationSubscription.objects.create(
+            user=self.other, notification="badge_digest", source="opt_in", updated_by=self.user,
+        )
+        StaffDigestDelivery.objects.create(
+            recipient=self.user, notification="badge_digest", local_date=timezone.localdate(),
+            idempotency_key=f"staff-digest:badges:{uid}:fixture",
+        )
+        admin = PointsAdmin.objects.create(slack_user_id="UKEEPBADGE", user=self.other)
+        membership = CommitteePortfolioMembership.objects.create(
+            points_admin=admin, portfolio="community", added_by=self.user, ended_by=self.user, ended_at=timezone.now(),
+        )
+
+        self.assertEqual(finish_account(self.case.pk)["status"], "ready_for_review")
+        self.assertEqual(finish_account(self.case.pk, apply=True)["status"], "completed")
+
+        self.assertFalse(get_user_model().objects.filter(pk=uid).exists())
+        self.assertFalse(VolunteerSourceReceipt.objects.filter(actor_id=uid).exists())
+        self.assertFalse(StaffNotificationSubscription.objects.filter(user_id=uid).exists())
+        self.assertFalse(StaffDigestDelivery.objects.exists())
+        nominated.refresh_from_db()
+        edited.refresh_from_db()
+        membership.refresh_from_db()
+        self.assertEqual((nominated.metadata["nominated_by"], nominated.metadata["approved_by"]), (None, None))
+        self.assertIsNone(edited.updated_by_id)
+        self.assertEqual((membership.added_by_id, membership.ended_by_id), (None, None))
+
+    def test_volunteer_state_is_still_refused_with_the_same_blockers(self):
+        VolunteerMemberState.objects.create(community=self.COMMUNITY, user=self.user, historical_ledger_cutoff=0)
+        with self.assertRaises(AccountErasureBlocked) as without_badges:
+            finish_account(self.case.pk)
+        self.row(self.user, f"volunteer-badge:{self.user.pk}:event.crew", "badge_grant", badge_id="event.crew")
+        with self.assertRaises(AccountErasureBlocked) as with_badges:
+            finish_account(self.case.pk, apply=True)
+        self.assertEqual(without_badges.exception.dependencies, ("community_chat.volunteermemberstate.user",))
+        self.assertEqual(with_badges.exception.dependencies, without_badges.exception.dependencies)
+        self.assertTrue(VolunteerSourceReceipt.objects.filter(actor=self.user).exists())
+
+    def test_other_receipts_still_need_their_own_review(self):
+        self.row(self.user, f"volunteer-badge:{self.user.pk}:event.crew", "badge_grant", badge_id="event.crew")
+        self.row(self.user, f"volunteer-profile:{self.user.pk}", "profile_publication", status="published")
+        with self.assertRaises(AccountErasureBlocked) as blocked:
+            finish_account(self.case.pk, apply=True)
+        self.assertEqual(blocked.exception.dependencies, ("community_chat.volunteersourcereceipt.actor",))
+        self.assertEqual(VolunteerSourceReceipt.objects.filter(actor=self.user).count(), 2)

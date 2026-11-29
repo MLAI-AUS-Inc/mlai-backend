@@ -444,6 +444,22 @@ memberships), `StaffNotificationSubscription` (an opt-in or mute for the daily
 badge report) and `StaffDigestDelivery` (the report's send ledger). The primary
 portfolio is read-only in Django admin.
 
+**Account merge and erasure.** `cleanup_users` moves the source's grants, tiers
+and proposals to the target. Grants dedupe on badge and tiers on badge and
+threshold: the awarded row with the earliest `awarded_on` keeps the target's
+key, and the other is kept revoked with `revoked_reason="account_merge"` under a
+`volunteer-badge-merged:` key. Proposals are renumbered after the target's, and
+an open duplicate is closed as `skipped`. `nominated_by`, `approved_by` and
+`revoked_by` in other badge rows point at the target. Portfolio memberships move
+with a moved Points Admin row; when the target already has one, the source's
+active portfolios are copied to it, ended on the source, and the source row is
+kept unlinked and inactive. Report subscriptions move unless the target has its
+own, editor references are repointed, and report deliveries are dropped. Account
+erasure deletes the account's badge rows (only when they are its only receipts),
+report subscriptions and deliveries, and nulls the editor references. Profile
+publications, reviewed counts and volunteer state still block both paths until
+they get their own reviewed disposition.
+
 ## Admin Member progress
 
 `GET /api/v1/community-chat/admin/member-progress/` reads the current cohort of

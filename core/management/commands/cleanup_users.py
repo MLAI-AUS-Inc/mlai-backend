@@ -2,6 +2,7 @@ import logging
 import time
 from django.core.management.base import BaseCommand, CommandError
 from django.db import OperationalError, transaction
+from django.utils import timezone
 from core.models import User
 from core.actor_ids import actor_ids_for_user
 from core.slack_founder_links import (
@@ -381,6 +382,60 @@ class Command(BaseCommand):
                 f"({', '.join(references)}); manual support is required."
             )
 
+    def merge_portfolio_memberships(self, source, target):
+        """End the source's active portfolios and open the same ones on the target.
+
+        Memberships are history and are never deleted, so a source row that
+        has any is kept, unlinked and inactive, instead of being deleted.
+        Returns the pks of the source rows kept.
+        """
+        from roo.models import CommitteePortfolioMembership
+
+        target_admin = (
+            PointsAdmin.objects.select_for_update().filter(user=target)
+            .order_by('-is_active', 'pk').first()
+        )
+        sources = list(PointsAdmin.objects.select_for_update().filter(user=source).order_by('pk'))
+        memberships = CommitteePortfolioMembership.objects.select_for_update().filter(points_admin__in=sources)
+        active_on_target = set(
+            CommitteePortfolioMembership.objects.filter(
+                points_admin=target_admin, ended_at__isnull=True,
+            ).values_list('portfolio', flat=True)
+        )
+        now = timezone.now()
+        for membership in memberships.filter(ended_at__isnull=True).order_by('pk'):
+            if membership.portfolio not in active_on_target:
+                CommitteePortfolioMembership.objects.create(
+                    points_admin=target_admin, portfolio=membership.portfolio,
+                    is_lead=membership.is_lead, added_by=None,
+                )
+                active_on_target.add(membership.portfolio)
+            membership.ended_at = now
+            membership.ended_by = None
+            membership.save(update_fields=['ended_at', 'ended_by'])
+        kept = set(memberships.values_list('points_admin_id', flat=True))
+        if kept:
+            PointsAdmin.objects.filter(pk__in=kept).update(user=None, is_active=False, portfolio=None)
+            self.stdout.write(f"  ended portfolios on {len(kept)} source admin rows and kept them unlinked")
+        return kept
+
+    def merge_staff_notifications(self, source, target):
+        """Move report subscriptions, repoint their editors, drop the send ledger."""
+        from roo.models import (
+            CommitteePortfolioMembership, StaffDigestDelivery, StaffNotificationSubscription,
+        )
+
+        CommitteePortfolioMembership.objects.filter(added_by=source).update(added_by=target)
+        CommitteePortfolioMembership.objects.filter(ended_by=source).update(ended_by=target)
+        subscriptions = StaffNotificationSubscription.objects.select_for_update()
+        taken = set(subscriptions.filter(user=target).values_list('notification', flat=True))
+        subscriptions.filter(user=source, notification__in=taken).delete()
+        moved = subscriptions.filter(user=source).update(user=target)
+        StaffNotificationSubscription.objects.filter(updated_by=source).update(updated_by=target)
+        # Deliveries are a send ledger, not history.
+        dropped, _ = StaffDigestDelivery.objects.filter(recipient=source).delete()
+        self.stdout.write(f"  moved {moved} notification subscriptions, dropped {dropped} report deliveries")
+
     @transaction.atomic
     def merge_users(self, source, target):
         """
@@ -505,20 +560,33 @@ class Command(BaseCommand):
         count = RewardRedemption.objects.filter(user=source).update(user=target)
         self.stdout.write(f"  moved {count} RewardRedemptions")
         
-        # 6. Points Admin
+        # 6. Points Admin. Portfolio memberships hang off the PointsAdmin
+        # row, so a moved row keeps them. When the target already has a row,
+        # copy the source's active portfolios to it and end them on the source.
         if PointsAdmin.objects.filter(user=source).exists():
             if not PointsAdmin.objects.filter(user=target).exists():
                 PointsAdmin.objects.filter(user=source).update(user=target)
                 self.stdout.write("  moved PointsAdmin role")
             else:
                 self.stdout.write("  Target is already PointsAdmin, deleting source admin role")
-                PointsAdmin.objects.filter(user=source).delete()
+                retired = self.merge_portfolio_memberships(source, target)
+                PointsAdmin.objects.filter(user=source).exclude(pk__in=retired).delete()
         
         # 7. Boost posts
         count = BoostPostAdmission.objects.filter(user=source).update(user=target)
         self.stdout.write(f"  moved {count} BoostPostAdmissions")
 
-        # 8. Delete Source. Fail closed if any relation was not deliberately
+        # 8. Badge rows and the staff notification rows.
+        from community_chat.volunteer.badges.accounts import merge_badge_rows
+
+        badges = merge_badge_rows(source, target)
+        self.stdout.write(
+            f"  moved {badges['moved']} badge rows ({badges['deduplicated']} duplicates kept as revoked), "
+            f"{badges['proposals']} badge proposals"
+        )
+        self.merge_staff_notifications(source, target)
+
+        # 9. Delete Source. Fail closed if any relation was not deliberately
         # transferred or reconciled above. The surrounding atomic transaction
         # rolls back all earlier mutations, including Slack identity and
         # balance changes, when this guard fires.
