@@ -58,6 +58,7 @@ from mentoring.instant_booking import process_due_bookings
 from community_chat.intro_welcome import run_chat_intro_welcome_sweep
 from community_chat.volunteer.badges.checkins import run_crm_checkin_bridge
 from community_chat.volunteer.badges.daily import run_badge_daily
+from community_chat.volunteer.badges.slack_public_sync import tick as run_slack_public_badges
 from community_chat.volunteer.badges.delivery import run_badge_digest_delivery
 from mentoring.calendar_sync import sync_due_sessions
 from mentoring.feedback import run_scheduler as run_mentor_feedback_scheduler
@@ -266,6 +267,7 @@ class Command(BaseCommand):
             # the day's badge report. Off unless COMMUNITY_CHAT_BADGES_DAILY_ENABLED;
             # writes grants only with ..._AUTO_GRANT_ENABLED and a rule's own
             # live_from (shadow otherwise). Never raises; kept last.
+            ("volunteer_badges_slack_rooms", run_slack_public_badges),
             ("volunteer_badges_daily", run_badge_daily),
             # Sends the day's badge report as one Public Roo DM per recipient
             # (rows queued by the daily job above). Off unless

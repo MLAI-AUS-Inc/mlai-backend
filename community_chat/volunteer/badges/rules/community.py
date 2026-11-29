@@ -214,6 +214,21 @@ def public_relay_posts():
             .filter(~Exists(authored), ~Exists(moderated)))
 
 
+def public_activity_posts():
+    """Dated public member activity from the current native and Slack collection epochs."""
+    from .. import relay_facts, slack_facts
+    from .chat import either_provider
+
+    return either_provider(relay_facts.public_room_posts(), slack_facts.slack_public_posts())
+
+
+def public_activity_enabled():
+    from ..slack_facts import enabled
+    from .chat import native_configured
+
+    return native_configured() or enabled()
+
+
 class MemberAnniversary(Rule):
     """``member.anniversary`` (state rule): each year since the member first took part, while still active.
 
@@ -225,7 +240,7 @@ class MemberAnniversary(Rule):
     """
 
     id = "community.member_anniversary"
-    version = 2
+    version = 3
     badge_ids = ("member.anniversary",)
     kind = "state"
 
@@ -233,6 +248,11 @@ class MemberAnniversary(Rule):
         from django.contrib.auth import get_user_model
 
         return get_user_model()
+
+    def shadow_source_status(self, until):
+        from .chat import public_feed_status
+
+        return public_feed_status("community.regular", until, legacy=True)
 
     def _anchors(self, user_ids, until):
         from django.db.models import Min
@@ -281,6 +301,8 @@ class MemberAnniversary(Rule):
             (VolunteerAttendance.objects.filter(community=_scope()), "user_id", "checked_in_at"),
             (CommunityChatDevice.objects.filter(status="verified"), "user_id", "verified_at"),
         )
+        if public_activity_enabled():
+            reads += ((public_activity_posts(), "actor_id", "occurred_at"),)
         for query, user_field, ts in reads:
             dates = (query.filter(**{f"{user_field}__in": list(windows), f"{ts}__gte": since, f"{ts}__lt": until})
                      .annotate(activity_day=TruncDate(ts, tzinfo=MELBOURNE)).order_by()
@@ -342,7 +364,7 @@ class ChatDays(CountRule):
     """Distinct public, human message days. Cursor on capture; award on the source day."""
 
     id = "community.chat_days"
-    version = 2
+    version = 3
     tiered_badge = "community.regular"
 
     def _slack(self):
@@ -391,15 +413,64 @@ class ChatDays(CountRule):
     def sources(self):
         from integrations.models import CommunityBridgeMessageLink
 
-        return (
+        sources = (
             Source("integrations.communitybridgemessagelink", lambda: CommunityBridgeMessageLink, self._slack,
                    ts="captured", user="member", extra=("source_message_id",)),
             Source("volunteer.sourcereceipt", _receipt_model, public_relay_posts, ts="occurred_at", user="actor_id"),
         )
+        if public_activity_enabled():
+            sources += (Source("public.post", _receipt_model, public_activity_posts, ts="updated_at",
+                               user="actor_id", extra=("occurred_at",)),)
+        return sources
 
-    def scan(self, *, after, until, limit):
+    def shadow_source_status(self, until):
+        from .chat import public_feed_status
+
+        return public_feed_status(self.tiered_badge, until, legacy=True)
+
+    @staticmethod
+    def _occurrence(source, row):
         from crm.engagement_sources import slack_message_time
 
+        if "source_message_id" in row:
+            return slack_message_time(row["source_message_id"])
+        return row.get("occurred_at", row[source.ts])
+
+    @staticmethod
+    def _remember(days, source, row, at, top):
+        day = local_date(at)
+        fact = (at, f"{source.tag}:{row['pk']}")
+        if day in days:
+            days[day] = min(days[day], fact)
+        elif len(days) < top:
+            days[day] = fact
+        elif day < max(days):
+            del days[max(days)]
+            days[day] = fact
+
+    def stale_qualifications(self, items):
+        """Recheck the reviewed threshold and earned date against still-public activity."""
+        days = {member: {} for member, *_ in items}
+        top = self.top()
+        for source in self.sources():
+            query = source.query().filter(**{f"{source.user}__in": days})
+            for row in keyset_values(query, (source.user, source.ts, *source.extra)):
+                at = self._occurrence(source, row)
+                if at is not None:
+                    self._remember(days[row[source.user]], source, row, at, top)
+        stale = set()
+        thresholds = {tier for _, _, tier in self.targets()}
+        for member, badge, tier, ref, earned in items:
+            ordered = sorted(days[member].values())
+            if tier not in thresholds or len(ordered) < tier:
+                stale.add((member, badge, tier))
+                continue
+            at, current_ref = ordered[tier - 1]
+            if local_date(at) != earned or current_ref != ref:
+                stale.add((member, badge, tier))
+        return stale
+
+    def scan(self, *, after, until, limit):
         rows, cursor, more = self.page_rows(after=after, until=until, limit=limit)
         if not rows:
             return [], cursor, more
@@ -421,7 +492,7 @@ class ChatDays(CountRule):
                 key = (row[source.ts], source.tag, row["pk"])
                 if key > last:
                     continue
-                at = slack_message_time(row["source_message_id"]) if source.extra else row[source.ts]
+                at = self._occurrence(source, row)
                 if at is None or at >= until:
                     continue
                 user = row[source.user]
@@ -429,15 +500,7 @@ class ChatDays(CountRule):
                 if after is not None and (key[0] < after[0] or previous is not None and key <= previous):
                     if len(before[user]) < top:
                         before[user].add(day)
-                earned = days[user]
-                fact = (at, f"{source.tag}:{row['pk']}")
-                if day in earned:
-                    earned[day] = min(earned[day], fact)
-                elif len(earned) < top:
-                    earned[day] = fact
-                elif day < max(earned):
-                    del earned[max(earned)]
-                    earned[day] = fact
+                self._remember(days[user], source, row, at, top)
         hits = []
         for user in sorted(users):
             ordered = sorted(days[user].values())

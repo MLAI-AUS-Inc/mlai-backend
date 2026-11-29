@@ -3,14 +3,42 @@
 from datetime import timedelta
 from uuid import UUID
 
-from ..relay_facts import QUALIFIED, permitted_scope_tokens, shadow_feed_status
-from ...access import community_id
+from django.conf import settings
+from django.db.models import Q
+
+from .. import relay_facts, slack_facts
 from ...models import VolunteerSourceReceipt
 from .base import Hit, Reversal, Source, SourceRule, keyset, local_date, page, reason_for
 
 
+def native_configured():
+    return bool(settings.COMMUNITY_CHAT_BADGE_RELAY_CHANNELS or settings.COMMUNITY_CHAT_BADGE_RELAY_DISCOVERY_FROM)
+
+
+def public_feed_status(badge, until, *, legacy=False):
+    """A shadow day requires every participating provider to cover the reporting day."""
+    statuses = []
+    if native_configured():
+        statuses.append(relay_facts.shadow_feed_status(badge, until))
+    slack = slack_facts.slack_feed_status(badge, until)
+    if slack != "disabled":
+        statuses.append(slack)
+    if not statuses:
+        return "ready" if legacy else "unconfigured"
+    if all(status == "ready" for status in statuses):
+        return "ready"
+    return "waiting" if "waiting" in statuses or "ready" in statuses else "unconfigured"
+
+
+def either_provider(native, slack):
+    """Keep a lockable source receipt queryset across separately filtered providers."""
+    return VolunteerSourceReceipt.objects.filter(
+        Q(pk__in=native.order_by().values("pk")) | Q(pk__in=slack.order_by().values("pk"))
+    )
+
+
 class ChatRule(SourceRule):
-    version = 3  # Shadow review requires a typed collector watermark for each eligible public room.
+    version = 4
 
     def __init__(self, rule_id, badge):
         self.id = f"chat.{rule_id}"
@@ -18,14 +46,14 @@ class ChatRule(SourceRule):
         self.badge_ids = (self.badge,)
 
     def shadow_source_status(self, until):
-        return shadow_feed_status(self.badge, until)
+        return public_feed_status(self.badge, until)
 
     def qualifying(self):
-        """Recheck the operator-approved public epoch and narrower project/update binding."""
-        return VolunteerSourceReceipt.objects.filter(
-            community=community_id(), origin=QUALIFIED, kind=self.badge, status="recorded",
-            source__scope_token__in=permitted_scope_tokens(self.badge),
-        )
+        """Recheck the current public epoch and the binding for this badge and source."""
+        native = relay_facts.native_qualifying(self.badge)
+        if self.badge in slack_facts.SUPPORTED and slack_facts.enabled():
+            return either_provider(native, slack_facts.slack_qualifying(self.badge))
+        return native
 
     def stale_qualifications(self, items):
         """Lock the exact public evidence while a new grant or reviewed batch is written.
@@ -93,8 +121,11 @@ class ChatRule(SourceRule):
 
 class ReversibleChatRule(ChatRule):
     def reversals(self, *, holders):
-        valid = set(self.qualifying().filter(actor_id__in={h[0] for h in holders}).order_by()
-                    .values_list("actor_id", flat=True).distinct())
+        members = {member for member, _, _ in holders}
+        evidence = relay_facts.native_retained(self.badge)
+        if self.badge in slack_facts.SUPPORTED:
+            evidence = either_provider(evidence, slack_facts.slack_retained(self.badge))
+        valid = set(evidence.filter(actor_id__in=members).order_by().values_list("actor_id", flat=True).distinct())
         return [Reversal(user, badge, tier, "public_chat_evidence_withdrawn")
                 for user, badge, tier in holders if user not in valid]
 
