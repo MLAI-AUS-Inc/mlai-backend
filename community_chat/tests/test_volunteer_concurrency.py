@@ -314,7 +314,9 @@ class VolunteerConcurrencyTests(TransactionTestCase):
         from community_chat.volunteer.models import BadgeRuleState, VolunteerSourceReceipt
 
         rule = REGISTRY["events.first_checkin"]
-        now = timezone.now()
+        # Today's fixture arrived after midnight. The next morning's live scan
+        # includes it, even though the check-in itself happened yesterday.
+        now = start_of_local_day(timezone.now()) + timedelta(days=1, hours=7)
         BadgeRuleState.objects.create(
             community="volunteer-concurrency-tests", rule_id=rule.id, rule_version=rule.version,
             initialised_at=now, cursor_at=now - timedelta(days=3), live_from=now - timedelta(days=3),
