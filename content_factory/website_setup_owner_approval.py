@@ -70,13 +70,17 @@ def on_owner_setup_approve(*, organization, user, run, data):
     from . import founder_journey_cohort as cohort
     choice = MERGE_MANUAL if isinstance(data, dict) and data.get("merge") == MERGE_MANUAL else MERGE_AUTO
     from .publish_merge_worker import record_owner_approval
-    if not record_owner_approval(run=run, organization=organization, user=user, choice=choice):
+    revision = data.get("setup_preview_revision") if isinstance(data, dict) else None
+    if not record_owner_approval(run=run, organization=organization, user=user, choice=choice,
+                                 **({"preview_revision": revision} if revision else {})):
         return {"merge": MERGE_MANUAL}
     now = timezone.now().isoformat()
     user_id = getattr(user, "pk", None)
     run_id = str(getattr(run, "run_id", "") or "")
     updates = {"setup_approval": {"runId": run_id, "merge": choice, "at": now, "by": user_id},
         "owner_click_required": True}
+    if revision is not None:
+        updates["setup_approval"]["previewRevision"] = revision
     marker = cohort.read_marker(organization) or {}
     if not isinstance(marker.get("publishAutomatically"), dict):
         updates["publish_automatically"] = {"enabledAt": now, "enabledBy": user_id, "origin": "owner_setup_approval"}

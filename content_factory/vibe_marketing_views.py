@@ -7307,6 +7307,11 @@ def _attempt_setup_publish_merge_authorized(*, run, context, automatic=False):
         _mark_setup_merge_blocked(run=run, config=config, reason=reason, status_value="pr_closed")
         return {"outcome": "closed", "detail": reason, "checks": checks, "run": run}
 
+    from .website_setup_preview import merge_allowed as setup_visual_merge_allowed
+    if not setup_visual_merge_allowed(run):
+        return {"outcome": "error", "code": "website_owner_review_required",
+                "detail": "Review and approve the current website preview before merging.", "checks": checks, "run": run}
+
     from .website_connections import validate_setup_merge_source
     try:
         validate_setup_merge_source(run, (pull.get("head") or {}).get("sha"))
@@ -9111,9 +9116,10 @@ def _merge_django_owned_article_result(local_result, remote_result):
     from content_factory.article_publication_evidence import SETTLEMENT_RESULT_KEYS
     from .p2_foundation import P2_BACKEND_RESULT_KEYS
     from .run_ownership import R3_BACKEND_RESULT_KEYS
+    from .website_setup_preview import APPROVED, merge_preview
     local = _run_mapping(local_result)
     # A status poll of a failed run must not erase, or invent, its refund work.
-    backend_merge_keys = {"publish_merge_intent", "merge_response", "merge_status", "merge_sha", "merged_at", *SETTLEMENT_RESULT_KEYS, *P2_BACKEND_RESULT_KEYS, *R3_BACKEND_RESULT_KEYS}
+    backend_merge_keys = {"publish_merge_intent", "merge_response", "merge_status", "merge_sha", "merged_at", APPROVED, *SETTLEMENT_RESULT_KEYS, *P2_BACKEND_RESULT_KEYS, *R3_BACKEND_RESULT_KEYS}
     merged = {key: value for key, value in _run_mapping(remote_result).items()
         if key not in backend_merge_keys or key in local}
     remote_quality = _run_mapping(merged.get("article_preview_quality"))
@@ -9141,7 +9147,7 @@ def _merge_django_owned_article_result(local_result, remote_result):
             merged[key] = value
         elif key in DJANGO_AUTHORITATIVE_ARTICLE_RESULT_KEYS and value not in (None, "", {}, []):
             merged[key] = value
-    return merged
+    return merge_preview(local, merged, observation=remote_result)
 
 # How long the per-poll publish-child remote refresh is suppressed between
 # attempts, and how often the auto-merge may hit the GitHub API.
@@ -12317,6 +12323,8 @@ def _serialize_run(
         "recorded_at": run.created_at.isoformat(), "brief": saved_brief,
         "admission": saved_request.get("editorial_admission"),
         "provenance_status": "recorded" if saved_request.get("editorial_admission") else "partial"} if saved_brief else None)
+    from .website_setup_preview import projection as visual_projection, strip_raw
+    visual = visual_projection(run, context)
     if compact:
         compact_result = _compact_result_for_run(run)
         if settle_preview:
@@ -12327,6 +12335,7 @@ def _serialize_run(
             compact_result["article_preview_quality"] = raw_quality
         return {
             "runId": run.run_id,
+            **visual,
             **p2_fields,
             **billing_receipt,
             **connection_contract(run.run_request or {}),
@@ -12382,7 +12391,7 @@ def _serialize_run(
                 context=context, run=run, latest_runs=latest_runs, checks=checks, topic_candidates=topic_candidates, config=config
             ) if include_workflow_progress else None,
             "result": founder_result(
-                public_run_value(_strip_missing_setup_run_refs(compact_result)),
+                public_run_value(_strip_missing_setup_run_refs(strip_raw(compact_result))),
                 target=current_preview_target(result),
                 safety_alert=_run_mapping(result.get("ops_alerts")).get("article_safety_review_required"),
             ),
@@ -12412,6 +12421,7 @@ def _serialize_run(
         response_result = {**response_result,"previewRecovery":recovery_view}
     return {
         "runId": run.run_id,
+        **visual,
         **p2_fields,
         **billing_receipt,
             **connection_contract(run.run_request or {}),
@@ -12471,7 +12481,7 @@ def _serialize_run(
             context=context, run=run, latest_runs=latest_runs, checks=checks, topic_candidates=topic_candidates, config=config
         ) if include_workflow_progress else None,
         "result": founder_result(
-            public_run_value(_strip_missing_setup_run_refs(response_result)),
+            public_run_value(_strip_missing_setup_run_refs(strip_raw(response_result))),
             safety_alert=_run_mapping(result.get("ops_alerts")).get("article_safety_review_required"),
         ),
         **reliability_presentation(result, status=run.status, workflow=run.workflow,
@@ -13944,6 +13954,7 @@ def _parse_remote_datetime(value):
 
 def _run_result_from_remote(remote_data):
     from content_factory.run_state import merge_reliability_fields
+    from .website_setup_preview import APPROVED, STAMP
 
     if not isinstance(remote_data, dict):
         return {}
@@ -13979,6 +13990,7 @@ def _run_result_from_remote(remote_data):
         "route_path",
         "livePreview",
         "live_preview",
+        "setup_preview_v1",
         "componentManifest",
         "component_manifest",
         "publish_child_status",
@@ -14081,6 +14093,8 @@ def _run_result_from_remote(remote_data):
             merged[key] = remote_data.get(key)
     if not merged and remote_data:
         merged = dict(remote_data)
+    merged.pop(APPROVED, None)
+    merged.pop(STAMP, None)
     if str(remote_data.get("status") or merged.get("status") or "").lower() == "setup_pr_create_failed":
         # Failure wins over the previous preview_ready phase in the nested
         # setup object, including historical snapshots received by status polls.
@@ -14912,7 +14926,7 @@ def _sync_local_run_from_remote_locked(run, remote_data):
             run.result or {}, result,
             allow_retry=remote_current_retry_attempt or remote_active_retry_attempt,
         )
-        if run.workflow in ARTICLE_WORKFLOWS or run.workflow in {"article_system_setup", "publish_article", "article_publish"}:
+        if run.workflow in ARTICLE_WORKFLOWS or run.workflow in {"article_system_setup", "scaffold_articles", "publish_article", "article_publish"}:
             # Review lineage and publish/merge evidence are written locally,
             # so Content Factory status polling must not erase them.
             result = _merge_django_owned_article_result(run.result, result)
@@ -20685,6 +20699,17 @@ def _project_setup_pr_creation_failure(run, config, remote_data):
 def control_article_run(*, user, context, run, action, data, run_id=None, goal_operation_id=None, idempotency_key=None, staff_setup_recovery=None):
     """Execute the canonical owned operation for HTTP and MCP transports."""
     from . import founder_run_commands
+    from . import website_setup_preview as setup_visual
+    reviewed_visual = None
+    if action == "approve" and setup_visual.required(run):
+        from founder_tools.services import user_may_use_organization
+        if not user_may_use_organization(user, context.organization):
+            return Response({"detail": "Only the startup owner can approve this website setup."}, status=403)
+        try:
+            reviewed_visual = setup_visual.require_reviewed_revision(
+                run, context.organization, _run_mapping(data).get("setup_preview_revision"), verify_source=True)
+        except WebsiteAuthorityError as exc:
+            return Response(exc.as_dict(), status=exc.status)
     if founder_run_commands.applies(run, action, idempotency_key):
         return founder_run_commands.execute(context=context, user=user, run=run, action=action, data=data,
             header=idempotency_key, invoke=lambda current: control_article_run(user=user, context=context,
@@ -20727,7 +20752,8 @@ def control_article_run(*, user, context, run, action, data, run_id=None, goal_o
             return Response({"detail": "Only your startup's owner can add this to your website.", "reason": "owner_required"}, status=403)
         from .publish_merge_worker import record_owner_approval
         choice = "manual" if command.data.get("merge") == "manual" else "auto"
-        if not record_owner_approval(run=run, organization=context.organization, user=command.user, choice=choice):
+        if not record_owner_approval(run=run, organization=context.organization, user=command.user, choice=choice,
+                                     **({"preview_revision": reviewed_visual["revision"]} if reviewed_visual else {})):
             return Response({"detail": "The website setup changed. Review its current preview.", "reason": "publish_receipt_changed"}, status=409)
         from .website_setup_owner_approval import on_owner_setup_approve
         on_owner_setup_approve(organization=context.organization, user=command.user, run=run, data=command.data)
@@ -21636,6 +21662,8 @@ def control_article_run(*, user, context, run, action, data, run_id=None, goal_o
                     current_step=run.current_step,
                 )
             run.result = result
+        if reviewed_visual and handled_setup_pr_created:
+            run.result = {**run.result, setup_visual.APPROVED: reviewed_visual["revision"]}
         run.save(update_fields=["approval_state", "status", "current_step", "resume_available", "result", "error", "updated_at"])
         if approval_requires_receipt and not _record_article_publish_approval_receipt(
             run,

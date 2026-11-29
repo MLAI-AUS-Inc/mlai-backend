@@ -58,8 +58,13 @@ def reviewed_base(run, head, site, *, merged=False, review_pending=False):
     from .website_connections import SETUP_PR_OPEN_STATUSES, contract_for, scoped_run_contract
     from .website_operations import deletion_epoch
 
-    if not enabled() or site is None or site.state != "connected" or run.workflow != "article_system_setup":
+    if site is None or site.state != "connected" or run.workflow != "article_system_setup":
         return ""
+    if not enabled():
+        from .website_setup_preview import required as visual_required
+
+        if not review_pending or not visual_required(run):
+            return ""
     result = mapping(run.result)
     setup = mapping(result.get("article_system_setup"))
     ladder = ladder_for(result)

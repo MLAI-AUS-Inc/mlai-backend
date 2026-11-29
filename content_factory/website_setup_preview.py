@@ -1,0 +1,390 @@
+"""Durable, bounded review metadata for the visual Articles setup."""
+
+from copy import copy
+import re
+from urllib.parse import urlsplit
+from uuid import UUID
+
+from django.conf import settings
+
+from .activation import mapping
+from .website_contract import SHA_PATTERN, WebsiteAuthorityError
+
+
+KEY = "setup_preview_v1"
+STAMP = "setup_preview_version_v1"
+APPROVED = "setup_preview_approved_revision"
+WORKFLOWS = {"article_system_setup", "scaffold_articles"}
+IDENTIFIER = re.compile(r"[A-Za-z0-9_-]{1,100}")
+DIGEST = re.compile(r"[0-9a-f]{64}")
+ROUTE = re.compile(r"/[A-Za-z0-9._~/-]{0,239}")
+SCOPED_FIELDS = ("run_id", "website_connection_id", "connection_generation", "repository_id", "github_repo")
+
+
+def required(run):
+    if getattr(settings, "ARTICLES_SETUP_VISUAL_PREVIEW_REQUIRED", False) is not True or not _setup_run(run):
+        return False
+    configured = str(getattr(settings, "ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS", "") or "").strip()
+    if not configured:
+        return True
+    allowed = {item.strip().lower().rstrip(".") for item in configured.split(",") if item.strip()}
+    return str(getattr(run, "domain", "") or "").strip().lower().rstrip(".") in allowed
+
+
+def _setup_run(run):
+    return (getattr(run, "workflow", "") in WORKFLOWS or
+            mapping(mapping(getattr(run, "result", None)).get("publish_pr_v1")).get("kind") in ("setup", "scaffold", "proxy"))
+
+
+def recoverable(run):
+    return (run.workflow in WORKFLOWS and run.status in {"awaiting_approval", "approval_required", "needs_review"}
+            and run.approval_state == "approval_required" and candidate_head(run.result) is not None)
+
+
+def _match(pattern, value):
+    return isinstance(value, str) and bool(pattern.fullmatch(value))
+
+
+def _interactive_url(value):
+    if not isinstance(value, str) or not 0 < len(value) <= 2048 or "\\" in value or any(ord(c) <= 32 for c in value):
+        return None
+    try:
+        parsed = urlsplit(value)
+        if (parsed.scheme == "https" and parsed.port in {None, 443} and not parsed.username and not parsed.password
+                and not parsed.query and not parsed.fragment
+                and re.fullmatch(r"(?:[a-z0-9][a-z0-9-]{0,62}\.)+[a-z][a-z0-9-]{1,62}", parsed.hostname or "")):
+            return value
+    except ValueError:
+        pass
+    return None
+
+
+def normalize(value):
+    """Copy only the public schema. Unknown or malformed metadata cannot qualify."""
+    value = mapping(value)
+    kind = value.get("kind")
+    connection_id = value.get("website_connection_id")
+    if (type(value.get("version")) is not int or value["version"] != 1
+            or type(value.get("sample_content_version")) is not int or value["sample_content_version"] != 1
+            or not isinstance(kind, str) or kind not in {"design", "exact"}
+            or not _match(DIGEST, value.get("revision")) or not _match(IDENTIFIER, value.get("run_id"))
+            or not isinstance(connection_id, str) or len(connection_id) != 36
+            or any(type(value.get(key)) is not int or value[key] < 1 for key in ("repository_id", "connection_generation"))
+            or not _match(re.compile(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}"), value.get("github_repo"))
+            or not _match(SHA_PATTERN, value.get("source_sha"))
+            or (kind == "exact" or value.get("candidate_sha") is not None) and not _match(SHA_PATTERN, value.get("candidate_sha"))
+            or value.get("integration_verified") is not (kind == "exact")):
+        return {}
+    try:
+        if str(UUID(connection_id)) != connection_id:
+            return {}
+    except ValueError:
+        return {}
+    normalized = {name: value.get(name) for name in (
+        "version", "sample_content_version", "revision", "kind", *SCOPED_FIELDS, "source_sha", "candidate_sha",
+        "integration_verified")}
+    ids = set()
+    surfaces = ("directory", "example", "existing_directory") if "existing_directory" in value else ("directory", "example")
+    for name in surfaces:
+        surface = mapping(value.get(name))
+        route = surface.get("route")
+        if not _match(ROUTE, route) or "//" in route or {"..", "."}.intersection(route.split("/")):
+            return {}
+        if name == "example" and route.rstrip("/") == normalized["directory"]["route"].rstrip("/"):
+            return {}
+        if name == "existing_directory" and (kind != "exact" or route != normalized["directory"]["route"]):
+            return {}
+        normalized[name] = {"route": route}
+        for viewport in ("desktop", "mobile"):
+            artifact = mapping(surface.get(viewport))
+            identifier, digest = artifact.get("artifact_id"), artifact.get("sha256")
+            if not _match(IDENTIFIER, identifier) or not _match(DIGEST, digest) or identifier in ids:
+                return {}
+            ids.add(identifier)
+            normalized[name][viewport] = {"artifact_id": identifier, "sha256": digest}
+    if kind == "exact" and (url := _interactive_url(value.get("interactive_url"))):
+        normalized["interactive_url"] = url
+    return normalized
+
+
+def retained(incoming):
+    incoming = mapping(incoming)
+    top, nested = incoming.get(KEY), mapping(incoming.get("article_system_setup")).get(KEY)
+    if top is not None and nested is not None and top != nested:
+        return {}
+    return normalize(top if top is not None else nested)
+
+
+def _execution_stamp(envelope):
+    generation, version = mapping(envelope).get("generation"), mapping(envelope).get("state_version")
+    if type(generation) is int and generation >= 0 and type(version) is int and version >= 0:
+        return (generation, version)
+    return None
+
+
+def _same_scope(record, previous):
+    return all(record[field] == previous[field] for field in SCOPED_FIELDS)
+
+
+def merge_preview(existing, result, *, observation=None, incoming=None):
+    """Preserve the current visual through sparse results, and replace it atomically."""
+    existing = mapping(existing)
+    result = dict(mapping(result))
+    previous = retained(existing)
+    current = retained(result if incoming is None else incoming)
+    head = candidate_head(result)
+    if current and head and current["candidate_sha"] is not None and current["candidate_sha"] != head:
+        current = {}
+    stamp = _execution_stamp(result if observation is None else observation)
+    saved = _execution_stamp(existing.get(STAMP))
+    newer = (stamp is not None and (saved is None or stamp > saved))
+    if previous:
+        # A design must not downgrade a working exact visual for the same
+        # candidate. A new candidate may start again with its new design.
+        same_candidate = (current and current["source_sha"] == previous["source_sha"]
+                          and current["candidate_sha"] in {None, previous["candidate_sha"]})
+        if (not current or not _same_scope(current, previous) or
+                (not newer and current["revision"] != previous["revision"]) or
+                current["revision"] == previous["revision"] or
+                (same_candidate and previous["kind"] == "exact" and current["kind"] == "design")):
+            current, stamp = previous, saved
+    if current:
+        result[KEY] = current
+        if stamp is not None:
+            result[STAMP] = {"generation": stamp[0], "state_version": stamp[1]}
+        else:
+            result.pop(STAMP, None)
+    else:
+        result.pop(KEY, None)
+        result.pop(STAMP, None)
+    if KEY in mapping(result.get("article_system_setup")):
+        result["article_system_setup"] = {name: value for name, value in result["article_system_setup"].items() if name != KEY}
+    return result
+
+
+def merge_snapshot_preview(existing, result, *, envelope, incoming_result):
+    """Use the original worker evidence with counters from its outer snapshot."""
+    incoming = dict(mapping(incoming_result))
+    if KEY in envelope:
+        if KEY in incoming and incoming[KEY] != envelope[KEY]:
+            incoming = {}
+        else:
+            incoming[KEY] = envelope[KEY]
+    return merge_preview(existing, result, incoming=incoming,
+                         observation=envelope if _execution_stamp(envelope) is not None else incoming_result)
+
+
+def candidate_head(result):
+    result = mapping(result)
+    setup = mapping(result.get("article_system_setup"))
+    ladder = mapping(result.get("setup_ladder")) or mapping(setup.get("setup_ladder"))
+    values = (ladder.get("head_sha"), result.get("branch_commit_sha"), setup.get("branch_commit_sha"),
+              result.get("preview_commit_sha"), setup.get("preview_commit_sha"),
+              mapping(result.get("publish_pr_v1")).get("head_sha"))
+    return next((value for value in values if _match(SHA_PATTERN, value)), None)
+
+
+def _model_led(result):
+    from .website_model_led_setup import TIER
+
+    return any(mapping(surface.get("setup_ladder")).get("tier") == TIER
+               for surface in (result, mapping(result.get("article_system_setup"))))
+
+
+def bound_site(run, organization):
+    """Resolve the current selected consent for this exact setup run."""
+    from .models import OrganizationContentConfig
+    from .website_connections import scoped_run_contract
+    from .website_operations import deletion_epoch
+
+    organization_id = getattr(organization, "pk", None)
+    if not organization_id or run.organization_id != organization_id:
+        return None, {}
+    saved = scoped_run_contract(run)
+    identifier = saved.get("website_connection_id")
+    if not isinstance(identifier, str):
+        return None, {}
+    try:
+        identifier = UUID(identifier)
+    except ValueError:
+        return None, {}
+    config = OrganizationContentConfig.objects.select_related("website_connection").filter(organization=organization,
+        website_connection_id=identifier, website_connection__state="connected",
+        website_connection__generation=saved.get("connection_generation"),
+        website_connection__repository_id=saved.get("repository_id")).first()
+    site = config.website_connection if config else None
+    if (site is None or site.organization_id != organization_id
+            or site.github_repo != saved.get("github_repo") or config.github_repo.casefold() != site.github_repo.casefold()
+            or site.branch != saved.get("branch") or site.app_root != (saved.get("app_root") or "")
+            or saved.get("deletion_epoch", 0) != deletion_epoch(site)
+            or str(run.domain or "").casefold() != str(organization.domain or "").casefold()):
+        return None, {}
+    return site, saved
+
+
+def visual_for(run, organization):
+    """Project only a current-scope capture for the exact candidate of this run."""
+    if not _setup_run(run):
+        return {}, None
+    result = mapping(run.result)
+    preview = retained(result)
+    if not preview or preview["run_id"] != run.run_id:
+        return {}, None
+    site, saved = bound_site(run, organization)
+    if not site or any(preview[field] != saved.get(field) for field in SCOPED_FIELDS if field != "run_id"):
+        return {}, None
+    setup = mapping(result.get("article_system_setup"))
+    source = saved.get("expected_source_sha") or result.get("source_sha") or setup.get("source_sha")
+    if preview["source_sha"] != source:
+        return {}, None
+    head = candidate_head(result)
+    if preview["candidate_sha"] is not None and (head or preview["kind"] == "exact") and preview["candidate_sha"] != head:
+        return {}, None
+    return preview, site
+
+
+def _visible_for_approval(run, preview, site):
+    from .website_connections import observed_source_sha
+    from .website_model_led_setup import reviewed_base
+
+    if not preview or preview["kind"] != "exact" or site is None:
+        return False
+    if _model_led(mapping(run.result)):
+        if reviewed_base(run, preview["candidate_sha"], site, review_pending=True) != preview["source_sha"]:
+            return False
+    observed = observed_source_sha(site) or site.verified_sha
+    return not observed or observed == preview["source_sha"]
+
+
+def founder_preview(run, organization):
+    preview, site = visual_for(run, organization)
+    if not preview:
+        return None
+    return {**preview, "approval_eligible": _visible_for_approval(run, preview, site)
+            and run.status not in {"cancelled", "denied", "failed"}}
+
+
+def require_reviewed_revision(run, organization, revision, *, verify_source=False):
+    """A visual design or a stale review can never authorize setup writes."""
+    if not required(run):
+        return
+    preview, site = visual_for(run, organization)
+    if (not _visible_for_approval(run, preview, site)
+            or run.status in {"cancelled", "denied", "failed"}):
+        raise WebsiteAuthorityError("website_owner_review_required",
+            "The verified website preview is still being prepared. Review it before adding articles to your website.")
+    if revision != preview["revision"]:
+        raise WebsiteAuthorityError("website_run_changed",
+            "The website preview changed. Open the current preview before approving.")
+    if verify_source:
+        from .website_connections import verify_repository_head
+
+        verify_repository_head(site, preview["source_sha"])
+    return preview
+
+
+def merge_allowed(run, *, approval=None):
+    if not required(run):
+        return True
+    preview = retained(run.result)
+    revision = mapping(approval).get(APPROVED) if approval is not None else mapping(run.result).get(APPROVED)
+    return bool(preview and preview["kind"] == "exact" and preview["revision"] == revision
+                and preview["candidate_sha"] == candidate_head(run.result))
+
+
+def retain_owned_preview(run, envelope, ticket):
+    """Project only scoped visual evidence beside the authoritative lifecycle."""
+    from django.db import transaction
+    from organizations.models import Organization
+    from workflow_runs.models import ContentFactoryRun
+    from .run_ownership import current_execution_ticket
+    from .website_model_led_setup import ladder_for, reviewed_base
+
+    if run.workflow not in WORKFLOWS or not isinstance(envelope, dict):
+        return
+    observation = envelope["body"]["state_projection"]
+    incoming = observation["result"]
+    visual = retained(incoming)
+    if not visual or visual["run_id"] != run.run_id or visual["candidate_sha"] not in {None, candidate_head(incoming)}:
+        return
+    with transaction.atomic():
+        organization = Organization.objects.select_for_update(no_key=True).get(pk=run.organization_id)
+        current = ContentFactoryRun.objects.select_for_update().get(pk=run.pk)
+        if (current.run_id != run.run_id or current_execution_ticket(current) != ticket
+                or current.approval_state in {"approved", "denied"} or current.status in {"cancelled", "denied"}):
+            return
+        site, saved = bound_site(current, organization)
+        if (site is None or any(visual[field] != saved.get(field) for field in SCOPED_FIELDS if field != "run_id")
+                or visual["source_sha"] != saved.get("expected_source_sha")):
+            return
+        existing = mapping(current.result)
+        if retained(existing).get("revision") == visual["revision"]:
+            return
+        result = dict(existing)
+        if visual["kind"] == "exact":
+            setup = mapping(incoming.get("article_system_setup"))
+            status = "preview_ready"
+            if incoming.get("status") != status or setup.get("status") != status:
+                return
+            candidate = copy(current)
+            candidate.status, candidate.approval_state, candidate.result = observation["status"], observation["approval_state"], incoming
+            ladder = ladder_for(incoming)
+            if _model_led(incoming) and reviewed_base(candidate, visual["candidate_sha"], site, review_pending=True) != visual["source_sha"]:
+                return
+            review_fields = {"status": status, "source_sha": visual["source_sha"], "branch_commit_sha": visual["candidate_sha"],
+                             "setup_run_id": current.run_id, "code_review_only": False}
+            if ladder:
+                review_fields["setup_ladder"] = ladder
+            result.update(review_fields, article_system_setup={**mapping(existing.get("article_system_setup")), **review_fields})
+        result = merge_preview(existing, result, observation=observation, incoming=incoming)
+        if retained(result).get("revision") == visual["revision"] and current.result != result:
+            current.result = result
+            current.save(update_fields=["result"])
+
+
+def remember_owned_approval(run, organization, revision, acknowledgement):
+    """Record approval only after the canonical current owned command accepted it."""
+    from django.db import transaction
+    from organizations.models import Organization
+    from workflow_runs.models import ContentFactoryRun
+    from .run_ownership import require_event_execution, require_event_identity
+
+    with transaction.atomic():
+        org = Organization.objects.select_for_update(no_key=True).get(pk=organization.pk)
+        current = ContentFactoryRun.objects.select_for_update().get(pk=run.pk)
+        require_event_identity(current, acknowledgement)
+        require_event_execution(current, acknowledgement, current=True)
+        preview, _ = visual_for(current, org)
+        if not preview or preview["kind"] != "exact" or preview["revision"] != revision:
+            raise WebsiteAuthorityError("website_run_changed", "The website preview changed before approval.")
+        if mapping(current.result).get(APPROVED) != revision:
+            current.result = {**current.result, APPROVED: revision}
+            current.save(update_fields=["result"])
+        run.result = current.result
+
+
+def projection(run, context):
+    if not _setup_run(run):
+        return {}
+    flags = {"setupPreviewRequired": required(run)}
+    if getattr(context, "organization", None) is not None:
+        if preview := founder_preview(run, context.organization):
+            flags["setupPreview"] = preview
+    return flags
+
+
+def strip_raw(value):
+    """The private transport snapshot is projected only through the scope check."""
+    if isinstance(value, dict):
+        return {key: strip_raw(item) for key, item in value.items() if key not in {KEY, STAMP, APPROVED}}
+    if isinstance(value, list):
+        return [strip_raw(item) for item in value]
+    return value
+
+
+def artifact_for(preview, revision, artifact_id):
+    if not preview or revision != preview["revision"] or not _match(IDENTIFIER, artifact_id):
+        return None
+    return next((preview[surface][viewport] for surface in ("directory", "example", "existing_directory")
+                 if surface in preview for viewport in ("desktop", "mobile")
+                 if preview[surface][viewport]["artifact_id"] == artifact_id), None)

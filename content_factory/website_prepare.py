@@ -1135,6 +1135,14 @@ def _resume_prepare_child(op, child, *, user, context):
 
 def _setup_owner_action(child, setup, connection):
     status = setup.get("status")
+    from . import website_setup_preview as setup_visual
+
+    if setup_visual.required(child) and status in {"code_review_ready", "design_preview_ready", "preview_ready"}:
+        visual = setup_visual.founder_preview(child, connection.organization)
+        if visual:
+            return {"id": "review_setup", "label": "Review setup preview", "run_id": child.run_id,
+                    "integration_pending": not visual["approval_eligible"]}
+        return None
     if status == "code_review_ready":
         return {"id": "review_setup", "label": "Review setup", "run_id": child.run_id,
             "url": setup.get("pr_url") or (child.result or {}).get("pr_url")}
@@ -1305,8 +1313,9 @@ def _advance_claimed_prepare(op, *, now, handlers):
                 return _finish_prepare(op, now=now)
             owner_action = _setup_owner_action(child, setup, op.connection) if child and child.workflow == "article_system_setup" else None
             if owner_action:
-                if owns_goal(op) and not any(item["name"] == "previewed" and item["state"] == "passed"
-                        for item in op.receipt["goal"]["milestones"]):
+                if (owns_goal(op) and not owner_action.get("integration_pending")
+                        and not any(item["name"] == "previewed" and item["state"] == "passed"
+                            for item in op.receipt["goal"]["milestones"])):
                     raise WebsiteAuthorityError("setup_preview_verification_required", "Waiting for the exact setup preview proof.", retryable=True)
                 op.state, op.next_attempt_at = "needs_user", None
                 op.receipt.update(status="needs_you", failure_class="needs_user", user_action=owner_action,
@@ -1864,6 +1873,9 @@ def approve_prepared_setup(run, context, config, *, user, goal=None):
     preview = (run.result or {}).get("live_preview") or {}
     review = {"status": "needs_user", "user_action": {"id": "review_setup", "label": "Review setup",
         "url": preview.get("url") or (run.result or {}).get("preview_url"), "run_id": run.run_id}}
+    from . import website_setup_preview as setup_visual
+    if setup_visual.required(run):
+        return review if setup_visual.founder_preview(run, context.organization) else {"status": "pending"}
     if config.requires_review:
         return review
     from .website_setup_owner_approval import requires_owner_click, approved_run_choice

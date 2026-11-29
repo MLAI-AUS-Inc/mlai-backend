@@ -74,6 +74,8 @@ def maybe_receive_owned_observation(payload, *, run_id=None, expected_kind=None)
                 if ticket != current_execution_ticket(run):
                     raise RunOwnershipConflict("A retained ticket cannot bind a new run identity.")
                 run = bind_admitted_run(run, envelope["run_id"])
+            from .website_setup_preview import retain_owned_preview
+            retain_owned_preview(run, envelope, ticket)
         else:
             envelope = None
             normalized = deepcopy(payload)

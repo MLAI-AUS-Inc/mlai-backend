@@ -110,4 +110,12 @@ def owned_control_response(*, run, remote_run, user, context, action, payload, r
             require_event_execution(run, remote_data, current=True)
         except ValueError:
             return Response({"detail": "The current approval acknowledgement is unavailable.", "runId": run.run_id}, status=409)
+        from . import website_setup_preview as setup_visual
+        if setup_visual.required(run):
+            from .website_contract import WebsiteAuthorityError
+
+            try:
+                setup_visual.remember_owned_approval(run, context.organization, payload.get("setup_preview_revision"), remote_data)
+            except (ValueError, WebsiteAuthorityError):
+                return Response({"detail": "The reviewed setup preview changed before approval.", "runId": run.run_id}, status=409)
     return Response(views._serialize_run(run, context=context), status=202)

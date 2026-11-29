@@ -89,6 +89,18 @@ class ModelLedReadyProofTests(SimpleTestCase):
         recipe["recipe_sha256"] = model_led._digest({key: value for key, value in recipe.items() if key != "recipe_sha256"})
         self.assertEqual(_verified_setup_run_base(self.run, HEAD, self.site), "")
 
+    @override_settings(ARTICLES_MODEL_LED_READY_ENABLED=False, ARTICLES_SETUP_VISUAL_PREVIEW_REQUIRED=True,
+                       ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS=DOMAIN)
+    def test_pilot_can_review_exact_preview_without_enabling_automatic_ready(self):
+        self.assertEqual(model_led.reviewed_base(self.run, HEAD, self.site), "")
+        self.run.approval_state = "approval_required"
+        self.run.status = "awaiting_approval"
+        for result in (self.run.result, self.run.result["article_system_setup"]):
+            result["status"] = "preview_ready"
+        self.assertEqual(model_led.reviewed_base(self.run, HEAD, self.site, review_pending=True), SOURCE)
+        with override_settings(ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS="other.example.test"):
+            self.assertEqual(model_led.reviewed_base(self.run, HEAD, self.site, review_pending=True), "")
+
     def test_old_connection_generation_deleted_scope_and_feature_off_are_rejected(self):
         self.site.generation += 1
         self.assertEqual(_verified_setup_run_base(self.run, HEAD, self.site), "")
