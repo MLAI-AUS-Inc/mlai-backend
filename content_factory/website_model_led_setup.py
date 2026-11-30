@@ -57,13 +57,14 @@ def _route(path, *, detail=False):
 
 def review_scope_matches(scope, saved, site):
     """Keep the tenant domain distinct from the authority's rendering origin."""
-    from .website_nested_review import scope_for
+    from .website_nested_review import scope_for, setup_public_origin
 
     for key in ("website_connection_id", "connection_generation", "repository_id"):
         if type(scope.get(key)) is not type(saved[key]) or scope[key] != saved[key]:
             return False
     nested = scope_for(site)
-    public_origin = nested.get("origin") or f"https://{saved['domain']}"
+    render_scope = setup_public_origin(site) if saved["domain"] == "studionarrm.com" else {}
+    public_origin = render_scope.get("origin") or nested.get("origin") or f"https://{saved['domain']}"
     if "public_origin" in scope:
         return scope.get("domain") == saved["domain"] and scope["public_origin"] == public_origin
     # Previous workers used the verified nested host in the domain field.

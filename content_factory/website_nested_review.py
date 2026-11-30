@@ -1,4 +1,4 @@
-"""The explicitly enrolled Tthuynh app-folder setup review and publication."""
+"""Review scopes for enrolled sites with a website inside a shared repository."""
 
 from types import SimpleNamespace
 
@@ -9,22 +9,45 @@ from .website_contract import SHA_PATTERN, WebsiteAuthorityError
 from .website_setup_preview import required
 
 
+# Identity is verified separately from selecting a site for the visual rollout.
+# Each entry binds repository ID, full name, default branch, folder and origin.
+_REVIEW_SITES = {
+    "tthuynh.com.au": (1265229176, "drsamdonegan/huynh-consulting", "main", "huynh-site", "https://www.tthuynh.com.au"),
+    "stolenminutes.app": (1421608843, "pranavugore/stolen-minutes", "main", "website", "https://stolenminutes.app"),
+}
+
+
+def _review_enrolled(domain):
+    configured = str(getattr(settings, "ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS", "") or "")
+    domains = {item.strip().lower().rstrip(".") for item in configured.split(",")}
+    return domain in domains and required(SimpleNamespace(domain=domain, workflow="article_system_setup"))
+
+
+def setup_public_origin(connection):
+    """Bind the Studio redirect to its enrolled source for setup rendering."""
+    if getattr(connection, "state", None) != "connected" or connection.organization.domain != "studionarrm.com":
+        return {}
+    if (not _review_enrolled(connection.organization.domain)
+            or connection.repository_id != 1425348659
+            or connection.github_repo.casefold() != "pranavugore/studionarrm"
+            or connection.branch != "main" or connection.app_root != ""):
+        return {}
+    return {"origin": "https://studionaarm.com", "branch": connection.branch, "app_root": "", "route": "/articles"}
+
+
 def scope_for(connection):
-    """Return the rollout scope only for the current, selected Tthuynh connection."""
-    enrolled = str(getattr(settings, "ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS", "") or "")
-    domains = {item.strip().lower().rstrip(".") for item in enrolled.split(",")}
-    if "tthuynh.com.au" not in domains:
+    """Return a review scope only for an enrolled, currently selected repository and folder."""
+    if getattr(connection, "state", None) != "connected":
         return {}
     domain = connection.organization.domain
-    if (domain != "tthuynh.com.au"
-            or not required(SimpleNamespace(domain=domain, workflow="article_system_setup"))
-            or connection.github_repo.casefold() != "drsamdonegan/huynh-consulting"
-            or connection.repository_id != 1265229176
-            or connection.branch != "main" or connection.app_root != "huynh-site"
-            or connection.state != "connected"):
+    configured = _REVIEW_SITES.get(domain)
+    if not configured or not _review_enrolled(domain):
+        return {}
+    selected = (connection.repository_id, connection.github_repo.casefold(), connection.branch, connection.app_root)
+    if selected != configured[:4]:
         return {}
     return {"app_root": connection.app_root, "branch": connection.branch,
-            "origin": "https://www.tthuynh.com.au", "route": "/articles"}
+            "origin": configured[4], "route": "/articles"}
 
 
 def authorized_scope(connection, action, operation, expected, *, dispatch=False):
@@ -45,7 +68,8 @@ def authorized_scope(connection, action, operation, expected, *, dispatch=False)
 
 def publication_enabled(connection):
     """Allow the app-folder pilot to opt in to publication independently."""
-    return bool(connection and getattr(settings, "ARTICLES_TTHUYNH_SETUP_PUBLISH_ENABLED", False) is True
+    return bool(getattr(settings, "ARTICLES_TTHUYNH_SETUP_PUBLISH_ENABLED", False) is True
+                and connection and connection.organization.domain == "tthuynh.com.au"
                 and scope_for(connection))
 
 

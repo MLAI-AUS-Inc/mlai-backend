@@ -5,7 +5,7 @@ from django.test import SimpleTestCase, override_settings
 
 from .website_contract import WebsiteAuthorityError
 from .website_nested_review import (
-    authorized_scope, inventory_run_source, publication_enabled, scope_for,
+    authorized_scope, inventory_run_source, publication_enabled, scope_for, setup_public_origin,
     verified_article_target, verify_publication_files, verify_publication_pull, verify_repository,
 )
 
@@ -55,6 +55,41 @@ class NestedReviewScopeTests(SimpleTestCase):
             self.assertTrue(publication_enabled(self.site))
             self.site.app_root = "other"
             self.assertFalse(publication_enabled(self.site))
+
+    @override_settings(ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS="stolenminutes.app", ARTICLES_TTHUYNH_SETUP_PUBLISH_ENABLED=True)
+    def test_enrolled_monorepo_can_review_only_its_selected_website(self):
+        site = SimpleNamespace(**{**vars(self.site), "organization": SimpleNamespace(domain="stolenminutes.app"),
+            "github_repo": "pranavugore/stolen-minutes", "repository_id": 1421608843, "app_root": "website"})
+        grant = authorized_scope(site, "setup", None, "", dispatch=True)
+        self.assertEqual(grant, {"branch": "main", "app_root": "website",
+            "origin": "https://stolenminutes.app", "route": "/articles"})
+        self.assertFalse(publication_enabled(site))
+        for key, value in {"app_root": "android", "github_repo": "other/stolen-minutes",
+                           "repository_id": 1, "branch": "staging", "state": "disconnected"}.items():
+            with self.subTest(key=key):
+                self.assertEqual(scope_for(SimpleNamespace(**{**vars(site), key: value})), {})
+        with self.settings(ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS=""):
+            self.assertEqual(scope_for(site), {})
+
+    @override_settings(ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS="studionarrm.com")
+    def test_studio_public_origin_binds_the_enrolled_source_only(self):
+        from .website_model_led_setup import review_scope_matches
+
+        site = SimpleNamespace(**{**vars(self.site), "organization": SimpleNamespace(domain="studionarrm.com"),
+            "github_repo": "pranavugore/StudioNarrm", "repository_id": 1425348659, "app_root": ""})
+        rendering = setup_public_origin(site)
+        self.assertEqual(rendering["origin"], "https://studionaarm.com")
+        self.assertEqual(scope_for(site), {})
+        binding = {"website_connection_id": str(site.pk), "connection_generation": 1,
+                   "repository_id": site.repository_id, "domain": site.organization.domain}
+        review = {**binding, "public_origin": rendering["origin"]}
+        self.assertTrue(review_scope_matches(review, binding, site))
+        self.assertFalse(review_scope_matches({**review, "public_origin": "https://unrelated.example"}, binding, site))
+        for key, value in {"app_root": "web", "github_repo": "another/StudioNarrm", "state": "paused",
+                           "repository_id": 11, "branch": "staging"}.items():
+            self.assertEqual(setup_public_origin(SimpleNamespace(**{**vars(site), key: value})), {})
+        with self.settings(ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS=""):
+            self.assertEqual(setup_public_origin(site), {})
 
     def test_publish_pull_rechecks_both_shas_repository_and_review_branch(self):
         head_sha = "2" * 40

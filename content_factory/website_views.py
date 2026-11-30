@@ -414,9 +414,13 @@ class WebsiteConnectionAuthorizeView(APIView):
                 from .website_operations import deletion_epoch
                 from .website_connections import current_nested_review_scope
 
+                from .website_nested_review import setup_public_origin
+
                 nested = current_nested_review_scope()
+                render_scope = setup_public_origin(connection) if action in {"setup", "preview"} else {}
                 return Response({"allowed": True, **contract_for(connection), "state": connection.state,
                     **({"default_branch": nested["branch"], "nested_model_led_review": nested} if nested else {}),
+                    **({"setup_public_origin": render_scope} if render_scope else {}),
                     "operation_id": request.query_params.get("operation_id"), "operation_attempt": request.query_params.get("operation_attempt", 1),
                     "deletion_epoch": deletion_epoch(connection), "authorized_action": action,
                     "permission_mode": "none" if portable else "read", "capabilities": {} if portable else connection.capabilities,
