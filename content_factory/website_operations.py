@@ -390,6 +390,11 @@ def prepare_receipt(op):
     if op.state == "cancelled" and held_for_staff(op.state, receipt):
         receipt["message"] = "Website preparation is stopped. Select Try again to ask the MLAI team to review the setup attempt limit."
     recovery = receipt.pop("staff_setup_recovery_v1", None)
+    from .staff_verified_setup_recovery import CLAIM as VERIFIED_RECOVERY, holds as holds_verified_recovery
+    receipt.pop(VERIFIED_RECOVERY, None)
+    if holds_verified_recovery(op):
+        receipt.update(owner_can_retry=False, retryable=False)
+        return receipt
     if (isinstance(recovery, dict) and recovery.get("run_id") == receipt.get("child_run_id")
             and receipt.get("status") in {"recovering_setup", "working", "needs_you", "needs_attention", "setup_merged"}):
         receipt.update(owner_can_retry=False, retryable=False)

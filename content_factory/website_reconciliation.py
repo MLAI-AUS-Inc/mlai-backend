@@ -860,8 +860,9 @@ def process_website_connection_operations(*, limit=20, now=None, connection_id=N
     except Exception as exc:
         logger.warning("website_source_sync_sweep_failed error_type=%s", type(exc).__name__)
     from .staff_setup_recovery import followable as follow_staff_recovery
+    from .staff_verified_setup_recovery import followable as follow_verified_recovery
     due = WebsiteConnectionOperation.objects.filter(Q(next_attempt_at__isnull=True) | Q(next_attempt_at__lte=now),
-        follow_staff_recovery() | Q(state="pending") | Q(action="prepare", state="running") | Q(action=notice_action,state="running") | Q(action=refund_action,state="running") |
+        follow_staff_recovery() | follow_verified_recovery() | Q(state="pending") | Q(action="prepare", state="running") | Q(action=notice_action,state="running") | Q(action=refund_action,state="running") |
         Q(action=usage_action, state="running") |
         Q(action=alert_action, state="running") |
         unconfigured_alerts |
