@@ -14,6 +14,12 @@ LOCAL_WRITES = frozenset({"VibeMarketingSettingsView", "VibeMarketingCompanyAvat
 PREVIEW_VIEWS = frozenset({"ArticlePreviewLeaseView", "ArticlePreviewLeaseProxyView", "VibeMarketingRunLivePreviewView",
                           "VibeMarketingRunLivePreviewProxyView", "VibeMarketingRunLivePreviewResourceView"})
 INTEGRATION_VIEWS = frozenset({"GithubScanView", "GithubScaffoldView", "GithubScaffoldDecisionView"})
+# Exact existing inbound observation receivers keep their own API-key/HMAC
+# authentication and lifecycle validation. This grants no command admission.
+LIFECYCLE_RECEIVERS = frozenset({
+    ("content_factory.service_views", "ContentFactoryCallbackView"),
+    ("content_factory.service_views", "ContentFactoryGitHubWebhookView"),
+})
 REMOTE_ADAPTERS = frozenset({"FirstArticleStartView", "FirstArticleSwitchTopicView", "WebsiteMutationView", "WebsiteConnectionActionView"})
 
 
@@ -36,6 +42,8 @@ def blocked_view(view_func, method, payload=None):
     lazy = getattr(view_func, "lazy_target", None)
     if isinstance(lazy, tuple) and len(lazy) == 2:
         entries.append(lazy)
+    if method == "POST" and LIFECYCLE_RECEIVERS.intersection(entries):
+        return False
     if any(module.startswith("content_factory.") and name in PREVIEW_VIEWS for module, name in entries):
         return True
     if method in SAFE_METHODS:

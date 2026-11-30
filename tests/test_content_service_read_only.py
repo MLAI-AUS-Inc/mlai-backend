@@ -3,6 +3,10 @@ import ast
 import copy
 import importlib
 import inspect
+import hashlib
+import hmac
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone as utc_timezone
 import json
 import os
 from pathlib import Path
@@ -215,6 +219,122 @@ class ContentServiceCapabilityTests(unittest.TestCase):
                     arguments={key:None for key,param in inspect.signature(function).parameters.items()
                                if param.default is inspect.Parameter.empty and param.kind not in {param.VAR_KEYWORD,param.VAR_POSITIONAL}}
                     with self.assertRaises(ContentServiceReadOnly): function(**arguments)
+
+
+class ContentServiceSettlementTests(unittest.TestCase):
+    def receiver(self, name, handler):
+        from core.permissions import HasRooApiKey
+        from rest_framework.permissions import AllowAny
+        from rest_framework.parsers import JSONParser
+        from rest_framework import status
+        source = ast.parse((ROOT / "content_factory/service_views.py").read_text())
+        original = next(node for node in source.body if isinstance(node, ast.ClassDef) and node.name == name)
+        # Keep the real authentication declarations and POST method. Only its
+        # post-auth lifecycle processor is substituted to avoid ORM/providers.
+        body = [copy.deepcopy(node) for node in original.body
+                if isinstance(node, ast.FunctionDef) and node.name == "post"
+                or isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and target.id in
+                   {"authentication_classes", "permission_classes", "parser_classes"} for target in node.targets)]
+        node = ast.ClassDef(name=name, bases=[ast.Name(id="APIView", ctx=ast.Load())], keywords=[], body=body, decorator_list=[])
+        verify = extracted("content_factory/github_webhook.py", "verify_github_signature", {"hmac": hmac, "hashlib": hashlib})
+        namespace = {"__name__": "content_factory.service_views", "APIView": APIView, "HasRooApiKey": HasRooApiKey,
+                     "AllowAny": AllowAny, "DELIVERY_PARSERS": [JSONParser], "Response": Response,
+                     "settings": settings, "status": status, "json": json, "verify_github_signature": verify,
+                     "process_github_event": handler, "logger": Mock()}
+        exec(compile(ast.fix_missing_locations(ast.Module(body=[node], type_ignores=[])), "real-lifecycle-receiver", "exec"), namespace)
+        receiver = namespace[name]
+        if name == "ContentFactoryCallbackView":
+            receiver._post_admitted_events = lambda _self, data: handler(data)
+        return receiver.as_view()
+
+    def dispatch(self, view, body, **headers):
+        request = RequestFactory().post("/api/content-factory/callback/", body, content_type="application/json", **headers)
+        middleware = ContentServiceCapabilityMiddleware(lambda request: None)
+        self.assertIsNone(middleware.process_view(request, view, (), {}))
+        return view(request)
+
+    @override_settings(ROO_API_KEY="synthetic-service-key", INTERNAL_API_KEY="", MLAI_API_KEY="", GITHUB_WEBHOOK_SECRET="synthetic-hmac-secret")
+    def test_real_lifecycle_receivers_keep_authentication_when_generation_is_unavailable(self):
+        for unavailable in ({"CONTENT_FACTORY_READ_ONLY": True}, {"CONTENT_FACTORY_READ_ONLY": False, "CONTENT_FACTORY_URL": ""}):
+            with self.subTest(unavailable=unavailable), override_settings(**unavailable):
+                handler = Mock(return_value=Response({"settled": True}))
+                callback = self.receiver("ContentFactoryCallbackView", handler)
+                body = json.dumps({"event": "run_events_v2"})
+                for headers in ({}, {"HTTP_X_API_KEY": "incorrect-synthetic-key"}):
+                    self.assertEqual(self.dispatch(callback, body, **headers).status_code, 403)
+                    handler.assert_not_called()
+                self.assertEqual(self.dispatch(callback, body, HTTP_X_API_KEY="synthetic-service-key").status_code, 200)
+                handler.assert_called_once_with({"event": "run_events_v2"})
+                webhook_handler = Mock(return_value={"updated": 1})
+                webhook = self.receiver("ContentFactoryGitHubWebhookView", webhook_handler)
+                raw = b'{"action":"closed","synthetic":true}'
+                for signature in ("", "sha256=incorrect"):
+                    self.assertEqual(self.dispatch(webhook, raw, HTTP_X_HUB_SIGNATURE_256=signature).status_code, 401)
+                    webhook_handler.assert_not_called()
+                signature = "sha256=" + hmac.new(b"synthetic-hmac-secret", raw, hashlib.sha256).hexdigest()
+                self.assertEqual(self.dispatch(webhook, raw, HTTP_X_HUB_SIGNATURE_256=signature, HTTP_X_GITHUB_EVENT="pull_request").status_code, 200)
+                webhook_handler.assert_called_once_with("pull_request", {"action": "closed", "synthetic": True})
+
+    @override_settings(CONTENT_FACTORY_READ_ONLY=True)
+    def test_receiver_exception_cannot_allow_a_same_named_other_module_or_new_command(self):
+        from content_factory.service_capability_middleware import blocked_view
+        for module, name in (("content_factory.another_module", "ContentFactoryCallbackView"),
+                             ("content_factory.service_views", "ContentFactoryRunControlView")):
+            cls = type(name, (APIView,), {"__module__": module})
+            self.assertTrue(blocked_view(cls.as_view(), "POST"))
+
+    def test_owed_refund_can_complete_without_a_replacement_hold(self):
+        now = datetime(2026, 11, 30, tzinfo=utc_timezone.utc)
+        for unavailable in ({"CONTENT_FACTORY_READ_ONLY": True}, {"CONTENT_FACTORY_READ_ONLY": False, "CONTENT_FACTORY_URL": ""}):
+            with self.subTest(unavailable=unavailable), override_settings(**unavailable):
+                parent = SimpleNamespace(pk="parent", state="cancelled", receipt={"goal": {"goal_id": "goal"}})
+                row = SimpleNamespace(pk="refund", state="pending", attempts=0, next_attempt_at=None, receipt={},
+                                      payload={"goal_operation_id": "parent", "goal_id": "goal"}, connection_id=1, generation=1, save=Mock())
+                credits = []
+                committed = []
+
+                @contextmanager
+                def atomic():
+                    before = list(credits)
+                    try:
+                        yield
+                    except Exception:
+                        credits[:] = before
+                        raise
+                    else:
+                        committed.append(True)
+
+                class Query:
+                    def select_for_update(self): return self
+                    def select_related(self, *args): return self
+                    def filter(self, **kwargs):
+                        self.identifier = kwargs["pk"]
+                        return self
+                    def values(self, *args):
+                        return SimpleNamespace(first=lambda: {"connection_id": 1, "connection__organization_id": 2})
+                    def first(self): return row if self.identifier == "refund" else parent
+
+                replacement = extracted("content_factory/website_first_article_billing.py", "reserve_replacement_after_credit")
+                release = Mock(side_effect=lambda *_args, **_kwargs: credits.append("original-credit") or {"status": "refunded"})
+                advance = extracted("content_factory/website_first_article_refunds.py", "advance_refund", {
+                    "transaction": SimpleNamespace(atomic=atomic), "timezone": SimpleNamespace(now=lambda: now), "timedelta": timedelta,
+                    "ACTION": "refund", "REFUND_TERMINAL": {"cancelled"}, "goals": SimpleNamespace(mapping=lambda value: value or {}),
+                    "release": release, "WebsiteAuthorityError": ValueError,
+                })
+                models = SimpleNamespace(WebsiteConnectionOperation=SimpleNamespace(objects=Query()),
+                                         WebsiteConnection=SimpleNamespace(objects=Mock()))
+                orgs = SimpleNamespace(Organization=SimpleNamespace(objects=Mock()))
+                with patch.dict(sys.modules, {
+                    "content_factory.website_models": models, "organizations.models": orgs,
+                    "content_factory.website_first_article_settlement": SimpleNamespace(KEY="settlement", stop_children=Mock()),
+                    "content_factory.website_first_article_billing": SimpleNamespace(reserve_replacement_after_credit=replacement),
+                }):
+                    self.assertEqual(advance("refund", now=now), "completed")
+                self.assertEqual(credits, ["original-credit"])
+                self.assertEqual(committed, [True])
+                self.assertEqual(row.state, "completed")
+                self.assertEqual(row.receipt["status"], "credited")
+                release.assert_called_once_with(parent, reason="Articles goal ended before publication.")
 
 
 if __name__ == "__main__":

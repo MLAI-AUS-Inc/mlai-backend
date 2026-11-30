@@ -154,8 +154,11 @@ def reserve_or_wait(op, *, user, now, predecessor=None):
 
 def reserve_replacement_after_credit(parent, *, now):
     """Credit and re-hold in one transaction, without exposing the funds between goals."""
-    from content_factory.service_capabilities import require_writable
-    require_writable()
+    from content_factory.service_capabilities import writable
+    # The original credit is already owed. Availability may defer a new hold,
+    # but must never raise through and roll back that settlement transaction.
+    if not writable():
+        return
     from .website_models import WebsiteConnectionOperation
     if not enabled(parent.connection):
         return
