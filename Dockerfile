@@ -45,10 +45,27 @@ COPY --from=application /app /app
 EXPOSE 8000
 CMD ["sh", "/app/scripts/start-web.sh"]
 
+# Package CPU transcription and the multilingual base model only in the media worker.
+FROM python:3.11-slim AS mentor-transcription
+WORKDIR /build
+RUN apt-get update && apt-get install -y --no-install-recommends cmake g++ make curl ca-certificates && rm -rf /var/lib/apt/lists/*
+RUN curl -fsSL --retry 3 https://codeload.github.com/ggml-org/whisper.cpp/tar.gz/4979e04f5dcaccb36057e059bbaed8a2f5288315 -o source.tgz \
+    && echo "ec8e33f4c838ed459ad0a23da255c0262f150a6f54839a17e504ddf1495305d5  source.tgz" | sha256sum -c - \
+    && tar -xzf source.tgz --strip-components=1 \
+    && cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DBUILD_SHARED_LIBS=OFF -DWHISPER_BUILD_TESTS=OFF \
+    && cmake --build build --target whisper-cli -j2
+RUN curl -fsSL --retry 3 https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.bin -o base.bin \
+    && echo "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe  base.bin" | sha256sum -c -
+
 # Only the dedicated introduction worker decodes untrusted files.
-FROM application AS mentor-media
+FROM base AS mentor-media
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
     && rm -rf /var/lib/apt/lists/*
+COPY --from=application /app /app
+COPY --from=mentor-transcription /build/build/bin/whisper-cli /usr/local/bin/
+COPY --from=mentor-transcription /build/base.bin /opt/whisper/base.bin
+COPY --from=mentor-transcription /build/LICENSE /opt/whisper/whisper.cpp-LICENSE
+COPY --from=mentor-transcription /build/tests/librispeech/normalizers/LICENSE /opt/whisper/whisper-model-LICENSE
 CMD ["python", "manage.py", "process_mentor_introductions"]
 
 # Keep an ordinary `docker build .` lean too.
