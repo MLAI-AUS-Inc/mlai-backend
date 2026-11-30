@@ -1666,6 +1666,20 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "MLAI_ARCADE_SPONSOR_VERIFICATION_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "permanent",
+      "reason": "Separately pauses the sponsored prize eligibility rule during an Arcade incident."
+    },
+    {
+      "name": "MLAI_ARCADE_WELCOME_TRACKING_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "permanent",
+      "reason": "Preserves lifetime play accounting while sponsored prizes or welcome odds are paused."
+    },
+    {
       "name": "MLAI_MCP_AGENT_GRANT_EXTENSION_ENABLED",
       "default": "false",
       "owner": "platform",
