@@ -136,22 +136,24 @@ def claim(user, ids):
     """Confirm only the contiguous, owned levels in the displayed ceremony."""
     user = lock_member(user)
     rows = _owned_crossings(user, ids)
+    remaining = [
+        row for row in rows
+        if not row.metadata["level_celebration"].get("claimed_at")
+    ]
+    if not remaining:
+        return summary(user)
     total = contribution_total(user) if flag("enabled") else None
     if total is None:
         return None
     earned = level_for(total)
     record = establish(user, earned, level_rounds(user))
     confirmed = record.metadata["level"]
-    selected = sorted(row.source["level"] for row in rows)
+    selected = sorted(row.source["level"] for row in remaining)
     requested = selected[-1]
-    if requested <= confirmed and all(
-        row.metadata["level_celebration"].get("claimed_at") for row in rows
-    ):
-        return summary(user)
     if requested > earned or selected != list(range(confirmed + 1, requested + 1)):
         return None
     now = timezone.now().isoformat()
-    for row in rows:
+    for row in remaining:
         ceremony = row.metadata["level_celebration"]
         row.metadata["level_celebration"] = {**ceremony, "seen_at": now, "claimed_at": now}
         row.save(update_fields=("metadata", "updated_at"))
