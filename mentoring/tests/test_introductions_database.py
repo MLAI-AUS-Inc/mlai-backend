@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import time, timedelta
 from io import BytesIO
 from pathlib import Path
+import os
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
@@ -144,6 +145,15 @@ class IntroductionDatabaseTests(TransactionTestCase):
 
     @unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe'), 'Requires FFmpeg and ffprobe')
     def test_recorded_video_to_member_booking_charges_roo_once(self):
+        self.exercise_booking(approve=False)
+
+    @unittest.skipUnless(shutil.which('whisper-cli') and Path(os.environ.get(
+        'MENTOR_INTRO_WHISPER_MODEL', '/opt/whisper/base.bin')).is_file() and shutil.which('ffmpeg') and
+        shutil.which('ffprobe'), 'Requires the mentor media worker tools and model')
+    def test_spoken_approval_generates_captions_and_gif_and_member_books(self):
+        self.exercise_booking(approve=True)
+
+    def exercise_booking(self, approve):
         # The object store is local to the test. The views, DB, codecs, derivatives,
         # worker claims, session transitions and Roo ledger are exercised together.
         factory = APIRequestFactory()
@@ -158,8 +168,11 @@ class IntroductionDatabaseTests(TransactionTestCase):
 
         with TemporaryDirectory() as tmp:
             src = Path(tmp, 'recording.mp4')
+            # The synthetic voice says "Bring your questions about pricing to our mentoring session."
+            audio = ['-i', str(Path(__file__).parent / 'fixtures/mentor-pricing-intro.mp3'), '-shortest'] if approve else [
+                '-f', 'lavfi', '-i', 'sine=frequency=440', '-t', '1']
             subprocess.run(['ffmpeg', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=90x160:r=12',
-                            '-f', 'lavfi', '-i', 'sine=frequency=440', '-t', '1', '-threads', '1',
+                            *audio, '-threads', '1',
                             '-c:v', 'libx264', '-c:a', 'aac', str(src)], timeout=20, check=True)
             data = src.read_bytes()
         owner = 'mentor/profile/introduction/'
@@ -176,14 +189,23 @@ class IntroductionDatabaseTests(TransactionTestCase):
             intent = call(self.mentor, 'post', owner + 'uploads/', {
                 'client_request_id': str(uuid.uuid4()), 'size_bytes': len(data), 'content_type': 'video/mp4'})
             vid = intent['version']
-            call(self.mentor, 'post', owner + f'uploads/{vid}/complete/', {'crop': self.crop})
+            call(self.mentor, 'post', owner + f'uploads/{vid}/complete/', {} if approve else {'crop': self.crop})
             self.assertTrue(worker.process_one())
             state = call(self.mentor, 'get', owner)
-            self.assertEqual(state['draft']['state'], 'ready_for_review', state['draft'])
-            state = call(self.mentor, 'put', owner + vid + '/captions/', {
-                'revision': state['revision'], 'language': 'en',
-                'cues': [{'start_ms': 0, 'end_ms': 500, 'text': 'A tone plays'}]})
-            call(self.mentor, 'post', owner + vid + '/publish/', {'revision': state['revision']})
+            self.assertIsNone(state['published'])
+            if approve:
+                self.assertEqual(state['draft']['state'], 'awaiting_framing')
+                call(self.mentor, 'post', owner + vid + '/approve/', {'revision': state['revision']})
+                self.assertTrue(worker.process_one())
+                published = call(self.mentor, 'get', owner)['published']
+                self.assertIn('pricing', ' '.join(c['text'] for c in published['captions']).lower())
+                self.assertEqual(published['caption_language'], 'en')
+            else:
+                self.assertEqual(state['draft']['state'], 'ready_for_review', state['draft'])
+                state = call(self.mentor, 'put', owner + vid + '/captions/', {
+                    'revision': state['revision'], 'language': 'en',
+                    'cues': [{'start_ms': 0, 'end_ms': 500, 'text': 'A tone plays'}]})
+                call(self.mentor, 'post', owner + vid + '/publish/', {'revision': state['revision']})
             cards = call(self.member, 'get', 'mentors/')
             self.assertEqual(cards['mentors'][0]['introduction']['version'], vid)
             playback = call(self.member, 'get', f'mentors/{self.profile.pk}/introduction/playback/')
@@ -215,6 +237,54 @@ class IntroductionDatabaseTests(TransactionTestCase):
             call(self.mentor, 'post', f"mentor/sessions/{first['id']}/accept/")
             self.assertEqual(MentorSession.objects.get().charge_ledger_entry_id, charged.charge_ledger_entry_id)
             self.assertEqual(PointsService.get_available_microroo(self.member), 60_000_000)
+
+    def test_approval_survives_retry_and_cannot_publish_a_discarded_take(self):
+        old = self.start()
+        self.ready(old)
+        self.publish(old)
+        vid = self.start()
+        self.ready(vid, crop=False)
+        request = {'revision': self.revision(), 'position': .8}
+        status = intro.change(self.mentor, vid, request, 'approve')
+        self.assertTrue(status['draft']['approved'])
+        self.assertEqual(intro.change(self.mentor, vid, request, 'approve'), status)
+        self.assertEqual(status['published']['version'], str(old))
+        job = worker.claim()
+        self.assertTrue(worker.finish(job, error='media_processing_unavailable', retryable=True))
+        MentorIntroVersion.objects.filter(pk=vid).update(next_attempt=timezone.now())
+        retried = worker.claim()
+        self.assertEqual(retried.state, 'approved_processing')
+        intro.change(self.mentor, vid, {'revision': self.revision()}, 'discard')
+        self.assertFalse(worker.finish(retried))
+        self.assertEqual(intro.owner_status(self.mentor)['published']['version'], str(old))
+
+    @unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe'), 'Requires FFmpeg')
+    def test_approval_publishes_portrait_and_gif_without_caption_form(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp, 'landscape.mp4')
+            subprocess.run(['ffmpeg', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=12',
+                            '-t', '1', '-c:v', 'libx264', str(path)], check=True, timeout=20)
+            data = path.read_bytes()
+        with patch.object(intro.store, 'source_info', return_value=('1', len(data), 'video/mp4')), \
+             patch.object(intro.store, 'download_source', side_effect=lambda v, path: path.write_bytes(data)):
+            vid = uuid.UUID(intro.begin(self.mentor, {'client_request_id': str(uuid.uuid4()),
+                'size_bytes': len(data), 'content_type': 'video/mp4'})['version'])
+            intro.complete(self.mentor, vid, {})
+            self.assertTrue(worker.process_one())
+            self.assertIsNone(intro.owner_status(self.mentor)['published'])
+            self.assertTrue(intro.owner_playback(self.mentor, vid)['framing_url'])
+            intro.change(self.mentor, vid, {'revision': self.revision()}, 'approve')
+            self.assertTrue(worker.process_one())
+            status = intro.owner_status(self.mentor)
+            self.assertTrue(status['published']['silent'], status)
+            self.assertIsNone(status['draft'])
+            v = MentorIntroVersion.objects.get(pk=vid)
+            self.assertEqual(v.crop, intro.centered_crop(320, 180))
+            self.assertEqual(set(v.manifest), {'poster', 'preview', 'video'})
+            self.assertTrue(intro.member_playback(self.member, self.profile.pk, str(vid), False)['video_url'])
+            cue = {'start_ms': 100, 'end_ms': 420, 'text': 'Hello'}
+            intro.captions(self.mentor, vid, {'revision': status['revision'], 'language': 'en', 'cues': [cue]})
+            self.assertTrue(intro.member_playback(self.member, self.profile.pk, str(vid), False)['captions_url'])
 
     def test_chat_erasure_waits_for_verified_object_cleanup(self):
         vid = self.start()

@@ -12,7 +12,7 @@ from django.utils import timezone
 
 from . import introduction_storage as store
 from .introduction_models import MentorIntroCleanup, MentorIntroState, MentorIntroVersion
-from .introduction_service import bump, retire, schedule_cleanup
+from .introduction_service import APPROVED, bump, publish_locked, retire, schedule_cleanup, vtt
 from .models import MentorProfile
 from .service import MentoringError
 
@@ -49,7 +49,8 @@ def lock_current(mentor_id, version_id):
 
 def claim():
     now = timezone.now()
-    due = Q(state='queued', next_attempt__lte=now) | Q(state='processing', lease_until__lte=now)
+    due = Q(state__in=('queued', 'approved_queued'), next_attempt__lte=now) | Q(
+        state__in=('processing', 'approved_processing'), lease_until__lte=now)
     candidates = MentorIntroVersion.objects.filter(due).order_by('next_attempt').values_list('mentor_id', 'pk')[:10]
     for mentor_id, vid in candidates:
         with transaction.atomic():
@@ -57,12 +58,13 @@ def claim():
             if not s or not MentorIntroVersion.objects.filter(pk=vid).filter(due).exists():
                 continue
             v = s.draft
+            prefix = 'approved_' if v.state in APPROVED else ''
             if v.attempts >= 4:
-                v.state, v.error_code, v.claim, v.lease_until = 'failed', 'media_processing_unavailable', None, None
+                v.state, v.error_code, v.claim, v.lease_until = prefix + 'failed', 'media_processing_unavailable', None, None
                 v.save()
                 bump(s)
                 continue
-            v.state, v.claim, v.lease_until = 'processing', uuid.uuid4(), now + LEASE
+            v.state, v.claim, v.lease_until = prefix + 'processing', uuid.uuid4(), now + LEASE
             v.attempts += 1
             v.save()
             schedule_cleanup(store.prefix(vid) + f'attempts/{v.claim}/')
@@ -71,24 +73,34 @@ def claim():
 
 
 def renew(v):
-    return MentorIntroVersion.objects.filter(pk=v.pk, state='processing', claim=v.claim).update(
+    return MentorIntroVersion.objects.filter(pk=v.pk, state=v.state, claim=v.claim).update(
         lease_until=timezone.now()+LEASE) == 1
 
 
-def finish(v, result=None, error='', retryable=False):
+def finish(v, result=None, error='', retryable=False, caption_data=None):
     with transaction.atomic():
         s = lock_current(v.mentor_id, v.pk)
         live = s.draft if s else None
-        if not live or live.claim != v.claim or live.state != 'processing':
+        if not live or live.claim != v.claim or live.state not in ('processing', 'approved_processing'):
             return False
         if error:
             retry = retryable and live.attempts < 4
-            live.state, live.error_code = ('queued' if retry else 'failed'), error
+            prefix = 'approved_' if live.state in APPROVED else ''
+            live.state, live.error_code = prefix + ('queued' if retry else 'failed'), error
             live.next_attempt = timezone.now() + timedelta(seconds=15 * 2 ** live.attempts)
         else:
             manifest, live.source_width, live.source_height, live.duration_ms = result
+            for name in manifest.keys() & live.manifest.keys():
+                schedule_cleanup(live.manifest[name]['key'])
             live.manifest.update(manifest)
-            live.state = 'ready_for_review' if live.crop is not None else 'awaiting_framing'
+            if live.state == 'approved_processing':
+                if caption_data is not None:
+                    live.captions, live.caption_language, live.silent = caption_data
+                if not live.silent and not live.manifest.get('captions'):
+                    raise RuntimeError('Approved introduction is missing captions')
+                publish_locked(s, live)
+            else:
+                live.state = 'ready_for_review' if live.crop is not None else 'awaiting_framing'
             live.error_code = ''
         live.claim, live.lease_until = None, None
         live.save()
@@ -112,11 +124,21 @@ def process_one():
             outputs, width, height, length = codec.encode(source, v.crop, v.capture)
             if not renew(v):
                 return True
+            caption_data = None
+            if v.state == 'approved_processing' and not (v.silent or v.manifest.get('captions')):
+                from .introduction_transcription import transcribe
+                caption_data = transcribe(outputs['video'][0], length)
+                if caption_data[0]:
+                    track = source.parent / 'captions.vtt'
+                    track.write_bytes(vtt(caption_data[0]))
+                    outputs['captions'] = (track, 'text/vtt; charset=utf-8')
+                if not renew(v):
+                    return True
             manifest = {}
             for kind, (path, mime) in outputs.items():
                 with path.open('rb') as data:
                     manifest[kind] = store.put(store.prefix(v.pk) + f'attempts/{v.claim}/{path.name}', data, mime)
-            finish(v, (manifest, width, height, length))
+            finish(v, (manifest, width, height, length), caption_data=caption_data)
     except MentoringError as exc:
         finish(v, error=exc.code)
     except (ValueError, ArithmeticError, KeyError, UnicodeError):
@@ -130,7 +152,7 @@ def process_one():
 def expire_drafts(limit):
     now = timezone.now()
     expired = Q(state='awaiting_upload', created_at__lt=now-timedelta(hours=24)) | Q(
-        state__in=('awaiting_framing', 'ready_for_review', 'failed'), updated_at__lt=now-timedelta(days=7))
+        state__in=('awaiting_framing', 'ready_for_review', 'failed', 'approved_failed'), updated_at__lt=now-timedelta(days=7))
     for mentor_id, vid in MentorIntroVersion.objects.filter(expired).values_list('mentor_id', 'pk')[:limit]:
         with transaction.atomic():
             s = lock_current(mentor_id, vid)
@@ -146,7 +168,7 @@ def clean_objects(limit):
         # the public film stays independently accessible from its verified derivatives.
         vid = uuid.UUID(job.prefix.split('/')[1])
         version = MentorIntroVersion.objects.filter(pk=vid, state__in=(
-            'awaiting_upload', 'queued', 'processing', 'ready_for_review', 'awaiting_framing', 'failed', 'published')).first()
+            'awaiting_upload', 'queued', 'processing', 'ready_for_review', 'awaiting_framing', 'failed', 'published', *APPROVED)).first()
         keep = set()
         if version:
             keep = {(item['key'], item['generation']) for item in version.manifest.values()}

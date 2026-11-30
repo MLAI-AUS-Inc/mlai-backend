@@ -20,11 +20,11 @@ class Command(BaseCommand):
         if status:
             now = timezone.now()
             versions = MentorIntroVersion.objects
-            oldest = versions.filter(state='queued').aggregate(first=Min('next_attempt'))['first']
+            oldest = versions.filter(state__in=('queued', 'approved_queued')).aggregate(first=Min('next_attempt'))['first']
             self.stdout.write(json.dumps({
                 'states': dict(versions.values('state').annotate(total=Count('pk')).values_list('state', 'total')),
                 'oldest_due_seconds': max(0, int((now-oldest).total_seconds())) if oldest else 0,
-                'expired_leases': versions.filter(state='processing', lease_until__lt=now).count(),
+                'expired_leases': versions.filter(state__in=('processing', 'approved_processing'), lease_until__lt=now).count(),
                 'cleanup_due': MentorIntroCleanup.objects.filter(due__lte=now).count(),
             }))
             return

@@ -16,6 +16,7 @@ urlpatterns = [
     route(base + '<uuid:version>/framing/', views.IntroFraming),
     route(base + '<uuid:version>/captions/', views.IntroCaptions),
     route(base + '<uuid:version>/playback/', views.IntroOwnerPlayback),
+    route(base + '<uuid:version>/approve/', views.IntroMutation, action='approve'),
     route(base + '<uuid:version>/publish/', views.IntroMutation, action='publish'),
     route(base + '<uuid:version>/retry/', views.IntroMutation, action='retry'),
     route(base + 'drafts/<uuid:version>/', views.IntroRemoval, action='discard'),

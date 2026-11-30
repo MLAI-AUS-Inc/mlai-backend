@@ -19,7 +19,8 @@ from .service import MentoringError, MentoringService, _lock_users
 MAX_BYTES = 200 * 1024 * 1024
 MAX_DURATION_MS = 60_000
 TYPES = {'video/mp4', 'video/quicktime', 'video/webm', 'video/x-m4v'}
-ACTIVE_DRAFT = {'awaiting_upload', 'queued', 'processing', 'awaiting_framing', 'ready_for_review', 'failed'}
+APPROVED = {'approved_queued', 'approved_processing', 'approved_failed'}
+ACTIVE_DRAFT = APPROVED | {'awaiting_upload', 'queued', 'processing', 'awaiting_framing', 'ready_for_review', 'failed'}
 GRANT_LIFETIME = timedelta(minutes=5)
 UPLOAD_LIFETIME = timedelta(minutes=15)
 CLEANUP_DELAY = timedelta(minutes=30)
@@ -43,10 +44,18 @@ def public_summary(version):
     return {'version': vid, 'duration_ms': version.duration_ms, 'poster_ref': vid, 'preview_ref': vid}
 
 
+
+def centered_crop(width, height, position=0.5):
+    w = min(1, 9 * height / (16 * width))
+    h = min(1, 16 * width / (9 * height))
+    return {'x': (1 - w) * position, 'y': (1 - h) * position, 'width': w, 'height': h}
+
+
 def descriptor(v):
     if not v:
         return None
-    return {'version': str(v.pk), 'state': v.state, 'duration_ms': v.duration_ms,
+    return {'version': str(v.pk), 'state': v.state.removeprefix('approved_'), 'approved': v.state in APPROVED,
+            'duration_ms': v.duration_ms,
             'source_width': v.source_width, 'source_height': v.source_height, 'captions': v.captions,
             'silent': v.silent, 'caption_language': v.caption_language, 'error_code': v.error_code,
             'updated_at': v.updated_at.isoformat(), 'expires_at': (v.updated_at + timedelta(days=7)).isoformat()
@@ -228,9 +237,15 @@ def vtt(cues):
                                           for c in cues) + '\n').encode()
 
 
+def caption_target(state, version):
+    if state and state.published_id == version:
+        return state.published
+    return check_draft(state, version, {'ready_for_review'})
+
+
 def captions(user, version, data):
     state = owner_state(user)
-    v = check_draft(state, version, {'ready_for_review'})
+    v = caption_target(state, version)
     check_revision(state, data)
     cues, lang, silent = validate_cues(data, v.duration_ms)
     ref = None
@@ -240,7 +255,7 @@ def captions(user, version, data):
         ref = store.put(path, BytesIO(vtt(cues)), 'text/vtt; charset=utf-8')
     with transaction.atomic():
         state = owner_state(user, True)
-        v = check_draft(state, version, {'ready_for_review'})
+        v = caption_target(state, version)
         check_revision(state, data)
         old = v.manifest.pop('captions', None)
         if old:
@@ -253,10 +268,20 @@ def captions(user, version, data):
         return status_of(state)
 
 
+def publish_locked(state, v):
+    retire(state.published, 'superseded')
+    v.state = 'published'
+    schedule_cleanup(store.source_key(v.pk), timedelta(hours=24))
+    if v.manifest.get('framing'):
+        schedule_cleanup(v.manifest.pop('framing')['key'])
+    v.save()
+    state.published, state.draft = v, None
+
+
 def change(user, version, data, action):
     with transaction.atomic():
         state = owner_state(user, True)
-        if action == 'publish' and state.published_id == version:
+        if action in ('approve', 'publish') and state.published_id == version:
             return status_of(state)
         if action in ('discard', 'remove'):
             field = 'draft' if action == 'discard' else 'published'
@@ -269,25 +294,32 @@ def change(user, version, data, action):
             check_revision(state, data)
             retire(target, 'discarded' if action == 'discard' else 'removed')
             setattr(state, field, None)
+        elif action == 'approve':
+            v = check_draft(state, version, {'awaiting_framing', 'ready_for_review'} | APPROVED)
+            if v.state in APPROVED:
+                return status_of(state)
+            check_revision(state, data)
+            position = data.get('position', 0.5)
+            if type(position) not in (int, float) or not 0 <= position <= 1:
+                reject('invalid_crop', 'Choose a position inside the frame.')
+            if v.state == 'awaiting_framing':
+                v.crop = centered_crop(v.source_width, v.source_height, position)
+                validate_ratio(v.crop, v.source_width, v.source_height)
+            v.state, v.attempts, v.next_attempt = 'approved_queued', 0, timezone.now()
+            v.save()
         elif action == 'publish':
             v = check_draft(state, version, {'ready_for_review'})
             check_revision(state, data)
             if not v.silent and not v.manifest.get('captions'):
                 reject('captions_required', 'Save captions or confirm the film has no meaningful audio.', 409)
-            retire(state.published, 'superseded')
-            v.state = 'published'
-            v.save()
-            schedule_cleanup(store.source_key(v.pk), timedelta(hours=24))
-            if v.manifest.get('framing'):
-                schedule_cleanup(v.manifest.pop('framing')['key'])
-                v.save(update_fields=['manifest'])
-            state.published, state.draft = v, None
+            publish_locked(state, v)
         else:
-            v = check_draft(state, version, {'failed'})
+            v = check_draft(state, version, {'failed', 'approved_failed'})
             check_revision(state, data)
             if v.error_code not in {'media_processing_unavailable', 'storage_unavailable'}:
                 reject('retry_unavailable', 'Choose another video to retry.', 409)
-            v.state, v.error_code, v.attempts, v.next_attempt = 'queued', '', 0, timezone.now()
+            v.state = 'approved_queued' if v.state == 'approved_failed' else 'queued'
+            v.error_code, v.attempts, v.next_attempt = '', 0, timezone.now()
             v.save()
         bump(state)
         return status_of(state)
