@@ -1009,3 +1009,53 @@ Only authorised CRM admins on their verified device can import or see counts. St
 The existing discovery scheduler processes the reserved prize with the transactional Resend sender (`SYSTEM_EMAIL_RESEND_API_KEY`, `MLAI_SYSTEM_FROM_EMAIL`, `SYSTEM_EMAIL_REPLY_TO`). A winner receives both HTML and plain text, with their private activation link, instructions and the redemption deadline when one was supplied. Expiry is checked again at dispatch, including retries. A code that has expired before dispatch remains reserved for review. CRM records acceptance and exceptions in its audit log. System Email tracks Resend's subsequent delivery feedback. The message subject, logs and admin responses contain no codes. The code is reserved for that winner throughout retries.
 
 If **need review** increases, look up the matching `arcade_codex_delivery` CRM audit event and transactional System Email record using its reservation's `arcade-codex/<stock UUID>` key. Check address eligibility, suppressions, credentials and the provider receipt before contacting the winner. Ambiguous sends automatically retry with the same code/key for under 23 hours. A rejected or ambiguous reservation stays assigned to its original winner.
+
+## Studio sales CRM
+
+The Django CRM owns organisations, account and deal roles, deal workflow, notes,
+and one-to-one sales email. Every role links the existing canonical CRM contact.
+It does not change marketing consent or the separate MLAI account identity.
+Manual lead intake accepts email, referral, or discovery call details. A new
+enquiry can have no account and no owner.
+
+### Admin API
+
+The Studio API is under `/api/v1/community-chat/crm/studio/`. It requires the
+existing MLAI Admin session with a verified device and an active account in
+`STUDIO_SALES_STAFF_IDS` (comma-separated Django user IDs). Both
+`COMMUNITY_CHAT_CRM_ENABLED` and `STUDIO_SALES_ENABLED` must be on.
+
+- `GET/POST deals/` lists deals and records manual intake. Create accepts
+  `title`, contact `email`, optional `contact_name`, `source`, `summary`, optional
+  `account_id` and `source_reference`, and a UUID `request_key`. Replay with the
+  same key and contents returns the same deal, and changed contents return 409.
+- `GET/PATCH deals/<id>/` reads and edits details, with a required `revision`
+  for writes. `POST deals/<id>/transition/` validates allowed moves, ownership,
+  dated follow-up, proposal terms, and closure details under the same revision.
+- `POST deals/<id>/notes/` appends a note with its actual author and timestamp.
+- `GET/POST accounts/`, `GET/PATCH accounts/<id>/`, and each record's
+  `contacts/` routes manage account and deal roles. `GET contacts/?q=` searches
+  canonical contacts. `GET owners/` lists eligible Studio owners.
+- `POST deals/<id>/email/preview/` validates the draft without queueing.
+  `POST deals/<id>/email/send/` requires the reviewed sender and recipient,
+  content, contact ID, and UUID request key. The deal timeline shows delivery
+  status from the outbox and authenticated Resend receipts.
+
+Follow-up buckets and expected close date filters use Australia/Sydney dates.
+Expected close date and next-action date are independent.
+
+### Sales email
+
+The sales worker can run via
+`manage.py run_periodic_command dispatch_studio_sales_email --poll-seconds 15`.
+Enable sending separately with an approved `STUDIO_SALES_FROM_EMAIL`,
+`STUDIO_SALES_REPLY_TO` and a dedicated `STUDIO_SALES_RESEND_API_KEY`. The
+existing signed CRM Resend webhook records feedback for the Studio sender.
+The worker rechecks the recipient's current contact status, deal association
+and account suppression before submission. It retries with the same provider
+idempotency key within the provider's retention window. Unknown submissions
+require staff review. Studio sales does not use campaign lists or the system
+email credential.
+
+The isolated OrbStack preview overrides only the final provider transport with
+Mailpit. It accepts synthetic recipients in `@example.test`.

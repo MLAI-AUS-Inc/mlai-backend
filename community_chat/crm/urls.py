@@ -1,6 +1,6 @@
 """Contacts routes under the CORS-allowed ``/api/v1/community-chat/`` prefix."""
 
-from django.urls import path
+from django.urls import include, path
 
 from .arcade_views import ArcadeStockView
 from . import views
@@ -10,6 +10,7 @@ from .profile_views import AudienceProfileMappingApplyView, AudienceProfileMappi
 from .preflight_views import PreflightFixView, PreflightView
 
 urlpatterns = [
+    path("studio/", include("community_chat.crm.studio_urls")),
     path("deliverability/streams/<slug:key>/", StreamPolicyView.as_view(), name="community_chat_crm_stream_policy"),
     path("deliverability/self-check/", SelfCheckView.as_view(), name="community_chat_crm_self_check"),
     path("deliverability/seed-test/", SeedHeartbeatView.as_view(), name="community_chat_crm_seed_heartbeat"),

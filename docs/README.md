@@ -134,6 +134,10 @@ state when using those operational documents.
 - [Server inbox rollout](mlai-chat-inbox-rollout.md) — default-off flag order, controlled Slack acceptance, account erasure and rollback
 - [`mlai-chat-release-runbook.md`](mlai-chat-release-runbook.md)
 
+## Studio sales
+
+- [Studio sales CRM API and email worker](crm.md#studio-sales-crm)
+
 ## Organisational memory
 
 The `org-memory-*.md` documents describe governance, providers, ingestion,
