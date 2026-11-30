@@ -692,6 +692,7 @@ class CoworkingServiceTests(TestCase):
     """Tests for CoworkingService."""
     
     def setUp(self):
+        self.enterContext(patch('roo.services.requires_committee_booking', return_value=False))
         self.user = User.objects.create_user(
             email='coworker@example.com',
             slack_id='UCOWORK123'
@@ -905,6 +906,7 @@ class CoworkingMonthlyUpdateDiscountTests(TestCase):
         return timezone.localdate(timezone=ZoneInfo("Australia/Melbourne"))
 
     def setUp(self):
+        self.enterContext(patch('roo.services.requires_committee_booking', return_value=False))
         from organizations.models import Organization
         from startup_updates.models import UserStartupBinding
 
