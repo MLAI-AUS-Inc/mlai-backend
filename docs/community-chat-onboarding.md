@@ -28,6 +28,16 @@ An active shared MLAI account alone does not prove community admission while
 signup is enabled. Existing application decisions remain enforced when the
 signup flag is disabled. The flag is not a suspension/revocation mechanism.
 
+## Public homepage sign-in button
+
+The marketing homepage sends a credentialed GET to
+`/api/v1/community-chat/auth/session/entry/`. The API accepts the configured
+marketing origin and validates the browser's existing Chat refresh cookie.
+A restorable session returns `{"signedIn": true, "initial": "C"}`. The initial
+may be empty. A signed-out browser receives `{"signedIn": false}`.
+The response is private and uncached. This read preserves session expiry and
+credentials. Chat checks admission when the visitor opens `/home`.
+
 ## GET/PUT /api/v1/community-chat/account/onboarding/
 
 Authentication is the existing Chat account session; bootstrap credentials
