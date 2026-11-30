@@ -55,6 +55,8 @@ def dispatch_failure_details(outcome, payload, *, refund=True):
 
 def reserve_dispatch(*, organization, payload, endpoint="article", workflow="article_generation", billing_user_id=None, actor_id="", _staff_support_run=None):
     """Write this row inside the transaction that creates its Roo spend."""
+    from .service_capabilities import require_writable
+    require_writable()
     if not transaction.get_connection().in_atomic_block:
         raise RuntimeError("Article dispatch and its Roo charge must share a transaction.")
     key = str(payload.get("client_request_id") or "")
@@ -161,6 +163,8 @@ def _superseded_rule(row, request):
 
 
 def _deliver(row):
+    from .service_capabilities import require_writable
+    require_writable()
     from integrations import http_client
     from .vibe_marketing_views import _content_factory_remote_config, _content_factory_headers, _lookup_content_factory_dispatch_by_key, _refresh_article_editorial_payload
     from .website_connections import authority_guard, require_unlocked_remote_call
@@ -287,6 +291,11 @@ def process_dispatch_outbox(*, limit=20, now=None):
     now = now or timezone.now()
     due = ContentFactoryDispatchOutbox.objects.filter(state__in=["pending", "delivering", "refund_pending", "awaiting_resolution"],
         next_attempt_at__lte=now).order_by("next_attempt_at")
+    from .service_capabilities import writable
+    if not writable():
+        # Existing owed local refunds still settle; unavailable transports never
+        # claim/increment a queued generation delivery or consume its attempt.
+        due = due.filter(state="refund_pending")
     result = {"status": "completed", "processed": 0, "delivered": 0, "pending": 0, "failed": 0}
     for identifier in list(due.values_list("pk", flat=True)[:max(1, min(limit, 100))]):
         with transaction.atomic():

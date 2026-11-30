@@ -208,6 +208,8 @@ def _dispatch_payload(row, company, *, replayed):
 
 def start(user, company, arguments, *, research=False):
     """Reuse one scoped paid run, preserving quote, billing and dispatch fences."""
+    from content_factory.service_capabilities import require_writable
+    require_writable()
     context = context_for(user, company)
     arguments = {**arguments, "companyId": str(company.pk), "idempotencyKey": str(UUID(arguments["idempotencyKey"]))}
     if not research:
@@ -255,6 +257,8 @@ def start(user, company, arguments, *, research=False):
 
 def revise(user, company, arguments):
     """Apply deterministic exact-revision edits with canonical replay protection."""
+    from content_factory.service_capabilities import require_writable
+    require_writable()
     from .article_review_views import apply_article_review_update
     context = context_for(user, company)
     run = owned_run(context, arguments["runId"], articles_only=True)
@@ -297,6 +301,8 @@ def publication(user, company, run_id):
 
 def publish(user, company, arguments):
     """Continue publication only under an existing exact founder approval receipt."""
+    from content_factory.service_capabilities import require_writable
+    require_writable()
     context = context_for(user, company)
     run = owned_run(context, arguments["runId"], articles_only=True)
     state = publication(user, company, run.run_id)

@@ -2910,6 +2910,11 @@ class VibeRaisingMonthlyUpdateView(APIView):
                     manual_metrics=changed_metrics, base_snapshot=snapshot)
         memo = _build_manual_structured_memo(structured_payload)
         if draft.current_revision_id:
+            from .update_media import preserve_omitted_update_media
+            memo = preserve_omitted_update_media(
+                memo, draft.current_revision.structured_memo, serializer.validated_data,
+            )
+        if draft.current_revision_id:
             # Agent origin, citations and retry receipts are server-owned history.
             # Presentation-only founder saves must retain them for review/retries.
             import copy

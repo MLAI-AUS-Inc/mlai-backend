@@ -914,6 +914,8 @@ def _charge_content_factory_user(
     prevalidated_admission: bool = False,
     require_new_charge: bool = False,
 ):
+    from content_factory.service_capabilities import require_writable
+    require_writable()
     from content_factory.models import ContentFactoryJob
     from roo.permissions import IdempotencyConflictError, InsufficientBalanceError
     from roo.services import PointsService
@@ -1010,6 +1012,8 @@ def _charge_content_factory_request(
     prevalidated_admission=False,
     require_new_charge=False,
 ):
+    from content_factory.service_capabilities import require_writable
+    require_writable()
     requested_by_slack_user_id = _resolve_requested_by_slack_user_id(slack_user_id, article_request)
     if billing_user is None:
         user = _ensure_content_factory_user(slack_user_id, article_request)
@@ -1037,6 +1041,8 @@ def charge_content_factory_request_for_user(
     resolved_domain: str,
     prevalidated_admission: bool = False,
 ):
+    from content_factory.service_capabilities import require_writable
+    require_writable()
     _validate_authenticated_content_factory_actor(user=user, actor_id=actor_id)
     return _charge_content_factory_user(
         user=user,
@@ -1064,6 +1070,8 @@ def charge_content_factory_topic_generation_for_user(
     article_request: dict,
     resolved_domain: str,
 ):
+    from content_factory.service_capabilities import require_writable
+    require_writable()
     _validate_authenticated_content_factory_actor(user=user, actor_id=actor_id)
     from roo.models import Ledger
     from roo.permissions import InsufficientBalanceError
@@ -1746,6 +1754,8 @@ def _charge_deferred_discovery_job_if_needed(
     delivery_mode=None,
     delivery_mode_confirmed=None,
 ):
+    from content_factory.service_capabilities import require_writable
+    require_writable()
     kwargs = dict(slack_user_id=slack_user_id, domain=domain, confirmed_keyword=confirmed_keyword,
         custom_title=custom_title, billing_user=billing_user, expected_cost_points=expected_cost_points,
         client_request_id=client_request_id, requested_by_slack_user_id=requested_by_slack_user_id,
@@ -1811,6 +1821,8 @@ def _charge_discovery_article_locked(*, source_job, slack_user_id, domain, confi
         custom_title=None, billing_user=None, expected_cost_points=None, client_request_id=None,
         requested_by_slack_user_id=None, prevalidated_admission=False,
         delivery_mode=None, delivery_mode_confirmed=None):
+    from content_factory.service_capabilities import require_writable
+    require_writable()
     from content_factory.run_backend_facts import save_job_facts
     if normalize_domain(source_job.domain) != normalize_domain(domain):
         error = ArticleGenerationError("The source article belongs to a different company.")
@@ -2627,6 +2639,8 @@ def trigger_article_generation(
     Returns:
         dict: { "job_id": "...", "status": "queued", "message": "Generation started" }
     """
+    from content_factory.service_capabilities import require_writable
+    require_writable()
     domain = article_request.get('domain')
     resolved_domain = normalize_domain(domain)
     _require_roo_request_source(article_request)
@@ -3149,6 +3163,8 @@ def set_article_delivery_mode(job_id: str, delivery_mode: Optional[str] = None) 
     """
     Select a delivery mode for an article run paused before queueing.
     """
+    from content_factory.service_capabilities import require_writable
+    require_writable()
     from content_factory.website_connections import require_unlocked_remote_call
     require_unlocked_remote_call()
     if delivery_mode:
@@ -3311,6 +3327,8 @@ def publish_article(job_id: str, slack_user_id: str = None, domain: str = None) 
     Returns:
         dict: { "status": "published", "preview_url": "...", "pr_url": "...", "branch_name": "..." }
     """
+    from content_factory.service_capabilities import require_writable
+    require_writable()
     from content_factory.website_connections import require_unlocked_remote_call
     require_unlocked_remote_call()
     source_job = ContentFactoryJob.objects.filter(job_id=job_id).first()
@@ -3360,6 +3378,8 @@ def promote_article_bundle(
     """
     Promote a completed content package or publish bundle into a child publish run.
     """
+    from content_factory.service_capabilities import require_writable
+    require_writable()
     from content_factory.run_backend_facts import save_job_facts
     from content_factory.website_connections import require_unlocked_remote_call
     require_unlocked_remote_call()
@@ -3463,6 +3483,8 @@ def publish_article_as_pr(
     """
     Promote a completed content-only article into a child publish run that creates a draft PR.
     """
+    from content_factory.service_capabilities import require_writable
+    require_writable()
     return promote_article_bundle(
         job_id,
         slack_user_id=slack_user_id,
@@ -3510,6 +3532,8 @@ def confirm_topic(
     Returns:
         dict: { "job_id": "...", "status": "queued", ... }
     """
+    from content_factory.service_capabilities import require_writable
+    require_writable()
     normalized_domain = normalize_domain(domain)
     if request_source != CONTENT_FACTORY_REQUEST_SOURCE:
         raise ArticleGenerationError("Content Factory article requests must originate from Roo Slackbot.")

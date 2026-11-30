@@ -1055,6 +1055,13 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "COMMUNITY_CHAT_TRAINING_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "permanent",
+      "reason": "Disables shared training access until the schema and programme content are available."
+    },
+    {
       "name": "COMMUNITY_CHAT_VOLUNTEER_ADVICE_REWARDS_ENABLED",
       "default": "false",
       "owner": "platform",
@@ -1125,6 +1132,13 @@
       "default": "false",
       "owner": "platform",
       "expiry": "2027-05-31"
+    },
+    {
+      "name": "COMMUNITY_CHAT_VOLUNTEER_TRAINING_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-05-31",
+      "reason": "Review after the Volunteer programme pilot."
     },
     {
       "name": "CONTENT_ANALYTICS_FIRST_PARTY_PROXY_ENABLED",
@@ -1237,6 +1251,13 @@
       "owner": "platform",
       "expiry": "permanent",
       "reason": "Operational setting (endpoint, credential, limit, timing or identity), not a rollout switch."
+    },
+    {
+      "name": "CONTENT_FACTORY_READ_ONLY",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "permanent",
+      "reason": "Selects saved-content access for a backend connected to a read-only Content Factory instance."
     },
     {
       "name": "CONTENT_FACTORY_PORTABLE_PREVIEW_REARM",

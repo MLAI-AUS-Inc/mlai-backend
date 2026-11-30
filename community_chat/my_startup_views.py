@@ -13,6 +13,7 @@ from content_factory.website_metrics import WebsiteMetricsView as ContentWebsite
 from content_factory.company_billing import CompanyBillingView as ContentCompanyBillingView
 from content_factory.article_review_views import VibeMarketingArticleReviewView
 from content_factory.article_preview_lease import ArticlePreviewLeaseView
+from content_factory.founder_draft_views import FounderDraftDownloadView
 from content_factory import vibe_marketing_views as marketing
 from content_factory import notification_channel_views as notifications
 from content_factory import website_views as websites
@@ -342,6 +343,10 @@ class SourcesStatusView(MyStartupAccess, ConnectorSourcesStatusView):
 
 class ArticleReviewView(MyStartupAccess, VibeMarketingArticleReviewView):
     """Use the same explicit startup selection for preview review updates."""
+
+
+class ArticleDownloadView(MyStartupAccess, FounderDraftDownloadView):
+    """Download the existing owner-only ZIP with a scoped Chat account session."""
 
 
 

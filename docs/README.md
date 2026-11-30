@@ -84,6 +84,8 @@ subsystem-specific contracts and runbooks.
 
 - [Valley remote MCP](valley-mcp.md) — client installation, scoped OAuth consent, private narrative handoff and rollout
 
+- [Member platform authority and reconciliation](member-platform-authority.md) — field/capability ownership, opt-in-only projection, independent CRM and account-ban workers
+
 - [Private member onboarding](community-chat-onboarding.md) — email signup,
   adults-only admission, private preferences and committee review
 
@@ -104,6 +106,8 @@ subsystem-specific contracts and runbooks.
 - [`community-chat-roo-dm.md`](community-chat-roo-dm.md) — owner-scoped Slack Roo chat
 - [`community-chat-coworking.md`](community-chat-coworking.md) — signed booking handoff to Public Roo
 - [Roo avatar account contract](community-chat-roo-avatar.md) — persistent outfits, fur colour and current verified rank unlocks
+- [Shared training programmes](training.md) — scoped courses, assessments, progress and certificates; default-off schema/pilot boundaries
+- [Volunteer training adapter](volunteer-training.md) — Volunteer policy, availability, roster and restricted event briefing authority
 - [`volunteer-api.md`](volunteer-api.md) — gated member journey, recognition and Roo contracts
 
 - [Startup settings profile contract](startup-settings-profile-contract.md) — sparse profile saves, reviewed research, logo branding and scoped Chat facade

@@ -75,7 +75,8 @@ def apply_no_website_capabilities(capabilities, *, organization, config=None):
                "publishingReasonCode": "", "publishingReason": NO_WEBSITE_CAPABILITY_REASON}
     if updated.get("nextStep") == "repository":
         updated["nextStep"] = "articles"
-    return updated
+    from .service_capabilities import project_capabilities
+    return project_capabilities(updated)
 
 
 def resolve_no_website_context(request):

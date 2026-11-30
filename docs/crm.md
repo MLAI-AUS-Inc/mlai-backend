@@ -150,8 +150,10 @@ Import requires an approved active member, verified email, affirmative current
 profile choice and latest affirmative `CommunityMemberConsent` evidence. It
 preserves the evidence's actual timestamp and policy version, fills only blank
 profile fields and never revives CRM withdrawals, unsubscribes, bounces, complaints
-or bans. The source is checked again at queueing and campaign start. During
-the run, withdrawals in the community profile are copied back to CRM.
+or bans. The source is checked again at queueing and campaign start. Withdrawals in the community profile are copied back to CRM by the independent
+[community opt-in worker](member-platform-authority.md#independent-opt-in-reconciliation)
+and immediate post-commit refreshes, including while warm-up is disabled. The
+warm-up retains its defensive reconciliation before admission.
 
 The saved schedule assigns each person to one sender and one weekday/time,
 10am–4pm Melbourne time. Week one includes only members active within 90 days;

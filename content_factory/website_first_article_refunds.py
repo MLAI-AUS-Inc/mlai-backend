@@ -165,7 +165,18 @@ def advance_refund(identifier, *, now=None):
                 raise WebsiteAuthorityError("website_operation_changed", "The original article refund receipt is unavailable.")
             from .website_first_article_billing import reserve_replacement_after_credit
             if receipt["status"]=="refunded":
-                reserve_replacement_after_credit(parent,now=now)
+                replacement = reserve_replacement_after_credit(parent,now=now)
+                if replacement == "deferred":
+                    # Commit the original credit, retaining a durable retry for
+                    # the waiting hold. Replaying release() reuses its original
+                    # refunded receipt; no second credit or generation occurs.
+                    row.state, row.next_attempt_at = "pending", now + timedelta(minutes=5)
+                    row.receipt = {"status": "credited_replacement_pending", "goal_operation_id": str(parent.pk),
+                        "credited_at": row.receipt.get("credited_at") or now.isoformat()}
+                    if wake_evidence:
+                        row.receipt["wake_evidence"] = wake_evidence
+                    row.save(update_fields=["state", "next_attempt_at", "receipt", "updated_at"])
+                    return "pending"
             evidence = goals.mapping(parent.receipt.get(KEY))
             outcome = "credited" if receipt["status"] == "refunded" else evidence.get("status", "needs_reconciliation")
             if outcome in {"credited", "retained"}:

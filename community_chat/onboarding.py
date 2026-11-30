@@ -313,4 +313,6 @@ def _save_onboarding_step(*, authenticated_session, values):
             if not existing_access:
                 _submit_for_admission(user, profile, now)
         profile.save()
+        from crm.community_optins import schedule_community_optin_sync
+        schedule_community_optin_sync(user.pk)
         return user

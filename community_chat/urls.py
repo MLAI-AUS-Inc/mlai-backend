@@ -131,6 +131,7 @@ urlpatterns = [
              name=f"community_chat_email_change_{action.replace('-', '_')}")
         for action in ("status", "start", "verify-current", "confirm", "resend", "cancel")
     ],
+    path("training/", include("training.urls")),
     path("mentor/calendar-connections/", MentorCalendarConnectionsView.as_view(), name="community_chat_mentor_calendar_connections"),
     path("mentor/calendar-connections/google/authorize/", MentorCalendarAuthorizeView.as_view(), name="community_chat_mentor_calendar_authorize"),
     path("mentor/calendar-connections/google/callback/", MentorCalendarCallbackView.as_view(), name="community_chat_mentor_calendar_callback"),

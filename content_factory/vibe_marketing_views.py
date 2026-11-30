@@ -952,6 +952,8 @@ def _normalize_portable_article_payload(payload):
 def _charge_roo_points_for_article(request, *, context, payload: dict, goal_operation_id=None):
     # Only the internal goal dispatcher can supply this argument. HTTP/MCP body
     # fields cannot bypass the normal current-price and wallet checks.
+    from content_factory.service_capabilities import require_writable
+    require_writable()
     if goal_operation_id is not None:
         from .website_first_article_billing import generation_key
         try:
@@ -1129,6 +1131,8 @@ def _charge_roo_points_for_content_island_topic_generation(request, *, context, 
     of up to four topics is free for a startup that still has its free first
     article. Island research always keeps its price.
     """
+    from content_factory.service_capabilities import require_writable
+    require_writable()
     from . import first_article_entitlement as first_article
     domain = context.organization.domain
     cost_points = get_content_factory_research_cost_points(domain, payload.get("requested_topic_count", 4))
@@ -7159,6 +7163,8 @@ def _mark_setup_pr_changes_checking(*, run, config):
 
 
 def _request_setup_pr_reverification(*, run, head_sha, context):
+    from content_factory.service_capabilities import require_writable
+    require_writable()
     remote = _content_factory_remote_config()
     if not remote["enabled"]:
         raise ValueError("Content Factory is not configured.")
@@ -12935,6 +12941,8 @@ def _overlay_live_bootstrap_fields(payload, *, context, request, config=None, la
         capabilities = apply_no_website_capabilities(
             _article_capabilities_for_context(context, website_config, latest_runs=runs, allow_probe=False),
             organization=context.organization, config=website_config)
+    from .service_capabilities import project_capabilities
+    capabilities = project_capabilities(capabilities)  # Recheck even a cached live overlay.
     payload["articleCapabilities"] = capabilities
     from .website_journey import journey_for_context
     payload["websiteJourney"] = journey_for_context(context, website_config, capabilities=capabilities, owner_view=True)
@@ -13631,6 +13639,17 @@ def _verify_github_repository_access_b1(context, config, *, force=False, allow_p
 
 
 def _article_capabilities_for_context(context, config, *, latest_runs=None, force=False, allow_probe=None):
+    from .service_capabilities import writable, project_capabilities
+    if not writable():
+        # Saved-content mode must not probe providers or reconcile setup work
+        # merely to advertise that no new worker action can be admitted.
+        return project_capabilities({"version": 1, "githubConnected": False,
+            "accountStatus": "unavailable", "accountAccessVerified": False,
+            "repositorySelected": bool(getattr(config, "github_repo", "")),
+            "repositoryAccessVerified": False, "repositoryWriteVerified": False,
+            "repositorySourceSha": None, "repositoryBranch": None,
+            "integrationVerified": False, "routePath": "", "surfaceLabel": "",
+            "verifiedAt": None, "prices": {}})
     # Projections (including the website GET and MCP capability read) observe.
     # Admission/background callers already request force=True explicitly.
     if allow_probe is None:
@@ -15387,6 +15406,8 @@ def _resolve_dispatch_token_run(run):
 
 
 def _queue_content_factory_run(*, endpoint, workflow, context, config, payload, billing_refund_context=None):
+    from content_factory.service_capabilities import require_writable
+    require_writable()
     from .p2_foundation import stamp_run_request
     stamp_run_request(payload, organization=context.organization,
         requester_user_id=getattr(getattr(getattr(context, "profile", None), "user", None), "pk", None))
@@ -15422,6 +15443,8 @@ def _queue_content_factory_run(*, endpoint, workflow, context, config, payload, 
 
 
 def _queue_content_factory_run_authorized(*, endpoint, workflow, context, config, payload, billing_refund_context=None):
+    from content_factory.service_capabilities import require_writable
+    require_writable()
     require_unlocked_remote_call()
     actor_id = founder_actor_id_for_user(context.profile.user)
     remote_config = _content_factory_remote_config()
@@ -15919,6 +15942,8 @@ def _call_content_factory_run_action(
     staff_capability=None,
     staff_setup_recovery=None,
 ):
+    from content_factory.service_capabilities import require_writable
+    require_writable()
     payload = dict(payload or {})
     payload.pop("staff_setup_recovery_v1", None)
     from .staff_setup_recovery import Dispatch as SetupRecoveryDispatch
@@ -16139,6 +16164,8 @@ def _content_factory_action_transport_pending(remote_data):
 
 
 def _call_content_factory_component_revision(*, organization, run_id, payload, user=None):
+    from content_factory.service_capabilities import require_writable
+    require_writable()
     require_unlocked_remote_call()
     original = ContentFactoryRun.objects.filter(run_id=run_id).first()
     remote_config = _content_factory_remote_config()
@@ -16216,6 +16243,8 @@ def _call_content_factory_component_revision(*, organization, run_id, payload, u
 
 
 def _call_content_factory_editorial_learnings_apply(*, payload):
+    from content_factory.service_capabilities import require_writable
+    require_writable()
     require_unlocked_remote_call()
     remote_config = _content_factory_remote_config()
     if not remote_config["enabled"]:
@@ -16269,6 +16298,8 @@ def _request_editorial_learnings_fold(*, organization, github_repo=""):
 
 
 def _call_content_factory_article_system_revision(*, run_id, payload, user=None):
+    from content_factory.service_capabilities import require_writable
+    require_writable()
     require_unlocked_remote_call()
     original = ContentFactoryRun.objects.filter(run_id=run_id).first()
     from .run_revision_child_admission import require_revision_requester
@@ -16333,6 +16364,8 @@ def _call_content_factory_article_system_revision(*, run_id, payload, user=None)
 
 
 def _call_content_factory_live_preview(*, run_id, method="GET", payload=None):
+    from content_factory.service_capabilities import require_writable
+    require_writable()
     require_unlocked_remote_call()
     remote_config = _content_factory_remote_config()
     if not remote_config["enabled"]:
@@ -19064,6 +19097,8 @@ def _start_website_preview_article(*, user, context, config, data, request_hash=
 
 def start_article_generation(*, user, context, data, request_hash=None, website_contract=None, goal_operation_id=None):
     """Execute the canonical owned operation for HTTP and MCP transports."""
+    from content_factory.service_capabilities import require_writable
+    require_writable()
     command = ContentCommand(user=user, data=data)
     config = _get_config(context.organization)
     from .portable_drafts import copy_ready_request, has_connected_website, keeps_copy_ready_start, requests_content_only

@@ -87,12 +87,14 @@ def install_github_provider_fixture(test_case, website):
     from unittest.mock import patch
     from urllib.parse import quote
     from requests import Response
-    from django.test import override_settings
+    from django.conf import UserSettingsHolder, settings
     from integrations.services.github_app import GitHubInstallationToken, INSTALLATION_LIVE
 
-    provider_settings = override_settings(GITHUB_APP_ID='12', GITHUB_APP_PRIVATE_KEY='synthetic-provider-key')
-    provider_settings.enable()
-    test_case.addCleanup(provider_settings.disable)
+    # Scope these credentials to the synthetic provider. A global settings
+    # override would outlive a test method's overrides until unittest cleanup.
+    provider_settings = UserSettingsHolder(settings)
+    provider_settings.GITHUB_APP_ID = '12'
+    provider_settings.GITHUB_APP_PRIVATE_KEY = 'synthetic-provider-key'
 
     def response(payload, status=200):
         result = Response()
@@ -122,6 +124,7 @@ def install_github_provider_fixture(test_case, website):
             permissions={'contents': permission_mode, 'pull_requests': permission_mode})
 
     for patcher in (
+        patch('integrations.services.github_app.settings', provider_settings),
         patch('integrations.services.github_app._github_app_jwt', return_value='synthetic-provider-jwt'),
         patch('integrations.services.github_app.create_installation_access_token', side_effect=mint),
         patch('integrations.services.github_app.probe_installation_liveness', return_value=INSTALLATION_LIVE),

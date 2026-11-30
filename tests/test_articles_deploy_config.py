@@ -30,6 +30,15 @@ JOURNEY_VALUES = {
 
 
 class ArticlesDeployConfigTests(unittest.TestCase):
+    def test_saved_content_read_only_flag_is_explicit_and_strict(self):
+        self.assertIn("CONTENT_FACTORY_READ_ONLY", FLAG_KEYS)
+        for value in ("true", "false", ""):
+            validate({"CONTENT_FACTORY_READ_ONLY": value})
+        for value in ("yes", "TRUE", "1", "false\nsecret"):
+            with self.assertRaises(ValueError) as caught:
+                validate({"CONTENT_FACTORY_READ_ONLY": value})
+            self.assertNotIn(value, str(caught.exception))
+
     def test_every_setting_is_optional(self):
         validate({})
         validate({key: "" for key in KEYS})

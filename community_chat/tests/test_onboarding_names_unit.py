@@ -55,6 +55,12 @@ class RequiredOnboardingNamesTests(SimpleTestCase):
             pk=1, is_active=True, first_name="Alex", last_name="Member", email="test@example.com"
         )
         stack.enter_context(patch.object(onboarding.transaction, "atomic"))
+        # The fake atomic block cannot own a database transaction. Keep the real
+        # CRM scheduling call and capture its deferred callback without opening
+        # a connection or executing reconciliation in this names-only suite.
+        self.after_commit = stack.enter_context(
+            patch.object(onboarding.transaction, "on_commit")
+        )
         stack.enter_context(
             patch.object(
                 onboarding,
@@ -161,3 +167,8 @@ class RequiredOnboardingNamesTests(SimpleTestCase):
         self.assertIs(result, user)
         profile.save.assert_called_once_with()
         consent.assert_not_called()
+        from crm.community_optins import _sync_account_after_commit
+        self.after_commit.assert_called_once()
+        callback = self.after_commit.call_args.args[0]
+        self.assertIs(callback.func, _sync_account_after_commit)
+        self.assertEqual(callback.args, (user.pk,))

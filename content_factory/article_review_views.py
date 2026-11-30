@@ -24,6 +24,9 @@ def remote_review(run, *, payload=None, child_operation=False, include_content_f
     belongs to the revision child, not to the source run, so it is checked
     without the source run's identity; the source keeps its own fence check.
     """
+    if payload is not None:
+        from .service_capabilities import require_writable
+        require_writable()
     views.require_unlocked_remote_call()
     if payload is not None:
         original = views.scoped_run_contract(run)

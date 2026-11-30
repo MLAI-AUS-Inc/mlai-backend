@@ -61,7 +61,7 @@ and the conduct rules in the canonical terms. No DOB is collected. Repeating
 the same decision/version is idempotent.
 
 ```json
-{"step":"complete","city":"Melbourne","interests":["research"],"marketing_opt_in":false}
+{"step":"complete","city":"Melbourne","interests":["research"]}
 ```
 
 City and interests are optional; zero to three unique supported interest IDs
@@ -93,10 +93,14 @@ not add an admin suspension workflow. Existing device/relay revocation must
 still be used when removing a previously admitted member; changing a profile
 status alone does not remove an already-issued relay membership.
 
-Marketing history distinguishes not asked, no and yes. Profile edits record
-withdrawal, but this release creates no Customer.io marketing campaign or
-subscription synchronization. Future sends must use current purpose-specific
-permission and existing suppression/unsubscribe state. AI-sharing consent is
+The [community CRM reconciler](member-platform-authority.md#independent-opt-in-reconciliation)
+creates or links a contact once a verified, active account submits onboarding,
+including applications awaiting review. An unfinished application does not create
+a contact. Marketing history independently distinguishes not asked, no and yes.
+An affirmative choice from an approved member can grant marketing permission,
+and profile edits record withdrawals. Post-commit refreshes and periodic recovery
+create no marketing campaign or remote subscription. Sends must use current
+purpose-specific permission and existing suppression/unsubscribe state. AI-sharing consent is
 unchanged and separate. Private onboarding answers are never public metadata.
 
 ## Rollback and validation
