@@ -670,3 +670,7 @@ In the startup staff console, **Resume this setup run** uses the authorizing fou
 ### Recover a separately verified setup preview
 
 The staff recovery action `recover_verified_setup` takes the current preparation ID, exact original setup run ID, an idempotency key and an audit note. Content Factory must already hold exact independent verification and private editor capture receipts for that original source. Backend rereads current founder consent, repository identity, source commit, and the retained original operation before reserving one separately fenced review child. The original remains historical. The child carries no inference budget or first-article permission. After capture and source checks, the founder reviews the exact preview in Chat. Approval opens a draft pull request for that reviewed candidate.
+
+### Directory review updates
+
+The scoped review endpoint returns the latest directory update in `componentFeedback.latestBatch`, including text-only submissions. Chat follows `revisionRunId` for the child’s actual progress. A definite rejection before dispatch returns the selected comments to drafts and exposes a failed batch. An uncertain dispatch retains its identity for reconciliation. Existing verified previews use the saved source and candidate revisions when reserving an edit, including for connections created before run admission.

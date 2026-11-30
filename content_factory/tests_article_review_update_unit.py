@@ -149,7 +149,15 @@ class ArticleReviewUpdateTests(SimpleTestCase):
         self.assertEqual(result.status_code, 409)
         self.assertEqual(self.comment.status, "draft")
         self.assertEqual(self.comment.batch_id, "")
-        self.assertEqual(self.run.result, {})
+        self.assertNotIn("article_review_updates", self.run.result)
+        self.assertEqual(self.run.result["component_feedback_latest_batch"],
+                         {"id": "operation-1", "status": "failed", "revisionRunId": None, "sourceRunId": self.run.run_id})
+
+    def test_text_only_setup_update_keeps_its_child_visible_on_reload(self):
+        self.remote.return_value = {**self.snapshot, "revisionRunId": "child-1"}
+        self.assertEqual(self.post().status_code, 202)
+        batch = self.run.result["component_feedback_latest_batch"]
+        self.assertEqual((batch["status"], batch["revisionRunId"]), ("running", "child-1"))
 
     def test_uncertain_submission_keeps_comment_batch_and_retry_identity(self):
         body = self.body(commentIds=[str(self.comment.id)])
@@ -173,7 +181,7 @@ class ArticleReviewUpdateTests(SimpleTestCase):
         self.assertEqual((self.comment.status, self.comment.batch_id), ("draft", ""))
         self.assertEqual((other.status, other.batch_id), ("submitted", "other-operation"))
         self.assertNotIn("article_review_updates", self.run.result)
-        self.assertNotIn("component_feedback_latest_batch", self.run.result)
+        self.assertEqual(self.run.result["component_feedback_latest_batch"]["status"], "failed")
 
     def test_dispatch_is_recorded_first_and_retry_uses_frozen_comment_context(self):
         body = self.body(commentIds=[str(self.comment.id)])
@@ -260,6 +268,19 @@ class ArticleReviewUpdateTests(SimpleTestCase):
         self.assertEqual(fresh.save.call_count, 2)
         self.assertTrue(all(call.kwargs == {"update_fields": ["result", "updated_at"]}
                             for call in fresh.save.call_args_list))
+
+    def test_late_acceptance_cannot_replace_a_newer_feedback_batch(self):
+        newer = {"id": "operation-2", "status": "running", "revisionRunId": "newer-child"}
+
+        def accept_after_newer_batch(*args, **kwargs):
+            self.run.result["component_feedback_latest_batch"] = newer.copy()
+            return {**self.snapshot, "revisionRunId": "older-child"}
+
+        self.remote.side_effect = accept_after_newer_batch
+        self.assertEqual(self.post(self.body(commentIds=[str(self.comment.id)])).status_code, 202)
+        self.assertEqual(self.run.result["component_feedback_latest_batch"], newer)
+        older = self.run.result["article_review_updates"]["operation-1"]
+        self.assertEqual((older["status"], older["revisionRunId"]), ("accepted", "older-child"))
 
     def test_uncertain_retry_cannot_downgrade_fresh_accepted_operation(self):
         body = self.body()
