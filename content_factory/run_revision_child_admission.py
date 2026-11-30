@@ -300,6 +300,53 @@ def prepare_setup_revision_ticket(*, run, user, payload):
     return ticket
 
 
+def _verified_setup_edit(run, snapshot, revision):
+    """Verify both refs while retaining the original default-branch pin."""
+    if not isinstance(snapshot, dict) or "setupPreviewRevision" not in snapshot:
+        return None
+    from .activation import mapping
+    from .run_review_source import verify_review_ref
+    from .website_connections import verify_repository_head
+    from .website_setup_preview import has_editor_assets, visual_for
+
+    preview, site = visual_for(run, run.organization)
+    result = mapping(run.result)
+    branch = result.get("branch_name") or mapping(result.get("article_system_setup")).get("branch_name")
+    if (not has_editor_assets(preview) or site is None
+            or preview["revision"] != snapshot["setupPreviewRevision"]
+            or snapshot.get("baseCommit") != preview["source_sha"]
+            or snapshot.get("candidateCommit") != preview["candidate_sha"]
+            or not branch or snapshot.get("sourceRef") != branch or branch == site.branch
+            or snapshot.get("revision") != revision or not revision
+            or snapshot.get("pendingUpdate") or snapshot.get("revisionRunId") or snapshot.get("previewPending")):
+        raise RunOwnershipConflict("Reload the current verified setup preview before updating it.")
+    verify_repository_head(site, preview["source_sha"])
+    verify_review_ref(site, branch, preview["candidate_sha"])
+    return {"candidate_sha": preview["candidate_sha"], "candidate_branch": branch,
+            "visual_revision": preview["revision"], "draft_revision": revision,
+            "default_sha": preview["source_sha"]}
+
+
+def _bind_setup_edit(operation, website, parent, source):
+    """Bind the exact reviewed source to the setup child's operation."""
+    from .website_nested_review import scope_for
+    from .website_setup_preview import visual_for
+
+    preview, _ = visual_for(parent, website.organization)
+    if (not preview or preview["revision"] != source["visual_revision"]
+            or preview["candidate_sha"] != source["candidate_sha"] or preview["source_sha"] != source["default_sha"]
+            or parent.approval_state != "approval_required"
+            or parent.status not in {"awaiting_approval", "approval_required", "needs_review"}):
+        raise RunOwnershipConflict("The setup changed before its update could be admitted.")
+    previous = operation.payload.get("setup_review_candidate_v1")
+    if previous is not None and previous != source:
+        raise RunOwnershipConflict("This setup update belongs to a different candidate.")
+    nested = scope_for(website)
+    operation.payload = {**operation.payload, "expected_source_sha": source["default_sha"],
+        "setup_review_candidate_v1": source, **({"nested_model_led_review": nested} if nested else {})}
+    operation.save(update_fields=["payload"])
+
+
 def prepare_review_update_child(*, run, user, payload, snapshot=None):
     """Reserve applyUpdate's deterministic child, with its actual reviewed ref.
 
@@ -358,16 +405,19 @@ def prepare_review_update_child(*, run, user, payload, snapshot=None):
     # Only new creation needs a new snapshot. A retry reuses its exact saved
     # original source/recipe/ticket even if a later review revision is visible.
     existing = _children(run)["dispatches"].get(key)
-    verified = None
+    verified = setup_edit = None
     if binding and existing is None:
         snapshot = snapshot() if callable(snapshot) else snapshot
         if setup:
-            verified = verify_review_snapshot(run, snapshot, expected_revision=payload.get("expectedRevision"))
+            setup_edit = _verified_setup_edit(run, snapshot, payload.get("expectedRevision"))
+            if setup_edit is None:
+                verified = verify_review_snapshot(run, snapshot, expected_revision=payload.get("expectedRevision"))
         elif not isinstance(snapshot, dict) or snapshot.get("revision") != payload.get("expectedRevision"):
             raise RunOwnershipConflict("Reload the current canonical review before updating it.")
         elif snapshot.get("baseCommit") or snapshot.get("sourceRef"):
             verified = verify_review_snapshot(run, snapshot, expected_revision=payload.get("expectedRevision"))
-    guard = authority_guard(original, action="read", require_current_head=existing is None and verified is None) if binding else nullcontext(None)
+    guard = authority_guard(original, action="read",
+        require_current_head=existing is None and verified is None and setup_edit is None) if binding else nullcontext(None)
     with guard as website:
         with startup_team._locked(run.organization) as (_, roster):
             _require_rights(user, run.organization, roster, setup=setup)
@@ -396,6 +446,7 @@ def prepare_review_update_child(*, run, user, payload, snapshot=None):
                 reservation = {**binding, "domain": run.domain, "github_repo": run.github_repo,
                     "client_request_id": key, "source_run_id": run.run_id,
                     "textEdits": payload.get("textEdits", []), "comments": payload.get("comments", []),
+                    **({"setup_review_candidate_v1": setup_edit} if setup_edit else {}),
                     **({"expected_source_sha": original["expected_source_sha"]} if binding and original.get("expected_source_sha") else {})}
                 operation = reserve_workflow_operation(website, workflow=workflow, payload=reservation) if binding else None
                 child_request = deepcopy({name: value for name, value in payload.items()
@@ -411,6 +462,9 @@ def prepare_review_update_child(*, run, user, payload, snapshot=None):
                     if verified is not None:
                         child_request.update(expected_source_sha=verified.expected_source_sha,
                             reviewed_source_ref=verified.reviewed_source_ref, reviewed_revision=verified.reviewed_revision)
+                    if setup_edit is not None:
+                        _bind_setup_edit(operation, website, locked, setup_edit)
+                        child_request["setup_review_candidate_v1"] = setup_edit
                 else:
                     child_request.update(delivery_mode="content_only", delivery_mode_confirmed=True, delivery_mode_explicit=True)
                 child = reserve_admitted_run(organization=locked.organization, principal=principal,
@@ -428,7 +482,7 @@ def prepare_review_update_child(*, run, user, payload, snapshot=None):
                     dispatch[BUDGET_KEY] = deepcopy(child_request[BUDGET_KEY])
                 contract = {name: deepcopy(child_request[name]) for name in (*CONNECTION_FIELDS, *OPERATION_FIELDS,
                     "expected_source_sha", "reviewed_source_ref", "reviewed_revision", "requested_run_id",
-                    "branch", "app_root", "configuration_revision") if name in child_request}
+                    "branch", "app_root", "configuration_revision", "setup_review_candidate_v1") if name in child_request}
                 children["dispatches"][key] = {**deepcopy(dispatch), "request_hash": intent_hash,
                     "requested_run_id": physical, "contract": contract}
                 ContentFactoryRun.objects.filter(pk=locked.pk).update(result={**locked.result, CHILDREN_RESULT_KEY: children})
@@ -516,16 +570,19 @@ def _prepare_legacy_child(*, run, user, payload, workflow, physical, intent, set
     parent_request_digest = evidence_digest(run.run_request or {})
     descriptor = fetch_legacy_source(run)
     intent_hash = _body_hash(payload)
-    verified = None
+    verified = setup_edit = None
     if snapshot is not None and binding and existing is None:
         snapshot = snapshot() if callable(snapshot) else snapshot
         if setup:
-            verified = verify_review_snapshot(run, snapshot, expected_revision=payload.get("expectedRevision"), legacy_source=descriptor)
+            setup_edit = _verified_setup_edit(run, snapshot, payload.get("expectedRevision"))
+            if setup_edit is None:
+                verified = verify_review_snapshot(run, snapshot, expected_revision=payload.get("expectedRevision"), legacy_source=descriptor)
         elif not isinstance(snapshot, dict) or snapshot.get("revision") != payload.get("expectedRevision"):
             raise RunOwnershipConflict("Reload the current canonical review before updating it.")
         elif snapshot.get("baseCommit") or snapshot.get("sourceRef"):
             verified = verify_review_snapshot(run, snapshot, expected_revision=payload.get("expectedRevision"), legacy_source=descriptor)
-    guard = authority_guard(original, action="read", require_current_head=existing is None and verified is None) if binding else nullcontext(None)
+    guard = authority_guard(original, action="read",
+        require_current_head=existing is None and verified is None and setup_edit is None) if binding else nullcontext(None)
     with guard as website:
         with startup_team._locked(run.organization) as (_, roster):
             _require_rights(user, run.organization, roster, setup=setup)
@@ -557,6 +614,7 @@ def _prepare_legacy_child(*, run, user, payload, workflow, physical, intent, set
                         reservation = {**binding, "domain": parent.domain, "github_repo": parent.github_repo,
                             "client_request_id": key, "source_run_id": parent.run_id,
                             "expected_source_sha": original["expected_source_sha"],
+                            **({"setup_review_candidate_v1": setup_edit} if setup_edit else {}),
                             "comments": payload.get("comments", []), "textEdits": payload.get("textEdits", [])}
                         operation = reserve_workflow_operation(website, workflow=workflow, payload=reservation)
                         child_request.update({field: reservation[field] for field in OPERATION_FIELDS})
@@ -572,6 +630,9 @@ def _prepare_legacy_child(*, run, user, payload, workflow, physical, intent, set
                         child_request.update(expected_source_sha=verified.expected_source_sha,
                             reviewed_source_ref=verified.reviewed_source_ref, reviewed_revision=verified.reviewed_revision,
                             branch=website.branch, app_root=website.app_root, configuration_revision=website.configuration_version)
+                    if setup_edit is not None:
+                        _bind_setup_edit(operation, website, parent, setup_edit)
+                        child_request["setup_review_candidate_v1"] = setup_edit
                 else:
                     child_request.update({field: original[field] for field in ("delivery_mode", "delivery_mode_confirmed",
                         "delivery_mode_explicit", "resolved_delivery_mode") if field in original})
@@ -592,7 +653,7 @@ def _prepare_legacy_child(*, run, user, payload, workflow, physical, intent, set
                     dispatch[BUDGET_KEY] = deepcopy(child_request[BUDGET_KEY])
                 contract = {field: deepcopy(child_request[field]) for field in (*CONNECTION_FIELDS, *OPERATION_FIELDS,
                     "expected_source_sha", "reviewed_source_ref", "reviewed_revision", "requested_run_id",
-                    "branch", "app_root", "configuration_revision") if field in child_request}
+                    "branch", "app_root", "configuration_revision", "setup_review_candidate_v1") if field in child_request}
                 source_dispatch = {"request_hash": intent_hash, "dispatch": deepcopy(dispatch), "contract": deepcopy(contract)}
                 result = {**child.result, CHILDREN_RESULT_KEY: {"schema_version": 1, "dispatches": {}, "source_dispatch": source_dispatch}}
                 ContentFactoryRun.objects.filter(pk=child.pk).update(result=result)

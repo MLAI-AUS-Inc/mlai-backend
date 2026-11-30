@@ -7251,18 +7251,23 @@ def _setup_pr_changes_outcome(*, run, context, config, pull, pr_number, checks, 
     return {"outcome": "waiting", "detail": SETUP_PR_CHECKING_DETAIL, "checks": checks, "run": run}
 
 
-def _attempt_setup_publish_merge(*, run, context, automatic=False):
+def _attempt_setup_publish_merge(*, run, context, automatic=False, owner_publish=False):
     from .p2_foundation import run_merge_policy, BACKEND_WORKER
-    if run_merge_policy(run) == BACKEND_WORKER:
+    from .website_nested_review import publication_enabled
+
+    config = _get_config(context.organization) if owner_publish else None
+    nested_publish = bool(config and publication_enabled(config.website_connection))
+    if run_merge_policy(run) == BACKEND_WORKER and not nested_publish:
         return {"outcome": "waiting", "detail": "Waiting for the publication worker.", "run": run, "checks": {}}
-    outcome = _attempt_setup_publish_merge_authorized(run=run, context=context, automatic=automatic)
+    owner_intent = {"owner_publish": True} if nested_publish else {}
+    outcome = _attempt_setup_publish_merge_authorized(run=run, context=context, automatic=automatic, **owner_intent)
     if outcome.get("outcome") == "merged":
         outcome["run"] = _maybe_verify_merged_setup_for_blocked_articles(run=outcome["run"], context=context)
     return outcome
 
 
 @guarded_backend_run_action("setup")
-def _attempt_setup_publish_merge_authorized(*, run, context, automatic=False):
+def _attempt_setup_publish_merge_authorized(*, run, context, automatic=False, owner_publish=False):
     """Merge the setup PR under current consent and an exact GitHub head fence.
 
     Protected pull requests remain available for review and an explicit retry.
@@ -7273,6 +7278,12 @@ def _attempt_setup_publish_merge_authorized(*, run, context, automatic=False):
     if run.workflow != "article_system_setup":
         return {"outcome": "error", "detail": "This action is only available for article system setup runs.", "checks": {}, "run": run}
     config = _get_config(context.organization)
+    from .website_nested_review import scope_for, publication_enabled, verify_publication_pull, verify_publication_files
+    site = getattr(config, "website_connection", None)
+    nested = bool(site and scope_for(site))
+    if nested and (automatic or not owner_publish or not publication_enabled(site)):
+        return {"outcome": "manual_required", "detail": "The setup is ready for review on GitHub.",
+                "checks": {}, "run": run}
     repo = run.github_repo or (config.github_repo if config else "")
     if not repo:
         return {"outcome": "no_repo", "detail": "No GitHub repository is configured for this setup run.", "checks": {}, "run": run}
@@ -7313,6 +7324,15 @@ def _attempt_setup_publish_merge_authorized(*, run, context, automatic=False):
                 "detail": "Review and approve the current website preview before merging.", "checks": checks, "run": run}
 
     from .website_connections import validate_setup_merge_source
+    if nested:
+        verify_publication_pull(site, run, pull, pr_number)
+        if pull.get("draft") is not False:
+            return {"outcome": "manual_required", "detail": "Mark the draft pull request ready for review in GitHub first.",
+                    "checks": checks, "run": run}
+        files = _github_api_request("GET", f"/repos/{repo}/pulls/{pr_number}/files?per_page=100", token=token)
+        verify_publication_files(site, files)
+        latest_pull = _github_api_request("GET", f"/repos/{repo}/pulls/{pr_number}", token=token)
+        verify_publication_pull(site, run, latest_pull, pr_number)
     try:
         validate_setup_merge_source(run, (pull.get("head") or {}).get("sha"))
     except WebsiteAuthorityError as exc:
@@ -7364,12 +7384,16 @@ def _attempt_setup_publish_merge_authorized(*, run, context, automatic=False):
         "merge_method": "squash",
     }
     try:
-        from .website_connections import record_publish_merge_intent
-        record_publish_merge_intent(run, pull, pr_number, action="setup")
-        merged = _github_api_request(
-            "PUT", f"/repos/{repo}/pulls/{pr_number}/merge", token=token,
-            body=merge_payload, expected=(200, 201),
-        )
+        from contextlib import nullcontext
+        from .website_connections import nested_setup_merge_intent, record_publish_merge_intent
+        record_publish_merge_intent(run, pull, pr_number, action="setup",
+            **({"source_sha": (pull["base"] or {}).get("sha")} if nested else {}))
+        scope = nested_setup_merge_intent(run, pr_number, merge_payload["sha"]) if nested else nullcontext()
+        with scope:
+            merged = _github_api_request(
+                "PUT", f"/repos/{repo}/pulls/{pr_number}/merge", token=token,
+                body=merge_payload, expected=(200, 201),
+            )
         if merged.get("merged") is not True:
             refusal = setup_merge_refusal(merged.get("message"))
         else:
@@ -7385,11 +7409,11 @@ def _attempt_setup_publish_merge_authorized(*, run, context, automatic=False):
         "checks": {"state": "manual_merge_required", "ready": False, "message": refusal["reason"]}, "run": run}
 
 
-def _merge_setup_pr_for_run(*, run, context):
+def _merge_setup_pr_for_run(*, run, context, owner_publish=False):
     """Manual 'Publish' action wrapper around _attempt_setup_publish_merge. Returns
     (run, None) when merged or publishing (native auto-merge enabled), else
     (None, error Response)."""
-    outcome = _attempt_setup_publish_merge(run=run, context=context)
+    outcome = _attempt_setup_publish_merge(run=run, context=context, **({"owner_publish": True} if owner_publish else {}))
     kind = outcome.get("outcome")
     if kind in ("merged", "auto_merge_pending", "waiting"):
         return outcome.get("run") or run, None
@@ -20711,6 +20735,12 @@ def control_article_run(*, user, context, run, action, data, run_id=None, goal_o
                 run, context.organization, _run_mapping(data).get("setup_preview_revision"), verify_source=True)
         except WebsiteAuthorityError as exc:
             return Response(exc.as_dict(), status=exc.status)
+        editor_error = setup_visual.editor_approval_error(run, reviewed_visual, _run_mapping(data))
+        if editor_error is not None:
+            return editor_error
+        site, _ = setup_visual.bound_site(run, context.organization)
+        if site is not None and setup_visual.approval_effect(run, site) == "draft_pr":
+            data = {**_run_mapping(data), "merge": "manual"}
     if founder_run_commands.applies(run, action, idempotency_key):
         return founder_run_commands.execute(context=context, user=user, run=run, action=action, data=data,
             header=idempotency_key, invoke=lambda current: control_article_run(user=user, context=context,
@@ -21066,7 +21096,14 @@ def control_article_run(*, user, context, run, action, data, run_id=None, goal_o
         return Response(_serialize_run(run, context=context), status=status.HTTP_200_OK)
 
     if action == "merge-setup-pr":
-        merged_run, merge_error = _merge_setup_pr_for_run(run=run, context=context)
+        from founder_tools.services import user_may_use_organization
+        from .website_nested_review import scope_for
+        setup_config = _get_config(context.organization)
+        site = getattr(setup_config, "website_connection", None)
+        nested = bool(site and scope_for(site))
+        if nested and not user_may_use_organization(user, context.organization):
+            return Response({"detail": "Only the startup owner can publish this website setup."}, status=403)
+        merged_run, merge_error = _merge_setup_pr_for_run(run=run, context=context, **({"owner_publish": True} if nested else {}))
         if merge_error:
             return merge_error
         return Response(_serialize_run(merged_run or run, context=context), status=status.HTTP_200_OK)

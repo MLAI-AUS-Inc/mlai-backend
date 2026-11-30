@@ -80,6 +80,30 @@ class ModelLedReadyProofTests(SimpleTestCase):
             result["status"] = "code_review_ready"
         self.assertEqual(model_led.reviewed_base(self.run, HEAD, self.site, review_pending=True), SOURCE)
 
+    @override_settings(ARTICLES_MODEL_LED_READY_ENABLED=False, ARTICLES_SETUP_VISUAL_PREVIEW_REQUIRED=True,
+                       ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS="tthuynh.com.au")
+    def test_historical_nested_origin_and_new_split_origin_keep_their_exact_scope(self):
+        self.site.organization.domain = self.run.domain = "tthuynh.com.au"
+        self.site.github_repo = self.run.github_repo = "drsamdonegan/huynh-consulting"
+        self.site.repository_id, self.site.app_root = 1265229176, "huynh-site"
+        self.run.result, self.candidate = reviewed_setup(self.site)
+        self.run.run_request = {**contract_for(self.site), "expected_source_sha": SOURCE}
+        self.run.status, self.run.approval_state = "awaiting_approval", "approval_required"
+        for result in (self.run.result, self.run.result["article_system_setup"]):
+            result["status"] = "preview_ready"
+        scope = self.run.result["setup_ladder"]["review_scope"]
+        scope["domain"] = "www.tthuynh.com.au"
+        self.assertEqual(model_led.reviewed_base(self.run, HEAD, self.site, review_pending=True), SOURCE)
+        scope["domain"] = "tthuynh.com.au"
+        scope["public_origin"] = "https://www.tthuynh.com.au"
+        self.assertEqual(model_led.reviewed_base(self.run, HEAD, self.site, review_pending=True), SOURCE)
+        scope["public_origin"] = "https://unverified.tthuynh.com.au"
+        self.assertEqual(model_led.reviewed_base(self.run, HEAD, self.site, review_pending=True), "")
+        scope.pop("public_origin")
+        scope["domain"] = "www.tthuynh.com.au"
+        self.site.repository_id += 1
+        self.assertEqual(model_led.reviewed_base(self.run, HEAD, self.site, review_pending=True), "")
+
     def test_independent_recipe_digest_and_stamped_digest_are_both_checked(self):
         self.assertNotEqual(self.proof["recipe_sha256"], self.candidate["registration_strategy"]["recipe"]["proof"]["recipe_sha256"])
         self.assertEqual(_verified_setup_run_base(self.run, HEAD, self.site), SOURCE)

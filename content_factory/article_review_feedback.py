@@ -13,16 +13,27 @@ views = _ViewsProxy()
 
 def inherited_feedback(run, own_comments):
     """Return source comments and their outcomes, scoped to the same company."""
-    if run.workflow != "article_revision" or run.status not in {"completed", "awaiting_approval"}:
-        return []
     request, result = run.run_request or {}, run.result or {}
-    source_id = request.get("source_run_id") or result.get("source_run_id")
-    batch_id = request.get("feedback_batch_id") or result.get("feedback_batch_id")
+    if (run.workflow == "article_system_setup" and request.get("setup_review_candidate_v1")
+            and run.status in {"completed", "awaiting_approval", "approval_required", "needs_review"}):
+        batch = result.get("component_feedback_latest_batch") or {}
+        source_id = request.get("source_run_id")
+        batch_id = batch.get("id")
+        if (not batch_id or not source_id or batch.get("sourceRunId") != source_id
+                or batch.get("revisionRunId") != run.run_id or batch.get("status") != "completed"):
+            return []
+        outcomes = batch.get("outcomes") or []
+    elif run.workflow == "article_revision" and run.status in {"completed", "awaiting_approval"}:
+        source_id = request.get("source_run_id") or result.get("source_run_id")
+        batch_id = request.get("feedback_batch_id") or result.get("feedback_batch_id")
+        outcomes = result.get("comment_outcomes", [])
+    else:
+        return []
     source = views.ContentFactoryRun.objects.filter(run_id=source_id).first() if source_id else None
     if not source or (source.organization_id != run.organization_id) or (not run.organization_id and source.domain != run.domain):
         return []
     copied = {str((comment.context or {}).get("sourceCommentId")) for comment in own_comments}
-    outcomes = {str(item.get("commentId")): item for item in result.get("comment_outcomes", []) if isinstance(item, dict)}
+    outcomes = {str(item.get("commentId")): item for item in outcomes if isinstance(item, dict)}
     waived = {str(item.get("id")) for item in result.get("article_review_approval", {}).get("waivedComments", [])}
     records = []
     for comment in views.VibeMarketingComponentComment.objects.filter(run=source).order_by("created_at", "id"):

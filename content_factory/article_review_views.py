@@ -326,7 +326,8 @@ def _review_dispatch_contract(run, payload, *, user=None):
         if child is not None or owner_receipt(run) is not None:
             return {key: deepcopy(payload[key]) for key in (*CONNECTION_FIELDS, *OPERATION_FIELDS,
             WIRE_REQUEST_KEY, WIRE_EXECUTION_KEY, BUDGET_KEY, "child_dispatch_v1", "expected_source_sha",
-            "reviewed_source_ref", "reviewed_revision", "requested_run_id", "branch", "app_root", "configuration_revision") if key in payload}
+            "reviewed_source_ref", "reviewed_revision", "requested_run_id", "branch", "app_root",
+            "configuration_revision", "setup_review_candidate_v1") if key in payload}
     except views.WebsiteAuthorityError as exc:
         return Response(exc.as_dict(), status=exc.status)
     except RunOwnershipConflict:
@@ -644,7 +645,9 @@ def check_approval_comments(run, payload):
     comments = list(views.VibeMarketingComponentComment.objects.filter(
         run=run, status=views.VibeMarketingComponentCommentStatus.DRAFT).order_by("id"))
     from .article_review_feedback import inherited_feedback
-    own = list(views.VibeMarketingComponentComment.objects.filter(run=run)) if run.workflow == "article_revision" else []
+    inherit = run.workflow == "article_revision" or (run.workflow == "article_system_setup"
+        and (run.run_request or {}).get("setup_review_candidate_v1"))
+    own = list(views.VibeMarketingComponentComment.objects.filter(run=run)) if inherit else []
     inherited = [record for _, record in inherited_feedback(run, own) if record["status"] == "draft"]
     expected = sorted([(str(comment.id), comment.body) for comment in comments] + [(record["id"], record["body"]) for record in inherited])
     waived = payload.get("waivedComments", [])

@@ -3087,7 +3087,7 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "a6c1d628fa8b209a46592908d33e667e87445a604751f3ba44831959deb69a7b",
+      "function_sha256": "3314b79c9c95aff8c3e8f7cc05b9daa787f050e0b837d0d6faf88da5f0505b2d",
       "classification": "canonical_control_before_legacy_projection",
       "test_refs": [
         "content_factory/tests_run_policy_retirement.py",
@@ -3101,7 +3101,7 @@
         "content_factory/tests_website_setup_preview_unit.py"
       ],
       "reason": "Owned approve/resume/deny responses return through exact canonical control/history before raw legacy lifecycle projection. Daily automation retains backend-only consent with ticket CAS and preserves clocks. Keyed owned approve/deny/cancel enter the private durable command wrapper before all prior-consent noops; the legacy writer path remains behind the existing owned response return. Keyed original group/library commands retain target identities before external effects; discard uses the original authority guard and commits its minimal receipt atomically with local deletion. Owned lifecycle writes remain bypassed. Current rights and the captured target are checked again around local group metadata; both cancelled and kept sibling PR cleanup use the original URL allowlist. Founder conflict copy now comes from founder_blocker() over the same stored blocker; the stored staff diagnostics, run write, response status and control authority are unchanged. A resume of a refunded or released run is refused with 409 before any write or dispatch (B1, D16). An internally claimed unspent setup resume is delegated to the original founder control, which still owns its fenced lifecycle write. Its special transport requires the matching queued receipt. An ordinary HTTP body conveys no staff authority.",
-      "guard": "prepare_owned_control; owned_control_response; daily automation owned result-only current-ticket CAS. An enrolled setup approval also requires exact current visual revision, integration proof, and the live repository base before consent or provider dispatch.",
+      "guard": "prepare_owned_control; owned_control_response; daily automation owned result-only current-ticket CAS. An enrolled setup approval also requires exact current visual revision, integration proof, and the live repository base before consent or provider dispatch. The Tthuynh editor requires the saved visual and current editorial revisions, blocks outstanding feedback unless explicitly waived, and records draft-only approval. Nested merge is a separate explicit founder command.",
       "pending_owner": null
     },
     {
@@ -3225,7 +3225,7 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "a6c1d628fa8b209a46592908d33e667e87445a604751f3ba44831959deb69a7b",
+      "function_sha256": "3314b79c9c95aff8c3e8f7cc05b9daa787f050e0b837d0d6faf88da5f0505b2d",
       "classification": "canonical_control_before_legacy_projection",
       "test_refs": [
         "content_factory/tests_run_policy_retirement.py",
@@ -3239,7 +3239,7 @@
         "content_factory/tests_website_setup_preview_unit.py"
       ],
       "reason": "Owned approve/resume/deny responses return through exact canonical control/history before raw legacy lifecycle projection. Daily automation retains backend-only consent with ticket CAS and preserves clocks. Keyed owned approve/deny/cancel enter the private durable command wrapper before all prior-consent noops; the legacy writer path remains behind the existing owned response return. Keyed original group/library commands retain target identities before external effects; discard uses the original authority guard and commits its minimal receipt atomically with local deletion. Owned lifecycle writes remain bypassed. Current rights and the captured target are checked again around local group metadata; both cancelled and kept sibling PR cleanup use the original URL allowlist. Founder conflict copy now comes from founder_blocker() over the same stored blocker; the stored staff diagnostics, run write, response status and control authority are unchanged. A resume of a refunded or released run is refused with 409 before any write or dispatch (B1, D16). An internally claimed unspent setup resume is delegated to the original founder control, which still owns its fenced lifecycle write. Its special transport requires the matching queued receipt. An ordinary HTTP body conveys no staff authority.",
-      "guard": "prepare_owned_control; owned_control_response; daily automation owned result-only current-ticket CAS. An enrolled setup approval also requires exact current visual revision, integration proof, and the live repository base before consent or provider dispatch.",
+      "guard": "prepare_owned_control; owned_control_response; daily automation owned result-only current-ticket CAS. An enrolled setup approval also requires exact current visual revision, integration proof, and the live repository base before consent or provider dispatch. The Tthuynh editor requires the saved visual and current editorial revisions, blocks outstanding feedback unless explicitly waived, and records draft-only approval. Nested merge is a separate explicit founder command.",
       "pending_owner": null
     },
     {
@@ -3258,7 +3258,7 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "a6c1d628fa8b209a46592908d33e667e87445a604751f3ba44831959deb69a7b",
+      "function_sha256": "3314b79c9c95aff8c3e8f7cc05b9daa787f050e0b837d0d6faf88da5f0505b2d",
       "classification": "canonical_control_before_legacy_projection",
       "test_refs": [
         "content_factory/tests_run_policy_retirement.py",
@@ -3272,7 +3272,7 @@
         "content_factory/tests_website_setup_preview_unit.py"
       ],
       "reason": "Owned approve/resume/deny responses return through exact canonical control/history before raw legacy lifecycle projection. Daily automation retains backend-only consent with ticket CAS and preserves clocks. Keyed owned approve/deny/cancel enter the private durable command wrapper before all prior-consent noops; the legacy writer path remains behind the existing owned response return. Keyed original group/library commands retain target identities before external effects; discard uses the original authority guard and commits its minimal receipt atomically with local deletion. Owned lifecycle writes remain bypassed. Current rights and the captured target are checked again around local group metadata; both cancelled and kept sibling PR cleanup use the original URL allowlist. Founder conflict copy now comes from founder_blocker() over the same stored blocker; the stored staff diagnostics, run write, response status and control authority are unchanged. A resume of a refunded or released run is refused with 409 before any write or dispatch (B1, D16). An internally claimed unspent setup resume is delegated to the original founder control, which still owns its fenced lifecycle write. Its special transport requires the matching queued receipt. An ordinary HTTP body conveys no staff authority.",
-      "guard": "prepare_owned_control; owned_control_response; daily automation owned result-only current-ticket CAS. An enrolled setup approval also requires exact current visual revision, integration proof, and the live repository base before consent or provider dispatch.",
+      "guard": "prepare_owned_control; owned_control_response; daily automation owned result-only current-ticket CAS. An enrolled setup approval also requires exact current visual revision, integration proof, and the live repository base before consent or provider dispatch. The Tthuynh editor requires the saved visual and current editorial revisions, blocks outstanding feedback unless explicitly waived, and records draft-only approval. Nested merge is a separate explicit founder command.",
       "pending_owner": null
     },
     {
@@ -3293,7 +3293,7 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "a6c1d628fa8b209a46592908d33e667e87445a604751f3ba44831959deb69a7b",
+      "function_sha256": "3314b79c9c95aff8c3e8f7cc05b9daa787f050e0b837d0d6faf88da5f0505b2d",
       "classification": "canonical_control_before_legacy_projection",
       "test_refs": [
         "content_factory/tests_run_policy_retirement.py",
@@ -3307,7 +3307,7 @@
         "content_factory/tests_website_setup_preview_unit.py"
       ],
       "reason": "Owned approve/resume/deny responses return through exact canonical control/history before raw legacy lifecycle projection. Daily automation retains backend-only consent with ticket CAS and preserves clocks. Keyed owned approve/deny/cancel enter the private durable command wrapper before all prior-consent noops; the legacy writer path remains behind the existing owned response return. Keyed original group/library commands retain target identities before external effects; discard uses the original authority guard and commits its minimal receipt atomically with local deletion. Owned lifecycle writes remain bypassed. Current rights and the captured target are checked again around local group metadata; both cancelled and kept sibling PR cleanup use the original URL allowlist. Founder conflict copy now comes from founder_blocker() over the same stored blocker; the stored staff diagnostics, run write, response status and control authority are unchanged. A resume of a refunded or released run is refused with 409 before any write or dispatch (B1, D16). An internally claimed unspent setup resume is delegated to the original founder control, which still owns its fenced lifecycle write. Its special transport requires the matching queued receipt. An ordinary HTTP body conveys no staff authority.",
-      "guard": "prepare_owned_control; owned_control_response; daily automation owned result-only current-ticket CAS. An enrolled setup approval also requires exact current visual revision, integration proof, and the live repository base before consent or provider dispatch.",
+      "guard": "prepare_owned_control; owned_control_response; daily automation owned result-only current-ticket CAS. An enrolled setup approval also requires exact current visual revision, integration proof, and the live repository base before consent or provider dispatch. The Tthuynh editor requires the saved visual and current editorial revisions, blocks outstanding feedback unless explicitly waived, and records draft-only approval. Nested merge is a separate explicit founder command.",
       "pending_owner": null
     },
     {
@@ -3569,7 +3569,7 @@
       "direct_model_chain": true,
       "inferred_receivers": [],
       "local_guard_mentioned": true,
-      "function_sha256": "a6c1d628fa8b209a46592908d33e667e87445a604751f3ba44831959deb69a7b",
+      "function_sha256": "3314b79c9c95aff8c3e8f7cc05b9daa787f050e0b837d0d6faf88da5f0505b2d",
       "classification": "canonical_control_before_legacy_projection",
       "test_refs": [
         "content_factory/tests_run_policy_retirement.py",
@@ -3583,7 +3583,7 @@
         "content_factory/tests_website_setup_preview_unit.py"
       ],
       "reason": "Owned approve/resume/deny responses return through exact canonical control/history before raw legacy lifecycle projection. Daily automation retains backend-only consent with ticket CAS and preserves clocks. Keyed owned approve/deny/cancel enter the private durable command wrapper before all prior-consent noops; the legacy writer path remains behind the existing owned response return. Keyed original group/library commands retain target identities before external effects; discard uses the original authority guard and commits its minimal receipt atomically with local deletion. Owned lifecycle writes remain bypassed. Current rights and the captured target are checked again around local group metadata; both cancelled and kept sibling PR cleanup use the original URL allowlist. Founder conflict copy now comes from founder_blocker() over the same stored blocker; the stored staff diagnostics, run write, response status and control authority are unchanged. A resume of a refunded or released run is refused with 409 before any write or dispatch (B1, D16). An internally claimed unspent setup resume is delegated to the original founder control, which still owns its fenced lifecycle write. Its special transport requires the matching queued receipt. An ordinary HTTP body conveys no staff authority.",
-      "guard": "prepare_owned_control; owned_control_response; daily automation owned result-only current-ticket CAS. An enrolled setup approval also requires exact current visual revision, integration proof, and the live repository base before consent or provider dispatch.",
+      "guard": "prepare_owned_control; owned_control_response; daily automation owned result-only current-ticket CAS. An enrolled setup approval also requires exact current visual revision, integration proof, and the live repository base before consent or provider dispatch. The Tthuynh editor requires the saved visual and current editorial revisions, blocks outstanding feedback unless explicitly waived, and records draft-only approval. Nested merge is a separate explicit founder command.",
       "pending_owner": null
     },
     {
@@ -7220,8 +7220,8 @@
     {
       "path": "content_factory/website_setup_preview.py",
       "function": "retain_owned_preview",
-      "function_sha256": "1919ef077cc0dc4f1eb978d91c2112c0ff778f14b272dc151f61925ac2672ebd",
-      "reason": "Only an authenticated current execution and connected tenant can record bounded setup preview metadata without touching lifecycle or approval.",
+      "function_sha256": "f292c66b21f40e0e9a3e83468d78ecf8254035e780d1c2e8307b63be8cbb354f",
+      "reason": "Only the authenticated current execution for the connected startup can attach the bounded candidate branch, assets and manifest references without changing approval or lifecycle.",
       "test_refs": [
         "content_factory/tests_website_setup_preview_unit.py",
         "content_factory/tests_website_setup_preview.py"
@@ -7279,8 +7279,8 @@
     {
       "path": "content_factory/website_setup_preview_views.py",
       "function": "WebsiteSetupPreviewRecoveryView.post",
-      "function_sha256": "e246facca2786d5d3437e43b7e54d6856981fa1b31f822f6ad2288460f852902",
-      "reason": "An active founder on the currently bound startup and exact live source may request preview-only recovery of the original pending setup Run.",
+      "function_sha256": "8fcb81fbffa1f48c43a7e8b2b86f06f084dce01d914461778be719938d50dff4",
+      "reason": "Only an authorized founder with the original pending run, matching connection and pinned live source can upgrade its retained exact candidate. Recovery can attach evidence without granting approval.",
       "test_refs": [
         "content_factory/tests_website_setup_preview_unit.py",
         "content_factory/tests_website_setup_preview.py"
@@ -7308,10 +7308,12 @@
     {
       "path": "content_factory/vibe_marketing_views.py",
       "function": "_attempt_setup_publish_merge_authorized",
-      "function_sha256": "c741cf31c80a8d607496ebd818144cba506e3ff3dc424cf48370cb8cf3753945",
-      "reason": "New setup merges require the exact current preview revision previously acknowledged by this founder. Existing merged GitHub effects may be observed without granting a new mutation.",
+      "function_sha256": "bd44d2ae5bf631e47766737ffe8049d0483537e2fc9d654aedb286cb548dc352",
+      "reason": "New merges require the exact reviewed and approved preview. Nested publication additionally requires explicit founder intent, scoped pull request identities and changed-path verification. GitHub protections still apply.",
       "test_refs": [
-        "content_factory/tests_website_setup_preview_unit.py"
+        "content_factory/tests_website_setup_preview_unit.py",
+        "content_factory/tests_website_nested_review_unit.py",
+        "content_factory/tests_setup_merge_policy_unit.py"
       ]
     },
     {

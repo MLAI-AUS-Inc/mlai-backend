@@ -53,6 +53,17 @@ def current_nested_review_scope():
     """Expose only the app-folder grant of the currently guarded operation."""
     return _nested_review_scope.get() or {}
 _backend_provider_scope = ContextVar("website_backend_provider_scope", default=None)
+_nested_setup_merge_intent = ContextVar("website_nested_setup_merge_intent", default=None)
+
+
+@contextmanager
+def nested_setup_merge_intent(run, pr_number, sha):
+    """Carry the reviewed PR identity only during the explicit publish request."""
+    marker = _nested_setup_merge_intent.set((run.pk, pr_number, sha))
+    try:
+        yield
+    finally:
+        _nested_setup_merge_intent.reset(marker)
 
 
 @contextmanager
@@ -268,11 +279,13 @@ def summary_for(config, *, company_id=None):
         actions = [action for action in actions if action not in {"generate", "publish"}]
     custom_target = bool(selected and selected.adapter == "custom_contract_v1")
     custom_certified = bool(custom_target and selected.capabilities.get("adapterCertified") and selected.source_sha == connection.verified_sha)
+    from .website_nested_review import verified_article_target
+    nested_certified = verified_article_target(connection, selected)
     if custom_target:
         # Keep build/preview support while requiring an implemented publisher.
         capabilities.update(generationReady=False, publishingReady=False)
         actions = [action for action in actions if action not in {"generate", "publish"}]
-    target_blocked = not custom_certified and (connection.app_root or any(item.get("code") in {"APPLICATION_ROOT_VERIFICATION_REQUIRED", "SETUP_BRANCH_VERIFICATION_REQUIRED"} for item in connection.blockers))
+    target_blocked = not (custom_certified or nested_certified) and (connection.app_root or any(item.get("code") in {"APPLICATION_ROOT_VERIFICATION_REQUIRED", "SETUP_BRANCH_VERIFICATION_REQUIRED"} for item in connection.blockers))
     if target_blocked:
         from .website_nested_review import scope_for
 
@@ -385,6 +398,12 @@ def verify_repository_native_target(connection):
             # contract. Provider source identity is still checked at mutations.
             return
     if connection.app_root:
+        from .website_nested_review import verified_article_target, verify_repository
+        selected = connection.targets.filter(generation=connection.generation,
+            target_key=config.default_publish_target_id).first() if config and config.default_publish_target_id else None
+        if verified_article_target(connection, selected):
+            verify_repository(connection, read_repository_native_target(connection))
+            return
         raise WebsiteAuthorityError("APPLICATION_ROOT_VERIFICATION_REQUIRED", "This application root can be scanned, but native website changes need an adapter verified for that root.")
     metadata = read_repository_native_target(connection)
     if metadata.get("id") != connection.repository_id:
@@ -2201,7 +2220,7 @@ def settled_setup_run(connection, *, source_sha):
         organization_id=connection.organization_id, workflow="article_system_setup",
         status="completed").order_by("-updated_at")[:10]
     return next((row for row in rows if setup_settled_at(row, source_sha)
-        and (kit_optional or setup_installed_kit(row) or model_led.enabled() and model_led.candidate_for(row.result))
+        and (kit_optional or setup_installed_kit(row) or model_led.enabled(connection) and model_led.candidate_for(row.result))
         and str(row.github_repo or "").casefold() == str(connection.github_repo or "").casefold()), None)
 
 
@@ -2389,6 +2408,8 @@ def guarded_backend_run_action(action):
             run = kwargs.get("run")
             try:
                 binding = scoped_run_contract(run)
+                if kwargs.get("owner_publish"):
+                    binding["run_id"] = run.run_id
                 with authority_guard(binding, action=action):
                     pass
                 marker = _backend_provider_scope.set((binding, action))
@@ -2412,8 +2433,16 @@ def authorize_backend_provider_mutation(method, path):
     require_run_not_stopped(binding)
     with authority_guard(binding, action=action) as website:
         if current_nested_review_scope():
-            raise WebsiteAuthorityError("APPLICATION_ROOT_VERIFICATION_REQUIRED",
-                "This app-folder review can only create its draft through the setup worker.")
+            intent = _nested_setup_merge_intent.get()
+            if intent is None or action != "setup" or method.upper() != "PUT" or (
+                    path != f"/repos/{website.github_repo}/pulls/{intent[1]}/merge"):
+                raise WebsiteAuthorityError("APPLICATION_ROOT_VERIFICATION_REQUIRED",
+                    "This app-folder review can only create its draft through the setup worker.")
+            from workflow_runs.models import ContentFactoryRun
+            from .website_nested_review import approved_candidate
+            current = ContentFactoryRun.objects.select_for_update().filter(pk=intent[0], run_id=binding.get("run_id")).first()
+            if current is None or approved_candidate(website, current) != (binding.get("expected_source_sha"), intent[2]):
+                raise WebsiteAuthorityError("setup_verification_required", "The approved directory changed before publishing.")
         identifier = binding.get("operation_id")
         op = website.operations.filter(pk=identifier).first() if identifier else None
         if op:

@@ -256,6 +256,26 @@ class FeedbackOutcomeTests(SimpleTestCase):
 
     @patch('content_factory.article_review_feedback.views.VibeMarketingComponentComment')
     @patch('content_factory.article_review_feedback.views.ContentFactoryRun')
+    def test_setup_editor_child_projects_only_same_startup_feedback(self, runs, comments):
+        from .article_review_feedback import inherited_feedback
+
+        run = SimpleNamespace(run_id="child", workflow="article_system_setup",
+            status="awaiting_approval", organization_id=7, domain="company.test",
+            run_request={"source_run_id": "source", "setup_review_candidate_v1": {"candidate_sha": "a" * 40}},
+            result={"component_feedback_latest_batch": {"id": "batch", "sourceRunId": "source",
+                "revisionRunId": "child", "status": "completed",
+                "outcomes": [{"commentId": "one", "status": "unaddressed", "summary": "Keep for review"}]}})
+        runs.objects.filter.return_value.first.return_value = SimpleNamespace(organization_id=7)
+        comments.objects.filter.return_value.order_by.return_value = [self.source_comment()]
+        carried = inherited_feedback(run, [])
+        self.assertEqual(carried[0][1]["status"], "draft")
+        self.assertEqual(carried[0][1]["outcome"], "Keep for review")
+        self.assertEqual(inherited_feedback(run, [self.source_comment(context={"sourceCommentId": "one"})]), [])
+        runs.objects.filter.return_value.first.return_value = SimpleNamespace(organization_id=8)
+        self.assertEqual(inherited_feedback(run, []), [])
+
+    @patch('content_factory.article_review_feedback.views.VibeMarketingComponentComment')
+    @patch('content_factory.article_review_feedback.views.ContentFactoryRun')
     def test_unaddressed_and_late_comments_carry_forward_without_duplicates(self, runs, comments):
         from .article_review_feedback import inherited_feedback
         run = SimpleNamespace(run_id='child', workflow='article_revision', status='completed', organization_id=7, domain='company.test', run_request={'source_run_id':'source', 'feedback_batch_id':'batch'}, result={'comment_outcomes':[{'commentId':'one', 'status':'unaddressed', 'summary':'Saved text preserved'}]})
