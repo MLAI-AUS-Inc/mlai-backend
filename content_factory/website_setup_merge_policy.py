@@ -57,7 +57,7 @@ def _rate_limited(response):
         headers.get("Retry-After") or headers.get("X-RateLimit-Remaining") == "0"))
 
 
-def setup_merge_policy(website, pr, *, token, checks, requires_review=False):
+def setup_merge_policy(website, pr, *, token, checks, requires_review=False, reviews_satisfied=False):
     """Return merge, needs_user, or wait using current owner and GitHub policy.
 
     Branch rules need Metadata read. Classic protection needs Administration
@@ -86,7 +86,7 @@ def setup_merge_policy(website, pr, *, token, checks, requires_review=False):
             inventory = rules.json()
             if not isinstance(inventory, list) or any(not isinstance(rule, dict) for rule in inventory):
                 return {"decision": "wait", "reason": "Waiting for GitHub branch policy."}
-            if any(rule.get("type") == "pull_request" and _reviews_required(rule.get("parameters") or {})
+            if not reviews_satisfied and any(rule.get("type") == "pull_request" and _reviews_required(rule.get("parameters") or {})
                     for rule in inventory):
                 return {"decision": "needs_user", "reason": REVIEW_REQUIRED_REASON}
             if len(inventory) < 100:
@@ -101,7 +101,7 @@ def setup_merge_policy(website, pr, *, token, checks, requires_review=False):
             payload = protection.json()
             if not isinstance(payload, dict):
                 return {"decision": "wait", "reason": "Waiting for GitHub branch policy."}
-            if _reviews_required(payload.get("required_pull_request_reviews") or {}):
+            if not reviews_satisfied and _reviews_required(payload.get("required_pull_request_reviews") or {}):
                 return {"decision": "needs_user", "reason": REVIEW_REQUIRED_REASON}
     except (http_client.RequestException, ValueError, TypeError):
         return {"decision": "wait", "reason": "GitHub branch policy is temporarily unavailable."}

@@ -25,10 +25,12 @@ STAMP_KEYS = {"identity", "source_sha", "pinned", "edited", "proof", "recipe_sha
 POINTS = ("builds", "listing_shows", "article_renders", "existing_unchanged")
 
 
-def enabled(site=None):
+def enabled(site=None, *, run=None):
     from .website_nested_review import publication_enabled
+    from .website_verified_setup_publication import receipt
 
-    return getattr(settings, "ARTICLES_MODEL_LED_READY_ENABLED", False) is True or publication_enabled(site)
+    return (getattr(settings, "ARTICLES_MODEL_LED_READY_ENABLED", False) is True or publication_enabled(site)
+            or bool(run is not None and receipt(site, run, merged=True)))
 
 
 def ladder_for(result):
@@ -81,7 +83,11 @@ def reviewed_base(run, head, site, *, merged=False, review_pending=False):
 
     if site is None or site.state != "connected" or run.workflow != "article_system_setup":
         return ""
-    if not enabled(site):
+    from .website_verified_setup_publication import is_recovered, receipt
+    recovered = is_recovered(run)
+    if recovered and not receipt(site, run, merged=merged):
+        return ""
+    if not (recovered or enabled(site)):
         from .website_setup_preview import required as visual_required
 
         if not review_pending or not visual_required(run):

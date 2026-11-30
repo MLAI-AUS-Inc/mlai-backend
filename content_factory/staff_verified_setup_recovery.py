@@ -266,11 +266,16 @@ def follow(prepare, *, now):
     child = ContentFactoryRun.objects.filter(run_id=marker["run_id"],
         organization_id=prepare.connection.organization_id, workflow=WORKFLOW).first()
     same = child is not None and (child.run_request or {}).get(CHILD) == marker
+    origin = child
+    if same:
+        from .website_verified_setup_publication import latest_review_child
+        child = latest_review_child(prepare.connection, child)
     setup = ((child.result or {}).get("article_system_setup") or {}) if same else {}
     owner_action = None
-    if setup.get("source_setup_run_id") == marker["original_run_id"]:
+    if child is not origin or setup.get("source_setup_run_id") == marker["original_run_id"]:
         owner_action = _setup_owner_action(child, setup, prepare.connection)
     if same and claim["state"] == "review" and child.approval_state == "approved":
+        _set_review_child(prepare, child.run_id)
         claim["state"] = "founder_approved"
         prepare.state, prepare.next_attempt_at = "pending", now
     elif not same or child.status in {"failed", "cancelled", "denied", "blocked"}:

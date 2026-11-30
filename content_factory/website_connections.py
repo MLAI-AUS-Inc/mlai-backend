@@ -2220,7 +2220,7 @@ def settled_setup_run(connection, *, source_sha):
         organization_id=connection.organization_id, workflow="article_system_setup",
         status="completed").order_by("-updated_at")[:10]
     return next((row for row in rows if setup_settled_at(row, source_sha)
-        and (kit_optional or setup_installed_kit(row) or model_led.enabled(connection) and model_led.candidate_for(row.result))
+        and (kit_optional or setup_installed_kit(row) or model_led.enabled(connection, run=row) and model_led.candidate_for(row.result))
         and str(row.github_repo or "").casefold() == str(connection.github_repo or "").casefold()), None)
 
 
@@ -2432,7 +2432,9 @@ def authorize_backend_provider_mutation(method, path):
     binding, action = scope
     require_run_not_stopped(binding)
     with authority_guard(binding, action=action) as website:
-        if current_nested_review_scope():
+        from .website_verified_setup_publication import verify_provider_intent
+        hosted_ready = verify_provider_intent(website, method, path, binding) if action == "setup" else False
+        if current_nested_review_scope() and not hosted_ready:
             intent = _nested_setup_merge_intent.get()
             if intent is None or action != "setup" or method.upper() != "PUT" or (
                     path != f"/repos/{website.github_repo}/pulls/{intent[1]}/merge"):

@@ -1108,7 +1108,7 @@ def _is_legacy_setup_review(operation):
             and "review_update_operation_id" in operation.payload)
 
 
-def _setup_review_dispatch(operation, *, lock_parent=False):
+def _setup_review_dispatch(operation, *, lock_parent=False, observe_setup_merge=False):
     """Derive a child only from a saved website operation and its parent's dispatch contract."""
     from .run_revision_child_admission import reviewed_update_child_id
     from .run_ownership import owner_receipt
@@ -1126,7 +1126,7 @@ def _setup_review_dispatch(operation, *, lock_parent=False):
             or saved.get("client_request_id") != "review-" + batch
             or operation.generation != website.generation
             or saved.get("branch") != website.branch or saved.get("app_root") != website.app_root
-            or saved.get("configuration_revision") != website.configuration_version
+            or (not observe_setup_merge and saved.get("configuration_revision") != website.configuration_version)
             or saved.get("repository_id") != website.repository_id or not isinstance(candidate, dict)
             or candidate.get("default_sha") != saved.get("expected_source_sha")
             or any(not SHA_PATTERN.fullmatch(str(candidate.get(key) or "")) for key in ("default_sha", "candidate_sha"))):

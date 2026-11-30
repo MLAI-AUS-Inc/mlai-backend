@@ -3106,7 +3106,7 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "d8c1264fa8c604044282cf482c94385a8cde0941e6160be67ca6d7e5175d3d66",
+      "function_sha256": "874b03faeda3d63c7109b60648f4d13f7eb7d1ba6b8a1931c32c9d9b898242aa",
       "classification": "canonical_control_before_legacy_projection",
       "test_refs": [
         "content_factory/tests_run_policy_retirement.py",
@@ -3118,10 +3118,11 @@
         "content_factory/tests_self_heal_class_before_wall.py",
         "content_factory/tests_staff_setup_recovery.py",
         "content_factory/tests_website_setup_preview_unit.py",
-        "content_factory/tests_staff_verified_setup_recovery_unit.py"
+        "content_factory/tests_staff_verified_setup_recovery_unit.py",
+        "content_factory/tests_website_verified_setup_publication_unit.py"
       ],
       "reason": "Owned approve/resume/deny responses return through exact canonical control/history before raw legacy lifecycle projection. Daily automation retains backend-only consent with ticket CAS and preserves clocks. Keyed owned approve/deny/cancel enter the private durable command wrapper before all prior-consent noops; the legacy writer path remains behind the existing owned response return. Keyed original group/library commands retain target identities before external effects; discard uses the original authority guard and commits its minimal receipt atomically with local deletion. Owned lifecycle writes remain bypassed. Current rights and the captured target are checked again around local group metadata; both cancelled and kept sibling PR cleanup use the original URL allowlist. Founder conflict copy now comes from founder_blocker() over the same stored blocker; the stored staff diagnostics, run write, response status and control authority are unchanged. A resume of a refunded or released run is refused with 409 before any write or dispatch (B1, D16). An internally claimed unspent setup resume is delegated to the original founder control, which still owns its fenced lifecycle write. Its special transport requires the matching queued receipt. An ordinary HTTP body conveys no staff authority.",
-      "guard": "prepare_owned_control; owned_control_response; daily automation owned result-only current-ticket CAS. An enrolled setup approval also requires exact current visual revision, integration proof, and the live repository base before consent or provider dispatch. The Tthuynh editor requires the saved visual and current editorial revisions, blocks outstanding feedback unless explicitly waived, and records draft-only approval. Nested merge is a separate explicit founder command. Exact verifier-only child markers refuse generic resume, restart, revise and quality retry before dispatch. Current owner approval still checks the exact preview and keeps its own write gate.",
+      "guard": "prepare_owned_control; owned_control_response; daily automation owned result-only current-ticket CAS. An enrolled setup approval also requires exact current visual revision, integration proof, and the live repository base before consent or provider dispatch. The Tthuynh editor requires the saved visual and current editorial revisions, blocks outstanding feedback unless explicitly waived, and records draft-only approval. Nested merge is a separate explicit founder command. Exact verifier-only child markers refuse generic resume, restart, revise and quality retry before dispatch. Current owner approval still checks the exact preview and keeps its own write gate. Verified hosted publication is an explicit current founder action. It checks the exact saved operation, independent preview and PR before any provider mutation.",
       "pending_owner": null
     },
     {
@@ -3245,7 +3246,7 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "d8c1264fa8c604044282cf482c94385a8cde0941e6160be67ca6d7e5175d3d66",
+      "function_sha256": "874b03faeda3d63c7109b60648f4d13f7eb7d1ba6b8a1931c32c9d9b898242aa",
       "classification": "canonical_control_before_legacy_projection",
       "test_refs": [
         "content_factory/tests_run_policy_retirement.py",
@@ -3257,10 +3258,11 @@
         "content_factory/tests_self_heal_class_before_wall.py",
         "content_factory/tests_staff_setup_recovery.py",
         "content_factory/tests_website_setup_preview_unit.py",
-        "content_factory/tests_staff_verified_setup_recovery_unit.py"
+        "content_factory/tests_staff_verified_setup_recovery_unit.py",
+        "content_factory/tests_website_verified_setup_publication_unit.py"
       ],
       "reason": "Owned approve/resume/deny responses return through exact canonical control/history before raw legacy lifecycle projection. Daily automation retains backend-only consent with ticket CAS and preserves clocks. Keyed owned approve/deny/cancel enter the private durable command wrapper before all prior-consent noops; the legacy writer path remains behind the existing owned response return. Keyed original group/library commands retain target identities before external effects; discard uses the original authority guard and commits its minimal receipt atomically with local deletion. Owned lifecycle writes remain bypassed. Current rights and the captured target are checked again around local group metadata; both cancelled and kept sibling PR cleanup use the original URL allowlist. Founder conflict copy now comes from founder_blocker() over the same stored blocker; the stored staff diagnostics, run write, response status and control authority are unchanged. A resume of a refunded or released run is refused with 409 before any write or dispatch (B1, D16). An internally claimed unspent setup resume is delegated to the original founder control, which still owns its fenced lifecycle write. Its special transport requires the matching queued receipt. An ordinary HTTP body conveys no staff authority.",
-      "guard": "prepare_owned_control; owned_control_response; daily automation owned result-only current-ticket CAS. An enrolled setup approval also requires exact current visual revision, integration proof, and the live repository base before consent or provider dispatch. The Tthuynh editor requires the saved visual and current editorial revisions, blocks outstanding feedback unless explicitly waived, and records draft-only approval. Nested merge is a separate explicit founder command. Exact verifier-only child markers refuse generic resume, restart, revise and quality retry before dispatch. Current owner approval still checks the exact preview and keeps its own write gate.",
+      "guard": "prepare_owned_control; owned_control_response; daily automation owned result-only current-ticket CAS. An enrolled setup approval also requires exact current visual revision, integration proof, and the live repository base before consent or provider dispatch. The Tthuynh editor requires the saved visual and current editorial revisions, blocks outstanding feedback unless explicitly waived, and records draft-only approval. Nested merge is a separate explicit founder command. Exact verifier-only child markers refuse generic resume, restart, revise and quality retry before dispatch. Current owner approval still checks the exact preview and keeps its own write gate. Verified hosted publication is an explicit current founder action. It checks the exact saved operation, independent preview and PR before any provider mutation.",
       "pending_owner": null
     },
     {
@@ -3279,7 +3281,7 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "d8c1264fa8c604044282cf482c94385a8cde0941e6160be67ca6d7e5175d3d66",
+      "function_sha256": "874b03faeda3d63c7109b60648f4d13f7eb7d1ba6b8a1931c32c9d9b898242aa",
       "classification": "canonical_control_before_legacy_projection",
       "test_refs": [
         "content_factory/tests_run_policy_retirement.py",
@@ -3291,10 +3293,11 @@
         "content_factory/tests_self_heal_class_before_wall.py",
         "content_factory/tests_staff_setup_recovery.py",
         "content_factory/tests_website_setup_preview_unit.py",
-        "content_factory/tests_staff_verified_setup_recovery_unit.py"
+        "content_factory/tests_staff_verified_setup_recovery_unit.py",
+        "content_factory/tests_website_verified_setup_publication_unit.py"
       ],
       "reason": "Owned approve/resume/deny responses return through exact canonical control/history before raw legacy lifecycle projection. Daily automation retains backend-only consent with ticket CAS and preserves clocks. Keyed owned approve/deny/cancel enter the private durable command wrapper before all prior-consent noops; the legacy writer path remains behind the existing owned response return. Keyed original group/library commands retain target identities before external effects; discard uses the original authority guard and commits its minimal receipt atomically with local deletion. Owned lifecycle writes remain bypassed. Current rights and the captured target are checked again around local group metadata; both cancelled and kept sibling PR cleanup use the original URL allowlist. Founder conflict copy now comes from founder_blocker() over the same stored blocker; the stored staff diagnostics, run write, response status and control authority are unchanged. A resume of a refunded or released run is refused with 409 before any write or dispatch (B1, D16). An internally claimed unspent setup resume is delegated to the original founder control, which still owns its fenced lifecycle write. Its special transport requires the matching queued receipt. An ordinary HTTP body conveys no staff authority.",
-      "guard": "prepare_owned_control; owned_control_response; daily automation owned result-only current-ticket CAS. An enrolled setup approval also requires exact current visual revision, integration proof, and the live repository base before consent or provider dispatch. The Tthuynh editor requires the saved visual and current editorial revisions, blocks outstanding feedback unless explicitly waived, and records draft-only approval. Nested merge is a separate explicit founder command. Exact verifier-only child markers refuse generic resume, restart, revise and quality retry before dispatch. Current owner approval still checks the exact preview and keeps its own write gate.",
+      "guard": "prepare_owned_control; owned_control_response; daily automation owned result-only current-ticket CAS. An enrolled setup approval also requires exact current visual revision, integration proof, and the live repository base before consent or provider dispatch. The Tthuynh editor requires the saved visual and current editorial revisions, blocks outstanding feedback unless explicitly waived, and records draft-only approval. Nested merge is a separate explicit founder command. Exact verifier-only child markers refuse generic resume, restart, revise and quality retry before dispatch. Current owner approval still checks the exact preview and keeps its own write gate. Verified hosted publication is an explicit current founder action. It checks the exact saved operation, independent preview and PR before any provider mutation.",
       "pending_owner": null
     },
     {
@@ -3315,7 +3318,7 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "d8c1264fa8c604044282cf482c94385a8cde0941e6160be67ca6d7e5175d3d66",
+      "function_sha256": "874b03faeda3d63c7109b60648f4d13f7eb7d1ba6b8a1931c32c9d9b898242aa",
       "classification": "canonical_control_before_legacy_projection",
       "test_refs": [
         "content_factory/tests_run_policy_retirement.py",
@@ -3327,10 +3330,11 @@
         "content_factory/tests_self_heal_class_before_wall.py",
         "content_factory/tests_staff_setup_recovery.py",
         "content_factory/tests_website_setup_preview_unit.py",
-        "content_factory/tests_staff_verified_setup_recovery_unit.py"
+        "content_factory/tests_staff_verified_setup_recovery_unit.py",
+        "content_factory/tests_website_verified_setup_publication_unit.py"
       ],
       "reason": "Owned approve/resume/deny responses return through exact canonical control/history before raw legacy lifecycle projection. Daily automation retains backend-only consent with ticket CAS and preserves clocks. Keyed owned approve/deny/cancel enter the private durable command wrapper before all prior-consent noops; the legacy writer path remains behind the existing owned response return. Keyed original group/library commands retain target identities before external effects; discard uses the original authority guard and commits its minimal receipt atomically with local deletion. Owned lifecycle writes remain bypassed. Current rights and the captured target are checked again around local group metadata; both cancelled and kept sibling PR cleanup use the original URL allowlist. Founder conflict copy now comes from founder_blocker() over the same stored blocker; the stored staff diagnostics, run write, response status and control authority are unchanged. A resume of a refunded or released run is refused with 409 before any write or dispatch (B1, D16). An internally claimed unspent setup resume is delegated to the original founder control, which still owns its fenced lifecycle write. Its special transport requires the matching queued receipt. An ordinary HTTP body conveys no staff authority.",
-      "guard": "prepare_owned_control; owned_control_response; daily automation owned result-only current-ticket CAS. An enrolled setup approval also requires exact current visual revision, integration proof, and the live repository base before consent or provider dispatch. The Tthuynh editor requires the saved visual and current editorial revisions, blocks outstanding feedback unless explicitly waived, and records draft-only approval. Nested merge is a separate explicit founder command. Exact verifier-only child markers refuse generic resume, restart, revise and quality retry before dispatch. Current owner approval still checks the exact preview and keeps its own write gate.",
+      "guard": "prepare_owned_control; owned_control_response; daily automation owned result-only current-ticket CAS. An enrolled setup approval also requires exact current visual revision, integration proof, and the live repository base before consent or provider dispatch. The Tthuynh editor requires the saved visual and current editorial revisions, blocks outstanding feedback unless explicitly waived, and records draft-only approval. Nested merge is a separate explicit founder command. Exact verifier-only child markers refuse generic resume, restart, revise and quality retry before dispatch. Current owner approval still checks the exact preview and keeps its own write gate. Verified hosted publication is an explicit current founder action. It checks the exact saved operation, independent preview and PR before any provider mutation.",
       "pending_owner": null
     },
     {
@@ -3592,7 +3596,7 @@
       "direct_model_chain": true,
       "inferred_receivers": [],
       "local_guard_mentioned": true,
-      "function_sha256": "d8c1264fa8c604044282cf482c94385a8cde0941e6160be67ca6d7e5175d3d66",
+      "function_sha256": "874b03faeda3d63c7109b60648f4d13f7eb7d1ba6b8a1931c32c9d9b898242aa",
       "classification": "canonical_control_before_legacy_projection",
       "test_refs": [
         "content_factory/tests_run_policy_retirement.py",
@@ -3604,10 +3608,11 @@
         "content_factory/tests_self_heal_class_before_wall.py",
         "content_factory/tests_staff_setup_recovery.py",
         "content_factory/tests_website_setup_preview_unit.py",
-        "content_factory/tests_staff_verified_setup_recovery_unit.py"
+        "content_factory/tests_staff_verified_setup_recovery_unit.py",
+        "content_factory/tests_website_verified_setup_publication_unit.py"
       ],
       "reason": "Owned approve/resume/deny responses return through exact canonical control/history before raw legacy lifecycle projection. Daily automation retains backend-only consent with ticket CAS and preserves clocks. Keyed owned approve/deny/cancel enter the private durable command wrapper before all prior-consent noops; the legacy writer path remains behind the existing owned response return. Keyed original group/library commands retain target identities before external effects; discard uses the original authority guard and commits its minimal receipt atomically with local deletion. Owned lifecycle writes remain bypassed. Current rights and the captured target are checked again around local group metadata; both cancelled and kept sibling PR cleanup use the original URL allowlist. Founder conflict copy now comes from founder_blocker() over the same stored blocker; the stored staff diagnostics, run write, response status and control authority are unchanged. A resume of a refunded or released run is refused with 409 before any write or dispatch (B1, D16). An internally claimed unspent setup resume is delegated to the original founder control, which still owns its fenced lifecycle write. Its special transport requires the matching queued receipt. An ordinary HTTP body conveys no staff authority.",
-      "guard": "prepare_owned_control; owned_control_response; daily automation owned result-only current-ticket CAS. An enrolled setup approval also requires exact current visual revision, integration proof, and the live repository base before consent or provider dispatch. The Tthuynh editor requires the saved visual and current editorial revisions, blocks outstanding feedback unless explicitly waived, and records draft-only approval. Nested merge is a separate explicit founder command. Exact verifier-only child markers refuse generic resume, restart, revise and quality retry before dispatch. Current owner approval still checks the exact preview and keeps its own write gate.",
+      "guard": "prepare_owned_control; owned_control_response; daily automation owned result-only current-ticket CAS. An enrolled setup approval also requires exact current visual revision, integration proof, and the live repository base before consent or provider dispatch. The Tthuynh editor requires the saved visual and current editorial revisions, blocks outstanding feedback unless explicitly waived, and records draft-only approval. Nested merge is a separate explicit founder command. Exact verifier-only child markers refuse generic resume, restart, revise and quality retry before dispatch. Current owner approval still checks the exact preview and keeps its own write gate. Verified hosted publication is an explicit current founder action. It checks the exact saved operation, independent preview and PR before any provider mutation.",
       "pending_owner": null
     },
     {
@@ -5977,6 +5982,31 @@
       "reason": "In-memory attachment of the authenticated, retained current visual sets the legacy review presentation to ready even when the sandbox has no interactive URL.",
       "guard": "Authenticated service routing and guarded repository writes fence connection scope before the ordered callback. Current owned runs use typed observation. Legacy candidate lineage requires the matching reserved operation, parent and child.",
       "pending_owner": null
+    },
+    {
+      "identity": "content_factory/website_verified_setup_publication.py:persist_waiting:18dde663507100a819555f4b4b513a5424f2148fb5303728b0612758d0a192bc:1",
+      "path": "content_factory/website_verified_setup_publication.py",
+      "function": "persist_waiting",
+      "line": 259,
+      "kind": "inferred_run_save",
+      "fields": [
+        "updated_at"
+      ],
+      "statement_sha256": "18dde663507100a819555f4b4b513a5424f2148fb5303728b0612758d0a192bc",
+      "duplicate_ordinal": 1,
+      "direct_model_chain": false,
+      "inferred_receivers": [
+        "operation"
+      ],
+      "local_guard_mentioned": false,
+      "function_sha256": "cc33fbe711c320dbbb674ea2882ef654f8d1a66e4bb127162edd33009c4f7408",
+      "classification": "non_run_operation_receipt",
+      "test_refs": [
+        "content_factory/tests_website_verified_setup_publication_unit.py"
+      ],
+      "pending_owner": null,
+      "reason": "Only a WebsiteConnectionOperation receipt stores the observed provider wait. This call does not write ContentFactoryRun state.",
+      "guard": "Read authority locks the selected website, rechecks current founder and exact approved run, then locks the operation from that run's binding."
     }
   ],
   "control_contexts": [
@@ -7339,12 +7369,13 @@
     {
       "path": "content_factory/vibe_marketing_views.py",
       "function": "_attempt_setup_publish_merge_authorized",
-      "function_sha256": "bd44d2ae5bf631e47766737ffe8049d0483537e2fc9d654aedb286cb548dc352",
-      "reason": "New merges require the exact reviewed and approved preview. Nested publication additionally requires explicit founder intent, scoped pull request identities and changed-path verification. GitHub protections still apply.",
+      "function_sha256": "df763e4761d72ea3842358e30668b959bf8b791acb6877f9992754d2b5a4203a",
+      "reason": "New merges require the exact reviewed and approved preview. Nested publication additionally requires explicit founder intent, scoped pull request identities and changed-path verification. GitHub protections still apply. Hosted recovery also requires an explicit founder, verifies the same pull across draft-ready, and respects upstream checks and protection.",
       "test_refs": [
         "content_factory/tests_website_setup_preview_unit.py",
         "content_factory/tests_website_nested_review_unit.py",
-        "content_factory/tests_setup_merge_policy_unit.py"
+        "content_factory/tests_setup_merge_policy_unit.py",
+        "content_factory/tests_website_verified_setup_publication_unit.py"
       ]
     },
     {
@@ -7404,10 +7435,11 @@
     {
       "path": "content_factory/staff_verified_setup_recovery.py",
       "function": "follow",
-      "function_sha256": "74e8d34596673fc22867b92f699dd6c6542f58c2eab0cc7f7b800d18aa973583",
+      "function_sha256": "2382e6313b9838e23988adad410284783549e6e4776bb120fff85c1b3400f038",
       "reason": "Follow the reserved child through private exact founder review without authorizing a model dispatch or first article.",
       "test_refs": [
-        "content_factory/tests_staff_verified_setup_recovery_unit.py"
+        "content_factory/tests_staff_verified_setup_recovery_unit.py",
+        "content_factory/tests_website_verified_setup_publication_unit.py"
       ]
     },
     {
@@ -7426,6 +7458,51 @@
       "reason": "After a proven absent child and non-started receipt, recheck current website scope, exact operation and locked submitted parent batch. Return only that batch to draft while retaining newer feedback.",
       "test_refs": [
         "content_factory/tests_setup_review_receipt_reconciliation.py"
+      ]
+    },
+    {
+      "path": "content_factory/website_verified_setup_publication.py",
+      "function": "descendant_markers",
+      "function_sha256": "36ea12984adc021e4d8024f09b30a2152031ddd9133f3f792a28443718fe5669",
+      "reason": "A worker's verified descendant proof can be retained only after exact review operation and parent identities are reconstructed and checked.",
+      "test_refs": [
+        "content_factory/tests_website_verified_setup_publication_unit.py"
+      ]
+    },
+    {
+      "path": "content_factory/website_verified_setup_publication.py",
+      "function": "receipt",
+      "function_sha256": "af8191681f14f290f1b5d450266fb02068f3b42f102333f431b0f19ee7c2dab8",
+      "reason": "Exact child-local hosted proof must bind accepted same-generation lineage back to its retained recovery before the proof enables publication.",
+      "test_refs": [
+        "content_factory/tests_website_verified_setup_publication_unit.py"
+      ]
+    },
+    {
+      "path": "content_factory/website_verified_setup_publication.py",
+      "function": "verify_provider_intent",
+      "function_sha256": "7bc8318de7debe9fc8f147a6325788a54a399efa7d0c70727da4cfeb57276469",
+      "reason": "Check the approved founder, exact revision, operation and allowed mutation inside the immediately preceding website authority guard.",
+      "test_refs": [
+        "content_factory/tests_website_verified_setup_publication_unit.py"
+      ]
+    },
+    {
+      "path": "content_factory/website_verified_setup_publication.py",
+      "function": "mark_ready",
+      "function_sha256": "78e5e2271cc9dca83f422a33a53e0d8d11e386a3c372c69eef0bb161496ac0cf",
+      "reason": "Only the exact admitted pull-request node can be marked ready for the current founder through the fenced provider action.",
+      "test_refs": [
+        "content_factory/tests_website_verified_setup_publication_unit.py"
+      ]
+    },
+    {
+      "path": "content_factory/website_verified_setup_publication.py",
+      "function": "protection_decision",
+      "function_sha256": "32e37c1b0d689201cb2cf71cde43d5cbc7a3ce524f3f1be36650aab31936af1b",
+      "reason": "The current GitHub protection for the exact head and base must say the pull is clean before Chat can request merge.",
+      "test_refs": [
+        "content_factory/tests_website_verified_setup_publication_unit.py"
       ]
     }
   ],
