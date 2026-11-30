@@ -153,6 +153,8 @@ def eligible_channels(owner, community, *, owner_public_key=None):
     require_native()
     community, config = community_config(community)
     device = current_device(owner, public_key=owner_public_key)
+    if not config["channel_ids"]:
+        return []
     payload = [{"native_agent": {"operation": "channels", "community_id": community,
         "owner_pubkey": device.public_key, "channel_ids": config["channel_ids"]}}]
     result = _request(config, "/query", payload)
