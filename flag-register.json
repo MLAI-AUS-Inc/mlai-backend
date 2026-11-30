@@ -2044,6 +2044,20 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "STUDIO_SALES_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "permanent",
+      "reason": "Controls operator access to the Studio sales CRM."
+    },
+    {
+      "name": "STUDIO_SALES_SENDING_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "permanent",
+      "reason": "Controls outbound Studio sales email separately from CRM access."
+    },
+    {
       "name": "STUDIO_TREASURY_ENABLED",
       "default": "false",
       "owner": "platform",
