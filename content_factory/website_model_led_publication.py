@@ -42,13 +42,33 @@ def _owned_receipt(site, run, source):
             "publish_head_sha": head, "publish_source_sha": previous, "publish_merge_sha": source}
 
 
+def _registered_recovery(site, prior, deployment):
+    """Reuse the verified deployment only for the exact hosted setup that installed it."""
+    from .website_verified_setup_publication import receipt
+
+    proof = mapping(mapping(prior.contract.get("verification")).get(model_led.MERGE))
+    setup_run_id = proof.get("setup_run_id")
+    if (not setup_run_id or deployment.get("setup_run_id") != setup_run_id
+            or deployment.get("connection_generation") != site.generation
+            or deployment.get("target_id") != prior.target_key
+            or deployment.get("source_sha") != prior.source_sha
+            or deployment.get("artifact_digest") != proof.get("recipe_sha256")):
+        return False
+    run = ContentFactoryRun.objects.filter(run_id=setup_run_id, organization_id=site.organization_id,
+        workflow="article_system_setup", status="completed", approval_state="approved").first()
+    candidate = model_led.candidate_for(run.result) if run else {}
+    return bool(run and candidate.get("target_id") == prior.target_key
+                and candidate.get("contract_digest") == prior.contract.get("contract_digest")
+                and receipt(site, run, merged=True))
+
+
 def publication_review(site, source, *, target=None, include_tree=False, with_run=False):
     """Observe the merged PR and its tree against the selected verified recipe."""
     from .website_reconciliation import _merge_intent_matches, commit_tree_sha
     from .website_source_sync import read_head
 
     previous = getattr(site, "verified_sha", "") or ""
-    if (not model_led.enabled(site) or site.state != "connected" or not SHA_PATTERN.fullmatch(previous)
+    if (site.state != "connected" or not SHA_PATTERN.fullmatch(previous)
             or not isinstance(source, str) or not SHA_PATTERN.fullmatch(source) or source == previous):
         return None
     config = OrganizationContentConfig.objects.filter(website_connection=site, organization_id=site.organization_id).first()
@@ -56,7 +76,8 @@ def publication_review(site, source, *, target=None, include_tree=False, with_ru
         return None
     prior = site.targets.filter(generation=site.generation, target_key=config.default_publish_target_id,
                                 adapter=model_led.ADAPTER, source_sha=previous).first()
-    if not prior or not model_led.deployment_receipt(site, prior):
+    deployment = model_led.deployment_receipt(site, prior) if prior else {}
+    if not deployment or not (model_led.enabled(site) or _registered_recovery(site, prior, deployment)):
         return None
     if target is not None:
         def immutable(value):

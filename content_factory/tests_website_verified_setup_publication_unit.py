@@ -147,3 +147,21 @@ class HostedSetupPublicationTests(SimpleTestCase):
             receipt.assert_called_once_with(self.site, candidate, merged=False)
             candidate.run_request[publication.LINEAGE]["source_run_id"] = "different-run"
             self.assertIs(publication.latest_review_child(self.site, self.run), self.run)
+
+    def test_first_article_verifier_uses_only_exact_installed_recovery_target(self):
+        from . import website_model_led_publication as article
+
+        prior = SimpleNamespace(target_key="recipe-target", source_sha=self.approved.head,
+            contract={"contract_digest": "fixture-digest", "verification": {"model_led_setup_merge": {
+                "setup_run_id": self.run.run_id, "recipe_sha256": "fixture-artifact"}}})
+        deployment = {"setup_run_id": self.run.run_id, "connection_generation": self.site.generation,
+            "target_id": prior.target_key, "source_sha": prior.source_sha, "artifact_digest": "fixture-artifact"}
+        with patch.object(article.ContentFactoryRun, "objects") as runs,              patch.object(article.model_led, "candidate_for", return_value={
+                 "target_id": prior.target_key, "contract_digest": "fixture-digest"}),              patch.object(publication, "receipt", return_value={"capture_sha256": self.approved.revision}) as proof:
+            runs.filter.return_value.first.return_value = self.run
+            self.assertTrue(article._registered_recovery(self.site, prior, deployment))
+            proof.assert_called_once_with(self.site, self.run, merged=True)
+            self.assertFalse(article._registered_recovery(
+                self.site, prior, {**deployment, "setup_run_id": "unrelated-run"}))
+            self.assertFalse(article._registered_recovery(
+                self.site, prior, {**deployment, "source_sha": "d" * 40}))
