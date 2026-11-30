@@ -25,6 +25,10 @@ class PurchaseAuthenticationTests(SimpleTestCase):
         self.key = str(uuid.uuid4())
         self.identity = patch("community_chat.authentication.authenticate_access_token", return_value=self.session).start()
         self.addCleanup(patch.stopall)
+        # Keep real admission/deletion predicates in the route under test. Only
+        # their persistence boundaries are mocked for this database-free suite.
+        self.deletions = patch("community_chat.deletion_tasks.AccountDeletionRequest.objects").start()
+        self.deletions.filter.return_value.exclude.return_value.exists.return_value = False
         self.profiles = patch("community_chat.onboarding.CommunityMemberProfile.objects").start()
         self.profiles.filter.return_value.first.return_value = SimpleNamespace(status="approved")
         self.lookup = patch("roo.views.PointsPurchase.objects.get", side_effect=self.find_purchase).start()
@@ -62,6 +66,22 @@ class PurchaseAuthenticationTests(SimpleTestCase):
             for action in ("retrieve", "checkout", "create"):
                 with self.subTest(status=status, action=action):
                     self.assertEqual(self.invoke(action, cookie=ACCESS_TOKEN_PREFIX + "synthetic").status_code, 403)
+        self.lookup.assert_not_called()
+        self.checkout.assert_not_called()
+        self.create.assert_not_called()
+
+    def test_pending_deletion_blocks_even_approved_chat_purchase_routes_before_side_effects(self):
+        self.deletions.filter.return_value.exclude.return_value.exists.return_value = True
+        for credential in ({"cookie": ACCESS_TOKEN_PREFIX + "synthetic"},
+                           {"bearer": ACCESS_TOKEN_PREFIX + "synthetic"}):
+            for action in ("retrieve", "checkout", "create"):
+                with self.subTest(credential=next(iter(credential)), action=action):
+                    response = self.invoke(action, **credential)
+                    self.assertEqual(response.status_code, 403)
+                    self.assertEqual(response.data["error"], "account_deletion_pending")
+        self.deletions.filter.assert_called_with(user_id=self.user.pk)
+        self.deletions.filter.return_value.exclude.assert_called_with(status="completed")
+        self.profiles.filter.assert_not_called()
         self.lookup.assert_not_called()
         self.checkout.assert_not_called()
         self.create.assert_not_called()
