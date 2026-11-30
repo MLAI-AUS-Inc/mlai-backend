@@ -75,7 +75,7 @@ class DigestRenderTests(SimpleTestCase):
         self.assertIn("See 22 more>", first)
         self.assertIn("admin/badges/recent?date=2026-11-29&badge=", first)
         self.assertIn("You get this as part of the community portfolio. Change it in Admin → Users and teams.", lines)
-        self.assertTrue(any(line.startswith("Needs attention: 1 rules quiet 14 days") for line in lines))
+        self.assertTrue(any(line.startswith("1 badge rule with no new awards in 14 days") for line in lines))
 
     def test_rendered_blocks_never_carry_an_at_sign(self):
         text, blocks = render_blocks(run(
@@ -99,7 +99,7 @@ class DigestRenderTests(SimpleTestCase):
             "native": {"rooms": 8, "scanned": 8, "directory_ready": True},
         }
         text, blocks = render_blocks(report, {"source": "owner"})
-        self.assertIn("This is a provisional count.", text)
+        self.assertIn("This report is still catching up.", text)
         self.assertIn("4 of 18 Slack channels checked through midnight", text)
         self.assertIn("8 of 8 MLAI Chat rooms checked through midnight", text)
         self.assertIn("Checked in at an MLAI event.", " ".join(texts(blocks)))

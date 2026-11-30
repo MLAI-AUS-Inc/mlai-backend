@@ -280,7 +280,7 @@ def _group_lines(section, people, local_date, *, tiered=False, report_only=False
         criterion = _escape(entry.get("criterion") or "The award criteria are unavailable.")
         total = group["total"]
         label = _badge_label(badge)
-        text = f"*{label}* · {total} {'award' if total == 1 else 'awards'}\n{criterion}"
+        text = f"*{label}* · {_quantity(total, 'award')}\n{criterion}"
         if report_only and tiered:
             levels = sorted({member.get("tier") for member in group["members"] if member.get("tier") is not None})
             if levels:
@@ -319,34 +319,35 @@ def _coverage_line(payload):
         complete = complete and item["directory_ready"] and item["scanned"] == item["rooms"]
     if complete and not payload.get("built_late"):
         return " · ".join(parts)
-    return "This is a provisional count. " + " · ".join(parts) + ". Late activity can appear in a later report."
+    return "This report is still catching up. " + " · ".join(parts) + ". Late activity can appear in a later report."
+
+
+def _quantity(count, singular, plural=None):
+    return f"{count} {singular if count == 1 else plural or singular + 's'}"
 
 
 def _attention_line(payload):
     attention = payload.get("needs_attention") or {}
     parts = []
     if attention.get("silent_rules"):
-        parts.append(f"{len(attention['silent_rules'])} rules quiet {SILENT_DAYS} days")
+        parts.append(f"{_quantity(len(attention['silent_rules']), 'badge rule')} with no new awards in {SILENT_DAYS} days")
     if attention.get("rule_errors"):
-        errors = ", ".join(f"{rule} {name}" for rule, name in sorted(attention["rule_errors"].items()))
-        parts.append(f"{len(attention['rule_errors'])} rule errors ({errors})")
+        parts.append(f"Roo couldn’t finish checking {_quantity(len(attention['rule_errors']), 'badge rule')}")
     if attention.get("row_errors"):
-        parts.append(f"{sum(attention['row_errors'].values())} row errors")
-    ineligible = attention.get("ineligible") or {}
-    if ineligible:
-        detail = ", ".join(f"{reason} {count}" for reason, count in sorted(ineligible.items()))
-        parts.append(f"{sum(ineligible.values())} not eligible ({detail})")
+        parts.append(f"{_quantity(sum(attention['row_errors'].values()), 'activity record')} couldn’t be checked")
+    if attention.get("ineligible"):
+        parts.append(f"{_quantity(sum(attention['ineligible'].values()), 'result')} didn’t qualify for an award")
     if attention.get("no_slack_identity"):
-        parts.append(f"{attention['no_slack_identity']} recipients skipped for no Slack identity")
+        parts.append(f"{_quantity(attention['no_slack_identity'], 'person', 'people')} missed this report because Slack isn’t linked")
     if payload.get("built_late"):
-        parts.append(f"Built late: {len(payload['built_late'])} rules still catching up")
+        parts.append(f"Roo was still checking {_quantity(len(payload['built_late']), 'badge rule')} when this report went out")
     if attention.get("rules_in_shadow"):
-        parts.append(f"{len(attention['rules_in_shadow'])} rules still in shadow")
+        parts.append(f"Roo is still testing {_quantity(len(attention['rules_in_shadow']), 'badge rule')}")
     deliveries = attention.get("deliveries") or {}
     if deliveries:
-        detail = ", ".join(f"{state} {count}" for state, count in sorted(deliveries.items()))
-        parts.append(f"yesterday's report: {detail}")
-    return "Needs attention: " + " · ".join(_escape(part) for part in parts) if parts else ""
+        sent = deliveries.get("sent", 0)
+        parts.append(f"Slack confirmed {sent} of {sum(deliveries.values())} deliveries for the previous report")
+    return _escape(" · ".join(parts)) if parts else ""
 
 
 def _decision_buttons(sign, proposal_id):
@@ -400,7 +401,7 @@ def render_blocks(run, recipient=None, sign=None):
     coverage = _coverage_line(payload)
     if coverage:
         blocks.append(_context(coverage))
-    summary = (f"*{new['total']}* new badges · *{tiers['total']}* milestones reached · "
+    summary = (f"{_quantity(new['total'], 'new badge')} · {_quantity(tiers['total'], 'milestone')} reached · "
                f"*{waiting['total']}* waiting for approval · *{revoked['total']}* removed")
     if shadow:
         summary = f"*{would['total']}* would have awarded · " + summary
@@ -439,14 +440,16 @@ def render_blocks(run, recipient=None, sign=None):
                  for row in revoked["rows"][:REVOKED_ROWS]]
         body.append(_section("*Revoked*\n" + "\n".join(lines)))
     if not shadow and would["total"]:
-        body.append(_section("*Still in shadow* (would have awarded)"))
+        body.append(_section("*Preview awards from rules still being tested*"))
         body += _group_lines(would, people, local_date, report_only=report_only)
     for batch in sections.get("catch_up") or ():
         body.append(_context(f"Roo also caught up on older activity and added {batch['badges']} badges "
                              f"for {batch['members']} members."))
     counts = sections.get("state_counts") or {}
     for rule_id, count in sorted(counts.items()) if not report_only else ():
-        body.append(_context(f"{_escape(rule_id)}: {count} members would qualify"))
+        rule = REGISTRY.get(rule_id)
+        badge_names = ", ".join(_badge_label(badge) for badge in rule.badge_ids) if rule else _escape(rule_id)
+        body.append(_context(f"{count} members would qualify for {badge_names}."))
     footer = []
     attention = _attention_line(payload)
     if attention and not report_only:
