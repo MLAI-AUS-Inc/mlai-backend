@@ -22,6 +22,7 @@ from .run_revision_child_admission import reviewed_update_child_id
 from .service_capabilities import require_writable
 from .website_connections import authority_guard, contract_for, scoped_run_contract, verify_repository_head
 from .website_contract import RunCommandConflict, WebsiteAuthorityError, connection_contract, evidence_digest
+from .website_models import WebsiteConnectionOperation
 from .website_operations import cancel_operation, deletion_epoch
 from .website_setup_preview_views import _resolve_run
 
@@ -97,6 +98,19 @@ def _has_local_effects(site, candidate):
         or ContentFactoryDispatchOutbox.objects.filter(organization_id=site.organization_id)
             .filter(Q(client_request_id=key) | Q(run_id=child) | Q(payload__operation_id=operation)).exists()
         or site.repository_mutations.filter(run_id__in=(child, "")).exists())
+
+
+def _has_reservation(run):
+    # An uncertain dispatch on this setup can block another attempt even if its
+    # failed batch or bound website is no longer eligible for owner recovery.
+    related = Q(payload__source_run_id=run.run_id, payload__review_update_operation_id__isnull=False)
+    latest = mapping(mapping(run.result).get("component_feedback_latest_batch"))
+    batch = latest.get("id")
+    if _uuid(batch) and latest.get("sourceRunId") == run.run_id:
+        # A historical reservation may retain only its original client key.
+        related |= Q(payload__client_request_id="review-" + batch)
+    return WebsiteConnectionOperation.objects.filter(connection__organization_id=run.organization_id,
+        action="workflow", state__in=("pending", "running"), payload__workflow="article_system_setup").filter(related).exists()
 
 
 def _candidate(run, site, *, lock=False):
@@ -235,9 +249,11 @@ class WebsiteAbandonedUpdateView(APIView):
         context, run, error = _resolve_run(request, run_id)
         if error is not None:
             return error
+        if not submit and not _has_reservation(run):
+            return Response({"recovery": None})
         site, _ = visual.bound_site(run, context.organization)
         if site is None:
-            return Response({"detail": "The selected website changed."}, status=409) if submit else Response({"recovery": None})
+            return Response({"detail": "The selected website changed."}, status=409)
         try:
             _require_owner(request.user, site)
             if submit:
@@ -258,6 +274,4 @@ class WebsiteAbandonedUpdateView(APIView):
             _retire(site, run, request.user, candidate, closed)
             return Response({"recovery": None, "status": "cleared"})
         except WebsiteAuthorityError as exc:
-            if not submit and exc.status == 409 and not exc.retryable:
-                return Response({"recovery": None})
             return Response(exc.as_dict(), status=503 if exc.retryable else exc.status)

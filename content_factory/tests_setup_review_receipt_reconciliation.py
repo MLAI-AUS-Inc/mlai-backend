@@ -192,6 +192,7 @@ class AbandonedSetupUpdateTests(SimpleTestCase):
         self.mock(m, "_resolve_run", return_value=(SimpleNamespace(organization=self.site.organization), self.run, None))
         self.mock(m.visual, "bound_site", return_value=(self.site, {}))
         self.mock(m, "user_may_use_organization", return_value=True)
+        self.mock(m, "_has_reservation", return_value=True)
         recorded = self.mock(m, "_recorded", return_value=False)
         self.mock(m, "_candidate", return_value=self.candidate)
         self.mock(m, "verify_repository_head")
@@ -327,3 +328,18 @@ class AbandonedSetupUpdateTests(SimpleTestCase):
             route = resolve(f"/api/v1/my-startup/vibe-marketing/runs/{self.run.run_id}/setup-preview/abandoned-update{slash}")
             self.assertTrue(issubclass(route.func.view_class, self.module.WebsiteAbandonedUpdateView))
             self.assertTrue(route.url_name.startswith("my-startup-"))
+
+    def test_unreserved_failure_is_retryable_but_unproven_reservation_blocks(self):
+        m = self.module
+        self.mock(m, "_resolve_run", return_value=(SimpleNamespace(organization=self.site.organization), self.run, None))
+        present = self.mock(m, "_has_reservation", return_value=False)
+        self.mock(m.visual, "bound_site", return_value=(self.site, {}))
+        self.mock(m, "user_may_use_organization", return_value=True)
+        self.mock(m, "_candidate", return_value=None)
+        self.user.pk = self.site.authorized_by_id + 1
+        reply = self.view.get(self.request, self.run.run_id)
+        self.assertEqual((reply.status_code, reply.data), (200, {"recovery": None}))
+        present.return_value = True
+        self.assertEqual(self.view.get(self.request, self.run.run_id).status_code, 403)
+        self.user.pk = self.site.authorized_by_id
+        self.assertEqual(self.view.get(self.request, self.run.run_id).status_code, 409)
