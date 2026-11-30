@@ -24,8 +24,8 @@ VIEWPORTS = ("desktop", "mobile")
 
 
 def required(run):
-    from .staff_verified_setup_recovery import CHILD
-    if _setup_run(run) and CHILD in mapping(getattr(run, "run_request", None)):
+    from .website_verified_setup_publication import is_recovered
+    if _setup_run(run) and is_recovered(run):
         return True
     if getattr(settings, "ARTICLES_SETUP_VISUAL_PREVIEW_REQUIRED", False) is not True or not _setup_run(run):
         return False
@@ -278,9 +278,9 @@ def _visible_for_approval(run, preview, site):
 
 def approval_effect(run, site):
     from .website_nested_review import scope_for
-    from .staff_verified_setup_recovery import CHILD
+    from .website_verified_setup_publication import is_recovered
 
-    if run.workflow == "article_system_setup" and (CHILD in mapping(getattr(run, "run_request", None)) or scope_for(site)):
+    if run.workflow == "article_system_setup" and (is_recovered(run) or scope_for(site)):
         return "draft_pr"
     return "publish_workflow"
 
@@ -306,11 +306,16 @@ def founder_preview(run, organization):
     if not preview:
         return None
     blocker = _approval_blocker(run, preview, site)
+    from . import website_verified_setup_publication as hosted
+    hosted_pull = hosted.approved_pull(site, run) if hosted.is_recovered(run) else None
+    hosted_state = hosted.publication_state(site, run, hosted_pull) if hosted_pull else ""
     return {**preview, "approval_eligible": not blocker, "approval_effect": approval_effect(run, site),
             **({"approval_blocked_reason": blocker} if blocker else {}),
             **({"editor_available": True} if editor_available(run, preview) else {}),
-            **({"setup_publish_available": True} if publication_enabled(site) else {}),
-            **deployment_status(site, run)}
+            **({"setup_publish_available": True} if hosted_pull or publication_enabled(site) else {}),
+            **({"setup_publish_marks_ready": True} if hosted_pull else {}),
+            **({"setup_publication_outcome": hosted_state} if hosted_state else {}),
+            **deployment_status(site, run), **hosted.deployment_status(site, run)}
 
 
 def require_reviewed_revision(run, organization, revision, *, verify_source=False):

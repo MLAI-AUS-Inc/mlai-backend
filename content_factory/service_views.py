@@ -2811,6 +2811,8 @@ def _article_system_setup_common_callback_fields(*, data: dict, setup_payload: d
         "previewRuntimeUnsupported",
         "preview_unsupported_reason",
         "previewUnsupportedReason",
+        "verifier_receipt_sha256",
+        "hosted_setup_verified_candidate_sha256",
         "output_excerpt",
     ):
         value = data.get(key)
@@ -9137,7 +9139,8 @@ def _legacy_setup_review_worker_request(run_id, data):
     if (run_id != child_id or data.get("domain") != source.domain or data.get("github_repo") != source.github_repo
             or any(provided.get(key) != fields[key] for key in transport)):
         return {}
-    return fields
+    from .website_verified_setup_publication import descendant_markers
+    return {**fields, **descendant_markers(source, child_id, fields, data)}
 
 
 def _merge_django_owned_run_request(existing_request, incoming_request, *, drift=None, backend_result=None):

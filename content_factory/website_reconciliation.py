@@ -279,7 +279,7 @@ def _owner_merge_recordable(website, run, evidence):
     from .website_content_files import requires_independent_verification
     from .website_model_led_setup import enabled as model_led_enabled, ladder_for, reviewed_base
     ladder = ladder_for(run.result)
-    if requires_independent_verification(run.result) and (not ladder or website is None or not model_led_enabled(website)):
+    if requires_independent_verification(run.result) and (not ladder or website is None or not model_led_enabled(website, run=run)):
         return False
     result = run.result if isinstance(run.result, dict) else {}
     setup = result.get("article_system_setup") if isinstance(result.get("article_system_setup"), dict) else {}

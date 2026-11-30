@@ -7252,15 +7252,17 @@ def _setup_pr_changes_outcome(*, run, context, config, pull, pr_number, checks, 
     return {"outcome": "waiting", "detail": SETUP_PR_CHECKING_DETAIL, "checks": checks, "run": run}
 
 
-def _attempt_setup_publish_merge(*, run, context, automatic=False, owner_publish=False):
+def _attempt_setup_publish_merge(*, run, context, automatic=False, owner_publish=False, hosted_publish=None):
     from .p2_foundation import run_merge_policy, BACKEND_WORKER
     from .website_nested_review import publication_enabled
 
     config = _get_config(context.organization) if owner_publish else None
     nested_publish = bool(config and publication_enabled(config.website_connection))
-    if run_merge_policy(run) == BACKEND_WORKER and not nested_publish:
+    if run_merge_policy(run) == BACKEND_WORKER and not (nested_publish or hosted_publish):
         return {"outcome": "waiting", "detail": "Waiting for the publication worker.", "run": run, "checks": {}}
-    owner_intent = {"owner_publish": True} if nested_publish else {}
+    owner_intent = {"owner_publish": True} if nested_publish or hosted_publish else {}
+    if hosted_publish:
+        owner_intent["hosted_publish"] = hosted_publish
     outcome = _attempt_setup_publish_merge_authorized(run=run, context=context, automatic=automatic, **owner_intent)
     if outcome.get("outcome") == "merged":
         outcome["run"] = _maybe_verify_merged_setup_for_blocked_articles(run=outcome["run"], context=context)
@@ -7268,7 +7270,8 @@ def _attempt_setup_publish_merge(*, run, context, automatic=False, owner_publish
 
 
 @guarded_backend_run_action("setup")
-def _attempt_setup_publish_merge_authorized(*, run, context, automatic=False, owner_publish=False):
+def _attempt_setup_publish_merge_authorized(*, run, context, automatic=False, owner_publish=False,
+                                          hosted_publish=None):
     """Merge the setup PR under current consent and an exact GitHub head fence.
 
     Protected pull requests remain available for review and an explicit retry.
@@ -7280,7 +7283,12 @@ def _attempt_setup_publish_merge_authorized(*, run, context, automatic=False, ow
         return {"outcome": "error", "detail": "This action is only available for article system setup runs.", "checks": {}, "run": run}
     config = _get_config(context.organization)
     from .website_nested_review import scope_for, publication_enabled, verify_publication_pull, verify_publication_files
+    from . import website_verified_setup_publication as hosted
     site = getattr(config, "website_connection", None)
+    recovered = hosted.is_recovered(run)
+    if recovered and (automatic or not owner_publish or not hosted_publish):
+        return {"outcome": "manual_required", "detail": "Publish this verified directory from its founder review.",
+                "checks": {}, "run": run}
     nested = bool(site and scope_for(site))
     if nested and (automatic or not owner_publish or not publication_enabled(site)):
         return {"outcome": "manual_required", "detail": "The setup is ready for review on GitHub.",
@@ -7306,12 +7314,25 @@ def _attempt_setup_publish_merge_authorized(*, run, context, automatic=False, ow
     except (ArticleGenerationError, TokenRefreshError, ValueError, http_client.RequestException) as exc:
         return {"outcome": "error", "detail": str(exc), "checks": {}, "run": run}
 
+    hosted_approved, hosted_user = hosted_publish or (None, None)
+    if hosted_approved:
+        hosted.require_current(site, run, hosted_approved, hosted_user)
+        hosted.verify_pull(site, hosted_approved, pull, allow_merged=True)
     if pull.get("merged"):
+        merge_response = None
+        if hosted_approved:
+            from .website_reconciliation import commit_tree_sha
+            merged_sha = pull.get("merge_commit_sha")
+            reviewed_tree = commit_tree_sha(site, hosted_approved.head)
+            if not merged_sha or not reviewed_tree or commit_tree_sha(site, merged_sha) != reviewed_tree:
+                raise WebsiteAuthorityError("setup_verification_required", "The merged content could not be matched to the approved directory.")
+            merge_response = {"sha": merged_sha, "merged": True}
         return {
             "outcome": "merged",
             "detail": "Pull request is already merged.",
             "checks": checks,
-            "run": _apply_setup_merge_result(run=run, context=context, checks_status="merged"),
+            "run": _apply_setup_merge_result(run=run, context=context, checks_status="merged",
+                **({"merge_response": merge_response} if merge_response else {})),
         }
     if pull.get("state") == "closed":
         # A closed setup PR is never re-verified or resumed; preparing again opens a new one.
@@ -7325,6 +7346,18 @@ def _attempt_setup_publish_merge_authorized(*, run, context, automatic=False, ow
                 "detail": "Review and approve the current website preview before merging.", "checks": checks, "run": run}
 
     from .website_connections import validate_setup_merge_source
+    if hosted_approved and pull.get("draft") is True:
+        validate_setup_merge_source(run, hosted_approved.head)
+        hosted.mark_ready(site, run, hosted_approved, pull, hosted_user, token)
+        try:
+            pull, checks = _github_pull_checks_state_lenient(repo=repo, pr_number=pr_number, token=token)
+        except (ArticleGenerationError, TokenRefreshError, ValueError, http_client.RequestException):
+            return {"outcome": "manual_required", "detail": "GitHub has not confirmed the draft status yet. Try publishing again.",
+                    "checks": {}, "run": run}
+        hosted.verify_pull(site, hosted_approved, pull)
+        if pull.get("draft") is not False:
+            return {"outcome": "manual_required", "detail": "GitHub hasn’t confirmed the pull request is ready. Try publishing again.",
+                    "checks": checks, "run": run}
     if nested:
         verify_publication_pull(site, run, pull, pr_number)
         if pull.get("draft") is not False:
@@ -7337,7 +7370,7 @@ def _attempt_setup_publish_merge_authorized(*, run, context, automatic=False, ow
     try:
         validate_setup_merge_source(run, (pull.get("head") or {}).get("sha"))
     except WebsiteAuthorityError as exc:
-        if exc.code != "setup_verification_required":
+        if hosted_approved or exc.code != "setup_verification_required":
             raise
         # The exact-head guard refused. If an approved setup's PR merely changed
         # after its preview passed, check the new head instead of dead-ending.
@@ -7369,9 +7402,23 @@ def _attempt_setup_publish_merge_authorized(*, run, context, automatic=False, ow
             checks_source=checks.get("source"))
         return {"outcome": "checks_failed", "detail": reason, "checks": checks, "run": run}
 
+    reviewed = False
+    if hosted_approved:
+        decision, reviewed = hosted.protection_decision(hosted_approved, pull, token=token)
+        if decision == "wait":
+            hosted.persist_waiting(run, hosted_approved, hosted_user)
+            return {"outcome": "waiting", "detail": "Waiting for GitHub checks and branch protection.",
+                    "checks": checks, "run": run}
+        if decision in {"review", "manual"}:
+            detail = ("Get the required review in GitHub, then try publishing again." if decision == "review"
+                      else "GitHub requires you to update or resolve the pull request before it can merge.")
+            return {"outcome": "manual_required", "detail": detail, "checks": checks, "run": run}
     policy = setup_merge_policy(config.website_connection, pull, token=token, checks=checks,
-        requires_review=automatic and bool(config.requires_review))
+        requires_review=automatic and bool(config.requires_review),
+        **({"reviews_satisfied": reviewed} if hosted_approved else {}))
     if policy["decision"] == "wait":
+        if hosted_approved:
+            hosted.persist_waiting(run, hosted_approved, hosted_user)
         return {"outcome": "waiting", "detail": policy["reason"], "checks": checks, "run": run}
     if policy["decision"] == "needs_user":
         _mark_setup_merge_blocked(run=run, config=config, reason=policy["reason"])
@@ -7387,10 +7434,20 @@ def _attempt_setup_publish_merge_authorized(*, run, context, automatic=False, ow
     try:
         from contextlib import nullcontext
         from .website_connections import nested_setup_merge_intent, record_publish_merge_intent
+        if hosted_approved:
+            repository = _github_api_request("GET", f"/repos/{repo}", token=token)
+            method = hosted.merge_method(site, repository)
+            pull = _github_api_request("GET", f"/repos/{repo}/pulls/{pr_number}", token=token)
+            hosted.verify_pull(site, hosted_approved, pull)
+            if pull.get("draft") is not False:
+                raise WebsiteAuthorityError("setup_verification_required", "The pull request returned to draft before publishing.")
+            hosted.require_current(site, run, hosted_approved, hosted_user)
+            merge_payload["merge_method"] = method
         record_publish_merge_intent(run, pull, pr_number, action="setup",
-            **({"source_sha": (pull["base"] or {}).get("sha")} if nested else {}))
+            **({"source_sha": (pull["base"] or {}).get("sha")} if nested or hosted_approved else {}))
         scope = nested_setup_merge_intent(run, pr_number, merge_payload["sha"]) if nested else nullcontext()
-        with scope:
+        founder_intent = hosted.publication_intent(run, hosted_approved, hosted_user) if hosted_approved else nullcontext()
+        with scope, founder_intent:
             merged = _github_api_request(
                 "PUT", f"/repos/{repo}/pulls/{pr_number}/merge", token=token,
                 body=merge_payload, expected=(200, 201),
@@ -7403,6 +7460,8 @@ def _attempt_setup_publish_merge_authorized(*, run, context, automatic=False, ow
     except (ValueError, http_client.RequestException) as exc:
         refusal = setup_merge_refusal(exc)
     if refusal["decision"] == "wait":
+        if hosted_approved:
+            hosted.persist_waiting(run, hosted_approved, hosted_user)
         return {"outcome": "waiting", "detail": refusal["reason"],
             "checks": {"state": "pending", "ready": False, "message": refusal["reason"]}, "run": run}
     _mark_setup_merge_blocked(run=run, config=config, reason=refusal["reason"])
@@ -20724,8 +20783,8 @@ def _project_setup_pr_creation_failure(run, config, remote_data):
 
 def control_article_run(*, user, context, run, action, data, run_id=None, goal_operation_id=None, idempotency_key=None, staff_setup_recovery=None):
     """Execute the canonical owned operation for HTTP and MCP transports."""
-    from .staff_verified_setup_recovery import CHILD
-    if CHILD in (getattr(run, "run_request", None) or {}) and action in {"resume", "restart", "revise", "retry-preview-quality"}:
+    from .website_verified_setup_publication import is_recovered
+    if is_recovered(run) and action in {"resume", "restart", "revise", "retry-preview-quality"}:
         return Response({"detail": "This setup is limited to review of its verified preview."}, status=409)
     from . import founder_run_commands
     from . import website_setup_preview as setup_visual
@@ -21102,8 +21161,25 @@ def control_article_run(*, user, context, run, action, data, run_id=None, goal_o
     if action == "merge-setup-pr":
         from founder_tools.services import user_may_use_organization
         from .website_nested_review import scope_for
+        from . import website_verified_setup_publication as hosted
         setup_config = _get_config(context.organization)
         site = getattr(setup_config, "website_connection", None)
+        if hosted.is_recovered(run):
+            try:
+                hosted.require_actor(site, user)
+            except WebsiteAuthorityError as error:
+                return Response(error.as_dict(), status=error.status)
+            revision = payload.get("setup_preview_revision")
+            approved = hosted.approved_pull(site, run, revision) if isinstance(revision, str) and revision else None
+            if not approved:
+                return Response({"detail": "Open the current approved preview before publishing the directory."}, status=409)
+            result = _attempt_setup_publish_merge(run=run, context=context, owner_publish=True,
+                hosted_publish=(approved, user))
+            outcome = result.get("outcome")
+            if outcome in {"waiting", "merged"}:
+                body = _serialize_run(result.get("run") or run, context=context)
+                return Response({**body, "setupPublicationOutcome": hosted.WAITING if outcome == "waiting" else "merged"})
+            return Response({"detail": result.get("detail") or "The directory could not be published."}, status=409)
         nested = bool(site and scope_for(site))
         if nested and not user_may_use_organization(user, context.organization):
             return Response({"detail": "Only the startup owner can publish this website setup."}, status=403)
