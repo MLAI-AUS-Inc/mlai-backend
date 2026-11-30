@@ -20,7 +20,11 @@ class CommitteeBookingRequired(ValueError):
     code = "committee_booking_required"
 
     def __init__(self):
-        super().__init__("No committee member has booked for that date yet.")
+        super().__init__(
+            "MLAI coworking at Stone & Chalk requires a committee member on site "
+            "on weekends and Melbourne public holidays. "
+            "No committee member has booked for that date yet."
+        )
 
 
 class CoworkingCalendarUnavailable(ValueError):

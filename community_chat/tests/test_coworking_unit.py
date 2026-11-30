@@ -179,7 +179,11 @@ class CoworkingTodayTests(unittest.TestCase):
         self.assertEqual(response.status_code, 409)
         self.assertEqual(response.data, {
             "code": "committee_booking_required",
-            "detail": "No committee member has booked for that date yet.",
+            "detail": (
+                "MLAI coworking at Stone & Chalk requires a committee member on site "
+                "on weekends and Melbourne public holidays. "
+                "No committee member has booked for that date yet."
+            ),
         })
         self.announce.assert_not_called()
 

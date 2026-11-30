@@ -2106,6 +2106,23 @@ class CoworkingCommitteeCoverageTests(APITestCase):
                 self.assertEqual(repeat.status_code, 200)
         self.assertEqual(Ledger.objects.filter(user=self.member, source='COWORKING').count(), 2)
 
+    def test_member_refused_first_can_book_after_committee_opens_same_day(self):
+        day = '2026-12-26'
+        PointsAdmin.objects.create(slack_user_id=self.committee.slack_id, role='committee')
+        operation = {'operation_id': str(uuid4())}
+
+        refused = self._book(self.member, day, **operation)
+        self.assertEqual(refused.status_code, 400)
+        self.assertEqual(refused.data['code'], 'committee_booking_required')
+        self.assertFalse(CoworkingBooking.objects.filter(user=self.member, date=day).exists())
+        self.assertEqual(PointsAccount.objects.get(user=self.member).balance, 50)
+
+        self.assertEqual(self._book(self.committee, day).status_code, 201)
+        confirmed = self._book(self.member, day, **operation)
+        self.assertEqual(confirmed.status_code, 201)
+        self.assertIs(confirmed.data['committee_check_in_required'], True)
+        self.assertEqual(PointsAccount.objects.get(user=self.member).balance, 42)
+
     def test_missing_calendar_refuses_a_new_booking_without_taking_points(self):
         with (
             patch('roo.coworking_calendar._holiday_calendar', return_value={}),
@@ -2129,19 +2146,26 @@ class CoworkingCommitteeCoverageTests(APITestCase):
         self.assertEqual(self._book(self.member, '2026-12-26').data['code'], 'committee_booking_required')
 
     def test_batch_counts_committee_attendee_and_persists_reminder_on_replay(self):
-        day = '2026-12-26'
-        response = self._batch(day)
+        response = self._batch('2026-12-26')
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.data['code'], 'committee_booking_required')
         PointsAdmin.objects.create(slack_user_id=self.committee.slack_id, role='committee')
-        operation = {'operation_id': str(uuid4())}
-        for status_code in [201, 200]:
-            response = self._batch(day, **operation)
-            self.assertEqual(response.status_code, status_code)
-            rows = {row['slack_user_id']: row['booking'] for row in response.data['results']}
-            self.assertIs(rows[self.member.slack_id]['committee_check_in_required'], True)
-            self.assertNotIn('committee_check_in_required', rows[self.committee.slack_id])
-        self.assertEqual(Ledger.objects.filter(source='COWORKING').count(), 2)
+        member, committee = self.member.slack_id, self.committee.slack_id
+        for day, target_order in (
+            ('2026-12-26', [member, committee]),
+            ('2026-12-27', [committee, member]),
+        ):
+            with self.subTest(target_order=target_order):
+                operation_id = str(uuid4())
+                for status_code in (201, 200):
+                    response = self._batch(
+                        day, operation_id=operation_id, target_slack_user_ids=target_order,
+                    )
+                    self.assertEqual(response.status_code, status_code)
+                    rows = {row['slack_user_id']: row['booking'] for row in response.data['results']}
+                    self.assertIs(rows[member]['committee_check_in_required'], True)
+                    self.assertNotIn('committee_check_in_required', rows[committee])
+        self.assertEqual(Ledger.objects.filter(source='COWORKING').count(), 4)
 
     def test_member_failure_rolls_back_committee_booking_and_debit(self):
         PointsAdmin.objects.create(slack_user_id=self.committee.slack_id, role='committee')
