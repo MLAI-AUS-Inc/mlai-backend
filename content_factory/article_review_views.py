@@ -645,7 +645,9 @@ def check_approval_comments(run, payload):
     comments = list(views.VibeMarketingComponentComment.objects.filter(
         run=run, status=views.VibeMarketingComponentCommentStatus.DRAFT).order_by("id"))
     from .article_review_feedback import inherited_feedback
-    own = list(views.VibeMarketingComponentComment.objects.filter(run=run)) if run.workflow == "article_revision" else []
+    inherit = run.workflow == "article_revision" or (run.workflow == "article_system_setup"
+        and (run.run_request or {}).get("setup_review_candidate_v1"))
+    own = list(views.VibeMarketingComponentComment.objects.filter(run=run)) if inherit else []
     inherited = [record for _, record in inherited_feedback(run, own) if record["status"] == "draft"]
     expected = sorted([(str(comment.id), comment.body) for comment in comments] + [(record["id"], record["body"]) for record in inherited])
     waived = payload.get("waivedComments", [])
