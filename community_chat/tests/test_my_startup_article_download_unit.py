@@ -40,7 +40,7 @@ class ArticleDownloadFacadeTests(SimpleTestCase):
                             return_value=(self.user, Obj(pk="simulated-chat-session")))
         self.admission = patched("founder_tools.my_startup.api.require_my_startup_access")
         patched("community_chat.throttles.StartupScopedThrottle.allow_request", return_value=True)
-        patched("community_chat.my_startup_views.VibeRaisingCompany.objects.select_related")
+        self.scoped_companies = patched("community_chat.my_startup_views.membership.companies_for_user")
         self.company_read = patched("community_chat.my_startup_views.get_object_or_404", return_value=self.company)
         patched("community_chat.my_startup_views.user_may_use_organization", return_value=True)
         patched("content_factory.founder_draft_views.views._resolve_context_or_response",
@@ -87,7 +87,8 @@ class ArticleDownloadFacadeTests(SimpleTestCase):
                 self.assertEqual(archive.namelist(), ["article.md", "article.html"])
                 self.assertEqual(archive.read("article.md"), b"# Saved article\n")
         self.admission.assert_called_with(self.user)
-        self.assertEqual(self.company_read.call_args.kwargs, {"pk": COMPANY, "profile__user": self.user})
+        self.scoped_companies.assert_called_with(self.user)
+        self.company_read.assert_called_with(self.scoped_companies.return_value, pk=COMPANY)
         self.fetch.assert_not_called()
 
     def test_foreign_explicit_credential_cannot_fall_back_to_chat_cookie(self):
