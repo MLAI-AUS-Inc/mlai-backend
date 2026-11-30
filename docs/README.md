@@ -72,6 +72,8 @@ subsystem-specific contracts and runbooks.
 
 ## Community chat APIs
 
+- [Admin startup portfolio](p3-founder-funnel-and-returns.md#admin-startup-portfolio) — access, reports, follow-up, and reminders
+
 - [Dependency signals and polling callers](community-chat-dependency-signals.md) — source-level G3 tracing for preview, Slack storage and cursor callback waits
 
 - [MLAI remote MCP](mlai-mcp.md) — unified Pulse, Articles and explicit-channel Community capabilities with legacy audience isolation

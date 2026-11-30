@@ -539,6 +539,13 @@ for system_email_setting in $SYSTEM_EMAIL_DEPLOY_SETTINGS; do
     fi
 done
 
+for portfolio_setting in STARTUP_PORTFOLIO_TEST_COMPANY_IDS STARTUP_PORTFOLIO_REVIEW_ORGANIZATION_IDS \
+    STARTUP_PORTFOLIO_SNAPSHOTS_ENABLED STARTUP_PORTFOLIO_REMINDERS_ENABLED; do
+    if [ -n "${!portfolio_setting:-}" ]; then
+        install_remote_env_value "$portfolio_setting" "${!portfolio_setting}"
+    fi
+done
+
 echo "🔧 Updating MLAI and Valley MCP configuration..."
 install_remote_env_value MLAI_MCP_ENABLED "$MLAI_MCP_ENABLED"
 install_remote_env_value MLAI_MCP_COMMUNITY_ENABLED "$MLAI_MCP_COMMUNITY_ENABLED"

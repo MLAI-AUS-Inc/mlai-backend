@@ -345,3 +345,18 @@ urlpatterns[_admin_access + 1:_admin_access + 1] = [
         ("admin/alerts/<str:alert_id>/ack/", "AlertAckView"),
     )
 ]
+
+
+urlpatterns[_admin_access + 1:_admin_access + 1] = [
+    path(route, lazy_view("community_chat.startup_portfolio_views", view)) for route, view in (
+        ("admin/startups/portfolio/", "ListView"),
+        ("admin/startups/portfolio/trends/", "TrendsView"),
+        ("admin/startups/portfolio/reminders/preview/", "ReminderPreviewView"),
+        ("admin/startups/portfolio/reminders/confirm/", "ReminderConfirmView"),
+        ("admin/startups/portfolio/reminders/<uuid:batch>/", "ReminderStatusView"),
+        ("admin/startups/<int:organization_id>/portfolio/", "DetailView"),
+        ("admin/startups/<int:organization_id>/timeline/", "TimelineView"),
+        ("admin/startups/<int:organization_id>/follow-up/", "FollowUpView"),
+        ("admin/startups/<int:organization_id>/interactions/", "InteractionView"),
+    )
+]

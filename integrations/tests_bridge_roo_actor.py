@@ -105,9 +105,12 @@ class BridgeRooActorTests(SimpleTestCase):
         self.link.source_payload["text"] += " @Chat Member"
         self.link.source_payload["metadata"]["mlai_mention_tags"] = [["mlai-mention", "aa" * 32, "Chat Member"]]
         self.link.source_payload["metadata"]["mlai_mention_bindings"] = [{"public_key": "aa" * 32, "profile_id": profile}]
-        with patch("integrations.services.community_bridge.identity.community_account_for_key", return_value={
-            "user_profile_id": profile, "display_name": "Current Account Name",
-        }):
+        with (
+            patch("integrations.services.community_bridge.identity.community_account_for_key", return_value={
+                "user_profile_id": profile, "display_name": "Current Account Name",
+            }),
+            patch("integrations.services.community_bridge.identity.verified_identity_for_buzz", return_value=None),
+        ):
             result = resolve_roo_actor(**CONTEXT)
         self.assertEqual(result["recipient_targets"], [{
             "kind": "mlai_profile", "profile_id": profile, "display_name": "Current Account Name",

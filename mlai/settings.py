@@ -2577,6 +2577,9 @@ HUMANITIX_API_BASE_URL = os.environ.get(
 
 # Public identity of the deployed MLAI Chat Roo assistant (not a signing key).
 COMMUNITY_CHAT_ROO_PUBLIC_KEY = os.getenv("COMMUNITY_CHAT_ROO_PUBLIC_KEY", "")
+# Published relay identity of the Roo Points channel worker. This is a mention
+# alias for Public Roo, not the identity of a native general-purpose assistant.
+COMMUNITY_CHAT_ROO_POINTS_PUBLIC_KEY = os.getenv("COMMUNITY_CHAT_ROO_POINTS_PUBLIC_KEY")
 # Public disclosures must name the providers actually used by the deployed Roo.
 # Empty configuration disables consent grants; never substitute guessed names.
 COMMUNITY_CHAT_AI_DISCLOSURE_VERSION = os.getenv("COMMUNITY_CHAT_AI_DISCLOSURE_VERSION", "")
@@ -2888,6 +2891,10 @@ ARTICLES_SOURCE_SYNC_ENABLED = _env_is_true("ARTICLES_SOURCE_SYNC_ENABLED", Fals
 # of organisation ids is an operator override on top of that marker, for the
 # host's .env only (never a deploy variable): comma-separated ids, e.g. "63".
 FOUNDER_TEST_ORGANIZATION_IDS = os.getenv("FOUNDER_TEST_ORGANIZATION_IDS", "").strip()
+STARTUP_PORTFOLIO_TEST_COMPANY_IDS = os.getenv("STARTUP_PORTFOLIO_TEST_COMPANY_IDS", "")
+STARTUP_PORTFOLIO_REVIEW_ORGANIZATION_IDS = os.getenv("STARTUP_PORTFOLIO_REVIEW_ORGANIZATION_IDS", "")
+STARTUP_PORTFOLIO_SNAPSHOTS_ENABLED = _env_is_true("STARTUP_PORTFOLIO_SNAPSHOTS_ENABLED", False)
+STARTUP_PORTFOLIO_REMINDERS_ENABLED = _env_is_true("STARTUP_PORTFOLIO_REMINDERS_ENABLED", False)
 # Plan F9, decision D12: the daily founder-health report and its SLO lines.
 # Staged rollout, default off. Off, the scheduler posts nothing; the read-only
 # ``manage.py founder_health_report`` and the staff console view still work.

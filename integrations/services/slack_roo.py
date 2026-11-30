@@ -6,6 +6,11 @@ from urllib.parse import urlparse
 from django.conf import settings
 
 
+# Both IDs are public identities of the first-party MLAI deployments.
+_MLAI_ROO_SLACK = ("T05N9C1QSJC", "U090FV0GTT4")
+_MLAI_ROO_POINTS_PUBLIC_KEY = "63fe6522b0a34e8099f86b34758f8622fce0f126830f902582c2aa17202bce9f"
+
+
 def public_roo_target():
     """Return the operator-configured MLAI Slack identity, never a name match."""
     workspace = str(
@@ -19,6 +24,18 @@ def public_roo_target():
     ):
         return workspace, user
     return None
+
+
+def public_roo_points_alias(workspace_id):
+    """Return the Roo Points relay key that can address this workspace's Roo."""
+    target = public_roo_target()
+    if target is None or target[0] != workspace_id:
+        return None
+    key = getattr(settings, "COMMUNITY_CHAT_ROO_POINTS_PUBLIC_KEY", None)
+    if key is None and target == _MLAI_ROO_SLACK:
+        key = _MLAI_ROO_POINTS_PUBLIC_KEY
+    key = (key or "").strip().lower()
+    return key if re.fullmatch(r"[0-9a-f]{64}", key) else None
 
 
 def is_public_roo_user(user, *, workspace_id):

@@ -26,6 +26,7 @@ SAMPLE_CONTEXT = {
     "password_reset": {
         "reset_link": "https://mlai.au/reset-password?token=sample", "first_name": "Sam", "expires_minutes": 60,
     },
+    "startup_portfolio_pulse": {"month": "November 2026", "startups": [{"name": "Example Co", "url": "https://chat.mlai.au/my-startup/updates?view=new"}]},
     "monthly_update_7d": {"first_name": "Sam", "startups": _STARTUPS},
     "monthly_update_1d": {"first_name": "Sam", "startups": _STARTUPS},
     "arcade_codex_prize": {

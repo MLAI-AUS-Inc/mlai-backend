@@ -175,8 +175,28 @@ The optional Compose `native-agent-worker` runs only when the native gate is
 selected by deployment and participates in writer pausing and rollback. Both
 GitHub Actions configuration and host stdin upserts validate the dedicated
 native credentials, a single pilot community, and distinct channel UUIDs.
-Each Dot enrolls against one channel and retains its own consent and thread
-permissions. Secret values travel through SSH stdin. Disabling the pilot
+Each personal Dot has one registration channel for its mention notifications.
+The personal app advertises `registration_consent_version=dot-personal-mentions-v2`
+when the gateway and personal conversation access are enabled. New clients
+offer setup when they recognize that version. They submit `app_id=openai-dot` and `consent_version=dot-personal-mentions-v2`
+to `POST /api/v1/agent-runtime/enrollments/` and omit `resource`. MLAI selects
+the first configured channel the relay verifies for the signing device.
+An empty or inaccessible set makes setup unavailable. A retry of the same
+request keeps the original channel and challenge. Both the enrollment and
+installation responses expose the consent version. The challenge binds that
+version, the concrete channel, the community, the installation and the owner.
+Renewal retains the original registration and version.
+
+Older personal clients send an explicit channel with `dot-public-thread-v1`.
+Community assistants use an explicitly chosen channel with `community-public-thread-v1`.
+The registration channel appears in the signed agent directory record.
+For a personal mention in another conversation, the registration carries
+notification metadata. Context and replies use the conversation where the
+owner made the request, subject to current relay access.
+
+The proposed [shared-conversation settings](../plans/personal-dot-shared-conversations.md)
+describe future guest permissions. The current personal Dot answers its owner.
+Secret values travel through SSH stdin. Disabling the pilot
 stops and removes its optional worker.
 
 The first live audit found that native human channel creation also needs the

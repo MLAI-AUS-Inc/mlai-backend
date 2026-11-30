@@ -64,6 +64,8 @@ from mentoring.calendar_sync import sync_due_sessions
 from mentoring.feedback import run_scheduler as run_mentor_feedback_scheduler
 from roo.models import ScheduledDiscoveryHeartbeat
 from startup_updates.monthly_update_reminders import run_monthly_update_reminder_scheduler
+from startup_updates.portfolio_reminders import dispatch_queued
+from founder_tools.portfolio_snapshots import scheduled_refresh
 
 from content_factory.website_consistency import run_website_consistency_sweep
 
@@ -224,6 +226,8 @@ class Command(BaseCommand):
             # Feature-gated, scheduled in Melbourne time, and idempotent per
             # recipient/reminder/date so the minute loop cannot double-send.
             ("monthly_update_reminders", run_monthly_update_reminder_scheduler),
+            ("portfolio_pulse_reminders", dispatch_queued),
+            ("startup_portfolio_snapshots", scheduled_refresh),
             # Copies MLAI Luma guests into crm contacts. Feature-gated,
             # cache-throttled to one pass per CRM_LUMA_SYNC_INTERVAL_SECONDS,
             # and paced under the calendar key's shared rate limit. A pass

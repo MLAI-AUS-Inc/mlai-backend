@@ -860,6 +860,7 @@ jobs:
           vibe_raising.tests_transaction_retry \
           community_chat.tests.test_startup_updates \
           community_chat.tests.test_startup_updates_database \
+          community_chat.tests.test_startup_portfolio_database \
           community_chat.tests.test_startup_readability_database \
           startup_updates.tests_evidence_contract \
           startup_updates.tests_dashboard_financial_refresh \
@@ -1875,6 +1876,10 @@ jobs:
         MY_STARTUP_GITHUB_CALLBACK_REDIRECTS_ENABLED: ${{ vars.MY_STARTUP_GITHUB_CALLBACK_REDIRECTS_ENABLED || '' }}
         # Whole staff console and existing alert ack timing; empty keeps the host value.
         MY_STARTUP_STAFF_CONSOLE_ENABLED: ${{ vars.MY_STARTUP_STAFF_CONSOLE_ENABLED || '' }}
+        STARTUP_PORTFOLIO_TEST_COMPANY_IDS: ${{ vars.STARTUP_PORTFOLIO_TEST_COMPANY_IDS || '' }}
+        STARTUP_PORTFOLIO_REVIEW_ORGANIZATION_IDS: ${{ vars.STARTUP_PORTFOLIO_REVIEW_ORGANIZATION_IDS || '' }}
+        STARTUP_PORTFOLIO_SNAPSHOTS_ENABLED: ${{ vars.STARTUP_PORTFOLIO_SNAPSHOTS_ENABLED || '' }}
+        STARTUP_PORTFOLIO_REMINDERS_ENABLED: ${{ vars.STARTUP_PORTFOLIO_REMINDERS_ENABLED || '' }}
         # Every other founder Articles switch; empty keeps the host value.
         ARTICLES_FOUNDER_STUCK_ALERTS_ENABLED: ${{ vars.ARTICLES_FOUNDER_STUCK_ALERTS_ENABLED || '' }}
         ARTICLES_REPO_HEALTH_ENABLED: ${{ vars.ARTICLES_REPO_HEALTH_ENABLED || '' }}

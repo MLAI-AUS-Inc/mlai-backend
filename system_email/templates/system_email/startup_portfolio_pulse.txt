@@ -1,0 +1,6 @@
+Your {{ month }} Pulse update
+
+When you have a moment, share your monthly progress in Pulse. You can save a draft and come back to it later.
+
+{% for startup in startups %}{{ startup.name }}: {{ startup.url }}
+{% endfor %}
