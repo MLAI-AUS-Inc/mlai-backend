@@ -21,6 +21,16 @@ The reason is internal observability metadata; API response bodies remain the
 existing public-safe contracts. Unsigned callbacks cannot emit a dependency
 signal or access a cursor dependency.
 
+## Account restore and device confirmation
+
+Chat attaches an `X-Request-ID` to account restore, confirmation and selected
+Community Home reads. The browser timing entry records the ID and HTTP status.
+The API request log uses that same ID. Device confirmation logs elapsed time
+before the membership lookup and time waiting for the private adapter under
+`community_chat_confirm_membership`. The adapter records the membership
+lookup duration with the same UUID. These timings carry no device key or
+membership payload.
+
 ## Polling callers
 
 Chat uses the shared account transport and stops timed/focus/reconnect refresh

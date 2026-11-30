@@ -1029,6 +1029,7 @@ class AccountView(APIView):
             {
                 "authenticated": True,
                 "onboarding": onboarding_payload(user),
+                "relay_url": settings.COMMUNITY_CHAT_RELAY_URL,
                 "profile": own_chat_profile(user),
                 "email_change_available": email_change_available(user),
                 "public_profile": public_chat_profile(user),
@@ -2329,6 +2330,13 @@ class ConfirmView(APIView):
             key_limit=20,
             ip_limit=40,
         )
+        parent_id = getattr(request, "request_id", "")
+        try:
+            request_id = uuid.UUID(parent_id.removeprefix("mlai-"))
+        except ValueError:
+            request_id = uuid.uuid4()
+            parent_id = ""
+        lock_started = time.monotonic()
         try:
             with transaction.atomic():
                 # Device DELETE takes the same user-first boundary. Keep the
@@ -2365,7 +2373,18 @@ class ConfirmView(APIView):
                         status=status.HTTP_404_NOT_FOUND,
                     )
 
-                membership = get_relay_membership(public_key)
+                membership_started = time.monotonic()
+                try:
+                    membership = get_relay_membership(public_key, request_id=request_id)
+                finally:
+                    logger.info(
+                        "community_chat_confirm_membership request_id=%s api_request_id=%s "
+                        "before_membership_ms=%.2f membership_ms=%.2f",
+                        request_id,
+                        parent_id,
+                        (membership_started - lock_started) * 1000,
+                        (time.monotonic() - membership_started) * 1000,
+                    )
                 if not membership.is_member:
                     return Response(
                         {"error": "membership_not_found"},
