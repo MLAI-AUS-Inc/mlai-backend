@@ -233,7 +233,7 @@ def record_play(decision, *, welcome):
 
 def preview(row):
     """Return only safe member-facing policy and eligibility fields."""
-    if not protection_enabled() or row.status != "ready":
+    if not tracking_enabled() or row.status != "ready":
         return None
     decision = decide(row.actor, row)
     can_request = decision.scope is not None and can_verify(row.actor)
@@ -242,6 +242,7 @@ def preview(row):
     state = "welcome" if decision.welcome else "standard" if decision.eligible else "verification_needed"
     return {
         "version": POLICY, "state": state, "earlyPlay": decision.played < MAX_PLAYS,
+        "previewOnly": not protection_enabled(),
         "canRequest": can_request,
         "welcomeOdds": {"codex": 20, "ticket": 12}, "standardOdds": {"codex": 1, "ticket": 8},
     }
