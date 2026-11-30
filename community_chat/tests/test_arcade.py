@@ -124,6 +124,9 @@ class ArcadeTests(TestCase):
             self.assertEqual(initial["available"], 52)
             self.assertEqual(initial["unreadResults"], 0)
             self.assertEqual(initial["level"], 7)
+            self.assertEqual(initial["displayLevel"], 6)
+            self.assertEqual(initial["pendingCelebration"]["roundIds"], [str(crossing.pk)])
+            self.assertEqual(initial["playable"], 51)
             self.assertEqual(initial["celebration"]["roundIds"], [str(crossing.pk)])
             self.assertEqual(initial["celebration"]["wardrobe"], [
                 {"name": "Honey rounds", "price": 4},
@@ -143,6 +146,17 @@ class ArcadeTests(TestCase):
             seen = self.client.get(endpoint).data
             self.assertIsNone(seen["celebration"])
             self.assertEqual(seen["available"], 52)
+            self.assertEqual(seen["displayLevel"], 6)
+            self.assertIsNotNone(seen["pendingCelebration"])
+            self.assertEqual(
+                self.client.post(endpoint + "claim/", {"round_ids": [foreign.pk]}, format="json").status_code, 404,
+            )
+            for _ in range(2):
+                promoted = self.client.post(endpoint + "claim/", {"round_ids": [crossing.pk]}, format="json")
+                self.assertEqual(promoted.status_code, 200)
+                self.assertEqual(promoted.data["displayLevel"], 7)
+                self.assertIsNone(promoted.data["pendingCelebration"])
+                self.assertEqual(promoted.data["playable"], 52)
             with patch.object(arcade, "draw_prize", return_value=("roo_points", 5)):
                 spin = arcade.spin(self.member, crossing.pk)
             recovered = self.client.get(endpoint).data

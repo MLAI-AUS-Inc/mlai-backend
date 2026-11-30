@@ -10,8 +10,9 @@ from . import arcade
 from .roo_avatar.policy import CATALOG
 from .roo_avatar.services import owned_items_for
 from .volunteer.access import flag
+from .volunteer.display_level import confirmed_level, establish, level_rounds
 from .volunteer.ladder import level_for, rank_for
-from .volunteer.services import contribution_total
+from .volunteer.services import contribution_total, lock_member
 
 ACTION_COPY = {
     "helpful_answer": "A member marked your answer as useful.",
@@ -25,13 +26,7 @@ def _queue(rows):
     return (first.queue_count, arcade.round_payload(first)) if first else (0, None)
 
 
-def _celebration(user, rounds, level):
-    crossings = [
-        row for row in rounds
-        if row.source["level"] <= level
-        and (receipt := row.metadata.get("level_celebration")) is not None
-        and not receipt.get("seen_at")
-    ]
+def _celebration(user, crossings):
     if not crossings:
         return None
     crossed = {row.source["level"] for row in crossings}
@@ -56,6 +51,19 @@ def _celebration(user, rounds, level):
     }
 
 
+def _pending(rounds, displayed, earned):
+    by_level = {
+        row.source["level"]: row for row in rounds
+        if row.metadata.get("level_celebration") is not None
+    }
+    crossings = []
+    for level in range(displayed + 1, earned + 1):
+        if level not in by_level:
+            break
+        crossings.append(by_level[level])
+    return crossings
+
+
 def summary(user):
     """Keep exact play and unread-result counts independent of the legacy list cap."""
     rows = arcade.rounds_for(user).order_by("created_at", "id")
@@ -63,11 +71,25 @@ def summary(user):
     unread_results, next_result = _queue(rows.filter(status="revealed"))
     total = contribution_total(user) if flag("enabled") else None
     level = level_for(total) if total is not None else None
+    crossings = list(level_rounds(user)) if level is not None else []
+    display = min(level, confirmed_level(user, level, crossings)) if level is not None else None
+    pending = _pending(crossings, display, level) if level is not None else []
+    eligible = rows.filter(status="ready").exclude(pk__in=[row.pk for row in pending])
+    playable, next_eligible_play = _queue(eligible) if pending else (available, next_play)
     return {
         "relayUrl": settings.COMMUNITY_CHAT_RELAY_URL,
         "level": level,
-        "celebration": _celebration(user, rows.filter(source__trigger="level"), level)
-        if level is not None else None,
+        "celebration": _celebration(user, [
+            row for row in crossings
+            if row.source["level"] <= level
+            and (receipt := row.metadata.get("level_celebration")) is not None
+            and not receipt.get("seen_at")
+        ]),
+        "earnedLevel": level,
+        "displayLevel": display,
+        "pendingCelebration": _celebration(user, pending),
+        "playable": playable,
+        "nextEligiblePlay": next_eligible_play,
         "available": available,
         "unreadResults": unread_results,
         "nextPlay": next_play,
@@ -78,14 +100,61 @@ def summary(user):
 @transaction.atomic
 def acknowledge(user, ids):
     """Record exactly the owned crossings shown, safely alongside a concurrent spin."""
+    user = lock_member(user)
+    rows = _owned_crossings(user, ids)
+    preserve_level_before_legacy_action(user)
+    _mark_seen(rows)
+
+
+def preserve_level_before_legacy_action(user):
+    """Freeze the cutover baseline before an older client plays or marks it seen."""
+    total = contribution_total(user) if flag("enabled") else None
+    if total is not None:
+        establish(user, level_for(total), level_rounds(user))
+
+
+def _owned_crossings(user, ids):
     rows = list(arcade.rounds_for(user).select_for_update().filter(
         pk__in=ids, source__trigger="level",
     ).order_by("pk"))
     if len(rows) != len(set(ids)) or any("level_celebration" not in row.metadata for row in rows):
         raise Http404
+    return rows
+
+
+def _mark_seen(rows):
     now = timezone.now().isoformat()
     for row in rows:
         receipt = row.metadata["level_celebration"]
         if not receipt.get("seen_at"):
             row.metadata["level_celebration"] = {**receipt, "seen_at": now}
             row.save(update_fields=("metadata", "updated_at"))
+
+
+@transaction.atomic
+def claim(user, ids):
+    """Confirm only the contiguous, owned levels in the displayed ceremony."""
+    user = lock_member(user)
+    rows = _owned_crossings(user, ids)
+    total = contribution_total(user) if flag("enabled") else None
+    if total is None:
+        return None
+    earned = level_for(total)
+    record = establish(user, earned, level_rounds(user))
+    confirmed = record.metadata["level"]
+    selected = sorted(row.source["level"] for row in rows)
+    requested = selected[-1]
+    if requested <= confirmed and all(
+        row.metadata["level_celebration"].get("claimed_at") for row in rows
+    ):
+        return summary(user)
+    if requested > earned or selected != list(range(confirmed + 1, requested + 1)):
+        return None
+    now = timezone.now().isoformat()
+    for row in rows:
+        ceremony = row.metadata["level_celebration"]
+        row.metadata["level_celebration"] = {**ceremony, "seen_at": now, "claimed_at": now}
+        row.save(update_fields=("metadata", "updated_at"))
+    record.metadata["level"] = requested
+    record.save(update_fields=("metadata", "updated_at"))
+    return summary(user)
