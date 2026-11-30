@@ -334,6 +334,9 @@ def editor_approval_error(run, preview, data):
     from .article_review_views import check_approval_comments, remote_review
 
     if not has_editor_assets(preview):
+        if (editor_available(run, preview) and getattr(run, "domain", None) == "tthuynh.com.au"
+                and preview.get("repository_id") == 1265229176):
+            return Response({"detail": "Prepare and open the directory editing tools before approving this setup."}, status=409)
         return None
     if not isinstance(data.get("reviewed_revision"), str) or not data["reviewed_revision"]:
         return Response({"detail": "Open the current directory editor before approving this setup."}, status=409)

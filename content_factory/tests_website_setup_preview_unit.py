@@ -190,6 +190,14 @@ class SetupApprovalTests(SimpleTestCase):
             snapshot["setupPreviewRevision"] = "different"
             self.assertEqual(visual.editor_approval_error(self.run, preview, request).status_code, 409)
 
+    def test_nested_pilot_requires_the_saved_candidate_editor_upgrade_before_approval(self):
+        older_capture = {**preview(), "repository_id": 1265229176}
+        with patch.object(visual, "editor_available", return_value=True):
+            self.run.domain = "tthuynh.com.au"
+            self.assertEqual(visual.editor_approval_error(self.run, older_capture, {}).status_code, 409)
+            self.run.domain = "other.example"
+            self.assertIsNone(visual.editor_approval_error(self.run, older_capture, {}))
+
     def test_model_led_update_rechecks_default_and_candidate_refs_independently(self):
         from .run_ownership import RunOwnershipConflict
         from .run_revision_child_admission import _verified_setup_edit
