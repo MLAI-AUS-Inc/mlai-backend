@@ -65,8 +65,10 @@ class SetupReviewReceiptTests(SimpleTestCase):
         with patch("content_factory.website_models.WebsiteConnectionOperation.objects.select_related") as query, \
              patch.object(reconciliation, "_setup_review_dispatch", return_value=(self.source, self.entry, self.child_id, self.fields)):
             query.return_value.filter.return_value.first.return_value = self.operation
+            self.assertEqual(service_views._legacy_setup_review_worker_request("ordinary-setup", worker), {})
+            query.assert_not_called()
             self.assertEqual(service_views._legacy_setup_review_worker_request(self.child_id, worker), self.fields)
-            self.assertEqual(service_views._legacy_setup_review_worker_request("other-child", worker), {})
+            self.assertEqual(service_views._legacy_setup_review_worker_request("setup-review-" + "c" * 36, worker), {})
             self.assertEqual(service_views._legacy_setup_review_worker_request(self.child_id,
                 {**worker, "operation_attempt": 2}), {})
 

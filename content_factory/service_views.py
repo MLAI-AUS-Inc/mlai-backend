@@ -9110,6 +9110,8 @@ _SETUP_REVIEW_OWNED_REQUEST_FIELDS = frozenset({"setup_review_candidate_v1", "so
 
 def _legacy_setup_review_worker_request(run_id, data):
     """Recover first-callback review lineage from the exact reserved website operation."""
+    if not run_id.startswith("setup-review-"):
+        return {}
     from uuid import UUID
     from .reconciliation import _setup_review_dispatch
     from .website_models import WebsiteConnectionOperation
