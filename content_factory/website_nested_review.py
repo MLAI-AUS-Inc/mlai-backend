@@ -10,10 +10,12 @@ from .website_setup_preview import required
 
 def scope_for(connection):
     """Return the rollout scope only for the current, selected Tthuynh connection."""
-    domain = connection.organization.domain
     enrolled = str(getattr(settings, "ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS", "") or "")
     domains = {item.strip().lower().rstrip(".") for item in enrolled.split(",")}
-    if (domain != "tthuynh.com.au" or domain not in domains
+    if "tthuynh.com.au" not in domains:
+        return {}
+    domain = connection.organization.domain
+    if (domain != "tthuynh.com.au"
             or not required(SimpleNamespace(domain=domain, workflow="article_system_setup"))
             or connection.github_repo.casefold() != "drsamdonegan/huynh-consulting"
             or connection.repository_id != 1265229176
