@@ -164,7 +164,7 @@ def frame_for(level):
     return dict(key=key, name=name, first_level=first)
 
 
-def position(total):
+def position(total, *, display_cap=None):
     """Where a member stands, from a contribution total in microroo.
 
     ``None`` means the history is still being checked; it never becomes
@@ -173,6 +173,8 @@ def position(total):
     if total is None:
         return None
     level = level_for(total)
+    if display_cap is not None:
+        level = min(level, display_cap)
     index = _rank_index(level)
     following = _rank(index + 1) if index + 1 < len(RANKS) else None
     top = level == MAX_LEVEL
@@ -189,7 +191,7 @@ def position(total):
         points_to_next_level="0" if top else roo(required - earned),
         next_rank=following,
         points_to_next_rank=(
-            roo(threshold(following["first_level"]) * MICROROO - total)
+            roo(max(0, threshold(following["first_level"]) * MICROROO - total))
             if following
             else "0"
         ),

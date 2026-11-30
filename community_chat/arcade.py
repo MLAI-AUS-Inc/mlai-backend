@@ -37,17 +37,25 @@ def earn_pulse_round(user, draft_id, *, organization_id=None):
     )
 
 
+@transaction.atomic
 def earn_level_rounds(user, after, gained, *, action=None, recognition=None, ledger=None):
     """Grant each newly crossed member-facing ladder level once, including jumps."""
     if after is None or gained <= 0:
         return
     previous = level_for(max(0, after - gained))
+    current = level_for(after)
+    if previous == current:
+        return
     from .arcade_welcome import level_scope_from_ledger
+    from .volunteer.display_level import establish, level_rounds
+    from .volunteer.services import lock_member
 
+    user = lock_member(user)
+    establish(user, previous, level_rounds(user))
     scope = level_scope_from_ledger(ledger) if ledger is not None else 0
     if action == "monthly_startup_update" and (ledger is None or not scope):
         scope = None
-    for level in range(previous + 1, level_for(after) + 1):
+    for level in range(previous + 1, current + 1):
         _earn_round(
             user,
             f"level:{user.pk}:{level}",
@@ -141,6 +149,10 @@ def spin(user, round_id):
     member = get_object_or_404(get_user_model().objects.select_for_update(), pk=user.pk, is_active=True)
     row = get_object_or_404(rounds_for(member).select_for_update(), pk=round_id)
     if row.status == "ready":
+        if row.source["trigger"] == "level":
+            from .level_up import preserve_level_before_legacy_action
+
+            preserve_level_before_legacy_action(member)
         decision = policy.decide(member, row, lock=True) if policy.tracking_enabled() else None
         enforce = policy.protection_enabled()
         welcome = bool(enforce and decision.welcome)

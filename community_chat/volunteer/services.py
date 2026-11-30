@@ -39,6 +39,7 @@ from .models import (
     VolunteerSourceReceipt,
 )
 from .evidence import source_is_invalidated
+from .display_level import display_cap
 from . import ladder
 from .profile_progression import journey_position
 from .policy import (
@@ -340,7 +341,7 @@ def journey(user):
     total = contribution_total(user, member_state)
     store_level(member_state, total)
     actions = action_catalogue(user)
-    position = journey_position(total)
+    position = journey_position(total, display_cap=display_cap(user, total))
     suggestions = next_actions(actions)
     # A requested update is a next action, never an earned tick.
     update = (

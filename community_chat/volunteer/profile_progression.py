@@ -9,6 +9,7 @@ from .access import community_id, flag
 from .badges.catalogue import badge_catalogue  # moved; still imported from here by existing callers
 from .badge_counts import COUNT_KIND, COUNT_ORIGIN, PUBLISHED, count_key, public_count
 from .credits import one_record_enabled
+from .display_level import display_cap
 from .models import VolunteerMemberState, VolunteerSourceReceipt
 from .policy import roo
 
@@ -43,20 +44,20 @@ PUBLIC_POSITION_KEYS = (
 )
 
 
-def public_position(total):
-    position = ladder.position(total)
+def public_position(total, *, display_cap=None):
+    position = ladder.position(total, display_cap=display_cap)
     if position is None:
         return None
     return {key: position[key] for key in PUBLIC_POSITION_KEYS}
 
 
-def journey_position(total):
+def journey_position(total, *, display_cap=None):
     """Private v6 window for the member's own journey; never a 201-level list.
 
     The public position plus the member's frame, which stays private unless
     they share it, and the total needed for the next level.
     """
-    position = ladder.position(total)
+    position = ladder.position(total, display_cap=display_cap)
     if position is None:
         return None
     following = position["next_level"]
@@ -189,7 +190,7 @@ def profile_progressions(users, *, viewer=None):
         total = contribution_total(users[uid], state) if state is not None else None
         ranked = total is not None
         result[uid] = dict(
-            rank=public_position(total) if ranked else None,
+            rank=public_position(total, display_cap=display_cap(users[uid], total)) if ranked else None,
             contribution_roo=roo(total) if ranked else None,
             badges=sorted(badges[uid].values(), key=lambda badge: (badge["track"], badge["name"])),
         )

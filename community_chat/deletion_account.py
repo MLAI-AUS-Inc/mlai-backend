@@ -63,16 +63,20 @@ PHOTO_CHOICE = "community_chat.memberphotochoice.user"
 def _reviewed_dispositions(user, inventory):
     """Labels this erasure may remove: the account's badge rows and staff report rows.
 
-    Badge rows and structured relay badge evidence are the only permitted
-    receipt types. Other receipts remain protected.
+    Badge evidence and private level confirmations have reviewed dispositions.
+    Other receipts remain protected.
     """
     from .volunteer.badges.accounts import badge_rows
     from .volunteer.badges.relay_facts import relay_rows
     from .volunteer.badges.slack_facts import slack_rows
+    from .volunteer.display_level import confirmation_rows
 
     allowed = {STAFF_SUBSCRIPTIONS, STAFF_DELIVERIES, PHOTO_CHOICE, *TEAM_JOINS}
     if inventory.get(BADGE_RECEIPTS):
-        reviewed = badge_rows((user.pk,)).count() + relay_rows(user.pk).count() + slack_rows(user.pk).count()
+        reviewed = (
+            badge_rows((user.pk,)).count() + relay_rows(user.pk).count()
+            + slack_rows(user.pk).count() + confirmation_rows(user).count()
+        )
         if inventory[BADGE_RECEIPTS] == reviewed:
             allowed.add(BADGE_RECEIPTS)
     return allowed
@@ -93,9 +97,11 @@ def _erase_reviewed_rows(user, allowed):
     if BADGE_RECEIPTS in allowed:
         from .volunteer.badges.relay_facts import reconcile_account_evidence
         from .volunteer.badges.slack_facts import reconcile_account_evidence as reconcile_slack
+        from .volunteer.display_level import confirmation_rows
         removed += reconcile_account_evidence(user.pk, erase=_delete_reviewed)
         removed += reconcile_slack(user.pk, erase=_delete_reviewed)
         removed += _delete_reviewed(badge_rows((user.pk,)))
+        removed += _delete_reviewed(confirmation_rows(user))
     CommitteePortfolioMembership.objects.filter(added_by=user).update(added_by=None)
     CommitteePortfolioMembership.objects.filter(ended_by=user).update(ended_by=None)
     StaffNotificationSubscription.objects.filter(updated_by=user).update(updated_by=None)

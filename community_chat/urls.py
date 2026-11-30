@@ -99,7 +99,7 @@ from .mentoring_calendar_views import (
 )
 from .arcade_views import (
     ArcadeAcknowledgeView, ArcadeRoundsView, ArcadeSpinView, ArcadeVerificationView,
-    LevelUpAcknowledgeView, LevelUpView,
+    LevelUpAcknowledgeView, LevelUpClaimView, LevelUpView,
 )
 from .home_views import CommunityHomeView
 from .event_discount_views import MyEventDiscountsView
@@ -192,6 +192,7 @@ urlpatterns = [
     path("relay-roles/<str:public_key>/", RelayChatRoleView.as_view(), name="community_chat_relay_role"),
     path("arcade/level-up/", LevelUpView.as_view()),
     path("arcade/level-up/acknowledge/", LevelUpAcknowledgeView.as_view()),
+    path("arcade/level-up/claim/", LevelUpClaimView.as_view()),
     path("arcade/rounds/", ArcadeRoundsView.as_view()),
     path("arcade/rounds/<uuid:round_id>/spin/", ArcadeSpinView.as_view()),
     path("arcade/rounds/<uuid:round_id>/verification/", ArcadeVerificationView.as_view()),
