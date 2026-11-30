@@ -1,11 +1,11 @@
 from datetime import date, datetime, timezone
 from unittest.mock import patch
 
+from django.core.checks import Error, Info
 from django.test import SimpleTestCase, override_settings
 
 from .coworking_calendar import (
-    CoworkingCalendarUnavailable, check_coworking_calendar, melbourne_today,
-    requires_committee_booking,
+    check_coworking_calendar, melbourne_today, requires_committee_booking,
 )
 
 
@@ -17,13 +17,31 @@ class CoworkingCalendarTests(SimpleTestCase):
                 self.assertTrue(requires_committee_booking(day))
         self.assertFalse(requires_committee_booking(date(2026, 12, 24)))
 
-    def test_missing_year_fails_closed_and_is_logged(self):
+    def test_weekend_skips_calendar_read(self):
+        with patch("roo.coworking_calendar._holiday_calendar") as calendar:
+            self.assertTrue(requires_committee_booking(date(2029, 1, 6)))
+            calendar.assert_not_called()
+
+    def test_missing_year_uses_fixed_holidays_and_regular_weekdays(self):
         with (
             patch("roo.coworking_calendar._holiday_calendar", return_value={}),
-            self.assertLogs("roo.coworking_calendar", level="ERROR"),
-            self.assertRaises(CoworkingCalendarUnavailable),
+            self.assertLogs("roo.coworking_calendar", level="WARNING") as logs,
         ):
-            requires_committee_booking(date(2028, 1, 4))
+            self.assertTrue(requires_committee_booking(date(2029, 1, 1)))
+            self.assertFalse(requires_committee_booking(date(2029, 1, 2)))
+        self.assertIn("missing year 2029", logs.output[0])
+
+    def test_unreadable_or_invalid_calendar_uses_same_fallback(self):
+        for error in (OSError("unreadable"), ValueError("invalid")):
+            with (
+                self.subTest(error=error),
+                patch("roo.coworking_calendar._holiday_calendar", side_effect=error),
+                self.assertLogs("roo.coworking_calendar", level="ERROR"),
+            ):
+                for day in (date(2029, 1, 1), date(2029, 1, 26), date(2029, 4, 25),
+                            date(2029, 12, 25), date(2029, 12, 26)):
+                    self.assertTrue(requires_committee_booking(day))
+                self.assertFalse(requires_committee_booking(date(2029, 1, 2)))
 
     @override_settings(COWORKING_BOOKING_ADVANCE_DAYS=30)
     @patch("roo.coworking_calendar.timezone.now", return_value=datetime(
@@ -33,6 +51,13 @@ class CoworkingCalendarTests(SimpleTestCase):
         self.assertEqual(melbourne_today(), date(2026, 12, 10))
         self.assertEqual(check_coworking_calendar(None), [])
         with patch("roo.coworking_calendar._holiday_calendar", return_value={2026: set()}):
-            errors = check_coworking_calendar(None)
-        self.assertEqual(len(errors), 1)
-        self.assertIn("2027", errors[0].msg)
+            messages = check_coworking_calendar(None)
+        self.assertEqual(len(messages), 1)
+        self.assertIsInstance(messages[0], Info)
+        self.assertIn("2027", messages[0].msg)
+
+    def test_invalid_calendar_is_a_deployment_error(self):
+        with patch("roo.coworking_calendar._holiday_calendar", side_effect=ValueError("bad JSON")):
+            messages = check_coworking_calendar(None)
+        self.assertEqual(len(messages), 1)
+        self.assertIsInstance(messages[0], Error)

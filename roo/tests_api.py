@@ -2129,16 +2129,16 @@ class CoworkingCommitteeCoverageTests(APITestCase):
         self.assertIs(confirmed.data['committee_check_in_required'], True)
         self.assertEqual(PointsAccount.objects.get(user=self.member).balance, 42)
 
-    def test_missing_calendar_refuses_a_new_booking_without_taking_points(self):
+    def test_missing_calendar_allows_a_normal_weekday_booking(self):
         with (
             patch('roo.coworking_calendar._holiday_calendar', return_value={}),
-            self.assertLogs('roo.coworking_calendar', level='ERROR'),
+            self.assertLogs('roo.coworking_calendar', level='WARNING'),
         ):
             response = self._book(self.member, '2026-12-29')
-        self.assertEqual(response.status_code, 503)
-        self.assertEqual(response.data['code'], 'coworking_calendar_unavailable')
-        self.assertFalse(CoworkingBooking.objects.exists())
-        self.assertFalse(Ledger.objects.filter(source='COWORKING').exists())
+        self.assertEqual(response.status_code, 201)
+        self.assertNotIn('committee_check_in_required', response.data)
+        self.assertTrue(CoworkingBooking.objects.filter(user=self.member, date='2026-12-29').exists())
+        self.assertEqual(PointsAccount.objects.get(user=self.member).balance, 42)
 
     def test_inactive_other_role_cancelled_and_other_day_cannot_open_today(self):
         role = PointsAdmin.objects.create(slack_user_id=self.committee.slack_id, role='committee')

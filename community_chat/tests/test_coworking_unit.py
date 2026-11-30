@@ -23,7 +23,7 @@ if not settings.configured:
 
 from rest_framework.authentication import BaseAuthentication
 from rest_framework.test import APIRequestFactory, force_authenticate
-from roo.coworking_calendar import CommitteeBookingRequired, CoworkingCalendarUnavailable
+from roo.coworking_calendar import CommitteeBookingRequired
 
 
 class NoSessionAuthentication(BaseAuthentication):
@@ -185,13 +185,6 @@ class CoworkingTodayTests(unittest.TestCase):
                 "No committee member has booked for that date yet."
             ),
         })
-        self.announce.assert_not_called()
-
-    def test_missing_calendar_returns_service_unavailable_without_announcement(self):
-        self.service.book.side_effect = CoworkingCalendarUnavailable()
-        response = self.request("post", {"date": "2026-09-11"})
-        self.assertEqual(response.status_code, 503)
-        self.assertEqual(response.data["code"], "coworking_calendar_unavailable")
         self.announce.assert_not_called()
 
     def test_success_carries_committee_check_in_flag(self):
