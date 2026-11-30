@@ -21,7 +21,7 @@ from .run_review_source import verify_review_ref
 from .run_revision_child_admission import reviewed_update_child_id
 from .service_capabilities import require_writable
 from .website_connections import authority_guard, contract_for, scoped_run_contract, verify_repository_head
-from .website_contract import RunCommandConflict, WebsiteAuthorityError, connection_contract, evidence_digest
+from .website_contract import WebsiteAuthorityError, connection_contract, evidence_digest
 from .website_models import WebsiteConnectionOperation
 from .website_operations import cancel_operation, deletion_epoch
 from .website_setup_preview_views import _resolve_run
@@ -34,11 +34,11 @@ PUBLIC_FIELDS = {"operationId", "batchId", "previewRevision"}
 
 
 def _changed():
-    return RunCommandConflict("review_source_changed", "This update or its saved preview changed. Refresh and try again.")
+    return WebsiteAuthorityError("website_operation_changed", "This update or its saved preview changed. Refresh and try again.")
 
 
 def _unavailable():
-    return RunCommandConflict("review_source_unavailable", "The saved update could not be verified. Try again shortly.",
+    return WebsiteAuthorityError("REVIEW_PROVIDER_UNAVAILABLE", "The saved update could not be verified. Try again shortly.",
                                  status=503, retryable=True)
 
 
