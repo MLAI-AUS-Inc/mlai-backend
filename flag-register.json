@@ -2005,6 +2005,20 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "STARTUP_PORTFOLIO_REMINDERS_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "permanent",
+      "reason": "Operational kill switch for staff-confirmed Pulse email dispatch."
+    },
+    {
+      "name": "STARTUP_PORTFOLIO_SNAPSHOTS_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "permanent",
+      "reason": "Operational switch for recurring portfolio evidence snapshots."
+    },
+    {
       "name": "STARTUP_PROGRESS_ENABLED",
       "default": "0",
       "owner": "platform",
