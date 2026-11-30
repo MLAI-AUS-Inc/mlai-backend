@@ -4,10 +4,12 @@ from datetime import timedelta
 from django.conf import settings
 from django.db import transaction
 from django.db.models import Q
+from django.db.models.functions import Lower
 from django.utils import timezone
 from django.utils.module_loading import import_string
 
 from core.models import AccountBan
+from crm.email_aliases import retained_email_aliases
 from crm.emails import normalize_contact_email
 from crm.models import Contact, EmailEvent
 from crm.resend_feedback import next_delivery_state
@@ -32,11 +34,12 @@ def configuration():
 
 
 def _eligible(contact):
+    addresses = {contact.email, *retained_email_aliases(contact.attributes)}
     return (
         contact.email_status == Contact.EmailStatus.ACTIVE
         and contact.marketing_consent != Contact.MarketingConsent.WITHDRAWN
-        and not AccountBan.objects.filter(
-            Q(email=contact.email) | Q(user_id=contact.user_id, user__isnull=False), revoked_at__isnull=True,
+        and not AccountBan.objects.annotate(email_key=Lower("email")).filter(
+            Q(email_key__in=addresses) | Q(user_id=contact.user_id), revoked_at__isnull=True,
         ).exists()
     )
 

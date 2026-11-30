@@ -8,6 +8,7 @@ from django.db import IntegrityError, transaction
 from django.db.models import Q
 from django.utils import timezone
 
+from crm.email_aliases import canonical_emails
 from crm.emails import normalize_contact_email
 from crm.models import Contact
 
@@ -106,8 +107,9 @@ def create_deal(actor, values):
         with transaction.atomic():
             account_id = values.get("account_id")
             account = _account(account_id) if account_id else None
+            canonical_email = canonical_emails([email]).get(email, email)
             contact, _ = Contact.objects.get_or_create(
-                email=email,
+                email=canonical_email,
                 defaults={"display_name": values.get("contact_name", ""), "source": Contact.Source.MANUAL},
             )
             deal = StudioDeal.objects.create(title=values["title"], account=account, source=values["source"])

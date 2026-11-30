@@ -1029,6 +1029,7 @@ existing MLAI Admin session with a verified device and an active account in
   `title`, contact `email`, optional `contact_name`, `source`, `summary`, optional
   `account_id` and `source_reference`, and a UUID `request_key`. Replay with the
   same key and contents returns the same deal, and changed contents return 409.
+  An address retained after a CRM email correction reuses that contact.
 - `GET/PATCH deals/<id>/` reads and edits details, with a required `revision`
   for writes. `POST deals/<id>/transition/` validates allowed moves, ownership,
   dated follow-up, proposal terms, and closure details under the same revision.
@@ -1051,11 +1052,12 @@ The sales worker can run via
 Enable sending separately with an approved `STUDIO_SALES_FROM_EMAIL`,
 `STUDIO_SALES_REPLY_TO` and a dedicated `STUDIO_SALES_RESEND_API_KEY`. The
 existing signed CRM Resend webhook records feedback for the Studio sender.
-The worker rechecks the recipient's current contact status, deal association
-and account suppression before submission. It retries with the same provider
-idempotency key within the provider's retention window. Unknown submissions
-require staff review. Studio sales does not use campaign lists or the system
-email credential.
+Preview, queueing and dispatch honour active bans on the recipient's current
+address, retained former addresses and linked user. The worker also rechecks
+contact status and deal association before submission. It retries with the same
+provider idempotency key within the provider's retention window. Unknown
+submissions require staff review. Studio sales does not use campaign lists or
+the system email credential.
 
 The isolated OrbStack preview overrides only the final provider transport with
 Mailpit. It accepts synthetic recipients in `@example.test`.
