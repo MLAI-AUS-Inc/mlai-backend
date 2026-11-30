@@ -56,6 +56,16 @@ class DotMatrixTests(SimpleTestCase):
             self.binding.verify_room()
         self.assertEqual(request.call_count, 2)
 
+    @patch.object(dot_matrix.Binding, "request")
+    def test_exact_bridge_service_member_is_allowed_but_its_messages_are_ignored(self, request):
+        bot = "@chatgptdotsbot:matrix.invalid"
+        binding = dot_matrix.Binding(self.binding.origin, CHANNEL, ROOM, HUMAN, DOT, 2000,
+                                     "synthetic-token", (bot,))
+        request.side_effect = [{"user_id": HUMAN}, {"joined": {DOT: {}, HUMAN: {}, bot: {}}},
+                               {"join_rule": "invite"}, {"history_visibility": "shared"}, None]
+        binding.verify_room()
+        self.assertFalse(binding.accepts(event("$service", bot)))
+
     @override_settings(AGENT_RUNTIME_ENABLED=True, AGENT_RUNTIME_NATIVE_ENABLED=True)
     @patch("agent_runtime.native_views.get_object_or_404")
     @patch("agent_runtime.native_sources.current_device")

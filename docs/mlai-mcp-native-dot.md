@@ -86,6 +86,7 @@ MLAI installation UUID. Each entry has these fields.
 | `dot` | The ghost user ID representing the same native Dot |
 | `since_ms` | Unix timestamp in milliseconds marking the start of sync |
 | `token` | The dedicated Matrix user's access token |
+| `service_users` | Optional exact Matrix IDs of the bridge bot and owner ghost in the room. MLAI excludes their messages. |
 
 Use an invite-only room on a dedicated private, TLS-protected homeserver
 under the same operator's control. This initial HTTP client requires an

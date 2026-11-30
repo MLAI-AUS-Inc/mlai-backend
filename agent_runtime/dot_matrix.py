@@ -36,6 +36,7 @@ class Binding:
     dot: str
     since_ms: int
     token: str = field(repr=False)
+    service_users: tuple[str, ...] = ()
 
     def request(self, method, path, *, params=None, body=None, allow_missing=False):
         try:
@@ -65,7 +66,9 @@ class Binding:
         if self.request("GET", "account/whoami").get("user_id") != self.human:
             raise PermissionDenied("The Dot bridge account changed.")
         members = self.room_request("GET", "joined_members").get("joined")
-        if not isinstance(members, dict) or set(members) != {self.human, self.dot}:
+        people = {self.human, self.dot}
+        if (not isinstance(members, dict) or not people.issubset(members)
+                or not set(members).issubset(people.union(self.service_users))):
             raise PermissionDenied("The Dot bridge room is no longer one-to-one.")
         rules = self.room_request("GET", "state/m.room.join_rules")
         history = self.room_request("GET", "state/m.room.history_visibility")
@@ -83,7 +86,8 @@ class Binding:
                 and isinstance(event.get("type"), str) and isinstance(event.get("content"), dict))
 
     def fingerprint(self):
-        identity = json.dumps([self.origin, self.room, self.channel, self.human, self.dot, self.since_ms])
+        identity = json.dumps([self.origin, self.room, self.channel, self.human, self.dot,
+                               self.since_ms, self.service_users])
         return hashlib.sha256(identity.encode()).hexdigest()
 
     def send(self, kind, transaction_id, content):
@@ -114,6 +118,7 @@ def configured_binding(installation):
             raise ValueError("Owner mismatch")
         channel, room, human, dot, token = (entry[key] for key in ("channel", "room", "human", "dot", "token"))
         since_ms = entry["since_ms"]
+        services = entry.get("service_users", [])
         if (not all(isinstance(value, str) and value and len(value) <= 1024 and value.isprintable()
                     and not any(character.isspace() for character in value)
                     for value in (channel, room, human, dot, token))
@@ -122,7 +127,13 @@ def configured_binding(installation):
             raise ValueError("Invalid Dot room binding")
         if str(UUID(channel)) != channel:
             raise ValueError("Invalid DM identifier")
-        return Binding(origin, channel, room, human, dot, since_ms, token)
+        if (not isinstance(services, list) or len(services) > 2 or
+                any(not isinstance(service, str) or not service.startswith("@") or
+                    len(service) > 255 or not service.isprintable() or
+                    any(character.isspace() for character in service) or service in {human, dot}
+                    for service in services) or len(services) != len(set(services))):
+            raise ValueError("Invalid bridge service identities")
+        return Binding(origin, channel, room, human, dot, since_ms, token, tuple(sorted(services)))
     except (KeyError, TypeError, ValueError, OSError):
         raise BridgeUnavailable() from None
 
