@@ -4,7 +4,10 @@ import copy
 import importlib
 import inspect
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -136,6 +139,30 @@ class ContentServiceCapabilityTests(unittest.TestCase):
             for candidate in [payload, {"authorsData":json.dumps(payload["authors"])}]:
                 request=self.factory.put("/",json.dumps(candidate),content_type="application/json")
                 self.assertIsNone(self.middleware.process_view(request,view,(),{}))
+
+    def test_environment_controls_configured_worker_generation(self):
+        # Load the real deployment settings in a fresh interpreter for each case.
+        base_env = {
+            "PATH": os.defpath,
+            "PYTHON_DOTENV_DISABLED": "1",
+            "DJANGO_SETTINGS_MODULE": "mlai.settings",
+            "APP_ENV": "local",
+            "DEBUG": "true",
+            "SECRET_KEY": "synthetic-contract-key",
+            "CONTENT_FACTORY_URL": "http://worker.invalid",
+            "CONTENT_FACTORY_API_KEY": "fixture-service-key",
+        }
+        for value, writable in [(None, True), ("false", True), ("true", False)]:
+            with self.subTest(value=value):
+                env = base_env.copy()
+                if value is not None:
+                    env["CONTENT_FACTORY_READ_ONLY"] = value
+                result = subprocess.run(
+                    [sys.executable, "-c",
+                     "from content_factory.service_capabilities import writable; print(writable())"],
+                    cwd=ROOT, env=env, capture_output=True, text=True, check=True,
+                )
+                self.assertEqual(result.stdout.strip(), str(writable))
 
     @override_settings(CONTENT_FACTORY_URL="http://worker.invalid", CONTENT_FACTORY_API_KEY="fixture-service-key", CONTENT_FACTORY_READ_ONLY=False)
     def test_default_configured_behavior_unchanged(self):

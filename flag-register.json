@@ -1254,7 +1254,7 @@
     },
     {
       "name": "CONTENT_FACTORY_READ_ONLY",
-      "default": "(unset)",
+      "default": "false",
       "owner": "platform",
       "expiry": "permanent",
       "reason": "Selects saved-content access for a backend connected to a read-only Content Factory instance."

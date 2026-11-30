@@ -275,7 +275,7 @@ INSTALLED_APPS = [
     "system_email",
 ]
 
-CONTENT_FACTORY_READ_ONLY = False  # Explicit optional saved-content service mode.
+CONTENT_FACTORY_READ_ONLY = _env_is_true("CONTENT_FACTORY_READ_ONLY", False)
 
 MIDDLEWARE = [
     "content_factory.service_capability_middleware.ContentServiceCapabilityMiddleware",
