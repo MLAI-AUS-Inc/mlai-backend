@@ -18,8 +18,8 @@ from .website_operations import validate_operation
 
 LINEAGE = "hosted_setup_lineage_v1"
 REVISION = "hosted_setup_revision_v1"
-REVISION_HASHES = ("candidate_sha256", "verifier_receipt_sha256", "capture_sha256", "preview_revision",
-                   "parent_visual_revision")
+REVISION_HASHES = ("candidate_sha256", "verified_candidate_sha256", "verifier_receipt_sha256",
+                   "capture_sha256", "preview_revision", "parent_visual_revision")
 READY = "hosted_setup_publication_v1"
 WAITING = "waiting_for_checks"
 _publish_intent = ContextVar("hosted_setup_publish_intent", default=None)
@@ -111,7 +111,24 @@ def _initial_receipt(site, run, *, observed_merge=False):
         proof = _verified(claim.get("proof"), scope, original)
         if proof["verifier_receipt_sha256"] != marker.get("verifier_receipt_sha256"):
             return {}
-        return proof
+        from .website_model_led_setup import ladder_for
+        from .website_setup_preview import DIGEST
+        result = mapping(run.result)
+        setup = mapping(result.get("article_system_setup"))
+        emitted = [details.get("verifier_receipt_sha256") for details in (result, setup)
+                   if "verifier_receipt_sha256" in details]
+        candidate = mapping(ladder_for(result).get("result_proof")).get("candidate_sha256")
+        declared = [details.get("hosted_setup_verified_candidate_sha256") for details in (result, setup)
+                    if "hosted_setup_verified_candidate_sha256" in details]
+        # Earlier verified-recovery status omitted the explicit overlay digest.
+        # That authenticated branch ledger is authoritative only for the exact
+        # Backend-reserved child and original receipt checked above.
+        if (setup.get("source_setup_run_id") != marker.get("original_run_id")
+                or not isinstance(candidate, str) or not DIGEST.fullmatch(candidate)
+                or any(digest != proof["verifier_receipt_sha256"] for digest in emitted)
+                or any(digest != candidate for digest in declared)):
+            return {}
+        return {**proof, "verified_candidate_sha256": candidate}
     except WebsiteAuthorityError:
         return {}
 
@@ -154,7 +171,7 @@ def receipt(site, run, *, merged=False):
                 or not has_editor_assets(preview) or preview.get("revision") != proof.get("preview_revision")
                 or preview.get("source_sha") != proof.get("source_sha")
                 or candidate_head(result) != proof.get("candidate_commit_sha")
-                or parsed.get("candidate_sha256") != proof.get("candidate_sha256")):
+                or parsed.get("candidate_sha256") != proof.get("verified_candidate_sha256")):
             return {}
         latest_proof = latest_proof or proof
         run = parent
@@ -218,7 +235,7 @@ def approved_pull(site, run, revision=None):
     number = _pull_request_number_from_run(run)
     if (not proof or not has_editor_assets(preview) or (revision is not None and revision != preview.get("revision"))
             or not head_branch or head_branch == site.branch or type(number) is not int or number < 1
-            or proof["candidate_sha256"] != mapping(ladder.get("result_proof")).get("candidate_sha256")
+            or proof["verified_candidate_sha256"] != mapping(ladder.get("result_proof")).get("candidate_sha256")
             or reviewed_base(run, head, site) != proof["source_sha"]
             or preview.get("source_sha") != proof["source_sha"]):
         return None

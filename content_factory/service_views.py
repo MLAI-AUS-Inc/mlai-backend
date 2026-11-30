@@ -2811,6 +2811,8 @@ def _article_system_setup_common_callback_fields(*, data: dict, setup_payload: d
         "previewRuntimeUnsupported",
         "preview_unsupported_reason",
         "previewUnsupportedReason",
+        "verifier_receipt_sha256",
+        "hosted_setup_verified_candidate_sha256",
         "output_excerpt",
     ):
         value = data.get(key)

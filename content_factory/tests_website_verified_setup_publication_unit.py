@@ -103,7 +103,7 @@ class HostedSetupPublicationTests(SimpleTestCase):
         evidence = {**lineage[publication.LINEAGE], "source_sha": self.approved.base,
             "parent_candidate_sha": "d" * 40, "parent_visual_revision": "e" * 64,
             "parent_draft_revision": "original-draft-revision", "candidate_sha256": "a" * 64,
-            "verifier_receipt_sha256": "b" * 64, "capture_sha256": "d" * 64,
+            "verified_candidate_sha256": "f" * 64, "verifier_receipt_sha256": "b" * 64, "capture_sha256": "d" * 64,
             "candidate_commit_sha": self.approved.head, "preview_revision": self.approved.revision}
         markers = publication.descendant_markers(self.run, "new-child", binding, {publication.REVISION: evidence})
         child = SimpleNamespace(workflow="article_system_setup", run_request=markers)
@@ -165,3 +165,27 @@ class HostedSetupPublicationTests(SimpleTestCase):
                 self.site, prior, {**deployment, "setup_run_id": "unrelated-run"}))
             self.assertFalse(article._registered_recovery(
                 self.site, prior, {**deployment, "source_sha": "d" * 40}))
+
+    def test_initial_recovery_keeps_distinct_candidate_digests_and_refuses_mismatched_echo(self):
+        from unittest.mock import Mock
+
+        marker = {"run_id": self.run.run_id, "original_run_id": "original-expired",
+                  "verifier_receipt_sha256": "b" * 64}
+        proof = {"candidate_sha256": "a" * 64, "verifier_receipt_sha256": marker["verifier_receipt_sha256"]}
+        self.run.run_request = {**contract_for(self.site), publication.CHILD: marker,
+                                "source_setup_run_id": marker["original_run_id"]}
+        self.run.result = {"setup_ladder": {"tier": "agentic", "result_proof": {"candidate_sha256": "c" * 64}},
+                           "article_system_setup": {"source_setup_run_id": marker["original_run_id"]}}
+        operation = SimpleNamespace(action="workflow", payload={publication.CHILD: marker,
+            "run_id": self.run.run_id, "workflow": self.run.workflow, "configuration_revision": self.site.configuration_version})
+        claim = {"child": marker, "state": "review", "configuration_revision": self.site.configuration_version}
+        self.site.operations = Mock()
+        self.site.operations.filter.return_value.first.return_value = SimpleNamespace(receipt={publication.CLAIM: claim})
+        with patch.object(publication, "validate_operation", return_value=operation),              patch.object(publication, "_snapshot", return_value=(None, None, None)),              patch.object(publication, "_verified", return_value=proof):
+            self.assertEqual(publication.receipt(self.site, self.run),
+                             {**proof, "verified_candidate_sha256": "c" * 64})
+            self.run.result["hosted_setup_verified_candidate_sha256"] = "f" * 64
+            self.assertEqual(publication.receipt(self.site, self.run), {})
+            self.run.result["hosted_setup_verified_candidate_sha256"] = "c" * 64
+            self.run.result["verifier_receipt_sha256"] = "f" * 64
+            self.assertEqual(publication.receipt(self.site, self.run), {})

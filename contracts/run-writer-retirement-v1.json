@@ -7472,7 +7472,7 @@
     {
       "path": "content_factory/website_verified_setup_publication.py",
       "function": "receipt",
-      "function_sha256": "af8191681f14f290f1b5d450266fb02068f3b42f102333f431b0f19ee7c2dab8",
+      "function_sha256": "15f39fe331bf3e3390e34ee5c87aa3206594548323b19916eb361f774a33e621",
       "reason": "Exact child-local hosted proof must bind accepted same-generation lineage back to its retained recovery before the proof enables publication.",
       "test_refs": [
         "content_factory/tests_website_verified_setup_publication_unit.py"
@@ -7501,6 +7501,15 @@
       "function": "protection_decision",
       "function_sha256": "32e37c1b0d689201cb2cf71cde43d5cbc7a3ce524f3f1be36650aab31936af1b",
       "reason": "The current GitHub protection for the exact head and base must say the pull is clean before Chat can request merge.",
+      "test_refs": [
+        "content_factory/tests_website_verified_setup_publication_unit.py"
+      ]
+    },
+    {
+      "path": "content_factory/website_verified_setup_publication.py",
+      "function": "_initial_receipt",
+      "function_sha256": "70c92dd7564e333d1698ae34b87564d7c6dad4593fef92141c1248c93c4bd7b4",
+      "reason": "Bind the current backend-reserved child to the original authenticated verifier receipt, and distinguish the canonical verified overlay digest from the enclosing hosted job identity.",
       "test_refs": [
         "content_factory/tests_website_verified_setup_publication_unit.py"
       ]
