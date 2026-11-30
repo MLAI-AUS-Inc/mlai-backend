@@ -243,6 +243,7 @@ class ContributionProfilePublicationTests(TestCase):
         self.assertEqual(profile["rank"]["level"], 181)
         self.assertEqual(profile["contribution_roo"], "18599")
         self.assertEqual(profile["badges"][0]["evidence_url"], "https://luma.com/example")
+        self.assertEqual(profile["badges"][0]["public_prevalence"], 0.5)
         self.assertNotIn("evidence_ref", profile["badges"][0])
         self.assertNotIn("contributions", self.profiles(include=False).data["profiles"][self.key])
         self.assertIn(self.profiles(authenticate=False).status_code, (401, 403))

@@ -470,6 +470,13 @@ Each awarded badge includes `earn_count` (positive integer or null),
 `event.series` may include `months` and `events_led`. An existing patch with
 unverified repeat history has a null count and an empty progress object.
 
+`public_prevalence`, when present, is the fraction from 0 to 1 of other active
+MLAI Chat members who show that badge. It excludes the signed-in viewer and
+counts each account with a current, publicly resolvable verified Chat device
+once. Only visible grants in the current community count. Repeat earns, tiers,
+revoked grants and hidden awards do not affect the fraction. The field is
+omitted when there are no eligible other members.
+
 For count publication, provide the reviewed file and its independently approved
 SHA-256 digest to `manage.py import_volunteer_badge_counts <manifest> --sha256
 <digest> --reviewer-id <account>`. The preview validates the exact existing
