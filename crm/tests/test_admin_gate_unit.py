@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from unittest.mock import patch
 
 from django.test import SimpleTestCase, override_settings
-from django.urls import URLPattern, URLResolver, resolve
+from django.urls import resolve
 from rest_framework.response import Response
 from rest_framework.test import APIRequestFactory, force_authenticate
 
@@ -21,20 +21,12 @@ from crm.models import Blast, CrmAuditEvent, Segment
 from crm.queries import delivery_rate
 from roo.permissions import is_mlai_admin_user, mlai_admin_role
 
+from .api_fixtures import crm_view_routes
+
 NOW = datetime(2026, 10, 25, 1, 0, tzinfo=timezone.utc)
 ADMIN_ACCESS_PATH = "/api/v1/community-chat/admin/access/"
 # The only Admin views a non-admin may reach; both reveal nothing to them.
 OPEN_VIEWS = {views.AccessView, AdminAccessView}
-
-
-def view_classes(patterns):
-    """Every class-based view under ``patterns``, includes followed."""
-
-    for pattern in patterns:
-        if isinstance(pattern, URLResolver):
-            yield from view_classes(pattern.url_patterns)
-        elif isinstance(pattern, URLPattern):
-            yield pattern.pattern, getattr(pattern.callback, "view_class", None)
 
 
 def admin_gate(is_admin=True, *, verified=True):
@@ -59,8 +51,8 @@ class RouteAuditTests(SimpleTestCase):
 
     def test_every_crm_route_subclasses_the_admin_view_and_is_admin_only(self):
         seen = set()
-        for pattern, view in view_classes(crm_urls.urlpatterns):
-            with self.subTest(route=str(pattern)):
+        for path, view in crm_view_routes(crm_urls.urlpatterns):
+            with self.subTest(route=path):
                 self.assertIsNotNone(view, "CRM routes must be class-based MlaiAdminView views")
                 self.assertTrue(issubclass(view, MlaiAdminView), view)
                 seen.add(view)
@@ -68,6 +60,13 @@ class RouteAuditTests(SimpleTestCase):
                     self.assertIs(view.admin_only, True, view)
         self.assertIn(views.AccessView, seen)
         self.assertGreater(len(seen), 20)
+
+    def test_nested_studio_routes_keep_their_prefix_and_parameters(self):
+        routes = dict(crm_view_routes(crm_urls.urlpatterns))
+        path = "studio/deals/<uuid:deal_id>/email/send/"
+        self.assertIn(path, routes)
+        url = f"/api/v1/community-chat/crm/studio/deals/{uuid.uuid4()}/email/send/"
+        self.assertIs(resolve(url).func.view_class, routes[path])
 
     def test_admin_access_is_mounted_beside_the_crm_routes(self):
         view = resolve(ADMIN_ACCESS_PATH).func.view_class
