@@ -24,6 +24,9 @@ VIEWPORTS = ("desktop", "mobile")
 
 
 def required(run):
+    from .staff_verified_setup_recovery import CHILD
+    if _setup_run(run) and CHILD in mapping(getattr(run, "run_request", None)):
+        return True
     if getattr(settings, "ARTICLES_SETUP_VISUAL_PREVIEW_REQUIRED", False) is not True or not _setup_run(run):
         return False
     configured = str(getattr(settings, "ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS", "") or "").strip()
@@ -275,8 +278,9 @@ def _visible_for_approval(run, preview, site):
 
 def approval_effect(run, site):
     from .website_nested_review import scope_for
+    from .staff_verified_setup_recovery import CHILD
 
-    if run.workflow == "article_system_setup" and scope_for(site):
+    if run.workflow == "article_system_setup" and (CHILD in mapping(getattr(run, "run_request", None)) or scope_for(site)):
         return "draft_pr"
     return "publish_workflow"
 
