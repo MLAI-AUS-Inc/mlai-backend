@@ -207,6 +207,35 @@ class VibeMarketingAutofillTests(TestCase):
         )
         self.client.force_authenticate(user=self.user)
 
+    def _content_admission_state(self):
+        """Snapshot claims/accounting before a refused request, after fixture setup."""
+        from content_factory.dispatch_models import ContentFactoryDispatchOutbox
+        return {
+            "runs": list(ContentFactoryRun.objects.order_by("pk").values()),
+            "dispatches": list(ContentFactoryDispatchOutbox.objects.order_by("pk").values()),
+            "ledger": list(Ledger.objects.order_by("pk").values()),
+            "balances": list(PointsAccount.objects.order_by("pk").values()),
+            "keywords": list(ResearchedKeyword.objects.order_by("pk").values()),
+            "config": list(OrganizationContentConfig.objects.order_by("pk").values()),
+            "companies": list(VibeRaisingCompany.objects.order_by("pk").values()),
+            "profiles": list(VibeRaisingProfile.objects.order_by("pk").values()),
+        }
+
+    def _assert_unconfigured_refusal(self, response, before):
+        # Middleware returns JsonResponse; assert its real wire contract rather
+        # than assuming DRF Response.data or creating a blocked placeholder run.
+        self.assertEqual(response.status_code, 503)
+        payload = response.json()
+        self.assertEqual(payload["code"], "content_service_unavailable")
+        self.assertEqual(payload["reasonCode"], "content_service_unavailable")
+        self.assertIs(payload["retryable"], False)
+        self.assertIs(payload["contentService"]["readOnly"], False)
+        self.assertIs(payload["contentService"]["savedContentRead"], False)
+        for capability in ("generation", "research", "preview", "publication"):
+            self.assertIs(payload["contentService"][capability], False)
+        self.assertEqual(response["Cache-Control"], "private, no-store")
+        self.assertEqual(self._content_admission_state(), before)
+
     def _connected_website_fixture(self, *, verified=False, run=None):
         """Supply the real prior consent/proofs required by downstream tests."""
         config, _ = OrganizationContentConfig.objects.get_or_create(organization=self.organization)
@@ -667,44 +696,36 @@ class VibeMarketingAutofillTests(TestCase):
         self.assertEqual(observed["params"]["searchString"], "94807394137")
         self.assertEqual(response.data["suggestions"][0]["abn"], "94 807 394 137")
 
+    @override_settings(CONTENT_FACTORY_URL="http://content-factory.invalid",
+                       CONTENT_FACTORY_API_KEY="synthetic-autofill-test-key", CONTENT_FACTORY_READ_ONLY=False)
     def test_autofill_rejects_personal_linkedin_profile_url(self):
-        response = self.client.post(
-            "/api/v1/vibe-marketing/autofill/",
-            {
-                "companyName": "Acme",
-                "domain": "acme.com",
-                "companyLinkedInUrl": "https://www.linkedin.com/in/founder",
-            },
-            format="json",
-        )
+        with patch("content_factory.vibe_marketing_views.http_client.post") as post:
+            response = self.client.post(
+                "/api/v1/vibe-marketing/autofill/",
+                {
+                    "companyName": "Acme",
+                    "domain": "acme.com",
+                    "companyLinkedInUrl": "https://www.linkedin.com/in/founder",
+                },
+                format="json",
+            )
 
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.data["field"], "companyLinkedInUrl")
+        post.assert_not_called()
 
-    @override_settings(CONTENT_FACTORY_URL="", CONTENT_FACTORY_API_KEY="", IS_LOCAL_ENV=True)
-    def test_autofill_returns_blocked_run_when_research_worker_is_unconfigured(self):
-        response = self.client.post(
-            "/api/v1/vibe-marketing/autofill/",
-            {
-                "companyName": "Acme",
-                "domain": "acme.com",
-            },
-            format="json",
-        )
-
-        self.assertEqual(response.status_code, 202, response.data)
-        self.assertEqual(response.data["status"], ContentFactoryRunStatus.BLOCKED)
-        self.assertEqual(
-            response.data["error"],
-            "AI fill is unavailable. Check the Content Factory backend and try again.",
-        )
-
-        run = ContentFactoryRun.objects.get(run_id=response.data["run_id"])
-        self.assertEqual(run.workflow, "startup_autofill")
-        self.assertEqual(run.status, ContentFactoryRunStatus.BLOCKED)
-        self.assertEqual(run.error, response.data["error"])
-        self.assertEqual(run.result["error"], response.data["error"])
-        self.assertIn("technical_error", run.result["diagnostics"])
+    @override_settings(CONTENT_FACTORY_URL="", CONTENT_FACTORY_API_KEY="", IS_LOCAL_ENV=True,
+                       CONTENT_FACTORY_READ_ONLY=False)
+    def test_autofill_refuses_unconfigured_worker_before_creating_any_run(self):
+        before = self._content_admission_state()
+        with patch("content_factory.vibe_marketing_views.http_client.post") as post:
+            response = self.client.post(
+                "/api/v1/vibe-marketing/autofill/",
+                {"companyName": "Acme", "domain": "acme.com"},
+                format="json",
+            )
+        self._assert_unconfigured_refusal(response, before)
+        post.assert_not_called()
 
     @override_settings(CONTENT_FACTORY_URL="https://content-factory.test", CONTENT_FACTORY_API_KEY="secret-key", IS_LOCAL_ENV=False)
     def test_autofill_run_polling_syncs_result_and_steps(self):
@@ -3019,8 +3040,9 @@ class VibeMarketingAutofillTests(TestCase):
         self.user.points_account.refresh_from_db()
         self.assertEqual(self.user.points_account.balance, 20)
 
-    @override_settings(CONTENT_FACTORY_URL="", CONTENT_FACTORY_API_KEY="", IS_LOCAL_ENV=True)
-    def test_article_start_reserves_durable_delivery_when_worker_is_unconfigured(self):
+    @override_settings(CONTENT_FACTORY_URL="", CONTENT_FACTORY_API_KEY="", IS_LOCAL_ENV=True,
+                       CONTENT_FACTORY_READ_ONLY=False)
+    def test_article_start_refuses_unconfigured_worker_before_claim_or_billing(self):
         organization, _created = Organization.objects.get_or_create(domain="acme.com", defaults={"name": "Acme"})
         self.company.organization = organization
         self.company.save(update_fields=["organization", "updated_at"])
@@ -3030,6 +3052,7 @@ class VibeMarketingAutofillTests(TestCase):
         config.save(update_fields=["github_repo", "baseline_skipped_at", "updated_at"])
 
         self._connected_website_fixture(verified=True)
+        before = self._content_admission_state()
         with patch("content_factory.vibe_marketing_views.http_client.post") as post:
             response = self.client.post(
                 "/api/v1/vibe-marketing/article/",
@@ -3037,23 +3060,8 @@ class VibeMarketingAutofillTests(TestCase):
                 format="json",
             )
 
-        self.assertEqual(response.status_code, 202, response.data)
-        self.assertEqual(response.data["status"], ContentFactoryRunStatus.QUEUED)
+        self._assert_unconfigured_refusal(response, before)
         post.assert_not_called()
-        run = ContentFactoryRun.objects.get(run_id=response.data["run_id"])
-        self.assertEqual(run.status, ContentFactoryRunStatus.QUEUED)
-        from content_factory.dispatch_models import ContentFactoryDispatchOutbox
-        outbox = ContentFactoryDispatchOutbox.objects.get(client_request_id=run.run_id)
-        self.assertEqual(outbox.state, "pending")
-        self.assertEqual(outbox.attempts, 0)
-        self.assertTrue(run.run_request["dispatch_pending_resolution"])
-        self.assertTrue(
-            ResearchedKeyword.objects.filter(
-                organization=organization,
-                keyword_normalized="founder workflow automation",
-                status=KeywordStatus.IN_PROGRESS,
-            ).exists()
-        )
 
     @override_settings(CONTENT_FACTORY_URL="https://content-factory.test", CONTENT_FACTORY_API_KEY="secret-key", IS_LOCAL_ENV=False)
     def test_article_start_marks_keyword_in_progress_after_successful_content_factory_dispatch(self):
@@ -3400,6 +3408,8 @@ class VibeMarketingAutofillTests(TestCase):
         self.assertIn("No verified Search Console property", result["traffic"]["message"])
         self.assertIn("No verified Search Console property", result["traffic"]["googleSearchConsole"]["message"])
 
+    @override_settings(CONTENT_FACTORY_URL="http://content-factory.invalid",
+                       CONTENT_FACTORY_API_KEY="synthetic-autofill-test-key", CONTENT_FACTORY_READ_ONLY=False)
     def test_baseline_google_refresh_merges_search_console_metrics_into_snapshot(self):
         organization, _created = Organization.objects.get_or_create(domain="acme.com", defaults={"name": "Acme"})
         self.company.organization = organization
@@ -3932,7 +3942,8 @@ class VibeMarketingAutofillTests(TestCase):
         config = OrganizationContentConfig.objects.get(organization=organization)
         self.assertNotIn("pending_article_system_setup", config.article_system or {})
 
-    @override_settings(CONTENT_FACTORY_URL="", CONTENT_FACTORY_API_KEY="", IS_LOCAL_ENV=True)
+    @override_settings(CONTENT_FACTORY_URL="", CONTENT_FACTORY_API_KEY="", IS_LOCAL_ENV=True,
+                       CONTENT_FACTORY_READ_ONLY=False)
     def test_article_system_setup_requires_content_factory_remote(self):
         organization, _created = Organization.objects.get_or_create(domain="acme.com", defaults={"name": "Acme"})
         self.company.organization = organization
@@ -3943,28 +3954,19 @@ class VibeMarketingAutofillTests(TestCase):
         )
 
         self._connected_website_fixture(verified=False)
-        response = self.client.post(
-            "/api/v1/vibe-marketing/article-system-setup/",
-            {
-                "githubRepo": "acme/site",
-                "articleSurfaceMode": "existing",
-                "articleSurfaceUrl": "https://www.acme.com/articles",
-            },
-            format="json",
-        )
-
-        self.assertEqual(response.status_code, 503)
-        self.assertEqual(response.data["status"], ContentFactoryRunStatus.BLOCKED)
-        self.assertNotIn("setupRunId", response.data)
-        run = ContentFactoryRun.objects.get(workflow="article_system_setup", domain="acme.com")
-        self.assertEqual(run.status, ContentFactoryRunStatus.BLOCKED)
-        self.assertTrue(run.result["content_factory_dispatch_blocked"])
-        self.assertNotIn("setup_run_id", run.result)
-        config = OrganizationContentConfig.objects.get(organization=organization)
-        pending = config.article_system["pending_article_system_setup"]
-        self.assertEqual(pending["routePath"], "/articles")
-        self.assertEqual(pending["setupRunId"], run.run_id)
-        self.assertEqual(pending["setupStatus"], "blocked")
+        before = self._content_admission_state()
+        with patch("content_factory.vibe_marketing_views.http_client.post") as post:
+            response = self.client.post(
+                "/api/v1/vibe-marketing/article-system-setup/",
+                {
+                    "githubRepo": "acme/site",
+                    "articleSurfaceMode": "existing",
+                    "articleSurfaceUrl": "https://www.acme.com/articles",
+                },
+                format="json",
+            )
+        self._assert_unconfigured_refusal(response, before)
+        post.assert_not_called()
 
     @override_settings(CONTENT_FACTORY_URL="https://content-factory.test", CONTENT_FACTORY_API_KEY="secret-key", IS_LOCAL_ENV=False)
     def test_article_system_setup_records_confirmed_content_factory_run(self):
