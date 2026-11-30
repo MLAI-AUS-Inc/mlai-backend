@@ -1,12 +1,10 @@
 """Review scopes for enrolled sites with a website inside a shared repository."""
 
-from types import SimpleNamespace
-
 from django.conf import settings
 
 from .activation import mapping
 from .website_contract import SHA_PATTERN, WebsiteAuthorityError
-from .website_setup_preview import required
+from .website_setup_preview import explicitly_enrolled
 
 
 # Identity is verified separately from selecting a site for the visual rollout.
@@ -17,17 +15,11 @@ _REVIEW_SITES = {
 }
 
 
-def _review_enrolled(domain):
-    configured = str(getattr(settings, "ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS", "") or "")
-    domains = {item.strip().lower().rstrip(".") for item in configured.split(",")}
-    return domain in domains and required(SimpleNamespace(domain=domain, workflow="article_system_setup"))
-
-
 def setup_public_origin(connection):
     """Bind the Studio redirect to its enrolled source for setup rendering."""
     if getattr(connection, "state", None) != "connected" or connection.organization.domain != "studionarrm.com":
         return {}
-    if (not _review_enrolled(connection.organization.domain)
+    if (not explicitly_enrolled(connection.organization.domain)
             or connection.repository_id != 1425348659
             or connection.github_repo.casefold() != "pranavugore/studionarrm"
             or connection.branch != "main" or connection.app_root != ""):
@@ -41,7 +33,7 @@ def scope_for(connection):
         return {}
     domain = connection.organization.domain
     configured = _REVIEW_SITES.get(domain)
-    if not configured or not _review_enrolled(domain):
+    if not configured or not explicitly_enrolled(domain):
         return {}
     selected = (connection.repository_id, connection.github_repo.casefold(), connection.branch, connection.app_root)
     if selected != configured[:4]:
