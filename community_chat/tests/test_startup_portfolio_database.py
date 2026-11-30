@@ -11,6 +11,7 @@ from community_chat.account_sessions import issue_account_session
 from community_chat.models import CommunityChatDevice, CommunityChatEmailCodeChallenge
 from content_factory.models import OrganizationContentConfig
 from founder_tools.models import VibeRaisingCompany, VibeRaisingProfile
+from founder_tools.portfolio import local_day
 from founder_tools.portfolio_models import PortfolioInteraction
 from organizations.models import Organization
 from startup_updates.models import MonthlyUpdateDraft
@@ -57,7 +58,7 @@ class StartupPortfolioTests(TestCase):
         )
         self.unmapped = Organization.objects.create(name="Orphan", domain="orphan.example.test")
         self.pulse = MonthlyUpdateDraft.objects.create(
-            organization=self.org, month=now.date().replace(day=1), first_published_at=now,
+            organization=self.org, month=local_day(now).replace(day=1), first_published_at=now,
             published_at=now, status="ready",
         )
 
