@@ -340,9 +340,6 @@ def editor_approval_error(run, preview, data):
         return None
     if not isinstance(data.get("reviewed_revision"), str) or not data["reviewed_revision"]:
         return Response({"detail": "Open the current directory editor before approving this setup."}, status=409)
-    comment_error = check_approval_comments(run, data)
-    if comment_error is not None:
-        return comment_error
     current = remote_review(run)
     if isinstance(current, Response):
         return current
@@ -351,7 +348,7 @@ def editor_approval_error(run, preview, data):
             or current.get("pendingUpdate") or current.get("revisionRunId")
             or current.get("latestRunId")):
         return Response({"detail": "The directory changed. Review its latest preview before approving."}, status=409)
-    return None
+    return check_approval_comments(run, data, snapshot=current)
 
 
 def merge_allowed(run, *, approval=None):

@@ -310,7 +310,7 @@ class DispatchObservationTests(SimpleTestCase):
         from roo.services import PointsService
         user = get_user_model()(pk=4, is_active=True)
         organization = SimpleNamespace(pk=7, domain="fixture.test")
-        op = SimpleNamespace(pk="operation", state="running", updated_at=timezone.now(), receipt={},
+        op = SimpleNamespace(pk="operation", action="workflow", state="running", updated_at=timezone.now(), receipt={},
             payload={"client_request_id": "saved-key"},
             connection=SimpleNamespace(organization_id=7, organization=organization), save=Mock())
         spend = SimpleNamespace(id=20, user=user, delta_microroo=-6_000_000, created_by_slack_id="mlai_user:4")
