@@ -130,9 +130,15 @@ def verify_callback(subscription_id, url, secret, *, transport=post_webhook, now
 def native_mentions_allowed(grant):
     """A native Dot grant exposes only installation-bound mention events."""
     installation = grant.installation
-    return bool(getattr(settings, "AGENT_RUNTIME_NATIVE_ENABLED", False)
-                and getattr(installation, "app_id", "") == "openai-dot"
-                and getattr(installation, "community_id", ""))
+    if not (getattr(settings, "AGENT_RUNTIME_NATIVE_ENABLED", False)
+            and getattr(installation, "app_id", "") == "openai-dot"
+            and getattr(installation, "community_id", "")):
+        return False
+    from . import dot_matrix
+    try:
+        return dot_matrix.configured_binding(installation) is None
+    except dot_matrix.BridgeUnavailable:
+        return False
 
 
 def _mention_arguments(grant, arguments):
@@ -443,6 +449,14 @@ def _dispatch_one(subscription_id, now, *, transport=post_webhook):
         # grant on the next tick; never advance its cursor under the old one.
         if not subscription.is_active or subscription.grant_id != grant.pk:
             return 0
+        if MENTION_EVENT in subscription.event_types:
+            from . import dot_matrix
+            try:
+                if dot_matrix.configured_binding(grant.installation):
+                    stop_delivery(subscription, "native_connection_replaced", grant=grant, now=now)
+                    return 0
+            except dot_matrix.BridgeUnavailable:
+                return 0
         delivery = dict(subscription.delivery)
         durable = durable_watch(grant, subscription)
         if durable:

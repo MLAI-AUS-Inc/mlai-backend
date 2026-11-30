@@ -689,6 +689,14 @@ def sources_available(owner, resource, public_key):
 
 
 def installation_payload(installation, *, now=None):
+    from . import dot_matrix
+    matrix_binding = None
+    if installation.state in {"active", "paused"} and installation.is_active:
+        try:
+            matrix_binding = dot_matrix.configured_binding(installation)
+        except dot_matrix.BridgeUnavailable:
+            # A malformed bridge config must not break Apps & agents for other users.
+            pass
     from . import community as shared
     if installation.app_id == shared.APP_ID:
         return shared.installation_payload(installation, now=now)
@@ -698,7 +706,7 @@ def installation_payload(installation, *, now=None):
     grant = installation.grants.filter(revoked_at__isnull=True, expires_at__gt=now).order_by("-created_at").first()
     from django.utils.dateparse import parse_datetime
     subscriptions = AgentSubscription.objects.filter(grant=grant, generation=grant.generation,
-        is_active=True, event_types=["agent.mentioned"], delivery__mode="webhook") if grant else []
+        is_active=True, event_types=["agent.mentioned"], delivery__mode="webhook") if grant and not matrix_binding else []
     from .event_webhooks import lease_live
     live_bindings = [row for row in subscriptions if lease_live(row.delivery, now)]
     from .policy import AgentPermissionDenied
@@ -752,12 +760,15 @@ def installation_payload(installation, *, now=None):
     from . import personal_context
     personal_capability = ({"personal_context_mode": personal_context.MODE}
         if personal_context.enabled() and installation.app_id == "openai-dot" and installation.state == "active"
-        and installation.is_active and installation.owner.is_active and grant and authorized and status != "unavailable" else {})
+        and installation.is_active and installation.owner.is_active and grant
+        and (matrix_binding or (authorized and status != "unavailable")) else {})
     renewal = renewal_state(installation, latest_grant(installation), now=now)
     if renewal["lapsed"] and status in {"active", "ready", "needs_setup", "waiting_for_subscription", "delivery_problem", "limit_reached"}:
         status = "lapsed"
     if renewal["renewable"]:
         diagnostics["delivery"]["needs"] = diagnostics["delivery"].get("needs") or "renew"
+    if matrix_binding and installation.state == "active":
+        status = "ready"
     return {"installation_id": str(installation.pk), "app_id": installation.app_id, "name": installation.name,
         "consent_version": original.consent_version if original else None,
         "renewable": renewal["renewable"], "renew_by": renewal["renew_by"],
@@ -771,7 +782,9 @@ def installation_payload(installation, *, now=None):
         "error_code": installation.native_cursor.get("error_code", ""),
         "setup_url": setup_url(), "instructions": SETUP_INSTRUCTIONS, "setup_prompt": setup_prompt(),
         "wake_prompt": WAKE_PROMPT, "schedule_prompt": SCHEDULE_PROMPT,
-        "picture": current_picture(installation), **diagnostics,
+        "picture": current_picture(installation),
+        **({"native_dm_channel_id": matrix_binding.channel} if matrix_binding else {}),
+        **diagnostics,
         **personal_capability}
 
 

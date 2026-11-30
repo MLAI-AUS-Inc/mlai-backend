@@ -64,6 +64,57 @@ through either operation automatically. See the [private DM integration
 plan](../plans/personal-dot-shared-conversations.md#native-messaging-and-approvals)
 for the separate native-room transport and its acceptance checks.
 
+## Direct Dot DM pilot
+
+The pilot uses the Matrix room created by the [upstream ChatGPT Dots
+bridge](https://github.com/beeper/chatgpt-dots/blob/61b82f6f5267e0b24439d3e10270e8ff93f836e0/docs/architecture.md).
+The owner signs into ChatGPT through that bridge. The backend uses a Matrix
+user token for the dedicated bridge account. The ChatGPT credential lives in
+the bridge runtime.
+
+Set `AGENT_RUNTIME_DOT_MATRIX_ORIGIN` to the private homeserver's HTTPS origin
+and `AGENT_RUNTIME_DOT_MATRIX_BINDINGS_FILE` to an operator-managed secret file
+inside the backend and agent scheduler. The file is a JSON object keyed by
+MLAI installation UUID. Each entry has these fields.
+
+| Field | Meaning |
+| --- | --- |
+| `owner_id` | The MLAI owner who consented to link the Dot |
+| `channel` | The owner's exact MLAI one-to-one DM UUID |
+| `room` | The Matrix room that the bridge verified with ChatGPT |
+| `human` | The Matrix user ID representing the signed-in owner |
+| `dot` | The ghost user ID representing the same native Dot |
+| `since_ms` | Unix timestamp in milliseconds marking the start of sync |
+| `token` | The dedicated Matrix user's access token |
+
+Use an invite-only room on a dedicated private, TLS-protected homeserver
+under the same operator's control. This initial HTTP client requires an
+unencrypted room at the Matrix layer and rejects rooms with Matrix encryption
+enabled. The homeserver and bridge operators can access native DM content.
+Protect the secret file, storage and backups and explain this access before
+the owner links. Disconnect removes the MLAI access path. The operator must
+also remove the binding and end the bridge sessions when the owner unlinks.
+Keep the file outside the checkout and mount it read-only in the web
+containers, including the candidate slot, and the native scheduler.
+
+Once an installation has a binding, MLAI disables its mention subscription
+and removes the callback secret when the scheduler next processes it. The
+web and desktop DM reads the latest 75 Matrix events after the linking
+baseline and sends text with a retryable transaction ID. A question can be
+answered as text or through choices OpenAI supplied for a structured card.
+A recorded Matrix vote is a submission receipt. The card closes after the
+upstream bridge marks it resolved. Approval cards are private.
+
+Signed owner mentions in shared rooms continue through the existing relay
+admission checks. MLAI sends the exact owner's request through the Matrix
+bridge and returns a text reply when its native thread root matches the
+outbound message. A reply without that relationship stays in the private
+Dot conversation. Guest mentions use the local owner-only reply.
+
+Verify the exact ChatGPT account and Dot before activating a binding.
+Installations awaiting migration continue to use the previous transport.
+Neither the pilot routes nor the Matrix binding change the database schema.
+
 ## Mentions from multiple owner devices
 
 The mention worker scans every currently verified, unrevoked Chat device

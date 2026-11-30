@@ -102,6 +102,12 @@ def validate_invocation(invocation, grant, *, now=None, allow_replied=False, all
 
 def _current_principal(principal):
     grant = runtime._grant(principal.grant.pk)
+    from . import dot_matrix
+    try:
+        if dot_matrix.configured_binding(grant.installation):
+            raise AgentPermissionDenied("use_native_dot_dm")
+    except dot_matrix.BridgeUnavailable:
+        raise AgentPermissionDenied("dot_connection_unavailable") from None
     credential = runtime.locked(AgentCredential.objects.all()).select_related("task").get(pk=principal.credential.pk)
     credential.grant = grant
     from .unified_authority import assert_credential_authority
@@ -467,6 +473,13 @@ def poll_native_mentions(*, limit=50, now=None):
                 if grant_id is None:
                     continue
                 grant = runtime._grant(grant_id)
+                from . import dot_matrix
+                try:
+                    if dot_matrix.configured_binding(grant.installation):
+                        continue
+                except dot_matrix.BridgeUnavailable:
+                    # Do not fall back to the old mention watch if the bridge config breaks.
+                    continue
                 needs = None
                 from .unified_authority import assert_unified_authority
                 try:
@@ -602,8 +615,18 @@ def dispatch_native_replies(*, limit=50, now=None):
             if row.status not in {"pending", "unknown"}:
                 continue
             try:
-                from .unified_authority import assert_record_authority
-                assert_record_authority(grant, row.receipt)
+                from . import dot_matrix
+                matrix_binding = row.receipt.get("matrix_binding")
+                if matrix_binding:
+                    try:
+                        current_binding = dot_matrix.configured_binding(grant.installation)
+                    except dot_matrix.BridgeUnavailable:
+                        continue
+                    if current_binding is None or matrix_binding != current_binding.fingerprint():
+                        raise AgentPermissionDenied("dot_connection_changed")
+                else:
+                    from .unified_authority import assert_record_authority
+                    assert_record_authority(grant, row.receipt)
                 validate_invocation(invocation, grant, now=now, allow_expired=True)
                 bound = native_sources.current_device(grant.installation.owner, public_key=grant.installation.owner_device.public_key)
                 if bound.pk != grant.installation.owner_device_id:

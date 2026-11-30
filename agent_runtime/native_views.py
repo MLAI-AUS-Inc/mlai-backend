@@ -144,6 +144,38 @@ class NativePersonalMentionView(NativeOwnerView):
         return Response(native_invocations.payload(row), status=202)
 
 
+class NativeDotConversationView(NativeOwnerView):
+    """Read and act in the owner's single, provisioned ChatGPT Dot conversation."""
+
+    def binding(self, request, installation_id, channel_id):
+        from . import dot_matrix
+        native_sources.require_native()
+        installation = get_object_or_404(AgentInstallation, pk=installation_id, owner=request.user, app_id="openai-dot")
+        # The token authenticates the MLAI account. Bind the request to one of
+        # that account's currently verified devices as well.
+        key = request.headers.get("X-MLAI-Public-Key", "")
+        if not native_crypto_public_key(key):
+            raise PermissionDenied("Use a verified MLAI Chat device.")
+        native_sources.current_device(request.user, public_key=key)
+        return dot_matrix.available_room(installation, channel_id)
+
+    def get(self, request, installation_id, channel_id):
+        from . import dot_matrix
+        return Response(dot_matrix.recent_messages(self.binding(request, installation_id, channel_id)))
+
+    def post(self, request, installation_id, channel_id):
+        from . import dot_matrix
+        data = request.data
+        if not isinstance(data, dict) or set(data) not in ({"text", "transaction_id"}, {"event_id", "choice"}):
+            raise ValidationError("Choose a message or a Dot approval.")
+        binding = self.binding(request, installation_id, channel_id)
+        if "text" in data:
+            result = dot_matrix.send_text(binding, data["text"], data["transaction_id"])
+        else:
+            result = dot_matrix.vote(binding, data["event_id"], data["choice"])
+        return Response(result, status=202)
+
+
 class NativeRegistryView(APIView):
     """Keeps bot tombstones available even when the operator stops native work.
 
