@@ -392,5 +392,44 @@ class ContentServiceSettlementTests(unittest.TestCase):
                         self.assertEqual(fixture.credits, ["original-credit"])
 
 
+class ContentFactoryCardRemoteFixtureTests(unittest.TestCase):
+    def setUp(self):
+        self.card_submissions = []
+
+    def submit_card_run(self, url, *, json):
+        # Execute the real leaf fixture without importing its ORM-backed suite.
+        tree = ast.parse((ROOT / "content_factory/tests_content_first_article.py").read_text())
+        fixture = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "CardFixture")
+        method = next(node for node in fixture.body if isinstance(node, ast.FunctionDef) and node.name == "submit_card_run")
+        namespace = {"deepcopy": copy.deepcopy, "requests": importlib.import_module("requests"),
+                     "json_module": globals()["json"], "sha256": hashlib.sha256}
+        exec(compile(ast.fix_missing_locations(ast.Module(body=[method], type_ignores=[])),
+                     "CardFixture.submit_card_run", "exec"), namespace)
+        return namespace["submit_card_run"](self, url, json=json)
+
+    def test_shared_card_fixture_returns_real_response_without_external_http(self):
+        payload = {"client_request_id": "synthetic-first-request", "delivery_mode": "content_only",
+                   "editorial_brief": {"reader_task": "Synthetic approved reader task"}}
+        with patch("requests.sessions.Session.request", side_effect=AssertionError("No external HTTP")) as network:
+            first = self.submit_card_run("https://first-card.fixture.invalid/api/runs/article", json=payload)
+            second = self.submit_card_run("https://first-card.fixture.invalid/api/runs/article", json=payload)
+            network.assert_not_called()
+        self.assertEqual(first.status_code, 202)
+        self.assertEqual(first.json(), second.json())
+        self.assertEqual(first.json()["status"], "queued")
+        self.assertEqual(first.json()["client_request_id"], payload["client_request_id"])
+        payload["editorial_brief"]["reader_task"] = "Changed after dispatch"
+        self.assertEqual(self.card_submissions[0]["editorial_brief"]["reader_task"], "Synthetic approved reader task")
+
+    def test_shared_card_fixture_rejects_unexpected_endpoint_and_unscoped_request(self):
+        payload = {"client_request_id": "synthetic-first-request", "delivery_mode": "content_only"}
+        for url, body in (("https://another.invalid/api/runs/article", payload),
+                          ("https://first-card.fixture.invalid/api/runs/setup", payload),
+                          ("https://first-card.fixture.invalid/api/runs/article", {"delivery_mode": "content_only"})):
+            with self.subTest(url=url), self.assertRaises(AssertionError):
+                self.submit_card_run(url, json=body)
+        self.assertEqual(self.card_submissions, [])
+
+
 if __name__ == "__main__":
     unittest.main()

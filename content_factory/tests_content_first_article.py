@@ -6,10 +6,14 @@ running copy-ready article. Real ORM, the real editorial catalogue and the real
 charge path; Content Factory, prices and provider admission are mocked and no
 network IO is allowed.
 """
+from copy import deepcopy
 from datetime import timedelta
+import json as json_module
 from hashlib import sha256
 from unittest.mock import patch
 from uuid import uuid4
+
+import requests
 
 from django.core.cache import cache
 from django.test import TestCase, override_settings
@@ -54,12 +58,19 @@ class CardFixture:
 
     def setUp(self):
         super().setUp()
-        self.enterContext(override_settings(CACHES=LOCMEM, **FLAGS))
+        self.enterContext(override_settings(CACHES=LOCMEM, **FLAGS,
+            CONTENT_FACTORY_URL="https://first-card.fixture.invalid",
+            CONTENT_FACTORY_API_KEY="synthetic-first-card-key", CONTENT_FACTORY_READ_ONLY=False))
         cache.clear()
         self.addCleanup(cache.clear)
         self.factory = APIRequestFactory()
         self.enterContext(patch("requests.sessions.Session.request",
                                 side_effect=AssertionError("Unexpected external HTTP request")))
+        self.card_submissions = []
+        # Stub only the remote submit leaf. Keep the real editorial approval,
+        # entitlement, Run identity and outbox path used by every CardFixture.
+        # Partner fixtures may replace this with their own owned protocol reply.
+        self.remote_submit = self.enterContext(patch("integrations.http_client.post", side_effect=self.submit_card_run))
         self.enterContext(patch("founder_tools.services.reconcile_user_slack_id_from_email"))
         self.enterContext(patch.object(views, "get_content_factory_article_cost_points", return_value=12))
         self.balance = 0
@@ -73,6 +84,21 @@ class CardFixture:
         self.built = self.make_org(self.domain)
         self.org, self.owner, self.company, self.config = (self.built.organization, self.built.owner,
                                                            self.built.company, self.built.config)
+
+    def submit_card_run(self, url, *, json, **kwargs):
+        self.assertEqual(url, "https://first-card.fixture.invalid/api/runs/article")
+        self.assertIsInstance(json.get("client_request_id"), str)
+        self.assertTrue(json["client_request_id"])
+        self.assertEqual(json.get("delivery_mode"), "content_only")
+        self.card_submissions.append(deepcopy(json))
+        response = requests.Response()
+        response.status_code = 202
+        response._content = json_module.dumps({
+            "run_id": "first-card-" + sha256(json["client_request_id"].encode()).hexdigest()[:24],
+            "status": "queued", "client_request_id": json["client_request_id"],
+        }).encode()
+        response._content_consumed = True
+        return response
 
     def make_org(self, domain=None, *, email=None):
         built = make_new_journey_org(domain, owner_email=email)
@@ -288,6 +314,9 @@ class StartTests(CardFixture, TestCase):
         self.assertEqual(ContentFactoryDispatchOutbox.objects.count(), 1)
         self.assertEqual(self.debits, [])
         self.admission.assert_called_once()
+        self.assertEqual(len(self.card_submissions), 1)
+        self.assertEqual(self.card_submissions[0]["client_request_id"], request["client_request_id"])
+        self.assertEqual(self.card_submissions[0]["editorial_brief"], request["editorial_brief"])
         self.assertTrue(any(f"founder_first_article_started org={self.org.pk} run={run.run_id} attempt=1 free=True"
                             in line for line in logs.output))
         self.assertEqual(first_article.entitlement_state(self.org, self.owner)["status"], "in_progress")
@@ -300,6 +329,7 @@ class StartTests(CardFixture, TestCase):
         self.assertEqual(self.runs().count(), 1)
         self.assertEqual(ContentFactoryDispatchOutbox.objects.count(), 1)
         self.assertEqual(free_rows(self.org).count(), 1)
+        self.assertEqual(len(self.card_submissions), 1)
 
     def test_an_article_already_in_flight_that_is_not_ours_is_in_progress(self):
         ContentFactoryRun.objects.create(run_id=f"run-{uuid4().hex[:8]}", workflow="article_generation",
