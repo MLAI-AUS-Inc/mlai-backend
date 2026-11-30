@@ -153,12 +153,8 @@ def reserve_or_wait(op, *, user, now, predecessor=None):
 
 
 def reserve_replacement_after_credit(parent, *, now):
-    """Credit and re-hold in one transaction, without exposing the funds between goals."""
+    """Re-hold the credit, or return deferred for a real waiting successor."""
     from content_factory.service_capabilities import writable
-    # The original credit is already owed. Availability may defer a new hold,
-    # but must never raise through and roll back that settlement transaction.
-    if not writable():
-        return
     from .website_models import WebsiteConnectionOperation
     if not enabled(parent.connection):
         return
@@ -169,6 +165,10 @@ def reserve_replacement_after_credit(parent, *, now):
     wait=goals.mapping(replacement.receipt.get("first_article_billing_wait"))
     if wait.get("predecessor_operation_id")!=str(parent.pk):
         return
+    # Keep the original credit independent. Its existing financial outbox
+    # retains this replacement obligation and retries current authority later.
+    if not writable():
+        return "deferred"
     previous=_reservation(parent,goals.mapping(parent.receipt.get("goal")))
     if (previous["status"]!="refunded" or wait.get("client_request_id")!=previous["client_request_id"]
         or wait.get("payer_user_id")!=previous["payer_user_id"]):

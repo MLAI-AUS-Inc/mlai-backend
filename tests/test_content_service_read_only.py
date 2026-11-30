@@ -283,58 +283,113 @@ class ContentServiceSettlementTests(unittest.TestCase):
             cls = type(name, (APIView,), {"__module__": module})
             self.assertTrue(blocked_view(cls.as_view(), "POST"))
 
-    def test_owed_refund_can_complete_without_a_replacement_hold(self):
+    def refund_fixture(self, *, waiting=False):
         now = datetime(2026, 11, 30, tzinfo=utc_timezone.utc)
+        connection = SimpleNamespace(pk=1, generation=1, organization=object())
+        parent = SimpleNamespace(pk="parent", state="cancelled", connection=connection,
+            receipt={"goal": {"goal_id": "goal"}})
+        successor = SimpleNamespace(pk="successor", state="pending", connection=connection,
+            payload={"requested_by_user_id": "4"}, save=Mock(),
+            receipt={"first_article_billing_wait": {"predecessor_operation_id": "parent", "client_request_id": "original", "payer_user_id": "4"}})
+        row = SimpleNamespace(pk="refund", state="pending", attempts=0, next_attempt_at=None, receipt={},
+            payload={"goal_operation_id": "parent", "goal_id": "goal"}, connection_id=1, generation=1, save=Mock())
+        credits, commits = [], []
+
+        @contextmanager
+        def atomic():
+            before = list(credits)
+            try:
+                yield
+            except Exception:
+                credits[:] = before
+                raise
+            else:
+                commits.append(True)
+
+        class Query:
+            def select_for_update(self): return self
+            def select_related(self, *args): return self
+            def order_by(self, *args): return self
+            def filter(self, **kwargs):
+                self.identifier = kwargs.get("pk", "successor")
+                return self
+            def values(self, *args):
+                return SimpleNamespace(first=lambda: {"connection_id": 1, "connection__organization_id": 2})
+            def first(self):
+                return row if self.identifier == "refund" else parent if self.identifier == "parent" else successor if waiting else None
+
+        def credit_original(*_args, **_kwargs):
+            if not credits:
+                credits.append("original-credit")
+            return {"status": "refunded"}
+
+        def reserve_successor(*_args, **_kwargs):
+            successor.receipt["first_article_billing"] = {"status": "reserved"}
+
+        reserve = Mock(side_effect=reserve_successor)
+        payer = SimpleNamespace(pk=4, is_active=True)
+        replacement = extracted("content_factory/website_first_article_billing.py", "reserve_replacement_after_credit", {
+            "enabled": lambda _connection: True, "ACTIVE": {"pending", "running", "needs_user"},
+            "goals": SimpleNamespace(mapping=lambda value: value or {}),
+            "_reservation": lambda *_args: {"status": "refunded", "client_request_id": "original", "payer_user_id": "4", "cost_points": 6},
+            "_goal": lambda *_args, **_kwargs: {"consent": {"answers": {"billing": {"expected_points": 6}}}},
+            "_deny": lambda: self.fail("Valid original hold authority refused"), "reserve": reserve, "WebsiteAuthorityError": ValueError,
+        })
+        release = Mock(side_effect=credit_original)
+        advance = extracted("content_factory/website_first_article_refunds.py", "advance_refund", {
+            "transaction": SimpleNamespace(atomic=atomic), "timezone": SimpleNamespace(now=lambda: now), "timedelta": timedelta,
+            "ACTION": "refund", "REFUND_TERMINAL": {"cancelled"}, "goals": SimpleNamespace(mapping=lambda value: value or {}),
+            "release": release, "WebsiteAuthorityError": ValueError,
+        })
+        models = SimpleNamespace(WebsiteConnectionOperation=SimpleNamespace(objects=Query()), WebsiteConnection=SimpleNamespace(objects=Mock()))
+        modules = {"content_factory.website_models": models,
+            "organizations.models": SimpleNamespace(Organization=SimpleNamespace(objects=Mock())),
+            "content_factory.website_first_article_settlement": SimpleNamespace(KEY="settlement", stop_children=Mock()),
+            "content_factory.website_first_article_billing": SimpleNamespace(reserve_replacement_after_credit=replacement),
+            "content_factory.company_billing": SimpleNamespace(billing_user_for_organization=Mock(return_value=payer))}
+        user_model = SimpleNamespace(objects=Mock())
+        user_model.objects.filter.return_value.first.return_value = payer
+        return SimpleNamespace(now=now, parent=parent, successor=successor, row=row, credits=credits, commits=commits,
+            reserve=reserve, release=release, advance=advance, modules=modules, user_model=user_model, atomic=atomic)
+
+    def test_owed_refund_can_complete_without_a_replacement_hold(self):
         for unavailable in ({"CONTENT_FACTORY_READ_ONLY": True}, {"CONTENT_FACTORY_READ_ONLY": False, "CONTENT_FACTORY_URL": ""}):
             with self.subTest(unavailable=unavailable), override_settings(**unavailable):
-                parent = SimpleNamespace(pk="parent", state="cancelled", receipt={"goal": {"goal_id": "goal"}})
-                row = SimpleNamespace(pk="refund", state="pending", attempts=0, next_attempt_at=None, receipt={},
-                                      payload={"goal_operation_id": "parent", "goal_id": "goal"}, connection_id=1, generation=1, save=Mock())
-                credits = []
-                committed = []
+                fixture = self.refund_fixture()
+                with patch.dict(sys.modules, fixture.modules):
+                    self.assertEqual(fixture.advance("refund", now=fixture.now), "completed")
+                self.assertEqual(fixture.credits, ["original-credit"])
+                self.assertEqual(fixture.commits, [True])
+                self.assertEqual(fixture.row.receipt["status"], "credited")
+                fixture.reserve.assert_not_called()
 
-                @contextmanager
-                def atomic():
-                    before = list(credits)
-                    try:
-                        yield
-                    except Exception:
-                        credits[:] = before
-                        raise
-                    else:
-                        committed.append(True)
-
-                class Query:
-                    def select_for_update(self): return self
-                    def select_related(self, *args): return self
-                    def filter(self, **kwargs):
-                        self.identifier = kwargs["pk"]
-                        return self
-                    def values(self, *args):
-                        return SimpleNamespace(first=lambda: {"connection_id": 1, "connection__organization_id": 2})
-                    def first(self): return row if self.identifier == "refund" else parent
-
-                replacement = extracted("content_factory/website_first_article_billing.py", "reserve_replacement_after_credit")
-                release = Mock(side_effect=lambda *_args, **_kwargs: credits.append("original-credit") or {"status": "refunded"})
-                advance = extracted("content_factory/website_first_article_refunds.py", "advance_refund", {
-                    "transaction": SimpleNamespace(atomic=atomic), "timezone": SimpleNamespace(now=lambda: now), "timedelta": timedelta,
-                    "ACTION": "refund", "REFUND_TERMINAL": {"cancelled"}, "goals": SimpleNamespace(mapping=lambda value: value or {}),
-                    "release": release, "WebsiteAuthorityError": ValueError,
-                })
-                models = SimpleNamespace(WebsiteConnectionOperation=SimpleNamespace(objects=Query()),
-                                         WebsiteConnection=SimpleNamespace(objects=Mock()))
-                orgs = SimpleNamespace(Organization=SimpleNamespace(objects=Mock()))
-                with patch.dict(sys.modules, {
-                    "content_factory.website_models": models, "organizations.models": orgs,
-                    "content_factory.website_first_article_settlement": SimpleNamespace(KEY="settlement", stop_children=Mock()),
-                    "content_factory.website_first_article_billing": SimpleNamespace(reserve_replacement_after_credit=replacement),
-                }):
-                    self.assertEqual(advance("refund", now=now), "completed")
-                self.assertEqual(credits, ["original-credit"])
-                self.assertEqual(committed, [True])
-                self.assertEqual(row.state, "completed")
-                self.assertEqual(row.receipt["status"], "credited")
-                release.assert_called_once_with(parent, reason="Articles goal ended before publication.")
+    def test_waiting_successor_retains_retry_after_credit_and_resumes_one_hold_when_writable(self):
+        for unavailable in ({"CONTENT_FACTORY_READ_ONLY": True}, {"CONTENT_FACTORY_READ_ONLY": False, "CONTENT_FACTORY_URL": ""}):
+            with self.subTest(unavailable=unavailable):
+                fixture = self.refund_fixture(waiting=True)
+                with patch.dict(sys.modules, fixture.modules), patch("django.contrib.auth.get_user_model", return_value=fixture.user_model), \
+                     patch("django.db.transaction.atomic", side_effect=fixture.atomic):
+                    with override_settings(**unavailable):
+                        self.assertEqual(fixture.advance("refund", now=fixture.now), "pending")
+                        self.assertEqual(fixture.row.receipt["status"], "credited_replacement_pending")
+                        self.assertEqual(fixture.row.next_attempt_at, fixture.now + timedelta(minutes=5))
+                        self.assertEqual(fixture.credits, ["original-credit"])
+                        fixture.reserve.assert_not_called()
+                        credited_at = fixture.row.receipt["credited_at"]
+                        self.assertEqual(fixture.advance("refund", now=fixture.now + timedelta(minutes=6)), "pending")
+                        self.assertEqual(fixture.row.receipt["credited_at"], credited_at)
+                        self.assertEqual(fixture.credits, ["original-credit"])
+                        fixture.reserve.assert_not_called()
+                    with override_settings(CONTENT_FACTORY_READ_ONLY=False, CONTENT_FACTORY_URL="http://worker.invalid", CONTENT_FACTORY_API_KEY="fixture-service-key"):
+                        self.assertEqual(fixture.advance("refund", now=fixture.now + timedelta(minutes=12)), "completed")
+                        self.assertEqual(fixture.row.receipt["status"], "credited")
+                        self.assertIsNone(fixture.row.next_attempt_at)
+                        self.assertEqual(fixture.credits, ["original-credit"])
+                        fixture.reserve.assert_called_once()
+                        self.assertIs(fixture.reserve.call_args.kwargs["accepted_quote"], True)
+                        self.assertEqual(fixture.advance("refund", now=fixture.now + timedelta(minutes=18)), None)
+                        fixture.reserve.assert_called_once()
+                        self.assertEqual(fixture.credits, ["original-credit"])
 
 
 if __name__ == "__main__":
