@@ -2307,7 +2307,7 @@
       "direct_model_chain": true,
       "inferred_receivers": [],
       "local_guard_mentioned": false,
-      "function_sha256": "c24fc7044229659ebc42f949a02d2385116d21ba5dfcc3477b2588b6d9227b4c",
+      "function_sha256": "d78578ab9d285c71ab4ea7a9dc98ba8b0e1a2cfb2f073edc8f43b5b838e1795b",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_staff_verified_setup_recovery_unit.py"
@@ -7374,7 +7374,7 @@
     {
       "path": "content_factory/staff_verified_setup_recovery.py",
       "function": "_snapshot",
-      "function_sha256": "e48cc0806e5711528aa21317b812c93c34f287395110d34ec2cd5528d260a374",
+      "function_sha256": "d98aed0a33c5e1be6200ff36d0a4bfb74173a714583743a28790cd1d56d8ba24",
       "reason": "Bind the immutable original failure, active founder and selected website to the exact terminal operation, source and deletion watermark.",
       "test_refs": [
         "content_factory/tests_staff_verified_setup_recovery_unit.py"
@@ -7383,7 +7383,7 @@
     {
       "path": "content_factory/staff_verified_setup_recovery.py",
       "function": "_verified",
-      "function_sha256": "cd2ca0c5757c8dac7ed54762d3c196cf49784d8ae063bec9582c71026b4354eb",
+      "function_sha256": "a81421f428380eec8c1199952d84a791b682e44cd8086f516129e59e86de9064",
       "reason": "Recognize only the full independently verified private capture proof for the retained source and previous run version.",
       "test_refs": [
         "content_factory/tests_staff_verified_setup_recovery_unit.py"
@@ -7392,7 +7392,7 @@
     {
       "path": "content_factory/staff_verified_setup_recovery.py",
       "function": "authorized_child",
-      "function_sha256": "3b519d9e2f50a35a7074b24c87ff0a6323ff354e33b7de0d9f7c3fd3f9f1bbe2",
+      "function_sha256": "c9183bd25335ebdb283311e4e183d3f867d18ec98e2d9cfbe8d27b2613677cbf",
       "reason": "Echo the backend-reserved fresh child only to the authenticated producer for the current verified operation and capture proof.",
       "test_refs": [
         "content_factory/tests_staff_verified_setup_recovery_unit.py"
@@ -7401,7 +7401,7 @@
     {
       "path": "content_factory/staff_verified_setup_recovery.py",
       "function": "_link",
-      "function_sha256": "68f0cdaeb04798a9fce45e96e61b005a06d834f7f2da071abfc357ee8578e8e5",
+      "function_sha256": "22055f682e93bc1f05688c1b5558bf9dfa42dcdb4e7e2b9f9afb180148ad164f",
       "reason": "Expose a review child after the producer acknowledges its exact fresh operation, without altering the historical setup run or minting another attempt.",
       "test_refs": [
         "content_factory/tests_staff_verified_setup_recovery_unit.py"
@@ -7410,7 +7410,7 @@
     {
       "path": "content_factory/staff_verified_setup_recovery.py",
       "function": "follow",
-      "function_sha256": "d21ff74a3021fae416c28b467c9525b1a1ea43bd2ce7fa8620e7a37de46aebed",
+      "function_sha256": "74e8d34596673fc22867b92f699dd6c6542f58c2eab0cc7f7b800d18aa973583",
       "reason": "Follow the reserved child through private exact founder review without authorizing a model dispatch or first article.",
       "test_refs": [
         "content_factory/tests_staff_verified_setup_recovery_unit.py"
