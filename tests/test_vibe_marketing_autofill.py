@@ -4,10 +4,11 @@ from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import OperationalError, connection
-from django.test import TestCase, TransactionTestCase, override_settings
+from django.test import SimpleTestCase, TestCase, TransactionTestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from rest_framework.test import APIClient
@@ -123,6 +124,18 @@ class _SearchConsoleService:
 
     def searchanalytics(self):
         return self.analytics
+
+
+class WebsiteProviderFixtureIsolationTests(SimpleTestCase):
+    def test_cleanup_preserves_content_factory_configuration(self):
+        # unittest cleanups run after a method's override_settings has exited.
+        fixture_case = SimpleTestCase()
+        self.addCleanup(fixture_case.doCleanups)
+        with self.settings(CONTENT_FACTORY_URL="http://content-factory.invalid"):
+            with self.settings(CONTENT_FACTORY_URL=""):
+                install_github_provider_fixture(fixture_case, SimpleNamespace())
+            fixture_case.doCleanups()
+            self.assertEqual(settings.CONTENT_FACTORY_URL, "http://content-factory.invalid")
 
 
 class VibeMarketingAutofillTransactionTests(TransactionTestCase):
