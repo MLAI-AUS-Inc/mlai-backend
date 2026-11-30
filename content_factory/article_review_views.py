@@ -273,7 +273,8 @@ def _record_update_result(run, operation, entry, feedback=None):
                             "revisionRunId": current.get("revisionRunId") or feedback.get("revisionRunId")}
                 if current.get("status") == "submitted" and entry["status"] == "accepted":
                     feedback["status"] = "running"
-            result["component_feedback_latest_batch"] = feedback
+            if not previous or not current or current.get("id") == operation:
+                result["component_feedback_latest_batch"] = feedback
         fresh.result = result
         if _keeps_review_source_clock(fresh, {**previous, **entry}):
             views.ContentFactoryRun.objects.filter(pk=fresh.pk).update(result=result)

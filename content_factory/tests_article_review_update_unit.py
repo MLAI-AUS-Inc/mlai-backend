@@ -269,6 +269,19 @@ class ArticleReviewUpdateTests(SimpleTestCase):
         self.assertTrue(all(call.kwargs == {"update_fields": ["result", "updated_at"]}
                             for call in fresh.save.call_args_list))
 
+    def test_late_acceptance_cannot_replace_a_newer_feedback_batch(self):
+        newer = {"id": "operation-2", "status": "running", "revisionRunId": "newer-child"}
+
+        def accept_after_newer_batch(*args, **kwargs):
+            self.run.result["component_feedback_latest_batch"] = newer.copy()
+            return {**self.snapshot, "revisionRunId": "older-child"}
+
+        self.remote.side_effect = accept_after_newer_batch
+        self.assertEqual(self.post(self.body(commentIds=[str(self.comment.id)])).status_code, 202)
+        self.assertEqual(self.run.result["component_feedback_latest_batch"], newer)
+        older = self.run.result["article_review_updates"]["operation-1"]
+        self.assertEqual((older["status"], older["revisionRunId"]), ("accepted", "older-child"))
+
     def test_uncertain_retry_cannot_downgrade_fresh_accepted_operation(self):
         body = self.body()
         request_hash = review._fingerprint({key: value for key, value in review.normalize_review_update(body).items()

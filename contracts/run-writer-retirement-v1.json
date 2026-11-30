@@ -332,7 +332,7 @@
       "identity": "content_factory/article_review_views.py:_record_update_result:afdecc9b7f359234fcfb80b64732d370eaa6004fbfa0a29f852069c471caf78f:1",
       "path": "content_factory/article_review_views.py",
       "function": "_record_update_result",
-      "line": 258,
+      "line": 282,
       "kind": "inferred_run_save",
       "fields": [
         "updated_at"
@@ -344,20 +344,22 @@
         "fresh"
       ],
       "local_guard_mentioned": false,
-      "function_sha256": "8c5c0fe9c45a8087370707a3027f0cb1d80b4c728f16bfd194fca6421c1d5745",
+      "function_sha256": "232a1bb1dee2e25a5c4ce41bbcf806947c958651b83657058830bd56454dadd4",
       "classification": "owned_backend_command_metadata",
       "test_refs": [
-        "content_factory/tests_r3_revision_child_admission.py"
+        "content_factory/tests_r3_revision_child_admission.py",
+        "content_factory/tests_article_review_compat_unit.py",
+        "content_factory/tests_article_review_update_unit.py"
       ],
-      "reason": "Current locked result is merged; known owned receipt/child dispatch preserves source clock.",
-      "guard": "_keeps_review_source_clock; fresh select_for_update source; immutable request untouched.",
+      "reason": "Merge the operation receipt into the freshly locked source. Retain only the corresponding current feedback projection and preserve owned source lifecycle clocks.",
+      "guard": "The current source row is locked, the request hash must match, and a rejection cannot revert an accepted update. A late response leaves a newer feedback batch in place.",
       "pending_owner": null
     },
     {
       "identity": "content_factory/article_review_views.py:_revert_update_submission:afdecc9b7f359234fcfb80b64732d370eaa6004fbfa0a29f852069c471caf78f:1",
       "path": "content_factory/article_review_views.py",
       "function": "_revert_update_submission",
-      "line": 288,
+      "line": 316,
       "kind": "inferred_run_save",
       "fields": [
         "updated_at"
@@ -369,65 +371,42 @@
         "fresh"
       ],
       "local_guard_mentioned": false,
-      "function_sha256": "6e10a35b3159efe35b17dff6d375ce0d3dd8256365481a83dee58eaac0c9981e",
+      "function_sha256": "6e1361c74a79fba02f6a2199565a809fc756563093c42ff978396633843e17b0",
       "classification": "owned_backend_command_metadata",
       "test_refs": [
-        "content_factory/tests_r3_revision_child_admission.py"
+        "content_factory/tests_r3_revision_child_admission.py",
+        "content_factory/tests_article_review_compat_unit.py",
+        "content_factory/tests_article_review_update_unit.py"
       ],
-      "reason": "Current locked result is merged; known owned receipt/child dispatch preserves source clock.",
-      "guard": "_keeps_review_source_clock; fresh select_for_update source; immutable request untouched.",
+      "reason": "Merge the operation receipt into the freshly locked source. Retain only the corresponding current feedback projection and preserve owned source lifecycle clocks.",
+      "guard": "The current source row is locked, the request hash must match, and a rejection cannot revert an accepted update. A late response leaves a newer feedback batch in place.",
       "pending_owner": null
     },
     {
-      "identity": "content_factory/article_review_views.py:apply_article_review_update:5377a4f49c7b64ba59e7a49b60e6ce06e4c3627a2da25e068a7a5105c002a20f:1",
+      "identity": "content_factory/article_review_views.py:_revert_update_submission:835a322530e90f533eba604a6621328bad1c38e33fa69486c071b98dfe39e3a6:1",
       "path": "content_factory/article_review_views.py",
-      "function": "apply_article_review_update",
-      "line": 436,
+      "function": "_revert_update_submission",
+      "line": 319,
       "kind": "model_update",
       "fields": [
         "status",
         "updated_at"
       ],
-      "statement_sha256": "5377a4f49c7b64ba59e7a49b60e6ce06e4c3627a2da25e068a7a5105c002a20f",
+      "statement_sha256": "835a322530e90f533eba604a6621328bad1c38e33fa69486c071b98dfe39e3a6",
       "duplicate_ordinal": 1,
       "direct_model_chain": false,
       "inferred_receivers": [
         "run"
       ],
       "local_guard_mentioned": false,
-      "function_sha256": "4ec38cfd7467571c59eade4267b12a6a965dc4b5d02a9879bf0d9abb21c6b4d5",
+      "function_sha256": "6e1361c74a79fba02f6a2199565a809fc756563093c42ff978396633843e17b0",
       "classification": "non_cf_model",
       "test_refs": [
-        "content_factory/tests_run_review_metadata_clocks.py@04e059f62936438d5e648dd48244e4a99a4a0fa2"
+        "content_factory/tests_article_review_compat_unit.py",
+        "content_factory/tests_article_review_update_unit.py"
       ],
-      "reason": "These sites claim/revert selected VibeMarketingComponentComment rows and preserve their existing editorial consent; they do not write CFRun.",
-      "guard": "Explicit views.VibeMarketingComponentComment queryset; current Run feedback mutation uses separately reviewed closed-field helpers.",
-      "pending_owner": null
-    },
-    {
-      "identity": "content_factory/article_review_views.py:apply_article_review_update:5377a4f49c7b64ba59e7a49b60e6ce06e4c3627a2da25e068a7a5105c002a20f:2",
-      "path": "content_factory/article_review_views.py",
-      "function": "apply_article_review_update",
-      "line": 409,
-      "kind": "model_update",
-      "fields": [
-        "status",
-        "updated_at"
-      ],
-      "statement_sha256": "5377a4f49c7b64ba59e7a49b60e6ce06e4c3627a2da25e068a7a5105c002a20f",
-      "duplicate_ordinal": 2,
-      "direct_model_chain": false,
-      "inferred_receivers": [
-        "run"
-      ],
-      "local_guard_mentioned": false,
-      "function_sha256": "4ec38cfd7467571c59eade4267b12a6a965dc4b5d02a9879bf0d9abb21c6b4d5",
-      "classification": "non_cf_model",
-      "test_refs": [
-        "content_factory/tests_run_review_metadata_clocks.py@04e059f62936438d5e648dd48244e4a99a4a0fa2"
-      ],
-      "reason": "These sites claim/revert selected VibeMarketingComponentComment rows and preserve their existing editorial consent; they do not write CFRun.",
-      "guard": "Explicit views.VibeMarketingComponentComment queryset; current Run feedback mutation uses separately reviewed closed-field helpers.",
+      "reason": "This queryset restores VibeMarketingComponentComment drafts after a verified rejection.",
+      "guard": "Within the locked source and matching unaccepted request, only the selected submitted comments on that run and batch can return to draft.",
       "pending_owner": null
     },
     {
@@ -1639,7 +1618,7 @@
       "identity": "content_factory/service_views.py:_sync_article_system_setup_callback_to_run:91feb04c191afad8612115a8f56d703b6a5d7cc3327a83b7ccd27cccdf279b4d:1",
       "path": "content_factory/service_views.py",
       "function": "_sync_article_system_setup_callback_to_run",
-      "line": 3505,
+      "line": 3510,
       "kind": "model_update_or_create",
       "fields": [],
       "statement_sha256": "91feb04c191afad8612115a8f56d703b6a5d7cc3327a83b7ccd27cccdf279b4d",
@@ -1647,17 +1626,18 @@
       "direct_model_chain": true,
       "inferred_receivers": [],
       "local_guard_mentioned": false,
-      "function_sha256": "8e82469d878b13c4eeac7432fb43b9ce1f7a42c618a6a7d9e2d6dbcccd85d400",
+      "function_sha256": "1d7226e871eac59015dd1e0f15f3b6f30f791b98bd62bc6c26374298e973f437",
       "classification": "upstream_legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_retired_writers.py",
         "content_factory/tests_run_verified_delivery.py",
         "content_factory/tests_r3_event_callback.py",
         "content_factory/tests_website_content_files_unit.py",
-        "content_factory/tests_website_setup_preview_unit.py"
+        "content_factory/tests_website_setup_preview_unit.py",
+        "content_factory/tests_setup_review_receipt_reconciliation.py"
       ],
       "reason": "Old callback handlers are reached only after authoritative observation routing; ordered callback dispatcher refuses current/validated owner before any handler writes. Binding target collision is separately fenced. The callback preserves the existing ladder identity across sparse updates and withholds generation readiness for static and files-only setup.",
-      "guard": "ContentFactoryCallbackView observation ingress then _dispatch_ordered_callback authoritative_run checks;09af binder target guard. Authenticated and execution-fenced setup callbacks retain scoped visual observations independently from status and approval.",
+      "guard": "Authenticated service routing and guarded repository writes fence connection scope before the ordered callback. Current owned runs use typed observation. Legacy candidate lineage requires the matching reserved operation, parent and child.",
       "pending_owner": null
     },
     {
@@ -1824,7 +1804,7 @@
       "identity": "content_factory/service_views.py:_sync_article_system_setup_callback_to_run:aba9a36ca1206d32883a8bbda90958ef77086aab2e310cfb01b97232b0ca8a1f:1",
       "path": "content_factory/service_views.py",
       "function": "_sync_article_system_setup_callback_to_run",
-      "line": 3574,
+      "line": 3579,
       "kind": "inferred_run_save",
       "fields": [
         "status",
@@ -1840,48 +1820,51 @@
         "parent"
       ],
       "local_guard_mentioned": false,
-      "function_sha256": "8e82469d878b13c4eeac7432fb43b9ce1f7a42c618a6a7d9e2d6dbcccd85d400",
+      "function_sha256": "1d7226e871eac59015dd1e0f15f3b6f30f791b98bd62bc6c26374298e973f437",
       "classification": "upstream_legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_retired_writers.py",
         "content_factory/tests_run_verified_delivery.py",
         "content_factory/tests_r3_event_callback.py",
         "content_factory/tests_website_content_files_unit.py",
-        "content_factory/tests_website_setup_preview_unit.py"
+        "content_factory/tests_website_setup_preview_unit.py",
+        "content_factory/tests_setup_review_receipt_reconciliation.py"
       ],
       "reason": "Old callback handlers are reached only after authoritative observation routing; ordered callback dispatcher refuses current/validated owner before any handler writes. Binding target collision is separately fenced. The callback preserves the existing ladder identity across sparse updates and withholds generation readiness for static and files-only setup.",
-      "guard": "ContentFactoryCallbackView observation ingress then _dispatch_ordered_callback authoritative_run checks;09af binder target guard. Authenticated and execution-fenced setup callbacks retain scoped visual observations independently from status and approval.",
+      "guard": "Authenticated service routing and guarded repository writes fence connection scope before the ordered callback. Current owned runs use typed observation. Legacy candidate lineage requires the matching reserved operation, parent and child.",
       "pending_owner": null
     },
     {
-      "identity": "content_factory/service_views.py:_sync_content_factory_run_snapshot:c736ee99721570dc19466f8bd927879f1f9368291d2c0aaf51c569cb6651e265:1",
+      "identity": "content_factory/service_views.py:_sync_content_factory_run_snapshot:ac89f7bd3a2285e6edde28c30c70017042f938eb77e3d4aa9e781b14b934eeb0:1",
       "path": "content_factory/service_views.py",
       "function": "_sync_content_factory_run_snapshot",
-      "line": 9305,
+      "line": 9349,
       "kind": "model_get_or_create",
       "fields": [],
-      "statement_sha256": "c736ee99721570dc19466f8bd927879f1f9368291d2c0aaf51c569cb6651e265",
+      "statement_sha256": "ac89f7bd3a2285e6edde28c30c70017042f938eb77e3d4aa9e781b14b934eeb0",
       "duplicate_ordinal": 1,
       "direct_model_chain": false,
       "inferred_receivers": [
         "locked_runs"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "b6372c29216d8b9a9ef77bc1b062ef2d44b28f679f0db5020add237e1484b0b7",
+      "function_sha256": "fa6444247383331a93c4f207561b294081eb871fce01fb7bdfe01111aacc94a1",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_verified_delivery.py",
-        "content_factory/tests_website_setup_preview_unit.py"
+        "content_factory/tests_website_setup_preview_unit.py",
+        "content_factory/tests_setup_review_receipt_reconciliation.py",
+        "content_factory/tests_editorial_snapshot_unit.py"
       ],
       "reason": "Worker snapshots return current owned projection before defaults, lifecycle, request, Step or Attempt writes. Snapshots cannot enroll authority. A worker snapshot that is blocked only for founder factual review (result.review_required) is stored as completed with resume_available false, so the saved draft does not hold an open run that blocks the next Pulse draft; this happens after the authoritative early return and does not change the guard.",
-      "guard": "Fresh locked authoritative_run(existing_run) early return; backend-private keys stripped/preserved. The locked setup snapshot retains scoped visual metadata using the authenticated outer execution version.",
+      "guard": "The fresh locked authoritative_run early return preserves admitted ownership. Raw backend-private keys are stripped. Candidate lineage enters only through the matching server-reserved website operation, parent and deterministic child.",
       "pending_owner": null
     },
     {
       "identity": "content_factory/service_views.py:_sync_content_factory_run_snapshot:9658931d6d53055eee98af491523a9fdefd04dfbcab343675a7105cb3d5ebd7e:1",
       "path": "content_factory/service_views.py",
       "function": "_sync_content_factory_run_snapshot",
-      "line": 9407,
+      "line": 9453,
       "kind": "model_update_or_create",
       "fields": [],
       "statement_sha256": "9658931d6d53055eee98af491523a9fdefd04dfbcab343675a7105cb3d5ebd7e",
@@ -1889,21 +1872,23 @@
       "direct_model_chain": true,
       "inferred_receivers": [],
       "local_guard_mentioned": true,
-      "function_sha256": "b6372c29216d8b9a9ef77bc1b062ef2d44b28f679f0db5020add237e1484b0b7",
+      "function_sha256": "fa6444247383331a93c4f207561b294081eb871fce01fb7bdfe01111aacc94a1",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_verified_delivery.py",
-        "content_factory/tests_website_setup_preview_unit.py"
+        "content_factory/tests_website_setup_preview_unit.py",
+        "content_factory/tests_setup_review_receipt_reconciliation.py",
+        "content_factory/tests_editorial_snapshot_unit.py"
       ],
       "reason": "Worker snapshots return current owned projection before defaults, lifecycle, request, Step or Attempt writes. Snapshots cannot enroll authority. A worker snapshot that is blocked only for founder factual review (result.review_required) is stored as completed with resume_available false, so the saved draft does not hold an open run that blocks the next Pulse draft; this happens after the authoritative early return and does not change the guard.",
-      "guard": "Fresh locked authoritative_run(existing_run) early return; backend-private keys stripped/preserved. The locked setup snapshot retains scoped visual metadata using the authenticated outer execution version.",
+      "guard": "The fresh locked authoritative_run early return preserves admitted ownership. Raw backend-private keys are stripped. Candidate lineage enters only through the matching server-reserved website operation, parent and deterministic child.",
       "pending_owner": null
     },
     {
       "identity": "content_factory/service_views.py:_sync_content_factory_run_snapshot:eb8e3160ac24440e1adcedc82dc3d63ab1d882e4828e51493f88dce3eccb93dc:1",
       "path": "content_factory/service_views.py",
       "function": "_sync_content_factory_run_snapshot",
-      "line": 9411,
+      "line": 9457,
       "kind": "inferred_run_save",
       "fields": [
         "updated_at"
@@ -1915,21 +1900,23 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "b6372c29216d8b9a9ef77bc1b062ef2d44b28f679f0db5020add237e1484b0b7",
+      "function_sha256": "fa6444247383331a93c4f207561b294081eb871fce01fb7bdfe01111aacc94a1",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_verified_delivery.py",
-        "content_factory/tests_website_setup_preview_unit.py"
+        "content_factory/tests_website_setup_preview_unit.py",
+        "content_factory/tests_setup_review_receipt_reconciliation.py",
+        "content_factory/tests_editorial_snapshot_unit.py"
       ],
       "reason": "Worker snapshots return current owned projection before defaults, lifecycle, request, Step or Attempt writes. Snapshots cannot enroll authority. A worker snapshot that is blocked only for founder factual review (result.review_required) is stored as completed with resume_available false, so the saved draft does not hold an open run that blocks the next Pulse draft; this happens after the authoritative early return and does not change the guard.",
-      "guard": "Fresh locked authoritative_run(existing_run) early return; backend-private keys stripped/preserved. The locked setup snapshot retains scoped visual metadata using the authenticated outer execution version.",
+      "guard": "The fresh locked authoritative_run early return preserves admitted ownership. Raw backend-private keys are stripped. Candidate lineage enters only through the matching server-reserved website operation, parent and deterministic child.",
       "pending_owner": null
     },
     {
       "identity": "content_factory/service_views.py:_sync_content_factory_run_snapshot:af11c36f9a6d10b772242707fadaad759efadf45fe07524f7b03c35a26e84460:1",
       "path": "content_factory/service_views.py",
       "function": "_sync_content_factory_run_snapshot",
-      "line": 9444,
+      "line": 9490,
       "kind": "model_delete",
       "fields": [],
       "statement_sha256": "af11c36f9a6d10b772242707fadaad759efadf45fe07524f7b03c35a26e84460",
@@ -1939,14 +1926,16 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "b6372c29216d8b9a9ef77bc1b062ef2d44b28f679f0db5020add237e1484b0b7",
+      "function_sha256": "fa6444247383331a93c4f207561b294081eb871fce01fb7bdfe01111aacc94a1",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_verified_delivery.py",
-        "content_factory/tests_website_setup_preview_unit.py"
+        "content_factory/tests_website_setup_preview_unit.py",
+        "content_factory/tests_setup_review_receipt_reconciliation.py",
+        "content_factory/tests_editorial_snapshot_unit.py"
       ],
       "reason": "Worker snapshots return current owned projection before defaults, lifecycle, request, Step or Attempt writes. Snapshots cannot enroll authority. A worker snapshot that is blocked only for founder factual review (result.review_required) is stored as completed with resume_available false, so the saved draft does not hold an open run that blocks the next Pulse draft; this happens after the authoritative early return and does not change the guard.",
-      "guard": "Fresh locked authoritative_run(existing_run) early return; backend-private keys stripped/preserved. The locked setup snapshot retains scoped visual metadata using the authenticated outer execution version.",
+      "guard": "The fresh locked authoritative_run early return preserves admitted ownership. Raw backend-private keys are stripped. Candidate lineage enters only through the matching server-reserved website operation, parent and deterministic child.",
       "pending_owner": null
     },
     {
@@ -2005,7 +1994,7 @@
       "identity": "content_factory/service_views.py:_sync_content_factory_run_snapshot:da0d7c616ae6a1c5835d56850ae0983c99bad7f33731172fc294909113dd3b9a:1",
       "path": "content_factory/service_views.py",
       "function": "_sync_content_factory_run_snapshot",
-      "line": 9421,
+      "line": 9467,
       "kind": "model_create",
       "fields": [],
       "statement_sha256": "da0d7c616ae6a1c5835d56850ae0983c99bad7f33731172fc294909113dd3b9a",
@@ -2013,14 +2002,16 @@
       "direct_model_chain": true,
       "inferred_receivers": [],
       "local_guard_mentioned": true,
-      "function_sha256": "b6372c29216d8b9a9ef77bc1b062ef2d44b28f679f0db5020add237e1484b0b7",
+      "function_sha256": "fa6444247383331a93c4f207561b294081eb871fce01fb7bdfe01111aacc94a1",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_verified_delivery.py",
-        "content_factory/tests_website_setup_preview_unit.py"
+        "content_factory/tests_website_setup_preview_unit.py",
+        "content_factory/tests_setup_review_receipt_reconciliation.py",
+        "content_factory/tests_editorial_snapshot_unit.py"
       ],
       "reason": "Worker snapshots return current owned projection before defaults, lifecycle, request, Step or Attempt writes. Snapshots cannot enroll authority. A worker snapshot that is blocked only for founder factual review (result.review_required) is stored as completed with resume_available false, so the saved draft does not hold an open run that blocks the next Pulse draft; this happens after the authoritative early return and does not change the guard.",
-      "guard": "Fresh locked authoritative_run(existing_run) early return; backend-private keys stripped/preserved. The locked setup snapshot retains scoped visual metadata using the authenticated outer execution version.",
+      "guard": "The fresh locked authoritative_run early return preserves admitted ownership. Raw backend-private keys are stripped. Candidate lineage enters only through the matching server-reserved website operation, parent and deterministic child.",
       "pending_owner": null
     },
     {
@@ -2051,7 +2042,7 @@
       "identity": "content_factory/service_views.py:_sync_content_factory_run_snapshot:9c242e937382cdb29a1d60bc83cef8504e97c62ffa1b377bd3fe3ac902833b01:1",
       "path": "content_factory/service_views.py",
       "function": "_sync_content_factory_run_snapshot",
-      "line": 9436,
+      "line": 9482,
       "kind": "model_create",
       "fields": [],
       "statement_sha256": "9c242e937382cdb29a1d60bc83cef8504e97c62ffa1b377bd3fe3ac902833b01",
@@ -2059,14 +2050,16 @@
       "direct_model_chain": true,
       "inferred_receivers": [],
       "local_guard_mentioned": true,
-      "function_sha256": "b6372c29216d8b9a9ef77bc1b062ef2d44b28f679f0db5020add237e1484b0b7",
+      "function_sha256": "fa6444247383331a93c4f207561b294081eb871fce01fb7bdfe01111aacc94a1",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_verified_delivery.py",
-        "content_factory/tests_website_setup_preview_unit.py"
+        "content_factory/tests_website_setup_preview_unit.py",
+        "content_factory/tests_setup_review_receipt_reconciliation.py",
+        "content_factory/tests_editorial_snapshot_unit.py"
       ],
       "reason": "Worker snapshots return current owned projection before defaults, lifecycle, request, Step or Attempt writes. Snapshots cannot enroll authority. A worker snapshot that is blocked only for founder factual review (result.review_required) is stored as completed with resume_available false, so the saved draft does not hold an open run that blocks the next Pulse draft; this happens after the authoritative early return and does not change the guard.",
-      "guard": "Fresh locked authoritative_run(existing_run) early return; backend-private keys stripped/preserved. The locked setup snapshot retains scoped visual metadata using the authenticated outer execution version.",
+      "guard": "The fresh locked authoritative_run early return preserves admitted ownership. Raw backend-private keys are stripped. Candidate lineage enters only through the matching server-reserved website operation, parent and deterministic child.",
       "pending_owner": null
     },
     {
@@ -5937,14 +5930,15 @@
         "result"
       ],
       "local_guard_mentioned": false,
-      "function_sha256": "8e82469d878b13c4eeac7432fb43b9ce1f7a42c618a6a7d9e2d6dbcccd85d400",
+      "function_sha256": "1d7226e871eac59015dd1e0f15f3b6f30f791b98bd62bc6c26374298e973f437",
       "classification": "upstream_legacy_fenced",
       "test_refs": [
         "content_factory/tests_website_setup_preview_unit.py",
-        "content_factory/tests_website_setup_preview.py"
+        "content_factory/tests_website_setup_preview.py",
+        "content_factory/tests_setup_review_receipt_reconciliation.py"
       ],
       "reason": "In-memory attachment of the authenticated, retained current visual sets the legacy review presentation to ready even when the sandbox has no interactive URL.",
-      "guard": "Existing setup callback ingress, owner authority routing and execution fences. Exact visual schema and scoped candidate checks run again before any approval.",
+      "guard": "Authenticated service routing and guarded repository writes fence connection scope before the ordered callback. Current owned runs use typed observation. Legacy candidate lineage requires the matching reserved operation, parent and child.",
       "pending_owner": null
     }
   ],
@@ -7332,6 +7326,24 @@
       "reason": "The worker requires the current setup preview and exact head-bound owner receipt before an enrolled setup can become a merge candidate.",
       "test_refs": [
         "content_factory/tests_website_setup_preview_unit.py"
+      ]
+    },
+    {
+      "path": "content_factory/reconciliation.py",
+      "function": "_adopt_setup_review_child",
+      "function_sha256": "899eb88b4a52280d00ab9737799f97ff595bd1869d18a4408e6698bd84f28168",
+      "reason": "Adopt the exact deterministic legacy child under the current website operation and locked parent. An admitted or differently scoped child keeps its ownership. Preserve callback-first state and newer feedback.",
+      "test_refs": [
+        "content_factory/tests_setup_review_receipt_reconciliation.py"
+      ]
+    },
+    {
+      "path": "content_factory/reconciliation.py",
+      "function": "_settle_setup_review_no_work",
+      "function_sha256": "04e7b2430b9befc03279105122239123c8af5c1f235364f06682a201fea3028b",
+      "reason": "After a proven absent child and non-started receipt, recheck current website scope, exact operation and locked submitted parent batch. Return only that batch to draft while retaining newer feedback.",
+      "test_refs": [
+        "content_factory/tests_setup_review_receipt_reconciliation.py"
       ]
     }
   ],
