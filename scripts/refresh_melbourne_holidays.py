@@ -26,6 +26,7 @@ REQUIRED = frozenset({
     "Easter Sunday", "Easter Monday", "Anzac Day", "King's Birthday", "Melbourne Cup Day",
     "Christmas Day", "Boxing Day",
 })
+PUBLISHED_HOLIDAYS = REQUIRED | {AFL, "National Day of Mourning"}
 ALIASES = {
     "Saturday before Easter Sunday": "Easter Saturday",
     "ANZAC Day": "Anzac Day",
@@ -101,7 +102,7 @@ def parse_feed(feed, current_year):
         fields = dict(line.split(":", 1) for line in event.splitlines() if ":" in line)
         name = fields.get("SUMMARY", "").strip()
         canonical = ALIASES.get(name, name)
-        if canonical not in REQUIRED | {AFL, "National Day of Mourning"}:
+        if canonical not in PUBLISHED_HOLIDAYS:
             if name:
                 unknown.add(name)
             continue
@@ -114,19 +115,25 @@ def parse_feed(feed, current_year):
             raise ValueError(f"Expected one calendar day for {canonical} on {day}")
         if day.year < current_year:
             continue
+        status = fields.get("STATUS", "").upper()
+        if status == "CANCELLED":
+            continue
         if canonical == AFL and (
-            day.weekday() != 4 or fields.get("STATUS", "").upper() in {"TENTATIVE", "CANCELLED"}
+            day.weekday() != 4 or status == "TENTATIVE"
             or re.search(r"subject to|will be updated|tentative|provisional|to be confirmed",
                          fields.get("DESCRIPTION", ""), re.IGNORECASE)
         ):
             pending_afl.add(day.year)
             continue
         key = holiday_name(canonical, day)
-        if day.isoformat() in years[day.year] and years[day.year][day.isoformat()] != key:
+        day_key = day.isoformat()
+        holidays = years[day.year]
+        existing_name = holidays.get(day_key)
+        if existing_name is not None and existing_name != key:
             raise ValueError(f"Conflicting public holidays on {day}")
-        if key in years[day.year].values() and years[day.year].get(day.isoformat()) != key:
+        if existing_name is None and key in holidays.values():
             raise ValueError(f"Multiple dates for {key} in {day.year}")
-        years[day.year][day.isoformat()] = key
+        holidays[day_key] = key
     return years, pending_afl, unknown
 
 
@@ -154,17 +161,19 @@ def refresh(original, feed, current_year):
             raise ValueError(f"Invalid checked-in holiday data for {year}")
     years, pending_afl, unknown = parse_feed(feed, current_year)
     next_year = current_year + 1
-    missing = required_holidays(next_year) - set(years.get(next_year, {}).values())
-    if missing:
-        raise ValueError(f"Incomplete {next_year} feed: missing {', '.join(sorted(missing))}")
+    gaps = {
+        year: required_holidays(year).difference(years.get(year, {}).values())
+        for year in years.keys() | {next_year}
+    }
+    if gaps[next_year]:
+        raise ValueError(f"Incomplete {next_year} feed: missing {', '.join(sorted(gaps[next_year]))}")
 
     notes = []
     if unknown:
         notes.append(f"Unrecognised feed entries for review: {', '.join(sorted(unknown))}")
     changed = False
-    for year in sorted(years):
-        holidays = years[year]
-        if required_holidays(year) - set(holidays.values()):
+    for year, holidays in sorted(years.items()):
+        if gaps[year]:
             notes.append(f"Skipped incomplete feed entries for {year}.")
             continue
         existing = calendar.setdefault(str(year), {})

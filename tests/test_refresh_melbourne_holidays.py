@@ -86,10 +86,13 @@ class ImportTests(unittest.TestCase):
         self.assertNotIn("2027-09-24", json.loads(updated)["2027"])
         self.assertIn("kept 2027-10-01, feed lists 2027-09-24", "\n".join(notes))
 
-    def test_missing_substitute_day_is_incomplete(self):
-        events = [item for item in published_days(2028) if "DTSTART;VALUE=DATE:20280103" not in item]
-        with self.assertRaisesRegex(ValueError, "2028 feed: missing Additional public holiday"):
-            refresh.refresh('{"2027":{"2027-01-01":"New Year"}}', ical(*events), 2027)
+    def test_missing_or_cancelled_substitute_day_is_incomplete(self):
+        observed = date(2028, 1, 3)
+        events = [item for item in published_days(2028) if f"DTSTART;VALUE=DATE:{observed:%Y%m%d}" not in item]
+        for feed in (ical(*events), ical(*events, event(observed, "New Year's Day", "STATUS:CANCELLED\r\n"))):
+            with self.subTest(cancelled="CANCELLED" in feed):
+                with self.assertRaisesRegex(ValueError, "2028 feed: missing Additional public holiday"):
+                    refresh.refresh('{"2027":{"2027-01-01":"New Year"}}', feed, 2027)
 
     def test_discovers_current_public_holiday_link_without_school_terms(self):
         html = ('<a href="/sites/default/files/new/Victorian-public-holiday-dates.ics">Public</a>'
