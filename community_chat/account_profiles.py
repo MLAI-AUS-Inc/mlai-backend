@@ -5,11 +5,25 @@ from datetime import timedelta
 
 from django.contrib.auth import get_user_model
 from django.db import transaction
+from django.db.models import Exists, OuterRef, Q
 from django.utils import timezone
 from rest_framework.exceptions import AuthenticationFailed, ValidationError
 
-from .models import CommunityChatAccountSession
+from .models import AccountDeletionRequest, CommunityChatAccountSession, CommunityChatDevice, DeviceBindingStatus
 from .serializers import profile_version_for_user
+
+
+def public_profile_devices():
+    """Verified profile identities that are still visible after account or Chat deletion."""
+    deletion = AccountDeletionRequest.objects.filter(user_id=OuterRef("user_id")).filter(
+        ~Q(status=AccountDeletionRequest.Status.COMPLETED)
+        | Q(completed_at__gte=OuterRef("verified_at")),
+    )
+    return CommunityChatDevice.objects.filter(
+        status__in=(DeviceBindingStatus.VERIFIED, DeviceBindingStatus.REVOKED),
+        verified_at__isnull=False,
+        user__is_active=True,
+    ).filter(~Exists(deletion))
 
 
 def auto_plus_enabled():
