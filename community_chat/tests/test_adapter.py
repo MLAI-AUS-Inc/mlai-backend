@@ -9,6 +9,7 @@ from community_chat.adapter import (
     MembershipAdapterConflict,
     MembershipAdapterUnavailable,
     MEMBER_INVITE_PROTOCOL,
+    get_relay_membership,
     issue_member_invite,
     revoke_member_invite,
     revoke_relay_membership,
@@ -21,6 +22,18 @@ from community_chat.adapter import (
     COMMUNITY_CHAT_ADAPTER_TIMEOUT_SECONDS=3,
 )
 class MembershipAdapterClientTests(SimpleTestCase):
+    @patch("community_chat.adapter.requests.request")
+    def test_membership_lookup_propagates_confirmation_request_id(self, request):
+        response = Mock(status_code=200)
+        response.json.return_value = {"is_member": True, "role": "member"}
+        request.return_value = response
+        request_id = uuid.uuid4()
+
+        membership = get_relay_membership("a" * 64, request_id=request_id)
+
+        self.assertTrue(membership.is_member)
+        self.assertEqual(request.call_args.kwargs["headers"]["X-Request-ID"], str(request_id))
+
     @patch("community_chat.adapter.requests.request")
     def test_invite_request_uses_exact_bearer_and_validates_member_contract(self, request):
         capabilities = Mock(status_code=200)

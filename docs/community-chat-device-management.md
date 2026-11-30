@@ -8,6 +8,11 @@ hints cannot authorize backend access or bypass key ownership checks.
 
 ## Private device management
 
+The authenticated account response also returns the configured `relay_url`.
+When restoring a verified installation, Chat can reuse the account response's
+device and routing data and proceed directly to bootstrap confirmation.
+Confirmation rechecks current account, installation and relay membership.
+
 All routes require a Community Chat account session and community admission.
 Bootstrap tokens and generic account credentials cannot use these routes.
 Cookie mutations preserve exact-origin validation. Responses never include

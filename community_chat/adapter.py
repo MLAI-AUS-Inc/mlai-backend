@@ -148,8 +148,8 @@ def revoke_member_invite(invite_id):
     return str(payload["status"]), request_id
 
 
-def get_relay_membership(public_key):
-    payload, _ = _request("GET", f"/v1/members/{public_key}")
+def get_relay_membership(public_key, *, request_id=None):
+    payload, _ = _request("GET", f"/v1/members/{public_key}", request_id=request_id)
     role = payload.get("role")
     joined_at = parse_datetime(str(payload.get("joined_at") or "")) if payload.get("joined_at") else None
     return RelayMembership(bool(payload.get("is_member")), str(role) if role else None, joined_at)
