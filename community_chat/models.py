@@ -35,10 +35,12 @@ from .volunteer.models import (  # noqa: F401 -- Django model discovery
 )
 
 
-from .volunteer.training.models import (  # noqa: F401 -- Django model discovery
-    VolunteerAvailability, VolunteerTrainingRestriction,
-    EventVolunteerBriefing, EventVolunteerBriefingAccess,
-)
+if getattr(settings, "COMMUNITY_CHAT_TRAINING_ENABLED", False):
+    from .volunteer.training.models import (  # noqa: F401 -- Django model discovery
+        VolunteerAvailability, VolunteerTrainingRestriction,
+        EventVolunteerBriefing, EventVolunteerBriefingAccess,
+    )
+
 
 
 class AccountDeletionRequest(models.Model):

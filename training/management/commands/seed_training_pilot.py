@@ -9,13 +9,12 @@ from django.core.management.base import BaseCommand,CommandError
 from django.db import connection,transaction
 from django.db.migrations.recorder import MigrationRecorder
 from training.contracts import Course as Content,Step,Question,Option
-from training.models import Programme,ProgrammeCapabilityGrant,Course
-from training.services import create_draft_course,publish_course
 
 DESCRIPTION="Synthetic local acceptance pilot; not an approved public training programme."
 
 @contextmanager
 def temporary_local_publisher(actor,programme):
+    from training.models import ProgrammeCapabilityGrant
     grant=ProgrammeCapabilityGrant.objects.filter(user=actor,programme=programme,capability="publish_courses").first()
     old=grant.revoked_at if grant else None
     created=grant is None
@@ -58,6 +57,8 @@ class Command(BaseCommand):
             raise CommandError("Both specifically approved migrations must already be applied; this command never migrates")
         email=options["actor_email"] or ""
         if not re.fullmatch(r"orbstack-suite-[a-z0-9-]+@example\.test",email):raise CommandError("Existing synthetic actor required")
+        from training.models import Programme,Course
+        from training.services import create_draft_course,publish_course
         actor=get_user_model().objects.get(email=email,is_active=True)
         from training.access import scope
         community=scope(actor)

@@ -22,6 +22,7 @@ FLAG_KEYS = (
     "ARTICLES_FIRST_ARTICLE_GOAL_ENABLED",
     "ARTICLES_FOUNDER_JOURNEY_ALERTS_ENABLED",
     # Article preview switches: restart portable previews, and publish only a rendered one.
+    "CONTENT_FACTORY_READ_ONLY",
     "CONTENT_FACTORY_PORTABLE_PREVIEW_REARM",
     # Run snapshots merge by meaning, and Content Factory run events are kept.
     "ARTICLES_SNAPSHOT_MERGE_BY_MEANING_ENABLED",

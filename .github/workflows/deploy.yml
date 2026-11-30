@@ -80,13 +80,13 @@ jobs:
         python -m pip install --only-binary=:all: --require-hashes -r .github/requirements-ci.lock
 
     - name: Test deployment failure handling and live contract
-      run: python -m unittest tests.test_deploy_runtime_checks tests.test_system_email_deploy_config tests.test_message_sync_deploy_config tests.test_community_bridge_dependency_review_workflow tests.test_valley_mcp_deploy_config tests.test_crm_deploy_config tests.test_articles_deploy_config tests.test_native_agent_deploy_config tests.test_slack_owner_inventory_deploy_config tests.test_member_room_provisioning_contract -v
+      run: python -m unittest tests.test_deploy_runtime_checks tests.test_system_email_deploy_config tests.test_message_sync_deploy_config tests.test_community_bridge_dependency_review_workflow tests.test_valley_mcp_deploy_config tests.test_crm_deploy_config tests.test_articles_deploy_config tests.test_content_factory_writer_read_only_contract tests.test_native_agent_deploy_config tests.test_slack_owner_inventory_deploy_config tests.test_member_room_provisioning_contract -v
 
     - name: Check jobs delivery contracts without database access
       run: python -m unittest tests.test_jobs_delivery_unit -v
 
     - name: Validate shared training and Volunteer policy without database access
-      run: python -m unittest tests.test_training_programmes tests.test_volunteer_training_contracts tests.test_volunteer_training_replay -v
+      run: python -m unittest tests.test_training_registration tests.test_training_programmes tests.test_volunteer_training_contracts tests.test_volunteer_training_replay -v
 
     - name: Install dependencies
       run: |
@@ -1859,6 +1859,7 @@ jobs:
         CONTENT_FACTORY_DISCOVERY_RECONCILIATION_SINCE: ${{ vars.CONTENT_FACTORY_DISCOVERY_RECONCILIATION_SINCE || '' }}
         CONTENT_FACTORY_NIGHTLY_REFRESH_RECONCILIATION_SINCE: ${{ vars.CONTENT_FACTORY_NIGHTLY_REFRESH_RECONCILIATION_SINCE || '' }}
         ARTICLES_WORKSHOP_WINDOWS: ${{ vars.ARTICLES_WORKSHOP_WINDOWS || '' }}
+        CONTENT_FACTORY_READ_ONLY: ${{ vars.CONTENT_FACTORY_READ_ONLY || '' }}
         CONTENT_FACTORY_PORTABLE_PREVIEW_REARM: ${{ vars.CONTENT_FACTORY_PORTABLE_PREVIEW_REARM || '' }}
         ARTICLES_SNAPSHOT_MERGE_BY_MEANING_ENABLED: ${{ vars.ARTICLES_SNAPSHOT_MERGE_BY_MEANING_ENABLED || '' }}
         ARTICLES_RUN_EVENTS_ENABLED: ${{ vars.ARTICLES_RUN_EVENTS_ENABLED || '' }}

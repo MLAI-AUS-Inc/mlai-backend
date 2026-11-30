@@ -140,14 +140,15 @@
         "saved"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "63e765409f8c5ef21983aff8c6c340deee418dca4d5b5b8aa8fea5eb35c471a4",
+      "function_sha256": "926b1441a1e4f193f2d856a56465d16c425456f6fabea39952f2ae6237653554",
       "classification": "owned_backend_command_metadata",
       "test_refs": [
         "content_factory/tests_founder_review_commands.py",
         "content_factory/tests_run_provider_boundaries.py",
-        "content_factory/tests_run_retired_writers.py"
+        "content_factory/tests_run_retired_writers.py",
+        "tests/test_content_factory_writer_read_only_contract.py"
       ],
-      "reason": "Fresh locked image charge receipt remains backend billing metadata; actual event owner saves result only, preserving original execution clocks. The keyed review guard now rechecks current active reviewer and exact original ticket while the organization lock spans the actual image debit.",
+      "reason": "Fresh locked image charge receipt remains backend billing metadata; actual event owner saves result only, preserving original execution clocks. The keyed review guard now rechecks current active reviewer and exact original ticket while the organization lock spans the actual image debit. Reviewed read-only service addition refuses before the original debit/admission/writer path; existing event-owner fences and metadata-only save fields are unchanged.",
       "guard": "event_owned(saved) update_fields split after existing payer/operation/actual debit/refund checks.",
       "pending_owner": null
     },
@@ -3191,14 +3192,15 @@
         "portable_reservation"
       ],
       "local_guard_mentioned": false,
-      "function_sha256": "3b5cefca8cabe186ea0a2eae9263c4ca75db30571e3b1528cb43e2cb8f8720f1",
+      "function_sha256": "db0c4477244508b7845aded411791fc6c0bade8339d55abe57b030fac4c3227c",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_research_workspace_database.py",
         "content_factory/tests_run_ownership.py",
-        "content_factory/tests_research_minimum_balance.py"
+        "content_factory/tests_research_minimum_balance.py",
+        "tests/test_content_factory_writer_read_only_contract.py"
       ],
-      "reason": "Owned admission/dispatch acceptance early branch returns before portable legacy reservation/request/status mutation. A CF 4xx refusal that is not an explicit dispatch_rejected now records only its own error_code on remote_data (A18); status, ownership and refund paths are unchanged.",
+      "reason": "Owned admission/dispatch acceptance early branch returns before portable legacy reservation/request/status mutation. A CF 4xx refusal that is not an explicit dispatch_rejected now records only its own error_code on remote_data (A18); status, ownership and refund paths are unchanged. Reviewed read-only service addition refuses before the original debit/admission/writer path; existing event-owner fences and metadata-only save fields are unchanged.",
       "guard": "admission_enabled or retained wire admission -> reserve+post/accept before fallback. Retain dispatch-key lookup and refund reconciliation. Reserve fresh research for reset companies and stop new dispatch on a changed workspace.",
       "pending_owner": null
     },
@@ -3505,14 +3507,15 @@
         "run"
       ],
       "local_guard_mentioned": false,
-      "function_sha256": "3b5cefca8cabe186ea0a2eae9263c4ca75db30571e3b1528cb43e2cb8f8720f1",
+      "function_sha256": "db0c4477244508b7845aded411791fc6c0bade8339d55abe57b030fac4c3227c",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_research_workspace_database.py",
         "content_factory/tests_run_ownership.py",
-        "content_factory/tests_research_minimum_balance.py"
+        "content_factory/tests_research_minimum_balance.py",
+        "tests/test_content_factory_writer_read_only_contract.py"
       ],
-      "reason": "Owned admission/dispatch acceptance early branch returns before portable legacy reservation/request/status mutation. A CF 4xx refusal that is not an explicit dispatch_rejected now records only its own error_code on remote_data (A18); status, ownership and refund paths are unchanged.",
+      "reason": "Owned admission/dispatch acceptance early branch returns before portable legacy reservation/request/status mutation. A CF 4xx refusal that is not an explicit dispatch_rejected now records only its own error_code on remote_data (A18); status, ownership and refund paths are unchanged. Reviewed read-only service addition refuses before the original debit/admission/writer path; existing event-owner fences and metadata-only save fields are unchanged.",
       "guard": "admission_enabled or retained wire admission -> reserve+post/accept before fallback. Retain dispatch-key lookup and refund reconciliation. Reserve fresh research for reset companies and stop new dispatch on a changed workspace.",
       "pending_owner": null
     },
@@ -3595,14 +3598,15 @@
         "remote_data"
       ],
       "local_guard_mentioned": false,
-      "function_sha256": "3b5cefca8cabe186ea0a2eae9263c4ca75db30571e3b1528cb43e2cb8f8720f1",
+      "function_sha256": "db0c4477244508b7845aded411791fc6c0bade8339d55abe57b030fac4c3227c",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_research_workspace_database.py",
         "content_factory/tests_run_ownership.py",
-        "content_factory/tests_research_minimum_balance.py"
+        "content_factory/tests_research_minimum_balance.py",
+        "tests/test_content_factory_writer_read_only_contract.py"
       ],
-      "reason": "Owned admission/dispatch acceptance early branch returns before portable legacy reservation/request/status mutation. A CF 4xx refusal that is not an explicit dispatch_rejected now records only its own error_code on remote_data (A18); status, ownership and refund paths are unchanged.",
+      "reason": "Owned admission/dispatch acceptance early branch returns before portable legacy reservation/request/status mutation. A CF 4xx refusal that is not an explicit dispatch_rejected now records only its own error_code on remote_data (A18); status, ownership and refund paths are unchanged. Reviewed read-only service addition refuses before the original debit/admission/writer path; existing event-owner fences and metadata-only save fields are unchanged.",
       "guard": "admission_enabled or retained wire admission -> reserve+post/accept before fallback. Retain dispatch-key lookup and refund reconciliation. Reserve fresh research for reset companies and stop new dispatch on a changed workspace.",
       "pending_owner": null
     },
@@ -3622,14 +3626,15 @@
         "acknowledged"
       ],
       "local_guard_mentioned": false,
-      "function_sha256": "3b5cefca8cabe186ea0a2eae9263c4ca75db30571e3b1528cb43e2cb8f8720f1",
+      "function_sha256": "db0c4477244508b7845aded411791fc6c0bade8339d55abe57b030fac4c3227c",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_research_workspace_database.py",
         "content_factory/tests_run_ownership.py",
-        "content_factory/tests_research_minimum_balance.py"
+        "content_factory/tests_research_minimum_balance.py",
+        "tests/test_content_factory_writer_read_only_contract.py"
       ],
-      "reason": "Owned admission/dispatch acceptance early branch returns before portable legacy reservation/request/status mutation. A CF 4xx refusal that is not an explicit dispatch_rejected now records only its own error_code on remote_data (A18); status, ownership and refund paths are unchanged.",
+      "reason": "Owned admission/dispatch acceptance early branch returns before portable legacy reservation/request/status mutation. A CF 4xx refusal that is not an explicit dispatch_rejected now records only its own error_code on remote_data (A18); status, ownership and refund paths are unchanged. Reviewed read-only service addition refuses before the original debit/admission/writer path; existing event-owner fences and metadata-only save fields are unchanged.",
       "guard": "admission_enabled or retained wire admission -> reserve+post/accept before fallback. Retain dispatch-key lookup and refund reconciliation. Reserve fresh research for reset companies and stop new dispatch on a changed workspace.",
       "pending_owner": null
     },
@@ -6198,11 +6203,12 @@
     {
       "path": "content_factory/first_article_commands.py",
       "function": "claim",
-      "function_sha256": "7b3747300183e1711a0f3c76e60e6a654f95dca15c15f75cc6698f029a1afcfd",
-      "reason": "Bind actual current owner/company/header/body to immutable approved data and one server key under Org/config lock before effects; terminal/outbox replay cannot allocate a new debit. Reload the active user from SQL inside the authority lock so a stale authenticated object cannot replay or admit work after revocation.",
+      "function_sha256": "1cae679a0b4bf319d0f74bce75295d1667cda7655f72c9ca85f917b249e16441",
+      "reason": "Bind actual current owner/company/header/body to immutable approved data and one server key under Org/config lock before effects; terminal/outbox replay cannot allocate a new debit. Reload the active user from SQL inside the authority lock so a stale authenticated object cannot replay or admit work after revocation. Reviewed service capability guard refuses read-only/unavailable mutation before the existing claim, charge or dispatch. remote_review retains saved GET reads and guards only non-null write payloads. No original authority/lifecycle rules are relaxed.",
       "test_refs": [
         "content_factory.tests_first_article_commands",
-        "content_factory.tests_first_article_switch_commands"
+        "content_factory.tests_first_article_switch_commands",
+        "tests/test_content_factory_writer_read_only_contract.py"
       ]
     },
     {
@@ -6218,22 +6224,24 @@
     {
       "path": "content_factory/content_first_article.py",
       "function": "start_first_article",
-      "function_sha256": "3f6a0418d0e46babde51391feb6667d620ca5bbc3cb0f292f11027af7f2493ec",
-      "reason": "Optional stable HTTP header selects the durable scoped command; unkeyed legacy path remains unchanged and replay never dispatches a second article. require_connected_website runs right after require_owner and refuses with 409 before any run, entitlement or command is created.",
+      "function_sha256": "d27cb2d645a71612a5a9ea7c5ec7da110572bdd7b07f7d9f579e683e8d9ca450",
+      "reason": "Optional stable HTTP header selects the durable scoped command; unkeyed legacy path remains unchanged and replay never dispatches a second article. require_connected_website runs right after require_owner and refuses with 409 before any run, entitlement or command is created. Reviewed service capability guard refuses read-only/unavailable mutation before the existing claim, charge or dispatch. remote_review retains saved GET reads and guards only non-null write payloads. No original authority/lifecycle rules are relaxed.",
       "test_refs": [
         "content_factory.tests_first_article_commands",
-        "content_factory.tests_content_first_article"
+        "content_factory.tests_content_first_article",
+        "tests/test_content_factory_writer_read_only_contract.py"
       ]
     },
     {
       "path": "content_factory/vibe_marketing_views.py",
       "function": "_charge_roo_points_for_article",
-      "function_sha256": "adc80a603a153be246d08432034ed07dd6ee374b3cbe6c4cf55a3c0eb2d685fe",
-      "reason": "Normalize owned portable scope before first immutable admission and recheck trusted internal command consent inside its real debit transaction; legacy inputs remain exact. Paid HTTP original-body/key/company/principal receipt and created-only outbox binding prevent new replay effects. Fresh active actor, write/spend and active opted-in founder payer are checked under the debit lock. The member fallback additionally requires original raw exact-true cost confirmation, positive quote and a source-free confirmed portable scope inside the trusted paid HTTP claim; all other activation contexts retain owner authority.",
+      "function_sha256": "889ccd6d48e21196a0a38bee03ff6b532770f7fc1e27640a54ff08cca495e5b3",
+      "reason": "Normalize owned portable scope before first immutable admission and recheck trusted internal command consent inside its real debit transaction; legacy inputs remain exact. Paid HTTP original-body/key/company/principal receipt and created-only outbox binding prevent new replay effects. Fresh active actor, write/spend and active opted-in founder payer are checked under the debit lock. The member fallback additionally requires original raw exact-true cost confirmation, positive quote and a source-free confirmed portable scope inside the trusted paid HTTP claim; all other activation contexts retain owner authority. Reviewed service capability guard refuses read-only/unavailable mutation before the existing claim, charge or dispatch. remote_review retains saved GET reads and guards only non-null write payloads. No original authority/lifecycle rules are relaxed.",
       "test_refs": [
         "content_factory.tests_first_article_commands",
         "content_factory.tests_editorial_dispatch_unit",
-        "content_factory/tests_paid_article_http_replay.py"
+        "content_factory/tests_paid_article_http_replay.py",
+        "tests/test_content_factory_writer_read_only_contract.py"
       ]
     },
     {
@@ -6366,10 +6374,11 @@
     {
       "path": "content_factory/paid_article_commands.py",
       "function": "execute",
-      "function_sha256": "499f3921cf4d62a9cfd1296ef48ddf37ad36ea2928d08946c55114977576dbd5",
-      "reason": "Paid HTTP original-body/key/company/principal receipt and created-only outbox binding prevent new replay effects. Fresh active actor, write/spend and active opted-in founder payer are checked under the debit lock. The member fallback additionally requires original raw exact-true cost confirmation, positive quote and a source-free confirmed portable scope inside the trusted paid HTTP claim; all other activation contexts retain owner authority. Once the protected namespace exists, disabling new admissions refuses unseen or no-outbox keys instead of entering the legacy dispatcher; exact retained outbox replay still revalidates current authority. A retained v2 header remains bound to its original raw body even when the body caller key is removed, emptied or changed. Only protected local receipt membership, malformed retained namespace or a backend-only outbox marker refuses legacy fallthrough; genuinely unseen no-key/v1 header-only paths keep their legacy delegation. These reads grant no new authority or effects.",
+      "function_sha256": "58fe539011d339a50973f83b93f7e4897fc01fdc55919af9a6c56436c18e33b5",
+      "reason": "Paid HTTP original-body/key/company/principal receipt and created-only outbox binding prevent new replay effects. Fresh active actor, write/spend and active opted-in founder payer are checked under the debit lock. The member fallback additionally requires original raw exact-true cost confirmation, positive quote and a source-free confirmed portable scope inside the trusted paid HTTP claim; all other activation contexts retain owner authority. Once the protected namespace exists, disabling new admissions refuses unseen or no-outbox keys instead of entering the legacy dispatcher; exact retained outbox replay still revalidates current authority. A retained v2 header remains bound to its original raw body even when the body caller key is removed, emptied or changed. Only protected local receipt membership, malformed retained namespace or a backend-only outbox marker refuses legacy fallthrough; genuinely unseen no-key/v1 header-only paths keep their legacy delegation. These reads grant no new authority or effects. Reviewed service capability guard refuses read-only/unavailable mutation before the existing claim, charge or dispatch. remote_review retains saved GET reads and guards only non-null write payloads. No original authority/lifecycle rules are relaxed.",
       "test_refs": [
-        "content_factory/tests_paid_article_http_replay.py"
+        "content_factory/tests_paid_article_http_replay.py",
+        "tests/test_content_factory_writer_read_only_contract.py"
       ]
     },
     {
@@ -6393,10 +6402,11 @@
     {
       "path": "content_factory/dispatch_outbox.py",
       "function": "reserve_dispatch",
-      "function_sha256": "8ca4c498fc1956353de002f5d243c2159ad0ec783d541f1a9e909370eaa3aaba",
-      "reason": "Paid HTTP original-body/key/company/principal receipt and created-only outbox binding prevent new replay effects. Fresh active actor, write/spend and active opted-in founder payer are checked under the debit lock. The member fallback additionally requires original raw exact-true cost confirmation, positive quote and a source-free confirmed portable scope inside the trusted paid HTTP claim; all other activation contexts retain owner authority.",
+      "function_sha256": "c995b9b20cb588475e238d4729410503cd2f339c7c9b65a4a623355345daa0d8",
+      "reason": "Paid HTTP original-body/key/company/principal receipt and created-only outbox binding prevent new replay effects. Fresh active actor, write/spend and active opted-in founder payer are checked under the debit lock. The member fallback additionally requires original raw exact-true cost confirmation, positive quote and a source-free confirmed portable scope inside the trusted paid HTTP claim; all other activation contexts retain owner authority. Reviewed service capability guard refuses read-only/unavailable mutation before the existing claim, charge or dispatch. remote_review retains saved GET reads and guards only non-null write payloads. No original authority/lifecycle rules are relaxed.",
       "test_refs": [
-        "content_factory/tests_paid_article_http_replay.py"
+        "content_factory/tests_paid_article_http_replay.py",
+        "tests/test_content_factory_writer_read_only_contract.py"
       ]
     },
     {
@@ -6444,13 +6454,14 @@
     {
       "path": "content_factory/vibe_marketing_views.py",
       "function": "_call_content_factory_run_action",
-      "function_sha256": "31d8790f0759ce69b27eca332804908778f2505f827409b245060432aaf14580",
-      "reason": "Exact original control receipt, current active principal and outgoing admission/ticket are rechecked under SQL lock immediately before marking the external POST permanently uncertain; no transport occurs under that lock. Group operations retain the original member set and use the same before-transport identity gate; unknown effects remain held. The staff-only actions (record-staff-safety-verification, staff-safety-state) are refused with a 404 before any lock or transport unless the process-local staff console capability is passed; this only narrows the forwarded action set. Only the trusted in-process staff capability plus a scoped Dispatch value selects the guarded setup recovery endpoint. The original operation fence advances once, HTTP redirects are disabled, and the private marker is removed from ordinary input and public results.",
+      "function_sha256": "d27691089f4fc18862e9ef3ee677c2d9272671bfa191749d996f80bdb351e227",
+      "reason": "Exact original control receipt, current active principal and outgoing admission/ticket are rechecked under SQL lock immediately before marking the external POST permanently uncertain; no transport occurs under that lock. Group operations retain the original member set and use the same before-transport identity gate; unknown effects remain held. The staff-only actions (record-staff-safety-verification, staff-safety-state) are refused with a 404 before any lock or transport unless the process-local staff console capability is passed; this only narrows the forwarded action set. Only the trusted in-process staff capability plus a scoped Dispatch value selects the guarded setup recovery endpoint. The original operation fence advances once, HTTP redirects are disabled, and the private marker is removed from ordinary input and public results. Reviewed service capability guard refuses read-only/unavailable mutation before the existing claim, charge or dispatch. remote_review retains saved GET reads and guards only non-null write payloads. No original authority/lifecycle rules are relaxed.",
       "test_refs": [
         "content_factory/tests_founder_library_commands.py",
         "content_factory/tests_founder_run_commands.py",
         "content_factory/tests_staff_safety_verification_unit.py",
-        "content_factory/tests_staff_setup_recovery.py"
+        "content_factory/tests_staff_setup_recovery.py",
+        "tests/test_content_factory_writer_read_only_contract.py"
       ]
     },
     {
@@ -7075,14 +7086,15 @@
     {
       "path": "content_factory/article_review_views.py",
       "function": "remote_review",
-      "function_sha256": "dd56e722e62083f932fc4cf067f079f93935d4e132a349b74540a5890b652070",
-      "reason": "Exact original HTTP body/key/company/principal/current ticket and active review permission fence durable command acceptance. Accepted direct review replays only authorized current data; comments commit local row and receipt atomically and never recreate a deleted row. Dispatching/unknown external effects never become retryable by age. The organization guard spans image debit and permission is rechecked before provider POST. The download negotiates an approved files manifest on scoped GET only. No new Run lifecycle, budgets, grants, or historical enrollment. Negotiated recovery GETs carry no execution credentials; actual edits fence superseded preview-only leases.",
+      "function_sha256": "ab4827b64e7acf11ddfc106333899acbeef20f9770562abf9c275ad250bee57e",
+      "reason": "Exact original HTTP body/key/company/principal/current ticket and active review permission fence durable command acceptance. Accepted direct review replays only authorized current data; comments commit local row and receipt atomically and never recreate a deleted row. Dispatching/unknown external effects never become retryable by age. The organization guard spans image debit and permission is rechecked before provider POST. The download negotiates an approved files manifest on scoped GET only. No new Run lifecycle, budgets, grants, or historical enrollment. Negotiated recovery GETs carry no execution credentials; actual edits fence superseded preview-only leases. Reviewed service capability guard refuses read-only/unavailable mutation before the existing claim, charge or dispatch. remote_review retains saved GET reads and guards only non-null write payloads. No original authority/lifecycle rules are relaxed.",
       "test_refs": [
         "content_factory/tests_founder_review_commands.py",
         "content_factory/tests_article_review_update_unit.py",
         "content_factory/tests_run_review_metadata_clocks.py",
         "content_factory/tests_founder_draft_tools.py",
-        "content_factory/tests_article_preview_recovery.py"
+        "content_factory/tests_article_preview_recovery.py",
+        "tests/test_content_factory_writer_read_only_contract.py"
       ]
     },
     {
@@ -7112,12 +7124,13 @@
     {
       "path": "content_factory/article_review_billing.py",
       "function": "reserve_image_charge",
-      "function_sha256": "63e765409f8c5ef21983aff8c6c340deee418dca4d5b5b8aa8fea5eb35c471a4",
-      "reason": "Exact original HTTP body/key/company/principal/current ticket and active review permission fence durable command acceptance. Accepted direct review replays only authorized current data; comments commit local row and receipt atomically and never recreate a deleted row. Dispatching/unknown external effects never become retryable by age. The organization guard spans image debit and permission is rechecked before provider POST. No new Run lifecycle, budgets, grants, or historical enrollment.",
+      "function_sha256": "926b1441a1e4f193f2d856a56465d16c425456f6fabea39952f2ae6237653554",
+      "reason": "Exact original HTTP body/key/company/principal/current ticket and active review permission fence durable command acceptance. Accepted direct review replays only authorized current data; comments commit local row and receipt atomically and never recreate a deleted row. Dispatching/unknown external effects never become retryable by age. The organization guard spans image debit and permission is rechecked before provider POST. No new Run lifecycle, budgets, grants, or historical enrollment. Reviewed service capability guard refuses read-only/unavailable mutation before the existing claim, charge or dispatch. remote_review retains saved GET reads and guards only non-null write payloads. No original authority/lifecycle rules are relaxed.",
       "test_refs": [
         "content_factory/tests_founder_review_commands.py",
         "content_factory/tests_article_review_update_unit.py",
-        "content_factory/tests_run_review_metadata_clocks.py"
+        "content_factory/tests_run_review_metadata_clocks.py",
+        "tests/test_content_factory_writer_read_only_contract.py"
       ]
     },
     {
@@ -7516,6 +7529,34 @@
         "content_factory/tests_hosted_articles.py",
         "content_factory/tests_hosting_retirement_unit.py"
       ]
+    }
+  ],
+  "review_updates": [
+    {
+      "scope": "Content service read-only mutation admission, no lifecycle writer identity/statement changes",
+      "source_commit": "c825b117d0d2a860e31d16010e516497c25b6c72",
+      "writer_contexts": [
+        "content_factory/article_review_billing.py:reserve_image_charge:2a97725a6061bf50d6bbe7d0c66843df0fc89a75f165c6024ddc08d1911b5f6c:1",
+        "content_factory/vibe_marketing_views.py:_queue_content_factory_run_authorized:6a7c9391187a262de03d7c2cb786c5c72bbdf212a8f9913b0b15ea15ce44683d:1",
+        "content_factory/vibe_marketing_views.py:_queue_content_factory_run_authorized:359df41f8947d95120db2d04df6fef4134183028112abfcb58bdac6bb37fb2b6:1",
+        "content_factory/vibe_marketing_views.py:_queue_content_factory_run_authorized:f40fe594d02b001537d58480ad7cc8611166a2e9c9572bc73dbde6978a15712e:1",
+        "content_factory/vibe_marketing_views.py:_queue_content_factory_run_authorized:669eb9f79164a269775fb125857f46dd8931706566e619e175a0bbd750be355e:1"
+      ],
+      "control_contexts": [
+        "content_factory/first_article_commands.py:claim",
+        "content_factory/content_first_article.py:start_first_article",
+        "content_factory/vibe_marketing_views.py:_charge_roo_points_for_article",
+        "content_factory/paid_article_commands.py:execute",
+        "content_factory/dispatch_outbox.py:reserve_dispatch",
+        "content_factory/vibe_marketing_views.py:_call_content_factory_run_action",
+        "content_factory/article_review_views.py:remote_review",
+        "content_factory/article_review_billing.py:reserve_image_charge"
+      ],
+      "test_refs": [
+        "tests/test_content_factory_writer_read_only_contract.py"
+      ],
+      "review": "Manual diff confirms only early require_writable guards in these enclosing functions; debit transaction, scoped immutable command/replay, current actor/ticket and event-owned update_fields fences retained. remote_review GET remains readable.",
+      "reviewed_at": "2026-11-30T10:01:31.565610+00:00"
     }
   ]
 }

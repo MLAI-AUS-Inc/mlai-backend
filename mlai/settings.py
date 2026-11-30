@@ -238,6 +238,13 @@ APPEND_SLASH = False
 
 # Application definition
 
+# Schema-bearing training is opt-in at process startup, not a runtime UI toggle.
+# Until its specifically approved migrations exist, disabled deployments must not
+# register an unmigrated app that Django would sync before canonical core tables.
+COMMUNITY_CHAT_TRAINING_ENABLED = _env_is_true(
+    "COMMUNITY_CHAT_TRAINING_ENABLED", False
+)
+
 INSTALLED_APPS = [
     'corsheaders',
     'django.contrib.admin',
@@ -254,7 +261,6 @@ INSTALLED_APPS = [
     'content_factory',
     'content_analytics',
     'community_chat',
-    'training.apps.TrainingConfig',
     'agent_runtime',
     'founder_tools',
     'data_access',
@@ -274,6 +280,9 @@ INSTALLED_APPS = [
     "crm",
     "system_email",
 ]
+if COMMUNITY_CHAT_TRAINING_ENABLED:
+    INSTALLED_APPS.append("training.apps.TrainingConfig")
+
 
 CONTENT_FACTORY_READ_ONLY = _env_is_true("CONTENT_FACTORY_READ_ONLY", False)
 
@@ -611,7 +620,6 @@ MLAI_ARCADE_SPONSOR_VERIFICATION_ENABLED = _env_is_true("MLAI_ARCADE_SPONSOR_VER
 MLAI_ARCADE_WELCOME_TRACKING_ENABLED = _env_is_true("MLAI_ARCADE_WELCOME_TRACKING_ENABLED", False)
 MLAI_ARCADE_WELCOME_SHADOW = _env_is_true("MLAI_ARCADE_WELCOME_SHADOW", False)
 MLAI_ARCADE_WELCOME_PERCENT = min(100, max(0, int(os.getenv("MLAI_ARCADE_WELCOME_PERCENT", "0"))))
-COMMUNITY_CHAT_TRAINING_ENABLED = _env_is_true('COMMUNITY_CHAT_TRAINING_ENABLED', False)
 COMMUNITY_CHAT_TRAINING_COMMUNITY = os.getenv('COMMUNITY_CHAT_TRAINING_COMMUNITY', '')
 TRAINING_PROGRAMME_POLICIES = {'volunteer_v1': 'community_chat.volunteer.training.policy.VolunteerPolicy'}
 COMMUNITY_CHAT_VOLUNTEER_TRAINING_ENABLED = _env_is_true('COMMUNITY_CHAT_VOLUNTEER_TRAINING_ENABLED', False)
