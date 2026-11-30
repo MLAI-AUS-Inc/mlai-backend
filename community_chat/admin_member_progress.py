@@ -353,7 +353,8 @@ def _members(people, filters, start, end):
     rows.sort(key=sort_key)
     page = filters["page"]
     offset = (page - 1) * PAGE_SIZE
-    return dict(members=rows[offset:offset + PAGE_SIZE], total=len(rows), page=page, page_size=PAGE_SIZE, summary=summary)
+    return dict(members=rows[offset:offset + PAGE_SIZE], total=len(rows), page=page, page_size=PAGE_SIZE,
+                summary=summary, engagement=engagement)
 
 
 def _detail(people, member_id, start, end, month):
