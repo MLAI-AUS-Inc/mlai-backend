@@ -1,5 +1,6 @@
 from django.urls import path
 from . import views
+from .blockers import PulseBlockerView
 from .agent_connections import AgentConnectionView, AgentAuthorizationView, AgentDraftTaskView
 from .public_views import PublicUpdateView
 from .connections import ConnectView, DisconnectView, connect_browser
@@ -19,6 +20,7 @@ urlpatterns = [
     path("settings/", views.SettingsView.as_view()),
     path("sources/", views.SourcesView.as_view()),
     path("sources/<str:provider>/", DisconnectView.as_view()),
+    path("blocker/", PulseBlockerView.as_view()),
     path("updates/", views.UpdatesView.as_view(), name="chat_startups_updates"),
     path("updates/<int:update_id>/", views.UpdateView.as_view(), name="chat_startups_update"),
     path("updates/<int:update_id>/publish/", views.PublishView.as_view(), name="chat_startups_publish"),

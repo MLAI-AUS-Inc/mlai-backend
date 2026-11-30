@@ -857,6 +857,7 @@ jobs:
           vibe_raising.tests_transaction_retry \
           community_chat.tests.test_startup_updates \
           community_chat.tests.test_startup_updates_database \
+          community_chat.tests.test_startup_portfolio_database \
           community_chat.tests.test_startup_readability_database \
           startup_updates.tests_evidence_contract \
           startup_updates.tests_dashboard_financial_refresh \
