@@ -271,7 +271,9 @@ class MonthlyRewardTests(SimpleTestCase):
         self.assertEqual(self.award.call_args.kwargs["delta"], 20)
         self.assertEqual(self.award.call_args.kwargs["reference_id"], "41")
         self.org_lock.return_value.get.assert_called_once_with(pk=7)
-        self.earn_round.assert_called_once_with(self.user, self.draft.pk)
+        self.earn_round.assert_called_once_with(
+            self.user, self.draft.pk, organization_id=self.draft.organization_id,
+        )
 
     def test_private_first_approval_gets_five_without_verification_lookup(self):
         self.shared.return_value = False
