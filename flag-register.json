@@ -513,6 +513,12 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "ARTICLES_TTHUYNH_SETUP_PUBLISH_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-03-31"
+    },
+    {
       "name": "ARTICLES_MERGE_WORKER_ENABLED",
       "default": "false",
       "owner": "platform",

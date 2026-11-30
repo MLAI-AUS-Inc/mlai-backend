@@ -4,7 +4,10 @@ from unittest.mock import MagicMock, patch
 from django.test import SimpleTestCase, override_settings
 
 from .website_contract import WebsiteAuthorityError
-from .website_nested_review import authorized_scope, inventory_run_source, scope_for, verify_repository
+from .website_nested_review import (
+    authorized_scope, inventory_run_source, publication_enabled, scope_for,
+    verify_publication_files, verify_publication_pull, verify_repository,
+)
 
 
 @override_settings(ARTICLES_SETUP_VISUAL_PREVIEW_REQUIRED=True, ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS="tthuynh.com.au")
@@ -45,6 +48,40 @@ class NestedReviewScopeTests(SimpleTestCase):
         for field, value in {"default_branch": "release", "archived": True, "id": 12}.items():
             with self.assertRaises(WebsiteAuthorityError):
                 verify_repository(self.site, {**metadata, field: value})
+
+    def test_publication_is_independently_enrolled(self):
+        self.assertFalse(publication_enabled(self.site))
+        with self.settings(ARTICLES_TTHUYNH_SETUP_PUBLISH_ENABLED=True):
+            self.assertTrue(publication_enabled(self.site))
+            self.site.app_root = "other"
+            self.assertFalse(publication_enabled(self.site))
+
+    def test_publish_pull_rechecks_both_shas_repository_and_review_branch(self):
+        head_sha = "2" * 40
+        run = SimpleNamespace(result={"branch_name": "feature/review"})
+        base = {"ref": "main", "sha": self.sha, "repo": {"id": self.site.repository_id}}
+        head = {"ref": "feature/review", "sha": head_sha, "repo": {"id": self.site.repository_id}}
+        pull = {"html_url": f"https://github.com/{self.site.github_repo}/pull/21", "number": 21,
+                "state": "open", "merged": False, "base": base, "head": head}
+        with patch("content_factory.website_nested_review.approved_candidate", return_value=(self.sha, head_sha)):
+            verify_publication_pull(self.site, run, pull, 21)
+            for edit in ({"base": {**base, "sha": head_sha}}, {"head": {**head, "sha": self.sha}},
+                         {"head": {**head, "repo": {"id": 7}}}, {"head": {**head, "ref": "other"}},
+                         {"number": 22}, {"state": "closed"}):
+                with self.subTest(edit=edit), self.assertRaises(WebsiteAuthorityError):
+                    verify_publication_pull(self.site, run, {**pull, **edit}, 21)
+
+    def test_publish_diff_checks_root_control_files_and_rename_sources(self):
+        good = {"filename": "huynh-site/src/pages/articles/index.astro", "status": "modified"}
+        verify_publication_files(self.site, [good, {"filename": ".mlai/site-recipe.json"}])
+        for entry in ({"filename": ".github/workflows/changes.yml"},
+                      {"filename": "huynh-site-alt/page.astro"},
+                      {"filename": "huynh-site/../other/page.astro"},
+                      {**good, "status": "renamed", "previous_filename": "README.md"}):
+            with self.subTest(entry=entry), self.assertRaises(WebsiteAuthorityError):
+                verify_publication_files(self.site, [good, entry])
+        with self.assertRaises(WebsiteAuthorityError):
+            verify_publication_files(self.site, [good] * 100)
 
     def test_snapshot_keyed_by_config_digest_needs_the_exact_inventory_run(self):
         from .website_connections import contract_for

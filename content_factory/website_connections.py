@@ -53,6 +53,17 @@ def current_nested_review_scope():
     """Expose only the app-folder grant of the currently guarded operation."""
     return _nested_review_scope.get() or {}
 _backend_provider_scope = ContextVar("website_backend_provider_scope", default=None)
+_nested_setup_merge_intent = ContextVar("website_nested_setup_merge_intent", default=None)
+
+
+@contextmanager
+def nested_setup_merge_intent(run, pr_number, sha):
+    """Carry the reviewed PR identity only during the explicit publish request."""
+    marker = _nested_setup_merge_intent.set((run.pk, pr_number, sha))
+    try:
+        yield
+    finally:
+        _nested_setup_merge_intent.reset(marker)
 
 
 @contextmanager
@@ -2389,6 +2400,8 @@ def guarded_backend_run_action(action):
             run = kwargs.get("run")
             try:
                 binding = scoped_run_contract(run)
+                if kwargs.get("owner_publish"):
+                    binding["run_id"] = run.run_id
                 with authority_guard(binding, action=action):
                     pass
                 marker = _backend_provider_scope.set((binding, action))
@@ -2412,8 +2425,16 @@ def authorize_backend_provider_mutation(method, path):
     require_run_not_stopped(binding)
     with authority_guard(binding, action=action) as website:
         if current_nested_review_scope():
-            raise WebsiteAuthorityError("APPLICATION_ROOT_VERIFICATION_REQUIRED",
-                "This app-folder review can only create its draft through the setup worker.")
+            intent = _nested_setup_merge_intent.get()
+            if intent is None or action != "setup" or method.upper() != "PUT" or (
+                    path != f"/repos/{website.github_repo}/pulls/{intent[1]}/merge"):
+                raise WebsiteAuthorityError("APPLICATION_ROOT_VERIFICATION_REQUIRED",
+                    "This app-folder review can only create its draft through the setup worker.")
+            from workflow_runs.models import ContentFactoryRun
+            from .website_nested_review import approved_candidate
+            current = ContentFactoryRun.objects.select_for_update().filter(pk=intent[0], run_id=binding.get("run_id")).first()
+            if current is None or approved_candidate(website, current) != (binding.get("expected_source_sha"), intent[2]):
+                raise WebsiteAuthorityError("setup_verification_required", "The approved directory changed before publishing.")
         identifier = binding.get("operation_id")
         op = website.operations.filter(pk=identifier).first() if identifier else None
         if op:

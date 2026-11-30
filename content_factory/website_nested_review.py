@@ -1,4 +1,4 @@
-"""The explicitly enrolled Tthuynh app-folder setup review."""
+"""The explicitly enrolled Tthuynh app-folder setup review and publication."""
 
 from types import SimpleNamespace
 
@@ -41,6 +41,78 @@ def authorized_scope(connection, action, operation, expected, *, dispatch=False)
             and SHA_PATTERN.fullmatch(expected) and payload.get("expected_source_sha") == expected):
         return scope
     return {}
+
+
+def publication_enabled(connection):
+    """Allow the app-folder pilot to opt in to publication independently."""
+    return bool(connection and getattr(settings, "ARTICLES_TTHUYNH_SETUP_PUBLISH_ENABLED", False) is True
+                and scope_for(connection))
+
+
+def deployment_status(connection, run):
+    """Show the public URL only after the exact setup becomes the verified target."""
+    from .website_model_led_setup import candidate_for, setup_registered
+
+    scope = scope_for(connection) if connection else {}
+    result = mapping(run.result)
+    if not scope or result.get("status") != "merged":
+        return {}
+    if not setup_registered(connection, candidate_for(result)):
+        return {"setup_deployment_status": "awaiting_deployment"}
+    return {"setup_deployment_status": "verified", "setup_public_url": scope["origin"] + scope["route"]}
+
+
+def approved_candidate(connection, run):
+    """Return the exact base and head for an approved app-folder directory."""
+    from .website_connections import setup_pr_open
+    from .website_model_led_setup import candidate_for, reviewed_base
+    from .website_setup_preview import merge_allowed, retained
+
+    if not publication_enabled(connection) or not setup_pr_open(run) or not merge_allowed(run):
+        return None
+    preview = retained(run.result)
+    head = preview.get("candidate_sha")
+    source = reviewed_base(run, head, connection)
+    candidate = candidate_for(run.result)
+    if (not source or preview.get("source_sha") != source
+            or str(candidate.get("route_path", "")).rstrip("/") != scope_for(connection)["route"]):
+        return None
+    return source, head
+
+
+def verify_publication_pull(connection, run, pull, number):
+    """Bind an unmerged PR to the reviewed base, head and this repository."""
+    revision = approved_candidate(connection, run)
+    base, head = mapping(pull.get("base")), mapping(pull.get("head"))
+    result = mapping(run.result)
+    setup = mapping(result.get("article_system_setup"))
+    branch = result.get("branch_name") or setup.get("branch_name")
+    if (not revision or type(number) is not int
+            or type(pull.get("number")) is not int or pull["number"] != number
+            or pull.get("state") != "open" or pull.get("merged") is not False
+            or pull.get("html_url") != f"https://github.com/{connection.github_repo}/pull/{number}"
+            or (base.get("sha"), head.get("sha")) != revision
+            or base.get("ref") != connection.branch or not branch or head.get("ref") != branch
+            or any(mapping(side.get("repo")).get("id") != connection.repository_id for side in (base, head))):
+        raise WebsiteAuthorityError("setup_verification_required", "The website pull request no longer matches the approved directory.")
+
+
+def verify_publication_files(connection, files):
+    """Refuse unexpected changes outside the nested site and its two control files."""
+    from .website_contract import safe_repository_path
+
+    metadata = {".mlai/site-recipe.json", ".mlai/articles-ledger.json"}
+    prefix = connection.app_root + "/"
+    if not isinstance(files, list) or not 1 <= len(files) < 100:
+        raise WebsiteAuthorityError("setup_verification_required", "The full directory change could not be verified.")
+    for item in files:
+        row = mapping(item)
+        paths = [row.get("filename")]
+        if row.get("status") == "renamed" or "previous_filename" in row:
+            paths.append(row.get("previous_filename"))
+        if any(not isinstance(path, str) or safe_repository_path(path) != path
+               or (not path.startswith(prefix) and path not in metadata) for path in paths):
+            raise WebsiteAuthorityError("setup_verification_required", "The approved directory change includes files outside the selected website.")
 
 
 def verify_repository(connection, metadata):
