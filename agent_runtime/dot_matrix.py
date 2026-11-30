@@ -37,6 +37,7 @@ class Binding:
     since_ms: int
     token: str = field(repr=False)
     service_users: tuple[str, ...] = ()
+    retire_legacy_watch: bool = False
 
     def request(self, method, path, *, params=None, body=None, allow_missing=False):
         try:
@@ -119,11 +120,12 @@ def configured_binding(installation):
         channel, room, human, dot, token = (entry[key] for key in ("channel", "room", "human", "dot", "token"))
         since_ms = entry["since_ms"]
         services = entry.get("service_users", [])
+        retire = entry.get("retire_legacy_watch", False)
         if (not all(isinstance(value, str) and value and len(value) <= 1024 and value.isprintable()
                     and not any(character.isspace() for character in value)
                     for value in (channel, room, human, dot, token))
                 or not room.startswith("!") or not human.startswith("@") or not dot.startswith("@")
-                or human == dot or type(since_ms) is not int or since_ms <= 0):
+                or human == dot or type(since_ms) is not int or since_ms <= 0 or type(retire) is not bool):
             raise ValueError("Invalid Dot room binding")
         if str(UUID(channel)) != channel:
             raise ValueError("Invalid DM identifier")
@@ -133,7 +135,7 @@ def configured_binding(installation):
                     any(character.isspace() for character in service) or service in {human, dot}
                     for service in services) or len(services) != len(set(services))):
             raise ValueError("Invalid bridge service identities")
-        return Binding(origin, channel, room, human, dot, since_ms, token, tuple(sorted(services)))
+        return Binding(origin, channel, room, human, dot, since_ms, token, tuple(sorted(services)), retire)
     except (KeyError, TypeError, ValueError, OSError):
         raise BridgeUnavailable() from None
 

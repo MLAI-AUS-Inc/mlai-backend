@@ -104,7 +104,8 @@ def _current_principal(principal):
     grant = runtime._grant(principal.grant.pk)
     from . import dot_matrix
     try:
-        if dot_matrix.configured_binding(grant.installation):
+        binding = dot_matrix.configured_binding(grant.installation)
+        if binding and binding.retire_legacy_watch:
             raise AgentPermissionDenied("use_native_dot_dm")
     except dot_matrix.BridgeUnavailable:
         raise AgentPermissionDenied("dot_connection_unavailable") from None

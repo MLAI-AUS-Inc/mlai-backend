@@ -136,7 +136,8 @@ def native_mentions_allowed(grant):
         return False
     from . import dot_matrix
     try:
-        return dot_matrix.configured_binding(installation) is None
+        binding = dot_matrix.configured_binding(installation)
+        return binding is None or not binding.retire_legacy_watch
     except dot_matrix.BridgeUnavailable:
         return False
 
@@ -452,7 +453,8 @@ def _dispatch_one(subscription_id, now, *, transport=post_webhook):
         if MENTION_EVENT in subscription.event_types:
             from . import dot_matrix
             try:
-                if dot_matrix.configured_binding(grant.installation):
+                binding = dot_matrix.configured_binding(grant.installation)
+                if binding and binding.retire_legacy_watch:
                     stop_delivery(subscription, "native_connection_replaced", grant=grant, now=now)
                     return 0
             except dot_matrix.BridgeUnavailable:

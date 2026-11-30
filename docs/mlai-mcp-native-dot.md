@@ -87,6 +87,7 @@ MLAI installation UUID. Each entry has these fields.
 | `since_ms` | Unix timestamp in milliseconds marking the start of sync |
 | `token` | The dedicated Matrix user's access token |
 | `service_users` | Optional exact Matrix IDs of the bridge bot and owner ghost in the room. MLAI excludes their messages. |
+| `retire_legacy_watch` | Set to `true` after private DM acceptance. The default preserves any old callback long enough to finish existing work. |
 
 Use an invite-only room on a dedicated private, TLS-protected homeserver
 under the same operator's control. This initial HTTP client requires an
@@ -102,9 +103,10 @@ Production Compose mounts `AGENT_RUNTIME_DOT_MATRIX_SECRET_DIR` at
 `AGENT_RUNTIME_DOT_MATRIX_CA_FILE` to a certificate in that mount when the
 dedicated host uses a private CA. The native client still verifies TLS.
 
-Once an installation has a binding, MLAI disables its mention subscription
-and removes the callback secret when the scheduler next processes it. The
-web and desktop DM reads the latest 75 Matrix events after the linking
+Once an installation has a binding, new requests use the Matrix transport.
+After acceptance, setting `retire_legacy_watch` disables the old mention
+subscription and removes its callback secret when the scheduler next processes it.
+The web and desktop DM reads the latest 75 Matrix events after the linking
 baseline and sends text with a retryable transaction ID. A question can be
 answered as text or through choices OpenAI supplied for a structured card.
 A recorded Matrix vote is a submission receipt. The card closes after the

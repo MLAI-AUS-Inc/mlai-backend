@@ -34,7 +34,7 @@ class DotMatrixTests(SimpleTestCase):
     def setUp(self):
         self.binding = dot_matrix.Binding("https://matrix.invalid", CHANNEL, ROOM, HUMAN, DOT, 2000, "synthetic-token")
 
-    def test_binding_requires_exact_owner_and_stops_legacy_watch(self):
+    def test_binding_requires_exact_owner_and_retires_watch_only_after_acceptance(self):
         installation = SimpleNamespace(pk="dot", owner_id=1, app_id="openai-dot", community_id="test")
         with TemporaryDirectory() as directory, override_settings(AGENT_RUNTIME_NATIVE_ENABLED=True,
                 AGENT_RUNTIME_DOT_MATRIX_ORIGIN=self.binding.origin,
@@ -44,6 +44,8 @@ class DotMatrixTests(SimpleTestCase):
                      "token": "synthetic-token", "since_ms": 2000, "owner_id": 1}
             path.write_text(json.dumps({"dot": entry}))
             self.assertEqual(dot_matrix.configured_binding(installation), self.binding)
+            self.assertTrue(event_webhooks.native_mentions_allowed(SimpleNamespace(installation=installation)))
+            path.write_text(json.dumps({"dot": {**entry, "retire_legacy_watch": True}}))
             self.assertFalse(event_webhooks.native_mentions_allowed(SimpleNamespace(installation=installation)))
             path.write_text(json.dumps({"dot": {**entry, "owner_id": 2}}))
             with self.assertRaises(dot_matrix.BridgeUnavailable):
