@@ -77,3 +77,57 @@ class ContentFactoryWriterReadOnlyContractTests(unittest.TestCase):
         with self.assertRaises(SavedReadReached):
             function(object(), payload=None)
         self.assertEqual(imports, [])
+
+
+class ContentServiceAdmissionProjectionTests(unittest.TestCase):
+    def service(self, **values):
+        # Execute the real pure policy functions with only framework imports
+        # substituted. No Django setup, models, network or database can run.
+        source = ast.parse((ROOT / "content_factory/service_capabilities.py").read_text())
+        source.body = [node for node in source.body if not isinstance(node, ast.ImportFrom)]
+
+        class APIException(Exception):
+            pass
+
+        namespace = {"settings": SimpleNamespace(**values), "APIException": APIException}
+        exec(compile(source, "content_factory/service_capabilities.py", "exec"), namespace)
+        return namespace
+
+    def test_closed_availability_categories_refuse_before_effects(self):
+        for settings, code, saved_read in (
+            ({"CONTENT_FACTORY_READ_ONLY": True, "CONTENT_FACTORY_URL": "http://synthetic.invalid", "IS_LOCAL_ENV": False}, "content_service_read_only", True),
+            ({"CONTENT_FACTORY_READ_ONLY": False, "CONTENT_FACTORY_URL": ""}, "content_service_unavailable", False),
+        ):
+            with self.subTest(code=code):
+                service = self.service(**settings)
+                refusal = service["refusal_payload"]()
+                self.assertEqual(refusal["code"], code)
+                self.assertEqual(refusal["reasonCode"], code)
+                self.assertIs(refusal["retryable"], False)
+                self.assertIs(refusal["contentService"]["savedContentRead"], saved_read)
+                for key in ("generation", "research", "preview", "publication"):
+                    self.assertIs(refusal["contentService"][key], False)
+                for key in ("failure_class", "retry_policy", "action_id", "refund", "run_id"):
+                    self.assertNotIn(key, refusal)
+                with self.assertRaises(service["ContentServiceReadOnly"]) as caught:
+                    service["require_writable"]()
+                self.assertEqual(caught.exception.status_code, 503)
+                self.assertEqual(caught.exception.detail, refusal)
+                capability = service["project_capabilities"]({"canResearch": True, "canGenerateArticle": True, "savedArticle": "retained"})
+                self.assertEqual(capability["reasonCode"], code)
+                self.assertEqual(capability["publishingReasonCode"], code)
+                self.assertEqual(capability["savedArticle"], "retained")
+                for key in ("canResearch", "canGenerateArticle", "canGeneratePortableDraft", "canPublishArticle"):
+                    self.assertIs(capability[key], False)
+                card = service["project_first_article"]({"available": True, "access": {"canStart": True, "canView": True}})
+                self.assertEqual(card["reasonCode"], code)
+                self.assertIs(card["available"], False)
+                self.assertEqual(card["access"], {"canStart": False, "canView": True})
+
+    def test_available_service_preserves_original_projections(self):
+        service = self.service(CONTENT_FACTORY_URL="http://synthetic.invalid", IS_LOCAL_ENV=False, CONTENT_FACTORY_READ_ONLY=False)
+        capability = {"canGenerateArticle": True}
+        card = {"available": True, "access": {"canStart": True}}
+        self.assertIs(service["project_capabilities"](capability), capability)
+        self.assertIs(service["project_first_article"](card), card)
+        self.assertIsNone(service["require_writable"]())
