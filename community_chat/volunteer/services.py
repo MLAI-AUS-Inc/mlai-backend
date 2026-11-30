@@ -721,7 +721,8 @@ def after_contribution(user, recognition=None, *, new_contribution=True):
     if recognition.ledger_id is None or recognition.ledger_id > state.historical_ledger_cutoff:
         from community_chat.arcade import earn_level_rounds
 
-        earn_level_rounds(user, total, gained, action=recognition.action_key)
+        earn_level_rounds(user, total, gained, action=recognition.action_key,
+                          recognition=recognition, ledger=recognition.ledger)
     store_level(state, total)
 
 

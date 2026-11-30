@@ -68,3 +68,37 @@ never acknowledges an Arcade prize. The prize acknowledgment endpoint still
 requires a completed spin. Earlier rounds stay available in Profile without
 creating retrospective celebration prompts. The default unfiltered round list
 continues to support clients released before Profile gained this flow.
+
+## Welcome draw rollout
+
+An eligible first or second lifetime play draws Codex at 20%, a half-price
+ticket at 12%, 10 Roo at 7%, 5 Roo at 19%, 1 Roo at 30%, or a miss at 12%.
+The standard draw remains the table above. A verified startup has two shared
+welcome draws across its affiliated founders. The global 36-hour Codex pace
+applies to both tables. A stock or verification fallback pays 5 Roo.
+
+Ready rounds can include a private `policy` object with the active rules and
+eligibility estimate. The account holder can POST to
+`arcade/rounds/{id}/verification/` to request review and save the play while
+it is pending. The original round always remains the idempotency key.
+
+Use `manage.py arcade_review list --actor-id ID` to find pending requests.
+An independent MLAI administrator can `approve`, `reject` or `revoke` with
+the request `--id` and a private `--evidence` case reference. For a startup,
+`--business abn:NUMBER` requires current registry and site evidence as well
+as independently established affiliation. A pre-registration business uses
+a reusable `review:KEY` only after independent staff corroboration. Community
+approval requires a uniquely attributable organiser check-in or a known
+member's staff-confirmed contribution. Use the same evidence reference when
+it is presented by a different account. Avoid putting names, addresses,
+document links or codes in the evidence reference.
+
+For the initial deploy enable `MLAI_ARCADE_WELCOME_TRACKING_ENABLED` and, for a
+bounded collection window, `MLAI_ARCADE_WELCOME_SHADOW`. Leave stock
+verification off and `MLAI_ARCADE_WELCOME_PERCENT=0`. `manage.py arcade_report`
+reports anonymous aggregates, shadow candidates and current stock. Shadow
+counts do not project replenishment or provider acceptance. Compare them with
+actual stock availability and the global 36-hour pace before enabling sponsor
+verification across the pool. Set the welcome percentage only after publishing
+the rules, preparing the verification queue and confirming sufficient coverage.
+Set it to zero to roll back the early odds while preserving recorded usage.

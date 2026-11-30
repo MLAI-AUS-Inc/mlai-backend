@@ -28,22 +28,38 @@ def _earn_round(user, key, source, *, metadata=None):
     return round_
 
 
-def earn_pulse_round(user, draft_id):
+def earn_pulse_round(user, draft_id, *, organization_id=None):
     """Grant a pull to the publisher of a newly completed Pulse update."""
-    return _earn_round(user, f"pulse:{draft_id}", {"trigger": "pulse"})
+    return _earn_round(
+        user, f"pulse:{draft_id}", {"trigger": "pulse"},
+        metadata={"arcade_source": {"scope": organization_id, "draft": draft_id}}
+        if organization_id is not None else None,
+    )
 
 
-def earn_level_rounds(user, after, gained, *, action=None):
+def earn_level_rounds(user, after, gained, *, action=None, recognition=None, ledger=None):
     """Grant each newly crossed member-facing ladder level once, including jumps."""
     if after is None or gained <= 0:
         return
     previous = level_for(max(0, after - gained))
+    from .arcade_welcome import level_scope_from_ledger
+
+    scope = level_scope_from_ledger(ledger) if ledger is not None else 0
+    if action == "monthly_startup_update" and (ledger is None or not scope):
+        scope = None
     for level in range(previous + 1, level_for(after) + 1):
         _earn_round(
             user,
             f"level:{user.pk}:{level}",
             {"trigger": "level", "level": level},
-            metadata={"level_celebration": {"action": action}},
+            metadata={
+                "level_celebration": {"action": action},
+                "arcade_source": {
+                    "scope": scope,
+                    "recognition": str(recognition.pk) if recognition is not None else None,
+                    "ledger": ledger.pk if ledger is not None else None,
+                },
+            },
         )
 
 
@@ -66,7 +82,7 @@ def earn_ledger_levels(user, ledger):
         if not legacy_boost_ledgers(user).filter(pk=ledger.pk).exists():
             return
     state = state_for(user, before_ledger=ledger)
-    earn_level_rounds(user, contribution_total(user, state), ledger_amount(ledger))
+    earn_level_rounds(user, contribution_total(user, state), ledger_amount(ledger), ledger=ledger)
 
 
 def rounds_for(user):
@@ -87,12 +103,16 @@ def round_payload(round_):
     if prize == "event_ticket":
         from .arcade_inventory import ticket_payload
         result.update(ticket_payload(round_))
+    if round_.status == "ready":
+        from .arcade_welcome import preview
+        if policy := preview(round_):
+            result["policy"] = policy
     return result
 
 
-def draw_prize() -> tuple[str, int]:
+def draw_prize(*, welcome=False, bucket=None) -> tuple[str, int]:
     """Draw the prize and its Roo amount before applying availability rules."""
-    draw = secrets.randbelow(100)
+    draw = secrets.randbelow(100) if bucket is None else bucket
     if draw < 1:
         return "codex_credits", 0
     if draw < 9:
@@ -103,6 +123,10 @@ def draw_prize() -> tuple[str, int]:
         return "roo_points", 5
     if draw < 65:
         return "roo_points", 1
+    if welcome and draw < 84:
+        return "codex_credits", 0
+    if welcome and draw < 88:
+        return "event_ticket", 0
     return "none", 0
 
 
@@ -110,16 +134,26 @@ def draw_prize() -> tuple[str, int]:
 def spin(user, round_id):
     """Persist the draw, stock reservation or wallet credit in the same transaction."""
     from .arcade_inventory import reserve_prize
+    from . import arcade_welcome as policy
+    from django.conf import settings
 
     # Match the member-before-receipt order in the reward and moderation services.
     member = get_object_or_404(get_user_model().objects.select_for_update(), pk=user.pk, is_active=True)
     row = get_object_or_404(rounds_for(member).select_for_update(), pk=round_id)
     if row.status == "ready":
-        prize, points = draw_prize()
+        decision = policy.decide(member, row, lock=True) if policy.tracking_enabled() else None
+        enforce = policy.protection_enabled()
+        welcome = bool(enforce and decision.welcome)
+        bucket = secrets.randbelow(100) if settings.MLAI_ARCADE_WELCOME_SHADOW else None
+        prize, points = draw_prize(welcome=welcome, bucket=bucket) if decision else draw_prize()
+        candidate = prize
+        fallback = ""
         result = {}
         if prize in ("codex_credits", "event_ticket"):
-            stock = reserve_prize(row, prize, timezone.now())
+            can_reserve = not enforce or decision.eligible
+            stock = reserve_prize(row, prize, timezone.now()) if can_reserve else None
             if stock is None:
+                fallback = "unavailable" if can_reserve else "verification"
                 prize, points = "roo_points", FALLBACK_POINTS
             else:
                 result.update(stock)
@@ -133,6 +167,21 @@ def spin(user, round_id):
                 reference_type="MLAI_ARCADE", reference_id=str(row.pk),
             )
             result.update(points=points, ledgerId=ledger.pk)
+        if decision:
+            policy.record_play(decision, welcome=welcome)
+            result["arcade_policy"] = {
+                "version": policy.POLICY,
+                "play": min(3, decision.played + 1),
+                "table": "welcome" if welcome else "standard",
+                "candidate": candidate, "fallback": fallback,
+                "revealedAt": timezone.now().isoformat(),
+            }
+            if bucket is not None:
+                result["arcade_policy"]["shadow"] = {
+                    "bucket": bucket, "eligible": decision.eligible,
+                    "business": decision.business.pk if decision.business else None,
+                    "participant": decision.participant.pk,
+                }
         row.metadata = {**row.metadata, **result, "prize": prize}
         row.status = "revealed"
         row.save(update_fields=("metadata", "status", "updated_at"))

@@ -703,6 +703,7 @@ jobs:
           community_chat.tests.test_volunteer \
           community_chat.tests.test_volunteer_legacy_bonus_history \
           community_chat.tests.test_arcade \
+          community_chat.tests.test_arcade_welcome \
           crm.tests.test_arcade_prize_database \
           community_chat.tests.test_volunteer_one_record \
           community_chat.tests.test_volunteer_presentation \
@@ -967,6 +968,9 @@ jobs:
 
     - name: Verify native reward parity and original-device authority on PostgreSQL
       run: python manage.py test community_chat.tests.test_native_reward_parity community_chat.tests.test_volunteer.VolunteerTests.test_questioners_other_verified_device_can_mark_answer_useful --verbosity 2
+
+    - name: Verify concurrent Arcade draws and shared allowances on PostgreSQL
+      run: python manage.py test community_chat.tests.test_arcade community_chat.tests.test_arcade_welcome --verbosity 2
 
     - name: Verify event discount row locks and service boundaries on PostgreSQL
       run: python manage.py test roo.tests_event_discounts roo.tests_event_discount_api roo.tests_event_discount_concurrency --verbosity 2
@@ -1570,6 +1574,10 @@ jobs:
         WEBSITE_CONNECTION_WRITE_MODE: ${{ vars.WEBSITE_CONNECTION_WRITE_MODE || 'disabled' }}
         WEBSITE_CONNECTION_CANARY_DOMAINS: ${{ vars.WEBSITE_CONNECTION_CANARY_DOMAINS || '' }}
         APPROVED_MIGRATION_PLAN_SHA256: ${{ vars.APPROVED_MIGRATION_PLAN_SHA256 || '' }}
+        MLAI_ARCADE_SPONSOR_VERIFICATION_ENABLED: ${{ vars.MLAI_ARCADE_SPONSOR_VERIFICATION_ENABLED || 'false' }}
+        MLAI_ARCADE_WELCOME_TRACKING_ENABLED: ${{ vars.MLAI_ARCADE_WELCOME_TRACKING_ENABLED || 'false' }}
+        MLAI_ARCADE_WELCOME_SHADOW: ${{ vars.MLAI_ARCADE_WELCOME_SHADOW || 'false' }}
+        MLAI_ARCADE_WELCOME_PERCENT: ${{ vars.MLAI_ARCADE_WELCOME_PERCENT || '0' }}
         CONNECTOR_CREDENTIAL_KEYS: ${{ secrets.CONNECTOR_CREDENTIAL_KEYS }}
         CONNECTOR_CREDENTIAL_ACTIVE_KEY_ID: ${{ secrets.CONNECTOR_CREDENTIAL_ACTIVE_KEY_ID }}
         REDIS_URL: ${{ secrets.REDIS_URL }}

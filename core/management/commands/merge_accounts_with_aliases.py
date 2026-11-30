@@ -38,6 +38,7 @@ SPECIAL = {(label, 'user') for label in PROFILES | {'roo.PointsAccount'}} | {
     ('roo.CoworkingBookingOperation', 'subjects'),
     ('founder_tools.StartupMembership', 'user'),
     ('founder_tools.StartupMembership', 'admitted_by'),
+    ('community_chat.ArcadeAccount', 'user'),
 }
 
 
@@ -110,6 +111,11 @@ class Command(BaseCommand):
                     raise CommandError(f'Unreviewed source relation: {relation}')
                 for row in rows:
                     recovery[(row._meta.label, row.pk)] = row
+                    if relation == ('community_chat.ArcadeAccount', 'user'):
+                        participant = row.participant
+                        recovery[(participant._meta.label, participant.pk)] = participant
+                        for review in row.arcadeverification_set.all():
+                            recovery[(review._meta.label, review.pk)] = review
             if user in sources:
                 legacy._assert_no_external_identity_state(user)
                 for label in PROFILES:
@@ -174,6 +180,14 @@ class Command(BaseCommand):
         apps.get_model('community_chat', 'CommunityChatAccountSession').objects.filter(user__in=sources).update(revoked_at=now)
         apps.get_model('community_chat', 'CommunityChatChallenge').objects.filter(user__in=sources, used_at__isnull=True).update(used_at=now)
         apps.get_model('community_chat', 'CommunityChatEmailCodeChallenge').objects.filter(user__in=sources).update(invalidated_at=now, encrypted_signup_email='')
+
+        from community_chat.arcade_models import ArcadeAccount
+        from community_chat.arcade_welcome import erase_account_binding, link_accounts
+
+        if ArcadeAccount.objects.filter(user__in=sources).exists():
+            link_accounts(users)
+            for source in sources:
+                erase_account_binding(source)
 
         for source in sources:
             merge_account_memberships(source, target, actor=actor)
