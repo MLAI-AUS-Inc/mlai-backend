@@ -305,7 +305,8 @@ def founder_preview(run, organization):
     return {**preview, "approval_eligible": not blocker, "approval_effect": approval_effect(run, site),
             **({"approval_blocked_reason": blocker} if blocker else {}),
             **({"editor_available": True} if editor_available(run, preview) else {}),
-            **({"setup_publish_available": True, **deployment_status(site, run)} if publication_enabled(site) else {})}
+            **({"setup_publish_available": True} if publication_enabled(site) else {}),
+            **deployment_status(site, run)}
 
 
 def require_reviewed_revision(run, organization, revision, *, verify_source=False):
