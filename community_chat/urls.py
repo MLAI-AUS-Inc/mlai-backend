@@ -98,7 +98,7 @@ from .mentoring_calendar_views import (
     MentorSettingsView,
 )
 from .arcade_views import (
-    ArcadeAcknowledgeView, ArcadeRoundsView, ArcadeSpinView,
+    ArcadeAcknowledgeView, ArcadeRoundsView, ArcadeSpinView, ArcadeVerificationView,
     LevelUpAcknowledgeView, LevelUpView,
 )
 from .home_views import CommunityHomeView
@@ -194,6 +194,7 @@ urlpatterns = [
     path("arcade/level-up/acknowledge/", LevelUpAcknowledgeView.as_view()),
     path("arcade/rounds/", ArcadeRoundsView.as_view()),
     path("arcade/rounds/<uuid:round_id>/spin/", ArcadeSpinView.as_view()),
+    path("arcade/rounds/<uuid:round_id>/verification/", ArcadeVerificationView.as_view()),
     path("arcade/rounds/<uuid:round_id>/acknowledge/", ArcadeAcknowledgeView.as_view()),
     path("volunteer/", include("community_chat.volunteer.urls")),
     path("crm/", include("community_chat.crm.urls")),

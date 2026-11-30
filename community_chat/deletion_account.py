@@ -194,6 +194,9 @@ def finish_account(request_id, *, apply=False):
     allowed = {f"{model._meta.label_lower}.user" for model in PROTECTED_IDENTITY} | UNLINK_ONLY
     reviewed = _reviewed_dispositions(user, inventory)
     allowed |= reviewed
+    # The Arcade service removes its own binding and private reviews while
+    # preserving a linked participant's allowance and verified business use.
+    allowed.add("community_chat.arcadeaccount.user")
     own_revocation = "community_chat.communitychatdevice.revoked_by"
     if not CommunityChatDevice.objects.filter(revoked_by=user).exclude(user=user).exists():
         allowed.add(own_revocation)
@@ -238,6 +241,9 @@ def finish_account(request_id, *, apply=False):
     for model in PROTECTED_IDENTITY:
         removed += _delete_reviewed(model.objects.filter(user=user))
     removed += _erase_reviewed_rows(user, reviewed)
+    from .arcade_welcome import erase_account_binding
+
+    removed += erase_account_binding(user)
     user_id = user.pk
     auth_logs.update(to_email="", user_id=None)
     removed += _delete_reviewed([user])

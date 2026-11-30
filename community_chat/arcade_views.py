@@ -40,6 +40,15 @@ class ArcadeSpinView(ArcadeView):
         return Response(arcade.spin(request.user, round_id))
 
 
+class ArcadeVerificationView(ArcadeView):
+    community_chat_throttle_scope = "mlai_arcade_verification"
+
+    def post(self, request, round_id):
+        from .arcade_welcome import request_verification
+
+        return Response({"status": request_verification(request.user, round_id)})
+
+
 class ArcadeAcknowledgeView(ArcadeView):
     def post(self, request, round_id):
         rows = arcade.rounds_for(request.user).filter(pk=round_id)
