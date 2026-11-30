@@ -5698,7 +5698,7 @@ def _serialize_component_comment(comment):
     }
 
 
-def _component_feedback_from_run(run):
+def _component_feedback_from_run(run, *, review_snapshot=None):
     run_request = run.run_request if isinstance(run.run_request, dict) else {}
     result = run.result or {}
     source_run_id = (
@@ -5759,7 +5759,8 @@ def _component_feedback_from_run(run):
             "revisionRunId": latest_batch.get("revisionRunId") or run.run_id,
             "status": batch_status,
         }
-    from content_factory.article_review_feedback import inherited_feedback
+    from content_factory.article_review_feedback import inherited_feedback, setup_batch_state
+    latest_batch = setup_batch_state(run, latest_batch, snapshot=review_snapshot)
     inherited_comments = [record for _, record in inherited_feedback(run, comments)]
     return {
         "comments": [_serialize_component_comment(comment) for comment in comments] + inherited_comments,

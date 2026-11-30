@@ -327,7 +327,7 @@ def _verified_setup_edit(run, snapshot, revision):
             "default_sha": preview["source_sha"]}
 
 
-def _bind_setup_edit(operation, website, parent, source):
+def _bind_setup_edit(operation, website, parent, source, *, legacy_batch=None):
     """Bind the exact reviewed source to the setup child's operation."""
     from .website_nested_review import scope_for
     from .website_setup_preview import visual_for
@@ -341,8 +341,15 @@ def _bind_setup_edit(operation, website, parent, source):
     previous = operation.payload.get("setup_review_candidate_v1")
     if previous is not None and previous != source:
         raise RunOwnershipConflict("This setup update belongs to a different candidate.")
+    legacy = {}
+    if legacy_batch is not None:
+        legacy = {"source_run_id": parent.run_id, "review_update_operation_id": legacy_batch,
+                  "branch": website.branch, "app_root": website.app_root,
+                  "configuration_revision": website.configuration_version}
+        if any(key in operation.payload and operation.payload[key] != value for key, value in legacy.items()):
+            raise RunOwnershipConflict("The reserved website update changed.")
     nested = scope_for(website)
-    operation.payload = {**operation.payload, "expected_source_sha": source["default_sha"],
+    operation.payload = {**operation.payload, **legacy, "expected_source_sha": source["default_sha"],
         "setup_review_candidate_v1": source, **({"nested_model_led_review": nested} if nested else {})}
     operation.save(update_fields=["payload"])
 

@@ -268,7 +268,7 @@ def _record_update_result(run, operation, entry, feedback=None):
         result["article_review_updates"] = updates
         if feedback is not None:
             current = result.get("component_feedback_latest_batch") or {}
-            if current.get("id") == operation:
+            if current.get("id") == operation and (previous or current.get("status") != "failed"):
                 feedback = {**feedback, **current,
                             "revisionRunId": current.get("revisionRunId") or feedback.get("revisionRunId")}
                 if current.get("status") == "submitted" and entry["status"] == "accepted":
@@ -284,7 +284,7 @@ def _record_update_result(run, operation, entry, feedback=None):
 
 
 
-def _revert_update_submission(run, operation, request_hash):
+def _revert_update_submission(run, operation, request_hash, comment_ids):
     """Discard only a definitely rejected submission, preserving concurrent acknowledgments."""
     with transaction.atomic():
         fresh = views.ContentFactoryRun.objects.select_for_update().get(pk=run.pk)
@@ -300,8 +300,12 @@ def _revert_update_submission(run, operation, request_hash):
             result.pop("article_review_updates", None)
         batch = result.get("component_feedback_latest_batch") or {}
         if batch.get("id") == operation and batch.get("status") == "submitted":
-            if entry.get("previousFeedbackBatch"):
-                result["component_feedback_latest_batch"] = entry["previousFeedbackBatch"]
+            previous = entry.get("previousFeedbackBatch") or {}
+            if previous and previous.get("id") != operation and (
+                    fresh.workflow != "article_system_setup" or previous.get("status") in {"submitted", "running"}):
+                result["component_feedback_latest_batch"] = previous
+            elif fresh.workflow == "article_system_setup":
+                result["component_feedback_latest_batch"] = {**batch, "status": "failed", "revisionRunId": None}
             else:
                 result.pop("component_feedback_latest_batch", None)
         fresh.result = result
@@ -310,6 +314,11 @@ def _revert_update_submission(run, operation, request_hash):
         else:
             fresh.save(update_fields=["result", "updated_at"])
         run.result = result
+        if comment_ids:
+            views.VibeMarketingComponentComment.objects.filter(
+                run=run, id__in=comment_ids, status=views.VibeMarketingComponentCommentStatus.SUBMITTED,
+                batch_id=operation,
+            ).update(status=views.VibeMarketingComponentCommentStatus.DRAFT, batch_id="", updated_at=timezone.now())
     return True
 
 
@@ -342,13 +351,32 @@ def _review_dispatch_contract(run, payload, *, user=None):
             return {**binding, **{key: original[key] for key in (
                 "operation_id", "operation_attempt", "deletion_epoch", "client_request_id",
             ) if key in original}}
+        from .website_setup_preview import has_editor_assets, retained
+        from .run_revision_child_admission import _bind_setup_edit, _verified_setup_edit
+        setup_edit = None
+        if run.workflow == "article_system_setup" and has_editor_assets(retained(run.result)):
+            snapshot = remote_review(run)
+            if isinstance(snapshot, Response):
+                return snapshot
+            setup_edit = _verified_setup_edit(run, snapshot, payload["expectedRevision"])
+            if setup_edit is None or setup_edit["default_sha"] != original.get("expected_source_sha"):
+                raise RunOwnershipConflict("The verified setup source changed.")
         with views.authority_guard(original, action="read") as website:
             from .website_operations import reserve_workflow_operation, OPERATION_FIELDS
             reservation = {**binding, "domain": run.domain, "github_repo": run.github_repo,
                 "client_request_id": "review-" + payload["operationId"], "source_run_id": run.run_id,
                 "textEdits": payload["textEdits"], "comments": payload["comments"]}
-            reserve_workflow_operation(website, workflow="article_system_setup" if run.workflow == "article_system_setup"
-                                       else "article_revision", payload=reservation)
+            if setup_edit:
+                reservation.update(expected_source_sha=setup_edit["default_sha"], setup_review_candidate_v1=setup_edit)
+            operation = reserve_workflow_operation(website, workflow="article_system_setup" if run.workflow == "article_system_setup"
+                                                  else "article_revision", payload=reservation)
+            if setup_edit:
+                parent = views.ContentFactoryRun.objects.select_for_update().get(pk=run.pk, organization_id=website.organization_id)
+                _bind_setup_edit(operation, website, parent, setup_edit, legacy_batch=payload["operationId"])
+                return {**binding, **{key: reservation[key] for key in OPERATION_FIELDS},
+                        "client_request_id": reservation["client_request_id"], "expected_source_sha": setup_edit["default_sha"],
+                        "branch": website.branch, "app_root": website.app_root,
+                        "configuration_revision": website.configuration_version, "setup_review_candidate_v1": setup_edit}
             # Content Factory admits an article revision child only under its
             # source's exact reviewed commit; setup children pin current source.
             source = ({"expected_source_sha": original["expected_source_sha"]}
@@ -357,6 +385,8 @@ def _review_dispatch_contract(run, payload, *, user=None):
                     **{key: reservation[key] for key in OPERATION_FIELDS}}
     except views.WebsiteAuthorityError as exc:
         return Response(exc.as_dict(), status=exc.status)
+    except RunOwnershipConflict:
+        return Response({"detail": "Reload the current verified setup preview before updating it."}, status=409)
 
 
 def apply_article_review_update(*, user, context, run, data):
@@ -413,8 +443,9 @@ def apply_article_review_update(*, user, context, run, data):
     submission = {"requestHash": request_hash, "status": "submitted", "revisionRunId": None,
                   "commentIds": payload["commentIds"], "remoteComments": deepcopy(remote_payload["comments"]),
                   "recordedAt": views.timezone.now().isoformat()}
+    track_feedback = run.workflow == "article_system_setup" or bool(comments or payload.get("restoredSentences"))
     feedback = {"id": payload["operationId"], "sourceRunId": run.run_id,
-                "revisionRunId": None, "status": "submitted"} if comments or payload.get("restoredSentences") else None
+                "revisionRunId": None, "status": "submitted"} if track_feedback else None
     error = _record_update_result(run, payload["operationId"], submission, feedback)
     if error is not None:
         return error
@@ -429,10 +460,7 @@ def apply_article_review_update(*, user, context, run, data):
     if contract is None:
         contract = _review_dispatch_contract(run, remote_payload, user=command.user)
         if isinstance(contract, Response):
-            if _revert_update_submission(run, payload["operationId"], request_hash) and payload["commentIds"]:
-                views.VibeMarketingComponentComment.objects.filter(run=run, id__in=payload["commentIds"],
-                    status=views.VibeMarketingComponentCommentStatus.SUBMITTED, batch_id=payload["operationId"]).update(
-                        status=views.VibeMarketingComponentCommentStatus.DRAFT, batch_id="", updated_at=views.timezone.now())
+            _revert_update_submission(run, payload["operationId"], request_hash, payload["commentIds"])
             return contract
         if contract:
             error = _record_update_result(run, payload["operationId"], {**submission, "dispatchContract": contract}, feedback)
@@ -443,6 +471,8 @@ def apply_article_review_update(*, user, context, run, data):
         try:
             checked_review_child(run=run, user=command.user, payload=remote_payload)
         except RunOwnershipConflict:
+            if not existing:
+                _revert_update_submission(run, payload["operationId"], request_hash, payload["commentIds"])
             return Response({"detail": "The saved review command or current requester changed."}, status=409)
     child_operation = bool(contract.get("operation_id")) and (
         contract.get("operation_id") != views.scoped_run_contract(run).get("operation_id"))
@@ -456,12 +486,7 @@ def apply_article_review_update(*, user, context, run, data):
     result = remote_review(run, payload=remote_payload, child_operation=child_operation)
     definitive_rejection = isinstance(result, Response) and result.status_code in {400, 404, 409, 422}
     if definitive_rejection:
-        if _revert_update_submission(run, payload["operationId"], request_hash) and payload["commentIds"]:
-            views.VibeMarketingComponentComment.objects.filter(
-                run=run, id__in=payload["commentIds"], status=views.VibeMarketingComponentCommentStatus.SUBMITTED,
-                batch_id=payload["operationId"],
-            ).update(status=views.VibeMarketingComponentCommentStatus.DRAFT, batch_id="",
-                     updated_at=views.timezone.now())
+        _revert_update_submission(run, payload["operationId"], request_hash, payload["commentIds"])
         return result
     accepted = not isinstance(result, Response)
     revision_id = (result.get("revisionRunId") or result.get("newRunId")) if accepted else None
@@ -469,7 +494,7 @@ def apply_article_review_update(*, user, context, run, data):
         "status": "accepted" if accepted else "submitted", "revisionRunId": revision_id,
         "commentIds": payload["commentIds"], "recordedAt": views.timezone.now().isoformat()}
     feedback = {"id": payload["operationId"], "sourceRunId": run.run_id,
-                "revisionRunId": revision_id, "status": "running" if accepted else "submitted"} if comments or payload.get("restoredSentences") else None
+                "revisionRunId": revision_id, "status": "running" if accepted else "submitted"} if track_feedback else None
     if accepted and revision_id and revision_id != run.run_id and "child_dispatch_v1" not in contract:
         child = views._create_local_run(
             workflow="article_system_setup" if run.workflow == "article_system_setup" else "article_revision",
@@ -526,7 +551,7 @@ class VibeMarketingArticleReviewView(views.VibeMarketingRunCommentsMixin, APIVie
         if isinstance(result, Response):
             return scoped_review_response(result, context=context, run=run, user=request.user)
         if run.workflow == "article_system_setup":
-            return scoped_review_response(Response({**result, "componentFeedback": views._component_feedback_from_run(run)},
+            return scoped_review_response(Response({**result, "componentFeedback": views._component_feedback_from_run(run, review_snapshot=result)},
                 headers={"Cache-Control": "private, no-store"}), context=context, run=run, user=request.user)
         from .article_review_billing import reconcile_image_charges
         reconcile_image_charges(user=request.user, run=run, snapshot=result)
@@ -640,7 +665,7 @@ class VibeMarketingArticleReviewView(views.VibeMarketingRunCommentsMixin, APIVie
 
 
 
-def check_approval_comments(run, payload):
+def check_approval_comments(run, payload, *, snapshot=None):
     """Require an exact waiver for every current unresolved comment."""
     comments = list(views.VibeMarketingComponentComment.objects.filter(
         run=run, status=views.VibeMarketingComponentCommentStatus.DRAFT).order_by("id"))
@@ -657,7 +682,11 @@ def check_approval_comments(run, payload):
     if actual != expected:
         return Response({"detail": "Comments changed. Apply them or explicitly approve without the current comments.",
                          "code": "unresolved_comments"}, status=409)
-    batch = (run.result or {}).get("component_feedback_latest_batch") or {}
+    from .article_review_feedback import setup_batch_state
+    saved_batch = (run.result or {}).get("component_feedback_latest_batch") or {}
+    # A failed child can still own the parent preview. Only relax the gate for
+    # an update proven to have stopped before a child was created.
+    batch = saved_batch if saved_batch.get("revisionRunId") else setup_batch_state(run, saved_batch, snapshot=snapshot) or {}
     if batch.get("status") in {"submitted", "running"} and batch.get("revisionRunId") != run.run_id:
         return Response({"detail": "A revision is in progress. Review that draft before approving."}, status=409)
     return None
