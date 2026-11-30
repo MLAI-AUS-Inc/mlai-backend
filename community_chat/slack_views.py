@@ -16,6 +16,7 @@ from slack_sdk.errors import SlackApiError, SlackClientError
 from core.authentication import CustomJWTAuthentication
 from integrations.models import SlackDmMirrorGrant
 from community_chat.models import CommunityChatDevice
+from integrations.services.community_bridge.buzz import BuzzBridgeError
 from integrations.services.slack_dm_mirror import (
     PUBLIC_UNREAD_SCOPES,
     REQUIRED_SCOPES,
@@ -692,6 +693,29 @@ class SlackDmStartView(SlackDmMirrorApiView):
             )
         except (SlackDmMirrorCredentialError, SlackDmMirrorUpstreamError) as exc:
             return _slack_endpoint_error_response(exc)
+        except BuzzBridgeError as exc:
+            retryable = not exc.permanent
+            request_id = getattr(request, "request_id", "")
+            logger.warning(
+                "slack_dm_open_relay_failed request_id=%s retryable=%s error_type=%s",
+                request_id, retryable, type(exc).__name__,
+            )
+            return Response(
+                {
+                    "error": "slack_dm_relay_unavailable",
+                    "detail": (
+                        "Chat couldn't open this Slack conversation. Try sending again in a moment."
+                        if retryable else
+                        "Chat couldn't connect this Slack conversation."
+                    ),
+                    "request_id": request_id,
+                },
+                status=(
+                    status.HTTP_503_SERVICE_UNAVAILABLE if retryable
+                    else status.HTTP_502_BAD_GATEWAY
+                ),
+                headers={"Retry-After": "2"} if retryable else {},
+            )
         except SlackDmMirrorError as exc:
             raise ValidationError(
                 {

@@ -9,9 +9,14 @@ URLs, file IDs, account/channel identifiers, callback bodies or exception text.
 | --- | --- | --- |
 | `community-chat/link-preview` and `link-preview/image` | `slack`: `single_flight`, `shared_budget`, `upstream_rate_limit`, `upstream_unavailable`, `transport`, or the legacy/default `metadata_pending` | [`slack_file_previews.py`](../community_chat/slack_file_previews.py) distinguishes an overlapping metadata read, shared Slack budget, provider delay and network failure. [`views.py`](../community_chat/views.py) preserves `preview_pending`, 503 and `Retry-After`. |
 | `community-chat/slack/users` and other Slack API views | `database`: `database_unavailable` | [`slack_views.py`](../community_chat/slack_views.py) maps a database exception to `slack_storage_unavailable`/503. Slack API and transport failures instead map to 502, and provider budgets/rate limits to 429 with `Retry-After`. |
+| `community-chat/slack/dms/`, opening a DM | Chat relay or bridge adapter | [`slack_views.py`](../community_chat/slack_views.py) emits `slack_dm_open_relay_failed` with the request ID and whether the error is retryable. The API returns `slack_dm_relay_unavailable` with the same request ID. Transient failures return 503 with `Retry-After`. Permanent adapter rejections return 502. |
 | `integrations/bridge/buzz/events`, read-cursor callback | `bridge_delivery`: `anchor_pending` | [`inbox_exports.py`](../integrations/services/message_sync/inbox_exports.py) waits for an existing native-message delivery link before assigning a read boundary. This is a retryable dependency wait, represented by `read_cursor_retry`/503. |
 | Same read-cursor callback | `relay_adapter`: `adapter_unavailable`; `database`: `database_unavailable`; fallback `read_cursor`: `processing_unavailable` | [`api_views_bridge.py`](../integrations/api_views_bridge.py) classifies adapter and database exceptions; unexpected failures retain a bounded fallback signal and the existing retry response. |
 | Same read-cursor callback | `configuration`: `inbox_export_disabled` | A valid signed callback reaches an explicitly disabled `MESSAGE_SYNC_INBOX_READ_EXPORT` path. It retains `inbox_export_disabled`/503 rather than acknowledging an unaccepted cursor. |
+
+Slack DM open requests from the desktop composer carry an `X-Request-ID`.
+Search for the displayed reference in `request_started`, `request_complete`
+and `slack_dm_open_relay_failed` to trace an attempt even if the client times out.
 
 Preview waits emit `community_chat_dependency_wait`; cursor waits emit
 `community_bridge_dependency_wait`. Expected preview/configuration waits use
