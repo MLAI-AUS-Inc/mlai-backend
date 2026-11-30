@@ -43,6 +43,34 @@ class ManualTimeIntegrationTests(APITestCase):
         return self.bot.post(f"{self.slack}{op}/", {"workspace": "TTEST", **data}, format="json")
 
     @override_settings(COMMUNITY_CHAT_VOLUNTEER_ONE_RECORD_ENABLED=True)
+    def test_direct_and_approved_fractional_awards_both_create_crossings(self):
+        from community_chat import arcade
+        from community_chat.volunteer.access import community_id
+        from community_chat.volunteer.models import VolunteerMemberState
+
+        VolunteerMemberState.objects.create(
+            community=community_id(), user=self.member, historical_microroo=8_000_000,
+        )
+        direct = self.service("award", actor="UADMIN", target="UMEMBER", **self.payload)
+        self.assertEqual(direct.status_code, 200, direct.data)
+        self.assertEqual(
+            self.service("award", actor="UADMIN", target="UMEMBER", **self.payload).data["ledger_id"],
+            direct.data["ledger_id"],
+        )
+        self.client.force_authenticate(self.member)
+        submission = self.client.post(self.chat, {
+            **self.payload, "submission_key": str(uuid4()), "volunteer_minutes": 130,
+        }, format="json")
+        self.assertEqual(submission.status_code, 200, submission.data)
+        self.client.force_authenticate(self.admin)
+        approval = self.client.post(f"{self.chat}{submission.data['id']}/", {}, format="json")
+        self.assertEqual(approval.status_code, 200, approval.data)
+        self.assertEqual(
+            list(arcade.rounds_for(self.member).order_by("created_at").values_list("source__level", flat=True)),
+            [1, 2],
+        )
+
+    @override_settings(COMMUNITY_CHAT_VOLUNTEER_ONE_RECORD_ENABLED=True)
     def test_chat_submit_slack_approve_and_retry(self):
         self.client.force_authenticate(self.member)
         response = self.client.post(self.chat, self.payload, format="json")

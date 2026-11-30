@@ -738,3 +738,7 @@ class ReputationCheck(models.Model):
 
     class Meta:
         indexes = [models.Index(fields=('subject', 'source', 'checked_at'), name='crm_reputation_history_idx')]
+
+
+# Register Studio's models with this app while keeping the sales domain separate.
+from crm.studio import models as studio_models  # noqa: E402,F401

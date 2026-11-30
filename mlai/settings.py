@@ -2525,6 +2525,16 @@ CRM_LUMA_WHATSAPP_QUESTION_LABELS = [
 # Contacts API for Chat owners and admins (/api/v1/community-chat/crm/).
 # Off by default; the API answers 404 crm_disabled until an operator enables it.
 COMMUNITY_CHAT_CRM_ENABLED = _env_is_true('COMMUNITY_CHAT_CRM_ENABLED', False)
+STUDIO_SALES_ENABLED = _env_is_true('STUDIO_SALES_ENABLED', False)
+STUDIO_SALES_STAFF_IDS = tuple(
+    int(value) for item in os.getenv('STUDIO_SALES_STAFF_IDS', '').split(',')
+    if (value := item.strip()).isascii() and value.isdecimal()
+)
+STUDIO_SALES_SENDING_ENABLED = _env_is_true('STUDIO_SALES_SENDING_ENABLED', False)
+STUDIO_SALES_FROM_EMAIL = os.getenv('STUDIO_SALES_FROM_EMAIL', '').strip()
+STUDIO_SALES_REPLY_TO = os.getenv('STUDIO_SALES_REPLY_TO', '').strip()
+STUDIO_SALES_RESEND_API_KEY = os.getenv('STUDIO_SALES_RESEND_API_KEY', '').strip()
+
 CRM_SEGMENT_BUILDER_V2_ENABLED = _env_is_true('CRM_SEGMENT_BUILDER_V2_ENABLED', True)
 # Email blasts go through a self-hosted listmonk (v6.2) reached on the
 # mlai-shared network, e.g. LISTMONK_BASE_URL=http://listmonk:9000, as a

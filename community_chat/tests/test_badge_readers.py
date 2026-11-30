@@ -12,6 +12,7 @@ from django.test import TestCase, override_settings
 from django.utils import timezone
 
 from community_chat.admin_member_progress_data import load_people, local_day
+from community_chat.models import AccountDeletionRequest, CommunityChatDevice, DeviceBindingStatus
 from community_chat.volunteer.badges.catalogue import badge_catalogue
 from community_chat.volunteer.models import VolunteerMemberState, VolunteerSourceReceipt
 from community_chat.volunteer.profile_progression import profile_progressions
@@ -58,6 +59,57 @@ class ProfileProgressionTests(TestCase):
 
     def badges(self, viewer):
         return profile_progressions(self.users, viewer=viewer).get(self.member.pk, {}).get("badges")
+
+    def device(self, user, key, **changes):
+        device = dict(status=DeviceBindingStatus.VERIFIED, verified_at=timezone.now())
+        return CommunityChatDevice.objects.create(user=user, public_key=key * 64, **(device | changes))
+
+    def test_prevalence_counts_distinct_other_accounts_and_public_grants(self):
+        self.device(self.member, "a")
+        self.device(self.other, "b")
+        self.device(self.other, "c")
+        self.device(self.admin, "d")
+        for badge in ("event.lead", "build.qa", "content.teach"):
+            grant(self.member, badge)
+
+        grant(self.other, "event.lead")
+        receipt(self.other, "second-evidence", "badge_grant", badge_id="event.lead", public_reason="Led.")
+        tier(self.other, "event.lead", 5)
+        grant(self.admin, "event.lead", member_visibility="hidden")
+        grant(self.other, "build.qa")
+        grant(self.admin, "build.qa", member_visibility="shown")
+        grant(self.other, "content.teach", public_reason=" ")
+        grant(self.admin, "content.teach", status="revoked")
+        VolunteerSourceReceipt.objects.create(
+            community="another-community", actor=self.admin, source_key="unrelated",
+            origin="volunteer_badges", kind="badge_grant", status="awarded",
+            occurred_at=timezone.now(), metadata={"badge_id": "event.lead", "public_reason": "Led."},
+        )
+
+        with patch.dict(badge_catalogue()["build.qa"], private=True):
+            values = {badge["id"]: badge["public_prevalence"] for badge in self.badges(self.member)}
+
+        self.assertEqual(values, {"event.lead": 0.5, "build.qa": 0.5, "content.teach": 0})
+
+    def test_prevalence_uses_current_public_devices_and_can_be_unavailable(self):
+        self.device(self.member, "a")
+        self.device(self.other, "b", status=DeviceBindingStatus.REVOKED)
+        self.device(self.admin, "c")
+        AccountDeletionRequest.objects.create(
+            user=self.admin, scope=AccountDeletionRequest.Scope.CHAT, policy_version="test",
+        )
+        for user in (self.member, self.other, self.admin):
+            grant(user, "event.lead")
+
+        self.assertNotIn("public_prevalence", self.badges(self.member)[0])
+        inactive = get_user_model().objects.create_user(email="reader-inactive@example.test")
+        inactive.is_active = False
+        inactive.save(update_fields=["is_active"])
+        self.device(inactive, "d")
+        grant(inactive, "event.lead")
+        peer = get_user_model().objects.create_user(email="reader-peer@example.test")
+        self.device(peer, "e")
+        self.assertEqual(self.badges(self.member)[0]["public_prevalence"], 0)
 
     def test_a_badge_holder_without_state_or_publication_shows_badges_and_a_null_rank(self):
         grant(self.member, "event.crew", awarded_on="2026-10-02")

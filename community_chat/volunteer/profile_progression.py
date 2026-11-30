@@ -4,11 +4,15 @@ from collections import defaultdict
 from datetime import date
 from urllib.parse import urlsplit
 
+from community_chat.account_profiles import public_profile_devices
+from community_chat.models import DeviceBindingStatus
+
 from . import ladder
 from .access import community_id, flag
 from .badges.catalogue import badge_catalogue  # moved; still imported from here by existing callers
 from .badge_counts import COUNT_KIND, COUNT_ORIGIN, PUBLISHED, count_key, public_count
 from .credits import one_record_enabled
+from .display_level import display_cap
 from .models import VolunteerMemberState, VolunteerSourceReceipt
 from .policy import roo
 
@@ -43,20 +47,20 @@ PUBLIC_POSITION_KEYS = (
 )
 
 
-def public_position(total):
-    position = ladder.position(total)
+def public_position(total, *, display_cap=None):
+    position = ladder.position(total, display_cap=display_cap)
     if position is None:
         return None
     return {key: position[key] for key in PUBLIC_POSITION_KEYS}
 
 
-def journey_position(total):
+def journey_position(total, *, display_cap=None):
     """Private v6 window for the member's own journey; never a 201-level list.
 
     The public position plus the member's frame, which stays private unless
     they share it, and the total needed for the next level.
     """
-    position = ladder.position(total)
+    position = ladder.position(total, display_cap=display_cap)
     if position is None:
         return None
     following = position["next_level"]
@@ -79,19 +83,17 @@ def _award_date(metadata):
     return value
 
 
-def _hidden(grant):
-    return grant.metadata.get("member_visibility") == "hidden"
-
-
-def _visible_to_others(definition, grant):
+def _visible_to_others(definition, visibility):
     """Private badges and badges the member hid are omitted for other members.
 
     A private badge the member chose to show (``member_visibility="shown"``)
     is visible to everyone.
     """
-    if _hidden(grant):
-        return False
-    return not definition["private"] or grant.metadata.get("member_visibility") == "shown"
+    return visibility != "hidden" and (not definition["private"] or visibility == "shown")
+
+
+def _has_public_reason(reason):
+    return isinstance(reason, str) and bool(reason.strip())
 
 
 def _badge(key, reason, grant, count, *, top_tier=None, own=False):
@@ -104,7 +106,10 @@ def _badge(key, reason, grant, count, *, top_tier=None, own=False):
     if own:
         # ``hidden``: other members cannot see it now (a private badge is hidden
         # until the member shows it), the shape the apps' toggle reads.
-        result.update(private=bool(definition["private"]), hidden=not _visible_to_others(definition, grant))
+        result.update(
+            private=bool(definition["private"]),
+            hidden=not _visible_to_others(definition, grant.metadata.get("member_visibility")),
+        )
     return result
 
 
@@ -137,7 +142,37 @@ class _Viewer:
         return self._admin
 
     def sees(self, uid, definition, grant):
-        return uid == self.id or _visible_to_others(definition, grant) or self.is_admin()
+        return (
+            uid == self.id
+            or _visible_to_others(definition, grant.metadata.get("member_visibility"))
+            or self.is_admin()
+        )
+
+
+def _public_badge_prevalence(scope, badge_ids, catalogue, viewer_id):
+    if not badge_ids or viewer_id is None:
+        return {}
+    other_members = (
+        public_profile_devices().filter(status=DeviceBindingStatus.VERIFIED, revoked_at__isnull=True)
+        .exclude(user_id=viewer_id).order_by().values("user_id").distinct()
+    )
+    member_count = other_members.count()
+    if not member_count:
+        return {}
+
+    holders = {badge_id: set() for badge_id in badge_ids}
+    grants = VolunteerSourceReceipt.objects.filter(
+        community=scope, origin=BADGE_ORIGIN, kind=BADGE_KIND, status=BADGE_STATUS,
+        actor_id__in=other_members, metadata__badge_id__in=badge_ids,
+    ).values_list("actor_id", "metadata__badge_id", "metadata__public_reason", "metadata__member_visibility")
+    for actor_id, badge_id, reason, visibility in grants.iterator():
+        if _has_public_reason(reason) and _visible_to_others(catalogue[badge_id], visibility):
+            holders[badge_id].add(actor_id)
+    return {
+        badge_id: len(actors) / member_count
+        for badge_id, actors in holders.items()
+        if len(actors) <= member_count
+    }
 
 
 def profile_progressions(users, *, viewer=None):
@@ -175,7 +210,7 @@ def profile_progressions(users, *, viewer=None):
             continue
         key = grant.metadata.get("badge_id")
         reason = grant.metadata.get("public_reason")
-        if key not in catalogue or not isinstance(reason, str) or not reason.strip():
+        if not isinstance(key, str) or key not in catalogue or not _has_public_reason(reason):
             continue
         if not looking.sees(grant.actor_id, catalogue[key], grant):
             continue
@@ -183,13 +218,20 @@ def profile_progressions(users, *, viewer=None):
             key, reason, grant, counts.get(count_key(grant.actor_id, key)),
             top_tier=top_tiers.get((grant.actor_id, key)), own=grant.actor_id == looking.id,
         )
+    prevalence = _public_badge_prevalence(
+        scope, {key for by_member in badges.values() for key in by_member}, catalogue, looking.id,
+    )
+    for by_member in badges.values():
+        for key, badge in by_member.items():
+            if key in prevalence:
+                badge["public_prevalence"] = prevalence[key]
     result = {}
     for uid in (set(states) & published_ids) | set(badges):
         state = states.get(uid)
         total = contribution_total(users[uid], state) if state is not None else None
         ranked = total is not None
         result[uid] = dict(
-            rank=public_position(total) if ranked else None,
+            rank=public_position(total, display_cap=display_cap(users[uid], total)) if ranked else None,
             contribution_roo=roo(total) if ranked else None,
             badges=sorted(badges[uid].values(), key=lambda badge: (badge["track"], badge["name"])),
         )

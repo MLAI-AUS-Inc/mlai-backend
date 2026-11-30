@@ -17,7 +17,7 @@ from django.contrib.auth.models import update_last_login
 from django.core import signing
 from django.core.cache import cache
 from django.db import IntegrityError, connection, transaction
-from django.db.models import Exists, OuterRef, Q
+from django.db.models import Q
 from django.http import HttpResponse
 from django.urls import reverse
 from django.utils import timezone
@@ -60,11 +60,10 @@ from .account_sessions import (
     revoke_account_session,
     rotate_account_session,
 )
-from .account_profiles import ProfileVersionConflict, update_account_profile
+from .account_profiles import ProfileVersionConflict, public_profile_devices, update_account_profile
 from . import device_auth_v2
 from .inbox_accounts import bind_verified_device
 from .models import (
-    AccountDeletionRequest,
     CommunityChatAccountSession,
     CommunityChatBootstrapToken,
     CommunityChatChallenge,
@@ -1133,23 +1132,9 @@ class PublicProfileBatchView(APIView):
         serializer = CommunityChatPublicProfileBatchSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         public_keys = serializer.validated_data["public_keys"]
-        deletion = AccountDeletionRequest.objects.filter(user_id=OuterRef("user_id")).filter(
-            ~Q(status=AccountDeletionRequest.Status.COMPLETED)
-            | Q(completed_at__gte=OuterRef("verified_at")),
-        )
-
         devices = (
-            CommunityChatDevice.objects.select_related("user")
-            .filter(
-                public_key__in=public_keys,
-                status__in=(
-                    DeviceBindingStatus.VERIFIED,
-                    DeviceBindingStatus.REVOKED,
-                ),
-                verified_at__isnull=False,
-                user__is_active=True,
-            )
-            .filter(~Exists(deletion))
+            public_profile_devices().filter(public_key__in=public_keys)
+            .select_related("user")
             .order_by("public_key", "-verified_at", "-created_at")
         )
         devices_by_key = {}

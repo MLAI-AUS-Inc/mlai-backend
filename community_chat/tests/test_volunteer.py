@@ -9,6 +9,7 @@ from django.test import TestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
+from community_chat import arcade, level_up
 from community_chat.models import CommunityChatDevice
 from community_chat.volunteer.access import VolunteerError, community_id
 from community_chat.volunteer.models import (
@@ -335,6 +336,13 @@ class VolunteerTests(TestCase):
     def test_multi_level_crossing_never_pays_a_bonus(self):
         self.checked_in()
         first = self.approve(self.request_event(), amount="18")
+        self.assertEqual(journey(self.member)["profile_rank"]["level"], 0)
+        summary = level_up.summary(self.member)
+        self.assertEqual(summary["earnedLevel"], 1)
+        self.assertEqual(summary["displayLevel"], 0)
+        crossing = arcade.rounds_for(self.member).get(source__level=1)
+        self.assertEqual(summary["pendingCelebration"]["roundIds"], [str(crossing.pk)])
+        self.assertEqual(level_up.claim(self.member, [crossing.pk])["displayLevel"], 1)
         self.assertEqual(journey(self.member)["profile_rank"]["level"], 1)
         record, _ = decision(
             first,
@@ -348,10 +356,14 @@ class VolunteerTests(TestCase):
         )
         self.assertEqual(record.status, "reversed")
         self.assertEqual(contribution_total(self.member), 0)
+        self.assertEqual(journey(self.member)["profile_rank"]["level"], 0)
         self.approve(
             self.request_event(self.event("event-2")), amount="18", key="decision-2"
         )
         self.assertEqual(contribution_total(self.member), microroo("18"))
+        self.assertEqual(journey(self.member)["profile_rank"]["level"], 1)
+        self.assertIsNone(level_up.summary(self.member)["pendingCelebration"])
+        self.assertEqual(arcade.rounds_for(self.member).count(), 1)
         self.assertEqual(
             PointsService.get_available_microroo(self.member), microroo("18")
         )
@@ -1164,6 +1176,10 @@ class VolunteerTests(TestCase):
         self.assertEqual(contribution_total(self.member), microroo("12"))
         self.assertFalse(VolunteerMilestone.objects.filter(user=self.member).exists())
         result = journey(self.member)
+        self.assertEqual(result["profile_rank"]["level"], 0)
+        crossing = arcade.rounds_for(self.member).get(source__level=1)
+        self.assertEqual(level_up.claim(self.member, [crossing.pk])["displayLevel"], 1)
+        result = journey(self.member)
         self.assertEqual(result["profile_rank"]["level"], 1)
         self.assertFalse(result["current_level"]["bonus_awarded"])
         self.assertFalse(result["current_level"]["bonus_eligible"])
@@ -1173,6 +1189,7 @@ class VolunteerTests(TestCase):
         self.assertEqual(contribution_total(self.member), microroo("20"))
         self.assertFalse(VolunteerMilestone.objects.filter(user=self.member).exists())
         self.assertEqual(journey(self.member)["profile_rank"]["level"], 1)
+        self.assertEqual(arcade.rounds_for(self.member).count(), 1)
         self.assertEqual(
             PointsService.get_available_microroo(self.member), microroo("10")
         )
