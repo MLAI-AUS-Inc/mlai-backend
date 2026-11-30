@@ -3501,6 +3501,11 @@ def _sync_article_system_setup_callback_to_run(*, data: dict, event_type: str) -
             "last_event_emitted_at": emitted_at or (existing_run.last_event_emitted_at if existing_run else None),
         }
     )
+    setup_request = _legacy_setup_review_worker_request(run_id, data)
+    if setup_request:
+        saved_request = run_defaults["run_request"]
+        if all(key not in saved_request or saved_request[key] == value for key, value in setup_request.items()):
+            run_defaults["run_request"] = {**saved_request, **setup_request}
 
     run, _created = ContentFactoryRun.objects.update_or_create(
         run_id=run_id,
@@ -9099,6 +9104,40 @@ def _merge_django_owned_run_result(existing_result, incoming_result):
     return merge_preview(existing, merged, observation=incoming)
 
 
+_SETUP_REVIEW_OWNED_REQUEST_FIELDS = frozenset({"setup_review_candidate_v1", "source_run_id", "source_setup_run_id",
+    "feedback_batch_id", "review_update_operation_id", "configuration_revision"})
+
+
+def _legacy_setup_review_worker_request(run_id, data):
+    """Recover first-callback review lineage from the exact reserved website operation."""
+    from uuid import UUID
+    from .reconciliation import _setup_review_dispatch
+    from .website_models import WebsiteConnectionOperation
+
+    request = data.get("run_request")
+    provided = {**data, **(request if isinstance(request, dict) else {})}
+    if provided.get("workflow") != "article_system_setup" or not provided.get("operation_id"):
+        return {}
+    try:
+        operation_id = UUID(str(provided["operation_id"]))
+    except ValueError:
+        return {}
+    operation = WebsiteConnectionOperation.objects.select_related("connection__organization").filter(
+        pk=operation_id, action="workflow", payload__workflow="article_system_setup",
+        payload__review_update_operation_id__isnull=False, state__in=("pending", "running", "completed"),
+    ).first()
+    dispatch = _setup_review_dispatch(operation) if operation is not None else None
+    if dispatch is None:
+        return {}
+    source, _, child_id, fields = dispatch
+    transport = ("website_connection_id", "connection_generation", "repository_id", "operation_id",
+                 "operation_attempt", "deletion_epoch", "client_request_id")
+    if (run_id != child_id or data.get("domain") != source.domain or data.get("github_repo") != source.github_repo
+            or any(provided.get(key) != fields[key] for key in transport)):
+        return {}
+    return fields
+
+
 def _merge_django_owned_run_request(existing_request, incoming_request, *, drift=None, backend_result=None):
     """Retain backend billing and approval history across worker snapshots.
 
@@ -9118,6 +9157,10 @@ def _merge_django_owned_run_request(existing_request, incoming_request, *, drift
     existing = existing_request if isinstance(existing_request, dict) else {}
     incoming = incoming_request if isinstance(incoming_request, dict) else {}
     incoming = {key: value for key, value in incoming.items() if key not in P2_BACKEND_REQUEST_KEYS | R3_BACKEND_REQUEST_KEYS}
+    if isinstance(existing.get("setup_review_candidate_v1"), dict):
+        immutable.update(key for key in _SETUP_REVIEW_OWNED_REQUEST_FIELDS if key in existing)
+    else:
+        incoming.pop("setup_review_candidate_v1", None)
     existing = deepcopy(existing)
     saved_result = backend_result if isinstance(backend_result, dict) else {}
     publish_approval = saved_result.get("article_approval_v1")
@@ -9284,6 +9327,7 @@ def _sync_content_factory_run_snapshot(*, run_id: str, data: dict, step_states: 
     from django.conf import settings
     data = sanitize_json_for_postgres(data if isinstance(data, dict) else {})
     data["run_id"] = run_id
+    setup_request = _legacy_setup_review_worker_request(run_id, data)
     step_states = sanitize_json_for_postgres(step_states if isinstance(step_states, dict) else {})
     with transaction.atomic():
         locked_runs = (
@@ -9306,7 +9350,7 @@ def _sync_content_factory_run_snapshot(*, run_id: str, data: dict, step_states: 
                 run_id=run_id,
                 defaults={
                     "workflow": data["workflow"], "domain": data.get("domain") or "",
-                    "status": data["status"], "run_request": data.get("run_request") or {},
+                    "status": data["status"], "run_request": {**data["run_request"], **setup_request},
                 },
             )
         if existing_run.workflow == "startup_monthly_update":
@@ -9321,6 +9365,8 @@ def _sync_content_factory_run_snapshot(*, run_id: str, data: dict, step_states: 
             if isinstance(data.get("result"), dict) and "_pulse_execution" in (existing_run.result or {}):
                 data["result"]["_pulse_execution"] = existing_run.result["_pulse_execution"]
         original_request = existing_run.run_request if isinstance(existing_run.run_request, dict) else {}
+        if setup_request and all(key not in original_request or original_request[key] == value for key, value in setup_request.items()):
+            original_request = {**original_request, **setup_request}
         previous_pr_url = (existing_run.result if isinstance(existing_run.result, dict) else {}).get("pr_url")
         from .portable_drafts import portable_run_update_allowed
         from .website_contract import connection_contract
