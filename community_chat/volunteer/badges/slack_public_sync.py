@@ -18,9 +18,11 @@ from integrations.services.community_bridge.slack import SlackBridgeClient
 from integrations.services.message_sync.scheduler import BudgetDeferred
 
 from . import slack_facts as facts
+from .state import start_of_local_day
 
 DIRECTORY_INTERVAL = timedelta(hours=6)
 HISTORY_INTERVAL = timedelta(hours=12)
+HISTORY_OVERLAP = timedelta(hours=36)
 LEASE = timedelta(minutes=2)
 PAGE_SIZE = 100
 
@@ -338,7 +340,8 @@ def _directory(client, snapshot, now):
                 facts.withdraw(gone, now, "not_in_directory")
             row.state = {}
             row.covered_through = started
-            row.next_scan_at = now + DIRECTORY_INTERVAL
+            next_midnight = start_of_local_day(now) + timedelta(days=1)
+            row.next_scan_at = min(now + DIRECTORY_INTERVAL, next_midnight)
         row.observed_at = now
         row.save()
 
@@ -380,20 +383,21 @@ def _claim(now, directory):
 def _finish_scan(row, state, ceiling, now):
     # A completed, cursor-exhausted history AND reply sweep can disprove older
     # facts. Exclude live callbacks received after the sweep began.
+    oldest = parse_datetime(state["oldest"]) if state.get("oldest") else row.public_from
     missing = (
         facts._raw(row)
         .filter(
             kind__in=("post", "reply"),
             occurred_at__lte=ceiling,
-            occurred_at__gte=row.public_from,
+            occurred_at__gte=oldest,
             created_at__lte=ceiling,
         )
         .exclude(metadata={"scan": state["seen"]})
-        # history(oldest=public_from) cannot discover a reply on a pre-epoch
-        # thread. Its authenticated callback remains valid until an explicit
-        # deletion, identity erasure or withdrawal disproves it.
+        # A bounded history sweep cannot discover a reply on an older thread.
+        # Its authenticated callback remains valid until an explicit deletion,
+        # identity erasure or withdrawal disproves it.
         .annotate(parent_ts=Cast(KT("source__subject_id"), CharField()))
-        .exclude(kind="reply", parent_ts__lt=facts.source_ts(row.public_from))
+        .exclude(kind="reply", parent_ts__lt=facts.source_ts(oldest))
     )
     batch = list(
         missing.annotate(event_ts=Cast(KT("source__event_ts"), CharField()))
@@ -408,7 +412,8 @@ def _finish_scan(row, state, ceiling, now):
     else:
         row.covered_through = ceiling
         row.state = {"member": True}
-        row.next_scan_at = now + HISTORY_INTERVAL
+        next_midnight = start_of_local_day(now) + timedelta(days=1)
+        row.next_scan_at = min(now + HISTORY_INTERVAL, next_midnight)
     row.save()
 
 
@@ -438,7 +443,11 @@ def _scan_room(client, snapshot, now):
             ):
                 raise ValueError("join_unverified")
         state["member"] = True
-        state.setdefault("window", now.isoformat())
+        if "window" not in state:
+            oldest = snapshot.public_from
+            if snapshot.covered_through:
+                oldest = max(oldest, snapshot.covered_through - HISTORY_OVERLAP)
+            state.update(window=now.isoformat(), oldest=oldest.isoformat())
         state.setdefault("seen", uuid4().hex)
         with transaction.atomic():
             if row := _locked(snapshot):
@@ -472,7 +481,7 @@ def _scan_room(client, snapshot, now):
     else:
         response = client.conversations_history(
             **kwargs,
-            oldest=facts.source_ts(snapshot.public_from),
+            oldest=facts.source_ts(parse_datetime(state["oldest"]) if state.get("oldest") else snapshot.public_from),
             cursor=state.get("cursor") or None,
         )
     events = _valid_response(response, "messages")

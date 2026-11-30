@@ -41,16 +41,16 @@ def texts(blocks):
 class DigestRenderTests(SimpleTestCase):
     def test_an_empty_day_says_so_in_one_line(self):
         text, blocks = render_blocks(run(mode="live"))
-        self.assertIn("No new badges yesterday.", list(texts(blocks)))
-        self.assertIn("No new badges yesterday.", text)
+        self.assertIn("No new badges or milestones this time.", list(texts(blocks)))
+        self.assertIn("No new badges or milestones this time.", text)
         self.assertEqual(blocks[0]["text"]["text"], "Badge report · Sun 29 Nov")
 
     def test_shadow_mode_is_labelled_and_lists_would_have_awarded(self):
         text, blocks = render_blocks(run(would_have_awarded=dict(total=2, groups=[group("startup.add", 2, [1, 2])])))
         lines = list(texts(blocks))
-        self.assertIn("Would have awarded — nothing reached members yet", lines)
+        self.assertIn("Hi! This was a practice run to preview badge awards.", lines)
         self.assertIn("*Would have awarded*", lines)
-        self.assertTrue(any("Has a Startup Now :lock:* ×2" in line for line in lines))
+        self.assertTrue(any("Has a Startup Now :lock:* · 2 awards" in line for line in lines))
 
     def test_caps_names_groups_and_blocks(self):
         groups = [group(badge_id, 30, list(range(1, 31))) for badge_id in
@@ -70,11 +70,10 @@ class DigestRenderTests(SimpleTestCase):
         lines = list(texts(blocks))
         for line in lines:
             self.assertLessEqual(len(line), MAX_TEXT)
-        first = next(line for line in lines if "×30" in line)
+        first = next(line for line in lines if "· 30 awards" in line)
         self.assertEqual(first.count("|Member"), 8)
-        self.assertIn("and 22 more>", first)
+        self.assertIn("See 22 more>", first)
         self.assertIn("admin/badges/recent?date=2026-11-29&badge=", first)
-        self.assertIn("and 2 more badges", lines)
         self.assertIn("You get this as part of the community portfolio. Change it in Admin → Users and teams.", lines)
         self.assertTrue(any(line.startswith("Needs attention: 1 rules quiet 14 days") for line in lines))
 
@@ -88,5 +87,34 @@ class DigestRenderTests(SimpleTestCase):
 
     def test_links_use_the_admin_app_and_account_tokens(self):
         _, blocks = render_blocks(run(mode="live", new_badges=dict(total=1, groups=[group("hello.attend", 1, [7])])))
-        line = next(line for line in texts(blocks) if "×1" in line)
+        line = next(line for line in texts(blocks) if "· 1 award" in line)
         self.assertIn("https://chat.example.test/#/admin/member-progress?member=00000000-0000-0000-0000-000000000007", line)
+
+    def test_reports_explain_awards_and_flag_incomplete_source_coverage(self):
+        item = group("hello.attend", 1, [7])
+        item["members"][0]["reason"] = "Checked in at an MLAI event."
+        report = run(mode="live", new_badges={"total": 1, "groups": [item]})
+        report.payload["source_coverage"] = {
+            "slack": {"rooms": 18, "scanned": 4, "directory_ready": True},
+            "native": {"rooms": 8, "scanned": 8, "directory_ready": True},
+        }
+        text, blocks = render_blocks(report, {"source": "owner"})
+        self.assertIn("This is a provisional count.", text)
+        self.assertIn("4 of 18 Slack channels checked through midnight", text)
+        self.assertIn("8 of 8 MLAI Chat rooms checked through midnight", text)
+        self.assertIn("Checked in at an MLAI event.", " ".join(texts(blocks)))
+
+    def test_report_only_has_criteria_without_member_data_or_actions(self):
+        item = group("hello.attend", 1, [7])
+        item["members"][0]["reason"] = "Private context about Member7"
+        report = run(mode="live", new_badges={"total": 1, "groups": [item]},
+                     waiting={"total": 1, "rows": [dict(proposal_id="p1", user_id=7,
+                                                          badge_id="build.bug", nominated_by="Committee")]})
+        text, blocks = render_blocks(report, {"source": "report_only"}, sign=lambda *_: self.fail("signed"))
+        rendered = " ".join(texts(blocks))
+        self.assertIn("1 waiting for approval", text)
+        self.assertIn("· 1 award", rendered)
+        self.assertNotIn("Member7", rendered)
+        self.assertNotIn("Private context", rendered)
+        self.assertNotIn("/admin/", repr(blocks))
+        self.assertFalse(any(block["type"] == "actions" for block in blocks))

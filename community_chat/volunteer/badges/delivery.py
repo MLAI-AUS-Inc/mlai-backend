@@ -275,7 +275,8 @@ def deliver_one(delivery_id, *, now, dates, client_factory):
     from .digest import render_blocks
 
     # Signed per recipient: a button only works for the person it was sent to.
-    text, blocks = render_blocks(run, {"source": fresh.source}, sign=signer_for(fresh.slack_id))
+    sign = signer_for(fresh.slack_id) if fresh.source != "report_only" else None
+    text, blocks = render_blocks(run, {"source": fresh.source}, sign=sign)
     digest_sha = hashlib.sha256(json.dumps(blocks, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
     if not _set_state(row.pk, claim, "sending", channel_id=channel[:32], payload_sha256=digest_sha):
         return "claim_replaced"

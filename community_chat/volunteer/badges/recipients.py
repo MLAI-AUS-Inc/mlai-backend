@@ -10,8 +10,9 @@
                  kept only for active accounts whose MLAI admin role is
                  superuser, admin or committee
 
-The role filter keeps portfolio leads and partners out: the admin area the
-report links to holds contact details. Owners are keyed by account, never by a
+An explicitly configured account roster replaces the default recipients while
+still respecting mutes. Only admins can receive member names, review links and
+approval buttons. Other named recipients get a report with aggregate awards. Owners are keyed by account, never by a
 Slack ID. The Slack ID is the account's own ``slack_id``, else its active
 ``PointsAdmin.slack_user_id`` (never the ``account:`` placeholder), and never
 an email lookup.
@@ -31,7 +32,7 @@ ADMIN_ROW_ROLES = ("admin", "committee")
 COMMUNITY_PORTFOLIO = "community"
 SLACK_USER_ID = re.compile(r"^[UW][A-Z0-9]+$")
 ACCOUNT_SLACK_PREFIX = "account:"
-SOURCES = ("owner", "portfolio", "opt_in")
+SOURCES = ("owner", "portfolio", "opt_in", "requested", "report_only")
 
 
 @dataclass(frozen=True)
@@ -79,6 +80,14 @@ def owner_ids():
     """Account pks named in ``BADGE_DIGEST_OWNER_ACCOUNT_IDS`` (strings in settings)."""
     raw = getattr(settings, "BADGE_DIGEST_OWNER_ACCOUNT_IDS", ()) or ()
     return {int(value) for value in raw if str(value).strip().isdecimal()}
+
+
+def configured_recipient_ids():
+    """Explicit delivery roster, or None when the existing role-based roster applies."""
+    raw = getattr(settings, "BADGE_DIGEST_RECIPIENT_ACCOUNT_IDS", "") or ""
+    if not raw.strip():
+        return None
+    return {int(value.strip()) for value in raw.split(",") if value.strip().isdecimal()}
 
 
 def slack_identity(user_slack_id, row_slack_ids=()):
@@ -161,12 +170,18 @@ def digest_recipients(user_ids=None):
     ``user_ids`` narrows the answer (the delivery runner re-checks one person
     just before sending). Ordered by account pk.
     """
-    ids = candidate_ids()
+    configured = configured_recipient_ids()
+    ids = candidate_ids() if configured is None else configured
     if user_ids is not None:
         ids &= {int(uid) for uid in user_ids}
     recipients = []
     for user_id, coverage in sorted(coverage_for(ids).items()):
-        if coverage.subscribed:
-            recipients.append(Recipient(user_id=user_id, source=coverage.source,
-                                        slack_id=coverage.slack_id, is_owner=coverage.owner))
+        if coverage.muted or (configured is None and not coverage.subscribed):
+            continue
+        source = coverage.source or "requested"
+        if not coverage.eligible:
+            source = "report_only"
+        recipients.append(Recipient(user_id=user_id, source=source,
+                                    slack_id=coverage.slack_id,
+                                    is_owner=coverage.owner and coverage.eligible))
     return recipients

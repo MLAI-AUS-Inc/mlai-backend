@@ -193,7 +193,15 @@ def _overview(people, end, start, windows, month, category, now):
         (_member(p, start, end) for p in people if (_gain(p.ranks) or 0) > 0),
         key=_movement_sort,
     )
+    last_recorded = dict(roo=None, badge=None, check_in=None, booking=None)
+    for person in people:
+        for entry in person.activity:
+            if entry.kind in last_recorded:
+                latest = last_recorded[entry.kind]
+                if latest is None or entry.day > latest:
+                    last_recorded[entry.kind] = entry.day
     result = dict(
+        last_recorded=last_recorded,
         summary=dict(
             members=len(people), wallet_earners=sum(p.has_wallet_earnings for p in people),
             badge_only_members=sum(bool(p.badge_collection) and not p.has_wallet_earnings for p in people),
@@ -290,7 +298,24 @@ def _leadership(people, end):
 def _members(people, filters, start, end):
     region, category, level = filters["region"], filters["category"], filters["level"]
     group = [p for p in people if region is None or p.region == region]
-    rows = [_member(p, start, end, category=category) for p in group]
+    rows = [_member(person, start, end, category=category) for person in group]
+    engagement = filters.get("engagement")
+    if engagement:
+        prior = start - (end - start) - timedelta(days=1)
+        last_seen = {
+            person.id: max(
+                (item for item in person.activity if prior <= item.day < start and item.kind != "booking"),
+                key=lambda item: (item.day, item.kind, item.identity), default=None,
+            )
+            for person in group
+        }
+        rows = [
+            row for row in rows
+            if row["last_activity"] is None and bool(last_seen[row["id"]]) == (engagement == "went_quiet")
+        ]
+        for row in rows:
+            previous = last_seen[row["id"]]
+            row["previous_activity"] = dict(day=previous.day, kind=previous.kind) if previous else None
     if level is not None:
         expected = None if level == "pending" else level
         rows = [row for row in rows if row["level"] == expected]
@@ -371,6 +396,8 @@ def member_progress(filters, now=None):
     lower = start
     if view == "overview":
         lower = min(lower, windows[0][0], end - timedelta(days=29))
+    if view == "members" and filters.get("engagement"):
+        lower = start - timedelta(days=days)
     if month is not None:
         if month > end or month < _month_start(end, 5):
             return None

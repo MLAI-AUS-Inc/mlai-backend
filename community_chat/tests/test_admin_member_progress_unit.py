@@ -1,7 +1,7 @@
 """Exercise the rank, booking and privacy reports without creating a database."""
 
 from collections import Counter
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from unittest.mock import patch
 from uuid import UUID
@@ -192,6 +192,19 @@ class MemberProgressTest(SimpleTestCase):
         self.assertIsNone(location["summary"]["level_gains"])
         self.assertEqual(members["members"][0]["bookings"], 1)
         self.assertIsNone(members["members"][0]["level"])
+
+    def test_follow_up_distinguishes_previously_active_from_no_activity(self):
+        quiet, never, active = [person(uid, "VIC") for uid in (1, 2, 3)]
+        prior = TODAY - timedelta(days=30)
+        quiet.activity.extend([Activity(prior, "badge", "grant"), Activity(TODAY, "booking", "desk")])
+        active.activity.extend([Activity(prior, "badge", "prior"), Activity(TODAY, "check_in", "recent")])
+        with patch.object(reporting, "load_people", return_value=[quiet, never, active]) as load:
+            follow_up = reporting.member_progress(filters(view="members", engagement="went_quiet"), NOW)
+            no_history = reporting.member_progress(filters(view="members", engagement="no_recent_history"), NOW)
+        self.assertEqual([row["name"] for row in follow_up["members"]], [quiet.name])
+        self.assertEqual(follow_up["members"][0]["previous_activity"], dict(day=prior, kind="badge"))
+        self.assertEqual([row["name"] for row in no_history["members"]], [never.name])
+        self.assertEqual(load.call_args.args[0], TODAY - timedelta(days=59))
 
     def test_route_and_request_filters(self):
         self.assertIs(resolve(URL).func.view_class, AdminMemberProgressView)
