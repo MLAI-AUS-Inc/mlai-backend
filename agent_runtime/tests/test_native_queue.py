@@ -379,6 +379,8 @@ class NativeDeliveryStatusTests(SimpleTestCase):
     def test_status_stays_mentionable_on_poll_error_under_flag(self):
         installation, grant, _ = fixture()
         installation.native_cursor = {"last_error": {"code": "native_source_unavailable", "at": NOW.isoformat()}}
+        installation.enrollments = MagicMock()
+        installation.enrollments.order_by.return_value.first.return_value = None
         installation.grants = MagicMock()
         installation.grants.filter.return_value.order_by.return_value.first.return_value = grant
         grant.credentials = MagicMock()

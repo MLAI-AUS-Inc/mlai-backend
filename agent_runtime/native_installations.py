@@ -23,6 +23,7 @@ from .policy import idempotency_key
 logger = logging.getLogger(__name__)
 
 CONSENT_VERSION = "dot-public-thread-v1"
+PERSONAL_MENTIONS_CONSENT_VERSION = "dot-personal-mentions-v2"
 DOT_SCOPES = ["events:read", "messages:read", "messages:reply"]
 SETUP_INSTRUCTIONS = (
     "Connect MLAI Chat in your Dot and approve mention notifications, thread reading and thread replies "
@@ -123,15 +124,16 @@ def limits(owner, community, *, now=None):
 
 
 def catalog(owner, *, relay_url):
-    from . import community as shared
+    from . import community as shared, personal_context
     community, config = native_sources.community_for_relay(relay_url)
     enabled = dot_available()
     shared_enabled = shared.available()
     result = {"community_id": community, "relay_url": config["relay_url"], "enabled": enabled or shared_enabled,
-        "detail": "Choose one public channel and authorize replies to your mentions." if enabled else
+        "detail": "Connect your personal Dot to reply where you mention it." if enabled else
                   "The OpenAI Dot pilot is awaiting operator setup and verified plugin access.",
         "apps": [{"id": "openai-dot", "name": "OpenAI Dot", "provider": "OpenAI",
             "status": "available" if enabled else "setup_required", "setup_url": setup_url(),
+            "registration_consent_version": PERSONAL_MENTIONS_CONSENT_VERSION if enabled and personal_context.enabled() else None,
             "instructions": SETUP_INSTRUCTIONS}],
         "limits": limits(owner, community) if getattr(settings, "AGENT_RUNTIME_ENABLED", False) else
                   {"personal_limit": personal_limit(), "personal_used": 0},
@@ -207,9 +209,12 @@ def start_renewal(owner, installation_id, *, now=None):
         expires_at__gt=now + timedelta(minutes=2)).order_by("-created_at").first()
     if pending is not None:
         return pending
+    original = installation.enrollments.order_by("created_at", "pk").first()
+    if original is None:
+        raise PermissionDenied("This Dot has no signed registration to renew.")
     enrollment = AgentEnrollment.objects.create(installation=installation,
         idempotency_key=RENEWAL_PREFIX + secrets.token_hex(16), resource=grant.resources[0],
-        consent_version=CONSENT_VERSION, nonce=secrets.token_urlsafe(32),
+        consent_version=original.consent_version, nonce=secrets.token_urlsafe(32),
         auth_conditions=f"created_at<{int((now + ATTESTATION_LIFETIME).timestamp())}",
         expires_at=now + timedelta(minutes=10))
     runtime.audit("native.renewal.started", grant=grant, installation_id=str(installation.pk))
@@ -320,7 +325,7 @@ def enrollment_payload(enrollment, *, now=None):
     _, config = native_sources.community_config(installation.community_id)
     return {"enrollment_id": str(enrollment.pk), "installation_id": str(installation.pk),
         "community_id": str(installation.community_id), "bot_public_key": installation.public_key,
-        "status": installation.state, "resource": enrollment.resource,
+        "status": installation.state, "resource": enrollment.resource, "consent_version": enrollment.consent_version,
         "auth_conditions": enrollment.auth_conditions,
         "auth_expires_at": timezone.datetime.fromtimestamp(int(enrollment.auth_conditions.split("<")[1]),
                                                            tz=timezone.get_current_timezone()).isoformat(),
@@ -329,24 +334,53 @@ def enrollment_payload(enrollment, *, now=None):
             audience=settings.AGENT_RUNTIME_RESOURCE, now=now)}
 
 
+def _requested_enrollment_resource(data):
+    from . import community as shared
+    if data["app_id"] == "openai-dot" and data["consent_version"] == PERSONAL_MENTIONS_CONSENT_VERSION:
+        if "resource" in data:
+            raise ValidationError("MLAI chooses the registration channel for a personal Dot.")
+        return None
+    expected_versions = {"openai-dot": CONSENT_VERSION, shared.APP_ID: shared.CONSENT_VERSION}
+    if data["consent_version"] != expected_versions.get(data["app_id"]):
+        raise ValidationError("Consent does not match the selected app.")
+    resource = data.get("resource")
+    community, _ = native_sources.parse_resource(resource)
+    if community != str(data["community_id"]):
+        raise ValidationError("The registration channel must belong to the selected community.")
+    return resource
+
+
+def _enrollment_resource(owner, community, device, requested_resource):
+    channels = native_sources.eligible_channels(owner, community, owner_public_key=device.public_key)
+    if requested_resource is None:
+        if not channels:
+            raise PermissionDenied("Personal Dot registration is unavailable in this community.")
+        # The relay returns accessible resources in the operator's configured order.
+        return channels[0]["resource"]
+    if not any(row["resource"] == requested_resource for row in channels):
+        raise PermissionDenied("Select an available public channel.")
+    return requested_resource
+
+
 @transaction.atomic
 def enroll(owner, data, *, now=None):
-    from . import community as shared
+    from . import community as shared, personal_context
     now = now or timezone.now()
     is_community = data["app_id"] == shared.APP_ID
     if not (shared.available() if is_community else dot_available()):
         raise PermissionDenied("The Dot pilot is not ready for enrollment.")
-    community, channel = native_sources.parse_resource(data["resource"])
-    expected_consent = shared.CONSENT_VERSION if is_community else CONSENT_VERSION
-    if data["app_id"] not in {"openai-dot", shared.APP_ID} or community != str(data["community_id"]) or data["consent_version"] != expected_consent:
-        raise ValidationError("Enrollment does not match the selected Dot pilot.")
+    requested_resource = _requested_enrollment_resource(data)
+    if requested_resource is None and not personal_context.enabled():
+        raise PermissionDenied("Personal Dot registration is unavailable in this community.")
+    community = str(data["community_id"])
     retry_key = idempotency_key(data["idempotency_key"])
     current = runtime.locked(get_user_model().objects.all()).get(pk=owner.pk)
     device = native_sources.current_device(current, public_key=data["owner_public_key"])
     previous = AgentEnrollment.objects.select_related("installation__owner_device").filter(
         installation__owner=current, installation__community_id=community, idempotency_key=retry_key).first()
     if previous is not None:
-        if (previous.installation.app_id != data["app_id"] or previous.resource != data["resource"] or previous.installation.name != data["name"]
+        if (previous.installation.app_id != data["app_id"] or previous.consent_version != data["consent_version"]
+                or (requested_resource is not None and previous.resource != requested_resource) or previous.installation.name != data["name"]
                 or previous.installation.owner_device_id != device.pk or previous.expires_at <= now):
             raise ValidationError("Enrollment retry conflicts or has expired.")
         return previous
@@ -359,15 +393,13 @@ def enroll(owner, data, *, now=None):
     if is_community and (not data["name"].endswith(" · community") or AgentInstallation.objects.filter(
             owner=current, community_id=community, app_id=shared.APP_ID, is_active=True).exclude(state="revoked").exists()):
         raise PermissionDenied("Use a distinct community name and only one community assistant per owner.")
-    channels = native_sources.eligible_channels(current, community, owner_public_key=device.public_key)
-    if not any(row["id"] == channel for row in channels):
-        raise PermissionDenied("Select an available public channel.")
+    resource = _enrollment_resource(current, community, device, requested_resource)
     key = PrivateKey()
     installation = AgentInstallation.objects.create(owner=current, name=data["name"], runtime="external",
         community_id=community, app_id=data["app_id"], state="awaiting_owner_proof", owner_device=device,
         public_key=native_crypto.public_key(key), sealed_signing_key=native_crypto.seal_key(key.secret.hex()))
     enrollment = AgentEnrollment.objects.create(installation=installation, idempotency_key=retry_key,
-        resource=data["resource"], consent_version=expected_consent, nonce=secrets.token_urlsafe(32),
+        resource=resource, consent_version=data["consent_version"], nonce=secrets.token_urlsafe(32),
         auth_conditions=f"created_at<{int((now + timedelta(days=30)).timestamp())}",
         expires_at=now + timedelta(minutes=10))
     runtime.audit("native.enrollment.created", installation_id=str(installation.pk), community_id=community)
@@ -711,7 +743,8 @@ def installation_payload(installation, *, now=None):
                 "AGENT_RUNTIME_NATIVE_ENABLED", "AGENT_RUNTIME_NATIVE_REPLIES_ENABLED", "AGENT_RUNTIME_MCP_EVENTS_ENABLED")):
             status = "unavailable"
             subscription = False
-    enrollment = installation.enrollments.order_by("-created_at").first() if installation.state == "awaiting_owner_proof" else None
+    original = installation.enrollments.order_by("created_at", "pk").first()
+    enrollment = original if installation.state == "awaiting_owner_proof" else None
     from .native_delivery import delivery_payload
     diagnostics = delivery_payload(installation, grant, now=now, authorized=authorized)
     if always and limit_reached:
@@ -726,6 +759,7 @@ def installation_payload(installation, *, now=None):
     if renewal["renewable"]:
         diagnostics["delivery"]["needs"] = diagnostics["delivery"].get("needs") or "renew"
     return {"installation_id": str(installation.pk), "app_id": installation.app_id, "name": installation.name,
+        "consent_version": original.consent_version if original else None,
         "renewable": renewal["renewable"], "renew_by": renewal["renew_by"],
         "handle": current_handle(installation),
         "community_id": str(installation.community_id), "status": status, "resources": grant.resources if grant else [],
