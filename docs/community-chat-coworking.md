@@ -33,6 +33,13 @@ shape with `status: "booked"` and the persisted `booking_id` (201 for creation,
 date. The date is determined in Australia/Melbourne, including daylight saving.
 An old date cannot silently book the next day after a timeout at midnight.
 
+On a weekend or full-day Melbourne public holiday, `POST` may return `409`
+with `code: committee_booking_required` and an explanation in `detail`.
+A newly created booking that relies on committee coverage includes
+`committee_check_in_required: true` in the receipt. Clients can use that flag
+to show an arrival reminder. If holiday data is unavailable, `POST` returns
+`503` with `code: coworking_calendar_unavailable`.
+
 Clients read the receipt again when reopening the channel, returning to the
 app, or after an uncertain write response. The success state expires at the
 server’s next Melbourne midnight. A write failure never becomes green merely

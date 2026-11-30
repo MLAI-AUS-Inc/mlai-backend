@@ -64,11 +64,12 @@ class ProvenanceFixtures:
 
     def legacy_paid_booking(self, user, days_ahead=7):
         """A paid booking whose split was never recorded, as before 0036."""
-        booking, _ = CoworkingService.book(
-            user,
-            date.today() + timedelta(days=days_ahead),
-            created_by_slack_id=user.slack_id,
-        )
+        with patch('roo.services.requires_committee_booking', return_value=False):
+            booking, _ = CoworkingService.book(
+                user,
+                date.today() + timedelta(days=days_ahead),
+                created_by_slack_id=user.slack_id,
+            )
         CoworkingBooking.objects.filter(pk=booking.pk).update(
             purchased_points_cost_microroo=None
         )

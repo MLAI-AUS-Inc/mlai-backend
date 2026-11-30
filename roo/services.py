@@ -23,7 +23,7 @@ from django.db import (
     models,
     transaction,
 )
-from django.db.models import Count, Min
+from django.db.models import Count, Exists, Min, OuterRef
 from django.utils import timezone
 
 from .models import (
@@ -37,6 +37,10 @@ from .permissions import (
     PermissionDeniedError, InsufficientBalanceError, IdempotencyConflictError
 )
 from core.models import User
+
+from .coworking_calendar import (
+    CommitteeBookingRequired, melbourne_today, requires_committee_booking,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -1763,6 +1767,24 @@ class CoworkingService:
         return now < cutoff_datetime
     
     @staticmethod
+    def _active_committee_attendee(*, user_id_field: str, slack_id_field: str):
+        return Exists(PointsAdmin.objects.filter(is_active=True, role='committee').filter(
+            models.Q(user_id=OuterRef(user_id_field))
+            | (
+                models.Q(slack_user_id=OuterRef(slack_id_field))
+                & ~models.Q(slack_user_id='')
+            )
+        ))
+
+    @staticmethod
+    def _committee_is_booked(booking_date: date) -> bool:
+        return CoworkingBooking.objects.filter(date=booking_date, status='booked').filter(
+            CoworkingService._active_committee_attendee(
+                user_id_field='user_id', slack_id_field='user__slack_id',
+            )
+        ).exists()
+
+    @staticmethod
     @transaction.atomic
     def book(
         user: User,
@@ -1796,7 +1818,7 @@ class CoworkingService:
         user = locked_user
 
         # Validate date range
-        today = timezone.now().date()
+        today = melbourne_today()
         max_advance_days = getattr(settings, 'COWORKING_BOOKING_ADVANCE_DAYS', 30)
         
         if booking_date < today:
@@ -1816,6 +1838,18 @@ class CoworkingService:
         ).first()
         if existing:
             return existing, False
+
+        committee_check_in_required = False
+        if requires_committee_booking(booking_date):
+            is_committee = User.objects.filter(pk=user.pk).filter(
+                CoworkingService._active_committee_attendee(
+                    user_id_field='pk', slack_id_field='slack_id',
+                )
+            ).exists()
+            if not is_committee:
+                if not CoworkingService._committee_is_booked(booking_date):
+                    raise CommitteeBookingRequired()
+                committee_check_in_required = True
         
         # Check availability
         available, capacity = CoworkingService.check_availability(booking_date)
@@ -1866,6 +1900,8 @@ class CoworkingService:
         # transaction rolls both records back together on any failure.
         booking.ledger_entry = ledger
         booking.save(force_insert=True)
+        # Request metadata for the API receipt, rather than mutable booking state.
+        booking.committee_check_in_required = committee_check_in_required
         
         return booking, True
 
@@ -1902,7 +1938,7 @@ class CoworkingService:
             )
         unique_users = active_users
 
-        today = timezone.now().date()
+        today = melbourne_today()
         max_advance_days = getattr(settings, 'COWORKING_BOOKING_ADVANCE_DAYS', 30)
 
         if booking_date < today:
@@ -1931,6 +1967,18 @@ class CoworkingService:
         users_to_book = [
             user for user in unique_users if user.id not in existing_bookings
         ]
+        if not users_to_book:
+            return [(existing_bookings[user.pk], False) for user in unique_users]
+
+        if requires_committee_booking(booking_date):
+            committee_user_ids = set(User.objects.filter(
+                pk__in=[user.pk for user in users_to_book],
+            ).filter(CoworkingService._active_committee_attendee(
+                user_id_field='pk', slack_id_field='slack_id',
+            )).values_list('pk', flat=True))
+            if not committee_user_ids and not CoworkingService._committee_is_booked(booking_date):
+                raise CommitteeBookingRequired()
+            users_to_book.sort(key=lambda user: user.pk not in committee_user_ids)
 
         available, capacity = CoworkingService.check_availability(booking_date)
         if available < len(users_to_book):
@@ -1982,22 +2030,16 @@ class CoworkingService:
                 errors=balance_errors,
             )
 
-        results: list[Tuple[CoworkingBooking, bool]] = []
-        for user in unique_users:
-            existing = existing_bookings.get(user.id)
-            if existing:
-                results.append((existing, False))
-                continue
-            results.append(
-                CoworkingService.book(
-                    user=user,
-                    booking_date=booking_date,
-                    created_by_slack_id=created_by_slack_id,
-                    slack_channel_id=slack_channel_id,
-                )
+        results = {user_id: (booking, False) for user_id, booking in existing_bookings.items()}
+        for user in users_to_book:
+            results[user.pk] = CoworkingService.book(
+                user=user,
+                booking_date=booking_date,
+                created_by_slack_id=created_by_slack_id,
+                slack_channel_id=slack_channel_id,
             )
 
-        return results
+        return [results[user.pk] for user in unique_users]
     
     @staticmethod
     def cancel(
