@@ -32,9 +32,9 @@ Existing grants and refresh tokens never acquire personal-agent authority.
 Dot-only consent uses the account revocation domain and requires no startup.
 Other explicitly selected MLAI capabilities retain their existing boundaries.
 
-The seven added tools are `get_agent_account`, `list_agent_channels`,
-`get_invocation`, `list_pending_invocations`, `read_invocation_thread`, `reply_to_invocation` and
-`get_invocation_status`. The account profile exposes only string fields
+The personal-agent tools are `get_agent_account`, `list_agent_channels`,
+`get_invocation`, `list_pending_invocations`, `read_invocation_thread`, `reply_to_invocation`,
+`request_invocation_approval` and `get_invocation_status`. The account profile exposes only string fields
 `id`, `name`, `email` and `nickname`, with the opaque installation UUID as `id`
 and `_meta.openai/profile: true`. Use that `id` as `installation_id` and the
 selected channel's resource for `agent.mentioned` subscription arguments.
@@ -53,6 +53,16 @@ queued work while leaving earlier non-agent scopes unchanged. OAuth revocation
 preserves the signed installation for reconnection; installation revocation
 removes it. Reconnection preserves operator budgets, and daily invocation and
 reply limits apply across installation generations.
+
+## Where replies and questions appear
+
+The plugin gives the Dot access to signed requests inside MLAI. The owner sees
+the Dot's own text in MLAI when it calls `reply_to_invocation`. A call to
+`request_invocation_approval` records an owner-visible status while the provider
+handles the decision. Text sent in the native ChatGPT Dot room does not arrive
+through either operation automatically. See the [private DM integration
+plan](../plans/personal-dot-shared-conversations.md#native-messaging-and-approvals)
+for the separate native-room transport and its acceptance checks.
 
 ## Mentions from multiple owner devices
 
