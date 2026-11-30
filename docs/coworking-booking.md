@@ -47,11 +47,19 @@ coverage. Other weekdays follow the usual booking rules. A weekday substitute
 or variable holiday can be missed while the fallback is active. The Django
 deployment check reports missing years and fails for an invalid or unreadable file.
 
-Update [`roo/melbourne_public_holidays.json`](../roo/melbourne_public_holidays.json)
-through a backend PR. Include full-day holidays observed in Melbourne, including
-substitute dates. Keep the current and following years available before the
-booking window crosses New Year. For the 2027 AFL Grand Final holiday, the
-date is Friday 1 October, as published by the City of Melbourne.
+The [calendar refresh workflow](../.github/workflows/refresh-melbourne-holidays.yml)
+runs every 1 December at 9:17 am Melbourne time. It proposes changes to
+[`roo/melbourne_public_holidays.json`](../roo/melbourne_public_holidays.json)
+in one PR after validating the Victorian Government iCal feed. Repeated runs
+with identical dates leave the PR and branch as they are. To preview a refresh,
+select **Refresh Melbourne coworking holidays** in GitHub Actions and run it
+from the default branch with **publish** unchecked. Check **publish** to propose
+an update. The repository must allow GitHub Actions to create pull requests.
+
+Review the run summary for missing data, conflicts, and provisional AFL dates.
+Run the workflow again once a date is confirmed in the feed, or submit a
+calendar PR with the official source if the feed still differs. Keep the 2027
+AFL Grand Final holiday on Friday 1 October as published by the City of Melbourne.
 [Business Victoria 2026](https://business.vic.gov.au/business-information/public-holidays/victorian-public-holidays-2026) · [Business Victoria 2027](https://business.vic.gov.au/business-information/public-holidays/victorian-public-holidays-2027) · [City of Melbourne](https://whatson.melbourne.vic.gov.au/article/whats-open-on-the-grand-final-public-holiday-long-weekend)
 
 ## Slack account resolution
