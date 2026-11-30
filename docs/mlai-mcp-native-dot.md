@@ -96,6 +96,10 @@ the owner links. Disconnect removes the MLAI access path. The operator must
 also remove the binding and end the bridge sessions when the owner unlinks.
 Keep the file outside the checkout and mount it read-only in the web
 containers, including the candidate slot, and the native scheduler.
+Production Compose mounts `AGENT_RUNTIME_DOT_MATRIX_SECRET_DIR` at
+`/run/mlai/dot-matrix` in those three services. Set
+`AGENT_RUNTIME_DOT_MATRIX_CA_FILE` to a certificate in that mount when the
+dedicated host uses a private CA. The native client still verifies TLS.
 
 Once an installation has a binding, MLAI disables its mention subscription
 and removes the callback secret when the scheduler next processes it. The

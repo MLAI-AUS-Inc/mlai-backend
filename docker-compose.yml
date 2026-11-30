@@ -113,6 +113,7 @@ services:
       - .env
     volumes:
       - ${STUDIO_REPORT_SOURCE_DIR:-./data/studio-report-source}:/app/studio-report-source
+      - ${AGENT_RUNTIME_DOT_MATRIX_SECRET_DIR:-/etc/mlai/dot-matrix}:/run/mlai/dot-matrix:ro
     depends_on:
       - db
     restart: unless-stopped
@@ -145,6 +146,7 @@ services:
       - .env
     volumes:
       - ${STUDIO_REPORT_SOURCE_DIR:-./data/studio-report-source}:/app/studio-report-source
+      - ${AGENT_RUNTIME_DOT_MATRIX_SECRET_DIR:-/etc/mlai/dot-matrix}:/run/mlai/dot-matrix:ro
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; req=urllib.request.Request('http://127.0.0.1:8000/healthz/live', headers={'Connection':'close','X-Forwarded-Proto':'https'}); resp=urllib.request.urlopen(req, timeout=5); body=resp.read(); resp.close(); raise SystemExit(0 if body else 1)"]
@@ -476,6 +478,8 @@ services:
       APP_ENV: ${APP_ENV:-production}
     env_file:
       - .env
+    volumes:
+      - ${AGENT_RUNTIME_DOT_MATRIX_SECRET_DIR:-/etc/mlai/dot-matrix}:/run/mlai/dot-matrix:ro
     depends_on:
       - db
     networks:

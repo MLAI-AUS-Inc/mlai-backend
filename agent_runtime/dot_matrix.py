@@ -41,7 +41,8 @@ class Binding:
         try:
             with requests.request(method, self.origin + "/_matrix/client/v3/" + path,
                     headers={"Authorization": "Bearer " + self.token}, params=params,
-                    json=body, timeout=(3, 6), allow_redirects=False, stream=True) as response:
+                    json=body, timeout=(3, 6), allow_redirects=False, stream=True,
+                    verify=settings.AGENT_RUNTIME_DOT_MATRIX_CA_FILE or True) as response:
                 if response.status_code != 200 and not (allow_missing and response.status_code == 404):
                     raise BridgeUnavailable()
                 status = response.status_code
