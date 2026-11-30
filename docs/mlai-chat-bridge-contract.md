@@ -151,6 +151,16 @@ provider replies and restrict a native award to this verified target set. An
 empty target set requires an explicit selection, never fuzzy name resolution.
 Existing messages without these tags cannot retroactively authorize a target.
 
+For a new message in a public Community mirror, the bridge converts a signed
+selection of the configured Roo Points worker key with the label `Roo` to the
+configured Public Roo Slack mention. The worker's key does not name a recipient
+and does not confer native agent authority. The directory exposes that same
+public key as `mention_alias_pubkey` on the official Roo Slack row so clients
+can offer a single choice. The `#roo-points` picker keeps the native worker
+available for its existing native points-request syntax. This applies to new deliveries only and leaves
+other names, keys, Slack workspaces and private rooms subject to their existing
+routing rules.
+
 At authenticated ingress the server replaces any supplied
 `mlai_mention_bindings` metadata with bounded key/profile bindings from the
 device enrollment valid at signed `raw_payload.created_at`. Enrollment and
