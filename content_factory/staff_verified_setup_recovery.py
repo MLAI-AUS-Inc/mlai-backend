@@ -30,9 +30,8 @@ HASH_KEYS = {"candidate_sha256", "plan_sha256", "capture_sha256", "verifier_rece
 SCOPED_FIELDS = ("website_connection_id", "connection_generation", "repository_id", "branch", "app_root")
 MAX_RECEIPT_BYTES = 16 * 1024
 
-
-def _refusal(code):
-    return WebsiteAuthorityError(code, "The verified setup cannot be restored under its saved website scope.")
+PROOF_REQUIRED_MESSAGE = "The verified setup needs an exact receipt with a private editor preview."
+SCOPE_CHANGED_MESSAGE = "The verified setup cannot be restored under its saved website scope."
 
 
 def holds(op):
@@ -56,12 +55,12 @@ def _snapshot(op, run_id):
     site = op.connection
     if (not founder["user"].is_active or str(founder["user"].pk) != op.payload.get("requested_by_user_id")
             or str(founder["company"].pk) != op.payload.get("company_id")):
-        raise _refusal("setup_recovery_scope_changed")
+        raise WebsiteAuthorityError("website_operation_changed", SCOPE_CHANGED_MESSAGE)
     original = ContentFactoryRun.objects.filter(run_id=run_id, organization_id=site.organization_id,
         domain=site.organization.domain, github_repo=site.github_repo, workflow=WORKFLOW).first()
     if (original is None or original.status not in {"failed", "blocked"} or original.approval_state != "not_required"
             or original.resume_available or owner_receipt(original) is not None or user_stop_intent(original)):
-        raise _refusal("setup_recovery_run_changed")
+        raise WebsiteAuthorityError("website_run_changed", SCOPE_CHANGED_MESSAGE)
     result, request = original.result or {}, original.run_request or {}
     binding = contract_for(site)
     source = request.get("expected_source_sha")
@@ -69,12 +68,12 @@ def _snapshot(op, run_id):
             or any(type(request.get(key)) is not type(binding[key]) or request[key] != binding[key] for key in SCOPED_FIELDS)
             or type(result.get("generation")) is not int or type(result.get("state_version")) is not int
             or request.get("deletion_epoch") != deletion_epoch(site)):
-        raise _refusal("setup_recovery_scope_changed")
+        raise WebsiteAuthorityError("website_operation_changed", SCOPE_CHANGED_MESSAGE)
     old = validate_operation(site, {**request, "run_id": original.run_id})
     if (old is None or old.action != "workflow" or old.state not in {"blocked", "failed"}
             or old.payload.get("workflow") != WORKFLOW or old.payload.get("run_id") != original.run_id
             or old.payload.get("expected_source_sha") != source):
-        raise _refusal("setup_recovery_scope_changed")
+        raise WebsiteAuthorityError("website_operation_changed", SCOPE_CHANGED_MESSAGE)
     scope = {**{key: binding[key] for key in SCOPED_FIELDS}, "deletion_epoch": deletion_epoch(site),
         "original_run_id": original.run_id, "original_generation": result["generation"],
         "original_state_version": result["state_version"], "original_website_operation_id": str(old.pk),
@@ -89,14 +88,14 @@ def _verified(proof, scope, original):
             or proof.get("verification_verified") is not True or proof.get("editor_ready") is not True
             or any(type(proof.get(key)) is not type(value) or proof[key] != value for key, value in scope.items())
             or any(type(proof.get(key)) is not str or not re.fullmatch(r"[0-9a-f]{64}", proof[key]) for key in HASH_KEYS)):
-        raise _refusal("verified_setup_recovery_proof_required")
+        raise WebsiteAuthorityError("setup_preview_verification_required", PROOF_REQUIRED_MESSAGE)
     if "legacy_source_v1" in proof:
         from .run_legacy_source import validate_legacy_source
         from .run_ownership import RunOwnershipConflict
         try:
             validate_legacy_source(original, proof["legacy_source_v1"])
         except RunOwnershipConflict as error:
-            raise _refusal("verified_setup_recovery_proof_required") from error
+            raise WebsiteAuthorityError("setup_preview_verification_required", PROOF_REQUIRED_MESSAGE) from error
     return proof
 
 
@@ -132,12 +131,12 @@ def _reserve(prepare, run_id, proof, *, by_user, key, note):
         saved = (prepare.receipt or {}).get(CLAIM)
         if saved is not None:
             if saved.get("proof") != proof:
-                raise _refusal("setup_recovery_already_reserved")
+                raise WebsiteAuthorityError("website_operation_changed", SCOPE_CHANGED_MESSAGE)
             return saved
         if (prepare.state not in {"stopped", "needs_attention"} or prepare.receipt.get("reason_code") != STOP
                 or prepare.receipt.get("current_step") != "setup" or target(prepare) != original.run_id
                 or (prepare.receipt or {}).get("goal") or (prepare.receipt or {}).get("staff_setup_recovery_v1")):
-            raise _refusal("setup_recovery_scope_changed")
+            raise WebsiteAuthorityError("website_operation_changed", SCOPE_CHANGED_MESSAGE)
         child_id = str(uuid5(NAMESPACE_URL, f"mlai:verified-setup-recovery:{prepare.pk}:{run_id}"))
         request_key = f"verified-setup:{prepare.pk}:{run_id}"
         operation = WebsiteConnectionOperation.objects.create(connection=current, generation=current.generation,
@@ -176,12 +175,12 @@ def authorized_child(site, data):
             or operation.state not in {"pending", "running"} or payload.get("configuration_revision") != site.configuration_version
             or marker.get("operation_id") != str(operation.pk)
             or marker.get("run_id") != data.get("run_id") or payload.get("expected_source_sha") != data.get("expected_source_sha")):
-        raise _refusal("setup_recovery_child_changed")
+        raise WebsiteAuthorityError("website_operation_changed", SCOPE_CHANGED_MESSAGE)
     prepare = WebsiteConnectionOperation.objects.filter(connection=site, pk=payload.get("prepare_operation_id"),
         action="prepare", generation=site.generation).first()
     claim = ((prepare.receipt or {}).get(CLAIM) or {}) if prepare else {}
     if claim.get("child") != marker or claim.get("state") not in {"reserved", "queued"}:
-        raise _refusal("setup_recovery_child_changed")
+        raise WebsiteAuthorityError("website_operation_changed", SCOPE_CHANGED_MESSAGE)
     original, scope, _ = _snapshot(prepare, marker["original_run_id"])
     _verified(claim.get("proof"), scope, original)
     return marker
@@ -196,7 +195,7 @@ def _link(prepare, marker):
         prepare = WebsiteConnectionOperation.objects.select_for_update().get(pk=prepare.pk)
         saved = (prepare.receipt or {}).get(CLAIM) or {}
         if saved.get("child") != marker:
-            raise _refusal("setup_recovery_child_changed")
+            raise WebsiteAuthorityError("website_operation_changed", SCOPE_CHANGED_MESSAGE)
         if saved["state"] != "reserved":
             return
         authorized_child(site, {**contract_for(site), **marker,
@@ -221,7 +220,7 @@ def execute(prepare, *, data, by_user, key):
         verify_repository_head(prepare.connection, scope["source_sha"])
         code, proof = _request(original.run_id)
         if code != 200:
-            raise _refusal("verified_setup_recovery_proof_required")
+            raise WebsiteAuthorityError("setup_preview_verification_required", PROOF_REQUIRED_MESSAGE)
         saved = _reserve(prepare, run_id, _verified(proof, scope, original), by_user=by_user, key=key, note=note)
         marker = saved["child"]
         ack = {field: marker[field] for field in ("run_id", "client_request_id", "verifier_receipt_sha256")}
@@ -258,7 +257,7 @@ def follow(prepare, *, now):
         original, scope, _ = _snapshot(prepare, marker["original_run_id"])
         _verified(claim["proof"], scope, original)
         if claim["configuration_revision"] != prepare.connection.configuration_version:
-            raise _refusal("setup_recovery_scope_changed")
+            raise WebsiteAuthorityError("website_operation_changed", SCOPE_CHANGED_MESSAGE)
     except WebsiteAuthorityError:
         claim["state"] = "stopped"
         prepare.state, prepare.next_attempt_at = "needs_attention", None

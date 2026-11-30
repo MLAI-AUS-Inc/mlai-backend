@@ -124,7 +124,7 @@ def _refusal(op, action, *, now, reset_cap=False) -> tuple[str, dict]:
     if action == "recover_verified_setup":
         # The operation POST reads the protected verifier receipt. The action
         # list must never call the producer or advertise unproved work.
-        return "verified_setup_recovery_proof_required", {}
+        return "setup_preview_verification_required", {}
     if action not in OPERATION_ACTIONS:
         return "unknown_action", {}
     from .staff_setup_recovery import retains_child

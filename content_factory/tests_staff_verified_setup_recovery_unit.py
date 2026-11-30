@@ -102,6 +102,7 @@ class VerifiedSetupRecoveryTests(SimpleTestCase):
              patch("content_factory.staff_operation_actions._audit") as audit:
             result = recovery.execute(self.prepare, data=data, by_user=SimpleNamespace(pk=7), key="verify")
             self.assertEqual(result["status"], "refused")
+            self.assertEqual(result["reason"], "setup_preview_verification_required")
             request.assert_called_once_with(self.original.run_id)
             git_head.assert_called_once_with(self.site, self.scope["source_sha"])
             reserve.assert_not_called()
