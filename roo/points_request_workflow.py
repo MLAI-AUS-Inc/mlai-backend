@@ -65,13 +65,22 @@ def approve_locked_request(request, user, *, admin_slack_id=None, admin=None, re
     """Award an already locked pending request and persist its notifications."""
     user = lock_member(user)
     if request.manual_time_key:
-        ledger, _ = PointsService.credit_volunteer(
+        from community_chat.arcade import earn_level_rounds
+
+        state = state_for(user)
+        previous_total = contribution_total(user, state)
+        ledger, created = PointsService.credit_volunteer(
             user, request.manual_time["amount_microroo"],
             idempotency_key=f"points_request:{request.pk}:approve",
             reference_id=str(request.pk), reference_type="POINTS_REQUEST",
             description=request.reason, actor_id=admin_slack_id,
         )
-        return finalize_request(request, ledger, admin_slack_id)
+        finalize_request(request, ledger, admin_slack_id)
+        if created and previous_total is not None:
+            current_total = contribution_total(user, state)
+            if current_total is not None:
+                earn_level_rounds(user, current_total, current_total - previous_total, ledger=ledger)
+        return ledger
     native = request.native_channel_id is not None
     bridge = None
     if getattr(settings, "ROO_POINTS_LEVEL_UP_ENABLED", False) and not native:
@@ -111,7 +120,7 @@ def approve_locked_request(request, user, *, admin_slack_id=None, admin=None, re
         "policy": before["policy"], "from": before["level"], "to": after["level"],
         "ledger_id": ledger.pk,
     }
-    text = f"🎉 {label} hopped from Level {before['level']} to Level {after['level']}! Way to go! 🦘"
+    text = f"🎉 {label} earned enough contribution points for a level-up! Way to go! 🦘"
     channel_id = request.native_channel_id if native else bridge.destination_channel_id
     enqueue(request, CELEBRATION, channel_id, request.native_root_id, text, keys, transition)
     enqueue(request, REPOST, ROO_POINTS_CHANNEL_ID, "", text, keys, transition)

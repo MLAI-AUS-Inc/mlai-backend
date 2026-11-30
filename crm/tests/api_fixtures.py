@@ -4,6 +4,7 @@ from datetime import timedelta
 
 from django.core.cache import cache
 from django.test import override_settings
+from django.urls import URLPattern, URLResolver
 from django.utils import timezone
 from rest_framework.test import APIClient
 
@@ -20,6 +21,16 @@ crm_enabled = override_settings(
     CRM_LUMA_SYNC_ENABLED=False,
     CRM_SMS_ALLOWED_PREFIXES=["+614"],
 )
+
+
+def crm_view_routes(patterns, prefix=""):
+    """Yield the full relative path and view for every CRM route, including nested URLs."""
+    for pattern in patterns:
+        path = prefix + str(pattern.pattern)
+        if isinstance(pattern, URLResolver):
+            yield from crm_view_routes(pattern.url_patterns, path)
+        elif isinstance(pattern, URLPattern):
+            yield path, getattr(pattern.callback, "view_class", None)
 
 
 class CrmApiMixin:

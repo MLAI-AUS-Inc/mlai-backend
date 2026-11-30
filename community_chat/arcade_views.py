@@ -79,3 +79,15 @@ class LevelUpAcknowledgeView(ArcadeView):
         data.is_valid(raise_exception=True)
         level_up.acknowledge(request.user, data.validated_data["round_ids"])
         return Response(status=204)
+
+
+class LevelUpClaimView(ArcadeView):
+    """Confirm the displayed levels without consuming the linked play."""
+
+    def post(self, request):
+        data = CelebrationInput(data=request.data)
+        data.is_valid(raise_exception=True)
+        result = level_up.claim(request.user, data.validated_data["round_ids"])
+        if result is None:
+            return Response({"detail": "Your level changed. Refresh your Profile."}, status=409)
+        return Response(result)

@@ -56,10 +56,17 @@ The queue includes previously earned level and Pulse plays.
 | Method | Path under `/api/v1/community-chat/` | Result |
 | --- | --- | --- |
 | GET | `arcade/level-up/` | Private summary with `relayUrl`, nullable `level` and `celebration`, exact `available` and `unreadResults` counts, and nullable `nextPlay` and `nextResult` receipts |
-| POST | `arcade/level-up/acknowledge/` | Idempotently records the owned celebration receipts in `{"round_ids": ["…"]}` as seen (204) |
+| POST | `arcade/level-up/acknowledge/` | Legacy dismissal records the owned celebration receipts in `{"round_ids": ["…"]}` as seen (204) |
+| POST | `arcade/level-up/claim/` | Confirms the contiguous owned crossing IDs in `{"round_ids": ["…"]}` and returns the updated private summary. A retry returns the same confirmed standing. A stale selection returns 409. |
 | GET | `arcade/rounds/?trigger=pulse` | Pulse-only automatic delivery, filtered before the 50-round limit |
 
-The celebration groups unseen crossings at or below the member's current
+Current clients display `displayLevel` and open `pendingCelebration`. The
+remaining plays shown in Profile use `playable` and `nextEligiblePlay`, which
+skip level rounds awaiting their ceremony. `earnedLevel` reflects qualifying
+contributions immediately. A correction caps display at the earned level and
+a re-crossing restores already confirmed levels.
+
+The legacy celebration groups unseen crossings at or below the member's current
 verified level. It includes the exact receipt IDs, first and last levels,
 rank, whether the rank changed, eligible wardrobe items and their prices,
 optional recognition copy, and an available play linked to the celebration.
