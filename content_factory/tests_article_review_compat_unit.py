@@ -59,6 +59,79 @@ class CompatibilityGuardTests(SimpleTestCase):
         self.assertEqual(contract['website_connection_id'],original['website_connection_id'])
         self.assertEqual(contract['client_request_id'],'review-operation-1')
 
+    def test_legacy_verified_directory_reserves_and_rechecks_the_exact_candidate(self):
+        from .tests_website_setup_preview_unit import editor_preview, run_data
+        from .website_contract import connection_contract
+        from .website_setup_preview import KEY
+
+        run = run_data(editor_preview())
+        run.pk = 7
+        run.github_repo = run.run_request["github_repo"]
+        run.organization = SimpleNamespace(pk=run.organization_id)
+        run.result["branch_name"] = "review/articles"
+        site = SimpleNamespace(organization=run.organization, organization_id=run.organization_id,
+                               branch="main", app_root="website", configuration_version=2)
+        capture = run.result[KEY]
+        snapshot = {"revision": "draft-v1", "setupPreviewRevision": capture["revision"],
+                    "baseCommit": capture["source_sha"], "candidateCommit": capture["candidate_sha"],
+                    "sourceRef": run.result["branch_name"]}
+        payload = {"operationId": "batch-100", "expectedRevision": "draft-v1", "textEdits": [], "comments": ["saved"]}
+        operation = SimpleNamespace(payload={}, save=Mock())
+        def reserve(website, *, workflow, payload):
+            self.assertEqual(website, site)
+            self.assertEqual(workflow, "article_system_setup")
+            self.assertEqual(payload["expected_source_sha"], capture["source_sha"])
+            payload.update(operation_id="next-op", operation_attempt=1, deletion_epoch=0)
+            return operation
+        with (patch("content_factory.run_ownership.admission_enabled", return_value=False),
+              patch.object(review.views, "scoped_run_contract", return_value=run.run_request),
+              patch.object(review, "remote_review", return_value=snapshot),
+              patch.object(review.views, "authority_guard", return_value=nullcontext(site)),
+              patch("content_factory.website_setup_preview.visual_for", return_value=(capture, site)),
+              patch("content_factory.run_review_source.verify_review_ref") as verify_candidate,
+              patch("content_factory.website_connections.verify_repository_head") as verify_base,
+              patch("content_factory.website_operations.reserve_workflow_operation", side_effect=reserve),
+              patch("content_factory.website_nested_review.scope_for", return_value={"app_root": "website"}),
+              patch.object(review.views.ContentFactoryRun.objects, "select_for_update") as locked):
+            locked.return_value.get.return_value = run
+            contract = review._review_dispatch_contract(run, payload)
+            locked.return_value.get.assert_called_once_with(pk=run.pk, organization_id=run.organization_id)
+            verify_candidate.assert_called_once_with(site, "review/articles", capture["candidate_sha"])
+            verify_base.assert_called_once_with(site, capture["source_sha"])
+            self.assertEqual(operation.payload["setup_review_candidate_v1"], contract["setup_review_candidate_v1"])
+            self.assertEqual(operation.payload["nested_model_led_review"], {"app_root": "website"})
+            self.assertEqual(operation.payload["review_update_operation_id"], "batch-100")
+            self.assertEqual(operation.payload["source_run_id"], run.run_id)
+            self.assertEqual(connection_contract(contract), connection_contract(run.run_request))
+            run.status = "completed"
+            operation.save.reset_mock()
+            self.assertEqual(review._review_dispatch_contract(run, payload).status_code, 409)
+            operation.save.assert_not_called()
+
+    def test_older_submitted_batch_requires_both_missing_child_and_current_parent(self):
+        from .article_review_feedback import setup_batch_state
+        from .website_models import WebsiteConnectionOperation
+
+        self.run.organization_id = 9
+        site = str(uuid4())
+        batch = {"id": "batch-100", "sourceRunId": self.run.run_id, "revisionRunId": None, "status": "submitted"}
+        current = {"articleId": self.run.run_id, "revision": "draft-v1", "previewPending": False, "pendingUpdate": False}
+        with (patch("content_factory.website_connections.scoped_run_contract", return_value={
+                    "website_connection_id": site, "connection_generation": 2}),
+              patch.object(WebsiteConnectionOperation.objects, "filter") as operation):
+            self.assertEqual(setup_batch_state(self.run, batch, snapshot={**current, "latestRunId": "another"}), batch)
+            operation.assert_not_called()
+            operation.return_value.exists.return_value = False
+            self.assertEqual(setup_batch_state(self.run, batch, snapshot=current), batch)
+            operation.return_value.exists.return_value = True
+            self.assertEqual(setup_batch_state(self.run, batch, snapshot=current)["status"], "failed")
+            scope = operation.call_args.kwargs
+            self.assertEqual((scope["connection_id"], scope["connection__organization_id"], scope["generation"]),
+                             (site, 9, 2))
+            self.assertEqual(scope["receipt__dispatch_outcome"], "not_received")
+            self.assertEqual(scope["idempotency_key"], f"{site}:workflow:review-batch-100")
+            self.assertEqual(batch["status"], "submitted")
+
     def test_revoked_original_consent_cannot_reserve_review_and_portable_never_acquires_it(self):
         original={'website_connection_id':str(uuid4()),'connection_generation':2}
         with patch.object(review.views,'scoped_run_contract',return_value=original), \

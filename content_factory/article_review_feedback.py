@@ -11,6 +11,44 @@ class _ViewsProxy:
 views = _ViewsProxy()
 
 
+def setup_batch_state(run, batch, *, snapshot=None):
+    """Combine a directory update receipt with its scoped execution or a verified pre-start failure."""
+    if (run.workflow != "article_system_setup" or not isinstance(batch, dict)
+            or batch.get("sourceRunId") != run.run_id or not isinstance(batch.get("id"), str)
+            or not batch["id"] or batch.get("status") not in {"submitted", "running"}):
+        return batch
+    child_id = batch.get("revisionRunId")
+    if child_id:
+        from .run_revision_child_admission import reviewed_update_child_id
+        if child_id != reviewed_update_child_id(run.run_id, batch["id"], setup=True):
+            return batch
+        failed = views.ContentFactoryRun.objects.filter(
+            organization_id=run.organization_id, run_id=child_id, workflow="article_system_setup",
+            github_repo=run.github_repo, status__in=("failed", "cancelled", "denied"),
+            run_request__source_run_id=run.run_id, run_request__feedback_batch_id=batch["id"],
+        ).exists()
+        return {**batch, "status": "failed"} if failed else batch
+    if (not isinstance(snapshot, dict) or snapshot.get("pendingUpdate") is not False
+            or snapshot.get("previewPending") is not False or snapshot.get("latestRunId") or snapshot.get("revisionRunId")
+            or snapshot.get("articleId") != run.run_id or not snapshot.get("revision")
+            or batch["id"] in ((run.result or {}).get("article_review_updates") or {})):
+        return batch
+    from .website_connections import scoped_run_contract
+    from .website_models import WebsiteConnectionOperation
+
+    contract = scoped_run_contract(run)
+    site, generation = contract.get("website_connection_id"), contract.get("connection_generation")
+    if not site or not generation or not run.organization_id:
+        return batch
+    key = "review-" + batch["id"]
+    failed = WebsiteConnectionOperation.objects.filter(
+        idempotency_key=f"{site}:workflow:{key}", connection_id=site, connection__organization_id=run.organization_id,
+        generation=generation, action="workflow", state="failed", payload__workflow="article_system_setup",
+        payload__client_request_id=key, receipt__dispatch_outcome="not_received", receipt__reason_code="dispatch_child_missing",
+    ).exists()
+    return {**batch, "status": "failed"} if failed else batch
+
+
 def inherited_feedback(run, own_comments):
     """Return source comments and their outcomes, scoped to the same company."""
     request, result = run.run_request or {}, run.result or {}
