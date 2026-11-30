@@ -19,6 +19,8 @@ IDENTIFIER = re.compile(r"[A-Za-z0-9_-]{1,100}")
 DIGEST = re.compile(r"[0-9a-f]{64}")
 ROUTE = re.compile(r"/[A-Za-z0-9._~/-]{0,239}")
 SCOPED_FIELDS = ("run_id", "website_connection_id", "connection_generation", "repository_id", "github_repo")
+SURFACES = ("directory", "example", "existing_directory")
+VIEWPORTS = ("desktop", "mobile")
 
 
 def required(run):
@@ -84,7 +86,7 @@ def normalize(value):
         "version", "sample_content_version", "revision", "kind", *SCOPED_FIELDS, "source_sha", "candidate_sha",
         "integration_verified")}
     ids = set()
-    surfaces = ("directory", "example", "existing_directory") if "existing_directory" in value else ("directory", "example")
+    surfaces = (name for name in SURFACES if name != "existing_directory" or name in value)
     for name in surfaces:
         surface = mapping(value.get(name))
         route = surface.get("route")
@@ -95,16 +97,30 @@ def normalize(value):
         if name == "existing_directory" and (kind != "exact" or route != normalized["directory"]["route"]):
             return {}
         normalized[name] = {"route": route}
-        for viewport in ("desktop", "mobile"):
+        for viewport in VIEWPORTS:
             artifact = mapping(surface.get(viewport))
             identifier, digest = artifact.get("artifact_id"), artifact.get("sha256")
             if not _match(IDENTIFIER, identifier) or not _match(DIGEST, digest) or identifier in ids:
                 return {}
             ids.add(identifier)
             normalized[name][viewport] = {"artifact_id": identifier, "sha256": digest}
+            if "review_manifest" in artifact:
+                manifest = mapping(artifact["review_manifest"])
+                identifier, digest = manifest.get("artifact_id"), manifest.get("sha256")
+                if (kind != "exact" or not _match(IDENTIFIER, identifier)
+                        or not _match(DIGEST, digest) or identifier in ids):
+                    return {}
+                ids.add(identifier)
+                normalized[name][viewport]["review_manifest"] = {"artifact_id": identifier, "sha256": digest}
     if kind == "exact" and (url := _interactive_url(value.get("interactive_url"))):
         normalized["interactive_url"] = url
     return normalized
+
+
+def has_editor_assets(preview):
+    return bool(preview and preview.get("kind") == "exact"
+                and all("review_manifest" in preview[name][device] for name in SURFACES
+                        if name in preview for device in VIEWPORTS))
 
 
 def retained(incoming):
@@ -146,7 +162,8 @@ def merge_preview(existing, result, *, observation=None, incoming=None):
         if (not current or not _same_scope(current, previous) or
                 (not newer and current["revision"] != previous["revision"]) or
                 current["revision"] == previous["revision"] or
-                (same_candidate and previous["kind"] == "exact" and current["kind"] == "design")):
+                (same_candidate and previous["kind"] == "exact" and current["kind"] == "design")
+                or (same_candidate and has_editor_assets(previous) and not has_editor_assets(current))):
             current, stamp = previous, saved
     if current:
         result[KEY] = current
@@ -256,12 +273,39 @@ def _visible_for_approval(run, preview, site):
     return not observed or observed == preview["source_sha"]
 
 
+def approval_effect(run, site):
+    from .website_nested_review import scope_for
+
+    if run.workflow == "article_system_setup" and scope_for(site):
+        return "draft_pr"
+    return "publish_workflow"
+
+
+def editor_available(run, preview):
+    return required(run) and recoverable(run) and preview.get("kind") == "exact" and _model_led(mapping(run.result))
+
+
+def _approval_blocker(run, preview, site):
+    if run.status in {"cancelled", "denied", "failed"}:
+        return "This setup is closed. Open the current setup to review new changes."
+    if preview["kind"] != "exact":
+        return "The verified website preview is still being prepared."
+    if not _visible_for_approval(run, preview, site):
+        return "The saved preview no longer matches a verified website candidate. Refresh the current review."
+    return ""
+
+
 def founder_preview(run, organization):
+    from .website_nested_review import deployment_status, publication_enabled
+
     preview, site = visual_for(run, organization)
     if not preview:
         return None
-    return {**preview, "approval_eligible": _visible_for_approval(run, preview, site)
-            and run.status not in {"cancelled", "denied", "failed"}}
+    blocker = _approval_blocker(run, preview, site)
+    return {**preview, "approval_eligible": not blocker, "approval_effect": approval_effect(run, site),
+            **({"approval_blocked_reason": blocker} if blocker else {}),
+            **({"editor_available": True} if editor_available(run, preview) else {}),
+            **({"setup_publish_available": True, **deployment_status(site, run)} if publication_enabled(site) else {})}
 
 
 def require_reviewed_revision(run, organization, revision, *, verify_source=False):
@@ -281,6 +325,29 @@ def require_reviewed_revision(run, organization, revision, *, verify_source=Fals
 
         verify_repository_head(site, preview["source_sha"])
     return preview
+
+
+def editor_approval_error(run, preview, data):
+    """Require the currently displayed editor state before accepting its visual approval."""
+    from rest_framework.response import Response
+    from .article_review_views import check_approval_comments, remote_review
+
+    if not has_editor_assets(preview):
+        return None
+    if not isinstance(data.get("reviewed_revision"), str) or not data["reviewed_revision"]:
+        return Response({"detail": "Open the current directory editor before approving this setup."}, status=409)
+    comment_error = check_approval_comments(run, data)
+    if comment_error is not None:
+        return comment_error
+    current = remote_review(run)
+    if isinstance(current, Response):
+        return current
+    if (not isinstance(current, dict) or current.get("revision") != data["reviewed_revision"]
+            or current.get("setupPreviewRevision") != preview["revision"] or current.get("previewPending")
+            or current.get("pendingUpdate") or current.get("revisionRunId")
+            or current.get("latestRunId")):
+        return Response({"detail": "The directory changed. Review its latest preview before approving."}, status=409)
+    return None
 
 
 def merge_allowed(run, *, approval=None):
@@ -333,6 +400,8 @@ def retain_owned_preview(run, envelope, ticket):
                 return
             review_fields = {"status": status, "source_sha": visual["source_sha"], "branch_commit_sha": visual["candidate_sha"],
                              "setup_run_id": current.run_id, "code_review_only": False}
+            if _match(re.compile(r"feature/articles-[A-Za-z0-9_./-]{1,230}"), incoming.get("branch_name")):
+                review_fields["branch_name"] = incoming["branch_name"]
             if ladder:
                 review_fields["setup_ladder"] = ladder
             result.update(review_fields, article_system_setup={**mapping(existing.get("article_system_setup")), **review_fields})
@@ -385,6 +454,14 @@ def strip_raw(value):
 def artifact_for(preview, revision, artifact_id):
     if not preview or revision != preview["revision"] or not _match(IDENTIFIER, artifact_id):
         return None
-    return next((preview[surface][viewport] for surface in ("directory", "example", "existing_directory")
-                 if surface in preview for viewport in ("desktop", "mobile")
-                 if preview[surface][viewport]["artifact_id"] == artifact_id), None)
+    for surface in SURFACES:
+        if surface not in preview:
+            continue
+        for viewport in VIEWPORTS:
+            artifact = preview[surface][viewport]
+            if artifact["artifact_id"] == artifact_id:
+                return artifact
+            manifest = artifact.get("review_manifest")
+            if manifest and manifest["artifact_id"] == artifact_id:
+                return {**manifest, "content_type": "application/json"}
+    return None

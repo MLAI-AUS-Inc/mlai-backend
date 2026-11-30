@@ -326,7 +326,8 @@ def _review_dispatch_contract(run, payload, *, user=None):
         if child is not None or owner_receipt(run) is not None:
             return {key: deepcopy(payload[key]) for key in (*CONNECTION_FIELDS, *OPERATION_FIELDS,
             WIRE_REQUEST_KEY, WIRE_EXECUTION_KEY, BUDGET_KEY, "child_dispatch_v1", "expected_source_sha",
-            "reviewed_source_ref", "reviewed_revision", "requested_run_id", "branch", "app_root", "configuration_revision") if key in payload}
+            "reviewed_source_ref", "reviewed_revision", "requested_run_id", "branch", "app_root",
+            "configuration_revision", "setup_review_candidate_v1") if key in payload}
     except views.WebsiteAuthorityError as exc:
         return Response(exc.as_dict(), status=exc.status)
     except RunOwnershipConflict:

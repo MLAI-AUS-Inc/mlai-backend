@@ -32,7 +32,24 @@ def run_data(record):
         run_request={**SCOPE, "expected_source_sha": SOURCE, "branch": "main", "app_root": ""})
 
 
+def editor_preview():
+    record = preview(revision="e" * 64)
+    for index, (page, device) in enumerate(
+            [(page, device) for page in ("directory", "example") for device in visual.VIEWPORTS], start=5):
+        record[page][device]["review_manifest"] = {"artifact_id": str(index) * 64, "sha256": "f" * 64}
+    return record
+
+
 class PreviewMetadataTests(SimpleTestCase):
+    def test_capture_upgrade_cannot_be_downgraded_by_a_sparse_exact_receipt(self):
+        old = {visual.KEY: editor_preview(), visual.STAMP: {"generation": 2, "state_version": 3}}
+        incoming = {visual.KEY: preview(), "generation": 2, "state_version": 4}
+        result = visual.merge_preview(old, incoming)
+        self.assertTrue(visual.has_editor_assets(result[visual.KEY]))
+        incoming[visual.KEY] = editor_preview()
+        incoming[visual.KEY]["directory"]["mobile"]["review_manifest"]["artifact_id"] = "1" * 64
+        self.assertEqual(visual.normalize(incoming[visual.KEY]), {})
+
     def test_schema_filters_unexpected_payload_and_invalid_refs(self):
         value = preview(interactive_url="https://preview.example.test/articles", access_token="unsafe")
         self.assertNotIn("access_token", visual.normalize(value))
@@ -158,6 +175,43 @@ class SetupApprovalTests(SimpleTestCase):
             proof.return_value = SOURCE
             self.assertTrue(visual.founder_preview(self.run, self.organization)["approval_eligible"])
 
+    def test_editor_approval_requires_current_draft_and_visual(self):
+        preview = editor_preview()
+        request = {"reviewed_revision": "current-draft"}
+        snapshot = {"revision": "current-draft", "setupPreviewRevision": preview["revision"]}
+        with (patch("content_factory.article_review_views.check_approval_comments", return_value=None),
+              patch("content_factory.article_review_views.remote_review", return_value=snapshot) as remote):
+            self.assertEqual(visual.editor_approval_error(self.run, preview, {}).status_code, 409)
+            remote.assert_not_called()
+            self.assertIsNone(visual.editor_approval_error(self.run, preview, request))
+            snapshot["pendingUpdate"] = True
+            self.assertEqual(visual.editor_approval_error(self.run, preview, request).status_code, 409)
+            snapshot["pendingUpdate"] = False
+            snapshot["setupPreviewRevision"] = "different"
+            self.assertEqual(visual.editor_approval_error(self.run, preview, request).status_code, 409)
+
+    def test_model_led_update_rechecks_default_and_candidate_refs_independently(self):
+        from .run_ownership import RunOwnershipConflict
+        from .run_revision_child_admission import _verified_setup_edit
+
+        preview = editor_preview()
+        self.site.branch = "main"
+        self.run.organization = self.organization
+        self.run.result["branch_name"] = "feature/articles-edit"
+        snapshot = {"revision": "current-draft", "setupPreviewRevision": preview["revision"],
+            "candidateCommit": HEAD, "baseCommit": SOURCE, "sourceRef": "feature/articles-edit"}
+        with (patch.object(visual, "visual_for", return_value=(preview, self.site)),
+              patch("content_factory.run_review_source.verify_review_ref") as candidate,
+              patch("content_factory.website_connections.verify_repository_head") as source):
+            scope = _verified_setup_edit(self.run, snapshot, "current-draft")
+            self.assertEqual(scope["default_sha"], SOURCE)
+            self.assertEqual(scope["candidate_sha"], HEAD)
+            source.assert_called_once_with(self.site, SOURCE)
+            candidate.assert_called_once_with(self.site, "feature/articles-edit", HEAD)
+            snapshot["sourceRef"] = "feature/articles-other"
+            with self.assertRaises(RunOwnershipConflict):
+                _verified_setup_edit(self.run, snapshot, "current-draft")
+
     def test_replaced_candidate_or_foreign_binding_cannot_project(self):
         self.run.result["setup_ladder"]["head_sha"] = "6" * 40
         self.assertIsNone(visual.founder_preview(self.run, self.organization))
@@ -226,6 +280,20 @@ class SetupAssetProxyTests(SimpleTestCase):
         self.assertEqual(response["Cache-Control"], "private, no-store")
         self.assertFalse(self.remote.call_args.kwargs["allow_redirects"])
 
+    def test_manifest_proxy_checks_mime_digest_and_revision(self):
+        data = b'{"version":1,"width":390,"height":1245,"elements":[]}'
+        self.target["review_manifest"] = {"artifact_id": "5" * 64, "sha256": sha256(data).hexdigest()}
+        self.response.headers["Content-Type"] = "application/json"
+        self.response.iter_content.return_value = [data]
+        response = self.get(asset="5" * 64)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Content-Type"], "application/json")
+        self.assertEqual(response.content, data)
+        self.response.iter_content.return_value = [data + b" "]
+        self.assertEqual(self.get(asset="5" * 64).status_code, 502)
+        self.assertEqual(self.get(asset="5" * 64, digest="6" * 64).status_code, 404)
+        self.assertEqual(self.remote.call_count, 2)
+
     def test_unlisted_asset_or_old_revision_never_contacts_worker(self):
         self.assertEqual(self.get(digest="6" * 64).status_code, 404)
         self.assertEqual(self.get(asset="9" * 64).status_code, 404)
@@ -240,6 +308,27 @@ class SetupAssetProxyTests(SimpleTestCase):
 
 
 class SetupRecoveryProxyTests(SimpleTestCase):
+    def test_editor_request_upgrades_an_exact_saved_preview(self):
+        run = run_data(preview())
+        organization = SimpleNamespace(pk=3, domain="example.test")
+        projection = {**preview(), "editor_available": True}
+        updated = editor_preview()
+        payload = {"run_id": run.run_id, "generation": 2, "state_version": 6, visual.KEY: updated}
+        with (patch.object(views, "_resolve_run", return_value=(SimpleNamespace(organization=organization), run, None)),
+              patch("founder_tools.services.user_may_use_organization", return_value=True),
+              patch.object(visual, "bound_site", return_value=(Mock(), run.run_request)),
+              patch.object(visual, "founder_preview", return_value=projection),
+              patch("content_factory.website_connections.verify_repository_head"),
+              patch("content_factory.vibe_marketing_views._content_factory_remote_config",
+                    return_value={"base_url": "https://fixture.test", "enabled": True}),
+              patch.object(views.http_client, "post", return_value=Mock(status_code=200, json=Mock(return_value=payload))) as post,
+              patch.object(views, "_save_recovery", return_value=updated) as save):
+            response = views.WebsiteSetupPreviewRecoveryView().post(Mock(data={"editor": True}), run.run_id)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data, {"setupPreview": updated})
+        self.assertEqual(post.call_args.kwargs["json"], {"editor": True})
+        save.assert_called_once_with(run, organization, payload)
+
     def test_owned_recovery_echoes_only_backend_admission_and_current_ticket(self):
         from .run_ownership import (OWNER_EXECUTION_KEY, OWNER_RESULT_KEY, WIRE_EXECUTION_KEY,
                                     WIRE_REQUEST_KEY)

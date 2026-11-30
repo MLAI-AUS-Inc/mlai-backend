@@ -2,6 +2,7 @@
 
 from copy import copy
 from hashlib import sha256
+import json
 import struct
 
 from django.db import transaction
@@ -18,7 +19,8 @@ from . import website_setup_preview as visual
 
 
 MAX_PNG_BYTES = 12 * 1024 * 1024
-MAX_PNG_DIMENSION = 8192
+MAX_PNG_DIMENSION = 16384
+MAX_MANIFEST_BYTES = 1024 * 1024
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 
@@ -34,20 +36,41 @@ def _resolve_run(request, run_id):
     return context, run, None
 
 
-def _png_bytes(response, expected_digest):
+def _verified_bytes(response, expected_digest, content_type, limit):
     if (response.status_code != 200
-            or response.headers.get("Content-Type", "").split(";", 1)[0].strip().lower() != "image/png"):
+            or response.headers.get("Content-Type", "").split(";", 1)[0].strip().lower() != content_type):
         return None
     data = bytearray()
     for chunk in response.iter_content(chunk_size=64 * 1024):
-        if len(data) + len(chunk) > MAX_PNG_BYTES:
+        if len(data) + len(chunk) > limit:
             return None
         data.extend(chunk)
-    if (len(data) < 33 or not data.startswith(PNG_SIGNATURE) or data[8:16] != b"\x00\x00\x00\x0dIHDR"
-            or not all(0 < size <= MAX_PNG_DIMENSION for size in struct.unpack(">II", data[16:24]))
-            or sha256(data).hexdigest() != expected_digest):
+    return bytes(data) if sha256(data).hexdigest() == expected_digest else None
+
+
+def _png_bytes(response, expected_digest):
+    data = _verified_bytes(response, expected_digest, "image/png", MAX_PNG_BYTES)
+    if data is None:
         return None
-    return bytes(data)
+    if (len(data) < 33 or not data.startswith(PNG_SIGNATURE) or data[8:16] != b"\x00\x00\x00\x0dIHDR"
+            or not all(0 < size <= MAX_PNG_DIMENSION for size in struct.unpack(">II", data[16:24]))):
+        return None
+    return data
+
+
+def _manifest_bytes(response, expected_digest):
+    data = _verified_bytes(response, expected_digest, "application/json", MAX_MANIFEST_BYTES)
+    if data is None:
+        return None
+    try:
+        body = json.loads(data.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return None
+    if (not isinstance(body, dict) or type(body.get("version")) is not int or body["version"] != 1
+            or not all(type(body.get(key)) is int and 0 < body[key] <= MAX_PNG_DIMENSION for key in ("width", "height"))
+            or not isinstance(body.get("elements"), list)):
+        return None
+    return data
 
 
 class WebsiteSetupPreviewAssetView(APIView):
@@ -65,10 +88,12 @@ class WebsiteSetupPreviewAssetView(APIView):
         if not remote["enabled"]:
             return Response({"detail": "The preview service is temporarily unavailable."}, status=503)
         url = f"{remote['base_url']}/api/runs/{run_id}/setup-preview/{revision}/{artifact_id}"
+        content_type = selected.get("content_type", "image/png")
+        decode = _manifest_bytes if content_type == "application/json" else _png_bytes
         try:
-            with http_client.get(url, headers={**_content_factory_headers(), "Accept": "image/png"}, stream=True,
+            with http_client.get(url, headers={**_content_factory_headers(), "Accept": content_type}, stream=True,
                                  allow_redirects=False, timeout=(3, 15)) as response:
-                data = _png_bytes(response, selected["sha256"])
+                data = decode(response, selected["sha256"])
         except http_client.RequestException:
             data = None
         if data is None:
@@ -78,7 +103,7 @@ class WebsiteSetupPreviewAssetView(APIView):
         latest, _ = visual.visual_for(run, context.organization)
         if visual.artifact_for(latest, revision, artifact_id) != selected:
             return Response({"detail": "Preview capture not found."}, status=404)
-        return HttpResponse(data, content_type="image/png", headers={
+        return HttpResponse(data, content_type=content_type, headers={
             "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
             "Content-Disposition": "inline", "Cross-Origin-Resource-Policy": "same-site"})
 
@@ -139,22 +164,27 @@ class WebsiteSetupPreviewRecoveryView(APIView):
         except WebsiteAuthorityError as exc:
             return Response(exc.as_dict(), status=exc.status)
         preview = visual.founder_preview(run, context.organization)
-        if preview and preview["kind"] == "exact":
+        want_editor = isinstance(request.data, dict) and request.data.get("editor") is True
+        if want_editor and not (preview and preview.get("editor_available")):
+            return Response({"detail": "This setup is not available for editing."}, status=409)
+        if preview and preview["kind"] == "exact" and (not want_editor or visual.has_editor_assets(preview)):
             return Response({"setupPreview": preview})
         remote = _content_factory_remote_config()
         if not remote["enabled"]:
             return Response({"detail": "The preview service is temporarily unavailable."}, status=503)
         try:
             response = http_client.post(f"{remote['base_url']}/api/runs/{run_id}/setup-preview/recover",
-                headers=_content_factory_headers(), json=control, allow_redirects=False, timeout=(3, 45))
+                headers=_content_factory_headers(), json={**control, **({"editor": True} if want_editor else {})},
+                allow_redirects=False, timeout=(3, 45))
             payload = response.json()
         except (http_client.RequestException, ValueError):
             return Response({"detail": "The preview service is temporarily unavailable."}, status=502)
         if response.status_code == 202 and isinstance(payload, dict) and payload.get("run_id") == run_id:
             preview = _save_recovery(run, context.organization, payload) if visual.retained(payload) else None
             return Response({"status": "preparing", **({"setupPreview": preview} if preview else {})}, status=202)
+        record = visual.retained(payload)
         if (response.status_code != 200 or not isinstance(payload, dict) or payload.get("run_id") != run_id
-                or not visual.retained(payload)):
+                or not record or (want_editor and not visual.has_editor_assets(record))):
             return Response({"detail": "The reviewed setup preview has changed or is still being prepared."},
                 status=409 if response.status_code == 409 else 502)
         result = _save_recovery(run, context.organization, payload)

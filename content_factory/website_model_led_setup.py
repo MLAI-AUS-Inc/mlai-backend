@@ -53,6 +53,24 @@ def _route(path, *, detail=False):
             and "//" not in path and not {"..", "."}.intersection(path.split("/")))
 
 
+def review_scope_matches(scope, saved, site):
+    """Keep the tenant domain distinct from the authority's rendering origin."""
+    from .website_nested_review import scope_for
+
+    for key in ("website_connection_id", "connection_generation", "repository_id"):
+        if type(scope.get(key)) is not type(saved[key]) or scope[key] != saved[key]:
+            return False
+    nested = scope_for(site)
+    public_origin = nested.get("origin") or f"https://{saved['domain']}"
+    if "public_origin" in scope:
+        return scope.get("domain") == saved["domain"] and scope["public_origin"] == public_origin
+    # Previous workers used the verified nested host in the domain field.
+    # Scope enrollment is repository/branch/app specific and current against
+    # the same authority tuple. No aliases are admitted for other sites.
+    return (scope.get("domain") == saved["domain"]
+            or bool(nested and scope.get("domain") == public_origin.removeprefix("https://")))
+
+
 def reviewed_base(run, head, site, *, merged=False, review_pending=False):
     """The exact recipe may proceed to merge. Its deployment grants publishing separately."""
     from .website_connections import SETUP_PR_OPEN_STATUSES, contract_for, scoped_run_contract
@@ -60,7 +78,9 @@ def reviewed_base(run, head, site, *, merged=False, review_pending=False):
 
     if site is None or site.state != "connected" or run.workflow != "article_system_setup":
         return ""
-    if not enabled():
+    from .website_nested_review import publication_enabled
+
+    if not (enabled() or publication_enabled(site)):
         from .website_setup_preview import required as visual_required
 
         if not review_pending or not visual_required(run):
@@ -91,7 +111,7 @@ def reviewed_base(run, head, site, *, merged=False, review_pending=False):
     scope = mapping(ladder.get("review_scope"))
     identity = {"connection": str(site.pk), "generation": site.generation, "repository": site.repository_id,
                 "repo": site.github_repo, "branch": site.branch, "app_root": site.app_root}
-    if any(scope.get(key) != saved[key] for key in ("website_connection_id", "connection_generation", "repository_id", "domain")):
+    if not review_scope_matches(scope, saved, site):
         return ""
     recipe = mapping(ladder.get("recipe"))
     proof = mapping(ladder.get("result_proof"))
