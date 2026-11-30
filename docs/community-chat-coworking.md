@@ -37,8 +37,9 @@ On a weekend or full-day Melbourne public holiday, `POST` may return `409`
 with `code: committee_booking_required` and an explanation in `detail`.
 A newly created booking that relies on committee coverage includes
 `committee_check_in_required: true` in the receipt. Clients can use that flag
-to show an arrival reminder. If holiday data is unavailable, `POST` returns
-`503` with `code: coworking_calendar_unavailable`.
+to show an arrival reminder. If holiday data is unavailable, weekends and
+fixed-date holidays still require committee coverage. Other weekdays use the
+usual booking rules. See the [coworking booking policy](coworking-booking.md#melbourne-weekend-and-public-holiday-coverage).
 
 Clients read the receipt again when reopening the channel, returning to the
 app, or after an uncertain write response. The success state expires at the

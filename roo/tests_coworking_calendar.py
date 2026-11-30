@@ -5,7 +5,7 @@ from django.core.checks import Error, Info
 from django.test import SimpleTestCase, override_settings
 
 from .coworking_calendar import (
-    check_coworking_calendar, melbourne_today, requires_committee_booking,
+    _holiday_calendar, check_coworking_calendar, melbourne_today, requires_committee_booking,
 )
 
 
@@ -61,3 +61,12 @@ class CoworkingCalendarTests(SimpleTestCase):
             messages = check_coworking_calendar(None)
         self.assertEqual(len(messages), 1)
         self.assertIsInstance(messages[0], Error)
+
+    def test_compact_date_key_is_invalid(self):
+        _holiday_calendar.cache_clear()
+        self.addCleanup(_holiday_calendar.cache_clear)
+        with patch("roo.coworking_calendar.Path.read_text", return_value='{"2029":{"20290101":"New Year"}}'):
+            messages = check_coworking_calendar(None)
+        self.assertEqual(len(messages), 1)
+        self.assertIsInstance(messages[0], Error)
+        self.assertIn("20290101", messages[0].msg)

@@ -16,6 +16,11 @@ from urllib.parse import urljoin, urlsplit
 from urllib.request import urlopen
 from zoneinfo import ZoneInfo
 
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from roo.coworking_calendar_data import parse_holiday_calendar
+
 
 SOURCE_PAGE = "https://www.vic.gov.au/ical"
 CALENDAR = Path("roo/melbourne_public_holidays.json")
@@ -126,14 +131,13 @@ def parse_feed(feed, current_year):
             pending_afl.add(day.year)
             continue
         key = holiday_name(canonical, day)
-        day_key = day.isoformat()
         holidays = years[day.year]
-        existing_name = holidays.get(day_key)
+        existing_name = holidays.get(day)
         if existing_name is not None and existing_name != key:
             raise ValueError(f"Conflicting public holidays on {day}")
         if existing_name is None and key in holidays.values():
             raise ValueError(f"Multiple dates for {key} in {day.year}")
-        holidays[day_key] = key
+        holidays[day] = key
     return years, pending_afl, unknown
 
 
@@ -149,16 +153,7 @@ def required_holidays(year):
 
 
 def refresh(original, feed, current_year):
-    calendar = json.loads(original)
-    if not isinstance(calendar, dict) or not calendar:
-        raise ValueError("Expected checked-in Melbourne public holidays grouped by year")
-    for year, holidays in calendar.items():
-        if not isinstance(holidays, dict) or not holidays or any(
-            date.fromisoformat(day).isoformat() != day or day[:4] != year
-            or not isinstance(name, str) or not name.strip()
-            for day, name in holidays.items()
-        ):
-            raise ValueError(f"Invalid checked-in holiday data for {year}")
+    calendar = parse_holiday_calendar(original)
     years, pending_afl, unknown = parse_feed(feed, current_year)
     next_year = current_year + 1
     gaps = {
@@ -176,13 +171,13 @@ def refresh(original, feed, current_year):
         if gaps[year]:
             notes.append(f"Skipped incomplete feed entries for {year}.")
             continue
-        existing = calendar.setdefault(str(year), {})
-        checked_in = {holiday_name(name, date.fromisoformat(day)): day for day, name in existing.items()}
+        existing = calendar.setdefault(year, {})
+        checked_in = {holiday_name(name, day): day for day, name in existing.items()}
         for day, name in sorted(holidays.items()):
             existing_day = checked_in.get(name)
             if existing_day and existing_day != day:
                 notes.append(f"{year} {name}: kept {existing_day}, feed lists {day}.")
-            elif day in existing and holiday_name(existing[day], date.fromisoformat(day)) != name:
+            elif day in existing and holiday_name(existing[day], day) != name:
                 notes.append(f"{day}: kept {existing[day]}, feed lists {name}.")
             elif day not in existing:
                 existing[day] = name
@@ -193,7 +188,9 @@ def refresh(original, feed, current_year):
             notes.append(f"{year} AFL holiday is pending publication.")
     if not changed:
         return original, notes
-    return json.dumps(calendar, indent=2, sort_keys=True, ensure_ascii=False) + "\n", notes
+    serializable = {year: {day.isoformat(): name for day, name in days.items()}
+                    for year, days in calendar.items()}
+    return json.dumps(serializable, indent=2, sort_keys=True, ensure_ascii=False) + "\n", notes
 
 
 def run(*args, cwd=None):
