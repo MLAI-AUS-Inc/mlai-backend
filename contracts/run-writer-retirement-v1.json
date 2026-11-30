@@ -4286,13 +4286,13 @@
         "candidate"
       ],
       "local_guard_mentioned": false,
-      "function_sha256": "b72903d77783d53e2a41f7eb115f00974710a51bd2ade60de30cd3ddcca95dfc",
+      "function_sha256": "5ada694a168a6f6c9948f8f8ad58a929fc1d213d6d0fdafc1469ea0d023f5d7e",
       "classification": "non_cf_model",
       "test_refs": [
         "content_factory/tests_dispatch_outcomes_unit.py",
         "content_factory/tests_website_nested_review_unit.py"
       ],
-      "reason": "candidate is WebsiteConnectionOperation; reservation/supersession modifies operation state only. Newly created setup operations pin their verified scan under the existing connection guard. Replays reuse the recorded operation pin. A newly reserved operation also keeps the exact app-folder review scope when the selected site is enrolled. New explicitly enrolled setups also verify the selected GitHub head before reservation and recheck the exact scan under the website lock. Missing or changed evidence rolls back the operation before any run dispatch.",
+      "reason": "candidate is WebsiteConnectionOperation; reservation/supersession modifies operation state only. Newly created setup operations pin their verified scan under the existing connection guard. Replays reuse the recorded operation pin. A newly reserved operation also keeps the exact app-folder review scope when the selected site is enrolled. New explicitly enrolled setups also verify the selected GitHub head before reservation and recheck the exact scan under the website lock. Missing or changed evidence rolls back the operation before any run dispatch. A partial checkpoint may reuse only content-digest-matched complete config inventory from that same generation and verified commit.",
       "guard": "WebsiteConnectionOperation query assignment.",
       "pending_owner": null
     },

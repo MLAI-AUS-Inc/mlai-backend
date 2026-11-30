@@ -232,7 +232,7 @@ def _new_setup_source_preflight(connection, key, scan_id):
     """Check a new explicitly enrolled setup against GitHub outside the SQL locks."""
     from .website_connections import verify_repository_head
     from .website_contract import SetupSourceScanRequired
-    from .website_hosted_build import current_scan_source
+    from .website_hosted_build import current_setup_scan_source
     from .website_setup_preview import explicitly_enrolled
 
     if not explicitly_enrolled(getattr(getattr(connection, "organization", None), "domain", "")):
@@ -241,7 +241,7 @@ def _new_setup_source_preflight(connection, key, scan_id):
         # A saved execution owns its original request. If it disappears before the lock,
         # a replacement cannot inherit the skipped verification.
         return None, SetupSourceScanRequired()
-    scan_sha = current_scan_source(connection, scan_run_id=scan_id)
+    scan_sha = current_setup_scan_source(connection, scan_run_id=scan_id)
     if scan_sha:
         try:
             return verify_repository_head(connection, scan_sha), None
@@ -316,12 +316,13 @@ def reserve_workflow_operation(connection, *, workflow, payload, pin_setup_sourc
             # operations. A new key takes fresh evidence for this generation.
             source_sha = op.payload.get("expected_source_sha")
             if created:
-                from .website_hosted_build import current_scan_source
+                from .website_hosted_build import current_scan_source, current_setup_scan_source
                 from .website_contract import SetupSourceScanRequired
 
-                source_sha = current_scan_source(connection, scan_run_id=payload.get("source_scan_run_id"))
                 if source_error is not None:
                     raise source_error
+                resolve_scan = current_setup_scan_source if verified_sha else current_scan_source
+                source_sha = resolve_scan(connection, scan_run_id=payload.get("source_scan_run_id"))
                 if verified_sha and source_sha != verified_sha:
                     # Raising inside the website transaction rolls back this empty reservation.
                     # Existing operations retain their original pre-rollout pin on replay.

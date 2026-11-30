@@ -176,7 +176,7 @@ class DispatchObservationTests(SimpleTestCase):
                     patch("content_factory.website_connections.authority_guard", return_value=nullcontext(website)), \
                     patch.object(WebsiteConnectionOperation.objects, "get_or_create", side_effect=reserve), \
                     patch("content_factory.website_connections.verify_repository_head", side_effect=verify), \
-                    patch("content_factory.website_hosted_build.current_scan_source", return_value=scan) as select:
+                    patch("content_factory.website_hosted_build.current_setup_scan_source", return_value=scan) as select:
                 if not created:
                     website.operations.exists.return_value = True
                 if allowed:
@@ -209,7 +209,7 @@ class DispatchObservationTests(SimpleTestCase):
         for outage in (False, True):
             with self.subTest(outage=outage), patch("content_factory.website_connections.authority_guard", return_value=nullcontext(site)), \
                     patch.object(WebsiteConnectionOperation.objects, "get_or_create", side_effect=reserve), \
-                    patch("content_factory.website_hosted_build.current_scan_source", side_effect=["a"*40, "b"*40]), \
+                    patch("content_factory.website_hosted_build.current_setup_scan_source", side_effect=["a"*40, "b"*40]), \
                     patch("content_factory.website_connections.verify_repository_head", return_value="a"*40) as verify:
                 if outage:
                     verify.side_effect = WebsiteAuthorityError("github_source_unavailable", "GitHub unavailable.", retryable=True)
@@ -264,6 +264,32 @@ class DispatchObservationTests(SimpleTestCase):
         inventory.exclude.assert_called_once_with(detector_version="github_head")
         inventory.filter.assert_any_call(run_id="selected")
         inventory.filter.assert_any_call(source_sha=source)
+
+    def test_complete_config_inventory_survives_same_source_setup_checkpoint(self):
+        from .website_contract import evidence_digest
+        from .website_hosted_build import current_setup_scan_source
+
+        sha = "a"*40
+        evidence = {"repository_inventory": {"discovery_complete": True, "source_sha": sha}}
+        digest = evidence_digest(evidence)
+        snapshot = SimpleNamespace(run_id="config:"+digest, fingerprint=digest, evidence=evidence)
+        inventory = rows(items=[snapshot])
+        site = SimpleNamespace(generation=3, organization_id=17, scan_snapshots=inventory)
+        with patch("content_factory.website_hosted_build.current_scan_source", return_value=None), \
+                patch("content_factory.website_connections.observed_source_sha", return_value=sha), \
+                patch("workflow_runs.models.ContentFactoryRun.objects.filter") as runs, \
+                patch("content_factory.website_nested_review.inventory_run_source", return_value=None) as selected:
+            self.assertEqual(current_setup_scan_source(site), sha)
+            inventory.filter.assert_called_with(generation=3, source_sha=sha, run_id__startswith="config:")
+            self.assertIsNone(current_setup_scan_source(site, scan_run_id="foreign"))
+            runs.assert_called_once_with(run_id="foreign", organization_id=17)
+            selected.return_value = sha
+            self.assertEqual(current_setup_scan_source(site, scan_run_id="owned"), sha)
+            snapshot.fingerprint = "b"*64
+            self.assertIsNone(current_setup_scan_source(site))
+            snapshot.fingerprint = digest
+            snapshot.evidence = {"repository_inventory": {"discovery_complete": False}}
+            self.assertIsNone(current_setup_scan_source(site))
 
     def test_only_initial_repository_setup_requests_a_source_pin(self):
         company = SimpleNamespace(pk=7, domain="fixture.test")
