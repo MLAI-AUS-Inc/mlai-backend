@@ -49,6 +49,9 @@ jobs:
     if: ${{ needs.validation-route.outputs.reuse_pr_checks != 'true' }}
     runs-on: ubuntu-latest
     env:
+      # Synthetic writable fixture for mocked Content Factory tests; never a live service.
+      CONTENT_FACTORY_URL: http://content-factory.invalid
+      CONTENT_FACTORY_API_KEY: synthetic-ci-content-key
       DATABASE_URL: sqlite:////tmp/mlai_backend_ci.sqlite3
       CONNECTOR_CREDENTIAL_KEYS: '{"ci-v1":"MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="}'
       CONNECTOR_CREDENTIAL_ACTIVE_KEY_ID: ci-v1
@@ -938,6 +941,9 @@ jobs:
           --health-retries 12
           --tmpfs /var/lib/postgresql/data
     env:
+      # Synthetic writable fixture for mocked Content Factory tests; never a live service.
+      CONTENT_FACTORY_URL: http://content-factory.invalid
+      CONTENT_FACTORY_API_KEY: synthetic-ci-content-key
       DATABASE_URL: postgresql://mlai:mlai_test_password@127.0.0.1:5432/mlai_test
       CONNECTOR_CREDENTIAL_KEYS: '{"ci-v1":"MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="}'
       CONNECTOR_CREDENTIAL_ACTIVE_KEY_ID: ci-v1
@@ -1220,6 +1226,9 @@ jobs:
           --health-retries 12
           --tmpfs /var/lib/postgresql/data
     env:
+      # Synthetic writable fixture for mocked Content Factory tests; never a live service.
+      CONTENT_FACTORY_URL: http://content-factory.invalid
+      CONTENT_FACTORY_API_KEY: synthetic-ci-content-key
       DATABASE_URL: postgresql://mlai:mlai_test_password@127.0.0.1:5432/mlai_test
       CONNECTOR_CREDENTIAL_KEYS: '{"ci-v1":"MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="}'
       CONNECTOR_CREDENTIAL_ACTIVE_KEY_ID: ci-v1
@@ -1531,6 +1540,9 @@ jobs:
           --health-timeout 5s
           --health-retries 12
     env:
+      # Synthetic writable fixture for mocked Content Factory tests; never a live service.
+      CONTENT_FACTORY_URL: http://content-factory.invalid
+      CONTENT_FACTORY_API_KEY: synthetic-ci-content-key
       DATABASE_URL: postgresql://mlai:mlai_test_password@127.0.0.1:5432/mlai_test
       CONNECTOR_CREDENTIAL_KEYS: '{"ci-v1":"MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="}'
       CONNECTOR_CREDENTIAL_ACTIVE_KEY_ID: ci-v1
