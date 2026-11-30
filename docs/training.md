@@ -105,14 +105,18 @@ create duplicate course/progress/certification tables.
 
 ## Schema approval and local pilot
 
-The earlier thirteen-table Volunteer-only proposal is withdrawn. The replacement
-is `training.0001_initial` (13 core tables) and
-`community_chat.0016_volunteer_training_adapter` (four operational tables).
-Exact fields/constraints/11indexes and model source pins are in the workspace
+Keep both training flags disabled for this release. At startup Django omits the
+shared training app and Volunteer training models from its registry when shared
+training is off. The protected endpoints return disabled responses without
+querying training tables. The existing Volunteer portal remains available.
+
+Enabling training requires two separately approved migrations: an initial shared
+training migration for 13 tables and a Volunteer adapter migration for four
+tables. Choose the adapter's number and dependency from the current
+`community_chat` migration graph. The draft proposal used 0016, which is already
+assigned to `0016_roo_avatar`. Update the pilot command's migration check when
+the adapter migration is approved. The proposed table definitions are in
 `output/local-acceptance/review/shared-training-migration-proposal.md`.
-Neither migration has been created/applied by this implementation. Specific user
-approval is required before creation or application. No new test DB is authorized.
-Feature rollback disables exposure and retains records; reversal is separate.
 
 After approved schema, `seed_training_pilot` proposes source content without
 `--execute`. Execution also requires local APP_ENV, ACCEPTANCE_STACK, exact
