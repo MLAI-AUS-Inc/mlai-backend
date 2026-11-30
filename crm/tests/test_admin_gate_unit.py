@@ -68,6 +68,23 @@ class RouteAuditTests(SimpleTestCase):
         url = f"/api/v1/community-chat/crm/studio/deals/{uuid.uuid4()}/email/send/"
         self.assertIs(resolve(url).func.view_class, routes[path])
 
+    def test_database_route_audit_includes_and_resolves_every_studio_leaf(self):
+        from .test_admin_gate_database import crm_routes
+        from community_chat.crm import studio_urls
+
+        routes = list(crm_routes())
+        studio = [(path, view) for path, view in routes if path.startswith("studio/")]
+        self.assertEqual(len(studio), len(studio_urls.urlpatterns))
+        self.assertGreater(len(studio), 0)
+        self.assertEqual(
+            {view for _, view in studio},
+            {pattern.callback.view_class for pattern in studio_urls.urlpatterns},
+        )
+        for path, view in routes:
+            with self.subTest(path=path):
+                self.assertNotIn("<", path)
+                self.assertIs(resolve("/api/v1/community-chat/crm/" + path).func.view_class, view)
+
     def test_admin_access_is_mounted_beside_the_crm_routes(self):
         view = resolve(ADMIN_ACCESS_PATH).func.view_class
         self.assertIs(view, AdminAccessView)
