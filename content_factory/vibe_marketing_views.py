@@ -15317,11 +15317,12 @@ def _queue_content_factory_run(*, endpoint, workflow, context, config, payload, 
             if supplied and any(connection_contract(contract_for(website)).get(key) != value for key, value in supplied.items() if key != "connection_target_id"):
                 raise WebsiteAuthorityError("website_connection_changed", "The website changed before dispatch.")
             payload.update(contract_for(website))
-            with authority_guard(payload, action="scan" if endpoint == "scan" else "setup" if workflow in {"article_system_setup", "scaffold_articles"} else "read"):
+            setup_options = {"pin_setup_source": True} if workflow == "article_system_setup" and endpoint == "article-system-setup" else {}
+            authority_options = {"nested_review_dispatch": True} if setup_options else {}
+            with authority_guard(payload, action="scan" if endpoint == "scan" else "setup" if workflow in {"article_system_setup", "scaffold_articles"} else "read", **authority_options):
                 pass
             from .website_operations import reserve_workflow_operation, bind_operation_run
             payload.setdefault("client_request_id", _mint_dispatch_client_request_id(workflow))
-            setup_options = {"pin_setup_source": True} if workflow == "article_system_setup" and endpoint == "article-system-setup" else {}
             operation = reserve_workflow_operation(website, workflow=workflow, payload=payload, **setup_options)
             run = _queue_content_factory_run_authorized(endpoint=endpoint, workflow=workflow, context=context, config=config, payload=payload, billing_refund_context=billing_refund_context)
             bind_operation_run(operation, run)
@@ -18345,7 +18346,7 @@ class VibeMarketingScanView(APIView):
 
 
 class VibeMarketingArticleSystemSetupView(APIView):
-    @guarded_owner_operation("setup", bind_selected=True)
+    @guarded_owner_operation("setup", bind_selected=True, nested_review_dispatch=True)
     def post(self, request):
         context, error_response = _resolve_context_or_response(request)
         if error_response:

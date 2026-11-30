@@ -20,10 +20,22 @@ def current_scan_source(website, *, scan_run_id=None):
     from .website_discovery import discovery_snapshot
     observed=observed_source_sha(website)
     rows=website.scan_snapshots.filter(generation=website.generation).exclude(detector_version="github_head")
-    if scan_run_id:
-        rows = rows.filter(run_id=scan_run_id)
     if observed:rows=rows.filter(source_sha=observed)
-    scan=rows.order_by("-created_at","-pk").first()
+    exact = rows.filter(run_id=scan_run_id) if scan_run_id else rows
+    scan=exact.order_by("-created_at","-pk").first()
+    if scan is None and scan_run_id:
+        from .website_nested_review import inventory_run_source, scope_for
+
+        if scope_for(website):
+            from workflow_runs.models import ContentFactoryRun
+
+            # Config sync can recognize inventory before the run callback and
+            # key the snapshot by its evidence digest. Corroborate it against
+            # the operator's selected saved run and the same source SHA.
+            run = ContentFactoryRun.objects.filter(run_id=scan_run_id, organization_id=website.organization_id).first()
+            source = inventory_run_source(website, run)
+            if source:
+                scan = rows.filter(source_sha=source).order_by("-created_at", "-pk").first()
     if not scan or not isinstance(scan.source_sha,str) or not goals.SHA.fullmatch(scan.source_sha):return None
     evidence=goals.mapping(scan.evidence)
     discovery=discovery_snapshot({**goals.mapping(evidence.get("scan_summary")),**evidence})

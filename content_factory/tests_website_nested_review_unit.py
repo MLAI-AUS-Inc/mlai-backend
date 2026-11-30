@@ -1,0 +1,75 @@
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+from django.test import SimpleTestCase, override_settings
+
+from .website_contract import WebsiteAuthorityError
+from .website_nested_review import authorized_scope, inventory_run_source, scope_for, verify_repository
+
+
+@override_settings(ARTICLES_SETUP_VISUAL_PREVIEW_REQUIRED=True, ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS="tthuynh.com.au")
+class NestedReviewScopeTests(SimpleTestCase):
+    def setUp(self):
+        self.site = SimpleNamespace(organization=SimpleNamespace(domain="tthuynh.com.au"), organization_id=17,
+            pk="028819cd-fc9e-4bab-bd56-53261c0a958c", generation=1,
+            github_repo="drsamdonegan/huynh-consulting", repository_id=1265229176,
+            branch="main", app_root="huynh-site", state="connected")
+        self.sha = "1" * 40
+
+    def test_owner_dispatch_and_only_its_pinned_review_operation(self):
+        scope = scope_for(self.site)
+        self.assertEqual(scope, authorized_scope(self.site, "setup", None, "", dispatch=True))
+        self.assertEqual({}, authorized_scope(self.site, "setup", None, self.sha))
+        operation = SimpleNamespace(action="workflow", payload={"workflow": "article_system_setup",
+            "expected_source_sha": self.sha, "nested_model_led_review": scope})
+        self.assertEqual(scope, authorized_scope(self.site, "setup", operation, self.sha))
+        self.assertEqual(scope, authorized_scope(self.site, "preview", operation, self.sha))
+        for action in ("merge", "publish", "cleanup", "config_write"):
+            self.assertEqual({}, authorized_scope(self.site, action, operation, self.sha))
+        self.assertEqual({}, authorized_scope(self.site, "setup", operation, "2" * 40))
+        operation.payload["workflow"] = "direct_generate"
+        self.assertEqual({}, authorized_scope(self.site, "setup", operation, self.sha))
+
+    def test_pilot_cannot_move_to_another_branch_folder_or_repository(self):
+        for name, value in {"branch": "preview", "app_root": "site", "repository_id": 17,
+                           "github_repo": "another-owner/huynh-consulting", "state": "paused"}.items():
+            changed = SimpleNamespace(**{**vars(self.site), name: value})
+            self.assertEqual({}, scope_for(changed))
+        with self.settings(ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS=""):
+            self.assertEqual({}, scope_for(self.site))
+
+    def test_provider_default_branch_must_still_match(self):
+        metadata = {"id": self.site.repository_id, "full_name": self.site.github_repo,
+                    "default_branch": "main", "archived": False}
+        verify_repository(self.site, metadata)
+        for field, value in {"default_branch": "release", "archived": True, "id": 12}.items():
+            with self.assertRaises(WebsiteAuthorityError):
+                verify_repository(self.site, {**metadata, field: value})
+
+    def test_snapshot_keyed_by_config_digest_needs_the_exact_inventory_run(self):
+        from .website_connections import contract_for
+        from .website_hosted_build import current_scan_source
+
+        scope = contract_for(self.site)
+        discovery = {"discovery_complete": True, "source_sha": self.sha}
+        evidence = {**scope, "scan_purpose": "inventory", "repo_head_sha": self.sha,
+                    "repository_inventory": discovery}
+        run = SimpleNamespace(organization_id=17, status="completed", workflow="repo_scan", result={"result": evidence})
+        snapshot = SimpleNamespace(source_sha=self.sha, evidence={"repository_inventory": discovery})
+        self.site.scan_snapshots = MagicMock()
+        current = self.site.scan_snapshots.filter.return_value.exclude.return_value.filter.return_value
+        exact = MagicMock()
+        exact.order_by.return_value.first.return_value = None
+        fallback = MagicMock()
+        fallback.order_by.return_value.first.return_value = snapshot
+        current.filter.side_effect = lambda **filters: exact if "run_id" in filters else fallback
+        with patch("content_factory.website_connections.scoped_run_contract", return_value=scope), \
+                patch("content_factory.website_connections.observed_source_sha", return_value=self.sha), \
+                patch("workflow_runs.models.ContentFactoryRun.objects.filter") as find_run:
+            find_run.return_value.first.return_value = run
+            self.assertEqual(inventory_run_source(self.site, run), self.sha)
+            self.assertEqual(current_scan_source(self.site, scan_run_id="scan-run"), self.sha)
+            find_run.assert_called_once_with(run_id="scan-run", organization_id=17)
+            current.filter.assert_any_call(source_sha=self.sha)
+            evidence["app_root"] = "site"
+            self.assertIsNone(current_scan_source(self.site, scan_run_id="scan-run"))
