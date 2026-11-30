@@ -37,7 +37,8 @@ def _context(request, *, portable=False, run_id=None):
     return context, _get_config(context.organization), error
 
 
-def guarded_owner_operation(action, *, bind_selected=False, run_operation=False, local_only=False):
+def guarded_owner_operation(action, *, bind_selected=False, run_operation=False, local_only=False,
+                            nested_review_dispatch=False):
     """Check browser-provided generation before entering legacy mutation paths."""
     def decorate(method):
         @wraps(method)
@@ -127,6 +128,8 @@ def guarded_owner_operation(action, *, bind_selected=False, run_operation=False,
                 # The owner's preview retry may follow a moved site commit;
                 # Content Factory re-pins the run before it builds.
                 follow = {"follow_moved_preview": True} if run_operation and effective_action == "preview" else {}
+                if nested_review_dispatch:
+                    follow["nested_review_dispatch"] = True
                 with authority_guard(payload, action=effective_action, **follow):
                     if local_only:
                         return invoke()
@@ -409,7 +412,11 @@ class WebsiteConnectionAuthorizeView(APIView):
                     return Response(ci_attestation_for(connection, dict(request.query_params.items()), query=True))
                 portable = request.query_params.get("action") == "portable"
                 from .website_operations import deletion_epoch
+                from .website_connections import current_nested_review_scope
+
+                nested = current_nested_review_scope()
                 return Response({"allowed": True, **contract_for(connection), "state": connection.state,
+                    **({"default_branch": nested["branch"], "nested_model_led_review": nested} if nested else {}),
                     "operation_id": request.query_params.get("operation_id"), "operation_attempt": request.query_params.get("operation_attempt", 1),
                     "deletion_epoch": deletion_epoch(connection), "authorized_action": action,
                     "permission_mode": "none" if portable else "read", "capabilities": {} if portable else connection.capabilities,

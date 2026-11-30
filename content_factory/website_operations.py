@@ -297,6 +297,11 @@ def reserve_workflow_operation(connection, *, workflow, payload, pin_setup_sourc
                 payload["expected_source_sha"] = source_sha
                 if created:
                     op.payload = {**op.payload, "expected_source_sha": source_sha}
+                    from .website_nested_review import scope_for
+
+                    nested_review = scope_for(connection)
+                    if nested_review:
+                        op.payload["nested_model_led_review"] = nested_review
         if enroll_setup_delivery(op, payload, connection, workflow, new_run=created) or (created and source_sha):
             fields.insert(0, "payload")
         op.receipt = {**(getattr(op, "receipt", None) or {}), "dispatch_outcome": "new_attempt" if created else "replayed"}

@@ -1,0 +1,48 @@
+"""The explicitly enrolled Tthuynh app-folder setup review."""
+
+from types import SimpleNamespace
+
+from django.conf import settings
+
+from .website_contract import SHA_PATTERN, WebsiteAuthorityError
+from .website_setup_preview import required
+
+
+def scope_for(connection):
+    """Return the rollout scope only for the current, selected Tthuynh connection."""
+    domain = connection.organization.domain
+    enrolled = str(getattr(settings, "ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS", "") or "")
+    domains = {item.strip().lower().rstrip(".") for item in enrolled.split(",")}
+    if (domain != "tthuynh.com.au" or domain not in domains
+            or not required(SimpleNamespace(domain=domain, workflow="article_system_setup"))
+            or connection.github_repo.casefold() != "drsamdonegan/huynh-consulting"
+            or connection.repository_id != 1265229176
+            or connection.branch != "main" or connection.app_root != "huynh-site"
+            or connection.state != "connected"):
+        return {}
+    return {"app_root": connection.app_root, "branch": connection.branch,
+            "origin": "https://www.tthuynh.com.au", "route": "/articles"}
+
+
+def authorized_scope(connection, action, operation, expected, *, dispatch=False):
+    """Apply the pilot to initial owner dispatch and its enrolled workflow only."""
+    if action not in {"setup", "preview"}:
+        return {}
+    scope = scope_for(connection)
+    if not scope:
+        return {}
+    if dispatch and action == "setup" and operation is None:
+        return scope
+    payload = (operation.payload or {}) if operation and operation.action == "workflow" else {}
+    if (payload.get("workflow") == "article_system_setup" and payload.get("nested_model_led_review") == scope
+            and SHA_PATTERN.fullmatch(expected) and payload.get("expected_source_sha") == expected):
+        return scope
+    return {}
+
+
+def verify_repository(connection, metadata):
+    """A matching commit on another branch or repository cannot grant the pilot."""
+    if (metadata.get("id") != connection.repository_id or metadata.get("archived") is not False
+            or str(metadata.get("full_name") or "").casefold() != connection.github_repo.casefold()
+            or metadata.get("default_branch") != connection.branch):
+        raise WebsiteAuthorityError("APPLICATION_ROOT_VERIFICATION_REQUIRED", "The selected app-folder review target changed.")

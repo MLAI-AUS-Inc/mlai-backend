@@ -46,6 +46,12 @@ _owner_contract = ContextVar("website_owner_contract", default=None)
 _authority_depth = ContextVar("website_authority_depth", default=0)
 _verified_heads = ContextVar("website_verified_heads", default=frozenset())
 _verified_native_targets = ContextVar("website_verified_native_targets", default=frozenset())
+_nested_review_scope = ContextVar("website_nested_review_scope", default=None)
+
+
+def current_nested_review_scope():
+    """Expose only the app-folder grant of the currently guarded operation."""
+    return _nested_review_scope.get() or {}
 _backend_provider_scope = ContextVar("website_backend_provider_scope", default=None)
 
 
@@ -268,8 +274,11 @@ def summary_for(config, *, company_id=None):
         actions = [action for action in actions if action not in {"generate", "publish"}]
     target_blocked = not custom_certified and (connection.app_root or any(item.get("code") in {"APPLICATION_ROOT_VERIFICATION_REQUIRED", "SETUP_BRANCH_VERIFICATION_REQUIRED"} for item in connection.blockers))
     if target_blocked:
+        from .website_nested_review import scope_for
+
         capabilities.update(publishingReady=False, previewSupported=False)
-        actions = [action for action in actions if action not in {"setup", "publish", "preview"}]
+        blocked = {"publish", "preview"} if scope_for(connection) else {"setup", "publish", "preview"}
+        actions = [action for action in actions if action not in blocked]
     from .website_repository_identity import ACCESS_BLOCKER, has_pausing_blocker
     if connection.state in {"connected", "paused"} and has_pausing_blocker(connection):
         # Moved where MLAI can't see it, or archived: keep the connection and
@@ -443,7 +452,7 @@ def require_run_not_stopped(payload, *, lock=False):
 
 @contextmanager
 def authority_guard(data, *, action="read", domain="", github_repo="", require_selected=True,
-                    require_current_head=False, follow_moved_preview=False):
+                    require_current_head=False, follow_moved_preview=False, nested_review_dispatch=False):
     """Verify provider evidence outside locks, then conditionally fence persistence.
 
     The second phase repeats consent and operation checks. A concurrent revoke,
@@ -461,6 +470,7 @@ def authority_guard(data, *, action="read", domain="", github_repo="", require_s
     from .website_operations import validate_operation
     from .website_rollout import require_repository_write_policy
     from .website_contract import SHA_PATTERN
+    from . import website_nested_review
     payload = _payload_with_context(data)
     if action in {"setup", "publish", "merge", "config_write", "preview"}:
         require_run_not_stopped(payload)
@@ -489,6 +499,7 @@ def authority_guard(data, *, action="read", domain="", github_repo="", require_s
         cleanup = action in {"worker_cleanup", "restoration", "restoration_read", "cancel_operation", "cancel_receipt"}
         source_action = (guard_source_action(action, payload, follow_moved_preview=follow_moved_preview)
                          if not cleanup and single_source_resolver_enabled() else None)
+        operation = None
         if cleanup:
             validate_operation(candidate, {**payload, "action": action}, worker_cleanup=action == "worker_cleanup",
                 restoration=action in {"restoration", "restoration_read"}, cancellation=action == "cancel_operation", cancellation_receipt=action == "cancel_receipt")
@@ -497,7 +508,7 @@ def authority_guard(data, *, action="read", domain="", github_repo="", require_s
         else:
             github_repo = followed_repository_name(source_action, payload, contract, candidate, github_repo)
             validate_authority(candidate, payload, action=action, domain=domain, github_repo=github_repo)
-            validate_operation(candidate, payload)
+            operation = validate_operation(candidate, payload)
             require_repository_write_policy(action=action, domain=candidate.organization.domain)
         expected = str(payload.get("expected_source_sha") or payload.get("source_sha") or payload.get("repo_head_sha") or payload.get("last_scanned_sha") or "").lower()
         if expected and not SHA_PATTERN.fullmatch(expected):
@@ -527,20 +538,24 @@ def authority_guard(data, *, action="read", domain="", github_repo="", require_s
             raise WebsiteAuthorityError("website_configuration_changed", "Recheck the selected static directory.")
         target_promotion = action == "config_write" and any(isinstance(item, dict) and (item.get("verification") or {}).get("status") in {"passed", "verified", "preview_verified"} for item in targets)
         needs_native = action in {"setup", "publish", "merge", "preview"} or target_promotion
+        nested_review = website_nested_review.authorized_scope(candidate, action, operation, expected,
+                                                              dispatch=nested_review_dispatch)
         # Partial checkpoints can retain an accepted publishing proof even when
         # they omit publish_targets. Recheck that proof's source outside the lock;
         # inventory without accepted proof does not promote publication readiness.
         retains_publication_proof = action == "config_write" and bool(expected) and candidate.targets.filter(
             generation=candidate.generation, source_sha=expected, verified_at__isnull=False,
             capabilities__publishingReady=True).exists()
-        needs_head = needs_head or target_promotion or retains_publication_proof or require_current_head or bool(reviewed_proposals)
+        needs_head = needs_head or target_promotion or retains_publication_proof or require_current_head or bool(reviewed_proposals) or bool(nested_review and operation)
         # A reviewed child may pin an independently verified working branch.
         # This never replaces the selected default branch consent/observation.
         from .run_review_source import review_source_preflight, reviewed_source_scope
         reviewed_source = review_source_preflight(payload, candidate) if not cleanup else None
         if needs_native or needs_head:
             require_unlocked_remote_call()
-        if needs_native:
+        if nested_review:
+            website_nested_review.verify_repository(candidate, read_repository_native_target(candidate))
+        elif needs_native:
             verify_repository_native_target(candidate)
         followed = False
         if needs_head and reviewed_source is None:
@@ -596,7 +611,10 @@ def authority_guard(data, *, action="read", domain="", github_repo="", require_s
                     restoration=action in {"restoration", "restoration_read"}, cancellation=action == "cancel_operation", cancellation_receipt=action == "cancel_receipt")
             else:
                 validate_authority(connection, payload, action=action, domain=domain, github_repo=github_repo)
-                validate_operation(connection, payload)
+                locked_operation = validate_operation(connection, payload)
+                if nested_review != website_nested_review.authorized_scope(connection, action, locked_operation, expected,
+                                                                             dispatch=nested_review_dispatch):
+                    raise WebsiteAuthorityError("website_connection_changed", "App-folder review authority changed during verification.")
                 require_repository_write_policy(action=action, domain=connection.organization.domain)
             if setup_run:
                 from workflow_runs.models import ContentFactoryRun
@@ -644,7 +662,8 @@ def authority_guard(data, *, action="read", domain="", github_repo="", require_s
                 if not live_deployment_verified(connection, target):
                     raise WebsiteAuthorityError("deployment_verification_required", "Verify the current public articles integration before publishing.")
             heads_token = _verified_heads.set(_verified_heads.get() | {(str(connection.pk), connection.generation, expected)} if needs_head and not followed else _verified_heads.get())
-            native_token = _verified_native_targets.set(_verified_native_targets.get() | {(str(connection.pk), connection.generation)} if needs_native else _verified_native_targets.get())
+            native_token = _verified_native_targets.set(_verified_native_targets.get() | {(str(connection.pk), connection.generation)} if needs_native and not nested_review else _verified_native_targets.get())
+            nested_token = _nested_review_scope.set(nested_review)
             depth_token = _authority_depth.set(_authority_depth.get() + 1)
             try:
                 with reviewed_source_scope(payload, connection, reviewed_source):
@@ -653,6 +672,7 @@ def authority_guard(data, *, action="read", domain="", github_repo="", require_s
                     yield connection
             finally:
                 _authority_depth.reset(depth_token)
+                _nested_review_scope.reset(nested_token)
                 _verified_heads.reset(heads_token)
                 _verified_native_targets.reset(native_token)
 
@@ -2391,6 +2411,9 @@ def authorize_backend_provider_mutation(method, path):
     binding, action = scope
     require_run_not_stopped(binding)
     with authority_guard(binding, action=action) as website:
+        if current_nested_review_scope():
+            raise WebsiteAuthorityError("APPLICATION_ROOT_VERIFICATION_REQUIRED",
+                "This app-folder review can only create its draft through the setup worker.")
         identifier = binding.get("operation_id")
         op = website.operations.filter(pk=identifier).first() if identifier else None
         if op:
