@@ -64,6 +64,7 @@ from core.slack_founder_links import (
 )
 from core.permissions import (
     HasAPIKey,
+    HasIsolatedRooApiKey,
     HasRooApiKey,
     HasStrictRooApiKey,
 )
