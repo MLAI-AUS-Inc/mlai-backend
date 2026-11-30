@@ -8,7 +8,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from roo.coworking_calendar import (
-    MELBOURNE, CommitteeBookingRequired, CoworkingCalendarUnavailable, melbourne_today,
+    MELBOURNE, CommitteeBookingRequired, melbourne_today,
 )
 from roo.models import CoworkingBooking
 from roo.permissions import InsufficientBalanceError
@@ -85,8 +85,6 @@ class CoworkingTodayView(APIView):
             )
         except CommitteeBookingRequired as error:
             return Response({"code": error.code, "detail": str(error)}, status=409)
-        except CoworkingCalendarUnavailable as error:
-            return Response({"code": error.code, "detail": str(error)}, status=503)
         except InsufficientBalanceError:
             return Response(
                 {

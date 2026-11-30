@@ -92,7 +92,7 @@ from .serializers import (
     QuestProgressSerializer, QuestProgressInputSerializer, QuestCompleteInputSerializer
 )
 from .coworking_calendar import (
-    CommitteeBookingRequired, CoworkingCalendarUnavailable, melbourne_today,
+    CommitteeBookingRequired, melbourne_today,
 )
 
 logger = logging.getLogger(__name__)
@@ -1816,8 +1816,6 @@ def _book_coworking_user(
         return Response(response_data, status=response_status)
     except CommitteeBookingRequired as e:
         return Response({'code': e.code, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
-    except CoworkingCalendarUnavailable as e:
-        return Response({'code': e.code, 'error': str(e)}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
     except ValueError as e:
         return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
     except InsufficientBalanceError as e:
@@ -2325,8 +2323,6 @@ class CoworkingViewSet(viewsets.ViewSet):
                         )
         except CommitteeBookingRequired as e:
             return Response({'code': e.code, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
-        except CoworkingCalendarUnavailable as e:
-            return Response({'code': e.code, 'error': str(e)}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
         except CoworkingBatchBookingError as e:
             return Response(
                 {'error': str(e), 'errors': e.errors},

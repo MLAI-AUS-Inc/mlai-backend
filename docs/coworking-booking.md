@@ -38,16 +38,20 @@ The Slack booking endpoints return HTTP 400 with `code: committee_booking_requir
 and `error` when coverage is missing. On successful bookings that rely on
 committee coverage, `committee_check_in_required: true` appears on the single
 booking response or in the attendee's nested `booking` object in the admin
-batch. The existing operation receipt preserves the flag for retries. The
-endpoint returns HTTP 503 with `code: coworking_calendar_unavailable` if it
-cannot read holiday data for a new booking.
+batch. The existing operation receipt preserves the flag for retries.
+
+If the requested year is missing or the calendar file fails to load, the
+backend logs the problem. Weekends and fixed-date holidays (1 January,
+26 January, 25 April, 25 December, and 26 December) still require committee
+coverage. Other weekdays follow the usual booking rules. A weekday substitute
+or variable holiday can be missed while the fallback is active. The Django
+deployment check reports missing years and fails for an invalid or unreadable file.
 
 Update [`roo/melbourne_public_holidays.json`](../roo/melbourne_public_holidays.json)
-through a backend PR. Use full-day holidays observed in Melbourne, including
-substitute dates, and keep the current and following years available before
-the booking window crosses New Year. The Django deployment check validates
-coverage for the full booking window. For the 2027 AFL Grand Final holiday,
-the date is Friday 1 October, as published by the City of Melbourne.
+through a backend PR. Include full-day holidays observed in Melbourne, including
+substitute dates. Keep the current and following years available before the
+booking window crosses New Year. For the 2027 AFL Grand Final holiday, the
+date is Friday 1 October, as published by the City of Melbourne.
 [Business Victoria 2026](https://business.vic.gov.au/business-information/public-holidays/victorian-public-holidays-2026) · [Business Victoria 2027](https://business.vic.gov.au/business-information/public-holidays/victorian-public-holidays-2027) · [City of Melbourne](https://whatson.melbourne.vic.gov.au/article/whats-open-on-the-grand-final-public-holiday-long-weekend)
 
 ## Slack account resolution
