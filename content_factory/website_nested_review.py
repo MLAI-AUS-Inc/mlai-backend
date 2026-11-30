@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 from django.conf import settings
 
+from .activation import mapping
 from .website_contract import SHA_PATTERN, WebsiteAuthorityError
 from .website_setup_preview import required
 
@@ -48,3 +49,25 @@ def verify_repository(connection, metadata):
             or str(metadata.get("full_name") or "").casefold() != connection.github_repo.casefold()
             or metadata.get("default_branch") != connection.branch):
         raise WebsiteAuthorityError("APPLICATION_ROOT_VERIFICATION_REQUIRED", "The selected app-folder review target changed.")
+
+
+def inventory_run_source(connection, run):
+    """Read the exact saved inventory source only from this pilot's completed run."""
+    from .website_connections import contract_for, scoped_run_contract
+    from .website_discovery import discovery_snapshot
+
+    if (run is None or run.organization_id != connection.organization_id or run.status != "completed"
+            or run.workflow != "repo_scan"):
+        return None
+    scope = contract_for(connection)
+    saved = scoped_run_contract(run)
+    evidence = mapping(mapping(run.result).get("result"))
+    for key, value in scope.items():
+        if saved.get(key) != value or evidence.get(key) != value:
+            return None
+    snapshot = discovery_snapshot(evidence)
+    source = snapshot.get("sourceSha")
+    if (evidence.get("scan_purpose") == "inventory" and snapshot.get("complete") is True
+            and isinstance(source, str) and SHA_PATTERN.fullmatch(source)):
+        return source
+    return None
