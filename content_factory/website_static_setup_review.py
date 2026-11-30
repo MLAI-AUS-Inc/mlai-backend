@@ -75,7 +75,7 @@ def _for_run(site, run, merge_sha, tier):
 def current_review(site, sha, *, run_id=None, candidate=None, head_verified=False, tier="static_dropin", with_run=False):
     """Return the merge identity for an exact approved setup on the selected branch."""
     recipe = tier == model_led.TIER
-    if (not (model_led.enabled() if recipe else enabled()) or not isinstance(sha, str)
+    if (not (model_led.enabled(site) if recipe else enabled()) or not isinstance(sha, str)
             or not SHA_PATTERN.fullmatch(sha) or not _selected(site)):
         return None
     runs = _runs(site, tier)

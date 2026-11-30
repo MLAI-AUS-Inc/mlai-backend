@@ -204,7 +204,8 @@ def durable_integration_evidence(config, connection, *, now=None, ignore_age=Fal
     target = targets.filter(target_key=key).first() if key else None
     if target and target.adapter == "custom_contract_v1":
         return {**base, "reasonCode": "publishing_adapter_required"}
-    if connection.app_root or any(item.get("code") in {"APPLICATION_ROOT_VERIFICATION_REQUIRED", "SETUP_BRANCH_VERIFICATION_REQUIRED"} for item in connection.blockers):
+    from .website_nested_review import verified_article_target
+    if (connection.app_root or any(item.get("code") in {"APPLICATION_ROOT_VERIFICATION_REQUIRED", "SETUP_BRANCH_VERIFICATION_REQUIRED"} for item in connection.blockers)) and not verified_article_target(connection, target):
         return {**base, "reasonCode": "integration_required"}
     if any(item.get("code") == "github_access_required" for item in connection.blockers):
         # The repository moved to an account MLAI can't see yet.

@@ -62,6 +62,23 @@ def deployment_status(connection, run):
     return {"setup_deployment_status": "verified", "setup_public_url": scope["origin"] + scope["route"]}
 
 
+def verified_article_target(connection, target):
+    """Allow this app's recipe adapter after independent live target verification."""
+    from .website_model_led_setup import ADAPTER, verified_target
+
+    if (not publication_enabled(connection) or not target or target.adapter != ADAPTER
+            or target.source_sha != connection.verified_sha or not target.verified_at):
+        return False
+    contract = mapping(target.contract)
+    recipe = mapping(mapping(contract.get("registration_strategy")).get("recipe"))
+    identity = mapping(recipe.get("identity"))
+    return bool(identity == {"connection": str(connection.pk), "generation": connection.generation,
+        "repository": connection.repository_id, "repo": connection.github_repo, "branch": connection.branch,
+        "app_root": connection.app_root}
+        and str(contract.get("route_path", "")).rstrip("/") == scope_for(connection)["route"]
+        and verified_target(connection, target))
+
+
 def approved_candidate(connection, run):
     """Return the exact base and head for an approved app-folder directory."""
     from .website_connections import setup_pr_open

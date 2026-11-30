@@ -6,7 +6,7 @@ from django.test import SimpleTestCase, override_settings
 from .website_contract import WebsiteAuthorityError
 from .website_nested_review import (
     authorized_scope, inventory_run_source, publication_enabled, scope_for,
-    verify_publication_files, verify_publication_pull, verify_repository,
+    verified_article_target, verify_publication_files, verify_publication_pull, verify_repository,
 )
 
 
@@ -82,6 +82,21 @@ class NestedReviewScopeTests(SimpleTestCase):
                 verify_publication_files(self.site, [good, entry])
         with self.assertRaises(WebsiteAuthorityError):
             verify_publication_files(self.site, [good] * 100)
+
+    def test_first_article_requires_the_nested_recipe_and_fresh_deployment_proof(self):
+        self.site.verified_sha = self.sha
+        identity = {"connection": str(self.site.pk), "generation": 1, "repository": self.site.repository_id,
+                    "repo": self.site.github_repo, "branch": "main", "app_root": "huynh-site"}
+        contract = {"route_path": "/articles/", "registration_strategy": {"recipe": {"identity": identity}}}
+        target = SimpleNamespace(adapter="site_recipe_v2", verified_at=True, source_sha=self.sha, contract=contract)
+        self.assertFalse(verified_article_target(self.site, target))
+        with (self.settings(ARTICLES_TTHUYNH_SETUP_PUBLISH_ENABLED=True),
+                patch("content_factory.website_model_led_setup.verified_target", return_value=False) as proof):
+            self.assertFalse(verified_article_target(self.site, target))
+            proof.return_value = True
+            self.assertTrue(verified_article_target(self.site, target))
+            identity["app_root"] = "other"
+            self.assertFalse(verified_article_target(self.site, target))
 
     def test_snapshot_keyed_by_config_digest_needs_the_exact_inventory_run(self):
         from .website_connections import contract_for

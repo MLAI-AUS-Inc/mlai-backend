@@ -48,7 +48,7 @@ def publication_review(site, source, *, target=None, include_tree=False, with_ru
     from .website_source_sync import read_head
 
     previous = getattr(site, "verified_sha", "") or ""
-    if (not model_led.enabled() or site.state != "connected" or not SHA_PATTERN.fullmatch(previous)
+    if (not model_led.enabled(site) or site.state != "connected" or not SHA_PATTERN.fullmatch(previous)
             or not isinstance(source, str) or not SHA_PATTERN.fullmatch(source) or source == previous):
         return None
     config = OrganizationContentConfig.objects.filter(website_connection=site, organization_id=site.organization_id).first()
