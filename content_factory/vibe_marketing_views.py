@@ -20723,6 +20723,9 @@ def _project_setup_pr_creation_failure(run, config, remote_data):
 
 def control_article_run(*, user, context, run, action, data, run_id=None, goal_operation_id=None, idempotency_key=None, staff_setup_recovery=None):
     """Execute the canonical owned operation for HTTP and MCP transports."""
+    from .staff_verified_setup_recovery import CHILD
+    if CHILD in (getattr(run, "run_request", None) or {}) and action in {"resume", "restart", "revise", "retry-preview-quality"}:
+        return Response({"detail": "This setup is limited to review of its verified preview."}, status=409)
     from . import founder_run_commands
     from . import website_setup_preview as setup_visual
     reviewed_visual = None

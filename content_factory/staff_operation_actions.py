@@ -50,7 +50,7 @@ from .website_goal import mapping
 
 logger = logging.getLogger(__name__)
 
-OPERATION_ACTIONS = ("restart_prepare", "rescan", "reset_setup", "replay_current_build", "resume_setup_run")
+OPERATION_ACTIONS = ("restart_prepare", "rescan", "reset_setup", "replay_current_build", "resume_setup_run", "recover_verified_setup")
 # Requests that would stand in for the founder's setup consent. Always refused.
 CONSENT_ACTIONS = frozenset({"approve_setup", "approve_setup_pr", "merge_setup_pr", "merge_pr", "approve_on_github",
                              "review_setup", "approve_pr"})
@@ -121,10 +121,15 @@ def _refusal(op, action, *, now, reset_cap=False) -> tuple[str, dict]:
         from .staff_setup_recovery import eligible
         reason, _, _, founder = eligible(op)
         return reason, founder
+    if action == "recover_verified_setup":
+        # The operation POST reads the protected verifier receipt. The action
+        # list must never call the producer or advertise unproved work.
+        return "verified_setup_recovery_proof_required", {}
     if action not in OPERATION_ACTIONS:
         return "unknown_action", {}
     from .staff_setup_recovery import retains_child
-    if retains_child(op):
+    from .staff_verified_setup_recovery import holds
+    if retains_child(op) or holds(op):
         return "setup_recovery_in_progress", {}
     states = RESCAN_STATES if action == "rescan" else STOPPED_STATES
     if op.state not in states:
@@ -292,6 +297,9 @@ def _execute(op, action, *, data, by_user, now, key):
     if action == "resume_setup_run":
         from .staff_setup_recovery import execute
         return execute(op, data=data, by_user=by_user, key=key)
+    if action == "recover_verified_setup":
+        from .staff_verified_setup_recovery import execute
+        return execute(op, data=data, by_user=by_user, key=key)
     before = snapshot(op)
     reset_cap = action == "restart_prepare" and data.get("resetAttemptCap") is True
     entry = {"action": action, "at": now.isoformat(), "by_user_id": by_user.pk, "idempotency_key": key,
@@ -358,7 +366,7 @@ def perform_operation_action(organization_id, data, *, by_user):
         raise ValueError("This action is not offered by the staff console.")
     if (action not in OPERATION_ACTIONS and action not in CONSENT_ACTIONS) or not isinstance(data.get("operationId"), str):
         raise ValueError("Choose an operation action and operationId.")
-    if action == "resume_setup_run":
+    if action in {"resume_setup_run", "recover_verified_setup"}:
         from uuid import UUID
         if (not isinstance(data.get("note"), str) or not isinstance(data.get("runId"), str) or str(UUID(data["runId"])) != data["runId"]
                 or set(data) - {"operationId", "runId", "action", "idempotencyKey", "note"}):

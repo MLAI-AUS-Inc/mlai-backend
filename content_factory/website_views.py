@@ -404,12 +404,21 @@ class WebsiteConnectionAuthorizeView(APIView):
             if action not in {"worker_cleanup", "restoration", "restoration_read", "cancel_operation", "cancel_receipt"}:
                 from .website_connections import require_run_not_stopped
                 require_run_not_stopped(dict(request.query_params.items()))
-            with authority_guard(dict(request.query_params.items()), action="read" if action == "ci_attestation" else action) as connection:
+            binding = dict(request.query_params.items())
+            guard_action = "read" if action in {"ci_attestation", "verified_setup_recovery"} else action
+            with authority_guard(binding, action=guard_action) as connection:
                 if action not in {"worker_cleanup", "restoration", "restoration_read", "cancel_operation", "cancel_receipt"}:
                     require_run_not_stopped(dict(request.query_params.items()), lock=True)
                 if action == "ci_attestation":
                     from .website_verification import ci_attestation_for
-                    return Response(ci_attestation_for(connection, dict(request.query_params.items()), query=True))
+                    return Response(ci_attestation_for(connection, binding, query=True))
+                if action == "verified_setup_recovery":
+                    from .staff_verified_setup_recovery import CHILD, authorized_child
+                    marker = authorized_child(connection, binding)
+                    return Response({"allowed": True, **contract_for(connection), "authorized_action": action,
+                        "permission_mode": "read", "expected_source_sha": binding["expected_source_sha"],
+                        **{field: marker[field] for field in ("operation_id", "operation_attempt", "deletion_epoch")},
+                        CHILD: marker})
                 portable = request.query_params.get("action") == "portable"
                 from .website_operations import deletion_epoch
                 from .website_connections import current_nested_review_scope
