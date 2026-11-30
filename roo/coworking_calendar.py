@@ -1,6 +1,5 @@
 """Melbourne dates and the bundled public holidays for coworking bookings."""
 
-import json
 import logging
 from datetime import date, timedelta
 from functools import lru_cache
@@ -10,6 +9,8 @@ from zoneinfo import ZoneInfo
 from django.conf import settings
 from django.core.checks import Error, Info, register
 from django.utils import timezone
+
+from .coworking_calendar_data import parse_holiday_calendar
 
 
 MELBOURNE = ZoneInfo("Australia/Melbourne")
@@ -33,22 +34,9 @@ def melbourne_today() -> date:
 
 
 @lru_cache(maxsize=1)
-def _holiday_calendar() -> dict[int, frozenset[date]]:
+def _holiday_calendar() -> dict[int, dict[date, str]]:
     path = Path(__file__).with_name("melbourne_public_holidays.json")
-    data = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(data, dict) or not data:
-        raise ValueError("Expected public holidays grouped by year")
-    calendar = {}
-    for year, holidays in data.items():
-        if not isinstance(holidays, dict) or not holidays:
-            raise ValueError(f"Missing Melbourne public holidays for {year}")
-        if any(not isinstance(name, str) or not name.strip() for name in holidays.values()):
-            raise ValueError(f"Invalid Melbourne public holiday name for {year}")
-        dates = frozenset(date.fromisoformat(day) for day in holidays)
-        if any(str(day.year) != year for day in dates):
-            raise ValueError(f"Melbourne public holiday filed under the wrong year: {year}")
-        calendar[int(year)] = dates
-    return calendar
+    return parse_holiday_calendar(path.read_text(encoding="utf-8"))
 
 
 def requires_committee_booking(booking_date: date) -> bool:
