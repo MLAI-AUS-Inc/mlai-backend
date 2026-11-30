@@ -112,6 +112,13 @@ class WorkspaceMentionTests(SimpleTestCase):
             self.search(query="ursula")["users"][0]["display_name"], "Ursula"
         )
 
+    @override_settings(COMMUNITY_CHAT_ROO_POINTS_PUBLIC_KEY="cc" * 32)
+    def test_public_directory_names_only_the_real_roo_as_the_worker_alias(self):
+        rows = {user["slack_user_id"]: user for user in self.search()["users"]}
+        self.assertEqual(rows["UROO"]["mention_alias_pubkey"], "cc" * 32)
+        self.assertNotIn("mention_alias_pubkey", rows["UALICE"])
+        self.assertNotIn("mention_alias_pubkey", rows["UBOT"])
+
     def test_snapshot_resolves_an_exact_id_without_provider_reads(self):
         self.assertEqual(snapshots.warm_workspace_directory_once(), 1)
         self.client.users_list.reset_mock()

@@ -2577,6 +2577,9 @@ HUMANITIX_API_BASE_URL = os.environ.get(
 
 # Public identity of the deployed MLAI Chat Roo assistant (not a signing key).
 COMMUNITY_CHAT_ROO_PUBLIC_KEY = os.getenv("COMMUNITY_CHAT_ROO_PUBLIC_KEY", "")
+# Published relay identity of the Roo Points channel worker. This is a mention
+# alias for Public Roo, not the identity of a native general-purpose assistant.
+COMMUNITY_CHAT_ROO_POINTS_PUBLIC_KEY = os.getenv("COMMUNITY_CHAT_ROO_POINTS_PUBLIC_KEY")
 # Public disclosures must name the providers actually used by the deployed Roo.
 # Empty configuration disables consent grants; never substitute guessed names.
 COMMUNITY_CHAT_AI_DISCLOSURE_VERSION = os.getenv("COMMUNITY_CHAT_AI_DISCLOSURE_VERSION", "")
