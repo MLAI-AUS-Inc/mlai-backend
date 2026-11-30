@@ -142,6 +142,8 @@ class CommunityMemberProfileAdmin(admin.ModelAdmin):
                     object_id=profile.pk, object_repr=f"Community application {profile.pk}",
                     action_flag=CHANGE, change_message=f"Membership review: {status}",
                 )
+                from crm.community_optins import schedule_community_optin_sync
+                schedule_community_optin_sync(user.pk)
                 reviewed += 1
         self.message_user(request, f"Updated {reviewed} pending application(s).", messages.SUCCESS)
 

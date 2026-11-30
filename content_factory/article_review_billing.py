@@ -20,6 +20,8 @@ def image_regeneration_cost(domain):
 
 def reserve_image_charge(*, user, context, run, payload):
     """Bind one exact operation to its payer, company, saved run and spend."""
+    from content_factory.service_capabilities import require_writable
+    require_writable()
     from roo.models import Ledger
     from roo.permissions import InsufficientBalanceError
     from roo.services import PointsService

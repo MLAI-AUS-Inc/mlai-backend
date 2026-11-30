@@ -183,9 +183,9 @@ class ReviewHoldTests(SimpleTestCase):
                 patch.object(community_optins, "contact_is_opted_in", wraps=contact_is_opted_in) as check,
                 patch("crm.listmonk_sync.record_email_opt_out") as opt_out,
             ):
-                profiles.select_related.return_value.filter.return_value.iterator.return_value = []
+                profiles.select_related.return_value.filter.return_value.order_by.return_value.iterator.return_value = []
                 profiles.select_related.return_value.filter.return_value.first.return_value = profile
-                contacts.filter.return_value.select_related.return_value = [contact]
+                contacts.filter.return_value.select_related.return_value.order_by.return_value = [contact]
                 bans.filter.return_value.exists.return_value = False
                 result = community_optins.sync_community_optins()
                 check.assert_called_once_with(contact, include_review_hold=False)

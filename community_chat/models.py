@@ -35,6 +35,12 @@ from .volunteer.models import (  # noqa: F401 -- Django model discovery
 )
 
 
+from .volunteer.training.models import (  # noqa: F401 -- Django model discovery
+    VolunteerAvailability, VolunteerTrainingRestriction,
+    EventVolunteerBriefing, EventVolunteerBriefingAccess,
+)
+
+
 class AccountDeletionRequest(models.Model):
     """Durable, account-scoped deletion request; never a claim of completed cleanup."""
 

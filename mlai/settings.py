@@ -254,6 +254,7 @@ INSTALLED_APPS = [
     'content_factory',
     'content_analytics',
     'community_chat',
+    'training.apps.TrainingConfig',
     'agent_runtime',
     'founder_tools',
     'data_access',
@@ -274,7 +275,10 @@ INSTALLED_APPS = [
     "system_email",
 ]
 
+CONTENT_FACTORY_READ_ONLY = False  # Explicit optional saved-content service mode.
+
 MIDDLEWARE = [
+    "content_factory.service_capability_middleware.ContentServiceCapabilityMiddleware",
     'django.middleware.security.SecurityMiddleware',
     'core.middleware.DesktopAuthCorsMiddleware',
     'corsheaders.middleware.CorsMiddleware',
@@ -607,6 +611,10 @@ MLAI_ARCADE_SPONSOR_VERIFICATION_ENABLED = _env_is_true("MLAI_ARCADE_SPONSOR_VER
 MLAI_ARCADE_WELCOME_TRACKING_ENABLED = _env_is_true("MLAI_ARCADE_WELCOME_TRACKING_ENABLED", False)
 MLAI_ARCADE_WELCOME_SHADOW = _env_is_true("MLAI_ARCADE_WELCOME_SHADOW", False)
 MLAI_ARCADE_WELCOME_PERCENT = min(100, max(0, int(os.getenv("MLAI_ARCADE_WELCOME_PERCENT", "0"))))
+COMMUNITY_CHAT_TRAINING_ENABLED = _env_is_true('COMMUNITY_CHAT_TRAINING_ENABLED', False)
+COMMUNITY_CHAT_TRAINING_COMMUNITY = os.getenv('COMMUNITY_CHAT_TRAINING_COMMUNITY', '')
+TRAINING_PROGRAMME_POLICIES = {'volunteer_v1': 'community_chat.volunteer.training.policy.VolunteerPolicy'}
+COMMUNITY_CHAT_VOLUNTEER_TRAINING_ENABLED = _env_is_true('COMMUNITY_CHAT_VOLUNTEER_TRAINING_ENABLED', False)
 COMMUNITY_CHAT_VOLUNTEER_RECOGNITION_ENABLED = _env_is_true('COMMUNITY_CHAT_VOLUNTEER_RECOGNITION_ENABLED', False)
 COMMUNITY_CHAT_VOLUNTEER_AWARDS_ENABLED = _env_is_true('COMMUNITY_CHAT_VOLUNTEER_AWARDS_ENABLED', False)
 COMMUNITY_CHAT_VOLUNTEER_ADVICE_REWARDS_ENABLED = _env_is_true('COMMUNITY_CHAT_VOLUNTEER_ADVICE_REWARDS_ENABLED', False)

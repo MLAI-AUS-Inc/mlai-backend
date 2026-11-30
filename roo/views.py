@@ -2776,6 +2776,22 @@ class PointsPurchaseViewSet(viewsets.ViewSet):
     """Create pending Top-up Roo Points purchases for Roo."""
     permission_classes = [HasRooApiKey]
 
+    def get_authenticators(self):
+        # ViewSet.action is assigned after initialize_request constructs the
+        # authenticators. The bound method map is already available here.
+        action_name = getattr(self, "action_map", {}).get(self.request.method.lower())
+        if action_name in ('retrieve', 'checkout'):
+            from .purchase_authentication import purchase_link_authenticators
+            return purchase_link_authenticators(self.request)
+        return super().get_authenticators()
+
+    @staticmethod
+    def _purchase_for_request(request, pk):
+        lookup = {'pk': pk}
+        if getattr(request, 'community_chat_account_session', None) is not None:
+            lookup['user'] = request.user
+        return PointsPurchase.objects.get(**lookup)
+
     def get_permissions(self):
         if self.action in ('retrieve', 'checkout'):
             return [AllowAny()]
@@ -2937,7 +2953,7 @@ class PointsPurchaseViewSet(viewsets.ViewSet):
 
     def retrieve(self, request, pk=None):
         try:
-            purchase = PointsPurchase.objects.get(pk=pk)
+            purchase = self._purchase_for_request(request, pk)
         except (PointsPurchase.DoesNotExist, ValueError, ValidationError):
             return Response({'error': 'Points purchase not found'}, status=status.HTTP_404_NOT_FOUND)
 
@@ -2946,7 +2962,7 @@ class PointsPurchaseViewSet(viewsets.ViewSet):
     @action(detail=True, methods=['post'], url_path='checkout')
     def checkout(self, request, pk=None):
         try:
-            purchase = PointsPurchase.objects.get(pk=pk)
+            purchase = self._purchase_for_request(request, pk)
         except (PointsPurchase.DoesNotExist, ValueError, ValidationError):
             return Response({'error': 'Points purchase not found'}, status=status.HTTP_404_NOT_FOUND)
 

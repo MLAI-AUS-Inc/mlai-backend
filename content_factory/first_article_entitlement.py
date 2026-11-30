@@ -593,6 +593,8 @@ def reserve_entitlement(*, organization, user, client_request_id, data, config):
     transaction, so the row rolls back with the dispatch reservation. A replay
     or transport retry of the same request id returns its existing row.
     """
+    from content_factory.service_capabilities import require_writable
+    require_writable()
     if not free_first_article_enabled() or not reserve_allowed(data, config):
         return None
     reference = _reference(client_request_id)

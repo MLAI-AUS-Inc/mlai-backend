@@ -272,6 +272,7 @@ def article_capabilities(config, *, domain="", user=None, account=None, evidence
     when it is free, the article price (for a copy-ready start only) or the
     first topic batch price is 0.
     """
+    from .service_capabilities import project_capabilities
     account = account or github_account_state(config)
     evidence = evidence or integration_evidence(config)
     access = repository_access or {}
@@ -310,7 +311,7 @@ def article_capabilities(config, *, domain="", user=None, account=None, evidence
         if first_article.get("topic_batch_free"):
             prices.update(researchTopic=0, research=0)
         extra["firstArticle"] = first_article_capability(first_article)
-    return {"version": 1, "canResearch": bool(domain), "canGenerateArticle": ready, "canGeneratePortableDraft": bool(domain), "canPublishArticle": publication_ready, "publishingReasonCode": publishing_code, "publishingReason": publishing_reason,
+    return project_capabilities({"version": 1, "canResearch": bool(domain), "canGenerateArticle": ready, "canGeneratePortableDraft": bool(domain), "canPublishArticle": publication_ready, "publishingReasonCode": publishing_code, "publishingReason": publishing_reason,
             "stage": "ready" if ready else "unavailable" if code == "github_unavailable" else "github" if not account.get("saved") or code == "github_access_required" else "repository" if not repo_selected else "verifying" if code in {"verification_required", "verification_stale", "github_verification_required", "github_unavailable"} else "integration",
             "reasonCode": code, "reason": "" if ready else reasons.get(code, "Complete articles setup to start writing."),
             "githubConnected": bool(account.get("saved")), "accountStatus": "connected" if account.get("verified") or access.get("verified") else account.get("status", "not_connected"),
@@ -321,7 +322,7 @@ def article_capabilities(config, *, domain="", user=None, account=None, evidence
             "integrationVerified": bool(evidence.get("verified")), "routePath": route, "surfaceLabel": label,
             "nextStep": "repository" if not repo_selected or not account.get("saved") or code.startswith("github_") else "articles",
             "verifiedAt": evidence.get("verifiedAt"),
-            "prices": prices, **extra}
+            "prices": prices, **extra})
 
 
 def founder_context_for_domain(user, domain):

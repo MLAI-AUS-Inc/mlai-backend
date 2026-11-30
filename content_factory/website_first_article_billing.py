@@ -121,6 +121,8 @@ def reserve(op, *, user, now, accepted_quote=False):
 
 def reserve_or_wait(op, *, user, now, predecessor=None):
     """Withdraw old consent immediately while its held payment funds a successor."""
+    from content_factory.service_capabilities import require_writable
+    require_writable()
     goal=goals.mapping(op.receipt.get("goal"))
     if not enabled(op.connection) or goal.get("target")!="first_article_live" or op.receipt.get("first_article_billing"):
         return reserve(op,user=user,now=now)
@@ -152,6 +154,8 @@ def reserve_or_wait(op, *, user, now, predecessor=None):
 
 def reserve_replacement_after_credit(parent, *, now):
     """Credit and re-hold in one transaction, without exposing the funds between goals."""
+    from content_factory.service_capabilities import require_writable
+    require_writable()
     from .website_models import WebsiteConnectionOperation
     if not enabled(parent.connection):
         return
@@ -248,6 +252,8 @@ def for_generation(operation_id, *, context, user):
 
 def consume(operation_id, *, context, user, payload):
     """Reuse the exact original payer/amount without consulting today's price."""
+    from content_factory.service_capabilities import require_writable
+    require_writable()
     op, receipt, payer, ledger = for_generation(operation_id, context=context, user=user)
     expected = {"website_connection_id":str(op.connection.pk), "connection_generation":op.connection.generation,
         "repository_id":op.connection.repository_id, "branch":op.connection.branch, "app_root":op.connection.app_root}
