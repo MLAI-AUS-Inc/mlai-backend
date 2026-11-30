@@ -26,6 +26,30 @@ The backend owns coworking capacity, pricing, points charging, and booking
 idempotency. Roo calls `POST /api/v1/points/coworking/book/` with the Slack
 member ID and requested date.
 
+## Melbourne weekend and public holiday coverage
+
+On Saturdays, Sundays, and full-day Melbourne public holidays, an active
+committee attendee can book first. Other attendees can book once an active
+committee member has a booking for that date. An admin batch can open the day
+by booking a committee attendee in the same atomic transaction. The rule runs
+before charging points and applies to the Slack APIs and MLAI Chat.
+
+The Slack booking endpoints return HTTP 400 with `code: committee_booking_required`
+and `error` when coverage is missing. On successful bookings that rely on
+committee coverage, `committee_check_in_required: true` appears on the single
+booking response or in the attendee's nested `booking` object in the admin
+batch. The existing operation receipt preserves the flag for retries. The
+endpoint returns HTTP 503 with `code: coworking_calendar_unavailable` if it
+cannot read holiday data for a new booking.
+
+Update [`roo/melbourne_public_holidays.json`](../roo/melbourne_public_holidays.json)
+through a backend PR. Use full-day holidays observed in Melbourne, including
+substitute dates, and keep the current and following years available before
+the booking window crosses New Year. The Django deployment check validates
+coverage for the full booking window. For the 2027 AFL Grand Final holiday,
+the date is Friday 1 October, as published by the City of Melbourne.
+[Business Victoria 2026](https://business.vic.gov.au/business-information/public-holidays/victorian-public-holidays-2026) · [Business Victoria 2027](https://business.vic.gov.au/business-information/public-holidays/victorian-public-holidays-2027) · [City of Melbourne](https://whatson.melbourne.vic.gov.au/article/whats-open-on-the-grand-final-public-holiday-long-weekend)
+
 ## Slack account resolution
 
 The booking endpoint resolves identity in this order:

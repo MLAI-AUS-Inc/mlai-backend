@@ -91,6 +91,9 @@ from .serializers import (
     # Quests
     QuestProgressSerializer, QuestProgressInputSerializer, QuestCompleteInputSerializer
 )
+from .coworking_calendar import (
+    CommitteeBookingRequired, CoworkingCalendarUnavailable, melbourne_today,
+)
 
 logger = logging.getLogger(__name__)
 FIRST_CHANNEL_POST_POINTS = 4
@@ -1761,6 +1764,8 @@ def _book_coworking_user(
                 slack_channel_id=slack_channel_id,
             )
             response_data = dict(CoworkingBookingSerializer(booking).data)
+            if getattr(booking, 'committee_check_in_required', False) is True:
+                response_data['committee_check_in_required'] = True
             # Surface whether the monthly-update discount applied so callers
             # (e.g. Roo) don't have to hardcode the price. The standard cost is
             # the single source of truth in get_standard_coworking_cost().
@@ -1809,6 +1814,10 @@ def _book_coworking_user(
                         )
                     return _coworking_replay_response(receipt)
         return Response(response_data, status=response_status)
+    except CommitteeBookingRequired as e:
+        return Response({'code': e.code, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+    except CoworkingCalendarUnavailable as e:
+        return Response({'code': e.code, 'error': str(e)}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
     except ValueError as e:
         return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
     except InsufficientBalanceError as e:
@@ -1967,7 +1976,7 @@ class CoworkingViewSet(viewsets.ViewSet):
         if operation_receipt:
             return _coworking_replay_response(operation_receipt)
         
-        today = timezone.now().date()
+        today = melbourne_today()
         max_date = today + timedelta(days=7)
 
         if booking_date < today:
@@ -2068,7 +2077,7 @@ class CoworkingViewSet(viewsets.ViewSet):
         if operation_receipt:
             return _coworking_replay_response(operation_receipt)
 
-        today = timezone.now().date()
+        today = melbourne_today()
         if booking_date < today or booking_date > today + timedelta(days=7):
             return Response(
                 {
@@ -2176,7 +2185,7 @@ class CoworkingViewSet(viewsets.ViewSet):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        today = timezone.now().date()
+        today = melbourne_today()
         max_date = today + timedelta(days=7)
 
         if booking_date < today:
@@ -2241,6 +2250,9 @@ class CoworkingViewSet(viewsets.ViewSet):
                 created_count = 0
                 for booking, created in booking_results:
                     created_count += 1 if created else 0
+                    booking_data = dict(CoworkingBookingSerializer(booking).data)
+                    if getattr(booking, 'committee_check_in_required', False) is True:
+                        booking_data['committee_check_in_required'] = True
                     connection_type = founder_tools_connection_type(
                         booking.user,
                         explicitly_linked=(
@@ -2251,7 +2263,7 @@ class CoworkingViewSet(viewsets.ViewSet):
                         'slack_user_id': booking.user.slack_id,
                         'created': created,
                         'already_booked': not created,
-                        'booking': dict(CoworkingBookingSerializer(booking).data),
+                        'booking': booking_data,
                         'points_cost': booking.points_cost,
                         'standard_points_cost': standard_cost,
                         'monthly_update_discount_applied': (
@@ -2311,6 +2323,10 @@ class CoworkingViewSet(viewsets.ViewSet):
                             admin_slack_user_id=admin_slack_user_id,
                             target_slack_user_ids=target_slack_ids,
                         )
+        except CommitteeBookingRequired as e:
+            return Response({'code': e.code, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+        except CoworkingCalendarUnavailable as e:
+            return Response({'code': e.code, 'error': str(e)}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
         except CoworkingBatchBookingError as e:
             return Response(
                 {'error': str(e), 'errors': e.errors},

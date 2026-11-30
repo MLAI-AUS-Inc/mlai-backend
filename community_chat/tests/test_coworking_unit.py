@@ -23,6 +23,7 @@ if not settings.configured:
 
 from rest_framework.authentication import BaseAuthentication
 from rest_framework.test import APIRequestFactory, force_authenticate
+from roo.coworking_calendar import CommitteeBookingRequired, CoworkingCalendarUnavailable
 
 
 class NoSessionAuthentication(BaseAuthentication):
@@ -68,10 +69,10 @@ class CoworkingTodayTests(unittest.TestCase):
         # Keep real DRF dispatch/permissions; disable only the cache throttle.
         self.view = self.views.CoworkingTodayView.as_view(throttle_classes=[])
         self.factory = APIRequestFactory()
-        self.clock = patch.object(self.views.timezone, "now", return_value=datetime(
+        clock = patch("roo.coworking_calendar.timezone.now", return_value=datetime(
             2026, 9, 10, 23, 30, tzinfo=datetime_timezone.utc))
-        self.clock.start()
-        self.addCleanup(self.clock.stop)
+        self.clock = clock.start()
+        self.addCleanup(clock.stop)
         # Dummy DB settings: run on-commit callbacks immediately, as Django
         # does outside an atomic block.
         self.on_commit = patch.object(
@@ -148,8 +149,7 @@ class CoworkingTodayTests(unittest.TestCase):
 
     def test_daylight_saving_reset_is_local_midnight(self):
         self.clock.return_value = datetime(2026, 10, 3, 15, 30, tzinfo=datetime_timezone.utc)
-        with patch.object(self.views.timezone, "now", return_value=self.clock.return_value):
-            response = self.request()
+        response = self.request()
         self.assertEqual(response.data["date"], "2026-10-04")
         self.assertEqual(response.data["resets_at"], "2026-10-05T00:00:00+11:00")
 
@@ -172,6 +172,30 @@ class CoworkingTodayTests(unittest.TestCase):
         self.service.book.side_effect = InsufficientBalanceError()
         self.assertEqual(self.request("post", {"date": "2026-09-11"}).status_code, 409)
         self.announce.assert_not_called()
+
+    def test_uncovered_day_returns_committee_reason_without_announcement(self):
+        self.service.book.side_effect = CommitteeBookingRequired()
+        response = self.request("post", {"date": "2026-09-11"})
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.data, {
+            "code": "committee_booking_required",
+            "detail": "No committee member has booked for that date yet.",
+        })
+        self.announce.assert_not_called()
+
+    def test_missing_calendar_returns_service_unavailable_without_announcement(self):
+        self.service.book.side_effect = CoworkingCalendarUnavailable()
+        response = self.request("post", {"date": "2026-09-11"})
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.data["code"], "coworking_calendar_unavailable")
+        self.announce.assert_not_called()
+
+    def test_success_carries_committee_check_in_flag(self):
+        self.booking.committee_check_in_required = True
+        response = self.request("post", {"date": "2026-09-11"})
+        self.assertEqual(response.status_code, 201)
+        self.assertIs(response.data["committee_check_in_required"], True)
+        self.announce.assert_called_once_with(self.user, self.booking)
 
     def test_announcement_failure_never_changes_the_receipt(self):
         self.announce.return_value = False

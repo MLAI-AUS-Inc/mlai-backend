@@ -319,6 +319,9 @@ jobs:
     - name: Run coworking account booking contract checks
       run: python -m unittest community_chat.tests.test_coworking_unit tests.test_article_notification_policy_unit community_chat.tests.test_meeting_room_unit
 
+    - name: Check Melbourne coworking calendar policy without database access
+      run: python scripts/test_without_database.py roo.tests_coworking_calendar
+
     - name: Check paid island research contracts without database access
       run: python scripts/test_without_database.py content_factory.tests_island_regions_unit content_factory.tests_island_refresh_domain_unit content_factory.tests_island_research_unit content_factory.tests_island_research_cancel_unit content_factory.tests_island_removal_unit content_factory.tests_custom_islands_unit content_factory.tests_editorial_catalog_unit
 
@@ -540,6 +543,7 @@ jobs:
           tests.test_retired_runtime_packaging \
           roo.tests_api.TaskViewSetTests \
           roo.tests_api.CoworkingViewSetTests \
+          roo.tests_api.CoworkingCommitteeCoverageTests \
           community_chat.tests.test_intro_welcome \
           tests.test_coworking_snapshot \
           roo.tests.CoworkingBookingAdminSafetyTests \
