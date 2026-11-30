@@ -3230,19 +3230,22 @@ class CoworkingViewSetTests(APITestCase):
     @patch('core.permissions.HasStrictRooApiKey.has_permission', return_value=True)
     def test_batch_book_rejects_invalid_date_range(self, mock_permission):
         target = self._create_member_with_points('UCODATE', balance=10)
+        now = datetime(2026, 12, 1, 13, 5, tzinfo=datetime_timezone.utc)
 
-        past_response = self._post_batch(
-            [target.slack_id],
-            booking_date=date.today() - timedelta(days=1),
-        )
-        too_far_response = self._post_batch(
-            [target.slack_id],
-            booking_date=date.today() + timedelta(days=8),
-        )
+        # Melbourne is already on 2 December, so the last bookable day is 9 December.
+        with patch('roo.coworking_calendar.timezone.now', return_value=now):
+            past_response = self._post_batch([target.slack_id], date(2026, 12, 1))
+            too_far_response = self._post_batch([target.slack_id], date(2026, 12, 10))
 
-        self.assertEqual(past_response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertEqual(too_far_response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertFalse(CoworkingBooking.objects.filter(user=target).exists())
+            self.assertEqual(past_response.status_code, status.HTTP_400_BAD_REQUEST)
+            self.assertIn('in the past', past_response.data['error'])
+            self.assertEqual(too_far_response.status_code, status.HTTP_400_BAD_REQUEST)
+            self.assertIn('Max date is 2026-12-09', too_far_response.data['error'])
+            self.assertFalse(CoworkingBooking.objects.filter(user=target).exists())
+            self.assertEqual(PointsAccount.objects.get(user=target).balance, 10)
+
+            last_day_response = self._post_batch([target.slack_id], date(2026, 12, 9))
+        self.assertEqual(last_day_response.status_code, status.HTTP_201_CREATED)
 
     def _create_slackless_member(self, balance=10):
         user = User.objects.create_user(email='no-slack@example.com')
