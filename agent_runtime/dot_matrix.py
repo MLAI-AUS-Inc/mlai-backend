@@ -1,0 +1,270 @@
+"""Private Dot DMs backed by a dedicated upstream ChatGPT Dots Matrix room."""
+
+import hashlib
+import json
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from urllib.parse import quote, urlsplit
+from uuid import UUID
+
+import requests
+from django.conf import settings
+from rest_framework.exceptions import APIException, NotFound, PermissionDenied, ValidationError
+from urllib3.exceptions import HTTPError
+
+POLL_START = "org.matrix.msc3381.poll.start"
+POLL_END = "org.matrix.msc3381.poll.end"
+POLL_RESPONSE = "org.matrix.msc3381.poll.response"
+TEXT = "org.matrix.msc1767.text"
+EVENT_ID = re.compile(r"^\$[^\s\x00-\x1f]{1,254}$")
+TXN_ID = re.compile(r"^[a-zA-Z0-9_-]{16,80}$")
+MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+
+
+class BridgeUnavailable(APIException):
+    status_code = 503
+    default_detail = "The ChatGPT Dot connection is temporarily unavailable."
+
+
+@dataclass(frozen=True)
+class Binding:
+    origin: str
+    channel: str
+    room: str
+    human: str
+    dot: str
+    since_ms: int
+    token: str = field(repr=False)
+    service_users: tuple[str, ...] = ()
+    retire_legacy_watch: bool = False
+
+    def request(self, method, path, *, params=None, body=None, allow_missing=False):
+        try:
+            with requests.request(method, self.origin + "/_matrix/client/v3/" + path,
+                    headers={"Authorization": "Bearer " + self.token}, params=params,
+                    json=body, timeout=(3, 6), allow_redirects=False, stream=True,
+                    verify=settings.AGENT_RUNTIME_DOT_MATRIX_CA_FILE or True) as response:
+                if response.status_code != 200 and not (allow_missing and response.status_code == 404):
+                    raise BridgeUnavailable()
+                status = response.status_code
+                data = response.raw.read(MAX_RESPONSE_BYTES + 1, decode_content=True)
+            if len(data) <= MAX_RESPONSE_BYTES:
+                result = json.loads(data)
+                if isinstance(result, dict):
+                    if status == 200:
+                        return result
+                    if result.get("errcode") == "M_NOT_FOUND":
+                        return None
+        except (requests.RequestException, HTTPError, OSError, ValueError):
+            raise BridgeUnavailable() from None
+        raise BridgeUnavailable()
+
+    def room_request(self, method, path, **kwargs):
+        return self.request(method, f"rooms/{quote(self.room, safe='')}/{path}", **kwargs)
+
+    def verify_room(self):
+        if self.request("GET", "account/whoami").get("user_id") != self.human:
+            raise PermissionDenied("The Dot bridge account changed.")
+        members = self.room_request("GET", "joined_members").get("joined")
+        people = {self.human, self.dot}
+        if (not isinstance(members, dict) or not people.issubset(members)
+                or not set(members).issubset(people.union(self.service_users))):
+            raise PermissionDenied("The Dot bridge room is no longer one-to-one.")
+        rules = self.room_request("GET", "state/m.room.join_rules")
+        history = self.room_request("GET", "state/m.room.history_visibility")
+        if rules.get("join_rule") != "invite" or history.get("history_visibility") not in {"invited", "joined", "shared"}:
+            raise PermissionDenied("The Dot bridge room is no longer private.")
+        if self.room_request("GET", "state/m.room.encryption", allow_missing=True) is not None:
+            raise BridgeUnavailable("This Dot bridge needs an encryption-capable Matrix client.")
+
+    def accepts(self, event):
+        return (isinstance(event, dict) and event.get("sender") in {self.dot, self.human}
+                and event.get("room_id", self.room) == self.room
+                and type(event.get("origin_server_ts")) is int
+                and event["origin_server_ts"] >= self.since_ms
+                and EVENT_ID.fullmatch(str(event.get("event_id", ""))) is not None
+                and isinstance(event.get("type"), str) and isinstance(event.get("content"), dict))
+
+    def fingerprint(self):
+        identity = json.dumps([self.origin, self.room, self.channel, self.human, self.dot,
+                               self.since_ms, self.service_users])
+        return hashlib.sha256(identity.encode()).hexdigest()
+
+    def send(self, kind, transaction_id, content):
+        receipt = self.room_request("PUT", f"send/{kind}/{transaction_id}", body=content)
+        event_id = receipt.get("event_id", "")
+        if not isinstance(event_id, str) or not EVENT_ID.fullmatch(event_id):
+            raise BridgeUnavailable()
+        return {"event_id": event_id}
+
+
+def configured_binding(installation):
+    """Read a provisioned binding. A Matrix access token never enters a Chat client."""
+    filename = settings.AGENT_RUNTIME_DOT_MATRIX_BINDINGS_FILE
+    if not filename or installation.app_id != "openai-dot":
+        return None
+    origin = settings.AGENT_RUNTIME_DOT_MATRIX_ORIGIN.rstrip("/")
+    parsed = urlsplit(origin)
+    if (parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
+            or parsed.password is not None or parsed.path or parsed.query or parsed.fragment):
+        raise BridgeUnavailable()
+    try:
+        with Path(filename).open("rb") as config:
+            values = json.loads(config.read(256 * 1024 + 1))
+        entry = values.get(str(installation.pk)) if isinstance(values, dict) else None
+        if entry is None:
+            return None
+        if str(entry["owner_id"]) != str(installation.owner_id):
+            raise ValueError("Owner mismatch")
+        channel, room, human, dot, token = (entry[key] for key in ("channel", "room", "human", "dot", "token"))
+        since_ms = entry["since_ms"]
+        services = entry.get("service_users", [])
+        retire = entry.get("retire_legacy_watch", False)
+        if (not all(isinstance(value, str) and value and len(value) <= 1024 and value.isprintable()
+                    and not any(character.isspace() for character in value)
+                    for value in (channel, room, human, dot, token))
+                or not room.startswith("!") or not human.startswith("@") or not dot.startswith("@")
+                or human == dot or type(since_ms) is not int or since_ms <= 0 or type(retire) is not bool):
+            raise ValueError("Invalid Dot room binding")
+        if str(UUID(channel)) != channel:
+            raise ValueError("Invalid DM identifier")
+        if (not isinstance(services, list) or len(services) > 2 or
+                any(not isinstance(service, str) or not service.startswith("@") or
+                    len(service) > 255 or not service.isprintable() or
+                    any(character.isspace() for character in service) or service in {human, dot}
+                    for service in services) or len(services) != len(set(services))):
+            raise ValueError("Invalid bridge service identities")
+        return Binding(origin, channel, room, human, dot, since_ms, token, tuple(sorted(services)), retire)
+    except (KeyError, TypeError, ValueError, OSError):
+        raise BridgeUnavailable() from None
+
+
+def available_room(installation, channel):
+    if not installation.is_active or installation.state != "active":
+        raise PermissionDenied("This Dot connection is inactive.")
+    binding = configured_binding(installation)
+    if binding is None or binding.channel != str(channel):
+        raise NotFound("No Dot connection exists for this DM.")
+    binding.verify_room()
+    return binding
+
+
+def poll_choices(event):
+    content = event["content"].get(POLL_START)
+    if not isinstance(content, dict) or content.get("max_selections") != 1:
+        return None
+    question = content.get("question")
+    answers = content.get("answers")
+    if not isinstance(question, dict) or not isinstance(answers, list) or not 1 <= len(answers) <= 20:
+        return None
+    label = question.get(TEXT)
+    if not isinstance(label, str) or not label or len(label) > 4000:
+        return None
+    choices = []
+    for answer in answers:
+        if not isinstance(answer, dict):
+            return None
+        key, text = answer.get("id"), answer.get(TEXT)
+        if (not isinstance(key, str) or not 1 <= len(key) <= 128 or not isinstance(text, str)
+                or not 1 <= len(text) <= 1024 or any(choice["id"] == key for choice in choices)):
+            return None
+        choices.append({"id": key, "label": text})
+    return {"text": label, "choices": choices}
+
+
+def referenced_event(event):
+    relation = event["content"].get("m.relates_to")
+    return relation.get("event_id") if isinstance(relation, dict) and relation.get("rel_type") == "m.reference" else None
+
+
+def poll_inactive(binding, event):
+    return ((event.get("type") == POLL_END and event["sender"] == binding.dot)
+            or (event.get("type") == POLL_RESPONSE and event["sender"] == binding.human))
+
+
+def recent_messages(binding):
+    page = binding.room_request("GET", "messages", params={"dir": "b", "limit": 75})
+    if not isinstance(page.get("chunk"), list):
+        raise BridgeUnavailable()
+    events = [event for event in page["chunk"] if binding.accepts(event)]
+    closed = {referenced_event(event) for event in events if poll_inactive(binding, event)}
+    messages = []
+    for event in reversed(events):
+        item = {"id": event["event_id"], "sender": "dot" if event["sender"] == binding.dot else "owner",
+                "at": event["origin_server_ts"]}
+        content = event["content"]
+        if event["type"] == POLL_START and event["sender"] == binding.dot:
+            poll = poll_choices(event)
+            if poll:
+                messages.append({**item, **poll, "closed": item["id"] in closed})
+        elif event["type"] == "m.room.message" and content.get("msgtype") in {"m.text", "m.notice"}:
+            body = content.get("body")
+            if isinstance(body, str) and body.strip():
+                messages.append({**item, "text": body[:16000]})
+        elif event["type"] in {"m.room.encrypted", "m.room.encryption"}:
+            raise BridgeUnavailable()
+    return {"messages": messages}
+
+
+def send_text(binding, text, transaction_id):
+    if (not isinstance(text, str) or not text.strip() or not 1 <= len(text.encode()) <= 12000
+            or "\x00" in text or not isinstance(transaction_id, str) or not TXN_ID.fullmatch(transaction_id)):
+        raise ValidationError("Enter a message of up to 12,000 bytes.")
+    # Approval commands are consumed by BridgeV2. Keep text separate from votes.
+    if text.lstrip().casefold().startswith("!"):
+        raise ValidationError("Use the choices on the approval card.")
+    return binding.send("m.room.message", "mlai-text-" + transaction_id, {"msgtype": "m.text", "body": text})
+
+
+def vote(binding, event_id, choice):
+    if not isinstance(event_id, str) or not EVENT_ID.fullmatch(event_id) or not isinstance(choice, str):
+        raise ValidationError("Invalid Dot choice.")
+    event_path = quote(event_id, safe="")
+    event = binding.room_request("GET", f"event/{event_path}")
+    if (not binding.accepts(event) or event["event_id"] != event_id
+            or event.get("type") != POLL_START or event["sender"] != binding.dot):
+        raise PermissionDenied("This question is not from your Dot.")
+    poll = poll_choices(event)
+    if poll is None or choice not in {answer["id"] for answer in poll["choices"]}:
+        raise ValidationError("This choice is unavailable.")
+    related = binding.room_request("GET", f"relations/{event_path}/m.reference", params={"limit": 100})
+    events = related.get("chunk")
+    if not isinstance(events, list) or related.get("next_batch"):
+        raise BridgeUnavailable()
+    if any(binding.accepts(item) and referenced_event(item) == event_id and poll_inactive(binding, item)
+           for item in events):
+        raise ValidationError("This question has already been answered or closed.")
+    transaction_id = hashlib.sha256(event_id.encode()).hexdigest()
+    receipt = binding.send(POLL_RESPONSE, "mlai-vote-" + transaction_id,
+                           {POLL_RESPONSE: {"answers": [choice]},
+                            "m.relates_to": {"rel_type": "m.reference", "event_id": event_id}})
+    # Matrix reuses the first result for this transaction, including concurrent
+    # submissions from a second device that selected a different choice.
+    receipt_event = binding.room_request("GET", f"event/{quote(receipt['event_id'], safe='')}")
+    if (not binding.accepts(receipt_event) or receipt_event["sender"] != binding.human
+            or referenced_event(receipt_event) != event_id or receipt_event["type"] != POLL_RESPONSE
+            or receipt_event["content"].get(POLL_RESPONSE) != {"answers": [choice]}):
+        raise ValidationError("The bridge did not record that choice.")
+    return receipt
+
+
+def reply_to_shared_request(binding, event_id):
+    """Return only a native text reply explicitly tied to this outbound message."""
+    parent = quote(event_id, safe="")
+    result = binding.room_request("GET", f"relations/{parent}/m.thread", params={"limit": 50})
+    events = result.get("chunk")
+    if not isinstance(events, list) or len(events) > 50 or result.get("next_batch"):
+        raise BridgeUnavailable()
+    for event in reversed(events):
+        if not binding.accepts(event) or event.get("type") != "m.room.message" or event["sender"] != binding.dot:
+            continue
+        content = event["content"]
+        relation = content.get("m.relates_to")
+        if (not isinstance(relation, dict) or relation.get("rel_type") != "m.thread"
+                or relation.get("event_id") != event_id or content.get("msgtype") != "m.text"):
+            continue
+        text = content.get("body")
+        if isinstance(text, str) and text.strip() and len(text.encode()) <= 12000 and "\x00" not in text:
+            return text
+    return None
