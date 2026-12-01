@@ -1,0 +1,147 @@
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from django.test import SimpleTestCase, override_settings
+from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.test import APIRequestFactory, force_authenticate
+
+from agent_runtime import dot_matrix, event_webhooks
+from agent_runtime.native_views import NativeDotConversationView
+
+
+CHANNEL = "9ff24666-30c0-4b13-a245-e0abe72d35ef"
+ROOM = "!dot:matrix.invalid"
+HUMAN = "@human:matrix.invalid"
+DOT = "@dot:matrix.invalid"
+
+
+def event(event_id, sender=DOT, kind="m.room.message", content=None, at=2500):
+    return {"event_id": event_id, "room_id": ROOM, "sender": sender, "type": kind,
+            "origin_server_ts": at, "content": content or {"msgtype": "m.text", "body": "Ready."}}
+
+
+def poll():
+    return event("$poll", kind=dot_matrix.POLL_START, content={dot_matrix.POLL_START: {
+        "max_selections": 1, "question": {dot_matrix.TEXT: "Search Gmail?"},
+        "answers": [{"id": "accept", dot_matrix.TEXT: "Allow once"},
+                    {"id": "decline", dot_matrix.TEXT: "Deny"}]}})
+
+
+class DotMatrixTests(SimpleTestCase):
+    def setUp(self):
+        self.binding = dot_matrix.Binding("https://matrix.invalid", CHANNEL, ROOM, HUMAN, DOT, 2000, "synthetic-token")
+
+    def test_binding_requires_exact_owner_and_retires_watch_only_after_acceptance(self):
+        installation = SimpleNamespace(pk="dot", owner_id=1, app_id="openai-dot", community_id="test")
+        with TemporaryDirectory() as directory, override_settings(AGENT_RUNTIME_NATIVE_ENABLED=True,
+                AGENT_RUNTIME_DOT_MATRIX_ORIGIN=self.binding.origin,
+                AGENT_RUNTIME_DOT_MATRIX_BINDINGS_FILE=str(Path(directory) / "bindings.json")):
+            path = Path(directory) / "bindings.json"
+            entry = {"channel": CHANNEL, "room": ROOM, "human": HUMAN, "dot": DOT,
+                     "token": "synthetic-token", "since_ms": 2000, "owner_id": 1}
+            path.write_text(json.dumps({"dot": entry}))
+            self.assertEqual(dot_matrix.configured_binding(installation), self.binding)
+            self.assertTrue(event_webhooks.native_mentions_allowed(SimpleNamespace(installation=installation)))
+            path.write_text(json.dumps({"dot": {**entry, "retire_legacy_watch": True}}))
+            self.assertFalse(event_webhooks.native_mentions_allowed(SimpleNamespace(installation=installation)))
+            path.write_text(json.dumps({"dot": {**entry, "owner_id": 2}}))
+            with self.assertRaises(dot_matrix.BridgeUnavailable):
+                dot_matrix.configured_binding(installation)
+
+    @patch.object(dot_matrix.Binding, "request")
+    def test_wrong_room_members_deny_before_message_request(self, request):
+        request.side_effect = [{"user_id": HUMAN}, {"joined": {DOT: {}, HUMAN: {}, "@guest:matrix.invalid": {}}}]
+        with self.assertRaises(PermissionDenied):
+            self.binding.verify_room()
+        self.assertEqual(request.call_count, 2)
+
+    @patch.object(dot_matrix.Binding, "request")
+    def test_exact_bridge_service_member_is_allowed_but_its_messages_are_ignored(self, request):
+        bot = "@chatgptdotsbot:matrix.invalid"
+        binding = dot_matrix.Binding(self.binding.origin, CHANNEL, ROOM, HUMAN, DOT, 2000,
+                                     "synthetic-token", (bot,))
+        request.side_effect = [{"user_id": HUMAN}, {"joined": {DOT: {}, HUMAN: {}, bot: {}}},
+                               {"join_rule": "invite"}, {"history_visibility": "shared"}, None]
+        binding.verify_room()
+        self.assertFalse(binding.accepts(event("$service", bot)))
+
+    @override_settings(AGENT_RUNTIME_ENABLED=True, AGENT_RUNTIME_NATIVE_ENABLED=True)
+    @patch("agent_runtime.native_views.get_object_or_404")
+    @patch("agent_runtime.native_sources.current_device")
+    @patch.object(dot_matrix, "available_room")
+    @patch.object(dot_matrix, "recent_messages")
+    def test_django_route_scopes_room_read_to_signed_in_installation_owner(
+            self, messages, room, device, lookup):
+        request = APIRequestFactory().get("/", HTTP_X_MLAI_PUBLIC_KEY="a" * 64)
+        owner = SimpleNamespace(is_authenticated=True, is_active=True, pk=1)
+        force_authenticate(request, user=owner)
+        room.return_value = self.binding
+        messages.return_value = {"messages": []}
+        response = NativeDotConversationView.as_view()(request, installation_id="dot", channel_id=CHANNEL)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Cache-Control"], "no-store")
+        self.assertEqual(lookup.call_args.kwargs, {"pk": "dot", "owner": owner, "app_id": "openai-dot"})
+        device.assert_called_once_with(owner, public_key="a" * 64)
+        room.assert_called_once_with(lookup.return_value, CHANNEL)
+        messages.assert_called_once_with(self.binding)
+
+    @patch.object(dot_matrix.Binding, "request")
+    def test_room_encryption_fails_closed(self, request):
+        request.side_effect = [{"user_id": HUMAN}, {"joined": {DOT: {}, HUMAN: {}}},
+            {"join_rule": "invite"}, {"history_visibility": "invited"}, {"algorithm": "m.megolm.v1.aes-sha2"}]
+        with self.assertRaises(dot_matrix.BridgeUnavailable):
+            self.binding.verify_room()
+
+    @patch.object(dot_matrix.Binding, "room_request")
+    def test_read_only_exposes_recent_messages_from_bound_room_members(self, request):
+        ending = event("$end", kind=dot_matrix.POLL_END,
+            content={"m.relates_to": {"rel_type": "m.reference", "event_id": "$poll"}})
+        request.return_value = {"chunk": [ending, poll(), event("$fresh", HUMAN),
+            event("$guest", "@guest:matrix.invalid"), event("$before-link", at=1000)]}
+        rows = dot_matrix.recent_messages(self.binding)["messages"]
+        self.assertEqual([row["id"] for row in rows], ["$fresh", "$poll"])
+        self.assertTrue(rows[-1]["closed"])
+        self.assertEqual(rows[-1]["choices"][0], {"id": "accept", "label": "Allow once"})
+
+    @patch.object(dot_matrix.Binding, "room_request")
+    def test_vote_checks_provider_choices_and_uses_one_transaction_per_question(self, request):
+        vote = event("$vote", HUMAN, dot_matrix.POLL_RESPONSE, {
+            dot_matrix.POLL_RESPONSE: {"answers": ["decline"]},
+            "m.relates_to": {"rel_type": "m.reference", "event_id": "$poll"}})
+        request.side_effect = [poll(), {"chunk": []}, {"event_id": "$vote"}, vote]
+        self.assertEqual(dot_matrix.vote(self.binding, "$poll", "decline"), {"event_id": "$vote"})
+        args, kwargs = request.call_args_list[2]
+        self.assertEqual(args[0], "PUT")
+        self.assertTrue(args[1].startswith(f"send/{dot_matrix.POLL_RESPONSE}/mlai-vote-"))
+        self.assertEqual(kwargs["body"][dot_matrix.POLL_RESPONSE], {"answers": ["decline"]})
+
+        request.reset_mock()
+        request.side_effect = [poll()]
+        with self.assertRaises(ValidationError):
+            dot_matrix.vote(self.binding, "$poll", "accept-always")
+        self.assertEqual(request.call_count, 1)
+
+        request.side_effect = [poll(), {"chunk": []}, {"event_id": "$vote"}, vote]
+        with self.assertRaisesRegex(ValidationError, "did not record"):
+            dot_matrix.vote(self.binding, "$poll", "accept")
+
+    @patch.object(dot_matrix.Binding, "room_request")
+    def test_conversational_confirmation_stays_text(self, request):
+        request.return_value = {"event_id": "$text"}
+        dot_matrix.send_text(self.binding, "Yes", "synthetic-idempotency-key")
+        self.assertEqual(request.call_args.args, ("PUT", "send/m.room.message/mlai-text-synthetic-idempotency-key"))
+        self.assertEqual(request.call_args.kwargs["body"]["body"], "Yes")
+        with self.assertRaises(ValidationError):
+            dot_matrix.send_text(self.binding, "!dots accept x", "synthetic-idempotency-key")
+        self.assertEqual(request.call_count, 1)
+
+    @patch.object(dot_matrix.Binding, "room_request")
+    def test_shared_reply_requires_matching_thread_and_excludes_approvals(self, request):
+        answer = event("$thread-reply", content={"msgtype": "m.text", "body": "For the shared channel.",
+            "m.relates_to": {"rel_type": "m.thread", "event_id": "$sent"}})
+        request.return_value = {"chunk": [event("$private"), poll(), answer]}
+        self.assertEqual(dot_matrix.reply_to_shared_request(self.binding, "$sent"), "For the shared channel.")
+        self.assertIsNone(dot_matrix.reply_to_shared_request(self.binding, "$different"))
