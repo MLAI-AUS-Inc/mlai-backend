@@ -8,6 +8,7 @@ from workflow_runs.models import ContentFactoryRun
 
 from . import website_setup_preview as visual
 from .activation import mapping
+from .article_review_feedback import setup_child_workflow
 from .models import VibeMarketingComponentComment
 from .run_review_source import verify_review_ref
 from .run_revision_child_admission import reviewed_update_child_id
@@ -43,14 +44,17 @@ def _candidate(run, site, *, lock=False):
     if operation is None or site.repository_mutations.filter(run_id=child_id).exists():
         raise _changed()
     children = ContentFactoryRun.objects.select_for_update() if lock else ContentFactoryRun.objects
-    child = children.filter(run_id=child_id, organization_id=run.organization_id, github_repo=run.github_repo,
-        workflow=run.workflow, status="failed", current_step="apply_setup_review_feedback").first()
+    child = children.filter(setup_child_workflow(), run_id=child_id, organization_id=run.organization_id,
+        github_repo=run.github_repo, status="failed", current_step="apply_setup_review_feedback").first()
     if child is None:
         raise _changed()
     request = scoped_run_contract(child)
     source = mapping(request.get("setup_review_candidate_v1"))
     branch = mapping(run.result).get("branch_name") or mapping(mapping(run.result).get("article_system_setup")).get("branch_name")
     if (not branch or branch == site.branch
+            or operation.payload.get("workflow") != run.workflow
+            or operation.payload.get("setup_review_candidate_v1") != source
+            or operation.payload.get("run_id") not in (None, "", child_id)
             or connection_contract(request) != connection_contract(contract_for(site))
             or str(request.get("operation_id")) != str(operation.pk)
             or request.get("operation_attempt") != operation.payload.get("attempt")

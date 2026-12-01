@@ -171,6 +171,29 @@ class AbandonedSetupUpdateTests(SimpleTestCase):
         self.assertEqual(self.view.post(self.request, self.run.run_id).data, {"recovery": None, "status": "cleared"})
         self.assertEqual(recover.call_args.kwargs["submitted"], offer)
 
+    def test_batch_status_recognizes_only_an_exact_historically_misclassified_setup_child(self):
+        from django.db.models import Q
+        from . import article_review_feedback as feedback, vibe_marketing_views as views
+
+        batch = {"id": self.candidate.batch, "sourceRunId": self.run.run_id,
+                 "revisionRunId": self.candidate.identity()["child_run_id"], "status": "running"}
+        self.run.organization_id = self.site.organization.pk
+        self.run.github_repo = "fixture/site"
+        manager = self.mock(views.ContentFactoryRun, "objects")
+        manager.filter.return_value.exists.return_value = True
+        self.assertEqual(feedback.setup_batch_state(self.run, batch)["status"], "failed")
+        self.assertEqual(manager.filter.call_args.args, (Q(workflow="article_system_setup") | Q(
+            workflow="direct_generate", status="failed", current_step="apply_setup_review_feedback",
+            run_request__workflow="article_system_setup", result__workflow="article_system_setup",
+        ),))
+        query = manager.filter.call_args.kwargs
+        self.assertEqual(query["run_id"], batch["revisionRunId"])
+        self.assertEqual(query["run_request__source_run_id"], self.run.run_id)
+        self.assertEqual(query["run_request__feedback_batch_id"], batch["id"])
+        self.assertEqual(query["organization_id"], self.run.organization_id)
+        self.assertEqual(feedback.setup_batch_state(self.run, {**batch, "revisionRunId": "unrelated"})["status"], "running")
+        self.assertEqual(manager.filter.call_count, 1)
+
     def test_terminal_recovery_keeps_comment_body_and_rolls_back_to_verified_review(self):
         from contextlib import nullcontext
         from . import website_unapplied_feedback as feedback
