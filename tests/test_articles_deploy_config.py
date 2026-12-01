@@ -155,6 +155,7 @@ class ArticlesDeployConfigTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, (key, result.stderr))
             before = env_file.read_bytes()
             for key, value in (("ARTICLES_FREE_FIRST_ARTICLE_ENABLED", "sensitive"),
+                               ("ARTICLES_TTHUYNH_FIXTURE_NESTED_REVIEW_ENABLED", "sensitive"),
                                ("AUTH_THROTTLE_IP_VERIFY_PER_10M", "0"),
                                ("ARTICLES_WORKSHOP_WINDOWS", '[{"start": "sensitive"}]')):
                 result = upsert(key, value)
@@ -169,6 +170,10 @@ class ArticlesDeployConfigTests(unittest.TestCase):
             self.assertIn("AUTH_THROTTLE_IP_DEVICE_AUTH_PER_10M=7\n", text)
             self.assertIn(f"ARTICLES_WORKSHOP_WINDOWS={WINDOWS}\n", text)
             self.assertIn("MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=true\n", text)
+            fixture_review = "ARTICLES_TTHUYNH_FIXTURE_NESTED_REVIEW_ENABLED"
+            self.assertIn(f"{fixture_review}=true\n", text)
+            self.assertEqual(upsert(fixture_review, "false").returncode, 0)
+            self.assertIn(f"{fixture_review}=false\n", env_file.read_text())
             for key, value in JOURNEY_VALUES.items():
                 self.assertIn(f"{key}={value}\n", text)
             for key in ("CONTENT_FACTORY_DISCOVERY_RECONCILIATION_SINCE", "CONTENT_FACTORY_NIGHTLY_REFRESH_RECONCILIATION_SINCE"):
