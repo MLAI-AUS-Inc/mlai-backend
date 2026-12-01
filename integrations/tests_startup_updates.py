@@ -3145,6 +3145,7 @@ class StartupUpdateWorkflowViewsTest(StartupUpdateApiTestCase):
 
     def test_hydration_candidates_scope_to_run_window_and_top_threads(self):
         now = datetime(2026, 4, 26, 5, 30, tzinfo=dt_timezone.utc)
+        self._set_run_month(now.date().replace(day=1))
         self.message.internal_date = now - timedelta(minutes=20)
         self.message.save(update_fields=["internal_date", "updated_at"])
         self.thread.hydration_status = ArtifactProcessingStatus.PENDING
@@ -3418,6 +3419,7 @@ class StartupUpdateWorkflowViewsTest(StartupUpdateApiTestCase):
 
     def test_extraction_batch_scopes_to_run_window_and_top_threads(self):
         now = datetime(2026, 4, 26, 5, 30, tzinfo=dt_timezone.utc)
+        self._set_run_month(now.date().replace(day=1))
         self.message.internal_date = now - timedelta(minutes=20)
         self.message.save(update_fields=["internal_date", "updated_at"])
         self.thread.latest_message_internal_date = now - timedelta(minutes=20)
