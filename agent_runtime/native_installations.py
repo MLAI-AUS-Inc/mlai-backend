@@ -142,6 +142,19 @@ def catalog(owner, *, relay_url):
         result["apps"].append({"id": shared.APP_ID, "name": "Maek · community", "provider": "MLAI",
             "status": "available" if shared_enabled else "setup_required", "setup_url": None,
             "instructions": "An independent assistant for members in your selected public channel. It can read only the mentioned thread and has no access to your personal Dot, connectors or private memory."})
+    # Discovery alone must never grant enrollment or conversation access.
+    result["apps"].extend({
+        "id": app_id,
+        "name": name,
+        "provider": provider,
+        "status": "coming_soon",
+        "setup_url": None,
+        "instructions": description,
+        "native_connection": {"availability": "unavailable"},
+    } for app_id, name, provider, description in (
+        ("grok-bot", "Grok Bot", "SpaceX", "Your existing Grok bots, each in its own chat."),
+        ("meta-muse", "Muse", "Meta", "Your existing Muse conversation and side chats."),
+    ))
     return result
 
 

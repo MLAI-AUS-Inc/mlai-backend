@@ -122,6 +122,17 @@ Verify the exact ChatGPT account and Dot before activating a binding.
 Installations awaiting migration continue to use the previous transport.
 Neither the pilot routes nor the Matrix binding change the database schema.
 
+## Native agent catalog
+
+The authenticated `GET /api/v1/agent-runtime/apps/` catalog lists Grok Bot
+(`grok-bot`) and Muse (`meta-muse`) with `status: coming_soon`,
+`native_connection.availability: unavailable`, and no setup URL. Display these
+entries without an enrollment action. They confer no channel access and use
+no installation slots. The owner-only conversation route resolves a transport
+by the installation's app ID. The installed Dot adapter is the only route to a
+provider conversation until a Grok Bot or Muse adapter passes the native
+sign-in, message, approval, and reconnect checks.
+
 ## Mentions from multiple owner devices
 
 The mention worker scans every currently verified, unrevoked Chat device

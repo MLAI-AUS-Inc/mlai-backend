@@ -4,12 +4,13 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from django.http import Http404
 from django.test import SimpleTestCase, override_settings
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from agent_runtime import dot_matrix, event_webhooks
-from agent_runtime.native_views import NativeDotConversationView
+from agent_runtime.native_views import NativeConversationView
 
 
 CHANNEL = "9ff24666-30c0-4b13-a245-e0abe72d35ef"
@@ -78,15 +79,37 @@ class DotMatrixTests(SimpleTestCase):
         request = APIRequestFactory().get("/", HTTP_X_MLAI_PUBLIC_KEY="a" * 64)
         owner = SimpleNamespace(is_authenticated=True, is_active=True, pk=1)
         force_authenticate(request, user=owner)
+        lookup.return_value.app_id = "openai-dot"
         room.return_value = self.binding
         messages.return_value = {"messages": []}
-        response = NativeDotConversationView.as_view()(request, installation_id="dot", channel_id=CHANNEL)
+        response = NativeConversationView.as_view()(request, installation_id="dot", channel_id=CHANNEL)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response["Cache-Control"], "no-store")
-        self.assertEqual(lookup.call_args.kwargs, {"pk": "dot", "owner": owner, "app_id": "openai-dot"})
+        self.assertEqual(lookup.call_args.kwargs, {"pk": "dot", "owner": owner, "app_id__in": ("openai-dot",)})
         device.assert_called_once_with(owner, public_key="a" * 64)
         room.assert_called_once_with(lookup.return_value, CHANNEL)
         messages.assert_called_once_with(self.binding)
+
+    @override_settings(AGENT_RUNTIME_ENABLED=True, AGENT_RUNTIME_NATIVE_ENABLED=True)
+    @patch("agent_runtime.native_views.get_object_or_404", side_effect=Http404)
+    @patch("agent_runtime.native_sources.current_device")
+    @patch.object(dot_matrix, "available_room")
+    def test_unavailable_installation_cannot_open_or_send_in_native_conversation(self, room, device, lookup):
+        factory = APIRequestFactory()
+        owner = SimpleNamespace(is_authenticated=True, is_active=True, pk=1)
+        requests = [
+            factory.get("/", HTTP_X_MLAI_PUBLIC_KEY="a" * 64),
+            factory.post("/", {"text": "Hello", "transaction_id": "synthetic-request"}, format="json",
+                         HTTP_X_MLAI_PUBLIC_KEY="a" * 64),
+        ]
+        for request in requests:
+            force_authenticate(request, user=owner)
+            response = NativeConversationView.as_view()(request, installation_id="unavailable", channel_id=CHANNEL)
+            self.assertEqual(response.status_code, 404)
+        self.assertEqual(lookup.call_count, 2)
+        self.assertTrue(all(call.kwargs["app_id__in"] == ("openai-dot",) for call in lookup.call_args_list))
+        device.assert_not_called()
+        room.assert_not_called()
 
     @patch.object(dot_matrix.Binding, "request")
     def test_room_encryption_fails_closed(self, request):
