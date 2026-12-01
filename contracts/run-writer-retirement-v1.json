@@ -6017,6 +6017,57 @@
       "pending_owner": null,
       "reason": "Only a WebsiteConnectionOperation receipt stores the observed provider wait. This call does not write ContentFactoryRun state.",
       "guard": "Read authority locks the selected website, rechecks current founder and exact approved run, then locks the operation from that run's binding."
+    },
+    {
+      "identity": "content_factory/website_unapplied_feedback.py:recover:8922455bec1afb77b0b5f80dbac8f9726031a2da271406e6ab4fbea50262fe29:1",
+      "path": "content_factory/website_unapplied_feedback.py",
+      "function": "recover",
+      "line": 169,
+      "kind": "inferred_run_save",
+      "fields": [
+        "status",
+        "updated_at"
+      ],
+      "statement_sha256": "8922455bec1afb77b0b5f80dbac8f9726031a2da271406e6ab4fbea50262fe29",
+      "duplicate_ordinal": 1,
+      "direct_model_chain": false,
+      "inferred_receivers": [
+        "comment"
+      ],
+      "local_guard_mentioned": false,
+      "function_sha256": "dc9a0e40e4b7cb94de20ed59a14b6f94e5c8ce13af2f69e923d043656b394139",
+      "classification": "owned_backend_command_metadata",
+      "test_refs": [
+        "content_factory/tests_setup_review_receipt_reconciliation.py"
+      ],
+      "reason": "Restore the exact in-scope submitted feedback as a draft after the worker proves the accepted child produced no edits.",
+      "guard": "Owner and connection generation guard, locked parent and current operation, exact child worker receipt, and exact submitted feedback IDs.",
+      "pending_owner": null
+    },
+    {
+      "identity": "content_factory/website_unapplied_feedback.py:recover:8385bf3b7666d4abb992b00e0b22a83a3119c0e6a48b3bf86ae18e51fef36e02:1",
+      "path": "content_factory/website_unapplied_feedback.py",
+      "function": "recover",
+      "line": 174,
+      "kind": "inferred_run_save",
+      "fields": [
+        "updated_at"
+      ],
+      "statement_sha256": "8385bf3b7666d4abb992b00e0b22a83a3119c0e6a48b3bf86ae18e51fef36e02",
+      "duplicate_ordinal": 1,
+      "direct_model_chain": false,
+      "inferred_receivers": [
+        "operation"
+      ],
+      "local_guard_mentioned": false,
+      "function_sha256": "dc9a0e40e4b7cb94de20ed59a14b6f94e5c8ce13af2f69e923d043656b394139",
+      "classification": "owned_backend_command_metadata",
+      "test_refs": [
+        "content_factory/tests_setup_review_receipt_reconciliation.py"
+      ],
+      "reason": "Settle only the reserved workflow operation for the already-failed child. No provider write is dispatched by recovery.",
+      "guard": "Owner and connection generation guard, locked parent and current operation, exact child worker receipt, and exact submitted feedback IDs.",
+      "pending_owner": null
     }
   ],
   "control_contexts": [

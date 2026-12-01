@@ -170,7 +170,7 @@ def recover(run, site, user, *, submitted=None):
         if operation.state == "running":
             operation.state = "failed"
             operation.next_attempt_at = None
-            operation.receipt = {**mapping(operation.receipt), "status": "failed", "reason_code": KIND}
+            operation.receipt = {**mapping(operation.receipt), "status": "failed"}
             operation.save(update_fields=["state", "next_attempt_at", "receipt", "updated_at"])
         result = dict(parent.result or {})
         history = dict(mapping(result.get(HISTORY)))
