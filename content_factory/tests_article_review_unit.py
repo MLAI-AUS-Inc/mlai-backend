@@ -31,6 +31,16 @@ class ArticleReviewTests(SimpleTestCase):
         self.run.result = {'component_feedback_latest_batch': {'status': 'running'}}
         self.assertEqual(check_approval_comments(self.run, {}).status_code, 409)
 
+    @patch('content_factory.article_review_views.views.VibeMarketingComponentComment')
+    def test_terminal_child_keeps_setup_approval_fenced_until_both_services_recover(self, model):
+        model.objects.filter.return_value.order_by.return_value = []
+        self.run.workflow = 'article_system_setup'
+        batch = {'status': 'failed', 'sourceRunId': self.run.run_id, 'revisionRunId': 'failed-child'}
+        self.run.result = {'component_feedback_latest_batch': batch}
+        self.assertEqual(check_approval_comments(self.run, {}).status_code, 409)
+        batch['revisionRunId'] = None
+        self.assertIsNone(check_approval_comments(self.run, {}))
+
     @patch('content_factory.article_review_views.remote_review')
     def test_failed_ownership_never_calls_remote(self, remote):
         view = VibeMarketingArticleReviewView()
