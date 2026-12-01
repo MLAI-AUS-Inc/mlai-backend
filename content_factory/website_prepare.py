@@ -13,7 +13,7 @@ from django.db.models import F, Q
 from django.utils import timezone
 
 from .website_connections import authority_guard, contract_for
-from .website_contract import WebsiteAuthorityError, evidence_digest, connection_contract
+from .website_contract import SetupSourceScanRequired, WebsiteAuthorityError, evidence_digest, connection_contract
 from .website_journey import journey_for_context
 from .website_models import WebsiteConnectionOperation
 from .website_failure_classes import failure_class
@@ -549,8 +549,15 @@ def prepare_failure(op, step, error, *, now=None):
         # B14: no dollar ceiling source is our configuration fault. Staff are
         # alerted at once; the founder sees "working" and is never charged.
         _alert_budget_not_configured(op, now=now)
-    if code in SOURCE_CHANGED_CODES and _repin_to_current_source(op, now=now):
-        pass
+    scan_required = isinstance(error, SetupSourceScanRequired) and step == "setup"
+    if (code in SOURCE_CHANGED_CODES or scan_required) and _repin_to_current_source(op, now=now):
+        if scan_required and op.state == "pending" and op.receipt.get("current_step") == "scan":
+            op.receipt["message"] = "Reading the current website source before preparing your articles page."
+    elif scan_required:
+        # Goal-owned or exhausted re-scans need an explicit action, never another blind setup attempt.
+        op.state, op.next_attempt_at = "needs_user", None
+        op.receipt.update(status="needs_you", message=message,
+                          user_action={"id": "scan", "label": "Scan current website"})
     elif (getattr(error, "user_action", None) and (classification == "needs_user" or page_choice
             or not strict_policy and getattr(error, "result", None) is None)
             and (code not in PERMISSION_CODES or permission_needed)):
@@ -1020,6 +1027,8 @@ def _dispatch_prepare_step(op, context, config, step, *, user, journey=None):
         response = view().post(request)
         body = dict(response.data)
         if response.status_code >= 400:
+            if step == "setup" and body.get("code") == "scan_required" and body.get("next_action") == "scan":
+                raise SetupSourceScanRequired()
             raise WebsiteAuthorityError(body.get("code") or body.get("error_code") or "website_prepare_unavailable",
                 body.get("detail") or "Website preparation could not start.", status=response.status_code,
                 retryable=body.get("retryable", response.status_code >= 500))

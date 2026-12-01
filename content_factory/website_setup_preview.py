@@ -23,17 +23,25 @@ SURFACES = ("directory", "example", "existing_directory")
 VIEWPORTS = ("desktop", "mobile")
 
 
+def _configured_domains():
+    raw = str(getattr(settings, "ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS", "") or "")
+    return {item.strip().lower().rstrip(".") for item in raw.split(",") if item.strip()} if raw.strip() else None
+
+
+def explicitly_enrolled(domain):
+    """A configured canary, independently of the global all-sites capture mode."""
+    return (getattr(settings, "ARTICLES_SETUP_VISUAL_PREVIEW_REQUIRED", False) is True
+            and str(domain or "").strip().lower().rstrip(".") in (_configured_domains() or ()))
+
+
 def required(run):
     from .website_verified_setup_publication import is_recovered
     if _setup_run(run) and is_recovered(run):
         return True
     if getattr(settings, "ARTICLES_SETUP_VISUAL_PREVIEW_REQUIRED", False) is not True or not _setup_run(run):
         return False
-    configured = str(getattr(settings, "ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS", "") or "").strip()
-    if not configured:
-        return True
-    allowed = {item.strip().lower().rstrip(".") for item in configured.split(",") if item.strip()}
-    return str(getattr(run, "domain", "") or "").strip().lower().rstrip(".") in allowed
+    allowed = _configured_domains()
+    return allowed is None or str(getattr(run, "domain", "") or "").strip().lower().rstrip(".") in allowed
 
 
 def _setup_run(run):

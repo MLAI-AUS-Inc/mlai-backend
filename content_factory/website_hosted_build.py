@@ -42,6 +42,38 @@ def current_scan_source(website, *, scan_run_id=None):
     return scan.source_sha if discovery.get("complete") is True and (not observed or observed==scan.source_sha) else None
 
 
+def current_setup_scan_source(website, *, scan_run_id=None):
+    """A partial setup checkpoint can follow complete inventory at the same SHA."""
+    from .website_connections import observed_source_sha
+    from .website_contract import evidence_digest
+    from .website_discovery import discovery_snapshot
+
+    source = current_scan_source(website, scan_run_id=scan_run_id)
+    if source:
+        return source
+    observed = observed_source_sha(website)
+    if not isinstance(observed, str) or not goals.SHA.fullmatch(observed):
+        return None
+    if scan_run_id:
+        from workflow_runs.models import ContentFactoryRun
+        from .website_nested_review import inventory_run_source
+
+        # A caller-supplied scan cannot borrow a different run's evidence.
+        run = ContentFactoryRun.objects.filter(run_id=scan_run_id, organization_id=website.organization_id).first()
+        if inventory_run_source(website, run) != observed:
+            return None
+    rows = website.scan_snapshots.filter(generation=website.generation, source_sha=observed,
+        run_id__startswith="config:").exclude(detector_version="github_head").order_by("-created_at", "-pk")
+    for snapshot in rows[:16]:
+        evidence = goals.mapping(snapshot.evidence)
+        if snapshot.run_id != "config:" + snapshot.fingerprint or evidence_digest(evidence) != snapshot.fingerprint:
+            continue
+        discovery = discovery_snapshot({**goals.mapping(evidence.get("scan_summary")), **evidence})
+        if discovery.get("complete") is True and discovery.get("sourceSha") in (None, "", observed):
+            return observed
+    return None
+
+
 def valid_hosted_build(run, preview, head, website, *, now=None):
     """Require CF's saved nonce/run/builder/commit reference, exact render and sealed digest."""
     now=now or timezone.now()
