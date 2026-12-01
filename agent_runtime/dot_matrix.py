@@ -66,10 +66,24 @@ class Binding:
     def verify_room(self):
         if self.request("GET", "account/whoami").get("user_id") != self.human:
             raise PermissionDenied("The Dot bridge account changed.")
-        members = self.room_request("GET", "joined_members").get("joined")
+        # Invitees may see history or join later. A joined-only inventory omits them.
+        events = self.room_request("GET", "members").get("chunk")
+        if not isinstance(events, list):
+            raise BridgeUnavailable()
+        memberships = {}
+        for event in events:
+            if not isinstance(event, dict) or not isinstance(event.get("content"), dict):
+                raise BridgeUnavailable()
+            member, state = event.get("state_key"), event["content"].get("membership")
+            if (event.get("type") != "m.room.member" or event.get("room_id", self.room) != self.room
+                    or not isinstance(member, str) or not member.startswith("@") or member in memberships
+                    or state not in ("join", "invite", "leave", "ban", "knock")):
+                raise BridgeUnavailable()
+            memberships[member] = state
         people = {self.human, self.dot}
-        if (not isinstance(members, dict) or not people.issubset(members)
-                or not set(members).issubset(people.union(self.service_users))):
+        audience = {member for member, state in memberships.items() if state in {"join", "invite"}}
+        if (any(memberships.get(person) != "join" for person in people)
+                or not audience.issubset(people.union(self.service_users))):
             raise PermissionDenied("The Dot bridge room is no longer one-to-one.")
         rules = self.room_request("GET", "state/m.room.join_rules")
         history = self.room_request("GET", "state/m.room.history_visibility")
@@ -99,11 +113,11 @@ class Binding:
         return {"event_id": event_id}
 
 
-def configured_binding(installation):
-    """Read a provisioned binding. A Matrix access token never enters a Chat client."""
+def provisioned_binding(installation):
+    """Read operator-owned room configuration, which may still need owner linking."""
     filename = settings.AGENT_RUNTIME_DOT_MATRIX_BINDINGS_FILE
     if not filename or installation.app_id != "openai-dot":
-        return None
+        return None, None
     origin = settings.AGENT_RUNTIME_DOT_MATRIX_ORIGIN.rstrip("/")
     parsed = urlsplit(origin)
     if (parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
@@ -114,7 +128,7 @@ def configured_binding(installation):
             values = json.loads(config.read(256 * 1024 + 1))
         entry = values.get(str(installation.pk)) if isinstance(values, dict) else None
         if entry is None:
-            return None
+            return None, None
         if str(entry["owner_id"]) != str(installation.owner_id):
             raise ValueError("Owner mismatch")
         channel, room, human, dot, token = (entry[key] for key in ("channel", "room", "human", "dot", "token"))
@@ -135,9 +149,30 @@ def configured_binding(installation):
                     any(character.isspace() for character in service) or service in {human, dot}
                     for service in services) or len(services) != len(set(services))):
             raise ValueError("Invalid bridge service identities")
-        return Binding(origin, channel, room, human, dot, since_ms, token, tuple(sorted(services)), retire)
+        nonce = entry.get("link_state_sha256")
+        if "link_state_sha256" in entry:
+            if not isinstance(nonce, str) or not re.fullmatch("[0-9a-f]{64}", nonce):
+                raise ValueError("Invalid link proof")
+            if any(str(other) != str(installation.pk) and isinstance(row, dict)
+                    and (row.get("room") == room or row.get("channel") == channel)
+                    for other, row in values.items()):
+                raise ValueError("This room is already assigned to another installation")
+        return Binding(origin, channel, room, human, dot, since_ms, token, tuple(sorted(services)), retire), nonce
     except (KeyError, TypeError, ValueError, OSError):
         raise BridgeUnavailable() from None
+
+
+def configured_binding(installation):
+    """Broker-created bindings become usable only after this exact handoff completed."""
+    from . import dot_link
+    binding, nonce = provisioned_binding(installation)
+    if binding is None:
+        return None
+    if nonce is None:
+        return None if dot_link.pilot(installation) else binding
+    if dot_link.confirmed(installation, binding, nonce):
+        return binding
+    return None
 
 
 def available_room(installation, channel):
@@ -146,6 +181,8 @@ def available_room(installation, channel):
     binding = configured_binding(installation)
     if binding is None or binding.channel != str(channel):
         raise NotFound("No Dot connection exists for this DM.")
+    from . import dot_link
+    dot_link.current(installation)
     binding.verify_room()
     return binding
 

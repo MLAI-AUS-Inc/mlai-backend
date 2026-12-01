@@ -1,0 +1,71 @@
+"""In-product owner linking and the separately authenticated Dot broker boundary."""
+
+from django.http import HttpResponseRedirect
+from django.shortcuts import get_object_or_404
+from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.response import Response
+
+from . import dot_link, dot_matrix, native_sources
+from .authentication import require_service_key
+from .models import AgentInstallation
+from .native_views import NativeOwnerView, native_crypto_public_key
+from .views import RuntimeView
+
+
+def installation(installation_id, **scope):
+    return get_object_or_404(AgentInstallation.objects.select_related("owner", "owner_device"), pk=installation_id,
+        app_id="openai-dot", is_active=True, state="active", **scope)
+
+
+class OwnerDotLinkView(NativeOwnerView):
+    def owner_installation(self, request, installation_id):
+        native_sources.require_native()
+        row = installation(installation_id, owner=request.user)
+        key = request.headers.get("X-MLAI-Public-Key", "")
+        if not native_crypto_public_key(key):
+            raise PermissionDenied("Use a verified MLAI Chat device.")
+        native_sources.current_device(request.user, public_key=key)
+        return row
+
+    def get(self, request, installation_id):
+        row = self.owner_installation(request, installation_id)
+        dot_link.current(row)
+        binding = dot_matrix.configured_binding(row)
+        if binding is not None:
+            binding.verify_room()
+        return Response({"linked": binding is not None})
+
+    def post(self, request, installation_id):
+        row = self.owner_installation(request, installation_id)
+        if not isinstance(request.data, dict) or set(request.data) != {"authorize_bridge"} or request.data["authorize_bridge"] is not True:
+            raise ValidationError("Approve connecting this Dot first.")
+        if not row.owner_device_id or row.owner_device.public_key != request.headers["X-MLAI-Public-Key"]:
+            raise PermissionDenied("Start sign-in with the device that enrolled this Dot.")
+        return Response(dot_link.start(row), status=201)
+
+
+class DotAuthorizeView(RuntimeView):
+    authentication_classes = ()
+    permission_classes = ()
+
+    def get(self, request, installation_id):
+        if set(request.query_params) != {"state"} or len(request.query_params.getlist("state")) != 1:
+            raise ValidationError("Invalid Dot sign-in.")
+        # Reject malformed state before looking up a concrete account.
+        state = request.query_params["state"]
+        dot_link.digest(state)
+        row = installation(installation_id)
+        return HttpResponseRedirect(dot_link.redirect_url(row, state))
+
+
+class DotBrokerView(RuntimeView):
+    authentication_classes = ()
+    permission_classes = ()
+    operation = None
+
+    def post(self, request, installation_id):
+        require_service_key(request, setting="AGENT_RUNTIME_DOT_LINK_SERVICE_KEY")
+        native_sources.require_native()
+        if len(request.body) > 2048:
+            raise ValidationError("Request is too large.")
+        return Response(self.operation(installation(installation_id), request.data))

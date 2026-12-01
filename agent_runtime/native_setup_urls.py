@@ -1,6 +1,6 @@
 """Human setup and private classification only; providers use /mcp/mlai."""
 from django.urls import path
-from . import native_views, views
+from . import dot_link, dot_link_views, native_views, views
 
 urlpatterns = [
     path("apps/", native_views.NativeAppsView.as_view()),
@@ -12,6 +12,12 @@ urlpatterns = [
     path("installations/<uuid:installation_id>/revoke/", views.RevokeInstallationView.as_view()),
     path("installations/<uuid:installation_id>/picture/", native_views.NativeInstallationPictureView.as_view()),
     path("installations/<uuid:installation_id>/renew/", native_views.NativeInstallationRenewView.as_view()),
+    path("installations/<uuid:installation_id>/link/", dot_link_views.OwnerDotLinkView.as_view()),
+    path("installations/<uuid:installation_id>/link/authorize/", dot_link_views.DotAuthorizeView.as_view(),
+         name="native-dot-link-authorize"),
+    path("internal/dot-link/<uuid:installation_id>/readiness/",
+         dot_link_views.DotBrokerView.as_view(operation=dot_link.publish_readiness)),
+    path("internal/dot-link/<uuid:installation_id>/complete/", dot_link_views.DotBrokerView.as_view(operation=dot_link.complete)),
     path("admin/installations/", native_views.NativeAdminInstallationsView.as_view()),
     path("admin/installations/<uuid:installation_id>/activity/", native_views.NativeAdminActivityView.as_view()),
     path("admin/installations/<uuid:installation_id>/<str:action>/", native_views.NativeAdminInstallationActionView.as_view()),

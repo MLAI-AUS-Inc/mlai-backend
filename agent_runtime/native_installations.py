@@ -702,7 +702,7 @@ def sources_available(owner, resource, public_key):
 
 
 def installation_payload(installation, *, now=None):
-    from . import dot_matrix
+    from . import dot_link, dot_matrix
     matrix_binding = None
     if installation.state in {"active", "paused"} and installation.is_active:
         try:
@@ -780,6 +780,11 @@ def installation_payload(installation, *, now=None):
         status = "lapsed"
     if renewal["renewable"]:
         diagnostics["delivery"]["needs"] = diagnostics["delivery"].get("needs") or "renew"
+    native_fields = ({"native_dm_channel_id": matrix_binding.channel} if matrix_binding
+                     else dot_link.link_fields(installation, grant, now=now))
+    setup = ({"setup_url": None, "instructions": ""} if native_fields else
+             {"setup_url": setup_url(), "instructions": SETUP_INSTRUCTIONS, "setup_prompt": setup_prompt(),
+              "wake_prompt": WAKE_PROMPT, "schedule_prompt": SCHEDULE_PROMPT})
     if matrix_binding and installation.state == "active":
         status = "ready"
     return {"installation_id": str(installation.pk), "app_id": installation.app_id, "name": installation.name,
@@ -793,10 +798,9 @@ def installation_payload(installation, *, now=None):
         "enrollment_id": str(enrollment.pk) if enrollment and enrollment.expires_at > now else None,
         "resource": enrollment.resource if enrollment else (grant.resources[0] if grant and grant.resources else None),
         "error_code": installation.native_cursor.get("error_code", ""),
-        "setup_url": setup_url(), "instructions": SETUP_INSTRUCTIONS, "setup_prompt": setup_prompt(),
-        "wake_prompt": WAKE_PROMPT, "schedule_prompt": SCHEDULE_PROMPT,
+        **setup,
         "picture": current_picture(installation),
-        **({"native_dm_channel_id": matrix_binding.channel} if matrix_binding else {}),
+        **native_fields,
         **diagnostics,
         **personal_capability}
 

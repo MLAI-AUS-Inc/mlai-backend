@@ -488,6 +488,12 @@ CACHES = _build_cache_settings(
     redis_available=_REDIS_CACHE_AVAILABLE,
     is_production=IS_PRODUCTION_ENV,
 )
+# Broker availability is ephemeral. Bound this lookup independently from other
+# Redis workloads so an outage cannot stall an owner's Apps & agents screen.
+CACHES["dot_link"] = {**CACHES["default"], "KEY_PREFIX": "mlai_dot_link"}
+if CACHES["dot_link"]["BACKEND"].endswith(".RedisCache"):
+    CACHES["dot_link"]["OPTIONS"] = {"socket_connect_timeout": 1, "socket_timeout": 1, "retry_on_timeout": False}
+
 
 
 def _configure_sqlite_connection(sender, connection, **kwargs):
@@ -2693,6 +2699,11 @@ AGENT_RUNTIME_NATIVE_PERSONAL_LIMIT = int(os.getenv("AGENT_RUNTIME_NATIVE_PERSON
 AGENT_RUNTIME_DOT_SETUP_URL = os.getenv("AGENT_RUNTIME_DOT_SETUP_URL", "")
 AGENT_RUNTIME_DOT_MATRIX_ORIGIN = os.getenv("AGENT_RUNTIME_DOT_MATRIX_ORIGIN", "")
 AGENT_RUNTIME_DOT_MATRIX_BINDINGS_FILE = os.getenv("AGENT_RUNTIME_DOT_MATRIX_BINDINGS_FILE", "")
+AGENT_RUNTIME_DOT_LINK_INSTALLATIONS = frozenset(filter(None, (
+    item.strip() for item in os.getenv("AGENT_RUNTIME_DOT_LINK_INSTALLATIONS", "").split(",")
+)))
+AGENT_RUNTIME_DOT_LINK_BROKER_URL = os.getenv("AGENT_RUNTIME_DOT_LINK_BROKER_URL", "")
+AGENT_RUNTIME_DOT_LINK_SERVICE_KEY = os.getenv("AGENT_RUNTIME_DOT_LINK_SERVICE_KEY", "")
 AGENT_RUNTIME_DOT_MATRIX_CA_FILE = os.getenv("AGENT_RUNTIME_DOT_MATRIX_CA_FILE", "")
 
 # Future Maek rollout controls: defaults preserve the current pilot.

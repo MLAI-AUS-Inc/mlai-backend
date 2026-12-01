@@ -24,6 +24,11 @@ def event(event_id, sender=DOT, kind="m.room.message", content=None, at=2500):
             "origin_server_ts": at, "content": content or {"msgtype": "m.text", "body": "Ready."}}
 
 
+def members(*joined, invited=()):
+    return {"chunk": [{"type": "m.room.member", "state_key": user, "content": {"membership": membership}}
+                      for membership, users in (("join", joined), ("invite", invited)) for user in users]}
+
+
 def poll():
     return event("$poll", kind=dot_matrix.POLL_START, content={dot_matrix.POLL_START: {
         "max_selections": 1, "question": {dot_matrix.TEXT: "Search Gmail?"},
@@ -54,7 +59,14 @@ class DotMatrixTests(SimpleTestCase):
 
     @patch.object(dot_matrix.Binding, "request")
     def test_wrong_room_members_deny_before_message_request(self, request):
-        request.side_effect = [{"user_id": HUMAN}, {"joined": {DOT: {}, HUMAN: {}, "@guest:matrix.invalid": {}}}]
+        request.side_effect = [{"user_id": HUMAN}, members(DOT, HUMAN, "@guest:matrix.invalid")]
+        with self.assertRaises(PermissionDenied):
+            self.binding.verify_room()
+        self.assertEqual(request.call_count, 2)
+
+    @patch.object(dot_matrix.Binding, "request")
+    def test_pending_guest_invitation_is_not_an_owner_only_room(self, request):
+        request.side_effect = [{"user_id": HUMAN}, members(DOT, HUMAN, invited=("@guest:matrix.invalid",))]
         with self.assertRaises(PermissionDenied):
             self.binding.verify_room()
         self.assertEqual(request.call_count, 2)
@@ -64,7 +76,7 @@ class DotMatrixTests(SimpleTestCase):
         bot = "@chatgptdotsbot:matrix.invalid"
         binding = dot_matrix.Binding(self.binding.origin, CHANNEL, ROOM, HUMAN, DOT, 2000,
                                      "synthetic-token", (bot,))
-        request.side_effect = [{"user_id": HUMAN}, {"joined": {DOT: {}, HUMAN: {}, bot: {}}},
+        request.side_effect = [{"user_id": HUMAN}, members(DOT, HUMAN, bot),
                                {"join_rule": "invite"}, {"history_visibility": "shared"}, None]
         binding.verify_room()
         self.assertFalse(binding.accepts(event("$service", bot)))
@@ -113,7 +125,7 @@ class DotMatrixTests(SimpleTestCase):
 
     @patch.object(dot_matrix.Binding, "request")
     def test_room_encryption_fails_closed(self, request):
-        request.side_effect = [{"user_id": HUMAN}, {"joined": {DOT: {}, HUMAN: {}}},
+        request.side_effect = [{"user_id": HUMAN}, members(DOT, HUMAN),
             {"join_rule": "invite"}, {"history_visibility": "invited"}, {"algorithm": "m.megolm.v1.aes-sha2"}]
         with self.assertRaises(dot_matrix.BridgeUnavailable):
             self.binding.verify_room()
