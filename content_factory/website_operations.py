@@ -493,7 +493,11 @@ def operation_summary(op):
         receipt.pop("setup_authorization_incident_v1")
     if op.action == "prepare":
         from .website_goal_audit import public_receipt
+        from .website_verifier_recovery import RECEIPT
+        receipt.pop(RECEIPT, None)
         receipt = public_receipt(op, receipt)
+    if op.action == "workflow" and "verification_failure" in (receipt or {}):
+        receipt = {key: value for key, value in receipt.items() if key != "verification_failure"}
     next_attempt = getattr(op, "next_attempt_at", None)
     if op.action == "prepare" and state not in {"pending", "running"}:
         next_attempt = None
