@@ -179,6 +179,17 @@ def _fingerprint(payload):
 
 
 
+def _review_update_comment(run, comment):
+    """Match the comment representation used in an update's immutable request digest."""
+    if run.workflow == "article_system_setup":
+        data = views._article_system_remote_comment_payload(comment)
+    else:
+        data = views._remote_comment_payload(comment, run=run)
+    data.setdefault("component_id", comment.component_id)
+    data.setdefault("component_type", comment.component_type)
+    return data
+
+
 def _claim_comments(run, payload):
     """Freeze only this run's selected comments while a stable batch is submitted."""
     ids = payload["commentIds"]
@@ -430,14 +441,7 @@ def apply_article_review_update(*, user, context, run, data):
     remote_payload = {**payload, "source_run_id": run.run_id,
                       "feedback_batch_id": payload["operationId"],
                       "request_source": "founder_tools_review_update"}
-    convert = views._article_system_remote_comment_payload if run.workflow == "article_system_setup" else views._remote_comment_payload
-    remote_payload["comments"] = [convert(comment) if run.workflow == "article_system_setup"
-                                  else convert(comment, run=run) for comment in comments]
-    # Setup's older comment payload lacks component identity; retain it for
-    # matching comment targets to text changes in the combined worker update.
-    for remote, comment in zip(remote_payload["comments"], comments):
-        remote.setdefault("component_id", comment.component_id)
-        remote.setdefault("component_type", comment.component_type)
+    remote_payload["comments"] = [_review_update_comment(run, comment) for comment in comments]
     remote_payload["comments"].extend({
         "comment_id": f"{payload['operationId']}-restore-{index}", "component_id": "article",
         "component_type": "article_body", "component_label": "Removed sentence",

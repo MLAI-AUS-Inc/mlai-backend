@@ -65,6 +65,7 @@ MARKETING_VIEWS = frozenset(
         "VibeMarketingRunLivePreviewProxyView",
         "VibeMarketingRunLivePreviewResourceView",
         "VibeMarketingRunLivePreviewView",
+        "WebsiteAbandonedUpdateView",
         "WebsiteSetupPreviewAssetView",
         "WebsiteSetupPreviewRecoveryView",
         "VibeMarketingRunView",

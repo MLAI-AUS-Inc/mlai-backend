@@ -134,3 +134,212 @@ class SetupReviewReceiptTests(SimpleTestCase):
             self.assertEqual(reconciliation._lookup_setup_review_child(self.operation, None), ("started", {"run_id": self.child_id}))
             key.return_value = "started", {"run_id": "different-child"}
             self.assertEqual(reconciliation._lookup_setup_review_child(self.operation, None)[0], "unknown")
+
+
+class AbandonedSetupUpdateTests(SimpleTestCase):
+    def setUp(self):
+        from . import website_abandoned_update as abandoned
+        self.module = abandoned
+        self.candidate = abandoned.Candidate(str(uuid4()), str(uuid4()), str(uuid4()), {
+            "candidate_sha": "b" * 40, "candidate_branch": "review/site", "visual_revision": "visual",
+            "draft_revision": "draft", "default_sha": "a" * 40}, "d" * 64)
+        self.proof = {**self.candidate.identity(), "status": "verified_no_child", "claim_attempt": 1,
+                      "claimed_at": "2026-11-30T16:01:02.000Z"}
+        self.run = SimpleNamespace(pk=3, run_id=self.candidate.source_run_id, workflow="article_system_setup")
+        self.user = SimpleNamespace(pk=5, is_active=True)
+        self.site = SimpleNamespace(pk=uuid4(), generation=1, authorized_by_id=5, organization=SimpleNamespace(pk=9))
+        self.request = SimpleNamespace(user=self.user, data=self.candidate.public())
+        self.view = abandoned.WebsiteAbandonedUpdateView()
+
+    def mock(self, owner, name, **kwargs):
+        item = patch.object(owner, name, **kwargs)
+        self.addCleanup(item.stop)
+        return item.start()
+
+    def test_worker_proof_and_close_reject_moved_identity_or_unverifiable_claim(self):
+        from . import vibe_marketing_views as views
+        m = self.module
+        self.mock(views, "_content_factory_remote_config", return_value={"enabled": True, "base_url": "https://fixture.test"})
+        self.mock(views, "_content_factory_headers", return_value={})
+        response = Mock(status_code=200)
+        call = self.mock(m.http_client, "request", return_value=response)
+        response.json.return_value = self.proof
+        proof = m._proof(self.candidate)
+        self.assertEqual(call.call_args.args[0], "GET")
+        self.assertEqual(call.call_args.kwargs["params"], {"batch_id": self.candidate.batch})
+        with self.assertRaises(m.WebsiteAuthorityError):
+            m._proof(self.candidate, close=proof)
+        response.json.return_value = {**self.proof, "status": "closed_no_effects"}
+        self.assertEqual(m._proof(self.candidate, close=proof), proof)
+        self.assertEqual(call.call_args.kwargs["json"], proof)
+        self.assertEqual(m._proof(self.candidate), proof)
+        with self.assertRaises(m.WebsiteAuthorityError):
+            m._proof(self.candidate, close={**proof, "claimed_at": "2026-11-30T16:00:59Z"})
+        for field, value in {"status": "running", "original_run_id": str(uuid4()), "batch_id": str(uuid4()),
+                "child_run_id": "different", "client_request_id": "other", "visual_revision": "moved",
+                "draft_revision": "other", "default_sha": "d"*40, "candidate_sha": "e"*40,
+                "claim_attempt": True, "claimed_at": "invalid"}.items():
+            with self.subTest(field=field), self.assertRaises(m.WebsiteAuthorityError):
+                response.json.return_value = {**self.proof, field: value}
+                m._proof(self.candidate)
+        response.status_code = 404
+        with self.assertRaises(m.WebsiteAuthorityError) as exc:
+            m._proof(self.candidate)
+        self.assertEqual(exc.exception.status, 503)
+
+    def test_advertising_is_read_only_and_submit_closes_before_local_cancel(self):
+        m = self.module
+        self.mock(m, "_resolve_run", return_value=(SimpleNamespace(organization=self.site.organization), self.run, None))
+        self.mock(m.visual, "bound_site", return_value=(self.site, {}))
+        self.mock(m, "user_may_use_organization", return_value=True)
+        self.mock(m, "_has_reservation", return_value=True)
+        recorded = self.mock(m, "_recorded", return_value=False)
+        self.mock(m, "_candidate", return_value=self.candidate)
+        self.mock(m, "verify_repository_head")
+        self.mock(m, "verify_review_ref")
+        closed = {}
+        steps = []
+
+        def verify(candidate, *, close=None):
+            steps.append("inspect" if close is None else "close")
+            return closed
+
+        self.mock(m, "_proof", side_effect=verify)
+        retire = self.mock(m, "_retire", side_effect=lambda *args: steps.append("cancel"))
+        self.assertEqual(self.view.get(self.request, self.run.run_id).data["recovery"], self.candidate.public())
+        self.assertEqual(steps, ["inspect"])
+        self.request.data["previewRevision"] = "obsolete"
+        self.assertEqual(self.view.post(self.request, self.run.run_id).status_code, 409)
+        self.assertEqual(steps, ["inspect"])
+        self.request.data = self.candidate.public()
+        self.assertEqual(self.view.post(self.request, self.run.run_id).data, {"recovery": None, "status": "cleared"})
+        self.assertEqual(steps, ["inspect", "inspect", "close", "cancel"])
+        recorded.return_value = True
+        self.assertEqual(self.view.post(self.request, self.run.run_id).data["status"], "cleared")
+        self.assertEqual(retire.call_count, 1)
+        self.user.pk = 6
+        self.assertEqual(self.view.post(self.request, self.run.run_id).status_code, 403)
+        self.assertEqual(len(steps), 4)
+
+    def test_digest_changes_after_comment_or_anchor_edit_and_refuses_claimed_comment(self):
+        m = self.module
+        self.run.domain = "fixture.test"
+        self.run.github_repo = "fixture/site"
+        self.mock(m, "scoped_run_contract", return_value={"website_connection_id": str(self.site.pk),
+            "connection_generation": 1, "repository_id": 8})
+        rows = self.mock(m.VibeMarketingComponentComment.objects, "filter")
+        comment = SimpleNamespace(id=uuid4(), status="draft", batch_id="", component_id="heading",
+            component_type="text", body="Change the title", anchor={}, selector="h1", context={})
+        rows.return_value.order_by.return_value = [comment]
+        digest = m._draft_digest(self.run, self.candidate.source, lock=False)
+        self.assertIsNotNone(digest)
+        comment.body = "Change the subtitle"
+        self.assertNotEqual(m._draft_digest(self.run, self.candidate.source, lock=False), digest)
+        comment.body, comment.anchor = "Change the title", {"selector": "h2"}
+        self.assertNotEqual(m._draft_digest(self.run, self.candidate.source, lock=False), digest)
+        comment.status = "submitted"
+        self.assertIsNone(m._draft_digest(self.run, self.candidate.source, lock=False))
+
+    def test_locked_recheck_refuses_draft_change_after_worker_closure(self):
+        m = self.module
+        self.mock(m, "contract_for", return_value={})
+        self.mock(m, "authority_guard", return_value=nullcontext(self.site))
+        self.mock(m, "_require_owner")
+        self.mock(m, "_recorded", return_value=False)
+        self.mock(m.OrganizationContentConfig.objects, "get")
+        self.site.operations = Mock()
+        self.mock(m.ContentFactoryRun.objects, "select_for_update")
+        self.mock(m, "_candidate", return_value=None)
+        cancel = self.mock(m, "cancel_operation")
+        with self.assertRaises(m.WebsiteAuthorityError):
+            m._retire(self.site, self.run, self.user, self.candidate, self.proof)
+        cancel.assert_not_called()
+
+    def test_legacy_candidate_requires_exact_attempt_preview_quiescent_worker_and_draft(self):
+        m = self.module
+        c = self.candidate
+        site, run = self.site, self.run
+        site.repository_id, site.installation_id, site.configuration_version = 9, 10, 3
+        site.branch, site.app_root, site.blockers = "main", "site", []
+        site.operations = Mock()
+        op = SimpleNamespace(pk=c.operation_id)
+        site.operations.filter.return_value.first.return_value = op
+        run.result = {"branch_name": c.source["candidate_branch"], "component_feedback_latest_batch": {
+            "id": c.batch, "sourceRunId": run.run_id, "revisionRunId": None, "status": "failed"}}
+        op.payload = {"attempt": 1, "workflow": run.workflow, "branch": "main", "app_root": "site", "installation_id": 10,
+            "repository_id": 9, "original_connection_generation": 1, "configuration_revision": 3, "deletion_epoch": 0,
+            "client_request_id": "review-" + c.batch, "review_update_operation_id": c.batch, "source_run_id": run.run_id,
+            "expected_source_sha": c.source["default_sha"], "setup_review_candidate_v1": c.source,
+            "request_digest": c.draft_digest}
+        op.receipt = {"status": "dispatch_reconciliation_pending", "dispatch_outcome": "unknown", "remote_outcome_unknown": True}
+        preview = {"kind": "exact", "source_sha": c.source["default_sha"], "candidate_sha": c.source["candidate_sha"],
+            "revision": c.source["visual_revision"]}
+        self.mock(m.visual, "recoverable", return_value=True)
+        self.mock(m.visual, "visual_for", return_value=(preview, site))
+        self.mock(m.visual, "has_editor_assets", return_value=True)
+        self.mock(m, "owner_receipt", return_value=None)
+        self.mock(m, "scoped_run_contract", return_value={"expected_source_sha": c.source["default_sha"], "operation_id": str(uuid4())})
+        digest = self.mock(m, "_draft_digest", return_value=c.draft_digest)
+        effects = self.mock(m, "_has_local_effects", return_value=False)
+        self.assertEqual(m._candidate(run, site), c)
+        site.operations.filter.assert_called_with(action="workflow", state="running", generation=1,
+            idempotency_key=f"{site.pk}:workflow:review-{c.batch}")
+        for fields, change in ((op.payload, {"attempt": 2}), (op.payload, {"app_root": "other"}),
+                (op.payload, {"repository_id": 1}), (op.payload, {"run_id": "existing-child"}),
+                (op.payload, {"configuration_revision": 4}), (op.receipt, {"dispatch_outcome": "started"}),
+                (preview, {"revision": "different"}), (run.result, {"branch_name": "other"}),
+                (run.result, {"article_system_setup": {"draft_pr_url": "https://fixture.test/pull/1"}}),
+                (run.result, {"article_review_updates": {c.batch: {"status": "accepted"}}})):
+            with self.subTest(change=change), patch.dict(fields, change):
+                self.assertIsNone(m._candidate(run, site))
+        effects.return_value = True
+        self.assertIsNone(m._candidate(run, site))
+        effects.return_value, digest.return_value = False, "changed"
+        self.assertIsNone(m._candidate(run, site))
+
+    def test_only_an_empty_cancellation_can_record_receipt(self):
+        m = self.module
+        c = self.candidate
+        self.mock(m, "contract_for", return_value={})
+        self.mock(m, "authority_guard", return_value=nullcontext(self.site))
+        self.mock(m, "_require_owner")
+        self.mock(m, "_recorded", return_value=False)
+        self.mock(m.OrganizationContentConfig.objects, "get")
+        self.site.operations, self.site.blockers = Mock(), []
+        self.mock(m.ContentFactoryRun.objects, "select_for_update").return_value.get.return_value = self.run
+        self.mock(m, "_candidate", return_value=c)
+        followup = SimpleNamespace(payload={"cancel_run_ids": [], "stop_preview_run_ids": [],
+            "cancelled_child_operation_ids": [], "cancelled_operation_id": c.operation_id},
+            receipt={"remote_effects": []}, save=Mock())
+        cancel = self.mock(m, "cancel_operation", return_value=followup)
+        with patch.dict(followup.payload, {"cancel_run_ids": [self.run.run_id]}), self.assertRaises(m.WebsiteAuthorityError):
+            m._retire(self.site, self.run, self.user, c, self.proof)
+        followup.save.assert_not_called()
+        m._retire(self.site, self.run, self.user, c, self.proof)
+        self.assertEqual(cancel.call_args.kwargs["data"]["operation_id"], c.operation_id)
+        followup.save.assert_called_once_with(update_fields=["payload"])
+        audit = followup.payload[m.AUDIT_KEY]
+        self.assertEqual((audit["run_id"], audit["draft_digest"], audit["review"]), (self.run.run_id, c.draft_digest, c.public()))
+
+    def test_chat_owner_facade_resolves_both_url_forms(self):
+        from django.urls import resolve
+
+        for slash in ("", "/"):
+            route = resolve(f"/api/v1/my-startup/vibe-marketing/runs/{self.run.run_id}/setup-preview/abandoned-update{slash}")
+            self.assertTrue(issubclass(route.func.view_class, self.module.WebsiteAbandonedUpdateView))
+            self.assertTrue(route.url_name.startswith("my-startup-"))
+
+    def test_unreserved_failure_is_retryable_but_unproven_reservation_blocks(self):
+        m = self.module
+        self.mock(m, "_resolve_run", return_value=(SimpleNamespace(organization=self.site.organization), self.run, None))
+        present = self.mock(m, "_has_reservation", return_value=False)
+        self.mock(m.visual, "bound_site", return_value=(self.site, {}))
+        self.mock(m, "user_may_use_organization", return_value=True)
+        self.mock(m, "_candidate", return_value=None)
+        self.user.pk = self.site.authorized_by_id + 1
+        reply = self.view.get(self.request, self.run.run_id)
+        self.assertEqual((reply.status_code, reply.data), (200, {"recovery": None}))
+        present.return_value = True
+        self.assertEqual(self.view.get(self.request, self.run.run_id).status_code, 403)
+        self.user.pk = self.site.authorized_by_id
+        self.assertEqual(self.view.get(self.request, self.run.run_id).status_code, 409)

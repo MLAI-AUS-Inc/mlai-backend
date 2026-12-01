@@ -29,6 +29,8 @@ from startup_updates.services import (
     DEFAULT_BACKFILL_MONTHS,
     SUPERSEDED_GMAIL_CONNECTION_ERROR,
     create_startup_update_run,
+    default_startup_update_target_month,
+    founder_timezone_name,
     resolve_or_create_profile,
     upsert_monthly_update_draft,
 )
@@ -128,7 +130,7 @@ class VibeRaisingApiTests(TestCase):
     def _create_active_gmail_run_with_slack_selection(self):
         _profile, company = self._create_founder_company()
         google_connection = self._create_google_connection()
-        organization, _profile = resolve_or_create_profile(domain="acme.com")
+        organization, startup_profile = resolve_or_create_profile(domain="acme.com")
         # Establish the tenant owner as real onboarding does. A pre-existing
         # organisation with no company owner is intentionally not claimable.
         company.organization = organization
@@ -157,13 +159,14 @@ class VibeRaisingApiTests(TestCase):
         )
         draft = MonthlyUpdateDraft.objects.create(
             organization=organization,
-            month=timezone.localdate().replace(day=1),
+            month=default_startup_update_target_month(timezone_name=founder_timezone_name(startup_profile)),
         )
         run = create_startup_update_run(
             organization=organization,
             binding=binding,
             input_sources=["gmail"],
             update_draft=draft,
+            target_month=draft.month,
         )
         run.steps.update(
             status=ContentFactoryStepStatus.COMPLETED,
