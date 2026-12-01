@@ -2,7 +2,9 @@ import os
 from uuid import uuid4
 
 from django.db import IntegrityError
+from django.db.models import Q
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from rest_framework import permissions, status
 from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle
@@ -463,7 +465,7 @@ class GenericHackathonSubmissionListCreateView(APIView):
             .prefetch_related('team__members')
         )
         return Response(
-            GenericHackathonSubmissionSerializer(submissions, many=True).data,
+            GenericHackathonSubmissionSerializer(submissions, many=True, context={'request': request}).data,
             status=status.HTTP_200_OK,
         )
 
@@ -509,7 +511,7 @@ class GenericHackathonSubmissionListCreateView(APIView):
         )
 
         return Response(
-            GenericHackathonSubmissionSerializer(submission).data,
+            GenericHackathonSubmissionSerializer(submission, context={'request': request}).data,
             status=status.HTTP_201_CREATED,
         )
 
@@ -528,7 +530,7 @@ class GenericHackathonSubmissionDetailView(APIView):
             hackathon=hackathon,
             team=team,
         )
-        return Response(GenericHackathonSubmissionSerializer(submission).data, status=status.HTTP_200_OK)
+        return Response(GenericHackathonSubmissionSerializer(submission, context={'request': request}).data, status=status.HTTP_200_OK)
 
 
 class GenericHackathonAnnouncementListView(APIView):
@@ -616,12 +618,43 @@ class GenericHackathonAnnouncementListView(APIView):
         )
 
 
+def release_resources_now(queryset):
+    """Release sealed resources immediately. Already-released ones keep their time."""
+    now = timezone.now()
+    return queryset.filter(release_at__gt=now).update(release_at=now)
+
+
+class GenericHackathonResourceReleaseView(APIView):
+    """Organisers release sealed briefs early from the website (staff only)."""
+
+    permission_classes = [permissions.IsAdminUser]
+
+    def post(self, request, slug):
+        hackathon = _get_hackathon(slug)
+        resources = GenericHackathonResource.objects.filter(hackathon=hackathon)
+        ids = request.data.get('ids')
+        if request.data.get('all') is not True:
+            if not isinstance(ids, list) or not ids or not all(isinstance(i, int) for i in ids):
+                return Response(
+                    {'error': 'Send "ids" (a list of resource ids) or "all": true.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            resources = resources.filter(id__in=ids)
+        released = release_resources_now(resources)
+        return Response({'released': released}, status=status.HTTP_200_OK)
+
+
 class GenericHackathonResourceListView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request, slug):
         hackathon = _get_hackathon(slug)
         resources = GenericHackathonResource.objects.filter(hackathon=hackathon)
+        if not request.user.is_staff:
+            # Unreleased resources are withheld entirely, so titles and links don't leak early.
+            resources = resources.filter(
+                Q(release_at__isnull=True) | Q(release_at__lte=timezone.now())
+            )
         return Response(
             GenericHackathonResourceSerializer(resources, many=True).data,
             status=status.HTTP_200_OK,

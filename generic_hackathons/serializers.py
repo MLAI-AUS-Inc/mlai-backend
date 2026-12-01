@@ -11,7 +11,7 @@ from .models import (
 
 class GenericHackathonMemberSerializer(serializers.Serializer):
     id = serializers.IntegerField()
-    email = serializers.EmailField()
+    email = serializers.EmailField(allow_null=True)
     full_name = serializers.CharField()
     avatar_url = serializers.URLField(allow_null=True, required=False)
     role = serializers.CharField(default=DEFAULT_USER_ROLE)
@@ -73,17 +73,29 @@ class GenericHackathonTeamSerializer(serializers.ModelSerializer):
             return None
         return str(obj.eval_team_uuid) if obj.eval_team_uuid else None
 
+    def _can_see_member_contacts(self, members) -> bool:
+        """Member emails are for teammates and staff only, never other participants."""
+        request = self.context.get('request')
+        user = getattr(request, 'user', None)
+        if not (user and user.is_authenticated):
+            return False
+        if user.is_staff:
+            return True
+        return any(member.id == user.id for member in members)
+
     def get_members(self, obj):
         leader_id = obj.leader_id
+        members = list(obj.members.all())
+        show_contacts = self._can_see_member_contacts(members)
         return [
             {
                 'id': member.id,
-                'email': member.email,
+                'email': member.email if show_contacts else None,
                 'full_name': member.full_name,
                 'avatar_url': member.avatar_url,
                 'role': 'leader' if member.id == leader_id else DEFAULT_USER_ROLE,
             }
-            for member in obj.members.all()
+            for member in members
         ]
 
 
@@ -170,4 +182,5 @@ class GenericHackathonResourceSerializer(serializers.ModelSerializer):
             'url',
             'category',
             'order',
+            'release_at',
         ]

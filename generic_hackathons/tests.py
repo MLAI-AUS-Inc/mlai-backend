@@ -1,9 +1,11 @@
+from datetime import timedelta
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from core.models import Hackathon
@@ -182,6 +184,152 @@ class GenericHackathonApiTests(TestCase):
         self.assertEqual(announcement_response.data[0]['title'], 'Kickoff')
         self.assertEqual(resource_response.status_code, 200)
         self.assertEqual(resource_response.data[0]['title'], 'Guide')
+
+    def _create_timed_resources(self):
+        kindness, _ = Hackathon.objects.update_or_create(
+            slug='kindness',
+            defaults={
+                'name': 'Hacks of Kindness',
+                'description': 'For-purpose hackathon',
+                'start_date': '2026-12-04',
+                'end_date': '2026-12-07',
+            },
+        )
+        now = timezone.now()
+        for title, release_at in (
+            ('Always', None),
+            ('Released', now - timedelta(minutes=5)),
+            ('Sealed', now + timedelta(hours=1)),
+        ):
+            GenericHackathonResource.objects.create(
+                hackathon=kindness,
+                title=title,
+                summary=title,
+                url='https://youtu.be/abc123' if title == 'Sealed' else None,
+                release_at=release_at,
+            )
+
+    def test_resources_withhold_unreleased_items_from_participants(self):
+        self._create_timed_resources()
+
+        response = self.client.get('/api/v1/hackathons/kindness/app/resources/')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(sorted(item['title'] for item in response.data), ['Always', 'Released'])
+        self.assertNotIn('youtu.be', str(response.data))
+        self.assertIn('release_at', response.data[0])
+
+    def test_resources_show_unreleased_items_to_staff(self):
+        self._create_timed_resources()
+        self.user.is_staff = True
+        self.user.save(update_fields=['is_staff'])
+
+        response = self.client.get('/api/v1/hackathons/kindness/app/resources/')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            sorted(item['title'] for item in response.data),
+            ['Always', 'Released', 'Sealed'],
+        )
+
+    def test_staff_release_sealed_resources_now(self):
+        self._create_timed_resources()
+        sealed = GenericHackathonResource.objects.get(title='Sealed')
+        url = '/api/v1/hackathons/kindness/app/resources/release/'
+
+        self.assertEqual(self.client.post(url, {'all': True}, format='json').status_code, 403)
+
+        self.user.is_staff = True
+        self.user.save(update_fields=['is_staff'])
+        self.assertEqual(self.client.post(url, {}, format='json').status_code, 400)
+        response = self.client.post(url, {'ids': [sealed.id]}, format='json')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['released'], 1)
+        sealed.refresh_from_db()
+        self.assertLessEqual(sealed.release_at, timezone.now())
+        released = GenericHackathonResource.objects.get(title='Released')
+        before = released.release_at
+        self.client.post(url, {'all': True}, format='json')
+        released.refresh_from_db()
+        self.assertEqual(released.release_at, before)
+
+    def test_admin_pdf_upload_stores_private_link(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from .admin import GenericHackathonResourceAdminForm, GenericHackathonResourceAdmin
+        from django.contrib.admin.sites import AdminSite
+
+        data = {
+            'hackathon': self.hackathon.id,
+            'title': 'Brief',
+            'summary': 'PDF brief',
+            'order': 0,
+        }
+        not_pdf = GenericHackathonResourceAdminForm(
+            data, {'pdf': SimpleUploadedFile('brief.pdf', b'hello', content_type='application/pdf')},
+        )
+        self.assertFalse(not_pdf.is_valid())
+        self.assertIn('pdf', not_pdf.errors)
+
+        form = GenericHackathonResourceAdminForm(
+            data, {'pdf': SimpleUploadedFile('Stone & Chalk.pdf', b'%PDF-1.7 body', content_type='application/pdf')},
+        )
+        self.assertTrue(form.is_valid(), form.errors)
+        obj = form.save(commit=False)
+        model_admin = GenericHackathonResourceAdmin(GenericHackathonResource, AdminSite())
+        with patch('core.firebase_utils.upload_file_to_storage', return_value='https://files.example/brief.pdf?token=x') as upload:
+            model_admin.save_model(None, obj, form, change=False)
+
+        self.assertEqual(obj.url, 'https://files.example/brief.pdf?token=x')
+        destination = upload.call_args.args[1]
+        self.assertTrue(destination.startswith('generic-hackathons/watt-the-hack/resources/'))
+        self.assertTrue(destination.endswith('/stone-chalk.pdf'))
+
+    def test_current_user_reports_staff_status(self):
+        response = self.client.get('/api/v1/auth/me/')
+        self.assertIs(response.data['is_staff'], False)
+
+    def _team_with_outsider_members(self):
+        other = User.objects.create_user(email='other-leader@example.com', first_name='Other', last_name='Leader')
+        team = GenericHackathonTeam.objects.create(hackathon=self.hackathon, team_name='Other Team', leader=other)
+        team.members.add(other)
+        return team
+
+    def test_team_list_hides_other_teams_member_emails(self):
+        own = GenericHackathonTeam.objects.create(hackathon=self.hackathon, team_name='Own Team', leader=self.user)
+        own.members.add(self.user)
+        self._team_with_outsider_members()
+
+        response = self.client.get('/api/v1/hackathons/watt-the-hack/app/teams/')
+
+        self.assertEqual(response.status_code, 200)
+        by_name = {team['team_name']: team for team in response.data}
+        self.assertEqual(by_name['Own Team']['members'][0]['email'], 'watt-user@example.com')
+        other_member = by_name['Other Team']['members'][0]
+        self.assertIsNone(other_member['email'])
+        self.assertEqual(other_member['full_name'], 'Other Leader')
+        self.assertNotIn('other-leader@example.com', str(response.data))
+
+    def test_team_list_shows_member_emails_to_staff(self):
+        self._team_with_outsider_members()
+        self.user.is_staff = True
+        self.user.save(update_fields=['is_staff'])
+
+        response = self.client.get('/api/v1/hackathons/watt-the-hack/app/teams/')
+
+        self.assertIn('other-leader@example.com', str(response.data))
+
+    def test_own_submission_keeps_teammate_emails(self):
+        team = GenericHackathonTeam.objects.create(hackathon=self.hackathon, team_name='Submitters', leader=self.user)
+        team.members.add(self.user)
+        GenericHackathonSubmission.objects.create(
+            hackathon=self.hackathon, team=team, user=self.user, title='Build', summary='Done',
+        )
+
+        response = self.client.get('/api/v1/hackathons/watt-the-hack/app/submissions/')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data[0]['team']['members'][0]['email'], 'watt-user@example.com')
 
     def test_current_user_has_team_includes_generic_hackathon_membership(self):
         team = GenericHackathonTeam.objects.create(hackathon=self.hackathon, team_name='Compat Team')
