@@ -570,3 +570,19 @@ advertised as `proactive-v1`) that the relay re-checks against the owner's curre
 Members block a Dot by muting it (their NIP-51 mute list); the relay then refuses DMs and DM posts to them.
 Limits: 100 messages and 20 new DMs a day per Dot. Audits (`native.dot.message_sent`, `native.dot.dm_opened`)
 hold ids only, never text.
+
+### Inspecting Grok Bot and Muse on a dedicated Beeper QA server
+
+Use the [Beeper Server setup flow](https://github.com/beeper/cli/blob/main/packages/cli/docs/setup.md)
+with a dedicated QA account. The pilot probe defaults to its loopback port 26473.
+Run `python3 scripts/check_beeper_agent_pilot.py grok-bot` or use `meta-muse`.
+After device verification, supply its read-authorized Beeper Client API token in
+`BEEPER_QA_READ_TOKEN`. Keep this token within the QA environment.
+
+The check reads the bridge catalog, login flow count and paginated inventory for
+each connected account on the selected bridge. Output contains counts only.
+Exit code 0 means the account inventory was read, 2 indicates an outstanding
+setup or account prerequisite, and 1 indicates a failed request or contract
+check. Confirm native sends, approval handling, shared-room reply attribution
+and guest isolation separately before enabling either provider in MLAI.
+[Beeper Client API reference](https://developers.beeper.com/desktop-api-reference/)
