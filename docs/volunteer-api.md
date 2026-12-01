@@ -730,6 +730,19 @@ Melbourne, then end `failed_exhausted` (`day_expired`). The next report's
 "Needs attention" line counts yesterday's outcomes. Off unless
 `COMMUNITY_CHAT_BADGES_DAILY_ENABLED`.
 
+The digest shows how many public Slack and native Chat rooms reached the
+Melbourne midnight cutoff. Incomplete coverage is reported as provisional.
+New grants show the catalogue criterion and, for staff, the stored
+member-facing award reason. Follow-up evidence can appear in a later digest.
+No new award or digest write is required to replay or inspect source evidence.
+
+Set `BADGE_DIGEST_RECIPIENT_ACCOUNT_IDS` to override the default recipient
+set with exact linked MLAI account IDs. A named account still has to be
+active, have a linked Slack identity to receive a message, and have no mute.
+Only the usual admin roles receive member names, case-specific reasons and
+admin controls. Other named accounts receive aggregate results and badge
+criteria. Configure at least one eligible owner in that set for preflight.
+
 Before go-live, run `manage.py badge_digest_preflight`. It checks Public Roo's
 identity and opens (never posts to) each recipient's DM, then prints counts only:
 `recipients`, `reachable`, `no_slack_identity`, `dm_open_failed`,
@@ -883,6 +896,14 @@ The collector uses the internal service bearer on the following paths under `/ap
 | `badge-relay-health/` | Acknowledges a complete scan through the reported time against the current public interval and room type. |
 
 The exporter sends withdrawals before scope attestations, then facts and completed scan records. The first trusted observation of a current room establishes its public baseline. A newly admitted native public room can instead establish its signed creation event and server birth time. A reopened room starts a fresh interval after the recorded withdrawal. The Pulse binding requires the matching canonical discussion UUID and root, and its award additionally requires a published, public local startup update. Project binding changes restrict eligible Git evidence to the period covered by that binding. The scheduler checks the applicable public rooms for each Melbourne date. A room added later contributes only when its own public evidence covers the evaluation period.
+
+The Slack collector uses authenticated event callbacks for immediate changes.
+Its bounded history sweep starts at the last completed frontier with a 36-hour
+overlap and rechecks the room before accepting message data. The first sweep,
+or a rebased verified room interval, starts at the verified public opening.
+Cleanup only removes evidence from the part of history the sweep can verify.
+Directory and room sweeps are due again by the next Melbourne midnight so
+the report can verify the preceding day.
 
 ### Configure and check public room coverage
 

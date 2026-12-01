@@ -1928,7 +1928,7 @@ class VibeRaisingApiTests(TestCase):
         original = dict(run.run_request)
         with patch("vibe_raising.views.notify_valley_run_created") as notify:
             response = self.client.post("/api/v1/vibe-raising/startup-update/run/",
-                {"inputSources": ["gmail", "xero", "slack"]}, format="json")
+                {"targetMonth": run.run_request["target_month"], "inputSources": ["gmail", "xero", "slack"]}, format="json")
         self.assertEqual(response.status_code, 409, response.data)
         run.refresh_from_db()
         self.assertEqual(run.run_request, original)
@@ -2420,7 +2420,7 @@ class VibeRaisingApiTests(TestCase):
                 side_effect=ConnectorOAuthError("Synthetic revoked authority")) as refresh, patch(
                 "vibe_raising.views.notify_valley_run_created") as notify:
             response = self.client.post("/api/v1/vibe-raising/email-draft/start/",
-                {"inputSources": ["gmail"]}, format="json")
+                {"targetMonth": run.run_request["target_month"], "inputSources": ["gmail"]}, format="json")
         self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual(response.data["runId"], run.run_id)
         refresh.assert_not_called()
@@ -2434,7 +2434,7 @@ class VibeRaisingApiTests(TestCase):
                 side_effect=ConnectorOAuthError("Synthetic revoked authority")) as refresh, patch(
                 "vibe_raising.views.notify_valley_run_created") as notify:
             response = self.client.post("/api/v1/vibe-raising/email-draft/start/",
-                {"inputSources": ["gmail"]}, format="json")
+                {"targetMonth": run.run_request["target_month"], "inputSources": ["gmail"]}, format="json")
         self.assertEqual(response.status_code, 200, response.data)
         refresh.assert_not_called()
         notify.assert_not_called()

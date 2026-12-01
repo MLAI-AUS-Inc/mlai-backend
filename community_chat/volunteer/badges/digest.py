@@ -4,7 +4,7 @@
 ``BadgeDigestRun.payload`` by the daily job) and the badge rows written since
 the previous report into the final, bounded payload, and marks the run
 complete. The payload holds ids, badge ids, display names and account tokens
-only: never emails, never evidence text. Each section keeps a total plus at
+and the award’s member-facing reason. It never includes raw evidence or emails. Each section keeps a total plus at
 most ``SECTION_CAP`` rows.
 
 Which grants a report lists: grant and tier rows whose ``occurred_at`` (the
@@ -27,6 +27,7 @@ from ..access import community_id
 from ..models import BadgeDigestRun, BadgeRuleState, VolunteerSourceReceipt
 from . import keys
 from .catalogue import definition
+from .report_coverage import source_coverage
 from .rules import REGISTRY
 from .state import start_of_local_day
 
@@ -35,7 +36,7 @@ SILENT_DAYS = 14
 MAX_BLOCKS = 50
 MAX_TEXT = 3000
 NAMES_PER_BADGE = 8
-BADGE_GROUPS = 10
+BADGE_GROUPS = 24
 WAITING_CARDS = 5
 REVOKED_ROWS = 10
 MEMBER_FALLBACK = "MLAI member"
@@ -49,6 +50,7 @@ SOURCE_LINES = {
     "owner": "You get this because you own the MLAI badge report.",
     "portfolio": "You get this as part of the community portfolio. Change it in Admin → Users and teams.",
     "opt_in": "You get this because you opted in. Change it in Admin → Users and teams.",
+    "report_only": "This copy shows totals and award criteria without member names.",
 }
 
 
@@ -66,6 +68,7 @@ def _badge_rows(kind, status, window, *, time_field="occurred_at", sources=None)
     ))
     rows = list(query.order_by(time_field, "pk").values(
         "actor_id", "metadata__badge_id", "metadata__threshold", "metadata__revoked_reason",
+        "metadata__public_reason",
     )[:SECTION_CAP])
     return totals, rows
 
@@ -78,6 +81,8 @@ def _group(totals, rows, *, tiered=False):
             continue
         group = groups.setdefault(badge_id, dict(badge_id=badge_id, total=int(totals.get(badge_id, 0)), members=[]))
         member = dict(user_id=row["actor_id"])
+        if isinstance(row.get("metadata__public_reason"), str):
+            member["reason"] = row["metadata__public_reason"][:240]
         if tiered:
             member["tier"] = row["metadata__threshold"]
         group["members"].append(member)
@@ -208,6 +213,7 @@ def build_digest(local_date, *, now=None, built_late=()):
         built_at=now.isoformat(), window=dict(start=window[0].isoformat(), end=window[1].isoformat()),
         built_late=sorted(built_late),
         scan_pending=sorted(built_late),
+        source_coverage=source_coverage(start_of_local_day(now), now),
         shadow_completed=dict(progress.get("shadow_completed") or {}),
         shadow_waiting=list(progress.get("shadow_waiting") or []),
         sections=dict(new_badges=new, tier_ups=tiers, waiting=waiting, revoked=revoked,
@@ -266,52 +272,82 @@ def _context(text):
     return {"type": "context", "elements": [{"type": "mrkdwn", "text": _clip(text)}]}
 
 
-def _group_lines(section, people, local_date, *, tiered=False):
+def _group_lines(section, people, local_date, *, tiered=False, report_only=False):
     lines = []
     for group in section["groups"][:BADGE_GROUPS]:
-        names = []
-        for member in group["members"][:NAMES_PER_BADGE]:
-            name = _person(people, member["user_id"])
-            if tiered and member.get("tier") is not None:
-                name = f"{name} ({member['tier']})"
-            names.append(name)
-        rest = group["total"] - len(names)
-        text = f"*{_badge_label(group['badge_id'])}* ×{group['total']} — {', '.join(names) or 'members'}"
-        if rest > 0:
-            link = _frontend("admin/badges/recent", date=local_date, badge=group["badge_id"])
-            text += f" <{link}|and {rest} more>"
+        badge = group["badge_id"]
+        entry = definition(badge) or {}
+        criterion = _escape(entry.get("criterion") or "The award criteria are unavailable.")
+        total = group["total"]
+        label = _badge_label(badge)
+        text = f"*{label}* · {_quantity(total, 'award')}\n{criterion}"
+        if report_only and tiered:
+            levels = sorted({member.get("tier") for member in group["members"] if member.get("tier") is not None})
+            if levels:
+                text += "\nMilestones reached: " + ", ".join(str(level) for level in levels)
+        if not report_only:
+            for member in group["members"][:NAMES_PER_BADGE]:
+                name = _person(people, member["user_id"])
+                tier = f" reached {member['tier']}" if tiered and member.get("tier") is not None else ""
+                reason = _escape(member.get("reason") or "")
+                note = f" · {reason}" if reason and reason != criterion else ""
+                text += f"\n• {name}{tier}{note}"
+            rest = total - min(len(group["members"]), NAMES_PER_BADGE)
+            if rest > 0:
+                link = _frontend("admin/badges/recent", date=local_date, badge=badge)
+                text += f"\n<{link}|See {rest} more>"
         lines.append(_section(text))
     extra = len(section["groups"]) - BADGE_GROUPS
     if extra > 0:
-        lines.append(_context(f"and {extra} more badges"))
+        lines.append(_context(f"{extra} other badge types were awarded."))
     return lines
+
+
+def _coverage_line(payload):
+    coverage = payload.get("source_coverage") or {}
+    if not coverage:
+        return ""
+    parts = []
+    complete = True
+    for key, name in (("slack", "Slack channels"), ("native", "MLAI Chat rooms")):
+        item = coverage.get(key)
+        if not item:
+            continue
+        parts.append(f"{item['scanned']} of {item['rooms']} {name} checked through midnight")
+        if not item["directory_ready"]:
+            parts.append(f"{name} list still being checked")
+        complete = complete and item["directory_ready"] and item["scanned"] == item["rooms"]
+    if complete and not payload.get("built_late"):
+        return " · ".join(parts)
+    return "This report is still catching up. " + " · ".join(parts) + ". Late activity can appear in a later report."
+
+
+def _quantity(count, singular, plural=None):
+    return f"{count} {singular if count == 1 else plural or singular + 's'}"
 
 
 def _attention_line(payload):
     attention = payload.get("needs_attention") or {}
     parts = []
     if attention.get("silent_rules"):
-        parts.append(f"{len(attention['silent_rules'])} rules quiet {SILENT_DAYS} days")
+        parts.append(f"{_quantity(len(attention['silent_rules']), 'badge rule')} with no new awards in {SILENT_DAYS} days")
     if attention.get("rule_errors"):
-        errors = ", ".join(f"{rule} {name}" for rule, name in sorted(attention["rule_errors"].items()))
-        parts.append(f"{len(attention['rule_errors'])} rule errors ({errors})")
+        parts.append(f"Roo couldn’t finish checking {_quantity(len(attention['rule_errors']), 'badge rule')}")
     if attention.get("row_errors"):
-        parts.append(f"{sum(attention['row_errors'].values())} row errors")
-    ineligible = attention.get("ineligible") or {}
-    if ineligible:
-        detail = ", ".join(f"{reason} {count}" for reason, count in sorted(ineligible.items()))
-        parts.append(f"{sum(ineligible.values())} not eligible ({detail})")
+        parts.append(f"{_quantity(sum(attention['row_errors'].values()), 'activity record')} couldn’t be checked")
+    if attention.get("ineligible"):
+        parts.append(f"{_quantity(sum(attention['ineligible'].values()), 'result')} didn’t qualify for an award")
     if attention.get("no_slack_identity"):
-        parts.append(f"{attention['no_slack_identity']} recipients skipped for no Slack identity")
+        parts.append(f"{_quantity(attention['no_slack_identity'], 'person', 'people')} missed this report because Slack isn’t linked")
     if payload.get("built_late"):
-        parts.append(f"Built late: {len(payload['built_late'])} rules still catching up")
+        parts.append(f"Roo was still checking {_quantity(len(payload['built_late']), 'badge rule')} when this report went out")
     if attention.get("rules_in_shadow"):
-        parts.append(f"{len(attention['rules_in_shadow'])} rules still in shadow")
+        parts.append(f"Roo is still testing {_quantity(len(attention['rules_in_shadow']), 'badge rule')}")
     deliveries = attention.get("deliveries") or {}
     if deliveries:
-        detail = ", ".join(f"{state} {count}" for state, count in sorted(deliveries.items()))
-        parts.append(f"yesterday's report: {detail}")
-    return "Needs attention: " + " · ".join(_escape(part) for part in parts) if parts else ""
+        sent = deliveries.get("sent", 0)
+        parts.append(f"Slack confirmed {sent} of {sum(deliveries.values())} deliveries for the previous report")
+    return _escape(" · ".join(parts)) if parts else ""
 
 
 def _decision_buttons(sign, proposal_id):
@@ -344,6 +380,8 @@ def render_blocks(run, recipient=None, sign=None):
     sections = payload.get("sections") or {}
     people = payload.get("people") or {}
     local_date = str(payload.get("local_date") or getattr(run, "local_date", ""))
+    source = (recipient or {}).get("source") if isinstance(recipient, dict) else getattr(recipient, "source", None)
+    report_only = source == "report_only"
     shadow = payload.get("mode", "shadow") != "live"
     try:
         day = date.fromisoformat(local_date)
@@ -357,29 +395,33 @@ def render_blocks(run, recipient=None, sign=None):
     waiting = sections.get("waiting") or {"total": 0, "rows": []}
     revoked = sections.get("revoked") or {"total": 0, "rows": []}
     blocks = [{"type": "header", "text": {"type": "plain_text", "text": f"Badge report · {heading}"}}]
-    if shadow:
-        blocks.append(_context("Would have awarded — nothing reached members yet"))
-    summary = (f"*{new['total']}* new badges · *{tiers['total']}* tier-ups · "
-               f"*{waiting['total']}* waiting for approval · *{revoked['total']}* revoked")
+    intro = ("Hi! This was a practice run to preview badge awards." if shadow
+             else "Hi! Here’s what members earned in the latest badge run.")
+    blocks.append(_section(intro))
+    coverage = _coverage_line(payload)
+    if coverage:
+        blocks.append(_context(coverage))
+    summary = (f"{_quantity(new['total'], 'new badge')} · {_quantity(tiers['total'], 'milestone')} reached · "
+               f"*{waiting['total']}* waiting for approval · *{revoked['total']}* removed")
     if shadow:
         summary = f"*{would['total']}* would have awarded · " + summary
     empty = not (new["total"] or would["total"] or tiers["total"] or waiting["total"] or revoked["total"])
     body = []
     if empty:
-        body.append(_section("No new badges yesterday."))
+        body.append(_section("No new badges or milestones this time."))
     else:
         body.append(_section(summary))
         body.append({"type": "divider"})
     if shadow and would["total"]:
         body.append(_section("*Would have awarded*"))
-        body += _group_lines(would, people, local_date)
+        body += _group_lines(would, people, local_date, report_only=report_only)
     if new["total"]:
         body.append(_section("*New badges*"))
-        body += _group_lines(new, people, local_date)
+        body += _group_lines(new, people, local_date, report_only=report_only)
     if tiers["total"]:
-        body.append(_section("*Tier-ups*"))
-        body += _group_lines(tiers, people, local_date, tiered=True)
-    if waiting["total"]:
+        body.append(_section("*New milestones*"))
+        body += _group_lines(tiers, people, local_date, tiered=True, report_only=report_only)
+    if waiting["total"] and not report_only:
         body.append(_section("*Waiting for approval*"))
         for row in waiting["rows"][:WAITING_CARDS]:
             link = _frontend(f"admin/badges/proposals/{quote(str(row['proposal_id']))}")
@@ -392,30 +434,34 @@ def render_blocks(run, recipient=None, sign=None):
         rest = waiting["total"] - min(len(waiting["rows"]), WAITING_CARDS)
         if rest > 0:
             body.append(_context(f"<{_frontend('admin/badges/proposals')}|and {rest} more>"))
-    if revoked["total"]:
+    if revoked["total"] and not report_only:
         lines = [f"{_person(people, row['user_id'])} · {_badge_label(row['badge_id'])} · "
                  f"{_escape(REVOKE_LABELS.get(row['reason'], row['reason'] or 'revoked'))}"
                  for row in revoked["rows"][:REVOKED_ROWS]]
         body.append(_section("*Revoked*\n" + "\n".join(lines)))
     if not shadow and would["total"]:
-        body.append(_section("*Still in shadow* (would have awarded)"))
-        body += _group_lines(would, people, local_date)
+        body.append(_section("*Preview awards from rules still being tested*"))
+        body += _group_lines(would, people, local_date, report_only=report_only)
     for batch in sections.get("catch_up") or ():
-        body.append(_context(f"Catch-up: {batch['badges']} badges to {batch['members']} members, "
-                             f"plan {_escape(batch['plan'])}"))
+        body.append(_context(f"Roo also caught up on older activity and added {batch['badges']} badges "
+                             f"for {batch['members']} members."))
     counts = sections.get("state_counts") or {}
-    for rule_id, count in sorted(counts.items()):
-        body.append(_context(f"{_escape(rule_id)}: {count} members would qualify"))
+    for rule_id, count in sorted(counts.items()) if not report_only else ():
+        rule = REGISTRY.get(rule_id)
+        badge_names = ", ".join(_badge_label(badge) for badge in rule.badge_ids) if rule else _escape(rule_id)
+        body.append(_context(f"{count} members would qualify for {badge_names}."))
     footer = []
     attention = _attention_line(payload)
-    if attention:
+    if attention and not report_only:
         footer.append(_context(attention))
-    source = (recipient or {}).get("source") if isinstance(recipient, dict) else getattr(recipient, "source", None)
     if source in SOURCE_LINES:
         footer.append(_context(SOURCE_LINES[source]))
     room = MAX_BLOCKS - len(blocks) - len(footer)
     if len(body) > room:
-        body = body[:room - 1] + [_context("More in the admin app.")]
+        more = "There were more awards than fit in this message." if report_only else "See the rest in the admin app."
+        body = body[:room - 1] + [_context(more)]
     blocks += body + footer
-    text = f"Badge report {heading}: " + ("No new badges yesterday." if empty else summary.replace("*", ""))
+    text = f"Badge report {heading}. " + ("No new badges or milestones this time." if empty else summary.replace("*", ""))
+    if coverage:
+        text += " " + coverage
     return _escape(text), blocks

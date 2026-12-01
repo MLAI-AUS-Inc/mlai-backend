@@ -134,7 +134,7 @@ class QueueTests(DeliveryTestCase):
         run = BadgeDigestRun.objects.get(local_date=TODAY)
         self.assertEqual(run.payload["needs_attention"]["no_slack_identity"], 1)
         _, blocks = digest.render_blocks(run, {"source": "owner"})
-        self.assertIn("1 recipients skipped for no Slack identity", json.dumps(blocks))
+        self.assertIn("1 person missed this report because Slack isn’t linked", json.dumps(blocks, ensure_ascii=False))
         again = delivery.queue_deliveries(run, MORNING)
         self.assertTrue(again["already_queued"])
         self.assertEqual(StaffDigestDelivery.objects.count(), 3)
