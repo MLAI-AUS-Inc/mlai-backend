@@ -688,3 +688,13 @@ If the current inventory is missing or belongs to an older head, the founder set
 The founder who connected the selected website can recover a comment update that failed before a worker started. Chat reads `GET /api/v1/my-startup/vibe-marketing/runs/{run_id}/setup-preview/abandoned-update?company_id={company_id}`. An authorized startup participant receives `recovery: null` when the setup has no active update reservation. A verified recoverable reservation returns an object with `operationId`, `batchId` and `previewRevision` to the connecting founder. An active reservation with conflicting or incomplete evidence returns 409 and blocks retry. To clear that reservation, send the exact object to the same URL with POST. Success returns `{"status":"cleared","recovery":null}`.
 
 Recovery requires the original website generation, both GitHub branch commits, and the exact request digest reconstructed from the saved draft comments. The worker verifies and closes the specific abandoned claim before the backend records the founder’s cancellation. An exact repeat returns the same result. A changed draft or evidence returns 409 on POST. A temporarily unreachable verifier returns 503. The founder can then review the preserved comments and submit a fresh update.
+
+## Hosted native verification recovery
+
+An authenticated terminal v2 failure includes a registered cause, stage, bounded diagnostic digest and candidate digest. Backend checks the response against the reserved run and source. A sealed setup must also match the original publishing-input digest. Historical untyped failures keep the original terminal behavior.
+
+With `ARTICLES_HOSTED_VERIFIER_MEMORY_LARGE_ENABLED`, confirmed resource exhaustion reserves one larger verification of the same sealed candidate. Enable the flag once Content Factory's dedicated larger worker capacity has been verified. The successor keeps its original parent, current permission check and source pin. Lost responses reuse its saved dispatch identity. An exhausted successor stops with a support reference. Ordinary setup retry is held at that stop.
+
+For verified GitHub access failures, the same preparation waits for its founder to authorize the selected repository. The existing prepare recheck reserves one verification of the saved candidate. Revocation, a changed source or candidate, and late outcomes from earlier jobs cannot authorize a new candidate.
+
+Chat can project `receipt.verification_recovery` with its stage, state and support reference. Saved diagnostic evidence stays on the server. Valid post-merge verification clears the diagnostic from the founder's operation.

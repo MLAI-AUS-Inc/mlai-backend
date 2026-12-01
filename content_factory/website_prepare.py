@@ -471,6 +471,15 @@ def prepare_failure(op, step, error, *, now=None):
     from .website_failure_scope import taxonomy_enabled
     from .website_failure_contract import resolve_failure
     now = now or timezone.now()
+    if getattr(error, "hosted_verification_halted", False):
+        from .website_prepare_counters import count_failure
+        count_failure(op)
+        op.state, op.next_attempt_at = "needs_attention", None
+        for key in ("failure", "failure_occurrence_id", "failure_fingerprint", "channel_options"):
+            op.receipt.pop(key, None)
+        op.receipt.update(status="needs_attention", failure_class="unsupported", reason_code="NATIVE_VERIFICATION_FAILED",
+            message=error.hosted_verification_message, user_action=None, retryable=False)
+        return
     code = getattr(error, "code", "website_prepare_unavailable")
     message = str(error) or "Website preparation is temporarily unavailable."
     failures = dict(op.receipt.get("step_failures") or {})
@@ -493,7 +502,8 @@ def prepare_failure(op, step, error, *, now=None):
     permission_needed = step in PERMISSION_STEPS.get(code, ())
     if not (strict_policy and classification == "waiting"):
         failures[step] = failures.get(step, 0) + 1
-    if strict_policy and decision["failure"] is not None:
+    if strict_policy and decision["failure"] is not None and not (
+            code == "GITHUB_ACCESS_REQUIRED" and (op.receipt.get("verification_recovery") or {}).get("state") == "awaiting_github"):
         message = decision["failure"]["user_message"]
     op.receipt = {**op.receipt, "step_failures": failures, "reason_code": code, "message": message,
         "failure_class": classification, "retryable": classification == "transient"}
@@ -1644,7 +1654,7 @@ SOURCE_RECHECK_DROPPED_RECEIPT_KEYS = frozenset({"scan_run_id", "setup_run_id", 
     "transient_started_at", "child_resume_pending", "remote_effects", "remote_outcome_unknown", "remote_cleanup_pending",
     "cancellation_undoes_remote_writes",
     # A scan-budget hold is judged again at the next scan (plan B3).
-    "child_dispatch_budget"})
+    "child_dispatch_budget", "hosted_verifier_recovery_v1", "verification_recovery"})
 
 
 def _source_recheck_values(op, *, message, merged_setup_run_id=""):
