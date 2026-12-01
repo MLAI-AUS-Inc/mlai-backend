@@ -7,6 +7,7 @@ from .email_change_views import EmailChangeView
 from .device_management_views import AccountDevicesView, AccountDeviceView
 from .onboarding_views import InviteResolveView, MemberOnboardingView
 from .account_ban_views import AccountBanView
+from .member_entry_view import member_entry_status
 from .client_events import ClientEventsView
 from .admin_member_progress_views import AdminMemberProgressView
 from .admin_views import (
@@ -254,6 +255,7 @@ urlpatterns = [
         CodingTurnFinalizeView.as_view(),
         name="community_chat_coding_turn_finalize",
     ),
+    path("auth/session/entry/", member_entry_status, name="community_chat_member_entry_status"),
     path("account/", AccountView.as_view(), name="community_chat_account"),
     path("account/roo-points-mute/", RooPointsMuteView.as_view(), name="community_chat_roo_points_mute"),
     path("account/devices/", AccountDevicesView.as_view(), name="community_chat_account_devices"),
