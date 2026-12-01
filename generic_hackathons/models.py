@@ -203,7 +203,7 @@ class GenericHackathonResource(models.Model):
     title = models.CharField(max_length=180)
     summary = models.TextField()
     body = models.TextField(blank=True)
-    url = models.URLField(blank=True, null=True)
+    url = models.URLField(max_length=500, blank=True, null=True)
     category = models.CharField(max_length=80, blank=True)
     order = models.PositiveIntegerField(default=0)
     release_at = models.DateTimeField(

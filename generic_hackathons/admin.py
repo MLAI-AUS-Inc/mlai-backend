@@ -1,6 +1,9 @@
 import os
+import re
+from uuid import uuid4
 
 import requests
+from django import forms
 from django.contrib import admin, messages
 
 from .models import (
@@ -170,11 +173,65 @@ class GenericHackathonAnnouncementAdmin(admin.ModelAdmin):
     search_fields = ('title', 'body')
 
 
+MAX_RESOURCE_PDF_BYTES = 25 * 1024 * 1024
+
+
+class GenericHackathonResourceAdminForm(forms.ModelForm):
+    pdf = forms.FileField(
+        required=False,
+        help_text=(
+            "Optional PDF (25MB max). It is stored privately and its link replaces the URL above. "
+            "Participants only receive the link once the release time has passed."
+        ),
+    )
+
+    class Meta:
+        model = GenericHackathonResource
+        fields = '__all__'
+
+    def clean_pdf(self):
+        pdf = self.cleaned_data.get('pdf')
+        if not pdf:
+            return pdf
+        if pdf.size > MAX_RESOURCE_PDF_BYTES:
+            raise forms.ValidationError("The PDF must be 25MB or smaller.")
+        head = pdf.read(5)
+        pdf.seek(0)
+        if head != b'%PDF-':
+            raise forms.ValidationError("That file is not a PDF.")
+        return pdf
+
+
+def _upload_resource_pdf(pdf, hackathon_slug):
+    from core.firebase_utils import upload_file_to_storage
+
+    stem = os.path.splitext(os.path.basename(pdf.name or 'brief'))[0]
+    safe_stem = re.sub(r'[^A-Za-z0-9]+', '-', stem).strip('-').lower()[:60] or 'brief'
+    destination = f"generic-hackathons/{hackathon_slug}/resources/{uuid4().hex}/{safe_stem}.pdf"
+    return upload_file_to_storage(pdf, destination, content_type='application/pdf')
+
+
+@admin.action(description="Release selected now")
+def release_selected_now(modeladmin, request, queryset):
+    from .views import release_resources_now
+
+    released = release_resources_now(queryset)
+    modeladmin.message_user(request, f"Released {released} sealed item(s).", messages.SUCCESS)
+
+
 @admin.register(GenericHackathonResource)
 class GenericHackathonResourceAdmin(admin.ModelAdmin):
+    form = GenericHackathonResourceAdminForm
     list_display = ('title', 'hackathon', 'category', 'release_at', 'order')
     list_filter = ('hackathon', 'category')
     search_fields = ('title', 'summary', 'body')
+    actions = [release_selected_now]
+
+    def save_model(self, request, obj, form, change):
+        pdf = form.cleaned_data.get('pdf')
+        if pdf:
+            obj.url = _upload_resource_pdf(pdf, obj.hackathon.slug)
+        super().save_model(request, obj, form, change)
 
 
 @admin.register(WattTheHackSettings)

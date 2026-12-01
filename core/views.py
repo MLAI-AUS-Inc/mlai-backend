@@ -701,6 +701,7 @@ class CurrentUserView(APIView):
             'about': user.about,
             'role': get_compat_user_role(user),
             'is_superuser': user.is_superuser,
+            'is_staff': user.is_staff,
             'is_vibe_raising_admin': is_points_admin_user(user),
             'has_team': team_profile["has_team"],
             'team': team_profile["team"],  # Backward compatibility

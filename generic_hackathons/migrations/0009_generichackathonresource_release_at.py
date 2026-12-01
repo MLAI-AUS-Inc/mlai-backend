@@ -17,4 +17,9 @@ class Migration(migrations.Migration):
                 null=True,
             ),
         ),
+        migrations.AlterField(
+            model_name="generichackathonresource",
+            name="url",
+            field=models.URLField(blank=True, max_length=500, null=True),
+        ),
     ]
