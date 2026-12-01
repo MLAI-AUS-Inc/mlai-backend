@@ -574,7 +574,13 @@ Members block a Dot by muting it (their NIP-51 mute list); the relay then refuse
 Limits: 100 messages and 20 new DMs a day per Dot. Audits (`native.dot.message_sent`, `native.dot.dm_opened`)
 hold ids only, never text.
 
-### Inspecting Grok Bot and Muse on a dedicated Beeper QA server
+### Direct provider integration tests
+
+For the operator-run MLAI private conversation and guest privacy checks, see the
+[direct native DM test](native-dot-link.md#test-a-directly-connected-pilot-dm) and the
+[provider-specific Muse and Grok tests](muse-grok-direct-pilots.md).
+
+### Inspecting the reference app on a dedicated Beeper QA server
 
 Use the [Beeper Server setup flow](https://github.com/beeper/cli/blob/main/packages/cli/docs/setup.md)
 with a dedicated QA account. The pilot probe defaults to its loopback port 26473.

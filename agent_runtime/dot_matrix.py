@@ -39,9 +39,9 @@ class Binding:
     service_users: tuple[str, ...] = ()
     retire_legacy_watch: bool = False
 
-    def request(self, method, path, *, params=None, body=None, allow_missing=False):
+    def request(self, method, path, *, version="v3", params=None, body=None, allow_missing=False):
         try:
-            with requests.request(method, self.origin + "/_matrix/client/v3/" + path,
+            with requests.request(method, f"{self.origin}/_matrix/client/{version}/{path}",
                     headers={"Authorization": "Bearer " + self.token}, params=params,
                     json=body, timeout=(3, 6), allow_redirects=False, stream=True,
                     verify=settings.AGENT_RUNTIME_DOT_MATRIX_CA_FILE or True) as response:
@@ -61,7 +61,9 @@ class Binding:
         raise BridgeUnavailable()
 
     def room_request(self, method, path, **kwargs):
-        return self.request(method, f"rooms/{quote(self.room, safe='')}/{path}", **kwargs)
+        # Matrix versions endpoints individually. Relations are served under v1.
+        version = "v1" if path.startswith("relations/") else "v3"
+        return self.request(method, f"rooms/{quote(self.room, safe='')}/{path}", version=version, **kwargs)
 
     def verify_room(self):
         if self.request("GET", "account/whoami").get("user_id") != self.human:
@@ -170,9 +172,7 @@ def configured_binding(installation):
         return None
     if nonce is None:
         return None if dot_link.pilot(installation) else binding
-    if dot_link.confirmed(installation, binding, nonce):
-        return binding
-    return None
+    return dot_link.confirmed_binding(installation, binding, nonce)
 
 
 def available_room(installation, channel):
@@ -269,8 +269,13 @@ def vote(binding, event_id, choice):
     events = related.get("chunk")
     if not isinstance(events, list) or related.get("next_batch"):
         raise BridgeUnavailable()
-    if any(binding.accepts(item) and referenced_event(item) == event_id and poll_inactive(binding, item)
-           for item in events):
+    decisions = [item for item in events if binding.accepts(item) and referenced_event(item) == event_id
+                 and poll_inactive(binding, item)]
+    owner_votes = [item for item in decisions if item["type"] == POLL_RESPONSE]
+    # A client may have lost the first receipt, even if the Dot has since closed the poll.
+    if len(owner_votes) == 1 and owner_votes[0]["content"].get(POLL_RESPONSE) == {"answers": [choice]}:
+        return {"event_id": owner_votes[0]["event_id"]}
+    if decisions:
         raise ValidationError("This question has already been answered or closed.")
     transaction_id = hashlib.sha256(event_id.encode()).hexdigest()
     receipt = binding.send(POLL_RESPONSE, "mlai-vote-" + transaction_id,

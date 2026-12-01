@@ -8,7 +8,9 @@ current installation and its signed enrollment grant.
 import hashlib
 import re
 import secrets
+from dataclasses import replace
 from datetime import timedelta
+from math import ceil
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
@@ -192,18 +194,22 @@ def redirect_url(installation, state):
         "installation_id": str(installation.pk), "state": state})
 
 
-def confirmed(installation, binding, state_digest):
+def confirmed_binding(installation, binding, state_digest):
+    """Expose only activity since the owner completed this link, including on reconnect."""
     if not pilot(installation):
-        return False
+        return None
     try:
         grant, context = current(installation)
     except (AgentPermissionDenied, PermissionDenied, ValidationError):
-        return False
+        return None
     latest = AgentAuditEvent.objects.filter(
         grant=grant, event_type__in=(ISSUED, LINKED), metadata__context=context,
     ).order_by("-pk").first()
-    return bool(latest and latest.event_type == LINKED and latest.metadata.get("nonce") == state_digest
-                and latest.metadata.get("binding") == binding.fingerprint())
+    if (latest is None or latest.event_type != LINKED or latest.metadata.get("nonce") != state_digest
+            or latest.metadata.get("binding") != binding.fingerprint()):
+        return None
+    linked_at_ms = ceil(latest.created_at.timestamp() * 1000)
+    return replace(binding, since_ms=max(binding.since_ms, linked_at_ms))
 
 
 def complete(installation, data):

@@ -3,7 +3,7 @@
 import hashlib
 import json
 from contextlib import nullcontext
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone as utc_timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -195,8 +195,23 @@ class DotLinkTests(SimpleTestCase):
                 latest = rows.filter.return_value.order_by.return_value.first
                 latest.return_value = None
                 self.assertIsNone(matrix.configured_binding(self.row))
-                latest.return_value = SimpleNamespace(event_type=link.LINKED, metadata={"nonce": link.digest(S), "binding": BOUND.fingerprint()})
-                self.assertEqual(matrix.configured_binding(self.row), BOUND)
+                # The broker's old cursor must never reveal pre-link messages or approvals.
+                latest.return_value = SimpleNamespace(event_type=link.LINKED,
+                    created_at=datetime.fromtimestamp(2, tz=utc_timezone.utc).replace(microsecond=1),
+                    metadata={"nonce": link.digest(S), "binding": BOUND.fingerprint()})
+                binding = matrix.configured_binding(self.row)
+                self.assertEqual(binding.since_ms, 2001)
+                self.assertEqual(matrix.configured_binding(self.row), binding)
+                for kind in ("m.room.message", matrix.POLL_START):
+                    event = {"sender": binding.dot, "event_id": "$sample", "type": kind, "content": {}}
+                    self.assertFalse(binding.accepts({**event, "origin_server_ts": 2000}))
+                    self.assertTrue(binding.accepts({**event, "origin_server_ts": 2001}))
+                file.write_text(json.dumps({str(INSTALLATION): {**staged, "since_ms": 2500}}))
+                later, _ = matrix.provisioned_binding(self.row)
+                latest.return_value.metadata["binding"] = later.fingerprint()
+                self.assertEqual(matrix.configured_binding(self.row).since_ms, 2500)
+                file.write_text(json.dumps({str(INSTALLATION): staged}))
+                latest.return_value.metadata["binding"] = BOUND.fingerprint()
                 self.assertEqual(rows.filter.call_args.kwargs, {"grant": self.grant, "event_type__in": (link.ISSUED, link.LINKED),
                     "metadata__context": self.context})
                 latest.return_value.event_type = link.ISSUED

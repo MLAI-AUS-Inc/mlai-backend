@@ -57,6 +57,22 @@ class DotMatrixTests(SimpleTestCase):
             with self.assertRaises(dot_matrix.BridgeUnavailable):
                 dot_matrix.configured_binding(installation)
 
+    @patch("agent_runtime.dot_matrix.requests.request")
+    def test_relations_use_v1_while_messages_and_identity_use_v3(self, http):
+        response = http.return_value.__enter__.return_value
+        response.status_code = 200
+        response.raw.read.return_value = b"{}"
+        self.binding.request("GET", "account/whoami")
+        self.binding.room_request("GET", "messages")
+        self.binding.room_request("GET", "relations/%24sent/m.thread")
+        self.binding.room_request("GET", "relations/%24poll/m.reference")
+        self.assertEqual([call.args[1] for call in http.call_args_list], [
+            "https://matrix.invalid/_matrix/client/v3/account/whoami",
+            "https://matrix.invalid/_matrix/client/v3/rooms/%21dot%3Amatrix.invalid/messages",
+            "https://matrix.invalid/_matrix/client/v1/rooms/%21dot%3Amatrix.invalid/relations/%24sent/m.thread",
+            "https://matrix.invalid/_matrix/client/v1/rooms/%21dot%3Amatrix.invalid/relations/%24poll/m.reference",
+        ])
+
     @patch.object(dot_matrix.Binding, "request")
     def test_wrong_room_members_deny_before_message_request(self, request):
         request.side_effect = [{"user_id": HUMAN}, members(DOT, HUMAN, "@guest:matrix.invalid")]
@@ -162,6 +178,28 @@ class DotMatrixTests(SimpleTestCase):
         request.side_effect = [poll(), {"chunk": []}, {"event_id": "$vote"}, vote]
         with self.assertRaisesRegex(ValidationError, "did not record"):
             dot_matrix.vote(self.binding, "$poll", "accept")
+
+    @patch.object(dot_matrix.Binding, "room_request")
+    def test_retry_returns_the_original_matching_vote_even_after_provider_closure(self, request):
+        relation = {"rel_type": "m.reference", "event_id": "$poll"}
+        original = event("$decision", HUMAN, dot_matrix.POLL_RESPONSE, {
+            dot_matrix.POLL_RESPONSE: {"answers": ["decline"]}, "m.relates_to": relation})
+        close = event("$end", DOT, dot_matrix.POLL_END, {"m.relates_to": relation})
+        other = event("$different", HUMAN, dot_matrix.POLL_RESPONSE, {
+            dot_matrix.POLL_RESPONSE: {"answers": ["accept"]}, "m.relates_to": relation})
+        for history in ([original], [close, original]):
+            with self.subTest(history=history):
+                request.reset_mock()
+                request.side_effect = [poll(), {"chunk": history}]
+                self.assertEqual(dot_matrix.vote(self.binding, "$poll", "decline"), {"event_id": "$decision"})
+                self.assertEqual([call.args[0] for call in request.call_args_list], ["GET", "GET"])
+        for history in ([close], [other], [original, other]):
+            with self.subTest(history=history):
+                request.reset_mock()
+                request.side_effect = [poll(), {"chunk": history}]
+                with self.assertRaisesRegex(ValidationError, "already been answered or closed"):
+                    dot_matrix.vote(self.binding, "$poll", "decline")
+                self.assertEqual([call.args[0] for call in request.call_args_list], ["GET", "GET"])
 
     @patch.object(dot_matrix.Binding, "room_request")
     def test_conversational_confirmation_stays_text(self, request):
