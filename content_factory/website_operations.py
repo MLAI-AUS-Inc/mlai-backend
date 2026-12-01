@@ -228,6 +228,29 @@ def validate_operation(connection, payload, *, worker_cleanup=False, restoration
     return op
 
 
+def _new_setup_source_preflight(connection, key, scan_id):
+    """Check a new explicitly enrolled setup against GitHub outside the SQL locks."""
+    from .website_connections import verify_repository_head
+    from .website_contract import SetupSourceScanRequired
+    from .website_hosted_build import current_setup_scan_source
+    from .website_setup_preview import explicitly_enrolled
+
+    if not explicitly_enrolled(getattr(getattr(connection, "organization", None), "domain", "")):
+        return None, None
+    if connection.operations.filter(idempotency_key=key).exists():
+        # A saved execution owns its original request. If it disappears before the lock,
+        # a replacement cannot inherit the skipped verification.
+        return None, SetupSourceScanRequired()
+    scan_sha = current_setup_scan_source(connection, scan_run_id=scan_id)
+    if scan_sha:
+        try:
+            return verify_repository_head(connection, scan_sha), None
+        except WebsiteAuthorityError as exc:
+            if exc.authority_code != "website_source_changed":
+                return None, exc
+    return None, SetupSourceScanRequired()
+
+
 def reserve_workflow_operation(connection, *, workflow, payload, pin_setup_source=False):
     """Reserve a stable operation before any dispatch, preserving debit identity."""
     from .website_connections import authority_guard
@@ -243,6 +266,9 @@ def reserve_workflow_operation(connection, *, workflow, payload, pin_setup_sourc
     digest = evidence_digest({key: value for key, value in payload.items() if not key.startswith("roo_points_") and key not in {
         "client_request_id", "idempotency_key", "roo_points_gate", "roo_points_authorized", "free_domain", "article_delivery_v1", "workflow_order_v1", "operation_id", "operation_attempt", "deletion_epoch", "dispatch_outbox_reserved"}})
     key = f"{connection.pk}:workflow:{payload['client_request_id']}"
+    verified_sha, source_error = (None, None)
+    if pin_setup_source:
+        verified_sha, source_error = _new_setup_source_preflight(connection, key, payload.get("source_scan_run_id"))
     with authority_guard(payload, action="read"):
         active = None
         if workflow in {"repo_scan", "content_factory_scan", "article_system_setup"}:
@@ -282,7 +308,6 @@ def reserve_workflow_operation(connection, *, workflow, payload, pin_setup_sourc
         if (op.generation != connection.generation or op.payload.get("workflow") != workflow
                 or op.payload.get("request_digest") != digest or op.state in {"cancelled", "deleted", "denied"}):
             raise WebsiteAuthorityError("operation_key_conflict", "This request identity belongs to different or cancelled work.")
-        payload.update(operation_id=str(op.pk), operation_attempt=op.payload.get("attempt", 1), deletion_epoch=deletion_epoch(connection))
         from .setup_delivery_enrollment import enroll_setup_delivery
         fields = ["receipt", "updated_at"]
         source_sha = None
@@ -291,8 +316,17 @@ def reserve_workflow_operation(connection, *, workflow, payload, pin_setup_sourc
             # operations. A new key takes fresh evidence for this generation.
             source_sha = op.payload.get("expected_source_sha")
             if created:
-                from .website_hosted_build import current_scan_source
-                source_sha = current_scan_source(connection, scan_run_id=payload.get("source_scan_run_id"))
+                from .website_hosted_build import current_scan_source, current_setup_scan_source
+                from .website_contract import SetupSourceScanRequired
+
+                if source_error is not None:
+                    raise source_error
+                resolve_scan = current_setup_scan_source if verified_sha else current_scan_source
+                source_sha = resolve_scan(connection, scan_run_id=payload.get("source_scan_run_id"))
+                if verified_sha and source_sha != verified_sha:
+                    # Raising inside the website transaction rolls back this empty reservation.
+                    # Existing operations retain their original pre-rollout pin on replay.
+                    raise SetupSourceScanRequired()
             if source_sha:
                 payload["expected_source_sha"] = source_sha
                 if created:
@@ -302,6 +336,7 @@ def reserve_workflow_operation(connection, *, workflow, payload, pin_setup_sourc
                     nested_review = scope_for(connection)
                     if nested_review:
                         op.payload["nested_model_led_review"] = nested_review
+        payload.update(operation_id=str(op.pk), operation_attempt=op.payload.get("attempt", 1), deletion_epoch=deletion_epoch(connection))
         if enroll_setup_delivery(op, payload, connection, workflow, new_run=created) or (created and source_sha):
             fields.insert(0, "payload")
         op.receipt = {**(getattr(op, "receipt", None) or {}), "dispatch_outcome": "new_attempt" if created else "replayed"}

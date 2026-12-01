@@ -22,7 +22,7 @@ import uuid
 import time
 from contextlib import contextmanager, nullcontext
 
-from .website_contract import CONNECTION_FIELDS, WebsiteAuthorityError, connection_contract
+from .website_contract import CONNECTION_FIELDS, SetupSourceScanRequired, WebsiteAuthorityError, connection_contract
 from .website_connection_codes import not_connected as _not_connected
 from .website_connections import (
     REPOSITORY_WORKFLOWS, authority_guard, bind_website, contract_for,
@@ -15432,6 +15432,9 @@ def _queue_content_factory_run(*, endpoint, workflow, context, config, payload, 
             run = _queue_content_factory_run_authorized(endpoint=endpoint, workflow=workflow, context=context, config=config, payload=payload, billing_refund_context=billing_refund_context)
             bind_operation_run(operation, run)
             return run
+        except SetupSourceScanRequired:
+            # Prompt for inventory without creating a blocked setup run or sending a dispatch.
+            raise
         except WebsiteAuthorityError as exc:
             if billing_refund_context:
                 refund = _refund_roo_points_for_content_island_topic_start if billing_refund_context.get("kind") == CONTENT_FACTORY_ACTION_CONTENT_ISLAND_TOPIC_GENERATION else _refund_roo_points_for_article_start
