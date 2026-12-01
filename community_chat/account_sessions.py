@@ -142,6 +142,27 @@ def validate_browser_account_binding(session, expected_public_key):
         raise InvalidBrowserAccountBinding("account_identity_mismatch")
 
 
+def browser_entry_initial(raw_refresh_token):
+    """Read the restorable web session without rotating credentials or extending its lifetime."""
+    if not raw_refresh_token or not raw_refresh_token.startswith(REFRESH_TOKEN_PREFIX):
+        return None
+    session = CommunityChatAccountSession.objects.select_related("user").filter(
+        refresh_token_hash=_hash_token(raw_refresh_token),
+        origin=settings.COMMUNITY_CHAT_FRONTEND_URL.rstrip("/"),
+    ).first()
+    if not _valid_session(session, timezone.now()):
+        return None
+    try:
+        _validate_device_owner(session)
+    except InvalidAccountSession:
+        return None
+    from .deletion_tasks import deletion_pending
+    if deletion_pending(session.user_id):
+        return None
+    # An empty first name still belongs to a signed-in member.
+    return session.user.first_name.strip()[:1].upper()[:1]
+
+
 def rotate_account_session(raw_refresh_token, *, required_origin=None, required_public_key=None):
     if not str(raw_refresh_token).startswith(REFRESH_TOKEN_PREFIX):
         raise InvalidAccountSession("invalid_session")
