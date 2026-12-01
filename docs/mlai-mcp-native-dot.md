@@ -114,9 +114,12 @@ upstream bridge marks it resolved. Approval cards are private.
 
 Signed owner mentions in shared rooms continue through the existing relay
 admission checks. MLAI sends the exact owner's request through the Matrix
-bridge and returns a text reply when its native thread root matches the
-outbound message. A reply without that relationship stays in the private
-Dot conversation. Guest mentions use the local owner-only reply.
+bridge. To share its answer, the Dot must explicitly reply to that exact
+message. MLAI checks thread replies and the 50 most recent Dot text events
+for a standalone direct reply. If the answer also has a thread root, both
+references must point to the request. MLAI strips quoted reply fallbacks.
+Unreferenced text, thread-only task updates and approval cards stay in the
+private Dot conversation. Guest mentions use the local owner-only reply.
 
 Verify the exact ChatGPT account and Dot before activating a binding.
 Installations awaiting migration continue to use the previous transport.

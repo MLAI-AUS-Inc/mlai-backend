@@ -174,9 +174,58 @@ class DotMatrixTests(SimpleTestCase):
         self.assertEqual(request.call_count, 1)
 
     @patch.object(dot_matrix.Binding, "room_request")
-    def test_shared_reply_requires_matching_thread_and_excludes_approvals(self, request):
-        answer = event("$thread-reply", content={"msgtype": "m.text", "body": "For the shared channel.",
-            "m.relates_to": {"rel_type": "m.thread", "event_id": "$sent"}})
+    def test_explicit_reply_in_thread_is_forwarded(self, request):
+        answer = event("$answer", content={"msgtype": "m.text", "body": "For the shared channel.",
+            "m.relates_to": {"rel_type": "m.thread", "event_id": "$sent", "m.in_reply_to": {"event_id": "$sent"}}})
         request.return_value = {"chunk": [event("$private"), poll(), answer]}
         self.assertEqual(dot_matrix.reply_to_shared_request(self.binding, "$sent"), "For the shared channel.")
-        self.assertIsNone(dot_matrix.reply_to_shared_request(self.binding, "$different"))
+        request.assert_called_once_with("GET", "relations/%24sent/m.thread", params={"limit": 50})
+
+    @patch.object(dot_matrix.Binding, "room_request")
+    def test_plain_reply_is_discovered_without_forwarding_the_quoted_body(self, request):
+        relation = {"m.in_reply_to": {"event_id": "$sent"}}
+        answer = event("$answer", content={"msgtype": "m.text",
+            "body": "> <@me:example> private quotation\r\n> another line\r\n\r\nPublic answer.",
+            "formatted_body": "<mx-reply>private quotation</mx-reply>Public answer.", "m.relates_to": relation})
+        request.side_effect = [{"chunk": []}, {"chunk": [answer, event("$unrelated")], "end": "older"}]
+        self.assertEqual(dot_matrix.reply_to_shared_request(self.binding, "$sent"), "Public answer.")
+        args, kwargs = request.call_args
+        self.assertEqual(args, ("GET", "messages"))
+        self.assertEqual(kwargs["params"]["dir"], "b")
+        self.assertEqual(kwargs["params"]["limit"], 50)
+        self.assertEqual(json.loads(kwargs["params"]["filter"]), {"types": ["m.room.message"], "senders": [DOT]})
+
+    @patch.object(dot_matrix.Binding, "room_request")
+    def test_private_text_approvals_and_task_progress_stay_in_the_dm(self, request):
+        direct = {"m.in_reply_to": {"event_id": "$sent"}}
+        thread = {"rel_type": "m.thread", "event_id": "$sent"}
+        content = {"msgtype": "m.text", "body": "Private", "m.relates_to": direct}
+        invalid_relations = [
+            None, thread, {**thread, **direct, "is_falling_back": True},
+            {**direct, "m.in_reply_to": {"event_id": "$other"}},
+            {**direct, "m.in_reply_to": {"event_id": "$sent", "com.beeper.cross_room_id": "!other:example"}},
+            {**thread, "m.in_reply_to": {"event_id": "$other"}}, {**thread, **direct, "event_id": "$other"},
+            {**direct, "rel_type": "m.replace", "event_id": "$sent"},
+        ]
+        events = [
+            event("$other-owner", sender=HUMAN, content=content),
+            {**event("$another-room", content=content), "room_id": "!other:example"},
+            event("$stale", at=1, content=content), event("$unrelated"), poll(),
+            event("$poll-text", kind=dot_matrix.POLL_START, content=content),
+            event("$poll-fallback", content={**content, dot_matrix.POLL_START: {}}),
+            event("$command", content={**content, "msgtype": "m.notice"}),
+            event("$bad-quote", content={**content, "body": "> <@me:example> quoted only\nno separator"}),
+            event("$quote-only", content={**content, "body": "> private\n\n"}),
+        ]
+        for relation in invalid_relations:
+            events.append(event("$invalid", content={**content, "m.relates_to": relation}))
+        request.return_value = {"chunk": events}
+        self.assertIsNone(dot_matrix.reply_to_shared_request(self.binding, "$sent"))
+        self.assertEqual(request.call_count, 2)
+
+    @patch.object(dot_matrix.Binding, "room_request")
+    def test_shared_reply_lookup_is_bounded(self, request):
+        request.side_effect = [{"chunk": []}, {"chunk": [event("$unrelated")] * 51}]
+        with self.assertRaises(dot_matrix.BridgeUnavailable):
+            dot_matrix.reply_to_shared_request(self.binding, "$sent")
+        self.assertEqual(request.call_count, 2)
