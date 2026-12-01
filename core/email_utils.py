@@ -102,6 +102,7 @@ APP_NAMES = {
     "content-factory": "Content Factory",
     "community-chat": "MLAI Chat",
     "admin": "MLAI operations",
+    "kindness": "Hacks of Kindness",
 }
 
 

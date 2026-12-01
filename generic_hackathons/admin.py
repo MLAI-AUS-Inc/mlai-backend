@@ -172,7 +172,7 @@ class GenericHackathonAnnouncementAdmin(admin.ModelAdmin):
 
 @admin.register(GenericHackathonResource)
 class GenericHackathonResourceAdmin(admin.ModelAdmin):
-    list_display = ('title', 'hackathon', 'category', 'order')
+    list_display = ('title', 'hackathon', 'category', 'release_at', 'order')
     list_filter = ('hackathon', 'category')
     search_fields = ('title', 'summary', 'body')
 

@@ -206,6 +206,11 @@ class GenericHackathonResource(models.Model):
     url = models.URLField(blank=True, null=True)
     category = models.CharField(max_length=80, blank=True)
     order = models.PositiveIntegerField(default=0)
+    release_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="Hidden from participants until this time. Leave blank to show it now.",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
