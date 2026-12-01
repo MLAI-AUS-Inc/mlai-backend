@@ -187,15 +187,18 @@ class HostedReconciliationTests(SimpleTestCase):
             self.assertTrue(caught.exception.retryable)
 
     def test_access_restoration_reserves_a_single_saved_goal_retry(self):
-        op = SimpleNamespace(receipt={"setup_run_id": "setup-parent"})
+        op = SimpleNamespace(receipt={"setup_run_id": "setup-parent"}, payload={"requested_by_user_id": "9"})
         scope = self.request_scope()
         with self.assertRaises(WebsiteAuthorityError) as caught:
             self.call(self.typed_failure(recovery.ACCESS_FAILURE, stage="admission"), op=op, retry_payload=scope)
         self.assertEqual(caught.exception.user_action["id"], "authorize_github")
         self.assertEqual(op.receipt[recovery.PUBLIC]["state"], "awaiting_github")
         self.assertIsNone(recovery.dispatch_retry(op, scope))
-        self.assertTrue(recovery.resume_access(op))
-        self.assertFalse(recovery.resume_access(op))
+        with self.assertRaises(WebsiteAuthorityError):
+            recovery.resume_access(op, user=SimpleNamespace(pk=10))
+        user = SimpleNamespace(pk=9)
+        self.assertTrue(recovery.resume_access(op, user=user))
+        self.assertFalse(recovery.resume_access(op, user=user))
         self.assertEqual(recovery.dispatch_retry(op, scope), recovery.Retry("native-job", None))
         self.assertEqual(op.receipt["setup_run_id"], "setup-parent")
 

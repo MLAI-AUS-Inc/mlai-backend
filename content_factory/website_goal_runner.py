@@ -50,7 +50,7 @@ def start_goal(current, *, company_id, user, retry, target, now, force_successor
     source = getattr(current, "verified_sha", "")
     if latest and compatible and latest.state not in TERMINAL and not force_successor:
         if retry and latest.state == "needs_user":
-            resume_access(latest)
+            resume_access(latest, user=user)
             latest.state, latest.next_attempt_at = "pending", now
             latest.receipt = {**latest.receipt, "status": "working", "user_action": None, "dispatch_outcome": "replayed"}
             latest.save(update_fields=["state", "next_attempt_at", "receipt", "updated_at"])

@@ -120,12 +120,14 @@ def receive_failure(op, payload, failure):
     raise error
 
 
-def resume_access(op):
+def resume_access(op, *, user):
     """Reserve one recheck from the explicit owner action under the goal lock."""
     saved = goals.mapping(op.receipt.get(RECEIPT))
     failed = saved.get("access_wait")
     if not failed or saved.get("access_attempted"):
         return False
+    if str(op.payload.get("requested_by_user_id") or "") != str(user.pk):
+        raise WebsiteAuthorityError("website_operation_changed", "The founder who requested this setup must recheck GitHub access.")
     op.receipt[RECEIPT] = {**saved, "access_wait": None, "access_attempted": True, "retry_of": failed}
     projection = goals.mapping(op.receipt.get(PUBLIC))
     op.receipt[PUBLIC] = {**projection, "state": "verifying"}
