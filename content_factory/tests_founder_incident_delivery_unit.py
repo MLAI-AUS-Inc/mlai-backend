@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -63,6 +64,52 @@ class FounderIncidentDeliveryTests(SimpleTestCase):
         self.assertEqual(details["code"], alerts.alert_stop_code(run.result))
         self.assertEqual(details["item"], "monthly_update")
         self.assertNotIn("self_heal_attempts", details)
+
+    @override_settings(CONTENT_FACTORY_OPS_SLACK_CHANNEL_ID="C000000001")
+    def test_sweep_racing_delivery_defers_duplicate_and_threads_staff_handoff(self):
+        receipts = {
+            reason: self.receipt(reason, attempts=0)
+            for reason in ("codeless_terminal", "run_terminal", "our_team_item")
+        }
+        row = SimpleNamespace(organization_id=88)
+
+        class Target:
+            def __init__(self, reason):
+                self.reason = reason
+
+            def lock(self):
+                return row, {alerts.RECEIPTS_KEY: receipts}, dict(receipts[self.reason])
+
+            def write(self, _row, _container, receipt):
+                receipts[self.reason] = dict(receipt)
+
+        def pending(_orgs, reasons):
+            return [(Target(key), receipt) for key, receipt in receipts.items()
+                    if receipt["state"] == "pending" and (reasons is None or key in reasons)]
+
+        messages = []
+
+        def send(channel, text, identifier, **kwargs):
+            messages.append((channel, text, identifier, kwargs))
+            if len(messages) == 1:
+                racing = alerts._deliver(now=self.now, limit=2, reasons={"run_terminal", "our_team_item"})
+                self.assertEqual(racing["sent"], 0)
+            return True, f"1.{len(messages)}"
+
+        with (patch.object(alerts, "_pending_targets", side_effect=pending),
+              patch.object(alerts, "_alert_context", return_value=self.context),
+              patch.object(alerts.transaction, "atomic", side_effect=nullcontext),
+              patch.object(alerts, "_mirror_settled"),
+              patch.object(alerts, "_post", side_effect=send)):
+            outcome = alerts._deliver(now=self.now, limit=3)
+            self.assertEqual(outcome["sent"], 2)
+            self.assertEqual(alerts._deliver(now=self.now, limit=3)["sent"], 0)
+
+        self.assertEqual(receipts["run_terminal"]["state"], "grouped")
+        self.assertIn("(run_terminal)", messages[0][1])
+        self.assertEqual(messages[0][3], {})
+        self.assertEqual(messages[1][3], {"thread_ts": "1.1"})
+        self.assertIn("Staff action", messages[1][1])
 
 
 class SetupCallbackNoticeTests(SimpleTestCase):
