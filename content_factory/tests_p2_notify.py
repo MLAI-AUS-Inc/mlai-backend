@@ -96,6 +96,33 @@ class TopicHandoffNoticeTests(SimpleTestCase):
         principal.side_effect = ValueError("revoked")
         self.assertEqual(views._topic_selection_candidates_for_source(organization, config, row.run_id), [])
 
+    def test_guided_article_replay_returns_original_child_without_starting_or_charging_again(self):
+        from . import discovery_handoff, vibe_marketing_views as views
+        from core.actor_ids import actor_ids_for_user
+        from workflow_runs.models import ContentFactoryRun
+        user = SimpleNamespace(pk=5, is_active=True)
+        context = SimpleNamespace(organization=SimpleNamespace(pk=3))
+        cfg = SimpleNamespace(organization_id=3)
+        key = discovery_handoff.selection_request_id(3, "source")
+        data = {"sourceRunId": "source", "topicCandidateId": "choice", "clientRequestId": key}
+        self.enterContext(patch.object(views, "_get_config", return_value=cfg))
+        self.enterContext(patch.object(discovery_handoff, "pending_selection", return_value=None))
+        charge = self.enterContext(patch.object(views, "_charge_roo_points_for_article"))
+        dispatch = self.enterContext(patch.object(views, "_queue_content_factory_run"))
+        query = self.enterContext(patch.object(ContentFactoryRun.objects, "filter"))
+        accepted = query.return_value.only.return_value.first
+        accepted.return_value = SimpleNamespace(run_id="paid-child", status="queued")
+        replay = views.start_article_generation(user=user, context=context, data=data)
+        self.assertEqual((replay.status_code, replay.data["runId"]), (202, "paid-child"))
+        query.assert_called_once_with(organization_id=3, workflow="article_generation",
+            run_request__source_run_id="source", run_request__client_request_id=key,
+            run_request__topic_candidate_id="choice", slack_user_id__in=actor_ids_for_user(user))
+        accepted.return_value = None
+        response = views.start_article_generation(user=user, context=context, data=data)
+        self.assertEqual(response.status_code, 409)
+        charge.assert_not_called()
+        dispatch.assert_not_called()
+
     def test_72h_clock_reserves_one_latest_reminder_with_same_source(self):
         from .models import OrganizationContentConfig
         now = timezone.now()

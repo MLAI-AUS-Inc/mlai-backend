@@ -19134,7 +19134,7 @@ def start_article_generation(*, user, context, data, request_hash=None, website_
     require_writable()
     command = ContentCommand(user=user, data=data)
     config = _get_config(context.organization)
-    from .discovery_handoff import pending_selection, selection_request_id
+    from .discovery_handoff import pending_selection, previously_started_article, selection_request_id
     source_id = str(_request_value(command.data, "source_run_id", "sourceRunId", default="") or "").strip()
     request_id = _request_value(command.data, "client_request_id", "clientRequestId", default="")
     if source_id and request_id == selection_request_id(context.organization.pk, source_id):
@@ -19142,6 +19142,10 @@ def start_article_generation(*, user, context, data, request_hash=None, website_
         candidate_id = _request_value(command.data, "topic_candidate_id", "topicCandidateId", default="")
         if (selection is None or selection[0].run_id != source_id
                 or not any(candidate["id"] == candidate_id for candidate in selection[1])):
+            previous = previously_started_article(config, source_id, candidate_id, request_id, user)
+            if previous:
+                return Response({"run_id": previous.run_id, "runId": previous.run_id, "status": previous.status},
+                    status=status.HTTP_202_ACCEPTED)
             return Response({"detail": "These topic choices changed. Open your saved topics to continue.",
                 "field": "topicCandidateId"}, status=status.HTTP_409_CONFLICT)
     from .portable_drafts import copy_ready_request, has_connected_website, keeps_copy_ready_start, requests_content_only

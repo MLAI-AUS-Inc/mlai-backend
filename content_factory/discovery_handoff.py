@@ -42,6 +42,17 @@ def selection_request_id(organization_id, run_id):
     return str(uuid5(NAMESPACE_URL, f"mlai:discovery-selection:{organization_id}:{run_id}"))
 
 
+def previously_started_article(config, source_id, candidate_id, request_id, user):
+    """Read an already accepted choice for this requester, including legacy HTTP clients."""
+    from core.actor_ids import actor_ids_for_user
+
+    return ContentFactoryRun.objects.filter(
+        organization_id=config.organization_id, workflow="article_generation",
+        run_request__source_run_id=source_id, run_request__client_request_id=request_id,
+        run_request__topic_candidate_id=candidate_id, slack_user_id__in=actor_ids_for_user(user),
+    ).only("run_id", "status").first()
+
+
 def may_notify(config, run, user, channel):
     """Manual research reminders use the requester's verified, enabled research email route."""
     from core.actor_ids import actor_ids_for_user
