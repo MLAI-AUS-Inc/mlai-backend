@@ -148,6 +148,7 @@ OWNER_PRINCIPAL_KIND_PATH = ("run_owner_v1", "identity", "principal", "kind")
 # B5: one alert per (org, workflow, original code) for these reasons, so nine
 # failed runs with one cause are one alert, not nine.
 INCIDENT_SLOT_REASONS = frozenset({"run_terminal", "self_heal_capped"})
+RUN_INCIDENT_DELIVERY_REASONS = frozenset({"run_terminal", "codeless_terminal", "our_team_item"})
 # Self-heal's own stop codes (B2); an older engine wrote them over error_code.
 SELF_HEAL_STOP_CODES = frozenset({"SELF_HEAL_DEADLINE_REACHED", "SELF_HEAL_ATTEMPTS_EXHAUSTED"})
 # Daily research automations stamp this request-id prefix. Their topic batches
@@ -243,6 +244,8 @@ def queue_founder_journey_alert(*, organization, alert_reason: str, company_id=N
         "details": safe_details,
     }
     receipt["details"] = _p2_details(receipt, organization=organization, run=run, queued_at=queued_at)
+    if run is not None and alert_reason in RUN_INCIDENT_DELIVERY_REASONS:
+        receipt["incident_generation"] = _incident_generation(run.result)
     if run is not None:
         mirrored = _receipts_in(ContentFactoryRun.objects.filter(pk=run.pk).values_list("result", flat=True).first())
         mirrored = mirrored.get(alert_reason)
@@ -294,6 +297,8 @@ def queue_founder_journey_alerts_batch(items, *, now=None) -> dict:
             "run_id": str(run.run_id) if run is not None else None, "run_pk": run.pk if run is not None else None,
             "details": details}
         receipt["details"] = _p2_details(receipt, organization=organization, run=run, queued_at=queued_at)
+        if run is not None and reason in RUN_INCIDENT_DELIVERY_REASONS:
+            receipt["incident_generation"] = _incident_generation(run.result)
         prepared.append((organization.pk, run, reason, identifier, receipt))
         if run is not None:
             sources[run.pk] = run
@@ -988,6 +993,55 @@ def _pending_targets(organization_ids=None, reasons=None) -> list:
     return sorted(targets, key=lambda item: (str(item[1].get("queued_at") or ""), item[0].organization_id, item[0].key))
 
 
+def _incident_generation(result) -> int:
+    result = result if isinstance(result, dict) else {}
+    value = result.get("resume_generation") or result.get("resumeGeneration") or 0
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _incident_delivery(receipt, container, context, channel, now):
+    """Decide whether to send, defer, merge, or thread under the org config lock."""
+    reason = receipt["alert_reason"]
+    if reason not in RUN_INCIDENT_DELIVERY_REASONS or not receipt.get("run_id"):
+        return "send", receipt["alert_id"], ""
+    if context["owner_cancel"] or (
+        reason in {"run_terminal", "codeless_terminal"} and context["run_status"]
+        and context["run_status"] not in TERMINAL_STATUSES | {"blocked"}
+    ):
+        return "superseded", "", ""
+
+    generation = receipt.get("incident_generation", 0)
+    peers = [
+        peer for peer in _receipts_in(container).values()
+        if isinstance(peer, dict) and peer.get("alert_id") != receipt["alert_id"]
+        and peer.get("alert_reason") in RUN_INCIDENT_DELIVERY_REASONS
+        and peer.get("run_id") == receipt["run_id"] and peer.get("incident_generation", 0) == generation
+    ]
+    parents = sorted(
+        (peer for peer in peers if peer.get("state") == "sent" and peer.get("channel_id") == channel
+         and peer.get("message_id") and not peer.get("thread_ts")),
+        key=lambda peer: peer.get("sent_at") or "",
+    )
+    if parents:
+        parent = parents[0]
+        if reason == "our_team_item" and parent["alert_reason"] != reason:
+            return "send", receipt["alert_id"], parent["message_id"]
+        return "grouped", parent["alert_id"], ""
+    # Reuse the first reserved Slack key if a reply may have been lost. Old
+    # receipts used their own alert ID as the transport key.
+    attempted = [peer for peer in [receipt, *peers] if peer.get("attempts")]
+    primary = min(attempted, key=lambda peer: peer.get("queued_at") or "") if attempted else receipt
+    if primary["alert_id"] != receipt["alert_id"]:
+        if primary.get("state") == "pending":
+            return "defer", "", ""
+        if primary.get("state") == "failed":
+            return "grouped", primary["alert_id"], ""
+    return "send", primary.get("transport_id") or primary["alert_id"], ""
+
+
 def _deliver(*, now, limit, organization_ids=None, reasons=None) -> dict:
     channel = str(getattr(settings, "CONTENT_FACTORY_OPS_SLACK_CHANNEL_ID", "") or "").strip()
     configured = bool(SLACK_CHANNEL_PATTERN.fullmatch(channel))
@@ -1007,7 +1061,16 @@ def _deliver(*, now, limit, organization_ids=None, reasons=None) -> dict:
                 continue
             processed += 1
             context = _alert_context(row, receipt)
-            if not configured:
+            action, transport_id, thread_ts = _incident_delivery(receipt, container, context, channel, now)
+            if action == "defer":
+                continue
+            if action in {"grouped", "superseded"}:
+                receipt.update(state=action, resolved_at=now.isoformat())
+                if action == "grouped":
+                    receipt["grouped_into"] = transport_id
+                receipt.pop("next_attempt_at", None)
+                settled = receipt
+            elif not configured:
                 receipt.update(state="unconfigured")
                 outcome["unconfigured"] += 1
                 settled = receipt
@@ -1018,20 +1081,27 @@ def _deliver(*, now, limit, organization_ids=None, reasons=None) -> dict:
                 settled = receipt
             else:
                 attempts = int(receipt.get("attempts") or 0) + 1
-                receipt.update(attempts=attempts, next_attempt_at=(now + RETRY_AFTER).isoformat())
+                receipt.update(attempts=attempts, next_attempt_at=(now + RETRY_AFTER).isoformat(),
+                               transport_id=transport_id)
             target.write(row, container, receipt)
         if settled is not None:
-            _log_alert(logging.WARNING, settled, context, channel_configured=configured)
+            level = logging.INFO if settled["state"] in {"grouped", "superseded"} else logging.WARNING
+            _log_alert(level, settled, context, channel_configured=configured)
             _mirror_settled(settled)
             continue
         # Slack is called outside the row lock; the receipt above is the lease.
-        sent, message_id = _post(channel, alert_text(receipt, context), receipt["alert_id"])
+        if thread_ts:
+            sent, message_id = _post(channel, alert_text(receipt, context), transport_id, thread_ts=thread_ts)
+        else:
+            sent, message_id = _post(channel, alert_text(receipt, context), transport_id)
         with transaction.atomic():
             row, container, current = target.lock()
             if row is None or current is None or current.get("attempts") != attempts or current.get("state") != "pending":
                 continue
             if sent:
                 current.update(state="sent", sent_at=now.isoformat(), message_id=message_id, channel_id=channel)
+                if thread_ts:
+                    current["thread_ts"] = thread_ts
                 current.pop("next_attempt_at", None)
                 outcome["sent"] += 1
             else:
@@ -1059,11 +1129,12 @@ def _mirror_settled(receipt):
         _mirror_run_receipt(SimpleNamespace(pk=run_pk), reason, receipt)
 
 
-def _post(channel, text, alert_id):
+def _post(channel, text, alert_id, *, thread_ts=""):
     from integrations.services.slack import SlackService
     try:
+        thread = {"thread_ts": thread_ts} if thread_ts else {}
         response = SlackService.get_client().chat_postMessage(channel=channel, text=text, client_msg_id=alert_id,
-                                                              unfurl_links=False, unfurl_media=False)
+                                                              unfurl_links=False, unfurl_media=False, **thread)
         message_id = str(response.get("ts") or "")
         if not response.get("ok") or not message_id:
             raise ValueError("Ops alert delivery was not acknowledged.")
@@ -1081,17 +1152,17 @@ def _alert_context(row, receipt) -> dict:
     context = {
         "org_id": org_id, "domain": _safe(domain), "company_id": _safe(receipt.get("company_id")),
         "run_id": _safe(receipt.get("run_id")), "workflow": "", "run_status": "", "stop_code": "",
-        "lead_code": "", "failed_step": "", "step_attempts": None, "staff_link": "",
+        "lead_code": "", "failed_step": "", "step_attempts": None, "staff_link": "", "owner_cancel": False,
     }
     run = None
     if receipt.get("run_pk") is not None:
-        run = ContentFactoryRun.objects.filter(pk=receipt["run_pk"]).first()
+        run = ContentFactoryRun.objects.filter(pk=receipt["run_pk"], organization_id=org_id).first()
     elif receipt.get("run_id"):
-        run = ContentFactoryRun.objects.filter(run_id=receipt["run_id"]).first()
+        run = ContentFactoryRun.objects.filter(run_id=receipt["run_id"], organization_id=org_id).first()
     if run is not None:
         from startup_updates.execution import PULSE_STRUCTURED_OUTPUT_ERROR
 
-        stop_code = run_stop_code(run.result)
+        stop_code = alert_stop_code(run.result)
         failed_step = ""
         if run.workflow == "startup_monthly_update" and stop_code == PULSE_STRUCTURED_OUTPUT_ERROR:
             step = run.current_step or ""
@@ -1102,6 +1173,7 @@ def _alert_context(row, receipt) -> dict:
         context.update(run_id=_safe(run.run_id), workflow=_safe(run.workflow), run_status=_safe(run.status),
                        stop_code=stop_code, lead_code=run_blocking_code(run),
                        failed_step=failed_step, step_attempts=attempts,
+                       owner_cancel=run.status == "cancelled" and (is_owner_cancel(run) or is_first_article_switch(run)),
                        staff_link=_admin_link("admin:workflow_runs_contentfactoryrun_change", run.pk))
     elif context["company_id"]:
         context["staff_link"] = _admin_link("admin:founder_tools_viberaisingcompany_change", context["company_id"])
@@ -1119,6 +1191,13 @@ def run_stop_code(result) -> str:
         if isinstance(value, str) and SAFE_CODE.fullmatch(value.strip()):
             return value.strip()
     return ""
+
+
+def alert_stop_code(result) -> str:
+    """Read the run stop code, with the staff quality blocker as a fallback."""
+    quality = result.get("article_preview_quality") if isinstance(result, dict) else None
+    fallback = quality.get("blocker_code") if isinstance(quality, dict) else None
+    return run_stop_code(result) or run_stop_code({"error_code": fallback})
 
 
 BLOCKING_STATUSES = frozenset({"blocked", "failed", "denied"})
@@ -1178,6 +1257,8 @@ def alert_text(receipt, context) -> str:
         from .founder_stuck_alerts import stuck_alert_text
         return stuck_alert_text(receipt, context)
     blocking = context.get("lead_code") or ""
+    if reason == "codeless_terminal" and context.get("stop_code") not in (None, "", "TERMINAL_CODE_MISSING"):
+        reason = "run_terminal"
     parts = [f"{blocking} blocks this run."] if blocking else []
     parts.append(f"Founder journey alert: {REASON_LABELS.get(reason, reason)} ({reason}).")
     parts.append(f"Org {context['org_id']}" + (f" ({context['domain']})." if context["domain"] else "."))
@@ -1189,14 +1270,19 @@ def alert_text(receipt, context) -> str:
         if context.get("failed_step"):
             parts.append(f"Failed step {context['failed_step']}.")
         if context["step_attempts"] is not None:
-            parts.append(f"Step attempts {context['step_attempts']}.")
+            if context.get("failed_step"):
+                parts.append(f"Step attempts {context['step_attempts']}.")
+            else:
+                parts.append(f"Most attempts on one workflow step: {context['step_attempts']}.")
+    if reason == "our_team_item":
+        parts.append("Staff action: open the run and review the recorded recovery action.")
     details = receipt.get("details") if isinstance(receipt.get("details"), dict) else {}
     # The P2 due time and transitions are for the staff console, not the Slack line.
-    details = {key: value for key, value in details.items() if key not in ("ack_due_at", "last_transitions")}
+    details = {key: value for key, value in details.items() if key not in ("ack_due_at", "last_transitions", "attempts")}
     if context.get("workflow") == "startup_monthly_update" and details.get("item") == "article":
         details.pop("item")
-        if details.get("attempts") in (None, ""):
-            details.pop("attempts", None)
+    if "self_heal_attempts" in details:
+        parts.append(f"Self-heal attempts: {_safe(details.pop('self_heal_attempts'))}.")
     if details:
         parts.append("Details " + ", ".join(f"{key}={_safe(value)}" for key, value in sorted(details.items())) + ".")
     parts.append(f"Alert delivery attempt {receipt.get('attempts') or 0} of {MAX_DELIVERY_ATTEMPTS}.")
@@ -1232,7 +1318,7 @@ def _admin_link(name, pk) -> str:
 
 
 def _safe(value) -> str:
-    text = str(value or "").strip()
+    text = "" if value is None else str(value).strip()
     return text if SAFE_TOKEN.fullmatch(text) else re.sub(r"[^A-Za-z0-9_.:\-]", "_", text)[:100]
 
 

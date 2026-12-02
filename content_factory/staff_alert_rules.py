@@ -13,7 +13,14 @@ from django.utils.dateparse import parse_datetime
 
 from workflow_runs.models import ContentFactoryRun
 from . import staff_signals
-from .founder_journey_alerts import queue_founder_journey_alert, queue_founder_journey_alerts_batch, ack_due_at, _safe_details, is_scheduler_run
+from .founder_journey_alerts import (
+    _safe_details,
+    ack_due_at,
+    alert_stop_code,
+    is_scheduler_run,
+    queue_founder_journey_alert,
+    queue_founder_journey_alerts_batch,
+)
 from .models import OrganizationContentConfig
 from .registry_policy import is_registered
 
@@ -34,9 +41,7 @@ def mapping(value):
 
 def failure_code(run):
     """Read the authoritative worker failure without persisting its free text."""
-    result = mapping(run.result)
-    return (result.get("error_code") or mapping(result.get("failure")).get("code")
-            or mapping(result.get("article_preview_quality")).get("blocker_code"))
+    return alert_stop_code(run.result)
 
 
 def open_alert(receipt):
@@ -62,10 +67,13 @@ def enrich_alert_details(receipt, *, organization, run):
     quality = mapping(result.get("article_preview_quality"))
     transitions = result.get("last_transitions", heal.get("history", []))
     transitions = transitions if isinstance(transitions, list) else []
+    workflow = getattr(run, "workflow", "")
+    item = {"article_system_setup": "website", "startup_monthly_update": "monthly_update"}.get(workflow, "article")
     details = {"founder_user_id": request.get("roo_points_requested_by_user_id") or organization.billing_user_id,
-               "item": "website" if getattr(run, "workflow", "") == "article_system_setup" else "article",
+               "item": item,
                "code": failure_code(run) if run else None, "run_id": getattr(run, "run_id", None),
-               "attempts": quality.get("self_heal_attempt", heal.get("attempts", 0)), "last_transitions": transitions[-3:]}
+               "self_heal_attempts": quality.get("self_heal_attempt", heal.get("attempts")),
+               "last_transitions": transitions[-3:]}
     return _safe_details(details)
 
 
