@@ -178,7 +178,7 @@ class FounderJourneyAlertConfigError(ValueError):
 
 
 def founder_journey_alert_id(*, organization_id, alert_reason, run_id=None, company_id=None, claimant_user_id=None, slot=None) -> str:
-    """Return the stable alert id for one (org, slot, reason); it is also the Slack client_msg_id."""
+    """Return the stable per-reason receipt ID and the default Slack delivery key."""
     if slot is not None:
         if (alert_reason not in P2_ALERT_REASONS | INCIDENT_SLOT_REASONS or not isinstance(slot, str)
                 or not SAFE_TOKEN.fullmatch(slot)):
