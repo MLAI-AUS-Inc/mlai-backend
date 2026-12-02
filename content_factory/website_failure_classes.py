@@ -14,6 +14,7 @@ CODE_CLASSES = {
     "live_route_unavailable": "waiting",
     "manual_merge_required": "needs_user",
     "code_review_ready": "needs_user",
+    "GITHUB_ACCESS_REQUIRED": "needs_user",
 }
 # P2 (IF-P2-02): the new codes that only P2 sites emit are classified through
 # the registry's pre-P2 view (`by_code`, where they read as registered). The

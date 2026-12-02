@@ -66,6 +66,8 @@ stays unavailable; a source scan or caller-selected run cannot reconstruct it.
 def discard_for_new_setup(op):
     """Retire this input reference when a fresh setup is actually selected."""
     op.receipt.pop(KEY, None)
+    from .website_verifier_recovery import discard_for_new_candidate
+    discard_for_new_candidate(op)
 
 
 def source_reference(op):
