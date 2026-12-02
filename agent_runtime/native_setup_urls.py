@@ -1,8 +1,10 @@
 """Human setup and private classification only; providers use /mcp/mlai."""
 from django.urls import path
 from . import dot_link, dot_link_views, native_views, views
+from .desktop_permit import DesktopPermitView
 
 urlpatterns = [
+    path("internal/dot-desktop/<uuid:installation_id>/permit/", DesktopPermitView.as_view()),
     path("apps/", native_views.NativeAppsView.as_view()),
     path("installations/", native_views.NativeInstallationsView.as_view()),
     path("enrollments/", native_views.NativeEnrollmentView.as_view()),
