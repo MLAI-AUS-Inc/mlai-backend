@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "source_repository": "drsamdonegan/content-factory",
-  "source_revision": "f7fe86faa3044fd3f213dbdbc5945f3f9460ae6e",
+  "source_revision": "db6af401b90fb240f6626ac1c9397a5d14a54b04",
   "artifacts": {
     "contracts/native-verifier-v3.json": {
       "source_path": "contracts/native-verifier-v3.json",
