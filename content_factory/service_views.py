@@ -2782,24 +2782,22 @@ def _setup_review_action(run_id) -> str:
 def _scaffold_callback_is_superseded(*, pending, data, job_id, parent_run_id, organization_id) -> bool:
     selected = pending.get("setup_run_id") or pending.get("setupRunId")
     source = pending.get("source_scan_run_id") or pending.get("sourceScanRunId")
-    if (selected == job_id or (not selected and source and source == parent_run_id)
-            or not (selected or source)):
+    if selected == job_id or not (selected or source):
         return False
-    boundary = _callback_event_emitted_at({
-        "emitted_at": pending.get("updated_at") or pending.get("updatedAt")
-        or pending.get("saved_at") or pending.get("savedAt"),
-    })
-    emitted = _callback_event_emitted_at(data)
-    if emitted and boundary and emitted < boundary:
-        return True
+    if not selected and parent_run_id:
+        return source != parent_run_id
     if selected:
         runs = dict(ContentFactoryRun.objects.filter(
             organization_id=organization_id, run_id__in=(selected, job_id),
         ).values_list("run_id", "created_at"))
         if selected in runs and job_id in runs:
             return runs[job_id] < runs[selected]
-        return not (emitted and boundary and emitted > boundary)
-    return not emitted and source != parent_run_id
+    boundary = _callback_event_emitted_at({
+        "emitted_at": pending.get("updated_at") or pending.get("updatedAt")
+        or pending.get("saved_at") or pending.get("savedAt"),
+    })
+    emitted = _callback_event_emitted_at(data)
+    return not (emitted and boundary and emitted > boundary)
 
 
 def _article_system_setup_common_callback_fields(*, data: dict, setup_payload: dict, result: dict) -> dict:

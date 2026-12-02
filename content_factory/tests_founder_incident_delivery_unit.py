@@ -164,7 +164,9 @@ class SetupCallbackNoticeTests(SimpleTestCase):
     @patch("organizations.models.Organization.objects.get")
     @patch("content_factory.models.ContentFactoryJob.objects")
     @patch("content_factory.service_views.OrganizationContentConfig.objects")
-    def test_old_scaffold_callback_cannot_clear_a_newer_selected_review(self, configs, jobs, _get_org, send_dm):
+    @patch("content_factory.service_views.ContentFactoryRun.objects")
+    def test_old_scaffold_callback_cannot_clear_a_newer_selected_review(self, runs, configs, jobs, _get_org, send_dm):
+        runs.filter.return_value.values_list.return_value = []
         jobs.filter.return_value.first.return_value = None
         config = configs.select_for_update.return_value.get.return_value
         selected = {"setup_run_id": "new", "status": "preview_ready", "updated_at": "2026-12-02T02:01:00Z"}
