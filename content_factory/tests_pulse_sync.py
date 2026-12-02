@@ -182,6 +182,23 @@ class PulseDraftHandoffTests(TestCase):
             self.results_url, self.save_payload, format="json", HTTP_X_PULSE_RECEIPT_VERSION="3", **self.token,
         )
 
+    def test_compact_candidate_ack_keeps_the_canonical_candidates(self):
+        base = f"/api/v1/integrations/startup-updates/runs/{self.run.run_id}"
+        headers = {"HTTP_X_PULSE_RESULT_RESPONSE": "ack", **self.token}
+        candidates = [{"include_decision": "include", "include_score": 1, "evidence_quality_score": 1,
+                       "synthetic_detail": "evidence" * 50_000}]
+        saved = self.api.post(f"{base}/curation-results", {"candidates": candidates}, format="json", **headers)
+        self.assertEqual(saved.status_code, 200, saved.data)
+        self.assertEqual(saved.data, {"candidate_count": 1})
+        review = self.api.post(f"{base}/founder-review/auto-approve", {}, format="json", **headers)
+        self.assertEqual(review.status_code, 200, review.data)
+        self.assertEqual(review.data, {
+            "approved_count": 1, "maybe_count": 0, "background_count": 0, "excluded_count": 0,
+        })
+        self.run.refresh_from_db()
+        self.assertEqual(self.run.result["update_candidates"],
+                         [{**candidates[0], "founder_status": "auto_approved"}])
+
     def test_lost_save_ack_is_recoverable_without_resending_large_evidence(self):
         empty = self.api.get(self.results_url, {"receipt_version": 3}, **self.token)
         self.assertEqual(empty.data, {"drafts": []})

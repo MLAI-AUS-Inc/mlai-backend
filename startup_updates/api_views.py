@@ -4115,6 +4115,8 @@ class StartupUpdateCurationResultsView(APIView):
         _update_run_step(run, step_key="candidate_curation")
         candidates = list(serializer.validated_data["candidates"])
         _save_run_result_candidates(run, candidates)
+        if request.headers.get("X-Pulse-Result-Response") == "ack":
+            return Response({"candidate_count": len(candidates)})
         return Response(
             {
                 "run": _serialize_run(run, request),
@@ -4189,13 +4191,13 @@ class StartupUpdateFounderReviewAutoApproveView(APIView):
                 counts["excluded"] += 1
             reviewed.append(item)
         _save_run_result_candidates(run, reviewed)
+        outcome = {f"{key}_count": value for key, value in counts.items()}
+        if request.headers.get("X-Pulse-Result-Response") == "ack":
+            return Response(outcome)
         return Response(
             {
                 "run": _serialize_run(run, request),
-                "approved_count": counts["approved"],
-                "maybe_count": counts["maybe"],
-                "background_count": counts["background"],
-                "excluded_count": counts["excluded"],
+                **outcome,
                 "candidates": reviewed,
             },
             status=status.HTTP_200_OK,
