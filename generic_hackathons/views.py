@@ -647,6 +647,12 @@ class GenericHackathonResourceReleaseView(APIView):
 class GenericHackathonResourceListView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
+    def finalize_response(self, request, response, *args, **kwargs):
+        response = super().finalize_response(request, response, *args, **kwargs)
+        response["Cache-Control"] = "private, no-store"
+        response["X-Robots-Tag"] = "noindex, nofollow"
+        return response
+
     def get(self, request, slug):
         hackathon = _get_hackathon(slug)
         resources = GenericHackathonResource.objects.filter(hackathon=hackathon)
@@ -659,3 +665,30 @@ class GenericHackathonResourceListView(APIView):
             GenericHackathonResourceSerializer(resources, many=True).data,
             status=status.HTTP_200_OK,
         )
+
+
+class KindnessCreditsView(APIView):
+    """Membership is checked again on every API request, including direct access."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def finalize_response(self, request, response, *args, **kwargs):
+        response = super().finalize_response(request, response, *args, **kwargs)
+        response["Cache-Control"] = "private, no-store"
+        response["X-Robots-Tag"] = "noindex, nofollow"
+        response["Referrer-Policy"] = "no-referrer"
+        return response
+
+    def get(self, request, slug):
+        if slug != "kindness":
+            return Response({"error": "Not found."}, status=404)
+        hackathon = _get_hackathon(slug)
+        # _current_team queries actual members. Pending requests and event
+        # registrations do not enter this relationship. Staff get no bypass.
+        if _current_team(request.user, hackathon) is None:
+            return Response({"error": "An approved team membership is required."}, status=403)
+        from .credits import configured_credits
+        content = configured_credits()
+        if content is None:
+            return Response({"error": "Credits are not available yet."}, status=503)
+        return Response(content)

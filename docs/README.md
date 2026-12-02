@@ -227,3 +227,5 @@ identified as current by a maintained architecture document.
 - [Website connection lifecycle and repository consent](website-connections.md) — schema, API, revocation, reviewed cleanup, and local verification.
 
 - [Managed Chat channels](managed-channel-sections.md) covers scoped Linear, Plane and Luma sync, durable room identity and optional Slack event conversations.
+
+- [Kindness participant credits](kindness-participant-credits.md) — team eligibility, private runtime content and release verification.
