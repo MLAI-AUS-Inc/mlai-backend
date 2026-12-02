@@ -137,7 +137,14 @@ def catalog(owner, *, relay_url):
             "instructions": SETUP_INSTRUCTIONS}],
         "limits": limits(owner, community) if getattr(settings, "AGENT_RUNTIME_ENABLED", False) else
                   {"personal_limit": personal_limit(), "personal_used": 0},
-        "channels": native_sources.eligible_channels(owner, community) if enabled or shared_enabled else []}
+        "channels": []}
+    if enabled or shared_enabled:
+        try:
+            result["channels"] = native_sources.eligible_channels(owner, community, timeout=3)
+        except native_sources.SourceUnavailable:
+            # Channel-specific enrollment and invocation recheck live access.
+            result["channel_inventory_available"] = False
+            logger.warning("Agent catalog channel inventory unavailable for community %s", community)
     if shared.enabled():
         result["apps"].append({"id": shared.APP_ID, "name": "Maek · community", "provider": "MLAI",
             "status": "available" if shared_enabled else "setup_required", "setup_url": None,
