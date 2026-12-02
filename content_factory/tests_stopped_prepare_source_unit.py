@@ -20,6 +20,7 @@ from . import vibe_marketing_views  # noqa: F401 -- decorates with transaction.a
 from . import website_operations as operations
 from . import website_prepare as prepare
 from . import website_reconciliation as reconciliation
+from . import website_setup_refresh as refresh
 from .website_contract import WebsiteAuthorityError
 from .website_journey import current_operation, project_journey
 from . import tests_prepare_journey_unit as replay
@@ -139,6 +140,92 @@ class NextActionLabelTests(SimpleTestCase):
                 # The code stays on the step the action names.
                 step = next(item for item in journey["steps"] if item["id"] == journey["nextAction"]["step"])
                 self.assertEqual(step["reasonCode"], code)
+
+
+class StaleRecoveredReviewRefreshTests(SimpleTestCase):
+    def setUp(self):
+        self.user = SimpleNamespace(pk=9, is_active=True)
+        self.site = SimpleNamespace(pk=uuid4(), state="connected", generation=2, organization_id=16,
+            organization=SimpleNamespace(domain="fixture.test"), github_repo="example/site", authorized_by_id=9,
+            operations=Mock(), repository_mutations=Mock())
+        self.site.repository_mutations.filter.return_value.exclude.return_value.exists.return_value = False
+        self.run = SimpleNamespace(run_id="saved-setup", status="approval_required", approval_state="approval_required",
+            workflow="article_system_setup", result={"status": "preview_ready"}, run_request={"operation_id": "child-op"})
+        self.op = SimpleNamespace(pk=uuid4(), connection_id=self.site.pk, generation=2, state="needs_user", action="prepare",
+            payload={"attempt": 7, "company_id": "company", "requested_by_user_id": "9"}, save=Mock(),
+            receipt={"child_run_id": self.run.run_id, "setup_run_id": self.run.run_id, "setup_dispatch_run_ids": ["a", "b", self.run.run_id],
+                "user_action": {"id": "review_setup", "run_id": self.run.run_id},
+                refresh.CLAIM: {"state": "review", "run_id": self.run.run_id, "workflow_operation": "child-op"}})
+        self.site.operations.select_for_update.return_value.get.return_value = self.op
+        self.source = "b" * 40
+        self.preview = {"kind": "exact", "source_sha": "a" * 40, "candidate_sha": "c" * 40, "revision": "d" * 64}
+        self.submitted = {"operation_id": str(self.op.pk), "operation_attempt": 7, "run_id": self.run.run_id,
+            "preview_revision": self.preview["revision"], "source_sha": self.source}
+
+    def test_offer_requires_exact_stale_proof_with_no_pull_request(self):
+        query = Mock()
+        query.first.return_value = self.run
+        configs = Mock()
+        configs.values_list.return_value.first.return_value = {"pending_article_system_setup": {"setup_run_id": self.run.run_id}}
+        with patch.object(refresh.ContentFactoryRun.objects, "filter", return_value=query), \
+                patch.object(refresh.OrganizationContentConfig.objects, "filter", return_value=configs), \
+                patch("content_factory.website_setup_preview.recoverable", return_value=True), \
+                patch("content_factory.website_setup_preview.visual_for", return_value=(self.preview, self.site)), \
+                patch("content_factory.website_model_led_setup.reviewed_base", return_value="a" * 40), \
+                patch.object(refresh, "observed_source_sha", return_value=self.source) as observed:
+            self.assertEqual(refresh.offer(self.op, self.site), self.submitted)
+            observed.return_value = self.preview["source_sha"]
+            self.assertIsNone(refresh.offer(self.op, self.site))
+            observed.return_value = self.source
+            configs.values_list.return_value.first.return_value = {"pending_article_system_setup": {"setup_run_id": "other"}}
+            self.assertIsNone(refresh.offer(self.op, self.site))
+            configs.values_list.return_value.first.return_value = {"pending_article_system_setup": {"setup_run_id": self.run.run_id}}
+            self.run.result["pr_url"] = "https://github.com/example/site/pull/1"
+            self.assertIsNone(refresh.offer(self.op, self.site))
+
+    def test_exact_owner_refresh_fences_the_original_and_preserves_the_cap(self):
+        config = SimpleNamespace(website_connection=self.site)
+        with patch.object(refresh, "authority_guard", side_effect=lambda *_a, **_kw: nullcontext(self.site)) as guard, \
+                patch("content_factory.website_journey.current_operation", return_value=self.op), \
+                patch.object(refresh, "user_may_use_organization", return_value=True), \
+                patch.object(refresh, "offer", return_value=self.submitted) as offered, \
+                patch.object(prepare, "_cancel_prepare_child") as cancel:
+            first = refresh.refresh(config, company_id="company", user=self.user, expected={}, submitted=self.submitted)
+            repeat = refresh.refresh(config, company_id="company", user=self.user, expected={}, submitted=self.submitted)
+        self.assertIs(first, repeat)
+        self.assertEqual(self.op.state, "pending")
+        self.assertEqual(self.op.receipt["current_step"], "scan")
+        self.assertIsNone(self.op.receipt["child_run_id"])
+        self.assertTrue(self.op.payload["repair_setup"])
+        self.assertEqual(self.op.payload["attempt"], 8)
+        self.assertEqual(self.op.receipt["setup_dispatch_run_ids"], ["a", "b", self.run.run_id])
+        self.assertEqual(self.op.receipt[refresh.CLAIM]["state"], "superseded")
+        self.assertEqual(guard.call_args_list[1].args[0]["expected_source_sha"], self.source)
+        self.assertTrue(guard.call_args_list[1].kwargs["require_current_head"])
+        self.assertEqual(offered.call_args, call(self.op, self.site, lock=True))
+        self.op.save.assert_called_once()
+        cancel.assert_called_once_with(self.op, config)
+        self.assertTrue(refresh.replacement_dispatch_allowed(self.op, self.source))
+        self.assertFalse(refresh.replacement_dispatch_allowed(self.op, "e" * 40))
+        self.op.receipt["setup_dispatch_run_ids"].append("fresh-setup")
+        self.assertFalse(refresh.replacement_dispatch_allowed(self.op, self.source))
+        self.op.receipt["setup_dispatch_run_ids"].pop()
+        self.op.payload["attempt"] += 1
+        self.assertFalse(refresh.replacement_dispatch_allowed(self.op, self.source))
+
+    def test_wrong_founder_or_changed_revision_cannot_cancel_a_setup(self):
+        config = SimpleNamespace(website_connection=self.site)
+        with patch.object(refresh, "authority_guard", return_value=nullcontext(self.site)), \
+                patch("content_factory.website_journey.current_operation", return_value=self.op), \
+                patch.object(refresh, "user_may_use_organization", return_value=True), \
+                patch.object(refresh, "offer", return_value=self.submitted), \
+                patch.object(prepare, "_cancel_prepare_child") as cancel:
+            for actor, request in ((SimpleNamespace(pk=10, is_active=True), self.submitted),
+                                   (self.user, {**self.submitted, "preview_revision": "e" * 64})):
+                with self.assertRaises(WebsiteAuthorityError):
+                    refresh.refresh(config, company_id="company", user=actor, expected={}, submitted=request)
+        cancel.assert_not_called()
+        self.op.save.assert_not_called()
 
 
 class StoppedPreparationReceiptTests(SimpleTestCase):

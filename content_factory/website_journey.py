@@ -476,6 +476,13 @@ def journey_for_context(context, config, *, capabilities=None, owner_view=False)
             build_progress = prepare_build_progress(latest, connection)
             if build_progress is not None and operation is not None:
                 operation["receipt"] = {**operation["receipt"], "preview_build": build_progress}
+            user = getattr(getattr(context, "profile", None), "user", None)
+            if (user is not None and user.pk == connection.authorized_by_id and operation is not None
+                    and mapping(website.get("writePolicy")).get("allowed") is True):
+                from .website_setup_refresh import offer
+                refresh_setup = offer(latest, connection)
+                if refresh_setup:
+                    operation["receipt"] = {**operation["receipt"], "refresh_setup": refresh_setup}
             source_check = source_check_in_flight(connection, latest, capabilities)
         epoch = deletion_epoch(connection)
         from workflow_runs.models import ContentFactoryRun

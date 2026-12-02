@@ -135,6 +135,16 @@ The current website operation includes a disconnect only while the website is
 disconnected. If a connected website has outstanding cleanup from an older
 disconnect, its current preparation can present its own next action.
 
+When an unapproved staff-recovered preview has a verified older source, the
+connecting founder can refresh it on the latest observed source. The
+`websiteJourney.operation.receipt.refresh_setup` object binds the parent
+operation and attempt, saved run, preview revision and latest source. Echo it
+with the ordinary company and connection scope in a `POST` to
+`website-connection/prepare`. The backend rechecks ownership and the exact
+current GitHub source, retires the old execution through cancellation, and
+queues a fresh scan. One replacement is allowed for the accepted attempt and
+source while all previous setup dispatches remain counted.
+
 The company-scoped `websiteJourney` response includes optional `historicalCleanup`
 entries alongside the current operation. Each bounded entry contains `id`,
 `action`, `state`, `generation`, and `needsAttention`. It exposes no provider
