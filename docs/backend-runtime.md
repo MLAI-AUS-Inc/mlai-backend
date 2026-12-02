@@ -42,7 +42,11 @@ An existing production installation uses the local Compose service `db` and its
 `postgres_data` volume. App releases start a missing local database with
 `--no-recreate`. An external database deployment uses the same app images and
 writer inventory. Configure the backend host's protected `.env` during the
-approved writer freeze. The values below show the managed-mode contract.
+approved writer freeze. Preserve the existing ordered `COMPOSE_FILE` paths and append the
+project’s `docker-compose.external-db.yml` last. The example assumes a base-only
+installation. Relative and absolute paths are supported. Existing operator files
+may pin web and candidate images and tune their `GUNICORN_TIMEOUT`. The deploy
+profile, project resources and every other service setting stay canonical.
 
 ```dotenv
 COMPOSE_FILE=docker-compose.yml:docker-compose.external-db.yml

@@ -969,10 +969,6 @@ ssh "$DEPLOY_SSH_TARGET" <<EOF | tee "$remote_deploy_log"
     # Rollback appends its image override to these files without changing database topology.
     configured_compose_files=\$(read_env_value COMPOSE_FILE)
     export COMPOSE_FILE=\${configured_compose_files:-docker-compose.yml}
-    case "\$COMPOSE_FILE" in
-        docker-compose.yml|docker-compose.yml:docker-compose.external-db.yml) ;;
-        *) echo "Unsupported production COMPOSE_FILE" >&2; exit 1 ;;
-    esac
     database_mode=\$(python3 scripts/check_database_deployment.py)
 
     # Retired features have no runtime entry points or credential consumers.
@@ -1673,10 +1669,11 @@ ssh "$DEPLOY_SSH_TARGET" <<EOF | tee "$remote_deploy_log"
                 done
             fi
             if [ "\${#restored_services[@]}" -gt 0 ]; then
-                local rollback_database_files=(-f docker-compose.yml)
-                if [ "\${COMPOSE_FILE:-docker-compose.yml}" = "docker-compose.yml:docker-compose.external-db.yml" ]; then
-                    rollback_database_files+=(-f docker-compose.external-db.yml)
-                fi
+                local rollback_database_files=() configured_files=() compose_file
+                IFS=: read -r -a configured_files <<< "\${COMPOSE_FILE:-docker-compose.yml}"
+                for compose_file in "\${configured_files[@]}"; do
+                    rollback_database_files+=(-f "\$compose_file")
+                done
                 if ! docker compose "\${rollback_database_files[@]}" -f "\$rollback_override" up -d --no-deps --force-recreate "\${restored_services[@]}"; then
                     rm -f "\$rollback_override"
                     echo "❌ Previous runtime could not be restored; writer watchdog remains paused." >&2
