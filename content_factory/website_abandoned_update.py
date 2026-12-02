@@ -250,7 +250,8 @@ class WebsiteAbandonedUpdateView(APIView):
         context, run, error = _resolve_run(request, run_id)
         if error is not None:
             return error
-        terminal = (request.data.get("kind") == website_unapplied_feedback.KIND if submit else
+        from . import website_moved_feedback as moved
+        terminal = (request.data.get("kind") in (website_unapplied_feedback.KIND, moved.KIND) if submit else
                     bool(website_unapplied_feedback.latest(run).get("revisionRunId")))
         if not submit and not terminal and not _has_reservation(run):
             return Response({"recovery": None})
@@ -260,6 +261,8 @@ class WebsiteAbandonedUpdateView(APIView):
         try:
             _require_owner(request.user, site)
             if terminal:
+                if submit and request.data.get("kind") == moved.KIND:
+                    return moved.handle(run, site, context, request, submit=True)
                 fields = PUBLIC_FIELDS | {"kind"}
                 if submit and set(request.data) - {"company_id", "companyId"} != fields:
                     raise _changed()
@@ -268,8 +271,13 @@ class WebsiteAbandonedUpdateView(APIView):
                 try:
                     offer = website_unapplied_feedback.recover(run, site, request.user, submitted=data)
                 except WebsiteAuthorityError as exc:
-                    if not submit and exc.authority_code == "website_operation_changed":
-                        return Response({"recovery": None})
+                    if not submit and exc.authority_code in {"website_operation_changed", "website_source_changed"}:
+                        try:
+                            return moved.handle(run, site, context, request, submit=False)
+                        except WebsiteAuthorityError as fallback:
+                            if fallback.authority_code == "website_operation_changed":
+                                return Response({"recovery": None})
+                            raise
                     raise
                 return Response({"recovery": offer, **({"status": "cleared"} if submit else {})})
             if submit:
