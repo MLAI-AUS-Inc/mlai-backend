@@ -491,7 +491,7 @@ jobs:
       run: python scripts/test_article_review.py
 
     - name: Check setup review receipt reconciliation without database access
-      run: python scripts/test_without_database.py content_factory.tests_setup_review_receipt_reconciliation
+      run: python scripts/test_without_database.py content_factory.tests_setup_review_receipt_reconciliation content_factory.tests_website_moved_feedback
 
     - name: Run setup merge regression tests
       run: |

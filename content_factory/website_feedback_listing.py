@@ -6,6 +6,7 @@ from pathlib import PurePosixPath
 import re
 
 from integrations import http_client
+from integrations.services.github_app import GitHubAppTokenError
 from integrations.services.github_connections import read_bound_repository
 from .website_contract import WebsiteAuthorityError
 from .website_abandoned_update import _changed, _unavailable
@@ -26,7 +27,7 @@ def _read(site, endpoint):
         return value
     except WebsiteAuthorityError:
         raise
-    except (OSError, ValueError, http_client.RequestException) as exc:
+    except (GitHubAppTokenError, OSError, ValueError, http_client.RequestException) as exc:
         raise _unavailable() from exc
 
 
