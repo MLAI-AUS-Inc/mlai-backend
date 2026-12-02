@@ -471,6 +471,11 @@ class GenericHackathonSubmissionListCreateView(APIView):
 
     def post(self, request, slug):
         hackathon = _get_hackathon(slug)
+        if hackathon.submissions_closed() and not request.user.is_staff:
+            return Response(
+                {'error': 'Submissions are closed.', 'submission_deadline': hackathon.submission_deadline},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         team = _current_team(request.user, hackathon)
         if team is None:
             return Response(
@@ -622,6 +627,26 @@ def release_resources_now(queryset):
     """Release sealed resources immediately. Already-released ones keep their time."""
     now = timezone.now()
     return queryset.filter(release_at__gt=now).update(release_at=now)
+
+
+class GenericHackathonDetailView(APIView):
+    """Event details the signed-in app needs, such as the submission deadline."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request, slug):
+        hackathon = _get_hackathon(slug)
+        return Response(
+            {
+                'name': hackathon.name,
+                'slug': hackathon.slug,
+                'start_date': hackathon.start_date,
+                'end_date': hackathon.end_date,
+                'submission_deadline': hackathon.submission_deadline,
+                'submissions_closed': hackathon.submissions_closed(),
+            },
+            status=status.HTTP_200_OK,
+        )
 
 
 class GenericHackathonResourceReleaseView(APIView):
