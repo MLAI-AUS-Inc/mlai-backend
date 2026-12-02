@@ -1,5 +1,7 @@
 """Carry unresolved feedback into a revision without rewriting its history."""
 
+from django.db.models import Q
+
 
 class _ViewsProxy:
     def __getattr__(self, name):
@@ -9,6 +11,14 @@ class _ViewsProxy:
 
 
 views = _ViewsProxy()
+
+
+def setup_child_workflow():
+    """Recognize a historical setup row misclassified by the generic failure mirror."""
+    return Q(workflow="article_system_setup") | Q(
+        workflow="direct_generate", status="failed", current_step="apply_setup_review_feedback",
+        run_request__workflow="article_system_setup", result__workflow="article_system_setup",
+    )
 
 
 def setup_batch_state(run, batch, *, snapshot=None):
@@ -23,7 +33,7 @@ def setup_batch_state(run, batch, *, snapshot=None):
         if child_id != reviewed_update_child_id(run.run_id, batch["id"], setup=True):
             return batch
         failed = views.ContentFactoryRun.objects.filter(
-            organization_id=run.organization_id, run_id=child_id, workflow="article_system_setup",
+            setup_child_workflow(), organization_id=run.organization_id, run_id=child_id,
             github_repo=run.github_repo, status__in=("failed", "cancelled", "denied"),
             run_request__source_run_id=run.run_id, run_request__feedback_batch_id=batch["id"],
         ).exists()

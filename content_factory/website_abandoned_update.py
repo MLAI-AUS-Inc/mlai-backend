@@ -13,6 +13,7 @@ from integrations import http_client
 from workflow_runs.models import ContentFactoryRun
 
 from . import website_setup_preview as visual
+from . import website_unapplied_feedback
 from .activation import mapping
 from .dispatch_models import ContentFactoryDispatchOutbox
 from .models import OrganizationContentConfig, VibeMarketingComponentComment
@@ -249,13 +250,28 @@ class WebsiteAbandonedUpdateView(APIView):
         context, run, error = _resolve_run(request, run_id)
         if error is not None:
             return error
-        if not submit and not _has_reservation(run):
+        terminal = (request.data.get("kind") == website_unapplied_feedback.KIND if submit else
+                    bool(website_unapplied_feedback.latest(run).get("revisionRunId")))
+        if not submit and not terminal and not _has_reservation(run):
             return Response({"recovery": None})
         site, _ = visual.bound_site(run, context.organization)
         if site is None:
             return Response({"detail": "The selected website changed."}, status=409)
         try:
             _require_owner(request.user, site)
+            if terminal:
+                fields = PUBLIC_FIELDS | {"kind"}
+                if submit and set(request.data) - {"company_id", "companyId"} != fields:
+                    raise _changed()
+                data = {key: request.data[key] for key in fields} if submit else None
+                # Ordinary running and successful children are not recovery offers.
+                try:
+                    offer = website_unapplied_feedback.recover(run, site, request.user, submitted=data)
+                except WebsiteAuthorityError as exc:
+                    if not submit and exc.authority_code == "website_operation_changed":
+                        return Response({"recovery": None})
+                    raise
+                return Response({"recovery": offer, **({"status": "cleared"} if submit else {})})
             if submit:
                 if set(request.data) - {"company_id", "companyId"} != PUBLIC_FIELDS:
                     raise _changed()
