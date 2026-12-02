@@ -17,6 +17,7 @@ from .founder_journey_alerts import (
     _safe_details,
     ack_due_at,
     alert_stop_code,
+    is_monthly_owner_cancel,
     is_scheduler_run,
     queue_founder_journey_alert,
     queue_founder_journey_alerts_batch,
@@ -132,7 +133,7 @@ def _run_reasons(run, now):
     if code and not is_registered(code):
         reasons.append("unregistered_failure_code")
     owner_cancel = result.get("cancellation_reason") in {"owner_cancelled", "draft_deleted", "article_discarded", "superseded"}
-    if (run.status in TERMINAL and not owner_cancel and not code) or code == "TERMINAL_CODE_MISSING":
+    if not is_monthly_owner_cancel(run) and ((run.status in TERMINAL and not owner_cancel and not code) or code == "TERMINAL_CODE_MISSING"):
         reasons.append("codeless_terminal")
     if run.status in {"queued", "pending", "starting"} and run.created_at < now - timedelta(minutes=10):
         reasons.append("queue_age")
@@ -181,7 +182,7 @@ def run_alert_rule_sweep(now=None, limit=None):
         .filter(
         Q(status__in=TERMINAL | {"queued", "pending", "starting"}) | Q(created_at__gte=day_start)
         | Q(result__article_preview_quality__self_heal_exhausted=True))
-        .only("run_id", "organization_id", "status", "workflow", "created_at", "result", "run_request")
+        .only("run_id", "organization_id", "status", "workflow", "created_at", "result", "run_request", "error")
         .order_by("organization_id", "pk").iterator(chunk_size=50))
     queued = 0
     incidents = []

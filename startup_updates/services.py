@@ -5099,6 +5099,7 @@ def cancel_startup_update_run(
             "cancel_reason": "user_requested",
         }
         _set_run_meta(run, meta)
+        run.result.update(cancellation_reason="owner_cancelled", cancelled_by="owner")
 
         run.status = ContentFactoryRunStatus.CANCELLED
         run.error = "Cancelled by user."

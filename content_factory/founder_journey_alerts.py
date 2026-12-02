@@ -228,6 +228,8 @@ def queue_founder_journey_alert(*, organization, alert_reason: str, company_id=N
         logger.info("founder_journey_alert_background_suppressed alert_reason=%s org_id=%s run_pk=%s",
                     alert_reason, organization.pk, getattr(run, "pk", None))
         return alert_id
+    if alert_reason in {"run_terminal", "codeless_terminal"} and is_monthly_owner_cancel(run):
+        return alert_id
     from .founder_test_orgs import is_test_org
     if is_test_org(organization):
         # Plan F1: a marked test organisation is MLAI's own traffic, never a founder alert.
@@ -280,6 +282,8 @@ def queue_founder_journey_alerts_batch(items, *, now=None) -> dict:
             raise ValueError("An incident run must belong to its organization.")
         if run is not None and is_scheduler_run(run):
             # Background work never reserves a founder-journey receipt (A2).
+            continue
+        if reason in {"run_terminal", "codeless_terminal"} and is_monthly_owner_cancel(run):
             continue
         if organization.pk in test_ids:
             # Nor does a marked test organisation (F1).
@@ -670,6 +674,22 @@ def run_alert_id(run, reason) -> str:
                                     run_id=None if slot else run.run_id, slot=slot)
 
 
+def is_monthly_owner_cancel(run) -> bool:
+    """Recognise the monthly service's authenticated cancellation, including older runs."""
+    if getattr(run, "workflow", None) != "startup_monthly_update" or run.status != "cancelled":
+        return False
+    result = run.result if isinstance(run.result, dict) else {}
+    if "cancellation_reason" in result:
+        return result["cancellation_reason"] == "owner_cancelled"
+    meta = result.get("_valley_meta")
+    audit = meta.get("cancellation") if isinstance(meta, dict) else None
+    if not isinstance(audit, dict) or audit.get("cancel_reason") != "user_requested":
+        return False
+    actor = audit.get("cancelled_by_user_id")
+    return (run.error == LEGACY_OWNER_CANCEL_MESSAGE and type(actor) is int and actor > 0
+            and isinstance(audit.get("cancelled_at"), str) and bool(audit["cancelled_at"]))
+
+
 def is_owner_cancel(run) -> bool:
     """An owner's own cancel (IF-20 reason, or the legacy pre-BE6 shapes) is not an incident.
 
@@ -679,6 +699,8 @@ def is_owner_cancel(run) -> bool:
     whose result says ``cancelled`` is treated as an owner cancel too: a system
     stop always interrupts a step that has not completed.
     """
+    if getattr(run, "workflow", None) == "startup_monthly_update":
+        return is_monthly_owner_cancel(run)
     if run.status != "cancelled":
         return False
     result = run.result if isinstance(run.result, dict) else {}
@@ -737,7 +759,7 @@ def _detect(*, now, since, limit) -> dict:
     base = ContentFactoryRun.objects.filter(founder_run_q(), created_at__gte=since, organization__isnull=False).exclude(
         organization_id__in=test_ids)
     steps = ContentFactoryRunStep.objects.filter(run=OuterRef("pk"))
-    legacy_owner_cancel = (Q(status="cancelled", error="") & ~Q(result__has_key="cancellation_reason") & (
+    legacy_owner_cancel = (~Q(workflow="startup_monthly_update") & Q(status="cancelled", error="") & ~Q(result__has_key="cancellation_reason") & (
         Q(Exists(steps.filter(message=LEGACY_OWNER_CANCEL_MESSAGE)))
         | (Q(result__cancelled=True) & Q(Exists(steps))
            & ~Q(Exists(steps.exclude(status=ContentFactoryStepStatus.COMPLETED))))))
