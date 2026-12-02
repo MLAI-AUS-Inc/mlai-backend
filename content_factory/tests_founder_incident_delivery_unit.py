@@ -195,7 +195,8 @@ class SetupCallbackNoticeTests(SimpleTestCase):
             workflow="article_system_setup", domain="example.test", github_repo="team/site",
             result={"preview_url": "https://preview.example/articles",
                     "article_system_setup": {"branch_name": "review/approved"}},
-            status="approval_required", last_event_emitted_at=None, current_step="await_review",
+            status="approval_required", approval_state="approval_required",
+            last_event_emitted_at=None, current_step="await_review",
             slack_user_id="", artifact_root="", step_order=[], acceptance_summary={},
             verification_summary={}, run_request={}, resume_available=True,
         )
@@ -215,6 +216,9 @@ class SetupCallbackNoticeTests(SimpleTestCase):
         self.assertNotIn("untrusted provider output", str(saved))
         self.assertEqual(update_pending.call_args.kwargs["status"], "setup_pr_create_failed")
 
+        run.status, run.approval_state = "denied", "denied"
+        _sync_article_system_setup_callback_to_run(data=data, event_type=event)
+        self.assertEqual(runs.update_or_create.call_count, 1)
         run.status = "completed"
         run.result["pr_url"] = "https://github.com/team/site/pull/23"
         _sync_article_system_setup_callback_to_run(data=data, event_type=event)

@@ -3220,11 +3220,15 @@ def _sync_article_system_setup_callback_to_run(*, data: dict, event_type: str) -
         previous = existing_run.result if existing_run and isinstance(existing_run.result, dict) else {}
         if not existing_run or existing_run.workflow != "article_system_setup":
             return existing_run
-        if (existing_run.status in {ContentFactoryRunStatus.CANCELLED, ContentFactoryRunStatus.COMPLETED}
-                or previous.get("pr_url") or previous.get("pr_number")):
-            return existing_run
         previous_setup = previous.get("article_system_setup")
-        setup_payload = {**(previous_setup if isinstance(previous_setup, dict) else {}), **setup_payload}
+        previous_setup = previous_setup if isinstance(previous_setup, dict) else {}
+        if (existing_run.status in {ContentFactoryRunStatus.CANCELLED, ContentFactoryRunStatus.COMPLETED,
+                                    ContentFactoryRunStatus.DENIED}
+                or existing_run.approval_state == ContentFactoryApprovalState.DENIED
+                or any(row.get(key) for row in (previous, previous_setup)
+                       for key in ("pr_url", "prUrl", "pr_number", "prNumber"))):
+            return existing_run
+        setup_payload = {**previous_setup, **setup_payload}
         reason = data.get("reason")
         if reason not in ("github_context_missing", "github_pr_verification_pending"):
             reason = "github_pr_create_failed"
