@@ -108,7 +108,7 @@ def current_device(owner, *, public_key=None):
     return device
 
 
-def _request(config, path, payload):
+def _request(config, path, payload, *, timeout=10):
     key = native_crypto.signing_key(getattr(settings, "AGENT_RUNTIME_NATIVE_SERVICE_PRIVATE_KEY", ""))
     url = config["relay_url"] + path
     body = native_crypto.canonical_json(payload).encode()
@@ -121,7 +121,7 @@ def _request(config, path, payload):
         native_crypto.canonical_json(event).encode()).decode()}
     from .webhook_transport import post_webhook, CallbackEndpointError
     try:
-        response = post_webhook(url, body, headers, timeout=10, max_response_bytes=262144)
+        response = post_webhook(url, body, headers, timeout=timeout, max_response_bytes=262144)
         if response.status in {401, 403, 404}:
             raise PermissionDenied("Native relay rejected this agent's authority.")
         if response.status == 409 and path == "/query":
@@ -149,7 +149,7 @@ def query(owner, resource, operation, *, owner_public_key=None, **context):
     return _request(config, "/query", [{"native_agent": directive}])
 
 
-def eligible_channels(owner, community, *, owner_public_key=None):
+def eligible_channels(owner, community, *, owner_public_key=None, timeout=10):
     require_native()
     community, config = community_config(community)
     device = current_device(owner, public_key=owner_public_key)
@@ -157,7 +157,7 @@ def eligible_channels(owner, community, *, owner_public_key=None):
         return []
     payload = [{"native_agent": {"operation": "channels", "community_id": community,
         "owner_pubkey": device.public_key, "channel_ids": config["channel_ids"]}}]
-    result = _request(config, "/query", payload)
+    result = _request(config, "/query", payload, timeout=timeout)
     channels = result.get("channels")
     if not isinstance(channels, list):
         raise SourceUnavailable()

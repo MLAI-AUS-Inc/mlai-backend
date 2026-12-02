@@ -9,9 +9,15 @@ if [[ ! "$expected_release" =~ ^[a-f0-9]{40}$ ]]; then
 fi
 task_project_dir="${MLAI_BACKEND_PROJECT_DIR:-/root/mlai-backend}"
 task_operations_dir="${MLAI_BACKEND_OPERATIONS_DIR:-/root/mlai-backend-operations}"
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$task_project_dir"
-compose=(docker compose -f "$task_project_dir/docker-compose.yml")
+compose=(docker compose)
 test -f .env
+if [[ -e /etc/mlai/postgres/cutover-in-progress ]]; then
+    echo "Database cutover hold is active" >&2
+    exit 1
+fi
+python3 "$script_dir/check_database_deployment.py" >/dev/null
 running_release="$("${compose[@]}" exec -T web python -c 'import os; print(os.environ.get("APP_RELEASE", ""))')"
 if [[ "$running_release" != "$expected_release" ]]; then
     echo "Running release differs; activation made no changes." >&2

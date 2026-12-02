@@ -47,6 +47,8 @@ urlpatterns = [
     path("badges/unseen/", views.BadgesUnseenView.as_view()),
     path("badges/acknowledge/", views.BadgesAcknowledgeView.as_view()),
     path("badges/next/", views.BadgesNextView.as_view()),
+    path("badges/board/", views.BadgesBoardView.as_view()),
+    path("badges/reveal/", views.BadgesRevealView.as_view()),
     path("badges/<str:badge_id>/visibility/", views.BadgeVisibilityView.as_view()),
     path("internal/badge-relay-directory/", views.BadgeRelayDirectoryView.as_view()),
     path("internal/badge-relay-scopes/", views.BadgeRelayScopeView.as_view()),

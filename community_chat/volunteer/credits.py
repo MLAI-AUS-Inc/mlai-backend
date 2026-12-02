@@ -40,6 +40,7 @@ REFERENCE_LABELS = {
     "MONTHLY_UPDATE_DRAFT": (NOT_LEVEL, "startup_update"),
     "MENTOR_SESSION": (NOT_LEVEL, "mentor_payout"),
     "MLAI_ARCADE": (NOT_LEVEL, "arcade_prize"),
+    "BADGE_REVEAL": (NOT_LEVEL, "badge_reveal"),
     "VOLUNTEER_LEVEL_BONUS": (NOT_LEVEL, "level_bonus"),
     "VOLUNTEER_CORRECTION": (NOT_LEVEL, "correction"),
     "ACCOUNT_MERGE": (NOT_LEVEL, "account_merge"),

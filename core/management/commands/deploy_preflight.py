@@ -1,5 +1,8 @@
+import os
+
 from django.core.management import call_command
 from django.core.management.base import BaseCommand, CommandError
+from django.db import connection
 
 
 # Pre-migration release gates, in the order deploy.sh used to invoke them as
@@ -51,6 +54,16 @@ class Command(BaseCommand):
     )
 
     def handle(self, *args, **options):
+        if os.environ.get("MLAI_DATABASE_MODE") == "external":
+            with connection.cursor() as cursor:
+                cursor.execute("""
+                    SELECT ssl, NOT pg_is_in_recovery(),
+                           current_setting('transaction_read_only') = 'off',
+                           (SELECT count(*) = 2 FROM pg_extension WHERE extname IN ('vector', 'btree_gist'))
+                      FROM pg_stat_ssl WHERE pid = pg_backend_pid()
+                """)
+                if cursor.fetchone() != (True, True, True, True):
+                    raise CommandError("Managed PostgreSQL requires TLS, a writable primary, vector and btree_gist")
         for label, name, kwargs in PREFLIGHT_STEPS:
             self.stdout.write(f"-- {label}...")
             try:

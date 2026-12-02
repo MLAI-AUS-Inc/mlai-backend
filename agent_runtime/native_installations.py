@@ -137,11 +137,31 @@ def catalog(owner, *, relay_url):
             "instructions": SETUP_INSTRUCTIONS}],
         "limits": limits(owner, community) if getattr(settings, "AGENT_RUNTIME_ENABLED", False) else
                   {"personal_limit": personal_limit(), "personal_used": 0},
-        "channels": native_sources.eligible_channels(owner, community) if enabled or shared_enabled else []}
+        "channels": []}
+    if enabled or shared_enabled:
+        try:
+            result["channels"] = native_sources.eligible_channels(owner, community, timeout=3)
+        except native_sources.SourceUnavailable:
+            # Channel-specific enrollment and invocation recheck live access.
+            result["channel_inventory_available"] = False
+            logger.warning("Agent catalog channel inventory unavailable for community %s", community)
     if shared.enabled():
         result["apps"].append({"id": shared.APP_ID, "name": "Maek · community", "provider": "MLAI",
             "status": "available" if shared_enabled else "setup_required", "setup_url": None,
             "instructions": "An independent assistant for members in your selected public channel. It can read only the mentioned thread and has no access to your personal Dot, connectors or private memory."})
+    # Discovery alone must never grant enrollment or conversation access.
+    result["apps"].extend({
+        "id": app_id,
+        "name": name,
+        "provider": provider,
+        "status": "coming_soon",
+        "setup_url": None,
+        "instructions": description,
+        "native_connection": {"availability": "unavailable"},
+    } for app_id, name, provider, description in (
+        ("grok-bot", "Grok Bot", "SpaceX", "Your existing Grok bots, each in its own chat."),
+        ("meta-muse", "Muse", "Meta", "Your existing Muse conversation and side chats."),
+    ))
     return result
 
 
@@ -689,7 +709,7 @@ def sources_available(owner, resource, public_key):
 
 
 def installation_payload(installation, *, now=None):
-    from . import dot_matrix
+    from . import dot_link, dot_matrix
     matrix_binding = None
     if installation.state in {"active", "paused"} and installation.is_active:
         try:
@@ -767,6 +787,11 @@ def installation_payload(installation, *, now=None):
         status = "lapsed"
     if renewal["renewable"]:
         diagnostics["delivery"]["needs"] = diagnostics["delivery"].get("needs") or "renew"
+    native_fields = ({"native_dm_channel_id": matrix_binding.channel} if matrix_binding
+                     else dot_link.link_fields(installation, grant, now=now))
+    setup = ({"setup_url": None, "instructions": ""} if native_fields else
+             {"setup_url": setup_url(), "instructions": SETUP_INSTRUCTIONS, "setup_prompt": setup_prompt(),
+              "wake_prompt": WAKE_PROMPT, "schedule_prompt": SCHEDULE_PROMPT})
     if matrix_binding and installation.state == "active":
         status = "ready"
     return {"installation_id": str(installation.pk), "app_id": installation.app_id, "name": installation.name,
@@ -780,10 +805,9 @@ def installation_payload(installation, *, now=None):
         "enrollment_id": str(enrollment.pk) if enrollment and enrollment.expires_at > now else None,
         "resource": enrollment.resource if enrollment else (grant.resources[0] if grant and grant.resources else None),
         "error_code": installation.native_cursor.get("error_code", ""),
-        "setup_url": setup_url(), "instructions": SETUP_INSTRUCTIONS, "setup_prompt": setup_prompt(),
-        "wake_prompt": WAKE_PROMPT, "schedule_prompt": SCHEDULE_PROMPT,
+        **setup,
         "picture": current_picture(installation),
-        **({"native_dm_channel_id": matrix_binding.channel} if matrix_binding else {}),
+        **native_fields,
         **diagnostics,
         **personal_capability}
 

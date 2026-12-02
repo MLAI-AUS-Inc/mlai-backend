@@ -679,6 +679,16 @@ An independently recovered setup or an accepted hosted revision can also be publ
 
 ## Source pin for a new directory setup
 
+The Tthuynh acceptance fixture uses `founder-fixture-tthuynh-staging.mlai.au`
+and the `huynh-site` folder on `main` in
+`mlai-adapter-fixtures/mlai-articles-fixture-cohort-tthuynh-20261201` (GitHub repository
+ID `1479907582`). Enable `ARTICLES_TTHUYNH_FIXTURE_NESTED_REVIEW_ENABLED` and
+include this exact domain in the required visual preview enrollment. The
+organization must select that connection and have the persisted test marker.
+The fixture uses the normal nested review, founder approval, GitHub merge and
+live deployment verification. Content Factory must enroll the same host in
+its model-led setup before the fixture can run.
+
 For websites named in the enabled visual setup canary, a new founder setup reservation must select a complete inventory from the current connection generation at the current GitHub branch head. The provider read occurs before SQL locks, and the selected scan is checked again while recording the operation. A later partial setup checkpoint can share the commit with an earlier complete inventory. In that case the backend can use a same-generation configuration snapshot whose content matches its recorded digest. A supplied scan ID restricts selection to that scan or its corroborated inventory. The backend stores the resulting SHA on the operation and initial setup request. A replay keeps the original operation’s source pin, including the historical absence of one.
 
 If the current inventory is missing or belongs to an older head, the founder setup endpoint returns HTTP 409 with `code: scan_required` and `next_action: scan`. The website preparation runner uses its bounded rescan path. When automatic rescanning is unavailable it exposes the scan action. The recorded page choice can be used after the scan completes.

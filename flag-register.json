@@ -525,6 +525,12 @@
       "expiry": "2027-03-31"
     },
     {
+      "name": "ARTICLES_TTHUYNH_FIXTURE_NESTED_REVIEW_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-03-31"
+    },
+    {
       "name": "ARTICLES_MERGE_WORKER_ENABLED",
       "default": "false",
       "owner": "platform",
@@ -2172,6 +2178,18 @@
     },
     {
       "name": "COMMUNITY_CHAT_BADGES_MEMBER_API_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-05-31"
+    },
+    {
+      "name": "COMMUNITY_CHAT_BADGE_REVEAL_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-05-31"
+    },
+    {
+      "name": "COMMUNITY_CHAT_BADGE_REVEAL_POINTS_ENABLED",
       "default": "false",
       "owner": "platform",
       "expiry": "2027-05-31"

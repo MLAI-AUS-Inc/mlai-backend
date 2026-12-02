@@ -28,6 +28,7 @@ from corsheaders.defaults import default_headers
 import dj_database_url
 from django.core.exceptions import ImproperlyConfigured
 from django.db.backends.signals import connection_created
+from mlai.database_topology import validate_external
 load_dotenv()
 
 # Roll out the private Progress dashboard independently of existing updates.
@@ -396,6 +397,15 @@ WATT_THE_HACK_MAX_JUDGING_RUNS = int(os.getenv('WATT_THE_HACK_MAX_JUDGING_RUNS',
 
 
 database_url = os.getenv('DATABASE_URL')
+database_mode = os.getenv('MLAI_DATABASE_MODE', 'local')
+if database_mode not in {'local', 'external'}:
+    raise ImproperlyConfigured('Unknown MLAI_DATABASE_MODE')
+managed_database = database_mode == 'external'
+if managed_database:
+    try:
+        validate_external(os.environ)
+    except ValueError as exc:
+        raise ImproperlyConfigured(str(exc)) from None
 is_sqlite_database = (database_url or '').startswith('sqlite:')
 database_conn_max_age = 0 if is_sqlite_database else 600
 SQLITE_TIMEOUT_SECONDS = int(os.getenv('SQLITE_TIMEOUT_SECONDS', '30'))
@@ -407,7 +417,8 @@ SQLITE_LOCK_RETRY_AFTER_SECONDS = int(os.getenv('SQLITE_LOCK_RETRY_AFTER_SECONDS
 default_config = dj_database_url.config(
     default=os.environ.get('DATABASE_URL'),
     conn_max_age=database_conn_max_age,
-    ssl_require=os.getenv('DATABASE_SSL_REQUIRE', 'False') == 'True'
+    # dj-database-url's shorthand overwrites sslmode with 'require'.
+    ssl_require=not managed_database and os.getenv('DATABASE_SSL_REQUIRE', 'False') == 'True'
 )
 
 if default_config.get('ENGINE') == 'django.db.backends.sqlite3':
@@ -488,6 +499,12 @@ CACHES = _build_cache_settings(
     redis_available=_REDIS_CACHE_AVAILABLE,
     is_production=IS_PRODUCTION_ENV,
 )
+# Broker availability is ephemeral. Bound this lookup independently from other
+# Redis workloads so an outage cannot stall an owner's Apps & agents screen.
+CACHES["dot_link"] = {**CACHES["default"], "KEY_PREFIX": "mlai_dot_link"}
+if CACHES["dot_link"]["BACKEND"].endswith(".RedisCache"):
+    CACHES["dot_link"]["OPTIONS"] = {"socket_connect_timeout": 1, "socket_timeout": 1, "retry_on_timeout": False}
+
 
 
 def _configure_sqlite_connection(sender, connection, **kwargs):
@@ -662,6 +679,13 @@ COMMUNITY_CHAT_BADGES_APPROVAL_GRANTS_ENABLED = _env_is_true('COMMUNITY_CHAT_BAD
 COMMUNITY_CHAT_BADGES_AUTO_PLUS_ENABLED = _env_is_true('COMMUNITY_CHAT_BADGES_AUTO_PLUS_ENABLED', False)
 # Member badge endpoints (B11): unseen, acknowledge, visibility and Still to earn.
 COMMUNITY_CHAT_BADGES_MEMBER_API_ENABLED = _env_is_true('COMMUNITY_CHAT_BADGES_MEMBER_API_ENABLED', False)
+# Badge reveal: grants written from COMMUNITY_CHAT_BADGE_REVEAL_FROM (ISO time,
+# empty means never) arrive face down on the member's profile until they flip
+# them; earlier grants stay face up. POINTS pays the catalogue band in Roo on the
+# first flip (never counted toward level). Needs the member badge API on too.
+COMMUNITY_CHAT_BADGE_REVEAL_ENABLED = _env_is_true('COMMUNITY_CHAT_BADGE_REVEAL_ENABLED', False)
+COMMUNITY_CHAT_BADGE_REVEAL_POINTS_ENABLED = _env_is_true('COMMUNITY_CHAT_BADGE_REVEAL_POINTS_ENABLED', False)
+COMMUNITY_CHAT_BADGE_REVEAL_FROM = os.getenv('COMMUNITY_CHAT_BADGE_REVEAL_FROM', '')
 # Committee nominations for Confirm badges from Roo (B14).
 COMMUNITY_CHAT_BADGES_NOMINATIONS_ENABLED = _env_is_true('COMMUNITY_CHAT_BADGES_NOMINATIONS_ENABLED', False)
 # Signed Approve and Skip buttons in the daily badge report, decided through Roo (B13).
@@ -2696,6 +2720,11 @@ AGENT_RUNTIME_NATIVE_PERSONAL_LIMIT = int(os.getenv("AGENT_RUNTIME_NATIVE_PERSON
 AGENT_RUNTIME_DOT_SETUP_URL = os.getenv("AGENT_RUNTIME_DOT_SETUP_URL", "")
 AGENT_RUNTIME_DOT_MATRIX_ORIGIN = os.getenv("AGENT_RUNTIME_DOT_MATRIX_ORIGIN", "")
 AGENT_RUNTIME_DOT_MATRIX_BINDINGS_FILE = os.getenv("AGENT_RUNTIME_DOT_MATRIX_BINDINGS_FILE", "")
+AGENT_RUNTIME_DOT_LINK_INSTALLATIONS = frozenset(filter(None, (
+    item.strip() for item in os.getenv("AGENT_RUNTIME_DOT_LINK_INSTALLATIONS", "").split(",")
+)))
+AGENT_RUNTIME_DOT_LINK_BROKER_URL = os.getenv("AGENT_RUNTIME_DOT_LINK_BROKER_URL", "")
+AGENT_RUNTIME_DOT_LINK_SERVICE_KEY = os.getenv("AGENT_RUNTIME_DOT_LINK_SERVICE_KEY", "")
 AGENT_RUNTIME_DOT_MATRIX_CA_FILE = os.getenv("AGENT_RUNTIME_DOT_MATRIX_CA_FILE", "")
 
 # Future Maek rollout controls: defaults preserve the current pilot.
@@ -2950,6 +2979,7 @@ ARTICLES_SOURCE_SYNC_DAILY_SCAN_CAP = max(0, int(os.getenv("ARTICLES_SOURCE_SYNC
 ARTICLES_SETUP_LADDER_ENABLED = _env_is_true("ARTICLES_SETUP_LADDER_ENABLED", False)
 ARTICLES_MODEL_LED_READY_ENABLED = _env_is_true("ARTICLES_MODEL_LED_READY_ENABLED", False)
 ARTICLES_TTHUYNH_SETUP_PUBLISH_ENABLED = _env_is_true("ARTICLES_TTHUYNH_SETUP_PUBLISH_ENABLED", False)
+ARTICLES_TTHUYNH_FIXTURE_NESTED_REVIEW_ENABLED = _env_is_true("ARTICLES_TTHUYNH_FIXTURE_NESTED_REVIEW_ENABLED", False)
 ARTICLES_SETUP_VISUAL_PREVIEW_REQUIRED = _env_is_true("ARTICLES_SETUP_VISUAL_PREVIEW_REQUIRED", False)
 ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS = os.environ.get("ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS", "")
 # Plan E1: the website preflight (POST founder-tools/website-preflight/) says

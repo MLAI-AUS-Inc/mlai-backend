@@ -9530,6 +9530,13 @@ def _guard_p2_terminal_snapshot(data):
             and result.get("cancellation_reason") in {"owner_cancelled", "draft_deleted", "article_discarded"}):
         return
     cause = _mapping(result.get("failure")).get("code") or result.get("error_code")
+    if data.get("workflow") == "startup_monthly_update":
+        from startup_updates.execution import PULSE_STRUCTURED_OUTPUT_ERROR
+
+        # Valley owns this Pulse failure code. The Articles registry is vendored
+        # from a different worker and has no entry for it.
+        if cause == PULSE_STRUCTURED_OUTPUT_ERROR:
+            return
     if registry_policy.is_registered(cause):
         return
     from .website_failure_contract import classify_failure
