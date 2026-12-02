@@ -12,7 +12,10 @@ from startup_updates.execution import PULSE_CHECKPOINT_SIZE_ERROR, validate_exec
 from startup_updates.revisions import RevisionConflict
 from startup_updates.stage_progress import save_stage_progress, validate_stage_progress
 from startup_updates.worker_receipts import committed_draft_revisions
-from workflow_runs.models import ContentFactoryRun, ContentFactoryRunStatus, ContentFactoryRunStep, ContentFactoryStepStatus
+from workflow_runs.models import (
+    ContentFactoryRun, ContentFactoryRunStatus, ContentFactoryRunStep, ContentFactoryRunStepAttempt,
+    ContentFactoryStepStatus,
+)
 
 
 PROGRESS_PROTOCOL = 1
@@ -56,12 +59,7 @@ def _advance_saved_draft(run, organization, revision_ids):
     if run.current_step != "draft_generation":
         raise RevisionConflict("This run is no longer waiting to acknowledge draft generation.")
 
-    ContentFactoryRunStep.objects.filter(run=run, step_key="draft_generation").update(
-        status=ContentFactoryStepStatus.COMPLETED,
-        completed_at=timezone.now(),
-        message="Saved an evidence-bound draft.",
-        error="",
-    )
+    _finish_current_step(run, status=ContentFactoryStepStatus.COMPLETED, message="Saved an evidence-bound draft.")
     # This is the durable review intent. If the worker exits before enqueueing,
     # stale-run recovery can pick up this step using the committed receipt.
     run.current_step = "groundedness_review"
@@ -84,11 +82,7 @@ def _record_rejected_checkpoint(run):
     run.resume_available = True
     run.error = message
     run.save(update_fields=["result", "status", "resume_available", "error", "updated_at"])
-    ContentFactoryRunStep.objects.filter(run=run, step_key=run.current_step).update(
-        status=ContentFactoryStepStatus.BLOCKED,
-        error=message,
-        completed_at=timezone.now(),
-    )
+    _finish_current_step(run, status=ContentFactoryStepStatus.BLOCKED, message=message, error=message)
     if run.organization_id:
         from content_factory.founder_journey_alerts import queue_founder_journey_alert
 
@@ -96,6 +90,17 @@ def _record_rejected_checkpoint(run):
             lambda: queue_founder_journey_alert(organization=run.organization, alert_reason="run_blocked", run=run),
             robust=True,
         )
+
+
+def _finish_current_step(run, *, status, message, error=""):
+    step = ContentFactoryRunStep.objects.filter(run=run, step_key=run.current_step).only("attempts").first()
+    if step is None:
+        return
+    outcome = {"status": status, "message": message, "error": error, "completed_at": timezone.now()}
+    ContentFactoryRunStep.objects.filter(pk=step.pk).update(**outcome)
+    ContentFactoryRunStepAttempt.objects.filter(
+        step=step, attempt=step.attempts, status=ContentFactoryStepStatus.RUNNING,
+    ).update(**outcome)
 
 
 @transaction.atomic

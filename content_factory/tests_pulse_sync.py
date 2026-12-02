@@ -154,7 +154,8 @@ class PulseDraftHandoffTests(TestCase):
                 },
             },
         )
-        self.run.steps.create(step_key="draft_generation", status="running", attempts=1)
+        step = self.run.steps.create(step_key="draft_generation", status="running", attempts=1)
+        step.attempt_history.create(attempt=1, status="running")
         self.save_payload = {
             "drafts": [{
                 "month": self.month.isoformat(),
@@ -216,7 +217,9 @@ class PulseDraftHandoffTests(TestCase):
         ack = self.api.patch(self.progress_url, transition, format="json", **self.token)
         self.assertEqual(ack.status_code, 200, ack.data)
         self.assertEqual(ack.data["current_step"], "groundedness_review")
-        self.assertEqual(self.run.steps.get(step_key="draft_generation").status, "completed")
+        stage = self.run.steps.get(step_key="draft_generation")
+        self.assertEqual(stage.status, "completed")
+        self.assertEqual(stage.attempt_history.get(attempt=1).status, "completed")
         duplicate = self.api.patch(self.progress_url, transition, format="json", **self.token)
         self.assertEqual(duplicate.data, ack.data)
         review = self.api.get(self.results_url, {"receipt_version": 3, "revision_id": revision_id}, **self.token)
