@@ -1,3 +1,4 @@
+#!/usr/bin/python3 -I
 """Owner-operated Maek desktop relay. The SSH command has access to one private Matrix room."""
 import fcntl
 import json
@@ -9,94 +10,55 @@ import sqlite3
 import subprocess
 import sys
 import time
-import urllib.request
+import struct
+import select
 from urllib.parse import urlsplit
 
 STORE = Path.home() / "Library/Application Support/MLAI/Maek Relay"
-BROWSER = "http://127.0.0.1:10086/command"
+CHROME_ORIGIN = "chrome-extension://agfdmnnhbdfiojiepkmdjhjbcamfoonf/"
 
 
 class Conversation:
+    """The explicitly paired Chrome extension accepts fixed operations on one tab."""
+
     def __init__(self, cfg):
-        self.cfg = cfg
-        self.session = "mlai-maek-desktop-production"
-        p = urlsplit(cfg["url"])
-        if (p.scheme != "https" or p.netloc != "chatgpt.com" or p.query or p.fragment
-                or not re.fullmatch(r"/dots/[A-Za-z0-9~-]{16,200}", p.path)):
-            raise ValueError("Invalid pinned Dot address")
+        self.url = cfg["url"]
+        self.handle = cfg["handle"]
+        parsed = urlsplit(self.url)
+        if (parsed.scheme != "https" or parsed.netloc != "chatgpt.com" or parsed.query or parsed.fragment
+                or not re.fullmatch(r"/dots/[A-Za-z0-9~-]{16,200}", parsed.path)
+                or not re.fullmatch(r"@[A-Za-z0-9._-]{1,100}", self.handle)):
+            raise ValueError("Invalid paired Dot")
 
-    def command(self, action, args):
-        data = json.dumps({"session": self.session, "action": action, "args": args}).encode()
-        req = urllib.request.Request(BROWSER, data=data, headers={"Content-Type": "application/json"})
-        result = json.load(urllib.request.urlopen(req, timeout=8))
-        if not result.get("ok"):
-            raise RuntimeError("Chrome did not accept the operation")
-        return result["data"]
-
-    def attach(self):
-        matches = [t for t in self.command("list_browser_tabs", {})["tabs"] if t["url"] == self.cfg["url"]]
-        if not matches:
-            raise RuntimeError("Open the linked Dot in Chrome")
-        selected = next((t for t in matches if t["tabId"] == self.cfg["tab"]), None)
-        if not selected and len(matches) == 1:
-            selected = matches[0]
-        if selected is None:
-            raise RuntimeError("Select the linked Dot tab")
-        self.command("attach_tab", {"tabId": selected["tabId"]})
-
-    def dom(self, script, **args):
-        params = json.dumps({"url": self.cfg["url"], "handle": self.cfg["handle"], **args})
-        code = """(p=>{
-          const profile = [...document.querySelectorAll('[role="dialog"] button')].some(
-            b => b.checkVisibility() && b.innerText.trim() === p.handle);
-          if(location.href !== p.url || !profile) throw Error('Dot identity unavailable');
-          const rows = [...document.querySelectorAll('article.message-row[data-message-id]')];
-          const body = r => r.querySelector('.message-text')?.innerText.trim() || '';
-          const editor = document.querySelector('[role="textbox"][aria-label="Message"][contenteditable="true"]');
-          const send = document.querySelector('button[aria-label="Send"]');
-        """ + script + "})(" + params + ")"
-        result = self.command("evaluate", {"code": code})
-        if result.get("type") in ("error", "undefined") or "value" not in result:
-            raise RuntimeError("Unexpected ChatGPT page")
-        return result["value"]
+    def command(self, operation, **args):
+        request = {"id": secrets.token_hex(12), "operation": operation, "url": self.url,
+                   "handle": self.handle, **args}
+        payload = json.dumps(request).encode()
+        stream = sys.stdout.buffer
+        stream.write(struct.pack("=I", len(payload)) + payload)
+        stream.flush()
+        if not select.select([sys.stdin.buffer], [], [], 15)[0]:
+            raise EOFError("Chrome stopped responding")
+        header = sys.stdin.buffer.read(4)
+        if len(header) != 4:
+            raise EOFError("Chrome disconnected")
+        size = struct.unpack("=I", header)[0]
+        if not 0 < size <= 131072:
+            raise EOFError("Invalid companion response")
+        response = json.loads(sys.stdin.buffer.read(size))
+        if response.get("id") != request["id"] or response.get("ok") is not True:
+            raise RuntimeError("Paired tab unavailable")
+        return response.get("value")
 
     def idle(self):
-        self.attach()
-        return self.dom("return Boolean(editor?.checkVisibility() && !editor.innerText.trim() && (!send || send.disabled));")
+        return self.command("idle") is True
 
     def send(self, prompt):
-        self.dom("""
-          if (!editor?.checkVisibility() || editor.innerText.trim() || (send && !send.disabled))
-            throw Error('Occupied composer');
-          editor.focus();
-          if (!document.execCommand('insertText', false, p.prompt)) throw Error('Draft failed');
-          return true;
-        """, prompt=prompt)
-        self.dom("""
-          if (!send?.checkVisibility() || send.disabled || editor?.innerText.trim() !== p.prompt)
-            throw Error('Draft changed');
-          send.click(); return true;
-        """, prompt=prompt)
+        self.command("draft", prompt=prompt)
+        self.command("submit", prompt=prompt)
 
     def read(self, marker, prompt):
-        self.attach()
-        return self.dom("""
-          const owner = rows.filter(r=>r.classList.contains('self') && body(r)===p.prompt);
-          if(owner.length!==1) return null;
-          const prefix = p.marker+' ';
-          const candidates = rows.slice(rows.indexOf(owner[0])+1).filter(
-            r=>r.dataset.dotMessage==='true' && !r.classList.contains('self') &&
-                (body(r).startsWith(prefix)||body(r).startsWith(p.marker+'\\n')));
-          if(!candidates.length){
-            const rest=rows.slice(rows.indexOf(owner[0])+1);
-            const approval=!rest.some(r=>r.classList.contains('self')) && rest.some(
-              r=>r.querySelector('[role="group"][aria-label="Action approval"] button:not(:disabled)'));
-            return {approval};
-          }
-          if(candidates.length!==1) return null;
-          const text = body(candidates[0]).slice(p.marker.length).trim();
-          return text ? {text} : null;
-        """, prompt=prompt, marker=marker)
+        return self.command("read", marker=marker, prompt=prompt)
 
 
 def room(req):
@@ -176,6 +138,8 @@ class Relay:
 
 
 def main():
+    if sys.argv[1:2] != [CHROME_ORIGIN]:
+        raise SystemExit("Open the MLAI companion on your Maek tab.")
     os.umask(0o077)
     cfg = json.loads((STORE / "profile.json").read_text())
     with (STORE / "worker.lock").open("a") as lock:
@@ -183,10 +147,15 @@ def main():
         db = sqlite3.connect(STORE / "queue.sqlite3")
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA secure_delete=ON")
-        relay = Relay(db, Conversation(cfg))
+        browser = Conversation(cfg)
+        if browser.command("pair") is not True:
+            raise SystemExit("Pair the selected Maek profile first.")
+        relay = Relay(db, browser)
         while True:
             busy = False
             try:
+                if select.select([sys.stdin.buffer], [], [], 0)[0]:
+                    return  # Disconnect or an unsolicited frame terminates this pairing.
                 busy = relay.next()
                 if not busy:
                     relay.fetch()
@@ -198,4 +167,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (EOFError, BrokenPipeError):
+        pass
