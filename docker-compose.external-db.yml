@@ -1,0 +1,35 @@
+# Select with the host COMPOSE_FILE alongside docker-compose.yml.
+x-external-database: &external-database
+  depends_on: !reset {}
+  environment:
+    MLAI_DATABASE_MODE: external
+    MLAI_MANAGED_DATABASE_HOST: ${MLAI_MANAGED_DATABASE_HOST:?Set the managed database DNS hostname}
+  secrets: [backend_postgres_ca]
+
+services:
+  mentor-intro-worker: *external-database
+  managed-channel-worker: *external-database
+  event-discount-worker: *external-database
+  roo-points-worker: *external-database
+  web: *external-database
+  web-candidate: *external-database
+  scheduler: *external-database
+  jobs-worker: *external-database
+  analytics-sync: *external-database
+  memory-worker: *external-database
+  memory-scheduler: *external-database
+  password-email-worker: *external-database
+  startup-invite-worker: *external-database
+  community-email-worker: *external-database
+  bridge-worker: *external-database
+  bridge-retention: *external-database
+  native-agent-worker: *external-database
+  community-agent-worker: *external-database
+  db: !reset null
+
+volumes:
+  postgres_data: !reset null
+
+secrets:
+  backend_postgres_ca:
+    file: /etc/mlai/postgres/ca.crt

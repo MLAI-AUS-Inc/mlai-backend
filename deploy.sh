@@ -957,6 +957,16 @@ ssh "$DEPLOY_SSH_TARGET" <<EOF | tee "$remote_deploy_log"
         cp .env.example .env
     fi
 
+    # Select the same files used by standalone Compose and host watchdogs.
+    # Rollback appends its image override to these files without changing database topology.
+    configured_compose_files=\$(read_env_value COMPOSE_FILE)
+    export COMPOSE_FILE=\${configured_compose_files:-docker-compose.yml}
+    case "\$COMPOSE_FILE" in
+        docker-compose.yml|docker-compose.yml:docker-compose.external-db.yml) ;;
+        *) echo "Unsupported production COMPOSE_FILE" >&2; exit 1 ;;
+    esac
+    database_mode=\$(python3 scripts/check_database_deployment.py)
+
     # Retired features have no runtime entry points or credential consumers.
     sed -i -E '/^(OFFICE_MANAGER_|VICTOR_AI_ROO_|COMMITTEE_REMUNERATION_)[A-Z0-9_]*=/d; /^CUSTOMERIO_VICTOR_REGISTRATION_TEMPLATE_ID=/d' .env
 
@@ -1223,8 +1233,10 @@ ssh "$DEPLOY_SSH_TARGET" <<EOF | tee "$remote_deploy_log"
     # as a config change and recreates Postgres during every code release.
     # Start a missing/stopped database, but never replace a running database
     # as a side effect of deploying application code.
-    echo "🐘 Ensuring database is running without replacement..."
-    docker compose up -d --no-recreate db
+    if [ "\$database_mode" = "local" ]; then
+        echo "🐘 Ensuring database is running without replacement..."
+        docker compose up -d --no-recreate db
+    fi
 
     echo "🏗️ Building shared backend and Jobs browser images..."
     verify_current_main_release_on_host
@@ -1653,7 +1665,11 @@ ssh "$DEPLOY_SSH_TARGET" <<EOF | tee "$remote_deploy_log"
                 done
             fi
             if [ "\${#restored_services[@]}" -gt 0 ]; then
-                if ! docker compose -f docker-compose.yml -f "\$rollback_override" up -d --no-deps --force-recreate "\${restored_services[@]}"; then
+                local rollback_database_files=(-f docker-compose.yml)
+                if [ "\${COMPOSE_FILE:-docker-compose.yml}" = "docker-compose.yml:docker-compose.external-db.yml" ]; then
+                    rollback_database_files+=(-f docker-compose.external-db.yml)
+                fi
+                if ! docker compose "\${rollback_database_files[@]}" -f "\$rollback_override" up -d --no-deps --force-recreate "\${restored_services[@]}"; then
                     rm -f "\$rollback_override"
                     echo "❌ Previous runtime could not be restored; writer watchdog remains paused." >&2
                     return
