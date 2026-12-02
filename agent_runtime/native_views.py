@@ -12,7 +12,7 @@ from rest_framework.views import APIView
 
 from .authentication import OwnerAuthentication, bearer_value
 from .models import AgentEnrollment, AgentInstallation
-from . import native_installations, native_sources, serializers as schema
+from . import dot_matrix, native_installations, native_sources, serializers as schema
 from .views import RuntimeView
 
 
@@ -144,35 +144,43 @@ class NativePersonalMentionView(NativeOwnerView):
         return Response(native_invocations.payload(row), status=202)
 
 
-class NativeDotConversationView(NativeOwnerView):
-    """Read and act in the owner's single, provisioned ChatGPT Dot conversation."""
+# Only a qualified transport can reach the native conversation route.
+# Catalog entries alone confer no access.
+NATIVE_CONVERSATION_TRANSPORTS = {"openai-dot": dot_matrix}
 
-    def binding(self, request, installation_id, channel_id):
-        from . import dot_matrix
+
+class NativeConversationView(NativeOwnerView):
+    """Read and act in a native conversation belonging to the signed-in owner."""
+
+    def conversation(self, request, installation_id, channel_id):
         native_sources.require_native()
-        installation = get_object_or_404(AgentInstallation, pk=installation_id, owner=request.user, app_id="openai-dot")
-        # The token authenticates the MLAI account. Bind the request to one of
-        # that account's currently verified devices as well.
+        installation = get_object_or_404(
+            AgentInstallation,
+            pk=installation_id,
+            owner=request.user,
+            app_id__in=tuple(NATIVE_CONVERSATION_TRANSPORTS),
+        )
+        # Bind the authenticated MLAI account to one of its verified devices.
         key = request.headers.get("X-MLAI-Public-Key", "")
         if not native_crypto_public_key(key):
             raise PermissionDenied("Use a verified MLAI Chat device.")
         native_sources.current_device(request.user, public_key=key)
-        return dot_matrix.available_room(installation, channel_id)
+        transport = NATIVE_CONVERSATION_TRANSPORTS[installation.app_id]
+        return transport, transport.available_room(installation, channel_id)
 
     def get(self, request, installation_id, channel_id):
-        from . import dot_matrix
-        return Response(dot_matrix.recent_messages(self.binding(request, installation_id, channel_id)))
+        transport, binding = self.conversation(request, installation_id, channel_id)
+        return Response(transport.recent_messages(binding))
 
     def post(self, request, installation_id, channel_id):
-        from . import dot_matrix
         data = request.data
         if not isinstance(data, dict) or set(data) not in ({"text", "transaction_id"}, {"event_id", "choice"}):
-            raise ValidationError("Choose a message or a Dot approval.")
-        binding = self.binding(request, installation_id, channel_id)
+            raise ValidationError("Choose a message or an approval.")
+        transport, binding = self.conversation(request, installation_id, channel_id)
         if "text" in data:
-            result = dot_matrix.send_text(binding, data["text"], data["transaction_id"])
+            result = transport.send_text(binding, data["text"], data["transaction_id"])
         else:
-            result = dot_matrix.vote(binding, data["event_id"], data["choice"])
+            result = transport.vote(binding, data["event_id"], data["choice"])
         return Response(result, status=202)
 
 

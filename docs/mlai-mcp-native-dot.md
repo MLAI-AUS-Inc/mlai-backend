@@ -114,13 +114,27 @@ upstream bridge marks it resolved. Approval cards are private.
 
 Signed owner mentions in shared rooms continue through the existing relay
 admission checks. MLAI sends the exact owner's request through the Matrix
-bridge and returns a text reply when its native thread root matches the
-outbound message. A reply without that relationship stays in the private
-Dot conversation. Guest mentions use the local owner-only reply.
+bridge. To share its answer, the Dot must explicitly reply to that exact
+message. MLAI checks thread replies and the 50 most recent Dot text events
+for a standalone direct reply. If the answer also has a thread root, both
+references must point to the request. MLAI strips quoted reply fallbacks.
+Unreferenced text, thread-only task updates and approval cards stay in the
+private Dot conversation. Guest mentions use the local owner-only reply.
 
 Verify the exact ChatGPT account and Dot before activating a binding.
 Installations awaiting migration continue to use the previous transport.
 Neither the pilot routes nor the Matrix binding change the database schema.
+
+## Native agent catalog
+
+The authenticated `GET /api/v1/agent-runtime/apps/` catalog lists Grok Bot
+(`grok-bot`) and Muse (`meta-muse`) with `status: coming_soon`,
+`native_connection.availability: unavailable`, and no setup URL. Display these
+entries without an enrollment action. They confer no channel access and use
+no installation slots. The owner-only conversation route resolves a transport
+by the installation's app ID. The installed Dot adapter is the only route to a
+provider conversation until a Grok Bot or Muse adapter passes the native
+sign-in, message, approval, and reconnect checks.
 
 ## Mentions from multiple owner devices
 
@@ -559,3 +573,25 @@ advertised as `proactive-v1`) that the relay re-checks against the owner's curre
 Members block a Dot by muting it (their NIP-51 mute list); the relay then refuses DMs and DM posts to them.
 Limits: 100 messages and 20 new DMs a day per Dot. Audits (`native.dot.message_sent`, `native.dot.dm_opened`)
 hold ids only, never text.
+
+### Direct provider integration tests
+
+For the operator-run MLAI private conversation and guest privacy checks, see the
+[direct native DM test](native-dot-link.md#test-a-directly-connected-pilot-dm) and the
+[provider-specific Muse and Grok tests](muse-grok-direct-pilots.md).
+
+### Inspecting the reference app on a dedicated Beeper QA server
+
+Use the [Beeper Server setup flow](https://github.com/beeper/cli/blob/main/packages/cli/docs/setup.md)
+with a dedicated QA account. The pilot probe defaults to its loopback port 26473.
+Run `python3 scripts/check_beeper_agent_pilot.py grok-bot` or use `meta-muse`.
+After device verification, supply its read-authorized Beeper Client API token in
+`BEEPER_QA_READ_TOKEN`. Keep this token within the QA environment.
+
+The check reads the bridge catalog, login flow count and paginated inventory for
+each connected account on the selected bridge. Output contains counts only.
+Exit code 0 means the account inventory was read, 2 indicates an outstanding
+setup or account prerequisite, and 1 indicates a failed request or contract
+check. Confirm native sends, approval handling, shared-room reply attribution
+and guest isolation separately before enabling either provider in MLAI.
+[Beeper Client API reference](https://developers.beeper.com/desktop-api-reference/)
