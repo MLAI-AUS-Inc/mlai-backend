@@ -409,6 +409,20 @@ class NativeDisabledBoundaryTests(SimpleTestCase):
 
 
 class NativeCatalogSafetyTests(SimpleTestCase):
+    @override_settings(AGENT_RUNTIME_ENABLED=False)
+    def test_optional_channel_inventory_can_time_out_but_an_authority_rejection_propagates(self):
+        with patch.object(native_sources, "community_for_relay", return_value=(COMMUNITY, {"relay_url": "https://chat.example"})), \
+                patch.object(native_installations, "dot_available", return_value=True), \
+                patch.object(native_sources, "eligible_channels") as inventory:
+            inventory.side_effect = native_sources.SourceUnavailable()
+            result = native_installations.catalog(object(), relay_url="https://chat.example")
+            self.assertEqual(result["channels"], [])
+            self.assertFalse(result["channel_inventory_available"])
+            self.assertEqual(result["apps"][0]["id"], "openai-dot")
+            inventory.side_effect = PermissionDenied()
+            with self.assertRaises(PermissionDenied):
+                native_installations.catalog(object(), relay_url="https://chat.example")
+
     def test_operator_url_and_client_errors_do_not_enable_catalog(self):
         with override_settings(AGENT_RUNTIME_DOT_SETUP_URL="https://[invalid"):
             self.assertIsNone(native_installations.setup_url())

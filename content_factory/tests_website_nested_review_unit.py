@@ -56,6 +56,41 @@ class NestedReviewScopeTests(SimpleTestCase):
             self.site.app_root = "other"
             self.assertFalse(publication_enabled(self.site))
 
+    @override_settings(ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS="founder-fixture-tthuynh-staging.mlai.au",
+        ARTICLES_TTHUYNH_FIXTURE_NESTED_REVIEW_ENABLED=True)
+    def test_fixture_requires_the_exact_selected_connection_and_persisted_test_marker(self):
+        domain = "founder-fixture-tthuynh-staging.mlai.au"
+        fixture = SimpleNamespace(**{**vars(self.site), "organization": SimpleNamespace(domain=domain),
+            "github_repo": "mlai-adapter-fixtures/mlai-articles-fixture-cohort-tthuynh-20261201", "repository_id": 1479907582})
+        with patch("content_factory.models.OrganizationContentConfig.objects.filter") as select:
+            persisted = select.return_value.values_list.return_value.first
+            persisted.return_value = {"test_organization": {"version": 1, "marked": True}}
+            expected = {"app_root": "huynh-site", "branch": "main", "origin": f"https://{domain}", "route": "/articles"}
+            self.assertEqual(authorized_scope(fixture, "setup", None, "", dispatch=True), expected)
+            self.assertTrue(publication_enabled(fixture))
+            select.assert_called_with(organization_id=fixture.organization_id, website_connection_id=fixture.pk)
+
+            select.reset_mock()
+            old_copy = SimpleNamespace(**{**vars(fixture), "repository_id": 1479255755,
+                "github_repo": "drsamdonegan/mlai-articles-fixture-cohort-tthuynh-20261201"})
+            self.assertEqual(scope_for(old_copy), {})
+            for key, value in {"app_root": "website", "branch": "test", "repository_id": self.site.repository_id,
+                               "github_repo": self.site.github_repo, "state": "paused"}.items():
+                with self.subTest(key=key):
+                    self.assertFalse(publication_enabled(SimpleNamespace(**{**vars(fixture), key: value})))
+            with self.settings(ARTICLES_TTHUYNH_FIXTURE_NESTED_REVIEW_ENABLED=False, ARTICLES_TTHUYNH_SETUP_PUBLISH_ENABLED=True):
+                self.assertFalse(publication_enabled(fixture))
+            with self.settings(ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS=""):
+                self.assertEqual(scope_for(fixture), {})
+            select.assert_not_called()
+
+            with self.settings(FOUNDER_TEST_ORGANIZATION_IDS=str(fixture.organization_id)):
+                for value in (None, {"test_organization": {"version": 1, "marked": False}},
+                              {"test_organization": {"version": True, "marked": True}}):
+                    persisted.return_value = value
+                    self.assertEqual(authorized_scope(fixture, "setup", None, "", dispatch=True), {})
+                    self.assertFalse(publication_enabled(fixture))
+
     @override_settings(ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS="stolenminutes.app", ARTICLES_TTHUYNH_SETUP_PUBLISH_ENABLED=True)
     def test_enrolled_monorepo_can_review_only_its_selected_website(self):
         site = SimpleNamespace(**{**vars(self.site), "organization": SimpleNamespace(domain="stolenminutes.app"),
