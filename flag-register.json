@@ -525,6 +525,12 @@
       "expiry": "2027-03-31"
     },
     {
+      "name": "ARTICLES_TTHUYNH_FIXTURE_NESTED_REVIEW_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-03-31"
+    },
+    {
       "name": "ARTICLES_MERGE_WORKER_ENABLED",
       "default": "false",
       "owner": "platform",
