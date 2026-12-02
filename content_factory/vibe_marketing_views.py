@@ -18515,11 +18515,16 @@ class VibeMarketingArticleSystemSetupView(APIView):
             )
 
         route_path = str(article_surface_hint.get("route_path") or article_surface_url or "").strip()
+        from .website_nested_review import setup_inventory_id
+        request_key = str(request.headers.get("Idempotency-Key") or request.data.get("idempotency_key")
+                          or request.data.get("clientRequestId") or _mint_dispatch_client_request_id("article_system_setup"))
+        scan_id = setup_inventory_id(getattr(config, "website_connection", None), str(
+            _request_value(request.data, "sourceScanRunId", "source_scan_run_id", default="") or ""), request_key)
         pending = _store_pending_article_system_setup(
             config,
             mode=article_surface_mode,
             route_path=route_path,
-            source_scan_run_id=str(_request_value(request.data, "sourceScanRunId", "source_scan_run_id", default="") or ""),
+            source_scan_run_id=scan_id,
             article_surface_hint=article_surface_hint,
         )
         payload = {
@@ -18539,7 +18544,7 @@ class VibeMarketingArticleSystemSetupView(APIView):
             ),
             "analytics_article_manifest": analytics_article_manifest(context.organization),
         }
-        payload["client_request_id"] = str(request.headers.get("Idempotency-Key") or request.data.get("idempotency_key") or request.data.get("clientRequestId") or _mint_dispatch_client_request_id("article_system_setup"))
+        payload["client_request_id"] = request_key
         if getattr(request, "_website_prepare_dispatch", False):
             payload["retry_epoch"] = request.data.get("retry_epoch", "initial")
             for field in ("strategy_pin", "strategy_goal_id", "strategy_revision", "strategy_binding", "goal_budget", "verification_mode",

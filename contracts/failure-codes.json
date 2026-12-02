@@ -11387,6 +11387,27 @@
     {
       "action_id": null,
       "aliases": [],
+      "code": "sandbox_session_expired",
+      "emitter_scopes": [
+        "content_factory"
+      ],
+      "failure_class": "unsupported",
+      "fingerprint_profile": "semantic_findings_v1",
+      "founder_copy_id": "stopped",
+      "introduced_in": 1,
+      "legacy": {
+        "code": "sandbox_session_expired",
+        "failure_class": "unsupported",
+        "retryable": false
+      },
+      "owner": "content_factory",
+      "refund": true,
+      "retry_policy": "stop_contract",
+      "user_message": "The website setup session expired. MLAI can verify any saved changes or prepare a fresh preview."
+    },
+    {
+      "action_id": null,
+      "aliases": [],
       "code": "sandbox_unavailable",
       "emitter_scopes": [
         "content_factory"
