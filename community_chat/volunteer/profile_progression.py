@@ -113,12 +113,16 @@ def _badge(key, reason, grant, count, *, top_tier=None, own=False):
     return result
 
 
-def _top_tiers(scope, user_ids):
-    """Highest awarded tier threshold per (user, badge)."""
+def _top_tiers(scope, user_ids, reveal_start=None):
+    """Highest awarded, face-up tier threshold per (user, badge)."""
+    from .badges.reveal import is_pending
+
     top = {}
     for row in VolunteerSourceReceipt.objects.filter(
         community=scope, origin=BADGE_ORIGIN, kind=TIER_KIND, status=BADGE_STATUS, actor_id__in=user_ids,
-    ).only("actor_id", "metadata"):
+    ).only("actor_id", "kind", "status", "metadata", "created_at"):
+        if reveal_start is not None and is_pending(row, reveal_start):
+            continue
         metadata = row.metadata if isinstance(row.metadata, dict) else {}
         key, threshold = metadata.get("badge_id"), metadata.get("threshold")
         if isinstance(key, str) and type(threshold) is int and threshold > top.get((row.actor_id, key), 0):
@@ -199,7 +203,10 @@ def profile_progressions(users, *, viewer=None):
     counts = {receipt.source_key: receipt for receipt in VolunteerSourceReceipt.objects.filter(
         community=scope, origin=COUNT_ORIGIN, kind=COUNT_KIND, status=PUBLISHED, actor_id__in=user_ids,
     ).only("source_key", "actor_id", "metadata")}
-    top_tiers = _top_tiers(scope, user_ids)
+    from .badges.reveal import enabled as reveal_enabled, is_pending as reveal_pending, reveal_from
+
+    reveal_start = reveal_from() if reveal_enabled() else None
+    top_tiers = _top_tiers(scope, user_ids, reveal_start)
     looking = _Viewer(viewer)
     catalogue = badge_catalogue()
     badges = defaultdict(dict)
@@ -213,6 +220,11 @@ def profile_progressions(users, *, viewer=None):
         if not isinstance(key, str) or key not in catalogue or not _has_public_reason(reason):
             continue
         if not looking.sees(grant.actor_id, catalogue[key], grant):
+            continue
+        # A face-down badge shows nowhere until the member flips it (their own
+        # board lists it as a card); admins looking at someone else still see it.
+        if (reveal_start is not None and reveal_pending(grant, reveal_start)
+                and (grant.actor_id == looking.id or not looking.is_admin())):
             continue
         badges[grant.actor_id][key] = _badge(
             key, reason, grant, counts.get(count_key(grant.actor_id, key)),
