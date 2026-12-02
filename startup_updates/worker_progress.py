@@ -10,6 +10,7 @@ from rest_framework.response import Response
 
 from startup_updates.execution import PULSE_CHECKPOINT_SIZE_ERROR, validate_execution
 from startup_updates.revisions import RevisionConflict
+from startup_updates.stage_progress import save_stage_progress, validate_stage_progress
 from startup_updates.worker_receipts import committed_draft_revisions
 from workflow_runs.models import ContentFactoryRun, ContentFactoryRunStatus, ContentFactoryRunStep, ContentFactoryStepStatus
 
@@ -29,6 +30,8 @@ def _progress_payload(request):
     if not isinstance(data, dict):
         raise ValidationError("Pulse progress requires a JSON object.")
     transition = data.get("transition")
+    if transition == "stage_progress":
+        return validate_stage_progress(data)
     if transition == "checkpoint_rejected" and set(data) == {"transition"}:
         return data
     revision_ids = data.get("revision_ids")
@@ -104,7 +107,9 @@ def apply_pulse_progress(request, run_id):
 
     data = _progress_payload(request)
     token = request.headers.get("X-Pulse-Execution-Token")
-    if data["transition"] == "draft_saved":
+    if data["transition"] == "stage_progress":
+        run = save_stage_progress(run_id, data, token)
+    elif data["transition"] == "draft_saved":
         try:
             run, organization, _, _, _ = _locked_pipeline_run_context(run_id, request=request)
         except ConnectorOAuthError as exc:

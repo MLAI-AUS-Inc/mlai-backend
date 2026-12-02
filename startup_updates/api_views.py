@@ -532,15 +532,11 @@ def _get_email_draft_display_stage(current_step: Optional[str]) -> str:
     return EMAIL_DRAFT_DISPLAY_STAGES.get(step_key, "Preparing company context")
 
 
-def _count_completed_run_steps(run: ContentFactoryRun) -> Tuple[int, int]:
+def _count_completed_run_steps(run: ContentFactoryRun, step_statuses) -> Tuple[int, int]:
     ordered_steps = list(run.step_order or RUN_STEP_ORDER)
     if not ordered_steps:
         return 0, 0
 
-    step_statuses = {
-        step.step_key: step.status
-        for step in run.steps.all()
-    }
     completed_count = 0
     for step_key in ordered_steps:
         if step_statuses.get(step_key) in {
@@ -556,9 +552,19 @@ def _count_completed_run_steps(run: ContentFactoryRun) -> Tuple[int, int]:
 
 
 def _serialize_run_progress(run: ContentFactoryRun) -> dict:
-    completed_steps, total_steps = _count_completed_run_steps(run)
+    from startup_updates.stage_progress import stage_progress_marker
+
+    steps = {step.step_key: step for step in run.steps.all()}
+    completed_steps, total_steps = _count_completed_run_steps(run, {key: step.status for key, step in steps.items()})
+    current = steps.get(run.current_step)
+    marker = stage_progress_marker(current.artifacts) if current else None
+    token = _get_run_result_payload(run).get("_pulse_execution", {}).get("token")
+    stage_progress = {}
+    if marker and token and marker.get("execution") == str(token):
+        stage_progress = {"stage_progress": {key: marker.get(key) for key in ("completed", "total", "unit", "observed_at")}}
     target_month = get_startup_update_run_target_month(run)
     return {
+        **stage_progress,
         "run_id": run.run_id,
         "status": run.status,
         "current_step": run.current_step,
@@ -5026,8 +5032,9 @@ class StartupUpdateExecutionView(APIView):
     @transaction.atomic
     def post(self, request, run_id):
         from startup_updates.execution import claim_execution
-        from startup_updates.worker_progress import PROGRESS_PROTOCOL
         from startup_updates.revisions import DRAFT_RECEIPT_VERSION
+        from startup_updates.stage_progress import STAGE_PROGRESS_PROTOCOL
+        from startup_updates.worker_progress import PROGRESS_PROTOCOL
 
         run = get_object_or_404(ContentFactoryRun.objects.select_for_update(), run_id=run_id, workflow=STARTUP_UPDATE_WORKFLOW)
         organization, binding, _google, _profile = _get_org_and_binding_for_run(run)
@@ -5036,5 +5043,6 @@ class StartupUpdateExecutionView(APIView):
             **result,
             "draft_receipt_version": DRAFT_RECEIPT_VERSION,
             "progress_protocol": PROGRESS_PROTOCOL,
+            "stage_progress_protocol": STAGE_PROGRESS_PROTOCOL,
             "max_checkpoint_bytes": settings.DATA_UPLOAD_MAX_MEMORY_SIZE,
         })

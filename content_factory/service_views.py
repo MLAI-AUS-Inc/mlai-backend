@@ -9248,8 +9248,14 @@ def _run_fields(data):
     }
 
 
-def _step_fields(index, state_payload):
+def _step_fields(index, state_payload, *, pulse=False, existing_step=None):
     """Map step fields identically for comparison and persistence."""
+    artifacts = state_payload.get("artifacts") or []
+    if pulse:
+        from startup_updates.stage_progress import merge_stage_progress_artifact, stage_progress_marker
+
+        marker = stage_progress_marker(existing_step.artifacts) if existing_step else None
+        artifacts = merge_stage_progress_artifact(artifacts, marker)
     return {
         "display_order": index,
         "required": bool(state_payload.get("required", True)),
@@ -9260,7 +9266,7 @@ def _step_fields(index, state_payload):
         "completed_at": _parse_optional_datetime(state_payload.get("completed_at")),
         "error": state_payload.get("error") or "",
         "latest_attempt_path": state_payload.get("latest_attempt_path") or "",
-        "artifacts": state_payload.get("artifacts") or [],
+        "artifacts": artifacts,
     }
 
 
@@ -9305,7 +9311,9 @@ def _content_factory_run_snapshot_unchanged(run: ContentFactoryRun, *, data: dic
         if step is None:
             return False
         state_payload = dict(step_states.get(step_key) or {"name": step_key})
-        expected_step = _step_fields(index, state_payload)
+        expected_step = _step_fields(
+            index, state_payload, pulse=run.workflow == "startup_monthly_update", existing_step=step,
+        )
         for field, expected in expected_step.items():
             if getattr(step, field) != expected:
                 return False
@@ -9466,8 +9474,10 @@ def _sync_content_factory_run_snapshot(*, run_id: str, data: dict, step_states: 
         ordered_steps = data.get("step_order") or list(step_states.keys())
         for index, step_key in enumerate(ordered_steps):
             state_payload = dict(step_states.get(step_key) or {"name": step_key})
-            fields = _step_fields(index, state_payload)
             step = existing_steps.get(step_key)
+            fields = _step_fields(
+                index, state_payload, pulse=run.workflow == "startup_monthly_update", existing_step=step,
+            )
             if step is None:
                 step = ContentFactoryRunStep.objects.create(run=run, step_key=step_key, **fields)
                 attempts = {}

@@ -267,3 +267,44 @@ class PulseDraftHandoffTests(TestCase):
             self.progress_url, {"transition": "checkpoint_rejected"}, format="json", **self.token,
         )
         self.assertEqual(replay.data, rejected.data)
+
+    def test_stage_progress_updates_one_step_without_rewriting_the_run(self):
+        from startup_updates.stage_progress import stage_progress_marker
+
+        progress = {
+            "transition": "stage_progress", "step": "draft_generation",
+            "sequence": 2, "completed": 2, "total": 4, "unit": "periods",
+        }
+        self.run.refresh_from_db()
+        original_result = self.run.result
+        last_updated = self.run.updated_at
+        with CaptureQueriesContext(connection) as queries:
+            response = self.api.patch(self.progress_url, progress, format="json", **self.token)
+        self.assertEqual(response.status_code, 200, response.data)
+        writes = [q["sql"] for q in queries.captured_queries if q["sql"].startswith("UPDATE ")]
+        self.assertEqual(len(writes), 1)
+        self.assertIn("content_factory_run_step", writes[0])
+        self.run.refresh_from_db()
+        self.assertEqual(self.run.result, original_result)
+        self.assertEqual(self.run.updated_at, last_updated)
+
+        delayed = self.api.patch(self.progress_url, {**progress, "sequence": 1, "completed": 1}, format="json", **self.token)
+        self.assertEqual(delayed.status_code, 200, delayed.data)
+        conflict = self.api.patch(self.progress_url, {**progress, "completed": 3}, format="json", **self.token)
+        self.assertEqual(conflict.status_code, 409, conflict.data)
+        observed = stage_progress_marker(self.run.steps.get(step_key="draft_generation").artifacts)
+        self.assertEqual(observed["completed"], 2)
+        self.assertEqual(observed["sequence"], 2)
+
+        # Running the legacy full sync after a compact progress write must retain
+        # the backend observation and reject a spoofed copy of its marker.
+        fields = views._step_fields(0, {"artifacts": [{**observed, "completed": 99}]},
+            pulse=True, existing_step=self.run.steps.get(step_key="draft_generation"))
+        self.assertEqual(stage_progress_marker(fields["artifacts"])["completed"], 2)
+
+        old = self.token
+        self.token = self.claim()
+        stale = self.api.patch(self.progress_url, {**progress, "sequence": 3}, format="json", **old)
+        self.assertEqual(stale.status_code, 409)
+        self.assertEqual(self.api.patch(self.progress_url, {**progress, "sequence": 1},
+            format="json", **self.token).status_code, 200)

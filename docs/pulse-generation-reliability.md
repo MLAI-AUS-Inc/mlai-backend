@@ -136,6 +136,14 @@ transport. If a legacy checkpoint exceeds the limit, the worker can send
 `{"transition":"checkpoint_rejected"}` to the small route, which records
 `PULSE_CHECKPOINT_TOO_LARGE` without sending the rejected snapshot.
 
+Workers with the negotiated `stage_progress_protocol: 1` can send numeric
+progress observations on the same route. The observation contains the current
+step, a sequence within the execution, completed and total counts, and a unit.
+It updates one step row, leaving the run snapshot and execution lease alone.
+Stale sequences cannot rewind the counter. Older snapshot clients still use the
+full run protocol. The Pulse run-status response exposes the current observation
+when one has been recorded for this execution.
+
 ## Validation and reproduction
 
 The source-selection test visits all 2,047 nonempty subsets of eleven supported
