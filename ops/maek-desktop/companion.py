@@ -53,9 +53,11 @@ class Conversation:
     def idle(self):
         return self.command("idle") is True
 
-    def send(self, prompt):
+    def send(self, prompt, event_id):
         self.command("draft", prompt=prompt)
-        self.command("submit", prompt=prompt)
+        # Recheck the live grant after Chrome prepares the draft and before submission.
+        if room({"op": "check", "id": event_id})["fresh"]:
+            self.command("submit", prompt=prompt)
 
     def read(self, marker, prompt):
         return self.command("read", marker=marker, prompt=prompt)
@@ -110,7 +112,7 @@ class Relay:
             # the existing native turn. Never submit a second copy of a tool-bearing request.
             with self.db:
                 self.db.execute("UPDATE jobs SET state='sent', started=? WHERE id=?", (time.time(), job["id"]))
-            self.browser.send(prompt)
+            self.browser.send(prompt, job["id"])
         elif job["state"] == "sent":
             expired = time.time() - job["started"] >= 900
             result = {} if expired else self.browser.read(job["marker"], prompt) or {}
