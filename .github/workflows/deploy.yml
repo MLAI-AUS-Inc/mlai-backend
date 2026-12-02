@@ -514,6 +514,9 @@ jobs:
     - name: Run Pulse sync persistence and response tests
       run: python manage.py test content_factory.tests_pulse_sync startup_updates.tests_pulse_heartbeat --verbosity 2
 
+    - name: Test Pulse frozen evidence pages without a database
+      run: python scripts/test_without_database.py startup_updates.tests_evidence_pages_unit
+
     - name: Test account-authenticated event member perks
       run: python manage.py test community_chat.tests.test_member_perks --noinput --verbosity 2
 

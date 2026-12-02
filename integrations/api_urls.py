@@ -10,6 +10,7 @@ from . import api_views_reconciliation
 from .api_views_studio_reports import StudioReportPrepareView
 from .api_views_studio_treasury import StudioTreasuryView, StudioMeetingCalendarView
 from startup_updates import api_views as startup_update_api_views
+from startup_updates.evidence_pages import StartupUpdateEvidencePagesView
 
 urlpatterns = [
     path("managed-channels/webhooks/<slug:installation>", managed_channel_webhook, name="managed_channel_webhook"),
@@ -377,6 +378,7 @@ urlpatterns = [
     path('startup-updates/runs/<str:run_id>/execution', startup_update_api_views.StartupUpdateExecutionView.as_view(), name='startup_updates_execution'),
     path('startup-updates/runs/<str:run_id>/source-preflight', startup_update_api_views.StartupUpdateSourcePreflightView.as_view(), name='startup_updates_source_preflight'),
     path('startup-updates/runs/<str:run_id>/evidence-snapshot', startup_update_api_views.StartupUpdateEvidenceSnapshotView.as_view(), name='startup_updates_evidence_snapshot'),
+    path('startup-updates/runs/<str:run_id>/evidence-pages', StartupUpdateEvidencePagesView.as_view(), name='startup_updates_evidence_pages'),
     path('startup-updates/runs/<str:run_id>/draft-results', startup_update_api_views.StartupUpdateDraftResultsView.as_view(), name='startup_updates_draft_results'),
     path('startup-updates/drafts', startup_update_api_views.StartupUpdateDraftListView.as_view(), name='startup_updates_draft_list'),
     path('startup-updates/drafts/<int:draft_id>', startup_update_api_views.StartupUpdateDraftDetailView.as_view(), name='startup_updates_draft_detail'),

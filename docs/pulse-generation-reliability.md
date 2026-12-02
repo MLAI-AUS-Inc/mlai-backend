@@ -136,6 +136,31 @@ transport. If a legacy checkpoint exceeds the limit, the worker can send
 `{"transition":"checkpoint_rejected"}` to the small route, which records
 `PULSE_CHECKPOINT_TOO_LARGE` without sending the rejected snapshot.
 
+## Paged reads of frozen evidence
+
+Workers with a claimed execution can read a pinned snapshot through
+`GET /api/v1/integrations/startup-updates/runs/<run_id>/evidence-pages`.
+Supply one `section` of `events`, `metrics`, `source_evidence`, `manual_documents`,
+or `metadata`, then pass each `nextCursor` unchanged as `cursor` until it is null.
+The existing worker key and execution token are required. The server checks the
+run's source authority, startup, period and snapshot pin before reading each page.
+A cursor is bound to the run, snapshot hash and section.
+
+Each page identifies the immutable snapshot. It contains up to 16 entries and up
+to 24 KiB of decoded data. Each entry is a base64 fragment of a UTF-8 JSON pair
+`[key, value]`, with its ordinal, starting byte offset and total byte length.
+Join fragments of the same ordinal before decoding UTF-8 or parsing JSON. Array
+keys are original zero-based indices. Object keys are sorted deterministically.
+`manual_documents` reads `manual_sources.documents`. The remaining top-level fields
+and manual-source metadata are in `metadata`. The JSON byte representation may
+vary from the original upload. Identity is the snapshot's existing canonical hash.
+
+PostgreSQL projects each page from the existing immutable JSONB column.
+Physical storage and snapshot capture still use the existing schema. The worker
+can adopt this API incrementally while older workers use the existing full
+snapshot contract. Large deployments still need separately stored and indexed
+parts to bound database work as the total evidence grows.
+
 ## Validation and reproduction
 
 The source-selection test visits all 2,047 nonempty subsets of eleven supported
