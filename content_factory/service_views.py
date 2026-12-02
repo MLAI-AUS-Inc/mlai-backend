@@ -3196,11 +3196,19 @@ def _sync_article_system_setup_callback_to_run(*, data: dict, event_type: str) -
             return existing_run
         previous_setup = previous.get("article_system_setup")
         setup_payload = {**(previous_setup if isinstance(previous_setup, dict) else {}), **setup_payload}
-        error = "GitHub could not create the setup pull request after approval."
+        reason = data.get("reason")
+        if reason not in ("github_context_missing", "github_pr_verification_pending"):
+            reason = "github_pr_create_failed"
+        error = {
+            "github_context_missing": "The setup repository, branch or GitHub authorisation is missing.",
+            "github_pr_verification_pending": "Verify the setup pull request's current revision in GitHub before continuing.",
+            "github_pr_create_failed": "GitHub could not create the setup pull request after approval.",
+        }[reason]
         failure = {
             "code": "setup_pr_create_failed",
-            "reason": "github_context_missing" if data.get("reason") == "github_context_missing" else "github_pr_create_failed",
+            "reason": reason,
             "provider_status": data.get("provider_status") if type(data.get("provider_status")) is int else None,
+            "candidate_pr_number": data.get("candidate_pr_number") if type(data.get("candidate_pr_number")) is int else None,
             "branch_name": data.get("branch_name") or setup_payload.get("branch_name"),
             "base_branch": data.get("base_branch") or setup_payload.get("base_branch"),
             "reviewed_head_sha": data.get("reviewed_head_sha") or setup_payload.get("head_sha"),
