@@ -17,30 +17,34 @@ forwarding and the actual Django profile without a database connection or model 
 The authenticated Cybertest service supplies `binding.purchase`, version 1,
 containing `phase`, `tier`, `parentCheckoutId`, `planId`, immutable `commitSha`,
 `sourceManifestSha256`, and bounded check IDs/kinds/required flags. The backend
-normalizes this into the consent digest. It calculates prices; browser amounts
-cannot override them. Legacy receipts without a purchase retain their policy.
+normalizes this into the consent digest. The backend calculates and saves the
+payable price separately from the versioned purchase contract. Browser amounts
+cannot override it. The legacy checkout without a phase still uses its configured
+flat price.
 
-| Purchase | Total points | Points due now |
+| Purchase | Standard charge | With an active monthly-update benefit |
 | --- | ---: | ---: |
-| Basic | 10 per block | 10 per block |
-| Standard upgrade | basic paid + 24 | 24 |
-| Large upgrade | basic paid + 100 | 100 |
+| Basic | 20 per block | 10 per block |
+| Standard upgrade | 48 | 24 |
+| Large upgrade | 200 | 100 |
 
 An upgrade requires a delivered, settled basic purchase by the same payer for
 the same company, workspace, repository, selected scope and immutable source.
-A basic block is 64 `source_batch` checks: a basic purchase costs 10 points
-for each started block (`basic_points` in `roo/cybertest_delivery.py`), so a
-repository with 910 source batches costs 150 points. That is about three times
-the measured model cost (US$0.04-0.05 per source batch). A receipt keeps the
-price it was bought at: settlement, the upgrade check and the totals shown all
-read the saved `points`, never today's price. The scan service applies
-the same rule to the same contract. Basic execution plans may be up to 1.5 MB.
-Upgrade prices are unchanged.
+A Basic block is 64 source batches, with a charge for each started block. The
+backend checks the requesting payer's [monthly-update benefit](monthly-startup-benefits.md)
+when creating a quote. It saves `standard_points` and
+`monthly_update_discount_applied` in `pricing_snapshot` for new paid phased
+quotes. Checkout and settlement use the receipt's saved `points`. The receipt's
+`total_points` for an upgrade includes the Basic receipt's saved price plus the
+upgrade charge. The receipt's top-level `due_points` is the amount due for that
+checkout. The purchase contract's version 1 price fields remain part of the
+canonical binding and cannot be used to display the payable price. Basic
+execution plans may be up to 1.5 MB.
 
 Checks of a repository in `CYBERTEST_FREE_REPOSITORY_IDS` (GitHub repository
 IDs; by default MLAI's mlai-au, mlai-backend, mlai-chat, content-factory and
-valley-backend) are free. Every other repository is paid. The quote still records the normal price, so the scan
-service's price check is unchanged, but `pricing_snapshot.sponsored` is set,
+valley-backend) are free for company workspaces. The sponsored quote records
+the standard price and sets `pricing_snapshot.sponsored`,
 the receipt reports `sponsored: true` and `due_points: 0`, no balance is
 required, and charge, refund and settlement write no ledger rows. The scan
 service has already checked the payer's GitHub access to the repository.
@@ -67,7 +71,7 @@ usage using the receipt's conversion snapshot, capped at the basic price paid. U
 usage leaves paid basic settlement pending. With sponsored basic delivery below
 the minimum, the receipt settles with zero points charged or refunded even if
 provider usage is unavailable. Below-minimum upgrades
-refund the full 24 or 100 point difference even if usage is unknown; the parent
+refund the full saved upgrade charge even if usage is unknown; the parent
 receipt is untouched. Replaying identical settlement is safe; contradictory
 evidence is rejected. Disabling new billing does not disable compensation.
 
