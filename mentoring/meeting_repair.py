@@ -132,10 +132,7 @@ def process(session_id):
                 raise CalendarError('calendar_pending')
             c, identifier = calendars._target(live)
             client = calendars._client(c)
-            calendars._access_token(c)
-            if google.MEET_SETTINGS_SCOPE not in c.scopes:
-                raise CalendarError('meet_reconnect_required')
-            capture = client.configure_capture(result['meet_link'])
+            capture = calendars.attempt_capture(c, client, result['meet_link'])
             calendars.verify_booking(live)
             # Check cancellation/lease before inviting. In-flight Google writes are
             # reconciled by the next cancelled-session cleanup pass.
@@ -146,7 +143,7 @@ def process(session_id):
             fields = {'calendar_event_id': result['event_id'], 'meet_link': result['meet_link'],
                 'meeting_status': 'created', 'meeting_error': '', 'notification_status': 'sent',
                 'meeting_provisioning': {**live.meeting_provisioning, **capture,
-                    'verified_at': timezone.now().isoformat(), 'cleanup_pending': True,
+                    'cleanup_pending': True,
                     'unknown_create': False}}
         saved = MentorSession.objects.filter(pk=live.pk, status=live.status,
             meeting_claimed_at=now).update(**fields)

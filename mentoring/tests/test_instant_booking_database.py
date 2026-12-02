@@ -75,25 +75,20 @@ class InstantBookingDatabaseTests(TransactionTestCase):
         instant.process_attempt(attempt.pk)
         self.provider.invite_attendees.assert_called_once()
 
-    def test_unverified_capture_stays_pending_without_inviting(self):
+    def test_unverified_capture_still_confirms_without_notes(self):
+        # Personal Google accounts cannot enable transcription or Gemini notes.
         attempt = self.video_booking()
-        self.provider.configure_capture.return_value = {'verified': False}
+        self.provider.configure_capture.return_value = {'verified': False, 'capture_error': 'permission'}
         instant.process_attempt(attempt.pk)
-        attempt.refresh_from_db()
-        self.assertEqual(attempt.status, 'reconciling')
-        self.assertEqual(attempt.session.status, 'provisioning')
-        self.provider.invite_attendees.assert_not_called()
-
-    def test_capture_permission_failure_refunds_once_and_cleans_same_event(self):
-        attempt = self.video_booking()
-        self.provider.configure_capture.side_effect = CalendarError('permission')
+        attempt.refresh_from_db(); attempt.session.refresh_from_db()
+        self.assertEqual(attempt.status, 'confirmed')
+        self.assertEqual(attempt.session.status, 'accepted')
+        self.assertFalse(attempt.session.meeting_provisioning['verified'])
+        self.assertEqual(attempt.session.meeting_provisioning['capture_error'], 'permission')
+        self.assertEqual(self.balance(self.founder), 60)
+        self.provider.cancel_booking.assert_not_called()
         instant.process_attempt(attempt.pk)
-        attempt.refresh_from_db()
-        self.assertEqual(attempt.status, 'failed')
-        self.assertEqual(self.balance(self.founder), 100)
-        instant.process_attempt(attempt.pk)
-        self.assertEqual(self.balance(self.founder), 100)
-        self.provider.cancel_booking.assert_called_once()
+        self.provider.invite_attendees.assert_called_once()
 
     def user(self,name,points=0):
         u=get_user_model().objects.create_user(email=f'{name}@instant-tests.invalid',first_name=name,slack_id=f'UINSTANT{name}')
