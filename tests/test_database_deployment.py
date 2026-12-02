@@ -1,5 +1,6 @@
 """Exercise effective production Compose files without starting containers or a database."""
 
+from contextlib import chdir
 import json
 import os
 from pathlib import Path
@@ -10,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from mlai.database_topology import CA_PATH, validate_external
-from scripts.check_database_deployment import check_running, validate_services
+from scripts.check_database_deployment import check_running, compose_files, effective_config, validate_services
 
 ROOT = Path(__file__).resolve().parents[1]
 HOST = "private-db.example.test"
@@ -58,6 +59,56 @@ class DatabaseDeploymentTests(unittest.TestCase):
                     self.assertEqual(set(service.get("depends_on", {})), dependencies)
                 if rollback:
                     self.assertEqual(config["services"]["web"]["image"], "previous-web")
+
+    def test_operator_chain_preserves_web_slots_and_checks_each_local_and_managed_prefix(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "mlai-backend"
+            root.mkdir()
+            for filename in (BASE, EXTERNAL):
+                shutil.copy(ROOT / filename, root / filename)
+            slots = Path(tmp) / "normal web slots.yml"
+            slots.write_text("services:\n  web:\n    image: operator-web\n    environment:\n"
+                             "      GUNICORN_TIMEOUT: '125'\n  web-candidate:\n    profiles: [deploy]\n"
+                             "    image: operator-candidate\n")
+            extra = root / "tuning.yml"
+            extra.write_text("services:\n  web-candidate:\n    environment:\n      GUNICORN_TIMEOUT: '130'\n")
+            for managed in (False, True):
+                selected = [str(root / BASE), str(slots), extra.name] + ([str(root / EXTERNAL)] if managed else [])
+                url = URL if managed else "postgres://u:fixture@db/medhack"
+                (root / ".env").write_text(f"COMPOSE_FILE={':'.join(selected)}\nDATABASE_URL={url}\n"
+                                          f"MLAI_MANAGED_DATABASE_HOST={HOST}\n")
+                environment = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"]}
+                with self.subTest(managed=managed), chdir(root), patch.dict(os.environ, environment, clear=True):
+                    config = effective_config()
+                    self.assertEqual(validate_services(config)[0], "external" if managed else "local")
+                    for name, image, timeout in [("web", "operator-web", "125"),
+                                                  ("web-candidate", "operator-candidate", "130")]:
+                        self.assertEqual(config["services"][name]["image"], image)
+                        self.assertEqual(config["services"][name]["environment"]["GUNICORN_TIMEOUT"], timeout)
+                    self.assertEqual(config["services"]["web-candidate"]["profiles"], ["deploy"])
+                    with patch.dict(os.environ, {"COMPOSE_PROJECT_NAME": "wrong-project"}):
+                        with self.assertRaisesRegex(ValueError, "project resources"):
+                            effective_config()
+                    original = extra.read_text()
+                    for unsafe in ("services: {db: {image: unrelated}}",
+                                   "services: {web-candidate: {environment: {RUN_MIGRATIONS_ON_START: '1'}}}",
+                                   "services: {scheduler: {profiles: [other]}}",
+                                   "services: {unrelated: {image: unrelated}}", "name: wrong-project"):
+                        with self.subTest(unsafe=unsafe):
+                            extra.write_text(unsafe + "\n")
+                            with self.assertRaisesRegex(ValueError, "changes"):
+                                effective_config()
+                    extra.write_text(original)
+
+    def test_file_selection_rejects_duplicate_and_misplaced_project_or_db_files(self):
+        root = Path("/project")
+        for configured in ["/other/docker-compose.yml", f"{BASE}:./{BASE}", f"{BASE}::{EXTERNAL}",
+                           f"{BASE}:{EXTERNAL}:operator.yml", f"{BASE}:/elsewhere/{EXTERNAL}",
+                           f"{BASE}:operator.yml:operator.yml", f"{BASE}:../other/{BASE}", f"{BASE}:-"]:
+            with self.subTest(files=configured), self.assertRaises(ValueError):
+                compose_files(root, configured, ":")
+        with self.assertRaisesRegex(ValueError, "colon-separated"):
+            compose_files(root, BASE, "|")
 
     def test_wrong_topology_and_per_worker_disagreement_fail_closed(self):
         with self.assertRaisesRegex(ValueError, "external Compose file"):
