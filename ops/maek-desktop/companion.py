@@ -144,12 +144,12 @@ def main():
     cfg = json.loads((STORE / "profile.json").read_text())
     with (STORE / "worker.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        db = sqlite3.connect(STORE / "queue.sqlite3")
-        db.row_factory = sqlite3.Row
-        db.execute("PRAGMA secure_delete=ON")
         browser = Conversation(cfg)
         if browser.command("pair") is not True:
             raise SystemExit("Pair the selected Maek profile first.")
+        db = sqlite3.connect(STORE / "queue.sqlite3")
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA secure_delete=ON")
         relay = Relay(db, browser)
         while True:
             busy = False
