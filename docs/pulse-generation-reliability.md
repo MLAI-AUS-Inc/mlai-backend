@@ -111,6 +111,19 @@ points at another caller.
   requiring founder review, not a false ready result. Publication still requires
   the founder's explicit exact-revision approval.
 
+## Compact worker run reads
+
+Valley workers can request
+`GET /api/content-factory/runs/<run_id>/?view=pulse-worker-v1` with the existing
+service key. For Pulse only, this view
+keeps the same control, step, attempt and recovery state while omitting the
+four top-level result keys that Valley discards when rebuilding worker state
+(`source_evidence`, `update_candidates`, `_cancel_backups`, and legacy result
+`startup_memory`). PostgreSQL removes those keys before sending the row to
+Django. Stored results and the full run request remain authoritative, including
+legacy `run_request.startup_memory`. Requests without the opt-in and all
+other workflows keep their existing representations.
+
 ## Validation and reproduction
 
 The source-selection test visits all 2,047 nonempty subsets of eleven supported

@@ -9559,10 +9559,15 @@ class ContentFactoryRunView(APIView):
     parser_classes = DELIVERY_PARSERS
 
     def get(self, request, run_id: str):
-        run = ContentFactoryRun.objects.filter(run_id=run_id).first()
+        from .run_read_projection import PULSE_WORKER_VIEW, load_pulse_worker_run
+
+        rows = ContentFactoryRun.objects.filter(run_id=run_id)
+        compact = request.query_params.get("view") == PULSE_WORKER_VIEW
+        run = load_pulse_worker_run(rows) if compact else rows.first()
         if not run:
             return Response({"error": "Run not found"}, status=status.HTTP_404_NOT_FOUND)
-        return Response(_serialize_content_factory_run(run, include_admission=True), status=status.HTTP_200_OK)
+        headers = {"Cache-Control": "private, no-store"} if compact else None
+        return Response(_serialize_content_factory_run(run, include_admission=True), status=status.HTTP_200_OK, headers=headers)
 
     def put(self, request, run_id: str):
         from .run_owned_observations import maybe_receive_owned_observation
