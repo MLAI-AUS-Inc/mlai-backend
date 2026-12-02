@@ -67,7 +67,10 @@ def _advance_saved_draft(run, organization, revision_ids):
 
 
 def _record_rejected_checkpoint(run):
-    message = "Pulse reached a processing limit. Saved progress is preserved."
+    if (run.run_request or {}).get("saved_revisions"):
+        message = "Your draft is saved. MLAI paused while recording its factual review progress."
+    else:
+        message = "MLAI paused this update at a processing limit. Your progress is saved."
     result = dict(run.result or {})
     meta = dict(result.get("_valley_meta") or {})
     meta.update(lease_owner=None, lease_expires_at=None)

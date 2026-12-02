@@ -266,6 +266,10 @@ class PulseDraftHandoffTests(TestCase):
         self.run.refresh_from_db()
         self.assertEqual(self.run.status, "blocked")
         self.assertEqual(self.run.result["failure"]["code"], "PULSE_CHECKPOINT_TOO_LARGE")
+        progress = self.api.get(reverse("startup_updates_run_status", args=[self.run.run_id]))
+        self.assertEqual(progress.status_code, 200, progress.data)
+        self.assertEqual(progress.data["terminal_state"], "failed")
+        self.assertTrue(progress.data["can_retry"])
         replay = self.api.patch(
             self.progress_url, {"transition": "checkpoint_rejected"}, format="json", **self.token,
         )

@@ -552,6 +552,7 @@ def _count_completed_run_steps(run: ContentFactoryRun, step_statuses) -> Tuple[i
 
 
 def _serialize_run_progress(run: ContentFactoryRun) -> dict:
+    from startup_updates.execution import blocked_by_checkpoint_size
     from startup_updates.stage_progress import stage_progress_marker
 
     steps = {step.step_key: step for step in run.steps.all()}
@@ -563,22 +564,24 @@ def _serialize_run_progress(run: ContentFactoryRun) -> dict:
     if marker and token and marker.get("execution") == str(token):
         stage_progress = {"stage_progress": {key: marker.get(key) for key in ("completed", "total", "unit", "observed_at")}}
     target_month = get_startup_update_run_target_month(run)
+    size_stopped = blocked_by_checkpoint_size(run)
+    visible_status = ContentFactoryRunStatus.FAILED if size_stopped else run.status
     return {
         **stage_progress,
         "run_id": run.run_id,
-        "status": run.status,
+        "status": visible_status,
         "current_step": run.current_step,
         "completed_steps": completed_steps,
         "total_steps": total_steps,
         "display_stage": _get_email_draft_display_stage(run.current_step),
         "last_heartbeat_at": _get_run_meta(run).get("last_heartbeat_at"),
-        "can_retry": run.status in {
+        "can_retry": run.resume_available if size_stopped else run.status in {
             ContentFactoryRunStatus.FAILED,
             ContentFactoryRunStatus.DENIED,
         },
         "terminal_state": (
-            run.status
-            if run.status in {
+            visible_status
+            if visible_status in {
                 ContentFactoryRunStatus.COMPLETED,
                 ContentFactoryRunStatus.FAILED,
                 ContentFactoryRunStatus.DENIED,

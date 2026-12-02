@@ -11,6 +11,12 @@ PULSE_STRUCTURED_OUTPUT_ERROR = "LLM_INVALID_STRUCTURED_OUTPUT"
 PULSE_CHECKPOINT_SIZE_ERROR = "PULSE_CHECKPOINT_TOO_LARGE"
 
 
+def blocked_by_checkpoint_size(run):
+    """Distinguish a stopped size failure from Pulse's other blocked states."""
+    failure = (run.result or {}).get("failure")
+    return run.status == "blocked" and isinstance(failure, dict) and failure.get("code") == PULSE_CHECKPOINT_SIZE_ERROR
+
+
 def validate_execution(run, token, *, required=False):
     """Reject expired workers, including legacy writes once a run is fenced."""
     current = (run.result or {}).get("_pulse_execution", {}).get("token")
