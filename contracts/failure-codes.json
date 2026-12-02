@@ -11391,18 +11391,18 @@
       "emitter_scopes": [
         "content_factory"
       ],
-      "failure_class": "unsupported",
+      "failure_class": "repairable",
       "fingerprint_profile": "semantic_findings_v1",
-      "founder_copy_id": "stopped",
+      "founder_copy_id": "fixing",
       "introduced_in": 1,
       "legacy": {
         "code": "sandbox_session_expired",
-        "failure_class": "unsupported",
+        "failure_class": "repairable",
         "retryable": false
       },
       "owner": "content_factory",
       "refund": true,
-      "retry_policy": "stop_contract",
+      "retry_policy": "repair_owned_candidate",
       "user_message": "The website setup session expired. MLAI can verify any saved changes or prepare a fresh preview."
     },
     {

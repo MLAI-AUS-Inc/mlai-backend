@@ -3236,7 +3236,7 @@ def _sync_article_system_setup_callback_to_run(*, data: dict, event_type: str) -
             "github_pr_create_failed": "GitHub could not create the setup pull request after approval.",
         }[reason]
         failure = {
-            "code": "setup_pr_create_failed",
+            "code": "setup_verification_required",
             "reason": reason,
             "provider_status": data.get("provider_status") if type(data.get("provider_status")) is int else None,
             "candidate_pr_number": data.get("candidate_pr_number") if type(data.get("candidate_pr_number")) is int else None,
@@ -3248,14 +3248,14 @@ def _sync_article_system_setup_callback_to_run(*, data: dict, event_type: str) -
         setup_payload.update(
             status="setup_pr_create_failed", setup_status="setup_pr_create_failed",
             setupStatus="setup_pr_create_failed", current_step="create_pull_request",
-            error_code=failure["code"], pr_creation_failure=failure,
+            error_code="setup_verification_required", pr_creation_failure=failure,
         )
         for key in ("parent_run_id", "scan_run_id", "preview_url", "fallback_preview_url",
                     "live_preview_url", "livePreview", "live_preview"):
             if not result.get(key) and key in previous:
                 result[key] = previous[key]
         result.update(
-            status="setup_pr_create_failed", error_code=failure["code"],
+            status="setup_pr_create_failed", error_code="setup_verification_required",
             current_step="create_pull_request", currentStep="create_pull_request",
             article_system_setup=setup_payload, pr_creation_failure=failure,
             retry_available=data.get("retry_available") is True, retryable=data.get("retry_available") is True,

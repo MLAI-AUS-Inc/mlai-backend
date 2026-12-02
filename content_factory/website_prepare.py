@@ -655,6 +655,10 @@ def prepare_failure(op, step, error, *, now=None):
             op.state, op.next_attempt_at = "needs_user", None
             op.receipt.update(status="needs_you", user_action=decision["failure"]["action"] if strict_policy else {
                 "id": "open_run", "label": "Open setup run", "run_id": op.receipt.get("child_run_id")})
+    elif code == "sandbox_session_expired":
+        op.state, op.next_attempt_at = "needs_attention", None
+        op.receipt.update(status="needs_attention", retryable=False)
+        op.receipt.pop("user_action", None)
     elif classification == "unsupported":
         op.next_attempt_at = None
         if strict_policy:

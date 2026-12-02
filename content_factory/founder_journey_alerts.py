@@ -1242,7 +1242,8 @@ def alert_stop_code(result) -> str:
     """Read the run stop code, with the staff quality blocker as a fallback."""
     quality = result.get("article_preview_quality") if isinstance(result, dict) else None
     fallback = quality.get("blocker_code") if isinstance(quality, dict) else None
-    return run_stop_code(result) or run_stop_code({"error_code": fallback})
+    fallback = fallback.strip() if isinstance(fallback, str) else ""
+    return run_stop_code(result) or (fallback if SAFE_CODE.fullmatch(fallback) else "")
 
 
 BLOCKING_STATUSES = frozenset({"blocked", "failed", "denied"})
