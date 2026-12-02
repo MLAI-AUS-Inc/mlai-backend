@@ -17648,22 +17648,6 @@ class VibeMarketingAutofillView(APIView):
                 {"detail": "Startup location is required to draft your profile.", "field": "location"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        if not (
-            getattr(request.user, "is_staff", False) or getattr(request.user, "is_superuser", False)
-        ) and not domain_is_available_to(request.user, domain):
-            # First-claim-wins tenancy: never bind a founder's autofill to a
-            # domain another founder already owns. The founder can carry on
-            # without the website, and ops hear about the dispute (IF-09).
-            return _domain_claimed_response(
-                request, CompanyDomainClaimedError(claimed_organization(domain)))
-        gate_response, gate_balance = _require_roo_points_for_ai_agent(
-            request.user,
-            domain=domain,
-            action="startup_autofill",
-        )
-        if gate_response is not None:
-            return gate_response
-
         # Binding the company can still meet a claim that raced the check above
         # (a confirmed domain change, or an existing organisation's history).
         # The writes roll back first; only then is the dispute queued.
@@ -17684,6 +17668,26 @@ class VibeMarketingAutofillView(APIView):
                     company = None
                 else:
                     company = resolve_active_company(profile)
+
+                if company is not None:
+                    company = membership.lock_company_edit(request.user, company)
+                if not (request.user.is_staff or request.user.is_superuser) and not domain_is_available_to(request.user, domain):
+                    from founder_tools.services import user_may_use_organization
+
+                    existing = claimed_organization(domain)
+                    if existing is None or not user_may_use_organization(request.user, existing):
+                        raise CompanyDomainClaimedError(existing)
+                    if (create_new or company is None or company.organization_id != existing.pk
+                            or normalize_company_domain(company.domain) != domain):
+                        return Response({"code": "duplicate_company_domain", "field": "domain",
+                                         "detail": "Select the existing startup to research this website."},
+                                        status=status.HTTP_409_CONFLICT)
+
+                gate_response, gate_balance = _require_roo_points_for_ai_agent(
+                    request.user, domain=domain, action="startup_autofill",
+                )
+                if gate_response is not None:
+                    return gate_response
 
                 # Autofill used to adopt whatever company was active and rewrite its
                 # name/domain in place — so "researching" a second startup destroyed

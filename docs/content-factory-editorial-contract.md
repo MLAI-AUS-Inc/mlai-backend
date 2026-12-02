@@ -203,6 +203,8 @@ receipt and require owner review before blocked-parent continuation.
 
 ## Startup profile drafts (3 October 2026)
 
+Autofill on an existing shared startup accepts the selected company's own website for active, authorised founders. The company ID and normalised domain must match. Selecting another startup, changing the domain or starting a new company retains domain-claim checks.
+
 `POST /api/v1/vibe-marketing/autofill` accepts `draftMode: true` (or
 `draft_mode: true`) for the startup-details form. This mode requires company
 name, website domain and startup location, then forwards `draft_mode: true` to
