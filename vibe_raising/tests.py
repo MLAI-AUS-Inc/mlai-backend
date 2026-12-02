@@ -2562,6 +2562,40 @@ class VibeRaisingApiTests(TestCase):
         self.assertEqual(running_response.data["status"], ContentFactoryRunStatus.RUNNING)
         self.assertEqual(running_response.data["currentStep"], "event_extraction")
 
+    def test_email_draft_status_surfaces_a_processing_limit_without_hiding_the_saved_draft(self):
+        from startup_updates.execution import PULSE_CHECKPOINT_SIZE_ERROR
+
+        self.client.force_authenticate(user=self.user)
+        _, company = self._create_founder_company()
+        draft = MonthlyUpdateDraft.objects.create(organization=company.organization, month=date(2026, 8, 1))
+        run = ContentFactoryRun.objects.create(
+            workflow="startup_monthly_update", run_id="pulse-size-stop", domain=company.domain,
+            organization=company.organization, status=ContentFactoryRunStatus.BLOCKED,
+            current_step="groundedness_review", resume_available=True,
+            error="Your draft is saved. MLAI paused while recording its factual review progress.",
+            result={"failure": {"code": PULSE_CHECKPOINT_SIZE_ERROR, "step": "groundedness_review"}},
+            run_request={"update_id": draft.pk, "input_sources": [], "target_month": "2026-08-01"},
+        )
+        draft.run = run
+        draft.rendered_markdown = "A synthetic draft."
+        draft.save(update_fields=["run", "rendered_markdown"])
+        path = f"/api/v1/vibe-raising/email-draft/runs/{run.run_id}/status/"
+        response = self.client.get(path)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["state"], "failed")
+        self.assertEqual(response.data["status"], "failed")
+        self.assertEqual(response.data["terminalState"], "failed")
+        self.assertTrue(response.data["canRetry"])
+        self.assertEqual(response.data["error"], run.error)
+        self.assertIsNotNone(response.data["draft"])
+
+        run.result = {"failure": {"code": "OTHER_BLOCKED_REASON"}}
+        run.save(update_fields=["result"])
+        legacy = self.client.get(path)
+        self.assertEqual(legacy.data["state"], "running")
+        self.assertEqual(legacy.data["status"], "blocked")
+        self.assertFalse(legacy.data["canRetry"])
+
     def test_email_draft_status_ignores_open_run_for_other_connection(self):
         self.client.force_authenticate(user=self.user)
         self._create_founder_company()

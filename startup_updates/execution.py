@@ -8,11 +8,20 @@ from startup_updates.revisions import RevisionConflict
 
 # Matches the worker's structured-output failure contract.
 PULSE_STRUCTURED_OUTPUT_ERROR = "LLM_INVALID_STRUCTURED_OUTPUT"
+PULSE_CHECKPOINT_SIZE_ERROR = "PULSE_CHECKPOINT_TOO_LARGE"
 
 
-def validate_execution(run, token):
+def blocked_by_checkpoint_size(run):
+    """Distinguish a stopped size failure from Pulse's other blocked states."""
+    failure = (run.result or {}).get("failure")
+    return run.status == "blocked" and isinstance(failure, dict) and failure.get("code") == PULSE_CHECKPOINT_SIZE_ERROR
+
+
+def validate_execution(run, token, *, required=False):
     """Reject expired workers, including legacy writes once a run is fenced."""
     current = (run.result or {}).get("_pulse_execution", {}).get("token")
+    if required and current is None:
+        raise RevisionConflict("Claim worker execution before using this Pulse endpoint.")
     if current is not None and str(token or "") != str(current):
         raise RevisionConflict("This worker execution was superseded.")
 
@@ -83,7 +92,7 @@ def claim_execution(run, *, owner, resume=False):
                         and run.current_step in retries):
                     result[key] = {step: count for step, count in retries.items() if step != run.current_step}
             failure = result.get("failure")
-            if isinstance(failure, dict) and failure.get("code") == PULSE_STRUCTURED_OUTPUT_ERROR:
+            if isinstance(failure, dict) and failure.get("code") in {PULSE_STRUCTURED_OUTPUT_ERROR, PULSE_CHECKPOINT_SIZE_ERROR}:
                 result.pop("failure")
         result.pop("source_preflight", None)
         # Existing completed collection and pinned evidence remain authoritative.

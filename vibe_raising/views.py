@@ -480,6 +480,8 @@ def _skipped_source_warning_texts(run):
 def _serialize_run_summary(run):
     if not run:
         return None
+    from startup_updates.execution import blocked_by_checkpoint_size
+
     target_month = get_startup_update_run_target_month(run)
 
     step_states = {}
@@ -500,7 +502,7 @@ def _serialize_run_summary(run):
         "runId": run.run_id,
         "workflow": run.workflow,
         "domain": run.domain,
-        "status": run.status,
+        "status": ContentFactoryRunStatus.FAILED if blocked_by_checkpoint_size(run) else run.status,
         "currentStep": run.current_step,
         "stepOrder": run.step_order or [],
         "stepStates": step_states,
@@ -1866,25 +1868,28 @@ def _count_completed_run_steps(run) -> tuple[int, int]:
 def _serialize_run_progress(run):
     if not run:
         return None
+    from startup_updates.execution import blocked_by_checkpoint_size
 
     completed_steps, total_steps = _count_completed_run_steps(run)
     meta = _get_run_meta(run)
     target_month = get_startup_update_run_target_month(run)
+    size_stopped = blocked_by_checkpoint_size(run)
+    visible_status = ContentFactoryRunStatus.FAILED if size_stopped else run.status
     return {
         "runId": run.run_id,
-        "status": run.status,
+        "status": visible_status,
         "currentStep": run.current_step,
         "completedSteps": completed_steps,
         "totalSteps": total_steps,
         "displayStage": _get_email_draft_display_stage(run.current_step),
         "lastHeartbeatAt": meta.get("last_heartbeat_at"),
-        "canRetry": run.status in {
+        "canRetry": run.resume_available if size_stopped else run.status in {
             ContentFactoryRunStatus.FAILED,
             ContentFactoryRunStatus.DENIED,
         },
         "terminalState": (
-            run.status
-            if run.status in {
+            visible_status
+            if visible_status in {
                 ContentFactoryRunStatus.COMPLETED,
                 ContentFactoryRunStatus.FAILED,
                 ContentFactoryRunStatus.DENIED,
@@ -2055,6 +2060,8 @@ def _build_email_draft_payload(
     run_id: Optional[str] = None,
     target_month: Optional[date] = None,
 ):
+    from startup_updates.execution import blocked_by_checkpoint_size
+
     company_payload = _serialize_company_summary(company)
     auth_url = _build_google_oauth_url(request)
     requested_target_month = target_month
@@ -2138,7 +2145,10 @@ def _build_email_draft_payload(
     )
 
     error = None
-    if (
+    if latest_run is not None and blocked_by_checkpoint_size(latest_run):
+        state = "failed"
+        error = _run_failure_message(latest_run)
+    elif (
         latest_run_requires_gmail
         and not google_scope_status["hasGmailScope"]
         and not (latest_run and (latest_run.run_request or {}).get("source_preflight_version"))
