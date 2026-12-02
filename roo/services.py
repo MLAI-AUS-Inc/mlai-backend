@@ -614,17 +614,17 @@ class PointsService:
     
     @staticmethod
     def get_or_create_account(user: User) -> PointsAccount:
-        """
-        Get or lazily create a PointsAccount for a user.
-        
-        Args:
-            user: The User instance
-            
-        Returns:
-            PointsAccount instance
-        """
-        account, _ = PointsAccount.objects.get_or_create(user=user)
-        return account
+        """Get the account, serializing first-time creation on the member row."""
+        account = PointsAccount.objects.filter(user=user).first()
+        if account is not None:
+            return account
+
+        with transaction.atomic():
+            # Volunteer Journey already locks the member before accessing the
+            # wallet. Take the same lock order and allow other foreign-key checks.
+            User.objects.select_for_update(no_key=True).get(pk=user.pk)
+            account, _ = PointsAccount.objects.get_or_create(user=user)
+            return account
     
     @staticmethod
     def get_balance(user: User) -> dict:
