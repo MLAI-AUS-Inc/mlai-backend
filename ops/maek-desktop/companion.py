@@ -150,13 +150,14 @@ class Relay:
                 self.db.execute("UPDATE jobs SET state='sent', started=? WHERE id=?", (time.time(), job["id"]))
             self.browser.send(prompt)
         elif job["state"] == "sent":
-            result = self.browser.read(job["marker"], prompt) or {}
+            expired = time.time() - job["started"] >= 900
+            result = {} if expired else self.browser.read(job["marker"], prompt) or {}
             if result.get("approval") and not job["notified"]:
                 room({"op":"notice","id":job["id"]})
                 with self.db:
                     self.db.execute("UPDATE jobs SET notified=1 WHERE id=?", (job["id"],))
             answer = result.get("text")
-            if not answer and time.time() - job["started"] < 900:
+            if not answer and not expired:
                 return True
             if not answer:
                 answer = ("MLAI could not match a reply to this request. Check Maek in ChatGPT "

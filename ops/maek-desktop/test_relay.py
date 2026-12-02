@@ -44,6 +44,16 @@ class RelayTests(unittest.TestCase):
         self.worker.next()
         self.browser.send.assert_called_once()
 
+    def test_closed_tab_cannot_block_the_queue_after_the_deadline(self):
+        self.worker.next()
+        self.browser.read.side_effect = OSError("tab closed")
+        with patch("companion.time.time", return_value=10**12):
+            self.worker.next()
+        self.worker.next()
+        self.browser.read.assert_not_called()
+        self.assertEqual(self.calls.count("reply"), 1)
+        self.assertFalse(self.worker.next())
+
     def test_no_provider_calls_on_denial_or_expired_message(self):
         self.rpc.side_effect = PermissionError()
         with self.assertRaises(PermissionError):
