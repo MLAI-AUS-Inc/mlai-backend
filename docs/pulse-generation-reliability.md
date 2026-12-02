@@ -97,6 +97,10 @@ points at another caller.
   heartbeats, and performs a durable transition before enqueueing a failed run.
   Automatic dead-letter recovery is capped at five attempts. Cancellation and
   changed draft revisions cannot be overwritten by recovery.
+- A fresh claim of a stopped run gives the failed source step a new bounded
+  retry allowance while retaining completed evidence and the recovery history.
+  A structured model output failure is reported as `LLM_INVALID_STRUCTURED_OUTPUT`.
+  The founder journey alert reports the failed step and its attempt count.
 - Generation checkpoints paid synthesis units and adaptively splits oversized
   context without dropping evidence. Shared production Redis leases bound
   concurrent calls per model (`SHARED_LLM_CONCURRENCY`, default 8). Capacity waits

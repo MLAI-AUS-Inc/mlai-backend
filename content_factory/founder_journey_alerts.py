@@ -1081,7 +1081,7 @@ def _alert_context(row, receipt) -> dict:
     context = {
         "org_id": org_id, "domain": _safe(domain), "company_id": _safe(receipt.get("company_id")),
         "run_id": _safe(receipt.get("run_id")), "workflow": "", "run_status": "", "stop_code": "",
-        "lead_code": "", "step_attempts": None, "staff_link": "",
+        "lead_code": "", "failed_step": "", "step_attempts": None, "staff_link": "",
     }
     run = None
     if receipt.get("run_pk") is not None:
@@ -1089,9 +1089,19 @@ def _alert_context(row, receipt) -> dict:
     elif receipt.get("run_id"):
         run = ContentFactoryRun.objects.filter(run_id=receipt["run_id"]).first()
     if run is not None:
+        from startup_updates.execution import PULSE_STRUCTURED_OUTPUT_ERROR
+
+        stop_code = run_stop_code(run.result)
+        failed_step = ""
+        if run.workflow == "startup_monthly_update" and stop_code == PULSE_STRUCTURED_OUTPUT_ERROR:
+            step = run.current_step or ""
+            if SAFE_CODE.fullmatch(step):
+                failed_step = step
+        attempts = (run.steps.filter(step_key=failed_step).values_list("attempts", flat=True).first()
+                    if failed_step else run.steps.aggregate(value=Max("attempts"))["value"])
         context.update(run_id=_safe(run.run_id), workflow=_safe(run.workflow), run_status=_safe(run.status),
-                       stop_code=run_stop_code(run.result), lead_code=run_blocking_code(run),
-                       step_attempts=run.steps.aggregate(value=Max("attempts"))["value"],
+                       stop_code=stop_code, lead_code=run_blocking_code(run),
+                       failed_step=failed_step, step_attempts=attempts,
                        staff_link=_admin_link("admin:workflow_runs_contentfactoryrun_change", run.pk))
     elif context["company_id"]:
         context["staff_link"] = _admin_link("admin:founder_tools_viberaisingcompany_change", context["company_id"])
@@ -1176,11 +1186,17 @@ def alert_text(receipt, context) -> str:
     if context["run_id"]:
         parts.append(f"Run {context['run_id']}. Workflow {context['workflow'] or 'unknown'}. Status {context['run_status'] or 'unknown'}.")
         parts.append(f"Code {context['stop_code'] or 'none reported'}.")
+        if context.get("failed_step"):
+            parts.append(f"Failed step {context['failed_step']}.")
         if context["step_attempts"] is not None:
             parts.append(f"Step attempts {context['step_attempts']}.")
     details = receipt.get("details") if isinstance(receipt.get("details"), dict) else {}
     # The P2 due time and transitions are for the staff console, not the Slack line.
     details = {key: value for key, value in details.items() if key not in ("ack_due_at", "last_transitions")}
+    if context.get("workflow") == "startup_monthly_update" and details.get("item") == "article":
+        details.pop("item")
+        if details.get("attempts") in (None, ""):
+            details.pop("attempts", None)
     if details:
         parts.append("Details " + ", ".join(f"{key}={_safe(value)}" for key, value in sorted(details.items())) + ".")
     parts.append(f"Alert delivery attempt {receipt.get('attempts') or 0} of {MAX_DELIVERY_ATTEMPTS}.")
