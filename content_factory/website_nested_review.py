@@ -9,9 +9,13 @@ from .website_setup_preview import explicitly_enrolled
 
 # Identity is verified separately from selecting a site for the visual rollout.
 # Each entry binds repository ID, full name, default branch, folder and origin.
+_TTHUYNH_FIXTURE = "founder-fixture-tthuynh-staging.mlai.au"
+_TTHUYNH_FIXTURE_FLAG = "ARTICLES_TTHUYNH_FIXTURE_NESTED_REVIEW_ENABLED"
 _REVIEW_SITES = {
     "tthuynh.com.au": (1265229176, "drsamdonegan/huynh-consulting", "main", "huynh-site", "https://www.tthuynh.com.au"),
     "stolenminutes.app": (1421608843, "pranavugore/stolen-minutes", "main", "website", "https://stolenminutes.app"),
+    _TTHUYNH_FIXTURE: (1479907582, "mlai-adapter-fixtures/mlai-articles-fixture-cohort-tthuynh-20261201", "main", "huynh-site",
+                       f"https://{_TTHUYNH_FIXTURE}"),
 }
 
 
@@ -38,8 +42,24 @@ def scope_for(connection):
     selected = (connection.repository_id, connection.github_repo.casefold(), connection.branch, connection.app_root)
     if selected != configured[:4]:
         return {}
+    if domain == _TTHUYNH_FIXTURE and not _selected_test_fixture(connection):
+        return {}
     return {"app_root": connection.app_root, "branch": connection.branch,
             "origin": configured[4], "route": "/articles"}
+
+
+def _selected_test_fixture(connection):
+    """Require the persisted marker on the organization still selecting this fixture."""
+    if (getattr(settings, _TTHUYNH_FIXTURE_FLAG, False) is not True
+            or type(connection.repository_id) is not int):
+        return False
+    from .founder_test_orgs import marker_from_strategy
+    from .models import OrganizationContentConfig
+
+    strategy = (OrganizationContentConfig.objects
+                .filter(organization_id=connection.organization_id, website_connection_id=connection.pk)
+                .values_list("pillar_strategy", flat=True).first())
+    return marker_from_strategy(strategy) is not None
 
 
 def authorized_scope(connection, action, operation, expected, *, dispatch=False):
@@ -60,6 +80,9 @@ def authorized_scope(connection, action, operation, expected, *, dispatch=False)
 
 def publication_enabled(connection):
     """Allow the app-folder pilot to opt in to publication independently."""
+    if (getattr(settings, _TTHUYNH_FIXTURE_FLAG, False) is True
+            and connection and connection.organization.domain == _TTHUYNH_FIXTURE):
+        return bool(scope_for(connection))
     return bool(getattr(settings, "ARTICLES_TTHUYNH_SETUP_PUBLISH_ENABLED", False) is True
                 and connection and connection.organization.domain == "tthuynh.com.au"
                 and scope_for(connection))
