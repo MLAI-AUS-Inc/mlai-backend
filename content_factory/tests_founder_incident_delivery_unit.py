@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from django.test import SimpleTestCase, override_settings
 
-from content_factory import founder_journey_alerts as alerts, staff_alert_rules
+from content_factory import founder_journey_alerts as alerts, founder_stuck_alerts, staff_alert_rules
 from content_factory.service_views import ContentFactoryCallbackView, _sync_article_system_setup_callback_to_run
 
 
@@ -64,6 +64,19 @@ class FounderIncidentDeliveryTests(SimpleTestCase):
         self.assertEqual(details["code"], alerts.alert_stop_code(run.result))
         self.assertEqual(details["item"], "monthly_update")
         self.assertNotIn("self_heal_attempts", details)
+
+    @patch.object(founder_stuck_alerts, "_names", return_value=("Startup", "Founder"))
+    def test_prepare_notice_distinguishes_worker_claims_from_actual_dispatches(self, _names):
+        condition = founder_stuck_alerts._operation_condition({
+            "id": "op", "connection__organization_id": 88, "action": "prepare", "state": "needs_attention",
+            "attempts": 25, "receipt__scan_dispatches": 1, "receipt__setup_dispatch_run_ids": ["one"],
+            "receipt__deployment_attempts": 0,
+        }, kind="stopped", stuck_since=self.now)
+        details = {**condition.details, "step": condition.step, "kind": condition.kind}
+        text = founder_stuck_alerts.stuck_alert_text({"details": details, "attempts": 1}, self.context)
+        for expected in ("Worker claims 25.", "Scan dispatches 1.", "Setup dispatches 1.",
+                         "Deployment attempts 0.", "Alert delivery attempt 1 of 3."):
+            self.assertIn(expected, text)
 
     @override_settings(CONTENT_FACTORY_OPS_SLACK_CHANNEL_ID="C000000001")
     def test_sweep_racing_delivery_defers_duplicate_and_threads_staff_handoff(self):
