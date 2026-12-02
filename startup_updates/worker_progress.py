@@ -8,6 +8,7 @@ from rest_framework.exceptions import ParseError, UnsupportedMediaType, Validati
 from rest_framework.parsers import JSONParser
 from rest_framework.response import Response
 
+from content_factory.run_ownership import OWNER_RESULT_KEY
 from startup_updates.execution import PULSE_CHECKPOINT_SIZE_ERROR, validate_execution
 from startup_updates.revisions import RevisionConflict
 from startup_updates.stage_progress import save_stage_progress, validate_stage_progress
@@ -147,5 +148,7 @@ def apply_pulse_progress(request, run_id):
 
 
 def _require_active(run):
+    if OWNER_RESULT_KEY in (run.result or {}):
+        raise RevisionConflict("The backend owns progress for this run.")
     if run.status not in {ContentFactoryRunStatus.QUEUED, ContentFactoryRunStatus.RUNNING}:
         raise RevisionConflict("This run is no longer accepting work.")
