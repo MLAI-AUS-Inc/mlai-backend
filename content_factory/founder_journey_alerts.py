@@ -552,7 +552,9 @@ def run_alert_reasons(run, *, now) -> list[str]:
         reasons.append("startup_autofill_blocked" if run.workflow == "startup_autofill" else "run_blocked")
     waiting = status in YOUR_TURN_STATUSES or (status == "blocked" and bool(run_action_id(run.result)))
     if waiting and run.updated_at and not is_automation_research(run) and not is_superseded(run) and run.updated_at <= now - YOUR_TURN_AFTER:
-        reasons.append("your_turn_72h")
+        from .discovery_handoff import selection_started
+        if run.workflow != "auto_discovery" or not selection_started(run):
+            reasons.append("your_turn_72h")
     return reasons
 
 
@@ -795,8 +797,10 @@ def _detect(*, now, since, limit) -> dict:
                     organization_id=organization_id, alert_reason=reason, run_id=run_id)):
                 continue
             run = ContentFactoryRun.objects.select_related("organization").filter(pk=pk).first()
-            if run and reason == "your_turn_72h" and _ladder_tracks(run.organization, "article:" + run.run_id, now=now):
-                continue
+            if run and reason == "your_turn_72h":
+                prefix = "research:" if run.workflow == "auto_discovery" else "article:"
+                if _ladder_tracks(run.organization, prefix + run.run_id, now=now):
+                    continue
             if run and reason in run_alert_reasons(run, now=now) and reason not in _receipts_in(run.result):
                 shared = run_alert_id(run, reason) if reason in INCIDENT_SLOT_REASONS else None
                 if shared and seen(organization_id, shared):

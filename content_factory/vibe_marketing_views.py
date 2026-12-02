@@ -12936,6 +12936,14 @@ def _overlay_live_bootstrap_fields(payload, *, context, request, config=None, la
         )
     runs = latest_runs if latest_runs is not None else _latest_runs_for_org(context.organization, limit=24,
         config=website_config, prefetch_feedback=True)
+    from .discovery_handoff import pending_selection, selection_request_id
+    # A paid child, decline or revoked authority closes the ask even on cached bootstrap reads.
+    selection = pending_selection(website_config)
+    payload["pendingTopicSelection"] = None
+    if selection:
+        source, choices = selection
+        payload["pendingTopicSelection"] = {"runId": source.run_id, "candidates": choices,
+            "clientRequestId": selection_request_id(source.organization_id, source.run_id)}
     if capabilities is None:
         from .no_website_capabilities import apply_no_website_capabilities
         capabilities = apply_no_website_capabilities(
@@ -18981,6 +18989,19 @@ def _topic_selection_candidates_for_source(organization, config, source_run_id):
     source = current_research_runs(rows, config).first()
     if source is None:
         return []
+    from .run_reconciliation import authoritative_run
+    if source.workflow == "auto_discovery" and authoritative_run(source):
+        from .run_execution_control import require_current_principal
+        from .run_topic_delivery import verified_topic_delivery
+        try:
+            require_current_principal(source)
+        except ValueError:
+            return []
+        proof = verified_topic_delivery(source, current=True)
+        if proof is None or not isinstance(proof["payload"].get("selection"), dict):
+            return []
+        # This is a query-local model instance. Use only the current, verified choices.
+        source.result = {"selection": proof["payload"]["selection"]}
     declined = {
         normalize_topic_feedback_keyword(item.keyword)
         for item in list_topic_feedback(organization, feedback_type="declined", limit=100)
@@ -19108,6 +19129,16 @@ def start_article_generation(*, user, context, data, request_hash=None, website_
     require_writable()
     command = ContentCommand(user=user, data=data)
     config = _get_config(context.organization)
+    from .discovery_handoff import pending_selection, selection_request_id
+    source_id = str(_request_value(command.data, "source_run_id", "sourceRunId", default="") or "").strip()
+    request_id = _request_value(command.data, "client_request_id", "clientRequestId", default="")
+    if source_id and request_id == selection_request_id(context.organization.pk, source_id):
+        selection = pending_selection(config)
+        candidate_id = _request_value(command.data, "topic_candidate_id", "topicCandidateId", default="")
+        if (selection is None or selection[0].run_id != source_id
+                or not any(candidate["id"] == candidate_id for candidate in selection[1])):
+            return Response({"detail": "These topic choices changed. Open your saved topics to continue.",
+                "field": "topicCandidateId"}, status=status.HTTP_409_CONFLICT)
     from .portable_drafts import copy_ready_request, has_connected_website, keeps_copy_ready_start, requests_content_only
     try:
         from .channel_switch import article_start_delivery_mode

@@ -31,6 +31,47 @@ FLAGS = {**ALL_FLAGS_ON, "RESEND_API_KEY": "synthetic", "COMMUNITY_CHAT_FRONTEND
     "ARTICLES_FREE_FIRST_ARTICLE_DAILY_CAP": 0, "ARTICLES_FREE_FIRST_ARTICLE_SPIKE_THRESHOLD": 0}
 
 
+class TopicHandoffNoticeTests(SimpleTestCase):
+    def test_current_choices_link_to_the_scoped_selection_form(self):
+        from .discovery_handoff import selection_request_id
+        run = SimpleNamespace(run_id="run/1", organization_id=3)
+        with override_settings(COMMUNITY_CHAT_FRONTEND_URL="https://chat.example.test"):
+            self.assertEqual(projection.destination(None, "company-3", run_id=run.run_id, ask="choose_research_topic"),
+                "https://chat.example.test/my-startup/runs/run%2F1?company_id=company-3&topic_selection=1")
+        self.assertEqual(selection_request_id(run.organization_id, run.run_id), selection_request_id(run.organization_id, run.run_id))
+        self.assertNotEqual(selection_request_id(run.organization_id, run.run_id), selection_request_id(4, run.run_id))
+
+    @override_settings(MY_STARTUP_TRANSITION_NOTIFICATIONS_ENABLED=True, MY_STARTUP_TURN_REMINDERS_ENABLED=True)
+    def test_revoked_consent_or_superseded_selection_never_reaches_email_transport(self):
+        from . import discovery_handoff
+        from .models import NotificationChannel
+        org = SimpleNamespace(pk=4)
+        cfg = SimpleNamespace(organization=org, organization_id=4)
+        user = SimpleNamespace(pk=7, email="founder@example.test", email_verified_at=timezone.now())
+        run = SimpleNamespace(run_id="source", slack_user_id="mlai_user:7", run_request={}, result={})
+        notice = {"key": "notice", "item": "research:source", "event": "your_turn_reminder_72h",
+                  "run_id": "source", "user_id": 7, "ask": "choose_research_topic", "channel": "email"}
+        self.enterContext(patch.object(transitions, "_assert_claim"))
+        recipients = self.enterContext(patch.object(transitions, "resolve_recipients", return_value=[user]))
+        lookup = self.enterContext(patch.object(discovery_handoff, "pending_discovery", return_value=run))
+        routes = self.enterContext(patch.object(NotificationChannel.objects, "filter"))
+        routes.return_value.exists.return_value = False
+        send = self.enterContext(patch.object(transport, "post_email"))
+        self.assertEqual(transitions._deliver(SimpleNamespace(), cfg, notice, now=timezone.now()), "skipped")
+        routes.assert_called_with(organization_id=4, user=user, channel_type="email", route_id__iexact=user.email,
+                                  consent_state="active", delivery_enabled=True, verified_at__isnull=False)
+        routes.return_value.exists.return_value = True
+        with patch("system_email.api._suppressed", return_value=True):
+            self.assertIsNone(transitions._current(cfg, notice, now=timezone.now()))
+        lookup.return_value = None
+        self.assertIsNone(transitions._current(cfg, notice, now=timezone.now()))
+        recipients.return_value = []
+        lookup.reset_mock()
+        self.assertIsNone(transitions._current(cfg, notice, now=timezone.now()))
+        lookup.assert_not_called()
+        send.assert_not_called()
+
+
 class TransitionEmailRenderingTests(SimpleTestCase):
     def setUp(self):
         self.row = SimpleNamespace()
