@@ -422,6 +422,10 @@ def apply_article_review_update(*, user, context, run, data):
         if isinstance(result, Response):
             return result
         return Response({**result, "revisionRunId": existing.get("revisionRunId")})
+    batch = (run.result or {}).get("component_feedback_latest_batch") or {}
+    if (run.workflow == "article_system_setup" and batch.get("sourceRunId") == run.run_id
+            and batch.get("id") != payload["operationId"] and batch.get("revisionRunId")):
+        return Response({"detail": "This preview has a newer update. Open the update or recover its saved feedback."}, status=409)
     latest = views._latest_review_ready_component_revision(run, context)
     if latest is not None:
         return Response({"detail": "A newer draft is ready. Open it before editing.",
@@ -692,8 +696,11 @@ def check_approval_comments(run, payload, *, snapshot=None):
                          "code": "unresolved_comments"}, status=409)
     from .article_review_feedback import setup_batch_state
     saved_batch = (run.result or {}).get("component_feedback_latest_batch") or {}
-    # A failed child can still own the parent preview. Only relax the gate for
-    # an update proven to have stopped before a child was created.
+    # An accepted child holds the original review until both the worker and
+    # the founder's feedback record reconcile the update.
+    if (run.workflow == "article_system_setup" and saved_batch.get("sourceRunId") == run.run_id
+            and saved_batch.get("revisionRunId") and saved_batch.get("revisionRunId") != run.run_id):
+        return Response({"detail": "Review the latest website update or recover its saved feedback before approving."}, status=409)
     batch = saved_batch if saved_batch.get("revisionRunId") else setup_batch_state(run, saved_batch, snapshot=snapshot) or {}
     if batch.get("status") in {"submitted", "running"} and batch.get("revisionRunId") != run.run_id:
         return Response({"detail": "A revision is in progress. Review that draft before approving."}, status=409)

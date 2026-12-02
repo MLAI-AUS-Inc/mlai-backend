@@ -4,7 +4,7 @@ from copy import copy
 from datetime import timedelta
 import json
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 from uuid import UUID, uuid4
 
 from coincurve import PublicKeyXOnly
@@ -238,6 +238,22 @@ class PersonalAdmissionTests(SimpleTestCase):
         self.assertEqual(set(self.ingest.call_args.kwargs["payload"]), {"installation_id", "invocation_id", "source_event_id"})
         self.assertEqual(self.grant.resources, [RESOURCE])
         self.authority.assert_called_once_with(self.grant)
+
+    def test_native_connection_queues_shared_request_without_notifying_watch(self):
+        binding = SimpleNamespace(channel=CHANNEL, fingerprint=lambda: "synthetic-binding")
+        with patch("agent_runtime.dot_matrix.configured_binding", return_value=binding):
+            self.assertEqual(self.submit(), self.invocation)
+        self.ingest.assert_not_called()
+        self.authority.assert_not_called()
+        self.assertIn(call("native.matrix.queued", grant=self.grant, invocation_id=str(self.invocation.pk),
+            binding="synthetic-binding"), pc.runtime.audit.call_args_list)
+
+    def test_native_private_dm_disables_watch_submission(self):
+        with patch("agent_runtime.dot_matrix.configured_binding", return_value=SimpleNamespace(channel=OTHER_CHANNEL)):
+            with self.assertRaisesRegex(AgentPermissionDenied, "use_native_dot_dm"):
+                self.submit()
+        self.rows.create.assert_not_called()
+        self.ingest.assert_not_called()
 
     def test_interleaved_owner_tool_requests_keep_their_public_and_private_destinations(self):
         """Exercise both conversations through admission, native reads, signed replies and relay receipt."""

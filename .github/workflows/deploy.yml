@@ -183,11 +183,11 @@ jobs:
       run: python scripts/test_event_discounts.py roo.tests_event_discounts roo.tests_event_discount_api roo.tests_event_discount_concurrency
 
     - name: Check coworking report channel permissions without database access
-      run: python scripts/test_without_database.py roo.tests_coworking_report_access
+      run: python scripts/test_without_database.py roo.tests_coworking_report_access roo.tests_points_admin_authorization
 
     - name: Check personal agent gateway without database access
       # SQL suites skip here; they require the separately reviewed disposable runner.
-      run: python scripts/test_without_database.py agent_runtime.tests.test_personal_context agent_runtime.tests.test_native_guest agent_runtime.tests.test_community agent_runtime.tests.test_core agent_runtime.tests.test_interface agent_runtime.tests.test_event_webhooks agent_runtime.tests.test_dot_protocol agent_runtime.tests.test_native_pilot agent_runtime.tests.test_native_safety agent_runtime.tests.test_native_queue agent_runtime.tests.test_native_watch agent_runtime.tests.test_model_budget agent_runtime.tests.test_model_proxy agent_runtime.tests.test_model_transport agent_runtime.tests.test_native_database agent_runtime.tests.test_unified_bridge_database agent_runtime.tests.test_native_renewal agent_runtime.tests.test_dot_accounts agent_runtime.tests.test_native_messaging agent_runtime.tests.test_native_admin
+      run: python scripts/test_without_database.py agent_runtime.tests.test_dot_matrix agent_runtime.tests.test_personal_context agent_runtime.tests.test_native_guest agent_runtime.tests.test_community agent_runtime.tests.test_core agent_runtime.tests.test_interface agent_runtime.tests.test_event_webhooks agent_runtime.tests.test_dot_protocol agent_runtime.tests.test_native_pilot agent_runtime.tests.test_native_safety agent_runtime.tests.test_native_queue agent_runtime.tests.test_native_watch agent_runtime.tests.test_model_budget agent_runtime.tests.test_model_proxy agent_runtime.tests.test_model_transport agent_runtime.tests.test_native_database agent_runtime.tests.test_unified_bridge_database agent_runtime.tests.test_native_renewal agent_runtime.tests.test_dot_accounts agent_runtime.tests.test_native_messaging agent_runtime.tests.test_native_admin
 
     - name: Check inbox account bindings without database access
       run: python scripts/test_without_database.py community_chat.tests.test_inbox_accounts community_chat.tests.test_inbox_erasure integrations.tests_inbox_activity integrations.tests_inbox_targeted_selection integrations.tests_inbox_own_hints integrations.tests_inbox_coverage integrations.tests_read_coverage integrations.tests_inbox_exports integrations.tests_inbox_observations integrations.tests_inbox_mentions integrations.tests_inbox_relay_counts community_chat.tests.test_adapter
@@ -1616,6 +1616,8 @@ jobs:
         MENTOR_INTRO_OWNER_IDS: ${{ vars.MENTOR_INTRO_OWNER_IDS || '' }}
         MENTOR_INTRO_VIEWER_IDS: ${{ vars.MENTOR_INTRO_VIEWER_IDS || '' }}
         MENTOR_INTRO_WORKER_DRAIN: ${{ vars.MENTOR_INTRO_WORKER_DRAIN || 'false' }}
+        POINTS_SUPER_ADMIN_SLACK_ID: ${{ vars.POINTS_SUPER_ADMIN_SLACK_ID }}
+        POINTS_SUPER_ADMIN_SLACK_TEAM_ID: ${{ vars.POINTS_SUPER_ADMIN_SLACK_TEAM_ID }}
         ROO_POINTS_LEVEL_UP_ENABLED: ${{ vars.ROO_POINTS_LEVEL_UP_ENABLED || 'false' }}
         ROO_POINTS_NATIVE_ACTIVE_FROM: ${{ vars.ROO_POINTS_NATIVE_ACTIVE_FROM || '' }}
         ROO_MANUAL_TIME_ENABLED: ${{ vars.ROO_MANUAL_TIME_ENABLED || 'false' }}
@@ -1986,6 +1988,7 @@ jobs:
         ARTICLES_SAVED_PREVIEW_RECOVERY_ENABLED: ${{ vars.ARTICLES_SAVED_PREVIEW_RECOVERY_ENABLED || '' }}
         ARTICLES_ARTICLE_RECOVERY_ENABLED: ${{ vars.ARTICLES_ARTICLE_RECOVERY_ENABLED || '' }}
         ARTICLES_HOSTED_VERIFICATION_ENABLED: ${{ vars.ARTICLES_HOSTED_VERIFICATION_ENABLED || '' }}
+        ARTICLES_HOSTED_VERIFIER_MEMORY_LARGE_ENABLED: ${{ vars.ARTICLES_HOSTED_VERIFIER_MEMORY_LARGE_ENABLED || '' }}
         ARTICLES_HOSTED_ENVIRONMENT_RECOVERY_ENABLED: ${{ vars.ARTICLES_HOSTED_ENVIRONMENT_RECOVERY_ENABLED || '' }}
         ARTICLES_HOSTED_ATTESTATION_ENABLED: ${{ vars.ARTICLES_HOSTED_ATTESTATION_ENABLED || '' }}
         ARTICLES_PUBLISHING_INPUTS_V3_ENABLED: ${{ vars.ARTICLES_PUBLISHING_INPUTS_V3_ENABLED || '' }}

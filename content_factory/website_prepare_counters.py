@@ -94,7 +94,8 @@ def owner_can_retry(state, receipt) -> bool:
         return False
     from .website_prepare_sticky_stop import budget_hold_active
     from .website_prepare_setup_cap import held_for_staff
-    if held_for_staff(state, receipt) or budget_hold_active(receipt):
+    from .website_verifier_recovery import halted
+    if held_for_staff(state, receipt) or budget_hold_active(receipt) or halted(receipt):
         return False
     failure = _mapping(receipt.get("failure"))
     if receipt.get("failure_taxonomy_policy_applied") and failure.get("failure_class") == "unsupported":

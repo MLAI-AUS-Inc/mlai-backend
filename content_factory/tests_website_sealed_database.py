@@ -4,12 +4,15 @@ Do not run locally without explicit migration approval. The worker fixture is
 unchanged; only authenticated provider reads and repository metadata are replaced.
 """
 from copy import deepcopy
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
+from threading import Barrier
+from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
 
-from django.db import connection
+from django.db import close_old_connections, connection, connections, transaction
 from django.test import TransactionTestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
@@ -188,6 +191,45 @@ class SealedPromotionDatabaseTests(TransactionTestCase):
     def test_connection_generation_change_during_provider_read_prevents_promotion(self):
         self.denied_after_provider_change(lambda: WebsiteConnection.objects.filter(pk=self.website.pk).update(generation=4))
         self.assertEqual(self.website.generation, 4)
+
+    def test_concurrent_authorization_rechecks_keep_one_saved_verifier_reservation(self):
+        from . import website_goal_runner, website_verifier_recovery as recovery
+
+        digest, source = self.candidate["digest"], self.website.verified_sha
+        expected_run = str(self.child.pk)
+        failure = {"code": recovery.ACCESS_FAILURE, "stage": "admission", "diagnostic_sha256": "a"*64}
+        with self.assertRaises(WebsiteAuthorityError):
+            recovery.receive_failure(self.parent,
+                {"run_id": expected_run, "expected_source_sha": source, "publishing_inputs_digest": digest}, failure)
+        self.parent.state = "needs_user"
+        self.parent.payload["requested_by_user_id"] = "4"
+        self.parent.receipt["user_action"] = {"id": "authorize_github"}
+        self.parent.save(update_fields=["state", "receipt", "payload"])
+        ready = Barrier(2, timeout=10)
+
+        def recheck():
+            close_old_connections()
+            try:
+                ready.wait()
+                # The real entry point holds the website row while selecting
+                # and rechecking its original goal.
+                with transaction.atomic():
+                    website = WebsiteConnection.objects.select_for_update().get(pk=self.website.pk)
+                    result = website_goal_runner.start_goal(website, company_id=9, user=SimpleNamespace(pk=4),
+                        retry=True, target="ready", now=timezone.now())
+                    return result.pk
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            calls = [executor.submit(recheck) for _ in range(2)]
+            self.assertEqual([call.result(timeout=20) for call in calls], [self.parent.pk, self.parent.pk])
+        self.parent.refresh_from_db()
+        self.assertEqual(self.parent.state, "pending")
+        self.assertEqual(self.parent.receipt[recovery.RECEIPT]["retry_of"], expected_run)
+        self.assertTrue(self.parent.receipt[recovery.RECEIPT]["access_attempted"])
+        self.assertEqual(self.website.operations.filter(action="prepare").count(), 1)
+        self.assertEqual(self.website.operations.filter(action="workflow").count(), 1)
 
     def test_pending_requirement_survives_rollback_flag_and_scan_target_replacement(self):
         before = self.stored()

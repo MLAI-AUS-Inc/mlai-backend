@@ -3933,7 +3933,7 @@
       "identity": "content_factory/website_hosted_verification.py:request_for:254bdf8f112131efee27f143f555413684bd87752152e1bd62ffea345f39184b:1",
       "path": "content_factory/website_hosted_verification.py",
       "function": "request_for",
-      "line": 123,
+      "line": 130,
       "kind": "inferred_run_save",
       "fields": [
         "updated_at"
@@ -3945,20 +3945,21 @@
         "child"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "95becb0f7c4ced86270735aa2ae63df5ce865944a876a1d5f49dc7a268fb7a34",
+      "function_sha256": "ed9531e70e5c20d79a4706bb15e5d0663c493eab7bc3563f616829c57d864005",
       "classification": "non_cf_model",
       "test_refs": [
-        "content_factory/tests_r3_named_admission.py"
+        "content_factory/tests_r3_named_admission.py",
+        "content_factory/tests_sealed_workflow_unit.py"
       ],
       "reason": "This save is the named WebsiteConnectionOperation, not the separately admitted Run.",
-      "guard": "request_for child Operation query.",
+      "guard": "request_for child Operation query. Capacity rechecks bind the same sealed source, proposal and saved dispatch identity.",
       "pending_owner": null
     },
     {
       "identity": "content_factory/website_hosted_verification.py:request_for:513a2e78e6f6c7529e886e111feda8ad9633f1208e8e5e72633be36e8160df95:1",
       "path": "content_factory/website_hosted_verification.py",
       "function": "request_for",
-      "line": 124,
+      "line": 131,
       "kind": "model_get_or_create",
       "fields": [],
       "statement_sha256": "513a2e78e6f6c7529e886e111feda8ad9633f1208e8e5e72633be36e8160df95",
@@ -3966,20 +3967,21 @@
       "direct_model_chain": true,
       "inferred_receivers": [],
       "local_guard_mentioned": true,
-      "function_sha256": "95becb0f7c4ced86270735aa2ae63df5ce865944a876a1d5f49dc7a268fb7a34",
+      "function_sha256": "ed9531e70e5c20d79a4706bb15e5d0663c493eab7bc3563f616829c57d864005",
       "classification": "new_admission",
       "test_refs": [
-        "content_factory/tests_r3_named_admission.py"
+        "content_factory/tests_r3_named_admission.py",
+        "content_factory/tests_sealed_workflow_unit.py"
       ],
       "reason": "Named native verification Run is sealed before POST; unrelated inferred child saves are WebsiteConnectionOperation rows.",
-      "guard": "Created-only seal; exact existing request/principal/organization before reuse.",
+      "guard": "Created-only seal; exact existing request/principal/organization before reuse. Capacity rechecks bind the same sealed source, proposal and saved dispatch identity.",
       "pending_owner": null
     },
     {
       "identity": "content_factory/website_hosted_verification.py:advance:2b45ea956b7bc680c157da9108dd6d93b24427702ba67045cccc528791bc0ff5:1",
       "path": "content_factory/website_hosted_verification.py",
       "function": "advance",
-      "line": 205,
+      "line": 226,
       "kind": "model_update",
       "fields": [
         "status",
@@ -3992,20 +3994,21 @@
         "runs"
       ],
       "local_guard_mentioned": false,
-      "function_sha256": "000a9d89e3e50db45b9b775e889b2103153b342917d8bb0069db09fc01d5ec7e",
+      "function_sha256": "fdc96c177981434d954f6802007edf0be0848e1e91e292b06a86fe0b1699b93b",
       "classification": "legacy_fenced",
       "test_refs": [
-        "content_factory/tests_r3_named_admission.py"
+        "content_factory/tests_r3_named_admission.py",
+        "content_factory/tests_website_hosted_verification_unit.py"
       ],
       "reason": "Typed current owner retains provider verification/usage observation digests as result-only. Legacy/reservation-only branch keeps previous status/clock projection. Operation status is separate from Run.",
-      "guard": "require_admission_identity + current require_event_execution; receipt.event_protocol==1 excludes lifecycle.",
+      "guard": "require_admission_identity + current require_event_execution; receipt.event_protocol==1 excludes lifecycle. Current child fence accepts only a matching terminal verifier outcome.",
       "pending_owner": null
     },
     {
       "identity": "content_factory/website_hosted_verification.py:request_for:254bdf8f112131efee27f143f555413684bd87752152e1bd62ffea345f39184b:2",
       "path": "content_factory/website_hosted_verification.py",
       "function": "request_for",
-      "line": 140,
+      "line": 147,
       "kind": "inferred_run_save",
       "fields": [
         "updated_at"
@@ -4017,20 +4020,21 @@
         "child"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "95becb0f7c4ced86270735aa2ae63df5ce865944a876a1d5f49dc7a268fb7a34",
+      "function_sha256": "ed9531e70e5c20d79a4706bb15e5d0663c493eab7bc3563f616829c57d864005",
       "classification": "non_cf_model",
       "test_refs": [
-        "content_factory/tests_r3_named_admission.py"
+        "content_factory/tests_r3_named_admission.py",
+        "content_factory/tests_sealed_workflow_unit.py"
       ],
       "reason": "This save is the named WebsiteConnectionOperation, not the separately admitted Run.",
-      "guard": "request_for child Operation query.",
+      "guard": "request_for child Operation query. Capacity rechecks bind the same sealed source, proposal and saved dispatch identity.",
       "pending_owner": null
     },
     {
       "identity": "content_factory/website_hosted_verification.py:advance:e7e49370a8321fe0158a10196124f35abd73f56be21fd949e23b6a1ab2265cf7:1",
       "path": "content_factory/website_hosted_verification.py",
       "function": "advance",
-      "line": 201,
+      "line": 222,
       "kind": "model_update",
       "fields": [
         "status",
@@ -4043,13 +4047,14 @@
         "runs"
       ],
       "local_guard_mentioned": false,
-      "function_sha256": "000a9d89e3e50db45b9b775e889b2103153b342917d8bb0069db09fc01d5ec7e",
+      "function_sha256": "fdc96c177981434d954f6802007edf0be0848e1e91e292b06a86fe0b1699b93b",
       "classification": "legacy_fenced",
       "test_refs": [
-        "content_factory/tests_r3_named_admission.py"
+        "content_factory/tests_r3_named_admission.py",
+        "content_factory/tests_website_hosted_verification_unit.py"
       ],
       "reason": "Typed current owner retains provider verification/usage observation digests as result-only. Legacy/reservation-only branch keeps previous status/clock projection. Operation status is separate from Run.",
-      "guard": "require_admission_identity + current require_event_execution; receipt.event_protocol==1 excludes lifecycle.",
+      "guard": "require_admission_identity + current require_event_execution; receipt.event_protocol==1 excludes lifecycle. Current child fence accepts only a matching terminal verifier outcome.",
       "pending_owner": null
     },
     {
@@ -6012,6 +6017,57 @@
       "pending_owner": null,
       "reason": "Only a WebsiteConnectionOperation receipt stores the observed provider wait. This call does not write ContentFactoryRun state.",
       "guard": "Read authority locks the selected website, rechecks current founder and exact approved run, then locks the operation from that run's binding."
+    },
+    {
+      "identity": "content_factory/website_unapplied_feedback.py:recover:8922455bec1afb77b0b5f80dbac8f9726031a2da271406e6ab4fbea50262fe29:1",
+      "path": "content_factory/website_unapplied_feedback.py",
+      "function": "recover",
+      "line": 169,
+      "kind": "inferred_run_save",
+      "fields": [
+        "status",
+        "updated_at"
+      ],
+      "statement_sha256": "8922455bec1afb77b0b5f80dbac8f9726031a2da271406e6ab4fbea50262fe29",
+      "duplicate_ordinal": 1,
+      "direct_model_chain": false,
+      "inferred_receivers": [
+        "comment"
+      ],
+      "local_guard_mentioned": false,
+      "function_sha256": "dc9a0e40e4b7cb94de20ed59a14b6f94e5c8ce13af2f69e923d043656b394139",
+      "classification": "owned_backend_command_metadata",
+      "test_refs": [
+        "content_factory/tests_setup_review_receipt_reconciliation.py"
+      ],
+      "reason": "Restore the exact in-scope submitted feedback as a draft after the worker proves the accepted child produced no edits.",
+      "guard": "Owner and connection generation guard, locked parent and current operation, exact child worker receipt, and exact submitted feedback IDs.",
+      "pending_owner": null
+    },
+    {
+      "identity": "content_factory/website_unapplied_feedback.py:recover:8385bf3b7666d4abb992b00e0b22a83a3119c0e6a48b3bf86ae18e51fef36e02:1",
+      "path": "content_factory/website_unapplied_feedback.py",
+      "function": "recover",
+      "line": 174,
+      "kind": "inferred_run_save",
+      "fields": [
+        "updated_at"
+      ],
+      "statement_sha256": "8385bf3b7666d4abb992b00e0b22a83a3119c0e6a48b3bf86ae18e51fef36e02",
+      "duplicate_ordinal": 1,
+      "direct_model_chain": false,
+      "inferred_receivers": [
+        "operation"
+      ],
+      "local_guard_mentioned": false,
+      "function_sha256": "dc9a0e40e4b7cb94de20ed59a14b6f94e5c8ce13af2f69e923d043656b394139",
+      "classification": "owned_backend_command_metadata",
+      "test_refs": [
+        "content_factory/tests_setup_review_receipt_reconciliation.py"
+      ],
+      "reason": "Settle only the reserved workflow operation for the already-failed child. No provider write is dispatched by recovery.",
+      "guard": "Owner and connection generation guard, locked parent and current operation, exact child worker receipt, and exact submitted feedback IDs.",
+      "pending_owner": null
     }
   ],
   "control_contexts": [

@@ -18,4 +18,5 @@ urlpatterns = [
     path('submissions/<int:submission_id>/', views.GenericHackathonSubmissionDetailView.as_view(), name='generic-hackathon-submission-detail'),
     path('announcements/', views.GenericHackathonAnnouncementListView.as_view(), name='generic-hackathon-announcements'),
     path('resources/', views.GenericHackathonResourceListView.as_view(), name='generic-hackathon-resources'),
+    path('resources/release/', views.GenericHackathonResourceReleaseView.as_view(), name='generic-hackathon-resources-release'),
 ]

@@ -2098,19 +2098,20 @@ def _build_email_draft_payload(
             domain=organization.domain,
         ).order_by("-updated_at")
         selected_run = run_queryset.filter(run_id=run_id).first() if run_id else None
-        latest_matching_run = None
-        if requested_target_month is not None:
-            for candidate in run_queryset:
-                if startup_update_run_matches_target_month(candidate, requested_target_month):
-                    latest_matching_run = candidate
-                    break
         latest_run = selected_run or get_open_startup_update_run(
             organization=organization,
             google_connection_id=google_connection_id,
             target_month=requested_target_month,
         )
-        if latest_run is None:
-            latest_run = latest_matching_run if requested_target_month is not None else get_latest_startup_update_run(
+        if latest_run is None and requested_target_month is not None:
+            # Historical results can contain large evidence snapshots. Month
+            # matching needs only request metadata, and is a last resort.
+            for candidate in run_queryset.defer("result").iterator(chunk_size=1):
+                if startup_update_run_matches_target_month(candidate, requested_target_month):
+                    latest_run = candidate
+                    break
+        elif latest_run is None:
+            latest_run = get_latest_startup_update_run(
                 organization=organization,
                 google_connection_id=google_connection_id,
             )

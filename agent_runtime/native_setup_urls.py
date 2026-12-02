@@ -18,5 +18,7 @@ urlpatterns = [
     # Personal-context requests from desktop/web/iOS. Production mounts only this
     # module, so the route must live here, not only in agent_runtime/urls.py.
     path("installations/<uuid:installation_id>/mentions/", native_views.NativePersonalMentionView.as_view()),
+    path("installations/<uuid:installation_id>/conversation/<uuid:channel_id>/",
+         native_views.NativeDotConversationView.as_view()),
     path("internal/native/registry/<str:public_key>/", native_views.NativeRegistryView.as_view()),
 ]
