@@ -39,9 +39,9 @@ class Binding:
     service_users: tuple[str, ...] = ()
     retire_legacy_watch: bool = False
 
-    def request(self, method, path, *, params=None, body=None, allow_missing=False):
+    def request(self, method, path, *, version="v3", params=None, body=None, allow_missing=False):
         try:
-            with requests.request(method, self.origin + "/_matrix/client/v3/" + path,
+            with requests.request(method, f"{self.origin}/_matrix/client/{version}/{path}",
                     headers={"Authorization": "Bearer " + self.token}, params=params,
                     json=body, timeout=(3, 6), allow_redirects=False, stream=True,
                     verify=settings.AGENT_RUNTIME_DOT_MATRIX_CA_FILE or True) as response:
@@ -61,15 +61,31 @@ class Binding:
         raise BridgeUnavailable()
 
     def room_request(self, method, path, **kwargs):
-        return self.request(method, f"rooms/{quote(self.room, safe='')}/{path}", **kwargs)
+        # Matrix versions endpoints individually. Relations are served under v1.
+        version = "v1" if path.startswith("relations/") else "v3"
+        return self.request(method, f"rooms/{quote(self.room, safe='')}/{path}", version=version, **kwargs)
 
     def verify_room(self):
         if self.request("GET", "account/whoami").get("user_id") != self.human:
             raise PermissionDenied("The Dot bridge account changed.")
-        members = self.room_request("GET", "joined_members").get("joined")
+        # Invitees may see history or join later. A joined-only inventory omits them.
+        events = self.room_request("GET", "members").get("chunk")
+        if not isinstance(events, list):
+            raise BridgeUnavailable()
+        memberships = {}
+        for event in events:
+            if not isinstance(event, dict) or not isinstance(event.get("content"), dict):
+                raise BridgeUnavailable()
+            member, state = event.get("state_key"), event["content"].get("membership")
+            if (event.get("type") != "m.room.member" or event.get("room_id", self.room) != self.room
+                    or not isinstance(member, str) or not member.startswith("@") or member in memberships
+                    or state not in ("join", "invite", "leave", "ban", "knock")):
+                raise BridgeUnavailable()
+            memberships[member] = state
         people = {self.human, self.dot}
-        if (not isinstance(members, dict) or not people.issubset(members)
-                or not set(members).issubset(people.union(self.service_users))):
+        audience = {member for member, state in memberships.items() if state in {"join", "invite"}}
+        if (any(memberships.get(person) != "join" for person in people)
+                or not audience.issubset(people.union(self.service_users))):
             raise PermissionDenied("The Dot bridge room is no longer one-to-one.")
         rules = self.room_request("GET", "state/m.room.join_rules")
         history = self.room_request("GET", "state/m.room.history_visibility")
@@ -99,11 +115,11 @@ class Binding:
         return {"event_id": event_id}
 
 
-def configured_binding(installation):
-    """Read a provisioned binding. A Matrix access token never enters a Chat client."""
+def provisioned_binding(installation):
+    """Read operator-owned room configuration, which may still need owner linking."""
     filename = settings.AGENT_RUNTIME_DOT_MATRIX_BINDINGS_FILE
     if not filename or installation.app_id != "openai-dot":
-        return None
+        return None, None
     origin = settings.AGENT_RUNTIME_DOT_MATRIX_ORIGIN.rstrip("/")
     parsed = urlsplit(origin)
     if (parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
@@ -114,7 +130,7 @@ def configured_binding(installation):
             values = json.loads(config.read(256 * 1024 + 1))
         entry = values.get(str(installation.pk)) if isinstance(values, dict) else None
         if entry is None:
-            return None
+            return None, None
         if str(entry["owner_id"]) != str(installation.owner_id):
             raise ValueError("Owner mismatch")
         channel, room, human, dot, token = (entry[key] for key in ("channel", "room", "human", "dot", "token"))
@@ -135,9 +151,28 @@ def configured_binding(installation):
                     any(character.isspace() for character in service) or service in {human, dot}
                     for service in services) or len(services) != len(set(services))):
             raise ValueError("Invalid bridge service identities")
-        return Binding(origin, channel, room, human, dot, since_ms, token, tuple(sorted(services)), retire)
+        nonce = entry.get("link_state_sha256")
+        if "link_state_sha256" in entry:
+            if not isinstance(nonce, str) or not re.fullmatch("[0-9a-f]{64}", nonce):
+                raise ValueError("Invalid link proof")
+            if any(str(other) != str(installation.pk) and isinstance(row, dict)
+                    and (row.get("room") == room or row.get("channel") == channel)
+                    for other, row in values.items()):
+                raise ValueError("This room is already assigned to another installation")
+        return Binding(origin, channel, room, human, dot, since_ms, token, tuple(sorted(services)), retire), nonce
     except (KeyError, TypeError, ValueError, OSError):
         raise BridgeUnavailable() from None
+
+
+def configured_binding(installation):
+    """Broker-created bindings become usable only after this exact handoff completed."""
+    from . import dot_link
+    binding, nonce = provisioned_binding(installation)
+    if binding is None:
+        return None
+    if nonce is None:
+        return None if dot_link.pilot(installation) else binding
+    return dot_link.confirmed_binding(installation, binding, nonce)
 
 
 def available_room(installation, channel):
@@ -146,6 +181,8 @@ def available_room(installation, channel):
     binding = configured_binding(installation)
     if binding is None or binding.channel != str(channel):
         raise NotFound("No Dot connection exists for this DM.")
+    from . import dot_link
+    dot_link.current(installation)
     binding.verify_room()
     return binding
 
@@ -232,8 +269,13 @@ def vote(binding, event_id, choice):
     events = related.get("chunk")
     if not isinstance(events, list) or related.get("next_batch"):
         raise BridgeUnavailable()
-    if any(binding.accepts(item) and referenced_event(item) == event_id and poll_inactive(binding, item)
-           for item in events):
+    decisions = [item for item in events if binding.accepts(item) and referenced_event(item) == event_id
+                 and poll_inactive(binding, item)]
+    owner_votes = [item for item in decisions if item["type"] == POLL_RESPONSE]
+    # A client may have lost the first receipt, even if the Dot has since closed the poll.
+    if len(owner_votes) == 1 and owner_votes[0]["content"].get(POLL_RESPONSE) == {"answers": [choice]}:
+        return {"event_id": owner_votes[0]["event_id"]}
+    if decisions:
         raise ValidationError("This question has already been answered or closed.")
     transaction_id = hashlib.sha256(event_id.encode()).hexdigest()
     receipt = binding.send(POLL_RESPONSE, "mlai-vote-" + transaction_id,
@@ -249,22 +291,63 @@ def vote(binding, event_id, choice):
     return receipt
 
 
+def _shared_reply_body(binding, parent_id, event):
+    if (not binding.accepts(event) or event["type"] != "m.room.message"
+            or event["sender"] != binding.dot or event["event_id"] == parent_id):
+        return None
+    content = event["content"]
+    relation = content.get("m.relates_to")
+    if (content.get("msgtype") != "m.text" or not isinstance(relation, dict)
+            or relation.get("is_falling_back", False) is not False
+            or "m.new_content" in content
+            or any(key.startswith(("m.poll.", "org.matrix.msc3381.poll.")) for key in content)):
+        return None
+    reply = relation.get("m.in_reply_to")
+    if not isinstance(reply, dict) or reply.get("event_id") != parent_id:
+        return None
+    if any(reply[key] != binding.room for key in ("room_id", "com.beeper.cross_room_id") if key in reply):
+        return None
+    if "rel_type" in relation or "event_id" in relation:
+        if relation.get("rel_type") != "m.thread" or relation.get("event_id") != parent_id:
+            return None
+
+    body = content.get("body")
+    if not isinstance(body, str):
+        return None
+    # A legacy Matrix rich reply prepends quoted lines and one blank separator.
+    # Suppress malformed or quote-only fallbacks so private text cannot escape.
+    body = body.replace("\r\n", "\n")
+    if body.startswith(">"):
+        quoted, separator, body = body.partition("\n\n")
+        if not separator or any(not line.startswith(">") for line in quoted.split("\n")):
+            return None
+    if not body.strip() or body.lstrip().lower().startswith("<mx-reply") or "\x00" in body:
+        return None
+    try:
+        if len(body.encode()) > 12000:
+            return None
+    except UnicodeEncodeError:
+        return None
+    return body
+
+
 def reply_to_shared_request(binding, event_id):
-    """Return only a native text reply explicitly tied to this outbound message."""
-    parent = quote(event_id, safe="")
-    result = binding.room_request("GET", f"relations/{parent}/m.thread", params={"limit": 50})
-    events = result.get("chunk")
-    if not isinstance(events, list) or len(events) > 50 or result.get("next_batch"):
+    """Require an explicit native reply to the exact outbound shared-room message."""
+    if not isinstance(event_id, str) or not EVENT_ID.fullmatch(event_id):
         raise BridgeUnavailable()
-    for event in reversed(events):
-        if not binding.accepts(event) or event.get("type") != "m.room.message" or event["sender"] != binding.dot:
-            continue
-        content = event["content"]
-        relation = content.get("m.relates_to")
-        if (not isinstance(relation, dict) or relation.get("rel_type") != "m.thread"
-                or relation.get("event_id") != event_id or content.get("msgtype") != "m.text"):
-            continue
-        text = content.get("body")
-        if isinstance(text, str) and text.strip() and len(text.encode()) <= 12000 and "\x00" not in text:
-            return text
+    # Synapse indexes m.thread relations. Standalone m.in_reply_to has no rel_type
+    # and needs a bounded scan of the private room's recent Dot text events.
+    parent = quote(event_id, safe="")
+    room_filter = json.dumps({"types": ["m.room.message"], "senders": [binding.dot]})
+    for path, params in (
+            (f"relations/{parent}/m.thread", {"limit": 50}),
+            ("messages", {"dir": "b", "limit": 50, "filter": room_filter})):
+        page = binding.room_request("GET", path, params=params)
+        events = page.get("chunk")
+        if not isinstance(events, list) or len(events) > 50 or page.get("next_batch"):
+            raise BridgeUnavailable()
+        for event in reversed(events):
+            text = _shared_reply_body(binding, event_id, event)
+            if text is not None:
+                return text
     return None

@@ -415,6 +415,33 @@ class NativeCatalogSafetyTests(SimpleTestCase):
         with override_settings(AGENT_RUNTIME_OAUTH_CLIENTS={"bad": {"app_id": "openai-dot", "scopes": None}}):
             self.assertFalse(native_installations.dot_available())
 
+    @override_settings(AGENT_RUNTIME_ENABLED=False, AGENT_RUNTIME_NATIVE_COMMUNITIES=CONFIG)
+    @patch.object(native_sources, "eligible_channels")
+    def test_catalog_lists_grok_and_muse_without_enabling_other_access(self, eligible_channels):
+        request = APIRequestFactory().get("/apps/", {"relay_url": "https://chat.example"})
+        force_authenticate(request, user=SimpleNamespace(pk=7, is_authenticated=True, is_active=True))
+        response = NativeAppsView.as_view()(request)
+        self.assertEqual(response.status_code, 200)
+        catalog = response.data
+        apps = {app["id"]: app for app in catalog["apps"]}
+        self.assertFalse(catalog["enabled"])
+        self.assertEqual(catalog["channels"], [])
+        self.assertEqual(catalog["limits"]["personal_used"], 0)
+        eligible_channels.assert_not_called()
+
+        for app_id in ("grok-bot", "meta-muse"):
+            with self.subTest(app_id=app_id):
+                app = apps[app_id]
+                self.assertEqual(app["status"], "coming_soon")
+                self.assertEqual(app["native_connection"], {"availability": "unavailable"})
+                self.assertIsNone(app["setup_url"])
+                data = {"community_id": COMMUNITY, "app_id": app_id, "name": "Agent",
+                        "idempotency_key": "synthetic-link", "owner_public_key": "a" * 64,
+                        "consent_version": native_installations.PERSONAL_MENTIONS_CONSENT_VERSION}
+                with self.assertRaises(ValidationError) as error:
+                    serializers.validated(serializers.EnrollmentSerializer, data)
+                self.assertEqual(set(error.exception.detail), {"app_id"})
+
     def test_profile_name_byte_limit_rejects_before_reserving_a_slot(self):
         data = {"community_id": COMMUNITY, "app_id": "openai-dot", "name": "🦘" * 30,
                 "resource": RESOURCE, "idempotency_key": "test", "owner_public_key": "a" * 64,

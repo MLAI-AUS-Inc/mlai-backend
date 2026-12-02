@@ -60,8 +60,8 @@ def _dispatch_one(invocation_id):
                         and item.get("context_role") == "owner_instruction"), None)
         if trigger is None:
             raise AgentPermissionDenied("dot_request_unavailable")
-        text = ("I'm asking from a shared MLAI Chat conversation. Please reply in a thread directly "
-                "under this message so your reply can go back to that conversation. "
+        text = ("I'm asking from a shared MLAI Chat conversation. Please use a direct reply to this exact "
+                "message for your answer so it can go back to that conversation. "
                 "Only share data appropriate for the people in that conversation.\n\n" + trigger["text"])
         result = dot_matrix.send_text(binding, text, str(invocation_id))
         runtime.audit(SENT, grant=grant, invocation_id=str(invocation_id), matrix_event_id=result["event_id"])
