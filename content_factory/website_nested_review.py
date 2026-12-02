@@ -199,3 +199,37 @@ def inventory_run_source(connection, run):
             and isinstance(source, str) and SHA_PATTERN.fullmatch(source)):
         return source
     return None
+
+
+def setup_inventory_id(connection, requested_id, request_key):
+    """Resolve the completed inventory the worker must open for a nested setup."""
+    if not getattr(connection, "app_root", None) or not scope_for(connection):
+        return requested_id
+    from workflow_runs.models import ContentFactoryRun
+    from .website_connections import contract_for
+    from .website_contract import SetupSourceScanRequired
+    from .website_hosted_build import current_setup_scan_source
+
+    if not requested_id and request_key:
+        # A redelivery of the same setup must use its originally reserved scan,
+        # even if a newer inventory has since been observed for the same source.
+        saved = connection.operations.filter(
+            generation=connection.generation, action="workflow", payload__workflow="article_system_setup",
+            idempotency_key=f"{connection.pk}:workflow:{request_key}").values_list(
+                "payload__source_scan_run_id", flat=True).first()
+        if saved:
+            return saved
+    source = current_setup_scan_source(connection, scan_run_id=requested_id or None)
+    if source:
+        # Config snapshots can attest a source without carrying the worker's run ID.
+        # Only a completed inventory with matching saved result and consent can supply it.
+        filters = {"result__result__" + key: value for key, value in contract_for(connection).items()}
+        runs = ContentFactoryRun.objects.filter(
+            organization_id=connection.organization_id, domain=connection.organization.domain,
+            workflow="repo_scan", status="completed", result__result__scan_purpose="inventory", **filters)
+        if requested_id:
+            runs = runs.filter(run_id=requested_id)
+        for run in runs.order_by("-created_at", "-pk").iterator(chunk_size=8):
+            if inventory_run_source(connection, run) == source:
+                return run.run_id
+    raise SetupSourceScanRequired()

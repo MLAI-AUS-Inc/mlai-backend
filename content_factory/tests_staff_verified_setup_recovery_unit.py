@@ -35,6 +35,40 @@ class VerifiedSetupRecoveryTests(SimpleTestCase):
             receipt={"status": "needs_attention", "reason_code": recovery.STOP, "current_step": "setup",
                 "child_run_id": original_id, "setup_run_id": original_id, "last_child_run_id": original_id})
 
+    def test_snapshot_requires_a_terminal_expiry_and_current_operation(self):
+        from .website_connections import contract_for
+
+        self.prepare.payload = {"requested_by_user_id": "7", "company_id": "6"}
+        founder = {"user": SimpleNamespace(pk=7, is_active=True), "company": SimpleNamespace(pk=6)}
+        self.original.approval_state = "not_required"
+        self.original.resume_available = False
+        self.original.run_request = {**contract_for(self.site), "expected_source_sha": self.scope["source_sha"], "deletion_epoch": 0}
+        operation = SimpleNamespace(pk=uuid4(), action="workflow", state="failed",
+            payload={"workflow": recovery.WORKFLOW, "run_id": self.original.run_id, "expected_source_sha": self.scope["source_sha"]})
+        with patch.object(recovery, "founder_context", return_value=(None, founder)), \
+             patch.object(recovery, "deletion_epoch", return_value=0), \
+             patch.object(recovery, "validate_operation", return_value=operation), \
+             patch("content_factory.run_ownership.owner_receipt", return_value=None), \
+             patch("content_factory.run_ownership.user_stop_intent", return_value=False), \
+             patch.object(recovery.ContentFactoryRun, "objects") as runs:
+            runs.filter.return_value.first.return_value = self.original
+            for state, code, message, accepted in (
+                    ("failed", recovery.SESSION_EXPIRED, "", True),
+                    ("failed", recovery.STOP, "Articles directory scaffolding failed: SDK session expired", True),
+                    ("failed", recovery.STOP, "Website authority changed", False),
+                    ("failed", "unknown_failure", "SDK session expired", False),
+                    ("cancelled", recovery.SESSION_EXPIRED, "SDK session expired", False),
+                    ("running", recovery.SESSION_EXPIRED, "SDK session expired", False)):
+                with self.subTest(state=state, code=code, message=message):
+                    self.original.status = state
+                    self.original.error = message
+                    self.original.result = {"error_code": code, "generation": 0, "state_version": 66}
+                    if accepted:
+                        self.assertIs(recovery._snapshot(self.prepare, self.original.run_id)[0], self.original)
+                    else:
+                        with self.assertRaises(WebsiteAuthorityError):
+                            recovery._snapshot(self.prepare, self.original.run_id)
+
     def test_proof_must_match_original_scope_and_include_all_private_captures(self):
         self.assertEqual(recovery._verified(self.proof, self.scope, self.original), self.proof)
         for changed in ({"editor_ready": False}, {"capture_sha256": None}, {"source_sha": "c" * 40},

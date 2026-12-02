@@ -146,6 +146,12 @@ current-generation inventory before dispatch. When the request selects a scan,
 that scan must supply the matching evidence. A retry uses the original pin.
 Setups without matching inventory keep their existing worker-side source check.
 
+An enrolled nested application also requires a completed inventory run for the selected
+organisation, connection generation, repository, branch, folder and observed commit.
+Preparation passes that run ID to the worker and retains it on the workflow operation for replay.
+If the inventory is missing or stale, preparation returns to the existing scan step before
+saving a new pending setup. The existing founder review and its comments remain available.
+
 Repository selection (plan E8). `GET /github/repos` ranks the founder's
 repositories (homepage equals the domain, the domain in `CNAME` or the wrangler,
 Vercel or Netlify config, a name that matches the brand, a web framework
@@ -670,6 +676,13 @@ In the startup staff console, **Resume this setup run** uses the authorizing fou
 ### Recover a separately verified setup preview
 
 The staff recovery action `recover_verified_setup` takes the current preparation ID, exact original setup run ID, an idempotency key and an audit note. Content Factory must already hold exact independent verification and private editor capture receipts for that original source. Backend rereads current founder consent, repository identity, source commit, and the retained original operation before reserving one separately fenced review child. The original remains historical. The child carries no inference budget or first-article permission. After capture and source checks, the founder reviews the exact preview in Chat. Approval opens a draft pull request for that reviewed candidate.
+
+An SDK session that reaches its lease limit stops with `sandbox_session_expired`.
+The private verifier can admit the exact export saved by that session before validation.
+It rechecks the current operation, source and candidate digest and reuses its existing
+dispatch if one exists. Staff can request verified recovery after the hosted result and
+editor capture are complete. Without an exact export, staff must prepare a fresh preview.
+Older session-expiry records use `sandbox_authority_changed` and the explicit SDK expiry message.
 
 ### Directory review updates
 

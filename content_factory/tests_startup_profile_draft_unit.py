@@ -60,6 +60,7 @@ class StartupProfileDraftUnitTests(unittest.TestCase):
         )
         self.context = SimpleNamespace(company=self.company, organization=self.org, profile=self.profile)
         self.bind = Mock()
+        self.lock_company_edit = Mock(side_effect=lambda _user, company: company)
         modules = {}
         for name, attrs in {
             "content_factory.models": {
@@ -84,7 +85,11 @@ class StartupProfileDraftUnitTests(unittest.TestCase):
             "founder_actor_id_for_user": lambda user: "actor",
             "actor_ids_for_user": lambda user: {"actor"},
             "_is_synthetic_actor_id": lambda actor: False,
-            "membership": SimpleNamespace(shared_workspace=lambda _: None, companies_for_user=lambda _: self.profile.companies),
+            "membership": SimpleNamespace(
+                shared_workspace=lambda _: None,
+                companies_for_user=lambda _: self.profile.companies,
+                lock_company_edit=self.lock_company_edit,
+            ),
             "normalize_company_linkedin_url": lambda value: str(value or "").strip(),
         }
         load_bodies(ROOT / "founder_tools/services.py", {
@@ -149,6 +154,7 @@ class StartupProfileDraftUnitTests(unittest.TestCase):
     def test_basics_only_draft_preserves_saved_hidden_and_lower_fields(self):
         response = self.request()
         self.assertEqual(response.status_code, 202)
+        self.lock_company_edit.assert_called_once_with(self.user, self.company)
         self.assertEqual(response.data["researchCompanyId"], "company")
         self.assertEqual(response.data["companyId"], "company")
         payload = self.queue.call_args.kwargs["payload"]

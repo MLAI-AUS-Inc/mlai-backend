@@ -12,7 +12,7 @@ from contextlib import ExitStack
 from unittest.mock import MagicMock, patch
 
 from django.contrib.auth import get_user_model
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from rest_framework.response import Response
 from rest_framework.test import APIClient
 
@@ -232,6 +232,36 @@ class AutofillCompanyScopingTests(TestCase):
         self.assertEqual(response.status_code, 200)
         company.refresh_from_db()
         self.assertEqual(company.name, "Acme Updated")
+
+    @override_settings(MY_STARTUP_SHARED_ACCESS_ENABLED=True)
+    def test_shared_creator_and_invited_founder_research_the_selected_company(self):
+        from founder_tools import membership
+
+        company = self._create_company()
+        self.assertEqual(company.membership_policy, VibeRaisingCompany.SHARED_ACCESS)
+        invited = User.objects.create_user(email="invited@example.com")
+        VibeRaisingProfile.objects.create(user=invited, role=VibeRaisingProfile.ROLE_FOUNDER)
+        membership.admit(company, invited, source="request", actor=self.user)
+        with patch(_CLAIM_ALERT) as alert:
+            for user, selection in ((self.user, {}), (invited, {"companyId": str(company.pk)})):
+                self.client.force_authenticate(user)
+                response = self._post_autofill({"company_name": company.name, "domain": "https://www.acme.com/",
+                                                "draftOnly": True, **selection})
+                self.assertEqual(response.status_code, 200, response.data)
+            alert.assert_not_called()
+        self.assertEqual(VibeRaisingCompany.objects.count(), 1)
+
+    @override_settings(MY_STARTUP_SHARED_ACCESS_ENABLED=True)
+    def test_access_to_two_workspaces_cannot_mix_their_domain_and_company(self):
+        first = self._create_company()
+        second = self._create_company("Second", "second.example")
+        with patch(_CLAIM_ALERT) as alert:
+            response = self._post_autofill({"company_name": "Changed", "domain": second.domain,
+                                            "companyId": str(first.pk), "confirmDomainChange": True})
+        self.assertEqual(response.status_code, 409, response.data)
+        alert.assert_not_called()
+        first.refresh_from_db()
+        self.assertEqual(first.domain, "acme.com")
 
     def test_explicit_company_id_with_new_domain_also_requires_confirmation(self):
         company = self._create_company()

@@ -655,6 +655,10 @@ def prepare_failure(op, step, error, *, now=None):
             op.state, op.next_attempt_at = "needs_user", None
             op.receipt.update(status="needs_you", user_action=decision["failure"]["action"] if strict_policy else {
                 "id": "open_run", "label": "Open setup run", "run_id": op.receipt.get("child_run_id")})
+    elif code == "sandbox_session_expired":
+        op.state, op.next_attempt_at = "needs_attention", None
+        op.receipt.update(status="needs_attention", retryable=False)
+        op.receipt.pop("user_action", None)
     elif classification == "unsupported":
         op.next_attempt_at = None
         if strict_policy:
@@ -935,7 +939,8 @@ def _owner_request(op, context, config, step, *, user, journey=None):
             # Shown in website settings and the setup preview; the founder can change it.
             op.receipt["article_page_choice"] = choice
         pending = (config.article_system or {}).get("pending_article_system_setup") or {}
-        if op.payload.get("manual_setup_example_cleanup_retry") or op.payload.get("source_reverify"):
+        if (op.payload.get("manual_setup_example_cleanup_retry") or op.payload.get("source_reverify")
+                or (getattr(connection, "app_root", "") and op.receipt.get("scan_run_id"))):
             pending = {**pending, "source_scan_run_id": op.receipt.get("scan_run_id") or ""}
         data.update(article_surface_mode=mode, article_surface_url=surface,
             source_scan_run_id=pending.get("source_scan_run_id") or op.receipt.get("scan_run_id") or "")
