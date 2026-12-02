@@ -246,8 +246,8 @@ def queue_founder_journey_alert(*, organization, alert_reason: str, company_id=N
         "details": safe_details,
     }
     receipt["details"] = _p2_details(receipt, organization=organization, run=run, queued_at=queued_at)
-    if run is not None and alert_reason in RUN_INCIDENT_DELIVERY_REASONS:
-        receipt["incident_generation"] = _incident_generation(run.result)
+    if run is not None and alert_reason in RUN_INCIDENT_DELIVERY_REASONS and (generation := _incident_generation(run.result)):
+        receipt["incident_generation"] = generation
     if run is not None:
         mirrored = _receipts_in(ContentFactoryRun.objects.filter(pk=run.pk).values_list("result", flat=True).first())
         mirrored = mirrored.get(alert_reason)
@@ -301,8 +301,8 @@ def queue_founder_journey_alerts_batch(items, *, now=None) -> dict:
             "run_id": str(run.run_id) if run is not None else None, "run_pk": run.pk if run is not None else None,
             "details": details}
         receipt["details"] = _p2_details(receipt, organization=organization, run=run, queued_at=queued_at)
-        if run is not None and reason in RUN_INCIDENT_DELIVERY_REASONS:
-            receipt["incident_generation"] = _incident_generation(run.result)
+        if run is not None and reason in RUN_INCIDENT_DELIVERY_REASONS and (generation := _incident_generation(run.result)):
+            receipt["incident_generation"] = generation
         prepared.append((organization.pk, run, reason, identifier, receipt))
         if run is not None:
             sources[run.pk] = run
@@ -1324,7 +1324,9 @@ def alert_text(receipt, context) -> str:
         parts.append("Staff action: open the run and review the recorded recovery action.")
     details = receipt.get("details") if isinstance(receipt.get("details"), dict) else {}
     # The P2 due time and transitions are for the staff console, not the Slack line.
-    details = {key: value for key, value in details.items() if key not in ("ack_due_at", "last_transitions", "attempts")}
+    details = {key: value for key, value in details.items() if key not in ("ack_due_at", "last_transitions")}
+    if receipt.get("alert_reason") in RUN_INCIDENT_DELIVERY_REASONS:
+        details.pop("attempts", None)
     if context.get("workflow") == "startup_monthly_update" and details.get("item") == "article":
         details.pop("item")
     if "self_heal_attempts" in details:

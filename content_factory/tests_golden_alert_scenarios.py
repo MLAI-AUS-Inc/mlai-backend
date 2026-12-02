@@ -438,14 +438,16 @@ class GoldenScenarioTests(GoldenFixture):
         self.build_173()
         texts = self.sweep_all()
         self.assertEqual(self.produced(), sorted([QUALITY, STOPPED, STOPPED, TEAM_ITEM]))
-        self.assertEqual(len(texts), 4)
+        self.assertEqual(len(texts), 3)
         quality = self.text_for("article_quality_review_required", "lavie-5396")
         self.assertTrue(quality.startswith("website_connection_required blocks this run. Founder journey alert: "
                                            "An article's automatic quality repair needs staff review"), quality)
         self.assertTrue(self.text_for("run_terminal", "lavie-5388").startswith("verified_target_required blocks this run."))
-        self.assertTrue(self.text_for("run_terminal", "lavie-5391").startswith("CORPUS_INCOMPLETE blocks this run."))
-        # Self-heal stopped the unsupported CORPUS_INCOMPLETE run without a cap: one staff item.
+        # The staff item is already the primary notification for this incident.
         self.assertTrue(self.text_for("our_team_item", "lavie-5391").startswith("CORPUS_INCOMPLETE blocks this run."))
+        (duplicate,) = [receipt for receipt in self.by_reason("run_terminal") if receipt["run_id"] == "lavie-5391"]
+        self.assertEqual(duplicate["state"], "grouped")
+        self.assertEqual(duplicate["grouped_into"], self.by_reason("our_team_item")[0]["alert_id"])
         self.assertEqual(self.channel_switches, [])
         self.assert_titles(self.texts)
         self.assert_second_pass_adds_nothing()
@@ -496,7 +498,10 @@ class GoldenScenarioTests(GoldenFixture):
         texts = self.sweep_all()
         # B24 gave the system stop its notice, so the B22 "stopped without a notice" invariant stays quiet.
         self.assertEqual(self.produced(), sorted([STOPPED, STOPPED, CODELESS]))
-        self.assertEqual(len(texts), 3)
+        self.assertEqual(len(texts), 2)
+        (duplicate,) = [receipt for receipt in self.by_reason("run_terminal") if receipt["run_id"] == "tala-system"]
+        self.assertEqual(duplicate["state"], "grouped")
+        self.assertEqual(duplicate["grouped_into"], self.by_reason("codeless_terminal")[0]["alert_id"])
         self.assertEqual(sorted(receipt["run_id"] for receipt in self.receipts().values()),
                          ["tala-4978", "tala-system", "tala-system"])
         notices = {run.run_id: stopped.notice_for(run) for run in ContentFactoryRun.objects.all()}
@@ -686,7 +691,10 @@ class AlertInvariantTests(GoldenFixture):
         texts = self.sweep_all()
         receipts = self.receipts()
         self.assertGreaterEqual(len(texts), len(alerts.ALERT_REASONS))
-        self.assertEqual(len(texts), len(receipts))
+        self.assertEqual(len(texts), sum(receipt["state"] == "sent" for receipt in receipts.values()))
+        for receipt in receipts.values():
+            if receipt["state"] == "grouped":
+                self.assertEqual(receipts[receipt["grouped_into"]]["state"], "sent")
         self.assert_titles(texts)
         stored = repr(receipts) + repr(rules.global_alerts(now=self.now))
         for marker in RAW_MARKERS:
