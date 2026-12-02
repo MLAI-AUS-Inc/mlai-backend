@@ -573,7 +573,7 @@ with patch('dotenv.load_dotenv', return_value=False), \
         )
         self.assertIn('docker image tag "\\$image_id" "\\$image_ref"', deploy)
         self.assertIn(
-            'docker compose -f docker-compose.yml -f "\\$rollback_override" up -d --no-deps --force-recreate "\\${restored_services[@]}"',
+            'docker compose "\\${rollback_database_files[@]}" -f "\\$rollback_override" up -d --no-deps --force-recreate "\\${restored_services[@]}"',
             deploy,
         )
         failure_trap = re.search(r"^    trap .* ERR$", deploy, re.MULTILINE)

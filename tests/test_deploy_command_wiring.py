@@ -1,11 +1,15 @@
 from io import StringIO
 from pathlib import Path
+import os
+import subprocess
+import sys
+from unittest.mock import patch
 
-from django.core.management import get_commands, load_command_class
+from django.core.management import CommandError, get_commands, load_command_class
 from django.test import SimpleTestCase
 
 from core.management.commands.deploy_postmigrate import Command as PostMigrateCommand
-from core.management.commands.deploy_preflight import PREFLIGHT_STEPS
+from core.management.commands.deploy_preflight import PREFLIGHT_STEPS, Command as PreflightCommand
 
 
 # deploy_preflight and deploy_postmigrate exist to collapse a dozen cold Django
@@ -59,6 +63,36 @@ class DeployCommandWiringTests(SimpleTestCase):
         for _, name, kwargs in PREFLIGHT_STEPS:
             with self.subTest(command=name):
                 self._assert_step_is_callable(name, kwargs)
+
+    def test_managed_django_keeps_full_verification_even_when_legacy_ssl_is_set(self):
+        host = "private-db.example.test"
+        env = {
+            "PATH": os.environ["PATH"], "PYTHON_DOTENV_DISABLED": "1", "APP_ENV": "test",
+            "DATABASE_SSL_REQUIRE": "True", "MLAI_DATABASE_MODE": "external",
+            "MLAI_MANAGED_DATABASE_HOST": host,
+            "DATABASE_URL": f"postgres://test:fixture@{host}:25060/medhack?sslmode=verify-full&sslrootcert=/run/secrets/backend_postgres_ca",
+        }
+        result = subprocess.run([sys.executable, "-c",
+            "from mlai.settings import DATABASES; "
+            "assert DATABASES['default']['OPTIONS'] == {'sslmode': 'verify-full', 'sslrootcert': '/run/secrets/backend_postgres_ca'}"],
+            env=env, text=True, capture_output=True, cwd=Path(__file__).resolve().parents[1])
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_managed_preflight_stops_on_missing_tls_primary_or_extensions(self):
+        command = PreflightCommand(stdout=StringIO())
+        with patch.dict(os.environ, {"MLAI_DATABASE_MODE": "external"}), \
+                patch("core.management.commands.deploy_preflight.connection") as db, \
+                patch("core.management.commands.deploy_preflight.call_command") as following:
+            cursor = db.cursor.return_value.__enter__.return_value
+            for row in (None, (False, True, True, True), (True, False, True, True),
+                        (True, True, False, True), (True, True, True, False)):
+                cursor.fetchone.return_value = row
+                with self.assertRaises(CommandError):
+                    command.handle()
+                following.assert_not_called()
+            cursor.fetchone.return_value = (True, True, True, True)
+            command.handle()
+            self.assertEqual(following.call_count, len(PREFLIGHT_STEPS))
 
     def test_postmigrate_steps_call_real_commands_with_accepted_options(self):
         recorded = self._recorded_postmigrate_steps()

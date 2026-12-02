@@ -28,6 +28,7 @@ from corsheaders.defaults import default_headers
 import dj_database_url
 from django.core.exceptions import ImproperlyConfigured
 from django.db.backends.signals import connection_created
+from mlai.database_topology import validate_external
 load_dotenv()
 
 # Roll out the private Progress dashboard independently of existing updates.
@@ -396,6 +397,15 @@ WATT_THE_HACK_MAX_JUDGING_RUNS = int(os.getenv('WATT_THE_HACK_MAX_JUDGING_RUNS',
 
 
 database_url = os.getenv('DATABASE_URL')
+database_mode = os.getenv('MLAI_DATABASE_MODE', 'local')
+if database_mode not in {'local', 'external'}:
+    raise ImproperlyConfigured('Unknown MLAI_DATABASE_MODE')
+managed_database = database_mode == 'external'
+if managed_database:
+    try:
+        validate_external(os.environ)
+    except ValueError as exc:
+        raise ImproperlyConfigured(str(exc)) from None
 is_sqlite_database = (database_url or '').startswith('sqlite:')
 database_conn_max_age = 0 if is_sqlite_database else 600
 SQLITE_TIMEOUT_SECONDS = int(os.getenv('SQLITE_TIMEOUT_SECONDS', '30'))
@@ -407,7 +417,8 @@ SQLITE_LOCK_RETRY_AFTER_SECONDS = int(os.getenv('SQLITE_LOCK_RETRY_AFTER_SECONDS
 default_config = dj_database_url.config(
     default=os.environ.get('DATABASE_URL'),
     conn_max_age=database_conn_max_age,
-    ssl_require=os.getenv('DATABASE_SSL_REQUIRE', 'False') == 'True'
+    # dj-database-url's shorthand overwrites sslmode with 'require'.
+    ssl_require=not managed_database and os.getenv('DATABASE_SSL_REQUIRE', 'False') == 'True'
 )
 
 if default_config.get('ENGINE') == 'django.db.backends.sqlite3':
