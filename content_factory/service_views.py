@@ -9564,6 +9564,11 @@ class ContentFactoryRunView(APIView):
             return Response({"error": "Run not found"}, status=status.HTTP_404_NOT_FOUND)
         return Response(_serialize_content_factory_run(run, include_admission=True), status=status.HTTP_200_OK)
 
+    def patch(self, request, run_id: str):
+        from startup_updates.worker_progress import apply_pulse_progress
+
+        return apply_pulse_progress(request, run_id)
+
     def put(self, request, run_id: str):
         from .run_owned_observations import maybe_receive_owned_observation
         observation = maybe_receive_owned_observation(request.data, run_id=run_id, expected_kind="run_snapshot")

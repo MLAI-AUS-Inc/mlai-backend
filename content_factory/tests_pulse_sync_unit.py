@@ -1,8 +1,12 @@
 """Compact Pulse sync serialization without database access."""
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
+from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from django.test import SimpleTestCase
+from rest_framework.exceptions import ParseError, ValidationError
+from startup_updates.revisions import saved_revision_reference
+from startup_updates.worker_progress import MAX_PROGRESS_BYTES, _progress_payload
 from . import service_views as views
 
 
@@ -50,3 +54,38 @@ class PulseSyncAckTests(SimpleTestCase):
                     "fenced", {"workflow": "startup_monthly_update", "pulse_execution_token": token}, ack=False
                 )
                 self.assertEqual(request.data["pulse_execution_token"], "forged-body-token")
+
+
+class PulseSmallCheckpointTests(SimpleTestCase):
+    def request(self, body):
+        return SimpleNamespace(content_type="application/json", stream=BytesIO(body))
+
+    def test_rejects_oversized_progress_before_parsing_and_rejects_extra_fields(self):
+        stream = self.request(b"x" * (2 * MAX_PROGRESS_BYTES))
+        with self.assertRaises(ParseError):
+            _progress_payload(stream)
+        self.assertEqual(stream.stream.tell(), MAX_PROGRESS_BYTES + 1)
+        for body in (
+            b'{"transition":"checkpoint_rejected","result":{"source":"private"}}',
+            b'{"transition":"draft_saved","revision_ids":[true]}',
+            b'{"transition":"draft_saved","revision_ids":[224,224]}',
+        ):
+            with self.subTest(body=body), self.assertRaises(ValidationError):
+                _progress_payload(self.request(body))
+        self.assertEqual(
+            _progress_payload(self.request(b'{"transition":"draft_saved","revision_ids":[224]}')),
+            {"transition": "draft_saved", "revision_ids": [224]},
+        )
+
+    def test_saved_reference_does_not_read_snapshot_evidence(self):
+        # Omit the snapshot payload on purpose. Reading it would defeat recovery.
+        snapshot = SimpleNamespace(organization_id=16, month=date(2026, 11, 1), content_hash="snapshot-hash")
+        revision = SimpleNamespace(
+            snapshot=snapshot, snapshot_id=58, draft_id=141, pk=224,
+            number=3, content_hash="revision-hash", audience="community",
+        )
+        self.assertEqual(saved_revision_reference(revision), {
+            "receiptVersion": 3, "organizationId": 16, "updateId": 141, "month": "2026-11-01",
+            "revisionId": 224, "revision": 3, "revisionHash": "revision-hash", "snapshotId": 58,
+            "snapshotHash": "snapshot-hash", "audience": "community",
+        })

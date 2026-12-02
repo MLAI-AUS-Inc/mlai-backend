@@ -1,11 +1,16 @@
 """ORM/wire regressions for Pulse acknowledgement and changed-row persistence."""
 import copy
 import json
+from datetime import date
 from pathlib import Path
+from django.contrib.auth import get_user_model
 from django.db import connection
 from django.test import TestCase, override_settings
 from django.test.utils import CaptureQueriesContext
+from django.urls import reverse
 from rest_framework.test import APIClient
+from startup_updates.evidence_contract import content_hash
+from startup_updates.models import MonthlyEvidenceSnapshot, MonthlyUpdateDraft, MonthlyUpdateRevision, StartupProfile, UserStartupBinding
 from workflow_runs.models import ContentFactoryRun
 from organizations.models import Organization
 from . import service_views as views
@@ -105,3 +110,143 @@ class PulseSyncPersistenceTests(TestCase):
             self.assertLess(response.status_code, 300, response.data)
             self.assertEqual(self.rows("pulse-current"), self.rows("pulse-legacy"), f"PUT {index+1}")
         self.assertFalse(ContentFactoryRun.objects.get(run_id="pulse-current").steps.filter(step_key="temporary_step").exists())
+
+
+@override_settings(MLAI_API_KEY="pulse-worker-synthetic-key")
+class PulseDraftHandoffTests(TestCase):
+    def setUp(self):
+        organization = Organization.objects.create(name="Synthetic", domain="pulse-worker.invalid")
+        user = get_user_model().objects.create_user(email="founder@pulse-worker.invalid")
+        binding = UserStartupBinding.objects.create(user=user, organization=organization)
+        StartupProfile.objects.create(organization=organization)
+        self.month = date(2026, 8, 1)
+        period = {"start": "2026-08-01T00:00:00+00:00", "end": "2026-09-01T00:00:00+00:00"}
+        self.snapshot_payload = {
+            "period": {"month": self.month.isoformat()},
+            "source_period_contract": "calendar_month_v1",
+            "narrative_period": period,
+            "metrics": [],
+            "events": [],
+            "source_evidence": {"synthetic": {"output": "e" * (5 * 1024 * 1024)}},
+        }
+        snapshot = MonthlyEvidenceSnapshot.objects.create(
+            organization=organization,
+            month=self.month,
+            content_hash=content_hash(self.snapshot_payload),
+            payload=self.snapshot_payload,
+        )
+        self.draft = MonthlyUpdateDraft.objects.create(organization=organization, month=self.month)
+        self.run = ContentFactoryRun.objects.create(
+            organization=organization, workflow="startup_monthly_update", run_id="pulse-worker",
+            domain=organization.domain, status="running", current_step="draft_generation",
+            step_order=["draft_generation", "groundedness_review"],
+            run_request={
+                "organization_id": organization.pk,
+                "binding_id": binding.pk,
+                "update_id": self.draft.pk,
+                "input_sources": [],
+                "draft_months": [self.month.isoformat()],
+                "target_month": self.month.isoformat(),
+                "source_period_contract": "calendar_month_v1",
+                "narrative_period": period,
+                "evidence_snapshots": {
+                    self.month.isoformat(): {"snapshot_id": snapshot.pk, "expected_revision": None},
+                },
+            },
+        )
+        self.run.steps.create(step_key="draft_generation", status="running", attempts=1)
+        self.save_payload = {
+            "drafts": [{
+                "month": self.month.isoformat(),
+                "snapshot_id": snapshot.pk,
+                "expected_revision": None,
+                "structured_memo": {"title": "Synthetic August update"},
+            }],
+        }
+        self.api = APIClient()
+        self.api.credentials(HTTP_X_API_KEY="pulse-worker-synthetic-key")
+        self.claim_url = reverse("startup_updates_execution", args=[self.run.run_id])
+        self.results_url = reverse("startup_updates_draft_results", args=[self.run.run_id])
+        self.progress_url = f"/api/content-factory/runs/{self.run.run_id}/"
+        self.token = self.claim()
+
+    def claim(self):
+        response = self.api.post(self.claim_url, {"owner": "synthetic-worker"}, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["draft_receipt_version"], 3)
+        self.assertEqual(response.data["progress_protocol"], 1)
+        return {"HTTP_X_PULSE_EXECUTION_TOKEN": str(response.data["token"])}
+
+    def save(self):
+        return self.api.post(
+            self.results_url, self.save_payload, format="json", HTTP_X_PULSE_RECEIPT_VERSION="3", **self.token,
+        )
+
+    def test_lost_save_ack_is_recoverable_without_resending_large_evidence(self):
+        empty = self.api.get(self.results_url, {"receipt_version": 3}, **self.token)
+        self.assertEqual(empty.data, {"drafts": []})
+        first = self.save()
+        self.assertEqual(first.status_code, 200, first.data)
+        self.assertLess(len(first.content), 2048)
+
+        # A restarted worker reads the committed pin instead of repeating generation.
+        self.token = self.claim()
+        refs = self.api.get(self.results_url, {"receipt_version": 3}, **self.token)
+        self.assertEqual(refs.data, first.data)
+        [reference] = refs.data["drafts"]
+        revision_id = reference["revisionId"]
+        transition = {"transition": "draft_saved", "revision_ids": [revision_id]}
+        ack = self.api.patch(self.progress_url, transition, format="json", **self.token)
+        self.assertEqual(ack.status_code, 200, ack.data)
+        self.assertEqual(ack.data["current_step"], "groundedness_review")
+        self.assertEqual(self.run.steps.get(step_key="draft_generation").status, "completed")
+        duplicate = self.api.patch(self.progress_url, transition, format="json", **self.token)
+        self.assertEqual(duplicate.data, ack.data)
+        review = self.api.get(self.results_url, {"receipt_version": 3, "revision_id": revision_id}, **self.token)
+        self.assertEqual(review.status_code, 200)
+        self.assertEqual(review.data["drafts"][0]["evidenceSnapshot"], self.snapshot_payload)
+        self.assertEqual(self.save().data, first.data)
+        verdict = {
+            **self.save_payload["drafts"][0], "revision_id": revision_id,
+            "revision_hash": reference["revisionHash"], "groundedness_status": "passed",
+        }
+        reviewed = self.api.post(
+            self.results_url, {"drafts": [verdict]}, format="json",
+            HTTP_X_PULSE_RECEIPT_VERSION="3", **self.token,
+        )
+        self.assertEqual(reviewed.data, first.data)
+        self.assertEqual(MonthlyUpdateRevision.objects.filter(draft=self.draft).count(), 1)
+        self.draft.refresh_from_db()
+        self.assertEqual(self.draft.groundedness_status, "passed")
+        self.run.refresh_from_db()
+        self.assertEqual(self.run.current_step, "groundedness_review")
+
+    def test_stale_worker_cannot_advance_or_report_failure(self):
+        saved = self.save()
+        self.assertEqual(saved.status_code, 200, saved.data)
+        [reference] = saved.data["drafts"]
+        previous = self.token
+        self.token = self.claim()
+        self.assertEqual(self.api.get(self.results_url, {"receipt_version": 3}, **previous).status_code, 409)
+        self.assertEqual(self.api.patch(
+            self.progress_url, {"transition": "checkpoint_rejected"}, format="json", **previous,
+        ).status_code, 409)
+        self.draft.refresh_from_db()
+        MonthlyUpdateDraft.objects.filter(pk=self.draft.pk).update(current_revision=None)
+        self.assertEqual(self.api.patch(
+            self.progress_url, {"transition": "draft_saved", "revision_ids": [reference["revisionId"]]},
+            format="json", **self.token,
+        ).status_code, 409)
+
+    def test_fenced_size_failure_stops_run_without_resending_checkpoint(self):
+        rejected = self.api.patch(
+            self.progress_url, {"transition": "checkpoint_rejected"}, format="json", **self.token,
+        )
+        self.assertEqual(rejected.status_code, 200, rejected.data)
+        self.run.refresh_from_db()
+        self.assertEqual(self.run.status, "blocked")
+        self.assertEqual(self.run.result["failure"]["code"], "PULSE_CHECKPOINT_TOO_LARGE")
+        replay = self.api.patch(
+            self.progress_url, {"transition": "checkpoint_rejected"}, format="json", **self.token,
+        )
+        self.assertEqual(replay.data, rejected.data)
