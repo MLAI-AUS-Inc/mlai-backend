@@ -57,6 +57,20 @@ class FounderIncidentDeliveryTests(SimpleTestCase):
         self.context.update(owner_cancel=False, run_status="completed")
         self.assertEqual(self.delivery(self.receipt("codeless_terminal"))[0], "superseded")
 
+    def test_previous_generation_and_recovered_staff_rule_are_superseded(self):
+        staff = self.receipt("our_team_item")
+        self.context["incident_generation"] = 2
+        self.assertEqual(self.delivery(staff)[0], "superseded")
+        self.context.update(incident_generation=1, current_staff_rule=False)
+        self.assertEqual(self.delivery(staff)[0], "superseded")
+
+        run = SimpleNamespace(run_id="run", organization_id=88, workflow="article_system_setup", result={})
+        for reason in ("run_terminal", "codeless_terminal", "our_team_item"):
+            run.result = {"resume_generation": 1}
+            previous_id = alerts.run_alert_id(run, reason)
+            run.result = {"resume_generation": 2}
+            self.assertNotEqual(previous_id, alerts.run_alert_id(run, reason))
+
     def test_alert_readers_agree_on_old_failure_code_and_update_workflow(self):
         run = SimpleNamespace(result={"failure_code": "APPLICATION_ROOT_VERIFICATION_REQUIRED"},
                               run_request={}, run_id="run", workflow="startup_monthly_update")
@@ -130,9 +144,10 @@ class SetupCallbackNoticeTests(SimpleTestCase):
     @patch("integrations.services.slack.SlackService.send_dm")
     @patch("organizations.models.Organization.objects.get")
     @patch("content_factory.models.ContentFactoryJob.objects")
-    def test_scaffold_with_no_pr_links_to_founder_review(self, jobs, get_org, send_dm):
+    @patch("content_factory.service_views.OrganizationContentConfig.objects")
+    def test_scaffold_with_no_pr_links_to_founder_review(self, configs, jobs, get_org, send_dm):
         jobs.filter.return_value.first.return_value = None
-        config = get_org.return_value.content_config
+        config = configs.select_for_update.return_value.get.return_value
         config.article_system = {}
         result = ContentFactoryCallbackView()._dispatch_callback_event({
             "job_id": "setup-run", "domain": "example.test", "slack_user_id": "U123",
@@ -144,6 +159,23 @@ class SetupCallbackNoticeTests(SimpleTestCase):
         self.assertIn("ready for review", text)
         self.assertIn("https://founder.example/founder-tools/marketing/runs/setup-run", text)
         self.assertNotIn("the PR could not be created", text)
+
+    @patch("integrations.services.slack.SlackService.send_dm")
+    @patch("organizations.models.Organization.objects.get")
+    @patch("content_factory.models.ContentFactoryJob.objects")
+    @patch("content_factory.service_views.OrganizationContentConfig.objects")
+    def test_old_scaffold_callback_cannot_clear_a_newer_selected_review(self, configs, jobs, _get_org, send_dm):
+        jobs.filter.return_value.first.return_value = None
+        config = configs.select_for_update.return_value.get.return_value
+        selected = {"setup_run_id": "new", "status": "preview_ready", "updated_at": "2026-12-02T02:01:00Z"}
+        config.article_system = {"pending_article_system_setup": selected}
+        result = ContentFactoryCallbackView()._dispatch_callback_event({
+            "job_id": "old", "domain": "example.test", "slack_user_id": "U123", "already_exists": True,
+            "emitted_at": "2026-12-02T02:00:00Z",
+        }, event_type="scaffold_complete", job_id="old")
+        self.assertEqual(result.data["status"], "ignored_stale_setup")
+        self.assertEqual(config.article_system["pending_article_system_setup"], selected)
+        send_dm.assert_not_called()
 
     @patch("content_factory.service_views._sync_article_system_setup_callback_to_run")
     def test_pr_creation_failure_reaches_setup_reconciler(self, sync):

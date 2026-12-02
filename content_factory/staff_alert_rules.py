@@ -21,6 +21,7 @@ from .founder_journey_alerts import (
     is_scheduler_run,
     queue_founder_journey_alert,
     queue_founder_journey_alerts_batch,
+    run_alert_id,
 )
 from .models import OrganizationContentConfig
 from .registry_policy import is_registered
@@ -194,10 +195,10 @@ def run_alert_rule_sweep(now=None, limit=None):
         row = by_org[run.organization_id]
         receipts = mapping(mapping(row.pillar_strategy).get("ops_alerts"))
         for reason in _run_reasons(run, now):
-            from .founder_journey_alerts import founder_journey_alert_id
-            key = founder_journey_alert_id(organization_id=run.organization_id, alert_reason=reason, run_id=run.run_id)
+            key = run_alert_id(run, reason)
             if key not in receipts:
-                incidents.append({"organization": row.organization, "alert_reason": reason, "run": run})
+                incidents.append({"organization": row.organization, "alert_reason": reason, "run": run,
+                                  "details": {"staff_rule": reason} if reason == "our_team_item" else {}})
                 receipts[key] = {"run_id": run.run_id}
                 queued += 1
         if run.workflow == "article_system_setup" and run.created_at.astimezone(LOCAL).date() == current_day:

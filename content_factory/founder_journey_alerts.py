@@ -216,8 +216,8 @@ def queue_founder_journey_alert(*, organization, alert_reason: str, company_id=N
         raise ValueError(f"Unknown founder-journey alert_reason: {alert_reason!r}")
     if organization is None or getattr(organization, "pk", None) is None:
         raise ValueError("A founder-journey alert needs a saved organization.")
-    if slot is None and run is not None and alert_reason in INCIDENT_SLOT_REASONS:
-        slot = run_incident_slot(run)
+    if slot is None and run is not None:
+        slot = _alert_slot_for_run(run, alert_reason)
     safe_details = _safe_details(details)
     alert_id = founder_journey_alert_id(
         organization_id=organization.pk, alert_reason=alert_reason,
@@ -291,8 +291,8 @@ def queue_founder_journey_alerts_batch(items, *, now=None) -> dict:
         details = _safe_details(item.get("details"))
         company = item.get("company_id")
         slot = item.get("slot")
-        if slot is None and run is not None and reason in INCIDENT_SLOT_REASONS:
-            slot = run_incident_slot(run)
+        if slot is None and run is not None:
+            slot = _alert_slot_for_run(run, reason)
         identifier = founder_journey_alert_id(organization_id=organization.pk, alert_reason=reason,
             run_id=getattr(run, "run_id", None), company_id=company,
             claimant_user_id=details.get("claimant_user_id"), slot=slot)
@@ -669,9 +669,17 @@ def run_incident_slot(run):
 
 def run_alert_id(run, reason) -> str:
     """The alert id ``queue_founder_journey_alert`` gives this run and reason."""
-    slot = run_incident_slot(run) if reason in INCIDENT_SLOT_REASONS else None
+    slot = _alert_slot_for_run(run, reason)
     return founder_journey_alert_id(organization_id=run.organization_id, alert_reason=reason,
                                     run_id=None if slot else run.run_id, slot=slot)
+
+
+def _alert_slot_for_run(run, reason):
+    generation = _incident_generation(getattr(run, "result", None))
+    if generation and reason in RUN_INCIDENT_DELIVERY_REASONS:
+        digest = uuid5(NAMESPACE_URL, f"mlai:founder-run:{run.run_id}")
+        return f"run-{digest}:generation-{generation}"
+    return run_incident_slot(run) if reason in INCIDENT_SLOT_REASONS else None
 
 
 def is_monthly_owner_cancel(run) -> bool:
@@ -1032,6 +1040,11 @@ def _incident_delivery(receipt, container, context, channel, now):
     if context["owner_cancel"] or (
         reason in {"run_terminal", "codeless_terminal"} and context["run_status"]
         and context["run_status"] not in TERMINAL_STATUSES | {"blocked"}
+    ) or (
+        context.get("incident_generation") is not None
+        and receipt.get("incident_generation", 0) != context["incident_generation"]
+    ) or (
+        reason == "our_team_item" and context.get("current_staff_rule") is False
     ):
         return "superseded", "", ""
 
@@ -1081,11 +1094,11 @@ def _deliver(*, now, limit, organization_ids=None, reasons=None) -> dict:
             if (row is None or receipt is None or receipt.get("state") != "pending"
                     or (lease := _timestamp(receipt.get("next_attempt_at"))) and lease > now):
                 continue
-            processed += 1
             context = _alert_context(row, receipt)
             action, transport_id, thread_ts = _incident_delivery(receipt, container, context, channel, now)
             if action == "defer":
                 continue
+            processed += 1
             if action in {"grouped", "superseded"}:
                 receipt.update(state=action, resolved_at=now.isoformat())
                 if action == "grouped":
@@ -1196,11 +1209,17 @@ def _alert_context(row, receipt) -> dict:
                        stop_code=stop_code, lead_code=run_blocking_code(run),
                        failed_step=failed_step, step_attempts=attempts,
                        owner_cancel=run.status == "cancelled" and (is_owner_cancel(run) or is_first_article_switch(run)),
+                       incident_generation=_incident_generation(run.result),
                        staff_link=_admin_link("admin:workflow_runs_contentfactoryrun_change", run.pk))
     elif context["company_id"]:
         context["staff_link"] = _admin_link("admin:founder_tools_viberaisingcompany_change", context["company_id"])
     elif context["org_id"]:
         context["staff_link"] = _admin_link("admin:organizations_organization_change", context["org_id"])
+    details = receipt.get("details")
+    if (receipt.get("alert_reason") == "our_team_item" and isinstance(details, dict)
+            and details.get("staff_rule") == "our_team_item"):
+        from .staff_alert_rules import _run_reasons
+        context["current_staff_rule"] = run is not None and "our_team_item" in _run_reasons(run, timezone.now())
     return context
 
 

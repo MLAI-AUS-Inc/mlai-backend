@@ -2627,7 +2627,7 @@ def _clear_pending_article_system_setup_for_domain(domain: str) -> None:
         logger.warning("Failed to clear pending article system setup for %s: %s", domain, exc)
 
 
-def _update_pending_article_system_setup_for_domain(domain: str, **updates) -> None:
+def _update_pending_article_system_setup_for_domain(domain: str, *, expected_setup_run_id=None, **updates) -> None:
     domain = str(domain or "").strip()
     if not domain:
         return
@@ -2636,9 +2636,15 @@ def _update_pending_article_system_setup_for_domain(domain: str, **updates) -> N
         org = Organization.objects.filter(domain=domain).first()
         if not org:
             return
-        config = org.content_config
+        config = (
+            OrganizationContentConfig.objects.select_for_update().get(organization=org)
+            if expected_setup_run_id else org.content_config
+        )
         article_system = sanitize_json_for_postgres(dict(config.article_system or {}))
         pending = sanitize_json_for_postgres(dict(article_system.get("pending_article_system_setup") or {}))
+        selected = pending.get("setup_run_id") or pending.get("setupRunId")
+        if expected_setup_run_id and selected and selected != expected_setup_run_id:
+            return
         clearable_empty_keys = {
             "error",
             "errorCode",
@@ -2771,6 +2777,29 @@ def _setup_review_action(run_id) -> str:
         return "Open website setup in My Startup"
     url = marketing_delivery_url(f"{frontend}/founder-tools/marketing/runs/{quote(str(run_id), safe='')}")
     return f"<{url}|Open website setup>"
+
+
+def _scaffold_callback_is_superseded(*, pending, data, job_id, parent_run_id, organization_id) -> bool:
+    selected = pending.get("setup_run_id") or pending.get("setupRunId")
+    source = pending.get("source_scan_run_id") or pending.get("sourceScanRunId")
+    if (selected == job_id or (not selected and source and source == parent_run_id)
+            or not (selected or source)):
+        return False
+    boundary = _callback_event_emitted_at({
+        "emitted_at": pending.get("updated_at") or pending.get("updatedAt")
+        or pending.get("saved_at") or pending.get("savedAt"),
+    })
+    emitted = _callback_event_emitted_at(data)
+    if emitted and boundary and emitted < boundary:
+        return True
+    if selected:
+        runs = dict(ContentFactoryRun.objects.filter(
+            organization_id=organization_id, run_id__in=(selected, job_id),
+        ).values_list("run_id", "created_at"))
+        if selected in runs and job_id in runs:
+            return runs[job_id] < runs[selected]
+        return not (emitted and boundary and emitted > boundary)
+    return not emitted and source != parent_run_id
 
 
 def _article_system_setup_common_callback_fields(*, data: dict, setup_payload: dict, result: dict) -> dict:
@@ -3653,6 +3682,7 @@ def _sync_article_system_setup_callback_to_run(*, data: dict, event_type: str) -
 
     _update_pending_article_system_setup_for_domain(
         result["domain"],
+        **({"expected_setup_run_id": run_id} if event_type == "article_system_setup_pr_create_failed" else {}),
         setupRunId=run_id,
         setup_run_id=run_id,
         status=setup_payload.get("status") or result.get("status"),
@@ -6796,8 +6826,13 @@ class ContentFactoryCallbackView(APIView):
         try:
             normalized_domain = normalize_domain(domain)
             org = Organization.objects.get(domain=normalized_domain)
-            config = org.content_config
+            config = OrganizationContentConfig.objects.select_for_update().get(organization=org)
             article_system_payload = dict(config.article_system or {})
+            pending = dict(article_system_payload.get('pending_article_system_setup') or {})
+            if _scaffold_callback_is_superseded(
+                pending=pending, data=data, job_id=job_id, parent_run_id=parent_run_id, organization_id=org.pk,
+            ):
+                return Response({'status': 'ignored_stale_setup', 'job_id': job_id}, status=status.HTTP_200_OK)
             if already_exists:
                 existing_system = resolve_article_system(config)
                 existing_system.update(
@@ -6812,7 +6847,6 @@ class ContentFactoryCallbackView(APIView):
                 next_article_system.pop('pending_article_system_setup', None)
                 config.article_system = next_article_system
             else:
-                pending = dict(article_system_payload.get('pending_article_system_setup') or {})
                 same_setup = job_id and job_id == (pending.get("setup_run_id") or pending.get("setupRunId"))
                 later_status = pending.get("status") in {
                     "preview_ready", "code_review_ready", "fallback_ready", "preview_failed",
