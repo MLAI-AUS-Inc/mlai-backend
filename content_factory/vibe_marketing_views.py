@@ -17679,7 +17679,8 @@ class VibeMarketingAutofillView(APIView):
 
                 if company is not None:
                     company = membership.lock_company_edit(request.user, company)
-                if not (request.user.is_staff or request.user.is_superuser) and not domain_is_available_to(request.user, domain):
+                staff = getattr(request.user, "is_staff", False) or getattr(request.user, "is_superuser", False)
+                if not staff and not domain_is_available_to(request.user, domain):
                     from founder_tools.services import user_may_use_organization
 
                     existing = claimed_organization(domain)
