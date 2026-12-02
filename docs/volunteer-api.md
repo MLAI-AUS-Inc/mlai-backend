@@ -664,6 +664,34 @@ for the signed-in member's own rows only (404 `badges_disabled` unless
   mentors, volunteer badges only for members in the volunteer programme. Staff
   and other members who can't earn automatic badges get an empty list.
 
+**Badge reveal.** With `COMMUNITY_CHAT_BADGE_REVEAL_ENABLED` on, a valid
+`COMMUNITY_CHAT_BADGE_REVEAL_FROM` (an ISO time with a zone; empty means never)
+and the member API on, grants and tiers that the automatic or approval-linked
+paths write from that time arrive **face down**. Everything older, backfilled
+or imported stays face up and never pays. A face-down badge is left out of the
+member's profile badges (their own and everyone else's; MLAI admins looking at
+someone else still see it) and out of `unseen.badges`, so nothing names it
+before the flip. All off by default.
+- `unseen/` adds `face_down` (cards waiting) and `face_down_new` (not
+  announced yet). `POST acknowledge/` takes `face_down: true` to mark them
+  announced after the apps show their one nudge.
+- `GET board/`: `{face_down: [{key, track, tier}], to_earn: [{id, name,
+  track, criterion, mode, tier, unit, held, progress}], counts: {face_down,
+  to_earn}, points}`. Card keys are opaque row ids. A tiered badge is one card
+  per tier; its base grant turns over with the first tier. `to_earn` lists
+  every badge for the member's audiences that they don't hold (or the next
+  tier of one they do), with progress for the first 12 automatic ones.
+- `POST reveal/` `{keys: [...]}` (at most 50 card keys) or `{all: true}`:
+  flips the caller's own cards and returns `{revealed: [{key, id, name, track,
+  criterion, reason, tier, unit, awarded_on, roo}], roo, wallet_balance}`.
+  Other keys are ignored, so a repeat pays nothing. With
+  `COMMUNITY_CHAT_BADGE_REVEAL_POINTS_ENABLED` on, each card pays its
+  catalogue `reveal_band` once (starter 2, bronze 5, silver 15, gold 40,
+  legend 100 Roo; a tiered badge's later tiers step up one band, automatic
+  badges no higher than gold) as a `BADGE_REVEAL` wallet credit keyed by the
+  receipt, which never counts toward level. A revoked badge keeps its Roo.
+- 404 `badge_reveal_disabled` while the switch is off.
+
 **Confirm-badge nominations.** The eight Confirm badges (`event.lead`,
 `event.speak`, `community.connect`, `content.teach`, `build.finalist`,
 `community.welcome`, `event.suggest`, `studio.apply`; catalogue `mode:

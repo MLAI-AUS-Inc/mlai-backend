@@ -76,7 +76,7 @@ ACTION_TRACKS = {
 # Reference types with a proven report category, including pre-recognition ledger entries.
 WALLET_REFERENCE_TRACKS = {
     "VOLUNTEER_LEVEL_BONUS": "programme-rewards", "MONTHLY_UPDATE_DRAFT": "programme-rewards",
-    "MENTOR_SESSION": "community", "MLAI_ARCADE": "rewards", "FIRST_CHANNEL_POST": "getting-started",
+    "MENTOR_SESSION": "community", "MLAI_ARCADE": "rewards", "BADGE_REVEAL": "rewards", "FIRST_CHANNEL_POST": "getting-started",
 }
 MANUAL_GROUP_TRACKS = {
     "events": "events", "community": "community", "content": "communications",

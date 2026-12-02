@@ -2183,6 +2183,18 @@
       "expiry": "2027-05-31"
     },
     {
+      "name": "COMMUNITY_CHAT_BADGE_REVEAL_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-05-31"
+    },
+    {
+      "name": "COMMUNITY_CHAT_BADGE_REVEAL_POINTS_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-05-31"
+    },
+    {
       "name": "COMMUNITY_CHAT_BADGES_NOMINATIONS_ENABLED",
       "default": "false",
       "owner": "platform",

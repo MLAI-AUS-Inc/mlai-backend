@@ -679,6 +679,13 @@ COMMUNITY_CHAT_BADGES_APPROVAL_GRANTS_ENABLED = _env_is_true('COMMUNITY_CHAT_BAD
 COMMUNITY_CHAT_BADGES_AUTO_PLUS_ENABLED = _env_is_true('COMMUNITY_CHAT_BADGES_AUTO_PLUS_ENABLED', False)
 # Member badge endpoints (B11): unseen, acknowledge, visibility and Still to earn.
 COMMUNITY_CHAT_BADGES_MEMBER_API_ENABLED = _env_is_true('COMMUNITY_CHAT_BADGES_MEMBER_API_ENABLED', False)
+# Badge reveal: grants written from COMMUNITY_CHAT_BADGE_REVEAL_FROM (ISO time,
+# empty means never) arrive face down on the member's profile until they flip
+# them; earlier grants stay face up. POINTS pays the catalogue band in Roo on the
+# first flip (never counted toward level). Needs the member badge API on too.
+COMMUNITY_CHAT_BADGE_REVEAL_ENABLED = _env_is_true('COMMUNITY_CHAT_BADGE_REVEAL_ENABLED', False)
+COMMUNITY_CHAT_BADGE_REVEAL_POINTS_ENABLED = _env_is_true('COMMUNITY_CHAT_BADGE_REVEAL_POINTS_ENABLED', False)
+COMMUNITY_CHAT_BADGE_REVEAL_FROM = os.getenv('COMMUNITY_CHAT_BADGE_REVEAL_FROM', '')
 # Committee nominations for Confirm badges from Roo (B14).
 COMMUNITY_CHAT_BADGES_NOMINATIONS_ENABLED = _env_is_true('COMMUNITY_CHAT_BADGES_NOMINATIONS_ENABLED', False)
 # Signed Approve and Skip buttons in the daily badge report, decided through Roo (B13).
