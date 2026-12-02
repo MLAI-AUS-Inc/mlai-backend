@@ -1,0 +1,87 @@
+name: Grant production Django admin access
+
+# Creates a superuser for Django admin, or makes an existing account a
+# superuser and sets its password. The password comes from the
+# ADMIN_ACCESS_PASSWORD repository secret, travels over SSH stdin only (never
+# argv, never logs), and should be deleted from GitHub after use.
+
+on:
+  workflow_dispatch:
+    inputs:
+      email:
+        description: Email to sign in to https://api.mlai.au/admin/ with
+        required: true
+        type: string
+      confirm_grant_superuser:
+        description: Yes, give this email full admin access to production
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-grant-admin-access
+  cancel-in-progress: false
+
+jobs:
+  grant:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate inputs
+        env:
+          EMAIL: ${{ inputs.email }}
+          CONFIRM: ${{ inputs.confirm_grant_superuser }}
+          PASSWORD: ${{ secrets.ADMIN_ACCESS_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$EMAIL" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]]; then
+            echo "::error::Enter a plain email address"
+            exit 1
+          fi
+          if [[ "$CONFIRM" != "true" ]]; then
+            echo "::error::Tick confirm_grant_superuser to continue"
+            exit 1
+          fi
+          if [[ ${#PASSWORD} -lt 12 ]]; then
+            echo "::error::Set the ADMIN_ACCESS_PASSWORD secret (12+ characters) first"
+            exit 1
+          fi
+
+      - name: Install SSH key
+        uses: webfactory/ssh-agent@v0.10.0
+        with:
+          ssh-private-key: ${{ secrets.DO_SSH_KEY }}
+
+      - name: Add known host
+        run: ssh-keyscan -H 209.38.85.60 >> ~/.ssh/known_hosts
+
+      - name: Create or promote the admin account
+        env:
+          EMAIL: ${{ inputs.email }}
+          PASSWORD: ${{ secrets.ADMIN_ACCESS_PASSWORD }}
+        run: |
+          set -euo pipefail
+          # The email is validated above to [A-Za-z0-9._%+@-] only, so it is
+          # safe inside the remote command string.
+          printf '%s' "$PASSWORD" | ssh root@209.38.85.60 \
+            "cd /root/mlai-backend && docker compose exec -T -e ADMIN_EMAIL='$EMAIL' web python manage.py shell -c '
+          import os, sys
+          from django.contrib.auth.password_validation import validate_password
+          from core.models import User
+          email = User.objects.normalize_email(os.environ[\"ADMIN_EMAIL\"])
+          password = sys.stdin.read()
+          user = User.objects.filter(email__iexact=email).first()
+          validate_password(password, user)
+          if user is None:
+              user = User.objects.create_superuser(email=email, password=password)
+              print(\"Created superuser\", user.pk)
+          else:
+              user.set_password(password)
+              user.is_staff = True
+              user.is_superuser = True
+              user.is_active = True
+              user.save()
+              print(\"Promoted existing user to superuser\", user.pk)
+          '"
