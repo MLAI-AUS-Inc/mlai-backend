@@ -25,7 +25,7 @@ def latest(run):
     return mapping(mapping(getattr(run, "result", None)).get("component_feedback_latest_batch"))
 
 
-def _candidate(run, site, *, lock=False):
+def _candidate(run, site, *, lock=False, historical=False):
     from .website_abandoned_update import _changed, _uuid
 
     saved = latest(run)
@@ -51,6 +51,14 @@ def _candidate(run, site, *, lock=False):
     request = scoped_run_contract(child)
     source = mapping(request.get("setup_review_candidate_v1"))
     branch = mapping(run.result).get("branch_name") or mapping(mapping(run.result).get("article_system_setup")).get("branch_name")
+    revision = request.get("configuration_revision")
+    valid_revision = revision == site.configuration_version
+    if historical:
+        scope = {"branch": site.branch, "app_root": site.app_root, "installation_id": site.installation_id,
+                 "repository_id": site.repository_id, "deletion_epoch": deletion_epoch(site),
+                 "configuration_revision": revision, "original_connection_generation": site.generation}
+        valid_revision = (type(revision) is int and 0 < revision <= site.configuration_version
+                          and all(operation.payload.get(key) == value for key, value in scope.items()))
     if (not branch or branch == site.branch
             or operation.payload.get("workflow") != run.workflow
             or operation.payload.get("setup_review_candidate_v1") != source
@@ -59,7 +67,7 @@ def _candidate(run, site, *, lock=False):
             or str(request.get("operation_id")) != str(operation.pk)
             or request.get("operation_attempt") != operation.payload.get("attempt")
             or request.get("deletion_epoch") != deletion_epoch(site)
-            or request.get("configuration_revision") != site.configuration_version
+            or not valid_revision
             or request.get("source_run_id") != run.run_id or request.get("feedback_batch_id") != batch
             or request.get("client_request_id") != "review-" + batch
             or source != {"visual_revision": preview.get("revision"), "draft_revision": source.get("draft_revision"),
