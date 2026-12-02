@@ -305,11 +305,13 @@ def deployment_receipt_current(receipt, *, now=None):
 def current_operation(connection):
     """The owner's current website operation in this generation, if any.
 
-    A live preparation or disconnect always wins. A stopped preparation stays
-    the operation until newer owner work starts; its queued cleanup follow-up
-    never stands in for it.
+    A live preparation or the disconnect of a disconnected site always wins.
+    Cleanup left over from a disconnect remains historical once the site is
+    connected again. A stopped preparation stays until newer owner work starts.
     """
     current = connection.operations.filter(generation=connection.generation)
+    if connection.state != "disconnected":
+        current = current.exclude(action="disconnect")
     latest = current.filter(action__in=["prepare", "disconnect"]).order_by("-created_at").first()
     if latest is None or latest.state == "cancelled":
         newer = current.exclude(action__in=BACKGROUND_OPERATION_ACTIONS)

@@ -131,6 +131,10 @@ still introduces no migration.
 
 ## Website cleanup status
 
+The current website operation includes a disconnect only while the website is
+disconnected. If a connected website has outstanding cleanup from an older
+disconnect, its current preparation can present its own next action.
+
 The company-scoped `websiteJourney` response includes optional `historicalCleanup`
 entries alongside the current operation. Each bounded entry contains `id`,
 `action`, `state`, `generation`, and `needsAttention`. It exposes no provider

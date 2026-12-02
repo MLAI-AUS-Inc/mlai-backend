@@ -69,8 +69,8 @@ class CurrentOperationTests(SimpleTestCase):
         return SimpleNamespace(pk=uuid4(), action=action, state=state, generation=generation,
             created_at=created, updated_at=updated or created)
 
-    def connection(self, *rows):
-        return SimpleNamespace(generation=3, operations=OperationRows(rows))
+    def connection(self, *rows, state="connected"):
+        return SimpleNamespace(generation=3, state=state, operations=OperationRows(rows))
 
     def test_queued_cleanup_never_stands_in_for_stopped_preparation(self):
         stopped = self.op("prepare", "cancelled", minutes=600, updated=self.stopped_at)
@@ -89,6 +89,23 @@ class CurrentOperationTests(SimpleTestCase):
         live = self.op("prepare", "needs_attention", minutes=600)
         child = self.op("workflow", "blocked", minutes=20)
         self.assertIs(current_operation(self.connection(live, child)), live)
+
+    def test_connected_site_keeps_saved_review_ahead_of_newer_disconnect_cleanup(self):
+        review = self.op("prepare", "needs_user", minutes=600, updated=self.now)
+        disconnect = self.op("disconnect", "pending", minutes=60)
+        child = self.op("workflow", "running", minutes=20)
+        self.assertIs(current_operation(self.connection(review, disconnect, child)), review)
+
+    def test_connected_site_never_falls_back_to_pending_disconnect_cleanup(self):
+        disconnect = self.op("disconnect", "pending", minutes=20)
+        scan = self.op("workflow", "completed", minutes=60)
+        self.assertIsNone(current_operation(self.connection(disconnect)))
+        self.assertIs(current_operation(self.connection(disconnect, scan)), scan)
+
+    def test_disconnected_site_retains_its_active_disconnect(self):
+        prepare = self.op("prepare", "needs_user", minutes=60)
+        disconnect = self.op("disconnect", "pending", minutes=20)
+        self.assertIs(current_operation(self.connection(prepare, disconnect, state="disconnected")), disconnect)
 
     def test_without_preparation_background_follow_ups_are_skipped(self):
         scan = self.op("workflow", "completed", minutes=60)
