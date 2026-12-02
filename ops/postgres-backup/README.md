@@ -59,4 +59,4 @@ To stop future backups, run `systemctl disable --now mlai-postgres-backup.timer`
 
 ## Synthetic verification
 
-Run `python3.11 -m unittest discover -s ops/postgres-backup -v` from the repository root. To include an actual TLS dump, encrypted restic repository and isolated format 1 and 2 restores, set `MLAI_TEST_PGVECTOR_IMAGE` to a locally pulled, digest-pinned pgvector image matching the installed PostgreSQL client major. The test binds a disposable source to a random loopback port and uses synthetic fixtures. It requires Docker, openssl, restic, native PostgreSQL clients and enough Docker volume space for the 2 GiB reserve.
+Run `python3.11 -m unittest tests.test_postgres_backup -v` from the repository root. To include an actual TLS dump, encrypted restic repository and isolated format 1 and 2 restores, set `MLAI_TEST_PGVECTOR_IMAGE` to a locally pulled, digest-pinned pgvector image matching the installed PostgreSQL client major. The test binds a disposable source to a random loopback port and uses synthetic fixtures. It requires Docker, openssl, restic, native PostgreSQL clients and enough Docker volume space for the 2 GiB reserve.

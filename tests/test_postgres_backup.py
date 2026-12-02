@@ -1,4 +1,5 @@
 """Synthetic PostgreSQL recovery tests. The end-to-end test uses an opt-in, digest-pinned local image."""
+from importlib import import_module
 import json
 import os
 import subprocess
@@ -8,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import backup
+backup = import_module("ops.postgres-backup.backup")
 
 
 class ConfigurationTests(unittest.TestCase):

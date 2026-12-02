@@ -76,7 +76,7 @@ jobs:
         sudo apt-get install -y -qq --no-install-recommends nginx postgresql
 
     - name: Verify release freshness and live web route flip
-      run: python -m unittest tests.test_deploy_release_freshness tests.test_backend_web_handoff tests.test_database_deployment tests.test_database_cutover -v
+      run: python -m unittest tests.test_deploy_release_freshness tests.test_backend_web_handoff tests.test_database_deployment tests.test_database_cutover tests.test_postgres_backup -v
 
     - name: Install hash-pinned workflow test dependencies
       run: |
