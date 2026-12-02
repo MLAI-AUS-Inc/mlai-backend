@@ -192,7 +192,8 @@ class SetupDispatchCapPrepareTests(SimpleTestCase):
 class StoppedOperationAlertTests(SimpleTestCase):
     def op(self):
         return SimpleNamespace(pk=41, action="prepare", state="needs_attention", attempts=6,
-            connection=SimpleNamespace(organization_id=7))
+            connection=SimpleNamespace(organization_id=7),
+            receipt={"setup_dispatch_run_ids": ["setup-run-1"], "scan_dispatches": 2, "deployment_attempts": 3})
 
     def test_the_alert_uses_the_sweeps_own_slot(self):
         with patch.object(stuck, "_queue", return_value=1) as queue:
@@ -202,6 +203,10 @@ class StoppedOperationAlertTests(SimpleTestCase):
         self.assertEqual(condition.kind, "operation_stopped")
         self.assertEqual(condition.code, "prepare_no_progress")
         self.assertEqual(condition.details["website_operation_id"], "41")
+        self.assertEqual(condition.details["attempts"], 6)
+        self.assertEqual(condition.details["setup_dispatches"], 1)
+        self.assertEqual(condition.details["scan_dispatches"], 2)
+        self.assertEqual(condition.details["deployment_attempts"], 3)
         self.assertEqual(queue.call_args.kwargs["organization_ids"], {7})
 
     @override_settings(ARTICLES_FOUNDER_STUCK_ALERTS_ENABLED=False)

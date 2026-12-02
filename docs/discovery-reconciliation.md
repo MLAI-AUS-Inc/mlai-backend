@@ -25,3 +25,10 @@ The normal `reconcile_content_factory_runs` command remains mutating and invokes
 The backend adopts returned status while preserving the current Run's identity and original request. Foreign identity is rejected, and a cancellation or completed callback that wins the race is preserved. A confirmed 404 uses the existing guarded missing-run failure/settlement path. Discovery worker restarts remain owned by CF's lease-aware orphan sweeper; the backend does not use its article-only recovery/cancel ladder for discovery.
 
 Set the deployment value to `disabled` to stop admitting discovery candidates on later ticks. An empty release variable preserves the host's value, so empty is not a deployment rollback. Previously recorded settlement obligations remain with their existing owners; disabling candidate admission does not erase them. No historical Job creation, deletion, new schema or Run-read cutover is part of this rollout.
+
+
+## Saved topic selection
+
+The Articles bootstrap exposes a pending manual selection with its organisation-scoped source run and replayable article request ID. The link opens the existing confirmation form. A newer discovery, consumed selection, retired workspace, or exhausted list of choices closes the handoff. Current verified executions require current evidence. Legacy executions resolve their saved, still-available choices on that organisation. Opening the link does not create or charge an article.
+
+The existing founder transition sweep handles 24- and 72-hour reminders. Additional outbound reminders for manual research use only the original requester's enabled, verified research email, subject to current membership, consent and suppression. Other members can open the selection from the authorised workspace. Research with its own automation destination retains its original notification path.

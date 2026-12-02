@@ -54,6 +54,7 @@ class BootstrapSetupMergeFactTests(SimpleTestCase):
             for name, value in stubs.items():
                 stack.enter_context(patch.object(views, name, Mock(return_value=value)))
             stack.enter_context(patch("content_factory.website_journey.journey_for_context", return_value=journey))
+            stack.enter_context(patch("content_factory.discovery_handoff.pending_selection", return_value=None))
             return views._overlay_live_bootstrap_fields(payload, context=context, request=None)
 
     def test_merged_setup_survives_stale_proof_without_granting_article_authority(self):

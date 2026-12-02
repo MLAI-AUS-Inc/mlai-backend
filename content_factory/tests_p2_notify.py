@@ -31,6 +31,153 @@ FLAGS = {**ALL_FLAGS_ON, "RESEND_API_KEY": "synthetic", "COMMUNITY_CHAT_FRONTEND
     "ARTICLES_FREE_FIRST_ARTICLE_DAILY_CAP": 0, "ARTICLES_FREE_FIRST_ARTICLE_SPIKE_THRESHOLD": 0}
 
 
+class TopicHandoffNoticeTests(SimpleTestCase):
+    def test_current_choices_link_to_the_scoped_selection_form(self):
+        from .discovery_handoff import selection_request_id
+        run = SimpleNamespace(run_id="run/1", organization_id=3)
+        with override_settings(COMMUNITY_CHAT_FRONTEND_URL="https://chat.example.test"):
+            self.assertEqual(projection.destination(None, "company-3", run_id=run.run_id, ask="choose_research_topic"),
+                "https://chat.example.test/my-startup/runs/run%2F1?company_id=company-3&topic_selection=1")
+        self.assertEqual(selection_request_id(run.organization_id, run.run_id), selection_request_id(run.organization_id, run.run_id))
+        self.assertNotEqual(selection_request_id(run.organization_id, run.run_id), selection_request_id(4, run.run_id))
+
+    def test_latest_manual_unconsumed_selection_is_bound_to_one_workspace_and_source(self):
+        from . import discovery_handoff
+        from . import vibe_marketing_views as views
+        from workflow_runs.models import ContentFactoryRun
+        cfg = SimpleNamespace(organization_id=3, organization=SimpleNamespace(domain="example.test"), pillar_strategy={})
+        row = SimpleNamespace(run_id="original", organization_id=3, workflow="auto_discovery",
+            status="awaiting_confirmation", run_request={}, result={})
+        query = self.enterContext(patch.object(ContentFactoryRun.objects, "filter"))
+        source = query.return_value.order_by.return_value.first
+        source.return_value = row
+        child = query.return_value.filter.return_value.exists
+        child.return_value = False
+        choices = self.enterContext(patch.object(views, "_topic_selection_candidates_for_source",
+            return_value=[{"sourceRunId": "other"}, {"sourceRunId": "original", "id": "topic"}]))
+        self.assertEqual(discovery_handoff.pending_selection(cfg), (row, [{"sourceRunId": "original", "id": "topic"}]))
+        query.assert_any_call(organization_id=3, workflow="auto_discovery")
+        query.return_value.order_by.assert_called_with("-created_at", "-pk")
+        query.assert_any_call(organization_id=3, workflow__in=("article_generation", "confirmed_topic"))
+        for request in ({"client_request_id": "automation-research:1"},
+                        {"request_source": "mlai_backend_scheduler"}, {"notification_context": {"automation": 1}}):
+            row.run_request = request
+            self.assertIsNone(discovery_handoff.pending_selection(cfg))
+        row.run_request = {}
+        child.return_value = True
+        self.assertIsNone(discovery_handoff.pending_selection(cfg))
+        child.return_value = False
+        choices.return_value = []
+        self.assertIsNone(discovery_handoff.pending_selection(cfg))
+        choices.reset_mock()
+        source.return_value = SimpleNamespace(status="completed")
+        self.assertIsNone(discovery_handoff.pending_selection(cfg))
+        choices.assert_not_called()
+
+    def test_authoritative_source_exposes_only_the_current_verified_choices(self):
+        from . import vibe_marketing_views as views
+        from workflow_runs.models import ContentFactoryRun
+        organization = SimpleNamespace(pk=3, domain="example.test")
+        config = SimpleNamespace(pillar_strategy={})
+        row = SimpleNamespace(run_id="source", workflow="auto_discovery", status="awaiting_confirmation",
+            run_request={}, result={"options": [{"keyword": "borrowed snapshot", "volume": 500}]})
+        query = self.enterContext(patch.object(ContentFactoryRun.objects, "filter"))
+        query.return_value.first.return_value = row
+        self.enterContext(patch("content_factory.run_reconciliation.authoritative_run", return_value=True))
+        principal = self.enterContext(patch("content_factory.run_execution_control.require_current_principal"))
+        proof = self.enterContext(patch("content_factory.run_topic_delivery.verified_topic_delivery", return_value=None))
+        self.enterContext(patch.object(views, "list_topic_feedback", return_value=[]))
+        self.enterContext(patch.object(views, "_enrich_topic_candidates", side_effect=lambda org, options, **kwargs: options))
+        self.assertEqual(views._topic_selection_candidates_for_source(organization, config, row.run_id), [])
+        proof.return_value = {"payload": {"selection": {"options": [{"keyword": "verified choice", "volume": 500}]}}}
+        actual = views._topic_selection_candidates_for_source(organization, config, row.run_id)
+        self.assertEqual([(c["keyword"], c["sourceRunId"]) for c in actual], [("verified choice", "source")])
+        proof.assert_called_with(row, current=True)
+        principal.side_effect = ValueError("revoked")
+        self.assertEqual(views._topic_selection_candidates_for_source(organization, config, row.run_id), [])
+
+    def test_guided_article_replay_returns_original_child_without_starting_or_charging_again(self):
+        from . import discovery_handoff, vibe_marketing_views as views
+        from core.actor_ids import actor_ids_for_user
+        from workflow_runs.models import ContentFactoryRun
+        user = SimpleNamespace(pk=5, is_active=True)
+        context = SimpleNamespace(organization=SimpleNamespace(pk=3))
+        cfg = SimpleNamespace(organization_id=3)
+        key = discovery_handoff.selection_request_id(3, "source")
+        data = {"sourceRunId": "source", "topicCandidateId": "choice", "clientRequestId": key}
+        self.enterContext(patch.object(views, "_get_config", return_value=cfg))
+        self.enterContext(patch.object(discovery_handoff, "pending_selection", return_value=None))
+        charge = self.enterContext(patch.object(views, "_charge_roo_points_for_article"))
+        dispatch = self.enterContext(patch.object(views, "_queue_content_factory_run"))
+        query = self.enterContext(patch.object(ContentFactoryRun.objects, "filter"))
+        accepted = query.return_value.only.return_value.first
+        accepted.return_value = SimpleNamespace(run_id="paid-child", status="queued")
+        replay = views.start_article_generation(user=user, context=context, data=data)
+        self.assertEqual((replay.status_code, replay.data["runId"]), (202, "paid-child"))
+        query.assert_called_once_with(organization_id=3, workflow="article_generation",
+            run_request__source_run_id="source", run_request__client_request_id=key,
+            run_request__topic_candidate_id="choice", slack_user_id__in=actor_ids_for_user(user))
+        accepted.return_value = None
+        response = views.start_article_generation(user=user, context=context, data=data)
+        self.assertEqual(response.status_code, 409)
+        charge.assert_not_called()
+        dispatch.assert_not_called()
+
+    def test_72h_clock_reserves_one_latest_reminder_with_same_source(self):
+        from .models import OrganizationContentConfig
+        now = timezone.now()
+        item = "research:source"
+        config = SimpleNamespace(pk=1, pillar_strategy={})
+        state = {"ask": "choose_research_topic", "state": "your_turn", "run_id": "source"}
+        previous = {"at": now.isoformat()}
+        reserve = self.enterContext(patch.object(transitions, "_reserve", return_value=1))
+        self.enterContext(patch.object(OrganizationContentConfig.objects, "filter"))
+        key = self.enterContext(patch.object(transitions, "_reminder_queued", return_value=False))
+        for hours, count in [(23, 0), (72, 1)]:
+            self.assertEqual(transitions._remind(config, item, state, previous,
+                now=now + timedelta(hours=hours), budget=None), count)
+        reserve.assert_called_once_with(config, item, "your_turn_reminder_72h", state, now=now + timedelta(hours=72))
+        key.return_value = True
+        self.assertEqual(transitions._remind(config, item, state, previous,
+            now=now + timedelta(hours=74), budget=None), 0)
+        reserve.assert_called_once()
+
+    @override_settings(MY_STARTUP_TRANSITION_NOTIFICATIONS_ENABLED=True, MY_STARTUP_TURN_REMINDERS_ENABLED=True)
+    def test_revoked_consent_or_superseded_selection_never_reaches_email_transport(self):
+        from . import discovery_handoff
+        from .models import NotificationChannel
+        org = SimpleNamespace(pk=4)
+        cfg = SimpleNamespace(organization=org, organization_id=4)
+        user = SimpleNamespace(pk=7, email="founder@example.test", email_verified_at=timezone.now())
+        run = SimpleNamespace(run_id="source", slack_user_id="mlai_user:7", run_request={}, result={})
+        notice = {"key": "notice", "item": "research:source", "event": "your_turn_reminder_72h",
+                  "run_id": "source", "user_id": 7, "ask": "choose_research_topic", "channel": "email"}
+        self.enterContext(patch.object(transitions, "_assert_claim"))
+        recipients = self.enterContext(patch.object(transitions, "resolve_recipients", return_value=[user]))
+        lookup = self.enterContext(patch.object(discovery_handoff, "pending_discovery", return_value=run))
+        routes = self.enterContext(patch.object(NotificationChannel.objects, "filter"))
+        routes.return_value.exists.return_value = False
+        send = self.enterContext(patch.object(transport, "post_email"))
+        self.assertEqual(transitions._deliver(SimpleNamespace(), cfg, notice, now=timezone.now()), "skipped")
+        routes.assert_called_with(organization_id=4, user=user, channel_type="email", route_id__iexact=user.email,
+                                  consent_state="active", delivery_enabled=True, verified_at__isnull=False)
+        routes.return_value.exists.return_value = True
+        with patch("system_email.api._suppressed", return_value=True):
+            self.assertIsNone(transitions._current(cfg, notice, now=timezone.now()))
+        with patch("system_email.api._suppressed", return_value=False):
+            self.assertIs(transitions._current(cfg, notice, now=timezone.now()), user)
+            self.assertIsNone(transitions._current(cfg, {**notice, "channel": "dm"}, now=timezone.now()))
+            run.slack_user_id = "mlai_user:8"
+            self.assertIsNone(transitions._current(cfg, notice, now=timezone.now()))
+        lookup.return_value = None
+        self.assertIsNone(transitions._current(cfg, notice, now=timezone.now()))
+        recipients.return_value = []
+        lookup.reset_mock()
+        self.assertIsNone(transitions._current(cfg, notice, now=timezone.now()))
+        lookup.assert_not_called()
+        send.assert_not_called()
+
+
 class TransitionEmailRenderingTests(SimpleTestCase):
     def setUp(self):
         self.row = SimpleNamespace()

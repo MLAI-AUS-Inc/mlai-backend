@@ -90,7 +90,10 @@ def destination(organization, company_id, *, run_id=None, ask=None, item=None):
             return None
     except ValueError:
         return None
-    if ask == "review_draft" and run_id:
+    if ask == "choose_research_topic" and run_id:
+        return origin + "/my-startup/runs/" + quote(str(run_id), safe="") + "?" + urlencode(
+            {"company_id": str(company_id), "topic_selection": "1"})
+    elif ask == "review_draft" and run_id:
         path = "runs/" + quote(str(run_id), safe="") + "/draft"
     elif ask == "approve_join_request" or str(item or "").startswith("team:"):
         path = "team"
