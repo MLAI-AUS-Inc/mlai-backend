@@ -22,13 +22,9 @@ def _valid(pattern, value):
     return isinstance(value, str) and pattern.fullmatch(value) is not None
 
 
-# A basic check costs BASIC_BLOCK_POINTS for each started block of
-# BASIC_BLOCK_BATCHES source batches in its contract, so a larger repository
-# costs more. The scanner applies the same rule; no client price is accepted.
-# Set to about three times the measured model cost: production checks used
-# US$0.04-0.05 per source batch (about US$3 per block of 64), and a point is
-# A$1.2798 at US$0.697 per A$ (CYBERTEST_AUD_PER_POINT, CYBERTEST_USD_PER_AUD),
-# so 10 points is about US$8.90 per block.
+# Version 1 assigns these values to each started block of source batches.
+# Keep them stable for binding and delivery digests. The checkout service
+# computes the payable price separately and saves it on the receipt.
 BASIC_BLOCK_BATCHES = 64
 BASIC_BLOCK_POINTS = 10
 
