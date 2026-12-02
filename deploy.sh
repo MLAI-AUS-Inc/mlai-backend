@@ -455,6 +455,10 @@ close_deploy_ssh_master() {
     rm -rf "$deploy_ssh_control_dir"
 }
 
+# The operator also drains in-flight releases before starting a database move.
+# This durable host marker blocks queued and manual deployments before rsync.
+ssh "$DEPLOY_SSH_TARGET" 'test ! -e /etc/mlai/postgres/cutover-in-progress || { echo "Database cutover hold is active" >&2; exit 1; }'
+
 # 1. Sync files to the server
 echo "📦 Syncing files..."
 rsync -avz -e "ssh $DEPLOY_SSH_OPTIONS" --delete --exclude-from scripts/deploy-excludes.txt . "$DEPLOY_SSH_TARGET:$PROJECT_DIR"
@@ -876,6 +880,10 @@ ssh "$DEPLOY_SSH_TARGET" <<EOF | tee "$remote_deploy_log"
     set -euo pipefail
 
     verify_current_main_release_on_host() {
+        if [ -e /etc/mlai/postgres/cutover-in-progress ]; then
+            echo "Database cutover hold is active" >&2
+            return 1
+        fi
         local current_main_sha
         if ! current_main_sha=\$(git ls-remote https://github.com/MLAI-AUS-Inc/mlai-backend.git refs/heads/main | awk '{print \$1}'); then
             echo "❌ Cannot verify current main from the host; refusing to mutate runtime." >&2

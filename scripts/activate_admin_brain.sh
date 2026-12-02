@@ -13,6 +13,10 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$task_project_dir"
 compose=(docker compose)
 test -f .env
+if [[ -e /etc/mlai/postgres/cutover-in-progress ]]; then
+    echo "Database cutover hold is active" >&2
+    exit 1
+fi
 python3 "$script_dir/check_database_deployment.py" >/dev/null
 running_release="$("${compose[@]}" exec -T web python -c 'import os; print(os.environ.get("APP_RELEASE", ""))')"
 if [[ "$running_release" != "$expected_release" ]]; then

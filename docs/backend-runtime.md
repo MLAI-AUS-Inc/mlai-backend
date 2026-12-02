@@ -36,6 +36,8 @@ application writer.
 
 ## Backend PostgreSQL deployment modes
 
+Follow the [database cutover and recovery runbook](../ops/database-cutover/README.md) for the maintenance window.
+
 An existing production installation uses the local Compose service `db` and its
 `postgres_data` volume. App releases start a missing local database with
 `--no-recreate`. An external database deployment uses the same app images and
