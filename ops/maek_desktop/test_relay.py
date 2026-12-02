@@ -3,8 +3,8 @@ import subprocess
 import unittest
 from unittest.mock import Mock, patch
 
-from companion import Relay
-from room import Room
+from ops.maek_desktop.companion import Relay
+from ops.maek_desktop.room import Room
 
 
 class RelayTests(unittest.TestCase):
@@ -21,7 +21,7 @@ class RelayTests(unittest.TestCase):
             self.calls.append(req["op"])
             return {"poll": {"events": [{"id":"$owner","text":"Hello"}], "cursor":"c"},
                     "check": {"fresh":True}, "reply":{"event_id":"$reply"}, "notice":{"event_id":"$notice"}}[req["op"]]
-        self.rpc = patch("companion.room", side_effect=rpc).start()
+        self.rpc = patch("ops.maek_desktop.companion.room", side_effect=rpc).start()
         self.addCleanup(patch.stopall)
         self.worker.fetch()
 
@@ -47,7 +47,7 @@ class RelayTests(unittest.TestCase):
     def test_closed_tab_cannot_block_the_queue_after_the_deadline(self):
         self.worker.next()
         self.browser.read.side_effect = OSError("tab closed")
-        with patch("companion.time.time", return_value=10**12):
+        with patch("ops.maek_desktop.companion.time.time", return_value=10**12):
             self.worker.next()
         self.worker.next()
         self.browser.read.assert_not_called()

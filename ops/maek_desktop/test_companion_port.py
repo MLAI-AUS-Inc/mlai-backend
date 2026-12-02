@@ -8,14 +8,14 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from companion import CHROME_ORIGIN, Conversation
+from ops.maek_desktop.companion import CHROME_ORIGIN, Conversation
 
 
 class NativeHostTests(unittest.TestCase):
     def test_expiry_between_draft_and_submit_preserves_the_unsent_draft(self):
         browser = Conversation({"url": "https://chatgpt.com/dots/1234567890123456", "handle": "@pilot"})
         browser.command = Mock()
-        with patch("companion.room", return_value={"fresh": False}):
+        with patch("ops.maek_desktop.companion.room", return_value={"fresh": False}):
             browser.send("test", "$request")
         browser.command.assert_called_once_with("draft", prompt="test")
 
