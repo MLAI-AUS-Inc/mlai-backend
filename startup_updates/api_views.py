@@ -4564,12 +4564,42 @@ class StartupUpdateOpenRunsView(APIView):
             after = max(0, int(request.query_params.get("after_id", 0)))
         except (TypeError, ValueError):
             return Response({"detail": "Invalid recovery cursor."}, status=400)
-        rows = list(ContentFactoryRun.objects.filter(workflow=STARTUP_UPDATE_WORKFLOW, id__gt=after)
-            .filter(Q(status__in=list(OPEN_RUN_STATUSES)) | Q(status="failed", resume_available=True))
-            .order_by("id")[:limit+1])
+        rows = ContentFactoryRun.objects.filter(workflow=STARTUP_UPDATE_WORKFLOW, id__gt=after).order_by("id")
+        if request.query_params.get("view") == "heartbeat":
+            return self._heartbeat_page(rows, min(limit, 50))
+
+        rows = list(rows.filter(
+            Q(status__in=list(OPEN_RUN_STATUSES)) | Q(status="failed", resume_available=True),
+        )[:limit + 1])
         runs = rows[:limit]
         return Response({"count": len(runs), "runs": [_serialize_open_run(run) for run in runs],
-            "next_cursor": runs[-1].pk if len(rows)>limit else None})
+            "next_cursor": runs[-1].pk if len(rows) > limit else None})
+
+    @staticmethod
+    def _heartbeat_page(rows, limit):
+        from django.db.models.fields.json import KeyTextTransform, KeyTransform
+        from django.db.models.functions import Substr
+
+        # Extract just the recovery deadlines in SQL. A stale-run scan should
+        # never deserialize or return the entire evidence-bearing result.
+        rows = list(rows.filter(status__in=["running", "queued"]).values(
+            "id", "run_id", "workflow", "status", "current_step", "updated_at",
+            heartbeat_at=Substr(KeyTextTransform("last_heartbeat_at", KeyTransform("_valley_meta", "result")), 1, 64),
+            retry_at=Substr(KeyTextTransform("preflight_retry_at", "result"), 1, 64),
+        )[:limit + 1])
+        runs = []
+        for row in rows[:limit]:
+            run = {key: row[key] for key in ("run_id", "workflow", "status", "current_step", "updated_at")}
+            run["result"] = {
+                "_valley_meta": {"last_heartbeat_at": row["heartbeat_at"]},
+                "preflight_retry_at": row["retry_at"],
+            }
+            runs.append(run)
+        return Response({
+            "count": len(runs),
+            "runs": runs,
+            "next_cursor": rows[limit - 1]["id"] if len(rows) > limit else None,
+        })
 
 
 class MonthlyDispatchTargetsView(APIView):
