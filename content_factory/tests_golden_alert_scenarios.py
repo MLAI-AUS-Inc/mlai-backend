@@ -466,7 +466,7 @@ class GoldenScenarioTests(GoldenFixture):
         (setup,) = [text for text in texts if text.startswith("Founder stuck:")]
         self.assertIn("Step: Website setup.", setup)
         self.assertIn("Reason: DIRECTORY_DEPENDENCY_VALIDATION_FAILED: ", setup)
-        self.assertIn("Attempts 230.", setup)
+        self.assertIn("Worker claims 230.", setup)
         # The capped stop is recorded beside the original code, never over it (B2).
         for run in ContentFactoryRun.objects.filter(workflow="article_system_setup"):
             self.assertNotIn(run.result["error_code"], alerts.SELF_HEAL_STOP_CODES)

@@ -6478,7 +6478,7 @@ class ContentFactoryCallbackView(APIView):
                         f"{error_message}\n\n"
                         f"If this keeps happening, please contact support."
                     )
-                elif workflow in {'scaffold', 'article_system_setup'}:
+                elif workflow in {'scaffold', 'article_system_setup'} or error_code == "sandbox_session_expired":
                     action = _setup_review_action(run_id or job_id)
                     message = (
                         f"❌ Articles directory setup paused for {domain}\n\n"

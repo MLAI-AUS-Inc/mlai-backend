@@ -610,8 +610,9 @@ def stuck_alert_text(receipt, context) -> str:
         parts.append(f"Waiting on the retired ask {alerts._safe(details['action'])}.")
     if details.get("live_check"):
         parts.append(f"Live check: {alerts._safe(details['live_check'])}.")
-    if details.get("attempts"):
-        parts.append(f"Attempts {details['attempts']}.")
+    if details.get("attempts") is not None:
+        counter = "Worker claims" if details.get("step") in POLLING_OPERATION_ACTIONS else "Attempts"
+        parts.append(f"{counter} {details['attempts']}.")
     if details.get("run_id"):
         parts.append(f"Run {alerts._safe(details['run_id'])}.")
     if details.get("website_operation_id"):

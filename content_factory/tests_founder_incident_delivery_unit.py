@@ -5,7 +5,7 @@ from unittest.mock import patch
 from django.test import SimpleTestCase, override_settings
 
 from content_factory import founder_journey_alerts as alerts, staff_alert_rules
-from content_factory.service_views import ContentFactoryCallbackView
+from content_factory.service_views import ContentFactoryCallbackView, _sync_article_system_setup_callback_to_run
 
 
 class FounderIncidentDeliveryTests(SimpleTestCase):
@@ -92,3 +92,38 @@ class SetupCallbackNoticeTests(SimpleTestCase):
         result = ContentFactoryCallbackView()._dispatch_callback_event(data, event_type=event, job_id="setup-run")
         self.assertEqual(result.data["status"], "received")
         sync.assert_called_once_with(data=data, event_type=event)
+
+    @patch("content_factory.service_views.bind_dispatch_token_run")
+    @patch("content_factory.service_views._update_pending_article_system_setup_for_domain")
+    @patch("content_factory.service_views.ContentFactoryRun.objects")
+    def test_pr_failure_preserves_the_approved_preview_and_ignores_late_failure_after_success(
+        self, runs, update_pending, _bind
+    ):
+        run = SimpleNamespace(
+            workflow="article_system_setup", domain="example.test", github_repo="team/site",
+            result={"preview_url": "https://preview.example/articles",
+                    "article_system_setup": {"branch_name": "review/approved"}},
+            status="approval_required", last_event_emitted_at=None, current_step="await_review",
+            slack_user_id="", artifact_root="", step_order=[], acceptance_summary={},
+            verification_summary={}, run_request={}, resume_available=True,
+        )
+        runs.filter.return_value.first.return_value = run
+        runs.update_or_create.return_value = (run, False)
+        data = {"run_id": "setup-run", "provider_status": 422, "error": "untrusted provider output"}
+        event = "article_system_setup_pr_create_failed"
+        _sync_article_system_setup_callback_to_run(data=data, event_type=event)
+        saved = runs.update_or_create.call_args.kwargs["defaults"]
+        self.assertEqual(saved["status"], "blocked")
+        self.assertEqual(saved["approval_state"], "approved")
+        self.assertEqual(saved["current_step"], "create_pull_request")
+        self.assertFalse(saved["resume_available"])
+        self.assertEqual(saved["result"]["preview_url"], "https://preview.example/articles")
+        self.assertEqual(saved["result"]["pr_creation_failure"]["provider_status"], 422)
+        self.assertEqual(saved["result"]["pr_creation_failure"]["branch_name"], "review/approved")
+        self.assertNotIn("untrusted provider output", str(saved))
+        self.assertEqual(update_pending.call_args.kwargs["status"], "setup_pr_create_failed")
+
+        run.status = "completed"
+        run.result["pr_url"] = "https://github.com/team/site/pull/23"
+        _sync_article_system_setup_callback_to_run(data=data, event_type=event)
+        self.assertEqual(runs.update_or_create.call_count, 1)
