@@ -4576,9 +4576,9 @@ class StartupUpdateOpenRunsView(APIView):
         except (TypeError, ValueError):
             return Response({"detail": "Invalid recovery cursor."}, status=400)
         # Held runs wait behind another month and are released by the backend,
-        # never by Valley's recovery.
+        # never by Valley's recovery. The marker is removed on release.
         rows = (ContentFactoryRun.objects.filter(workflow=STARTUP_UPDATE_WORKFLOW, id__gt=after)
-                .exclude(run_request__pulse_queue__held=True).order_by("id"))
+                .exclude(run_request__has_key="pulse_queue").order_by("id"))
         if request.query_params.get("view") == "heartbeat":
             return self._heartbeat_page(rows, min(limit, 50))
 
