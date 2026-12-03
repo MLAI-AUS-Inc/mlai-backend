@@ -1156,6 +1156,11 @@ class MonthlyEvidenceFragment(models.Model):
             fields=("snapshot", "section", "ordinal", "offset"), name="monthly_evidence_fragment_pos",
         )]
 
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValueError("Frozen evidence fragments are immutable.")
+        return super().save(*args, **kwargs)
+
 
 class MonthlyUpdateRevision(models.Model):
     draft = models.ForeignKey(MonthlyUpdateDraft, on_delete=models.CASCADE, related_name="revisions")

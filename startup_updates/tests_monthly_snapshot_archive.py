@@ -27,6 +27,9 @@ class MonthlySnapshotArchiveTests(TestCase):
         self.assertEqual(snapshot.payload["source_evidence"], {})
         self.assertEqual(archive.logical_hash(snapshot), digest)
         self.assertEqual(archive.logical_payload(snapshot), {**expected, "hash": digest})
+        original_part = snapshot.evidence_fragments.first()
+        with self.assertRaises(ValueError):
+            original_part.save()
         changed = {**self.header, "amended_at": "later"}
         amended = archive.freeze(self.org, self.month, changed, base_snapshot=snapshot)
         self.assertEqual(archive.logical_hash(amended), content_hash({**expected, "amended_at": "later"}))
