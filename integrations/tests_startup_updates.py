@@ -1476,8 +1476,36 @@ class StartupUpdateSlackBackfillViewTest(StartupUpdateApiTestCase):
             receipts=iter(()), events=iter([{"id": orphan_event.pk + 1000, "summary":"Other source"}]))
         self.assertEqual(private.payload["events"], [])
 
+        from startup_updates.models import SourceExtractionReceipt
+        def frozen_timeline(name, number):
+            worker = ContentFactoryRun.objects.create(organization=self.organization, domain=self.organization.domain,
+                run_id=name, workflow="startup_monthly_update", status="running",
+                run_request={"organization_id":self.organization.pk,"input_sources":["manual_documents"]},
+                result={"_pulse_execution":{"token":4}})
+            SourceExtractionReceipt.objects.create(organization=self.organization, run=worker,
+                provider="pulse_timeline_v1", source_id=f"{name}:2026-03-01:events", fingerprint="0",
+                output={"id":number, "title":"Frozen timeline fact"}, extraction_version="timeline-v1")
+            return worker
+        derived = frozen_timeline("derived-only", orphan_event.pk)
+        other = frozen_timeline("other-only", orphan_event.pk + 1000)
+        pinned = frozen_timeline("pinned-only", orphan_event.pk + 1000)
+        pinned.run_request["evidence_snapshots"] = {"2026-03-01": {"snapshot_id": private.pk}}
+        pinned.save(update_fields=["run_request"])
+
         revoke_user_grant(self.user)
 
+        derived.refresh_from_db()
+        other.refresh_from_db()
+        self.assertEqual(derived.status, ContentFactoryRunStatus.RUNNING)
+        self.assertEqual(derived.result["_pulse_execution"]["token"],5)
+        self.assertFalse(derived.source_extraction_receipts.exists())
+        self.assertEqual(other.status, ContentFactoryRunStatus.RUNNING)
+        self.assertTrue(other.source_extraction_receipts.exists())
+        pinned.refresh_from_db()
+        self.assertEqual(pinned.status, ContentFactoryRunStatus.BLOCKED)
+        self.assertFalse(pinned.resume_available)
+        self.assertEqual(pinned.result["_pulse_execution"]["token"], 5)
+        self.assertFalse(pinned.source_extraction_receipts.exists())
         self.assertFalse(MonthlyEvidenceSnapshot.objects.filter(pk=private.pk).exists())
         self.assertFalse(MonthlyEvidenceFragment.objects.filter(snapshot_id=private.pk).exists())
         self.assertTrue(MonthlyEvidenceSnapshot.objects.filter(pk=unaffected.pk).exists())

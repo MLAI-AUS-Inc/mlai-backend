@@ -5031,11 +5031,20 @@ def clear_slack_connection_startup_lineage_locked(
         if not result_has_lineage:
             scoped_receipts = run.source_extraction_receipts.all()
             if not receipt_rows.enabled(run):
-                scoped_receipts = scoped_receipts.filter(provider__in=("pulse_work_unit_v1", "pulse_curation_v1", "pulse_snapshot_queue_v1"))
+                scoped_receipts = scoped_receipts.filter(provider__in=("pulse_work_unit_v1", "pulse_curation_v1", "pulse_snapshot_queue_v1", "pulse_timeline_v1"))
             # Raw receipts used to be inside result and participated in the same
             # provenance check. Inspect them individually during source erasure.
-            result_has_lineage = any(_payload_references_slack_lineage(payload, **lineage)
-                for payload in scoped_receipts.values_list("output", flat=True).iterator(chunk_size=1))
+            for provider, source_id, payload in scoped_receipts.values_list("provider", "source_id", "output").iterator(chunk_size=1):
+                if provider == "pulse_timeline_v1" and isinstance(payload, dict):
+                    key = str(payload.get("id"))
+                    if ((source_id.endswith(":events") and key in event_id_values)
+                        or (source_id.endswith(":metrics") and key in metric_id_values)):
+                        result_has_lineage = True
+                        break
+                if _payload_references_slack_lineage(payload, **lineage):
+                    result_has_lineage = True
+                    break
+        changed_fields = ["result", "updated_at"]
         if result_has_lineage:
             run.source_extraction_receipts.all().delete()
             operational_meta = result_payload.get(VALLEY_META_KEY)
@@ -5044,9 +5053,20 @@ def clear_slack_connection_startup_lineage_locked(
                 if isinstance(operational_meta, dict)
                 else {}
             )
+            previous = (result_payload.get("_pulse_execution") or {}).get("token")
+            if previous is not None and run.workflow == STARTUP_UPDATE_WORKFLOW and run.status in (
+                    ContentFactoryRunStatus.RUNNING, ContentFactoryRunStatus.QUEUED):
+                # The existing non-Slack run can keep working from clean
+                # sources, but its old worker may still hold erased facts.
+                run.result["_pulse_execution"] = {"token": int(previous) + 1}
+                if used_revoked_snapshot:
+                    run.status = ContentFactoryRunStatus.BLOCKED
+                    run.resume_available = False
+                    run.error = "An input was disconnected. Start a new update using the remaining sources."
+                    changed_fields.extend(("status", "resume_available", "error"))
         if backups != original_backups or result_has_lineage:
             set_startup_update_run_cancel_backups(run, backups)
-            run.save(update_fields=("result", "updated_at"))
+            run.save(update_fields=changed_fields)
 
     # SET_NULL outputs have no run whose backup can be safely restored. Their
     # exact source provenance is enough to erase them directly.
