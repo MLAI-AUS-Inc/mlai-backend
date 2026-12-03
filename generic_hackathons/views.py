@@ -959,9 +959,9 @@ class GenericHackathonStaffPitchRoomsView(APIView):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
             location = str(row.get('location') or '').strip().lower()
-            if location not in ('', 'sydney', 'melbourne', 'virtual'):
+            if location not in ('sydney', 'melbourne', 'virtual'):
                 return Response(
-                    {'error': f'Room {index} location must be Sydney, Melbourne, Virtual or blank.'},
+                    {'error': f'Choose Sydney, Melbourne or Virtual for room {index}.'},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
             room_id = row.get('id')

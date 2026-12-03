@@ -21,28 +21,27 @@ def team_location(member_locations):
 def build_schedule(teams, rooms, start_at, minutes, rng=None, location_of_team=None, location_of_room=None):
     """Shuffle teams and deal each into the least-busy room for its location.
 
-    A room tagged with a location only takes that location's teams. Untagged
-    rooms take any team whose location has no tagged room. Rooms run in
-    parallel, so a room's k-th team starts at start_at + k * minutes.
-    Returns (team, room, pitch_at, order) for every team.
+    Without location functions every room takes every team. With them, a
+    team only goes to rooms for its own location; a location with teams but
+    no room is an error. Rooms run in parallel, so a room's k-th team starts
+    at start_at + k * minutes. Returns (team, room, pitch_at, order).
     """
     if not rooms:
         raise ValueError("Add at least one room first.")
     location_of_team = location_of_team or (lambda team: None)
-    location_of_room = location_of_room or (lambda room: '')
+    location_of_room = location_of_room or (lambda room: None)
     shuffled = list(teams)
     (rng or secrets.SystemRandom()).shuffle(shuffled)
 
-    untagged = [room for room in rooms if not location_of_room(room)]
     pools = {}
     for team in shuffled:
         location = location_of_team(team)
         if location not in pools:
-            tagged = [room for room in rooms if location and location_of_room(room) == location]
-            pools[location] = tagged or untagged
-            if not pools[location]:
-                label = LOCATION_LABELS.get(location, location or 'these')
-                raise ValueError(f"There's no room for {label} teams. Tag a room {label}, or leave one untagged.")
+            pools[location] = [room for room in rooms if location_of_room(room) == location]
+    missing = sorted(LOCATION_LABELS.get(location, location or 'some') for location, pool in pools.items() if not pool)
+    if missing:
+        names = " and ".join(missing)
+        raise ValueError(f"There's no room for {names} teams yet. Add a room for each, then shuffle again.")
 
     load = {id(room): 0 for room in rooms}
     position = {id(room): index for index, room in enumerate(rooms)}

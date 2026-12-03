@@ -50,7 +50,7 @@ class BuildScheduleTests(SimpleTestCase):
 
     def test_teams_only_go_to_rooms_for_their_location(self):
         teams = [("syd", i) for i in range(5)] + [("mel", i) for i in range(2)] + [("vir", i) for i in range(3)]
-        rooms = [("S1", "sydney"), ("S2", "sydney"), ("M1", "melbourne"), ("ANY", "")]
+        rooms = [("S1", "sydney"), ("S2", "sydney"), ("M1", "melbourne"), ("V1", "virtual")]
         where = {"syd": "sydney", "mel": "melbourne", "vir": "virtual"}
         schedule = build_schedule(
             teams, rooms, START, 10, rng=random.Random(3),
@@ -59,16 +59,15 @@ class BuildScheduleTests(SimpleTestCase):
         placed = {team: room[0] for team, room, *_ in schedule}
         self.assertTrue(all(placed[t] in ("S1", "S2") for t in teams if t[0] == "syd"))
         self.assertTrue(all(placed[t] == "M1" for t in teams if t[0] == "mel"))
-        # Virtual has no tagged room, so it uses the untagged one.
-        self.assertTrue(all(placed[t] == "ANY" for t in teams if t[0] == "vir"))
+        self.assertTrue(all(placed[t] == "V1" for t in teams if t[0] == "vir"))
         self.assertEqual(Counter(placed[t] for t in teams if t[0] == "syd"), {"S1": 3, "S2": 2})
-        self.assertEqual(sorted(order for _, room, _, order in schedule if room[0] == "ANY"), [1, 2, 3])
+        self.assertEqual(sorted(order for _, room, _, order in schedule if room[0] == "V1"), [1, 2, 3])
         self.assertEqual(
-            max(at for _, room, at, _ in schedule if room[0] == "ANY"), START + datetime.timedelta(minutes=20),
+            max(at for _, room, at, _ in schedule if room[0] == "V1"), START + datetime.timedelta(minutes=20),
         )
 
     def test_location_without_a_room_is_an_error(self):
-        with self.assertRaisesRegex(ValueError, "no room for Melbourne"):
+        with self.assertRaisesRegex(ValueError, "no room for Melbourne teams"):
             build_schedule(
                 ["t"], [("S1", "sydney")], START, 10,
                 location_of_team=lambda team: "melbourne", location_of_room=lambda room: room[1],
@@ -99,8 +98,8 @@ class KindnessPitchApiTests(TestCase):
         return self.client.put(
             f"{BASE}/staff/pitches/rooms/",
             {"rooms": rooms or [
-                {"name": "Room 1", "url": "https://zoom.us/j/111"},
-                {"name": "Room 2", "url": "https://zoom.us/j/222"},
+                {"name": "Room 1", "url": "https://zoom.us/j/111", "location": "virtual"},
+                {"name": "Room 2", "url": "https://zoom.us/j/222", "location": "virtual"},
             ]},
             format="json",
         )
@@ -181,10 +180,11 @@ class KindnessPitchApiTests(TestCase):
 
     def test_rooms_need_names_and_https_links(self):
         for rooms in [
-            [{"name": "Room 1", "url": "http://zoom.us/j/1"}],
-            [{"name": "", "url": "https://zoom.us/j/1"}],
-            [{"name": "Room 1", "url": "javascript:alert(1)"}],
-            [{"name": f"R{i}", "url": "https://zoom.us/j/1"} for i in range(13)],
+            [{"name": "Room 1", "url": "http://zoom.us/j/1", "location": "virtual"}],
+            [{"name": "", "url": "https://zoom.us/j/1", "location": "virtual"}],
+            [{"name": "Room 1", "url": "javascript:alert(1)", "location": "virtual"}],
+            [{"name": f"R{i}", "url": "https://zoom.us/j/1", "location": "virtual"} for i in range(13)],
+            [{"name": "Room 1", "url": "https://zoom.us/j/1"}],
         ]:
             self.assertEqual(self.save_rooms(rooms).status_code, 400)
         self.as_staff()
@@ -195,7 +195,7 @@ class KindnessPitchApiTests(TestCase):
         rooms = self.save_rooms().data["rooms"]
         self.shuffle()
         keep = rooms[0]
-        response = self.save_rooms([{"id": keep["id"], "name": "Main room", "url": keep["url"]}])
+        response = self.save_rooms([{"id": keep["id"], "name": "Main room", "url": keep["url"], "location": "virtual"}])
         self.assertEqual([r["name"] for r in response.data["rooms"]], ["Main room"])
         rooms_now = Counter(t["pitch"]["room_name"] if t["pitch"] else None for t in response.data["teams"])
         self.assertEqual(rooms_now, {"Main room": 3, None: 2})
@@ -234,7 +234,7 @@ class KindnessPitchApiTests(TestCase):
         self.client.force_authenticate(self.alice)
         for method, path, body in [
             ("get", "staff/pitches/", None),
-            ("put", "staff/pitches/rooms/", {"rooms": [{"name": "R", "url": "https://zoom.us/j/1"}]}),
+            ("put", "staff/pitches/rooms/", {"rooms": [{"name": "R", "url": "https://zoom.us/j/1", "location": "virtual"}]}),
             ("post", "staff/pitches/schedule/", {"start_at": "2026-12-05T13:00:00+11:00", "minutes_per_team": 5}),
             ("post", "staff/pitches/publish/", {"published": True}),
             ("patch", f"staff/pitches/teams/{self.teams[0].pk}/", {"room_id": None}),
@@ -289,7 +289,7 @@ class KindnessPitchApiTests(TestCase):
         self.publish_state = None
         response = self.shuffle()
         self.assertEqual(response.status_code, 400)
-        self.assertIn("Melbourne", response.data["error"])
+        self.assertIn("Melbourne and Virtual", response.data["error"])
         self.assertFalse(GenericHackathonTeam.objects.filter(pitch_room__isnull=False).exists())
 
     def test_room_location_must_be_known(self):
