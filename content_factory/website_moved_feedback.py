@@ -13,7 +13,7 @@ from . import website_setup_preview as visual, website_unapplied_feedback as fee
 from .activation import mapping
 from .models import VibeMarketingComponentComment as Comment
 from .run_review_source import verify_review_ref
-from .website_abandoned_update import _changed, _require_owner, _unavailable
+from .website_abandoned_update import _changed, require_feedback_reviewer, _unavailable
 from .website_connections import authority_guard, contract_for, observed_source_sha, verify_repository_head
 from .website_feedback_listing import listing_paths, unchanged_listing
 from .website_hosted_build import current_setup_scan_source
@@ -218,7 +218,7 @@ def _carry(run, site, user, offer, source, identity, note, route, proof):
     with authority_guard(
         {**contract_for(site), "configuration_revision": offer["configurationRevision"]}, action="read"
     ) as current:
-        _require_owner(user, current)
+        require_feedback_reviewer(user, current)
         parent = ContentFactoryRun.objects.select_for_update().get(pk=run.pk)
         target = ContentFactoryRun.objects.select_for_update().get(pk=fresh.pk)
         if observed_source_sha(current) != head:
@@ -333,7 +333,7 @@ def handle(run, site, context, request, *, submit):
             )
             handler = VibeMarketingArticleSystemSetupView()
         with authority_guard(data, action="read") as current:
-            _require_owner(request.user, current)
+            require_feedback_reviewer(request.user, current)
             if (
                 current.configuration_version != offer["configurationRevision"]
                 or observed_source_sha(current) != head

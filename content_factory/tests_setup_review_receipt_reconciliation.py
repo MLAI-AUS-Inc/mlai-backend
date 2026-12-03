@@ -171,6 +171,31 @@ class AbandonedSetupUpdateTests(SimpleTestCase):
         self.assertEqual(self.view.post(self.request, self.run.run_id).data, {"recovery": None, "status": "cleared"})
         self.assertEqual(recover.call_args.kwargs["submitted"], offer)
 
+    def test_active_shared_member_can_recover_terminal_feedback_in_the_bound_startup(self):
+        from . import website_unapplied_feedback as feedback
+
+        m = self.module
+        self.user.pk = self.site.authorized_by_id + 1
+        self.run.result = {"component_feedback_latest_batch": {"revisionRunId": "failed-child"}}
+        self.mock(m, "_resolve_run", return_value=(SimpleNamespace(organization=self.site.organization), self.run, None))
+        self.mock(m.visual, "bound_site", return_value=(self.site, {}))
+        workspace = object()
+        shared = self.mock(m.membership, "shared_workspace", return_value=workspace)
+        member = self.mock(m.membership, "has_membership", return_value=True)
+        offer = {**self.candidate.public(), "kind": feedback.KIND}
+        recover = self.mock(feedback, "recover", side_effect=[offer, None])
+        self.assertEqual(self.view.get(self.request, self.run.run_id).data["recovery"], offer)
+        self.request.data = offer
+        self.assertEqual(self.view.post(self.request, self.run.run_id).data["status"], "cleared")
+        shared.assert_called_with(self.site.organization)
+        member.assert_called_with(self.user, workspace)
+        for active, current_workspace, admitted in ((True, workspace, False), (False, workspace, True), (True, None, True)):
+            with self.subTest(active=active, workspace=current_workspace, admitted=admitted):
+                self.user.is_active, shared.return_value, member.return_value = active, current_workspace, admitted
+                self.assertEqual(self.view.get(self.request, self.run.run_id).status_code, 403)
+                self.assertEqual(self.view.post(self.request, self.run.run_id).status_code, 403)
+        self.assertEqual(recover.call_count, 2)
+
     def test_batch_status_recognizes_only_an_exact_historically_misclassified_setup_child(self):
         from django.db.models import Q
         from . import article_review_feedback as feedback, vibe_marketing_views as views
@@ -213,7 +238,7 @@ class AbandonedSetupUpdateTests(SimpleTestCase):
         remote_proof = self.mock(feedback, "_proof", return_value=proof)
         self.mock(feedback, "contract_for", return_value={})
         self.mock(feedback, "authority_guard", return_value=nullcontext(self.site))
-        self.mock(self.module, "_require_owner")
+        self.mock(self.module, "require_feedback_reviewer")
         manager = self.mock(feedback.ContentFactoryRun, "objects")
         manager.select_for_update.return_value.get.return_value = self.run
         comment = Mock(status="submitted", body="remove this component", context={"previous": "value"}, pk=outcome["commentId"])
