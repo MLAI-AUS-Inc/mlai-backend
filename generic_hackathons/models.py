@@ -142,6 +142,84 @@ class GenericHackathonPitchRoom(models.Model):
         return f"{self.name} ({self.hackathon.slug})"
 
 
+class GenericHackathonJudgingCriterion(models.Model):
+    """Something judges score each pitch on, from 0 to 5, weighted to `points`. Organisers edit these."""
+
+    hackathon = models.ForeignKey(
+        'core.Hackathon',
+        on_delete=models.CASCADE,
+        related_name='generic_judging_criteria',
+    )
+    label = models.CharField(max_length=80)
+    help = models.CharField(max_length=300, blank=True, help_text="What judges look for.")
+    points = models.PositiveSmallIntegerField(default=10, help_text="Maximum points after weighting.")
+    order = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ['order', 'id']
+
+    def __str__(self):
+        return f"{self.label} ({self.hackathon.slug})"
+
+
+class GenericHackathonJudge(models.Model):
+    """Someone organisers made a judge. They score the teams pitching in their rooms."""
+
+    hackathon = models.ForeignKey(
+        'core.Hackathon',
+        on_delete=models.CASCADE,
+        related_name='generic_judges',
+    )
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='generic_hackathon_judge_roles',
+    )
+    rooms = models.ManyToManyField(
+        GenericHackathonPitchRoom,
+        blank=True,
+        related_name='judges',
+        help_text="The pitch rooms this judge scores.",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['hackathon', 'user'], name='generic_judge_unique_per_hackathon'),
+        ]
+
+    def __str__(self):
+        return f"{self.user} judging {self.hackathon.slug}"
+
+
+class GenericHackathonScore(models.Model):
+    """One judge's scores for one team's pitch."""
+
+    team = models.ForeignKey(
+        GenericHackathonTeam,
+        on_delete=models.CASCADE,
+        related_name='judge_scores',
+    )
+    judge = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='generic_hackathon_scores',
+    )
+    scores = models.JSONField(default=dict, help_text="Criterion id (as text) to a whole number from 0 to 5.")
+    recused = models.BooleanField(default=False, help_text="The judge has a conflict and did not score this team.")
+    comment = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['team', 'judge'], name='generic_score_one_per_judge_and_team'),
+        ]
+
+    def __str__(self):
+        return f"{self.judge} scored {self.team}"
+
+
 class GenericHackathonParticipant(models.Model):
     """Per-person event details, such as where they're taking part from."""
 

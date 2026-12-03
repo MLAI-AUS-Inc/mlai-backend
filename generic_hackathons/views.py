@@ -21,9 +21,12 @@ from core.slack_users import (
 from .models import (
     GenericHackathonAnnouncement,
     GenericHackathonJoinRequest,
+    GenericHackathonJudge,
+    GenericHackathonJudgingCriterion,
     GenericHackathonParticipant,
     GenericHackathonPitchRoom,
     GenericHackathonResource,
+    GenericHackathonScore,
     GenericHackathonSubmission,
     GenericHackathonTeam,
     normalise_join_code,
@@ -670,13 +673,16 @@ class GenericHackathonParticipantView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     @staticmethod
-    def _payload(participant):
-        return {'location': participant.location if participant else None}
+    def _payload(participant, hackathon=None, user=None):
+        payload = {'location': participant.location if participant else None}
+        if hackathon is not None and user is not None:
+            payload['is_judge'] = GenericHackathonJudge.objects.filter(hackathon=hackathon, user=user).exists()
+        return payload
 
     def get(self, request, slug):
         hackathon = _get_hackathon(slug)
         participant = GenericHackathonParticipant.objects.filter(hackathon=hackathon, user=request.user).first()
-        return Response(self._payload(participant), status=status.HTTP_200_OK)
+        return Response(self._payload(participant, hackathon, request.user), status=status.HTTP_200_OK)
 
     def put(self, request, slug):
         hackathon = _get_hackathon(slug)
@@ -692,7 +698,7 @@ class GenericHackathonParticipantView(APIView):
             user=request.user,
             defaults={'location': location},
         )
-        return Response(self._payload(participant), status=status.HTTP_200_OK)
+        return Response(self._payload(participant, hackathon, request.user), status=status.HTTP_200_OK)
 
 
 class GenericHackathonStaffTeamsView(APIView):
@@ -1311,3 +1317,355 @@ class GenericHackathonStaffAnnouncementView(APIView):
         announcement = get_object_or_404(GenericHackathonAnnouncement, hackathon=hackathon, pk=announcement_pk)
         announcement.delete()
         return Response({'deleted': True}, status=status.HTTP_200_OK)
+
+
+# --- Judging -------------------------------------------------------------------------------------
+
+
+def _person_name(user):
+    return user.full_name or user.email
+
+
+def _find_user(data):
+    from django.contrib.auth import get_user_model
+
+    User = get_user_model()
+    user_id = data.get('user_id')
+    email = str(data.get('email') or '').strip()
+    if user_id:
+        return User.objects.filter(pk=user_id).first()
+    if email:
+        return User.objects.filter(email__iexact=email).first()
+    return None
+
+
+def _criteria(hackathon):
+    """The event's judging criteria, starting it off with the defaults the first time."""
+    from .judging import DEFAULT_CRITERIA
+
+    criteria = list(GenericHackathonJudgingCriterion.objects.filter(hackathon=hackathon))
+    if criteria:
+        return criteria
+    with transaction.atomic():
+        Hackathon.objects.select_for_update().filter(pk=hackathon.pk).first()
+        criteria = list(GenericHackathonJudgingCriterion.objects.filter(hackathon=hackathon))
+        if not criteria:
+            GenericHackathonJudgingCriterion.objects.bulk_create([
+                GenericHackathonJudgingCriterion(
+                    hackathon=hackathon, label=label, help=help_text, points=points, order=order,
+                )
+                for order, (label, help_text, points) in enumerate(DEFAULT_CRITERIA)
+            ])
+            criteria = list(GenericHackathonJudgingCriterion.objects.filter(hackathon=hackathon))
+    return criteria
+
+
+def _judge_payload(judge):
+    return {
+        'user_id': judge.user_id,
+        'full_name': _person_name(judge.user),
+        'email': judge.user.email,
+        'room_ids': sorted(room.id for room in judge.rooms.all()),
+    }
+
+
+class GenericHackathonJudgeView(APIView):
+    """A judge's rooms, the teams pitching in them and the judge's own scores so far."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request, slug):
+        from .judging import criteria_payload, is_complete, max_total
+
+        hackathon = _get_hackathon(slug)
+        criteria = _criteria(hackathon)
+        judge = (
+            GenericHackathonJudge.objects
+            .filter(hackathon=hackathon, user=request.user)
+            .prefetch_related('rooms')
+            .first()
+        )
+        if judge is None:
+            return _no_store(Response({'error': 'You are not a judge for this event.'}, status=status.HTTP_403_FORBIDDEN))
+        rooms = list(judge.rooms.all())
+        teams = (
+            GenericHackathonTeam.objects
+            .filter(pitch_room__in=rooms)
+            .prefetch_related('members')
+            .order_by('pitch_at', 'pitch_order', 'team_name')
+        )
+        mine = {
+            score.team_id: score
+            for score in GenericHackathonScore.objects.filter(judge=request.user, team__hackathon=hackathon)
+        }
+        by_room = {room.id: [] for room in rooms}
+        for team in teams:
+            score = mine.get(team.id)
+            by_room[team.pitch_room_id].append({
+                'id': team.id,
+                'team_name': team.team_name,
+                'pitch_at': team.pitch_at,
+                'order': team.pitch_order,
+                'members': [
+                    _person_name(m)
+                    for m in sorted(team.members.all(), key=lambda m: (m.id != team.leader_id, m.id))
+                ],
+                'score': (
+                    {
+                        'scores': score.scores,
+                        'recused': score.recused,
+                        'comment': score.comment,
+                        'updated_at': score.updated_at,
+                        'complete': score.recused or is_complete(score.scores, criteria),
+                    }
+                    if score else None
+                ),
+            })
+        return _no_store(Response(
+            {
+                'criteria': criteria_payload(criteria),
+                'max_total': max_total(criteria),
+                'published': hackathon.pitch_schedule_published,
+                'minutes': hackathon.pitch_minutes,
+                'rooms': [
+                    {'id': room.id, 'name': room.name, 'url': room.url, 'location': room.location, 'teams': by_room[room.id]}
+                    for room in rooms
+                ],
+            },
+            status=status.HTTP_200_OK,
+        ))
+
+
+class GenericHackathonJudgeScoreView(APIView):
+    """A judge saves (or changes) their scores for a team pitching in one of their rooms."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def put(self, request, slug, team_pk):
+        from .judging import MAX_COMMENT, clean_scores
+
+        hackathon = _get_hackathon(slug)
+        judge = GenericHackathonJudge.objects.filter(hackathon=hackathon, user=request.user).first()
+        if judge is None:
+            return Response({'error': 'You are not a judge for this event.'}, status=status.HTTP_403_FORBIDDEN)
+        team = GenericHackathonTeam.objects.filter(
+            hackathon=hackathon, pk=team_pk, pitch_room__in=judge.rooms.all(),
+        ).first()
+        if team is None:
+            return Response({'error': 'That team is not pitching in one of your rooms.'}, status=status.HTTP_404_NOT_FOUND)
+        recused = request.data.get('recused') is True
+        if recused:
+            scores = {}
+        else:
+            scores, error = clean_scores(request.data.get('scores'), _criteria(hackathon))
+            if error:
+                return Response({'error': error}, status=status.HTTP_400_BAD_REQUEST)
+        comment = str(request.data.get('comment') or '').strip()
+        if len(comment) > MAX_COMMENT:
+            return Response({'error': f'Keep the comment under {MAX_COMMENT} characters.'}, status=status.HTTP_400_BAD_REQUEST)
+        score, _ = GenericHackathonScore.objects.update_or_create(
+            team=team, judge=request.user, defaults={'scores': scores, 'recused': recused, 'comment': comment},
+        )
+        return _no_store(Response(
+            {
+                'team_id': team.id,
+                'scores': score.scores,
+                'recused': score.recused,
+                'comment': score.comment,
+                'updated_at': score.updated_at,
+            },
+            status=status.HTTP_200_OK,
+        ))
+
+
+class GenericHackathonStaffJudgesView(APIView):
+    """Organisers list judges and make any signed-up person a judge by email."""
+
+    permission_classes = [permissions.IsAdminUser]
+
+    def get(self, request, slug):
+        hackathon = _get_hackathon(slug)
+        judges = (
+            GenericHackathonJudge.objects
+            .filter(hackathon=hackathon)
+            .select_related('user')
+            .prefetch_related('rooms')
+            .order_by('created_at', 'id')
+        )
+        rooms = GenericHackathonPitchRoom.objects.filter(hackathon=hackathon)
+        return _no_store(Response(
+            {
+                'judges': [_judge_payload(judge) for judge in judges],
+                'rooms': [{'id': r.id, 'name': r.name, 'location': r.location} for r in rooms],
+            },
+            status=status.HTTP_200_OK,
+        ))
+
+    def post(self, request, slug):
+        hackathon = _get_hackathon(slug)
+        if not request.data.get('email') and not request.data.get('user_id'):
+            return Response({'error': 'Send an email.'}, status=status.HTTP_400_BAD_REQUEST)
+        user = _find_user(request.data)
+        if user is None:
+            return Response(
+                {'error': 'No account with that email. Ask them to sign in to the portal once first.'},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        judge, created = GenericHackathonJudge.objects.get_or_create(hackathon=hackathon, user=user)
+        room_ids = request.data.get('room_ids')
+        if isinstance(room_ids, list):
+            judge.rooms.set(GenericHackathonPitchRoom.objects.filter(hackathon=hackathon, id__in=[
+                r for r in room_ids if isinstance(r, int)
+            ]))
+        return Response(
+            {'judge': _judge_payload(judge), 'created': created},
+            status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
+        )
+
+
+class GenericHackathonStaffJudgeView(APIView):
+    """Organisers choose a judge's rooms, or stop them judging. Their past scores stay."""
+
+    permission_classes = [permissions.IsAdminUser]
+
+    def put(self, request, slug, user_pk):
+        hackathon = _get_hackathon(slug)
+        judge = get_object_or_404(GenericHackathonJudge, hackathon=hackathon, user_id=user_pk)
+        room_ids = request.data.get('room_ids')
+        if not isinstance(room_ids, list) or not all(isinstance(r, int) and not isinstance(r, bool) for r in room_ids):
+            return Response({'error': 'Send room_ids as a list.'}, status=status.HTTP_400_BAD_REQUEST)
+        rooms = list(GenericHackathonPitchRoom.objects.filter(hackathon=hackathon, id__in=room_ids))
+        if len(rooms) != len(set(room_ids)):
+            return Response({'error': 'One of those rooms no longer exists. Reload and try again.'}, status=status.HTTP_400_BAD_REQUEST)
+        judge.rooms.set(rooms)
+        return Response({'judge': _judge_payload(judge)}, status=status.HTTP_200_OK)
+
+    def delete(self, request, slug, user_pk):
+        hackathon = _get_hackathon(slug)
+        judge = get_object_or_404(GenericHackathonJudge, hackathon=hackathon, user_id=user_pk)
+        judge.delete()
+        return Response({'removed': True}, status=status.HTTP_200_OK)
+
+
+class GenericHackathonStaffScoresView(APIView):
+    """Every team's scores, averages and ranking (staff only)."""
+
+    permission_classes = [permissions.IsAdminUser]
+
+    def get(self, request, slug):
+        from .judging import criteria_payload, is_complete, max_total, rank, summarise, weighted
+
+        hackathon = _get_hackathon(slug)
+        criteria = _criteria(hackathon)
+        teams = list(
+            GenericHackathonTeam.objects
+            .filter(hackathon=hackathon, members__isnull=False)
+            .distinct()
+            .select_related('pitch_room')
+        )
+        judge_ids = set(GenericHackathonJudge.objects.filter(hackathon=hackathon).values_list('user_id', flat=True))
+        by_team = {team.id: [] for team in teams}
+        for score in (
+            GenericHackathonScore.objects
+            .filter(team__hackathon=hackathon)
+            .select_related('judge')
+            .order_by('updated_at')
+        ):
+            if score.team_id in by_team:
+                by_team[score.team_id].append(score)
+        rows = []
+        for team in teams:
+            scores = by_team[team.id]
+            row = {
+                'id': team.id,
+                'team_name': team.team_name,
+                'room_name': team.pitch_room.name if team.pitch_room_id else None,
+                'pitch_at': team.pitch_at,
+                **summarise([{'scores': s.scores, 'recused': s.recused} for s in scores], criteria),
+                'scores': [
+                    {
+                        'judge_id': s.judge_id,
+                        'judge_name': _person_name(s.judge),
+                        'still_judge': s.judge_id in judge_ids,
+                        'scores': s.scores,
+                        'recused': s.recused,
+                        'total': None if s.recused else weighted(s.scores, criteria),
+                        'complete': s.recused or is_complete(s.scores, criteria),
+                        'comment': s.comment,
+                        'updated_at': s.updated_at,
+                    }
+                    for s in scores
+                ],
+            }
+            rows.append(row)
+        return _no_store(Response(
+            {'criteria': criteria_payload(criteria), 'max_total': max_total(criteria), 'teams': rank(rows)},
+            status=status.HTTP_200_OK,
+        ))
+
+
+class GenericHackathonStaffCriteriaView(APIView):
+    """Organisers read and replace the judging criteria. Scores for removed criteria stop counting."""
+
+    permission_classes = [permissions.IsAdminUser]
+
+    def get(self, request, slug):
+        from .judging import criteria_payload, max_total
+
+        hackathon = _get_hackathon(slug)
+        criteria = _criteria(hackathon)
+        return _no_store(Response(
+            {'criteria': criteria_payload(criteria), 'max_total': max_total(criteria)},
+            status=status.HTTP_200_OK,
+        ))
+
+    def put(self, request, slug):
+        from .judging import MAX_CRITERIA, MAX_POINTS, criteria_payload, max_total
+
+        hackathon = _get_hackathon(slug)
+        rows = request.data.get('criteria')
+        if not isinstance(rows, list) or not 1 <= len(rows) <= MAX_CRITERIA:
+            return Response(
+                {'error': f'Send between 1 and {MAX_CRITERIA} criteria.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        cleaned = []
+        for index, row in enumerate(rows, start=1):
+            row = row if isinstance(row, dict) else {}
+            label = str(row.get('label') or '').strip()
+            help_text = str(row.get('help') or '').strip()
+            if not label:
+                return Response({'error': f'Criterion {index} needs a name.'}, status=status.HTTP_400_BAD_REQUEST)
+            if len(label) > 80 or len(help_text) > 300:
+                return Response(
+                    {'error': f'Keep criterion {index} to 80 characters and its description to 300.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            points = row.get('points')
+            if isinstance(points, str) and points.strip().isdigit():
+                points = int(points.strip())
+            if isinstance(points, bool) or not isinstance(points, int) or not 1 <= points <= MAX_POINTS:
+                return Response(
+                    {'error': f'Give criterion {index} between 1 and {MAX_POINTS} points.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            criterion_id = row.get('id')
+            if isinstance(criterion_id, bool) or not isinstance(criterion_id, int):
+                criterion_id = None
+            cleaned.append((criterion_id, label, help_text, points))
+        if len({label.lower() for _, label, _, _ in cleaned}) != len(cleaned):
+            return Response({'error': 'Give each criterion a different name.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        with transaction.atomic():
+            existing = {c.id: c for c in GenericHackathonJudgingCriterion.objects.filter(hackathon=hackathon)}
+            kept = set()
+            for order, (criterion_id, label, help_text, points) in enumerate(cleaned):
+                criterion = existing.get(criterion_id) or GenericHackathonJudgingCriterion(hackathon=hackathon)
+                criterion.label, criterion.help, criterion.points, criterion.order = label, help_text, points, order
+                criterion.save()
+                kept.add(criterion.id)
+            GenericHackathonJudgingCriterion.objects.filter(
+                id__in=[cid for cid in existing if cid not in kept],
+            ).delete()
+        criteria = list(GenericHackathonJudgingCriterion.objects.filter(hackathon=hackathon))
+        return Response({'criteria': criteria_payload(criteria), 'max_total': max_total(criteria)}, status=status.HTTP_200_OK)
