@@ -25,6 +25,19 @@ class RevisionConflict(APIException):
     default_detail = "This update changed. Reload and review the latest revision."
 
 
+class PulseConflict(RevisionConflict):
+    """A 409 with a stable ``code`` beside the founder sentence.
+
+    Apps map the code to one sentence and one action instead of showing a
+    generic "this changed" for every conflict. Codes: ``pulse_run_in_progress``,
+    ``pulse_inputs_changed``, ``pulse_draft_changed``, ``pulse_queue_full``,
+    ``pulse_resume_unavailable``.
+    """
+
+    def __init__(self, detail=None, code="pulse_conflict"):
+        super().__init__({"detail": detail or self.default_detail, "code": code})
+
+
 class EmptyUpdate(APIException):
     """A string detail, unlike ValidationError's list, reaches the founder verbatim."""
     status_code = 400

@@ -9699,7 +9699,13 @@ class ContentFactoryRunView(APIView):
             prepare_owned_callback(request.data, run_id)
         except RunOwnershipConflict:
             return Response({"error": "run_admission_mismatch", "retryable": True}, status=409)
-        return self._put_legacy(request, run_id=run_id)
+        response = self._put_legacy(request, run_id=run_id)
+        if (isinstance(request.data, dict) and request.data.get("workflow") == "startup_monthly_update"
+                and str(request.data.get("status") or "") in {"completed", "failed", "cancelled", "denied"}):
+            # A finished Pulse run releases the next month the founder queued.
+            from startup_updates.run_queue import promote_after_run_ended
+            promote_after_run_ended(ContentFactoryRun.objects.select_related("organization").filter(run_id=run_id).first())
+        return response
 
     @guarded_service_write("config_write", only_repository=True, portable=True, cancellation_receipts=True, observation_fallback=True)
     def _put_legacy(self, request, run_id: str):

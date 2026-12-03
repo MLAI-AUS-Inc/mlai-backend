@@ -78,8 +78,11 @@ class BootstrapView(ChatStartupAccess, APIView):
 
     def get(self, request):
         profile = get_or_create_founder_profile(request.user)
+        from startup_updates.pulse_notifications import enabled as pulse_notices_enabled
         capabilities = {"manual": True, "generation": True, "community": True, "public": True,
-                        "delete": True, "draftReadyPush": False}
+                        "delete": True, "draftReadyPush": pulse_notices_enabled(),
+                        # Apps may send "queue": true and read GET runs/.
+                        "queueMonths": True, "runsList": True}
         if getattr(settings, 'MY_STARTUP_TEAM_ENABLED', False):
             from founder_tools.startup_team import member_companies
             capabilities['hasStartupWorkspace'] = bool(companies_for_user(request.user).exists() or member_companies(request.user))
@@ -110,7 +113,12 @@ class ActiveCompanyView(ChatStartupAccess, FounderToolsActiveCompanyView):
 
 class UpdatesView(ChatStartupAccess, founder.VibeRaisingMonthlyUpdateView):
     def get(self, request):
-        drafts = MonthlyUpdateDraft.objects.filter(organization=self.company.organization).select_related(
+        # An update with nothing ever saved is a placeholder from a draft
+        # that is waiting, running, failed or was cancelled. The runs list
+        # reports that state; listing it here would make the month look done.
+        drafts = MonthlyUpdateDraft.objects.filter(organization=self.company.organization).exclude(
+            current_revision__isnull=True, published_revision__isnull=True,
+        ).select_related(
             "organization", "current_revision__snapshot", "published_revision__snapshot"
         )
         month = requested_month(request.query_params.get("month"))
@@ -155,7 +163,9 @@ class UpdateView(ChatStartupAccess, APIView):
         return Response({"update": value,
             "communityPreview": update_payload(draft, published=published, community=True),
             "previousUpdates": [] if published else [
-                update_payload(row, user=request.user) for row in siblings.exclude(pk=draft.pk).order_by("-updated_at", "-pk")
+                update_payload(row, user=request.user) for row in siblings.exclude(pk=draft.pk).exclude(
+                    current_revision__isnull=True, published_revision__isnull=True,
+                ).order_by("-updated_at", "-pk")
             ]})
 
 
@@ -254,18 +264,40 @@ class UploadCompleteView(ChatStartupAccess, founder.VibeRaisingManualDocumentUpl
 
 
 class ResumeView(ChatStartupAccess, APIView):
-    """Resume the exact saved generation after checking ownership and revisions."""
+    """Resume the exact saved generation, or restart one nobody is working on.
+
+    A stopped run resumes from its saved checkpoint when the founder who
+    started it asks. A queued or running run that has gone quiet is simply
+    sent to Valley again ("Restart now"); any founder of the startup may do
+    that, and Valley's per-run lease stops a double run.
+    """
     def post(self, request, run_id):
         from django.db import transaction
-        from startup_updates.execution import claim_execution
+        from startup_updates.execution import claim_execution, resume_refusal
+        from startup_updates.revisions import PulseConflict
+        from startup_updates.run_queue import is_held, needs_redispatch
+        restarted = False
         with transaction.atomic():
             run = get_object_or_404(ContentFactoryRun.objects.select_for_update(), run_id=run_id,
                 workflow=founder.STARTUP_UPDATE_WORKFLOW, domain=self.company.organization.domain)
-            binding = self.company.organization.user_startup_bindings.filter(pk=(run.run_request or {}).get("binding_id"), user=request.user).first()
-            if binding is None:
-                raise NotFound("Generation not found.")
-            claim_execution(run, owner=f"founder-resume:{request.user.pk}", resume=True)
+            if is_held(run):
+                raise PulseConflict("This month is waiting for the one before it to finish.", "pulse_queued")
+            if run.status in {"queued", "running"}:
+                if not needs_redispatch(run):
+                    return Response({"runId": run.run_id, "status": run.status, "restarted": False})
+                restarted = True
+            else:
+                binding = self.company.organization.user_startup_bindings.filter(pk=(run.run_request or {}).get("binding_id"), user=request.user).first()
+                refusal = resume_refusal(run, resume=True)
+                if binding is None or refusal:
+                    # The app offers "Start again" instead, which drafts the
+                    # same update from a fresh run.
+                    raise PulseConflict("MLAI can't pick this draft up where it stopped. Start it again instead.",
+                        "pulse_resume_unavailable")
+                claim_execution(run, owner=f"founder-resume:{request.user.pk}", resume=True)
         dispatched = founder._dispatch_run_to_valley(run)
         if not dispatched:
-            return Response(founder._valley_dispatch_failure_payload(run, dispatched), status=503)
-        return Response({"runId": run.run_id, "status": run.status})
+            payload = founder._valley_dispatch_failure_payload(run, dispatched)
+            payload.update(code="pulse_start_delayed", startDelayed=True, status=run.status)
+            return Response(payload, status=202)
+        return Response({"runId": run.run_id, "status": run.status, "restarted": restarted})

@@ -77,6 +77,21 @@ def allocate_monthly_titles(drafts, month):
 
 
 @transaction.atomic
+def empty_shell(drafts, month):
+    """The oldest update for ``month`` with nothing ever saved and no draft in progress."""
+    candidates = list(drafts.filter(month=month, current_revision__isnull=True, published_revision__isnull=True)
+                      .order_by("id")[:5])
+    if not candidates:
+        return None
+    from startup_updates.services import OPEN_RUN_STATUSES
+    from workflow_runs.models import ContentFactoryRun
+    busy = {str(value) for value in ContentFactoryRun.objects.filter(
+        workflow="startup_monthly_update", organization_id=candidates[0].organization_id,
+        status__in=list(OPEN_RUN_STATUSES),
+    ).values_list("run_request__update_id", flat=True) if value is not None}
+    return next((draft for draft in candidates if str(draft.pk) not in busy), None)
+
+
 def resolve_update(organization, *, month, update_id=None, creation_key=None, update_date=None):
     """Edit an explicit ID or allocate an independent retry-safe monthly copy."""
     Organization.objects.select_for_update().get(pk=organization.pk)
@@ -102,6 +117,14 @@ def resolve_update(organization, *, month, update_id=None, creation_key=None, up
             allocate_monthly_titles(drafts, month)
             draft.refresh_from_db(fields=["title", "structured_memo"])
             return draft, False
+    # A failed or cancelled first attempt leaves an update with nothing saved
+    # in it. Draft into that one instead of adding "#2" beside an empty shell.
+    shell = empty_shell(drafts, month)
+    if shell is not None:
+        if key is not None and shell.creation_key is None:
+            shell.creation_key = key
+            shell.save(update_fields=["creation_key"])
+        return shell, False
     largest = allocate_monthly_titles(drafts, month)
     if key is None:
         draft = latest_monthly_draft(drafts, month)
