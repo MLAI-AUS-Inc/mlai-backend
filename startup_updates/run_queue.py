@@ -90,8 +90,13 @@ def queue_position(run) -> int | None:
     organization = getattr(run, "organization", None)
     if organization is None:
         return None
-    for index, held in enumerate(held_runs(organization), start=1):
-        if held.pk == run.pk:
+    rows = ContentFactoryRun.objects.filter(
+        workflow=STARTUP_UPDATE_WORKFLOW, domain=organization.domain,
+        status=ContentFactoryRunStatus.QUEUED,
+        run_request__pulse_queue__held=True,
+    ).order_by("created_at", "id").values_list("pk", flat=True)
+    for index, pk in enumerate(rows, start=1):
+        if pk == run.pk:
             return index
     return None
 
@@ -248,7 +253,7 @@ def note_dispatched(run) -> None:
         logger.warning("pulse_run_note_dispatched_failed run=%s", getattr(run, "run_id", ""), exc_info=True)
 
 
-def self_heal(run, *, now=None) -> bool:
+def self_heal(run, *, now=None, load_run=None) -> bool:
     """Send a stalled or never-started run to Valley again, at most once a minute.
 
     Safe to repeat: Valley's per-run lease stops two workers running it. Called
@@ -266,6 +271,10 @@ def self_heal(run, *, now=None) -> bool:
             return False
         if not cache.add(f"pulse-self-heal:{run.run_id}", "1", timeout=SELF_HEAL_INTERVAL_SECONDS):
             return False
+        if load_run is not None:
+            run = load_run()
+            if not needs_redispatch(run, now=now):
+                return False
         _dispatch(run)
         logger.info("pulse_run_self_heal_dispatched run=%s status=%s", run.run_id, run.status)
         return True

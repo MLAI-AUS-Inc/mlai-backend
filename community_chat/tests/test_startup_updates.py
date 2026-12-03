@@ -473,10 +473,12 @@ class CoverImageTests(SimpleTestCase):
             create = stack.enter_context(patch.object(founder_views, 'create_startup_update_run', return_value=run))
             runs = stack.enter_context(patch.object(founder_views.ContentFactoryRun, 'objects'))
             history = runs.filter.return_value.order_by.return_value
-            history.filter.return_value.first.return_value = run
+            status_read = stack.enter_context(patch.object(founder_views, "read_run_status", return_value=run))
             history.__iter__.side_effect = AssertionError('Generation loaded the entire run history')
             dispatch = stack.enter_context(patch.object(founder_views, '_dispatch_run_to_valley', return_value=True))
             response = views.GenerateView.as_view(throttle_classes=())(request)
+        history.filter.assert_called_once_with(run_id="new")
+        status_read.assert_called_once_with(history.filter.return_value)
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.data['runId'], 'new')
         self.assertEqual(response.data['state'], 'queued')

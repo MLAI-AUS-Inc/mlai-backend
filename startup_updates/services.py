@@ -5,6 +5,7 @@ from integrations.services.source_accounts import google_connection_for_binding
 from integrations.services.slack_source_privacy import slack_source_queryset
 
 from startup_updates.evidence_contract import customer_receipt
+from startup_updates.run_projection import RunJSONProjection
 
 import logging
 import copy
@@ -13,9 +14,11 @@ import uuid
 from decimal import Decimal, InvalidOperation
 from datetime import date, datetime, time, timedelta, timezone as dt_timezone
 from typing import Any, Iterable, Optional, Union
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 from django.db import transaction
+from django.db.models import Case, F, JSONField, When
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
@@ -852,7 +855,10 @@ def startup_update_run_financial_window(run_request: dict) -> dict[str, date]:
 
 
 def get_startup_update_run_target_month(run: ContentFactoryRun) -> Optional[date]:
-    run_request = run.run_request or {}
+    return startup_update_request_target_month(run.run_request or {})
+
+
+def startup_update_request_target_month(run_request: dict) -> Optional[date]:
     raw_value = run_request.get("target_month") or run_request.get("current_month")
     if not raw_value:
         draft_months = run_request.get("draft_months") or []
@@ -3657,7 +3663,10 @@ def get_default_gmail_binding(*, user) -> Optional[UserStartupBinding]:
 
 
 def get_startup_update_run_google_connection_id(run: ContentFactoryRun) -> Optional[int]:
-    value = (run.run_request or {}).get("google_connection_id")
+    return _connection_id_value((run.run_request or {}).get("google_connection_id"))
+
+
+def _connection_id_value(value) -> Optional[int]:
     if value in ("", None):
         return None
     try:
@@ -3680,17 +3689,32 @@ def pin_startup_update_run_connection(run: ContentFactoryRun, google_connection_
     return int(google_connection_id)
 
 
-def _iter_startup_update_runs(*, organization: Organization, statuses: Optional[Iterable[str]] = None) -> list[ContentFactoryRun]:
-    queryset = ContentFactoryRun.objects.filter(
-        workflow=STARTUP_UPDATE_WORKFLOW,
-        domain=organization.domain,
+def _startup_update_runs(organization: Organization):
+    return ContentFactoryRun.objects.filter(
+        workflow=STARTUP_UPDATE_WORKFLOW, domain=organization.domain,
+    ).order_by("-updated_at", "-pk")
+
+
+def _iter_startup_update_runs(*, organization: Organization, statuses: Iterable[str]):
+    # Match legacy requests without transferring source data. The selected ORM
+    # instance can still load its full request when a writer actually needs it.
+    scope_fields = RunJSONProjection("run_request", {key: (key,) for key in (
+        "target_month", "current_month", "draft_months", "input_sources", "google_connection_id", "pulse_queue",
+    )})
+    runs = _startup_update_runs(organization).filter(status__in=statuses).only(
+        "run_id", "workflow", "domain", "organization_id", "status", "updated_at",
+    ).annotate(
+        needs_review=Case(
+            When(status=ContentFactoryRunStatus.BLOCKED, then=F("result__review_required")),
+            output_field=JSONField(),
+        ),
     )
-    if statuses is not None:
-        queryset = queryset.filter(status__in=list(statuses))
-    return list(queryset.order_by("-updated_at"))
+    for run in scope_fields.annotate(runs).iterator(chunk_size=128):
+        scope = SimpleNamespace(run_request=scope_fields.read(run))
+        yield run, scope, bool(run.needs_review)
 
 
-def settle_review_required_run(run: ContentFactoryRun) -> bool:
+def settle_review_required_run(run: ContentFactoryRun, *, review_required=None) -> bool:
     """Close a run whose saved draft only waits for the founder's factual review.
 
     Older workers left such runs "blocked", which counts as open and stopped
@@ -3698,7 +3722,7 @@ def settle_review_required_run(run: ContentFactoryRun) -> bool:
     marked for review; only the run is finished.
     """
     if (run.workflow == STARTUP_UPDATE_WORKFLOW and run.status == ContentFactoryRunStatus.BLOCKED
-            and (run.result or {}).get("review_required")):
+            and ((run.result or {}).get("review_required") if review_required is None else review_required)):
         run.status = ContentFactoryRunStatus.COMPLETED
         run.resume_available = False
         run.error = ""
@@ -3716,44 +3740,23 @@ def get_open_startup_update_run(
 ) -> Optional[ContentFactoryRun]:
     from startup_updates.run_queue import is_held
 
-    # A held run waits behind the one drafting now; it is never "the" open run.
-    runs = [run for run in _iter_startup_update_runs(
-        organization=organization,
-        statuses=OPEN_RUN_STATUSES,
-    ) if not is_held(run) and not settle_review_required_run(run)]
     target = _month_start(target_month) if target_month is not None else None
-
-    def matches_target(run: ContentFactoryRun) -> bool:
-        return target is None or startup_update_run_matches_target_month(run, target)
-
-    def matches_sources(run: ContentFactoryRun) -> bool:
-        return startup_update_run_matches_input_sources(
-            run,
-            input_sources,
-            google_connection_id=google_connection_id,
-        )
-
-    if google_connection_id is None:
-        for run in runs:
-            if matches_target(run) and matches_sources(run):
-                return run
-        return None
-
-    legacy_candidate = None
-    for run in runs:
-        run_google_connection_id = get_startup_update_run_google_connection_id(run)
-        if run_google_connection_id == google_connection_id:
-            if matches_target(run) and matches_sources(run):
-                return run
+    match = None
+    legacy = None
+    for run, scope, needs_review in _iter_startup_update_runs(organization=organization, statuses=OPEN_RUN_STATUSES):
+        # Settle all legacy review-only runs, even after finding an active match.
+        if is_held(scope) or settle_review_required_run(run, review_required=needs_review) or match is not None:
             continue
-        if (
-            run_google_connection_id is None
-            and legacy_candidate is None
-            and matches_target(run)
-            and matches_sources(run)
-        ):
-            legacy_candidate = run
-    return legacy_candidate
+        if target is not None and not startup_update_run_matches_target_month(scope, target):
+            continue
+        if not startup_update_run_matches_input_sources(scope, input_sources, google_connection_id=google_connection_id):
+            continue
+        connection = get_startup_update_run_google_connection_id(scope)
+        if google_connection_id is None or connection == google_connection_id:
+            match = run
+        elif connection is None and legacy is None:
+            legacy = run
+    return match or legacy
 
 
 def get_latest_startup_update_run(
@@ -3761,18 +3764,20 @@ def get_latest_startup_update_run(
     organization: Organization,
     google_connection_id: Optional[int] = None,
 ) -> Optional[ContentFactoryRun]:
-    runs = _iter_startup_update_runs(organization=organization)
+    runs = _startup_update_runs(organization)
     if google_connection_id is None:
-        return runs[0] if runs else None
+        return runs.only("pk").first()
 
-    legacy_candidate = None
-    for run in runs:
-        run_google_connection_id = get_startup_update_run_google_connection_id(run)
-        if run_google_connection_id == google_connection_id:
-            return run
-        if run_google_connection_id is None and legacy_candidate is None:
-            legacy_candidate = run
-    return legacy_candidate
+    # Older rows may store the ID as a string, or have no usable ID at all.
+    # Scan only the key and pin. Only the selected run should ever load evidence.
+    legacy = None
+    for pk, value in runs.values_list("pk", "run_request__google_connection_id").iterator(chunk_size=128):
+        connection = _connection_id_value(value)
+        if connection == google_connection_id:
+            return runs.only("pk").filter(pk=pk).first()
+        if connection is None and legacy is None:
+            legacy = pk
+    return runs.only("pk").filter(pk=legacy).first() if legacy is not None else None
 
 
 def supersede_conflicting_startup_update_runs(
@@ -3786,11 +3791,11 @@ def supersede_conflicting_startup_update_runs(
         return 0
 
     updated = 0
-    for run in _iter_startup_update_runs(organization=organization, statuses=OPEN_RUN_STATUSES):
+    for run, scope, _ in _iter_startup_update_runs(organization=organization, statuses=OPEN_RUN_STATUSES):
         if keep_run_id and run.run_id == keep_run_id:
             continue
 
-        run_google_connection_id = get_startup_update_run_google_connection_id(run)
+        run_google_connection_id = get_startup_update_run_google_connection_id(scope)
         if run_google_connection_id in (None, google_connection_id):
             continue
 
