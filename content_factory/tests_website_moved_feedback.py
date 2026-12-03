@@ -81,7 +81,7 @@ class RecoveryTests(SimpleTestCase):
         self.verify = self.mock(moved, "verify_repository_head")
         self.mock(moved, "contract_for", return_value={})
         self.mock(moved, "deletion_epoch", return_value=0)
-        self.mock(moved, "_require_owner")
+        self.reviewer = self.mock(moved, "require_feedback_reviewer")
         self.mock(moved, "require_writable")
 
     def mock(self, obj, name, **args):
@@ -144,6 +144,12 @@ class RecoveryTests(SimpleTestCase):
         comments = self.mock(moved.Comment, "objects")
         comments.create.return_value = Obj(id=uuid4())
         offer = self.call().data["recovery"]
+        self.reviewer.side_effect = moved._changed()
+        with self.assertRaises(WebsiteAuthorityError):
+            self.call(offer)
+        self.reviewer.assert_called_with(self.user, self.site)
+        comments.create.assert_not_called()
+        self.reviewer.side_effect = None
         self.call(offer)
         fields = comments.create.call_args.kwargs
         self.assertIs(fields["run"], self.target)

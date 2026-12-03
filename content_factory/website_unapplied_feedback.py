@@ -146,7 +146,7 @@ def _recorded(run, user, submitted):
 
 def recover(run, site, user, *, submitted=None):
     """Return the specific recovery offer, or release the child and restore its drafts."""
-    from .website_abandoned_update import _changed, _require_owner
+    from .website_abandoned_update import _changed, require_feedback_reviewer
 
     if submitted is not None and _recorded(run, user, submitted):
         return None
@@ -162,7 +162,7 @@ def recover(run, site, user, *, submitted=None):
     closed = _proof(identity, close=proof)
     with authority_guard({**contract_for(site), "configuration_revision": site.configuration_version},
                          action="read") as current:
-        _require_owner(user, current)
+        require_feedback_reviewer(user, current)
         parent = ContentFactoryRun.objects.select_for_update().get(pk=run.pk)
         if _recorded(parent, user, submitted):
             return None
