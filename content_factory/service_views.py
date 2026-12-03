@@ -9536,6 +9536,8 @@ def _sync_content_factory_run_snapshot(*, run_id: str, data: dict, step_states: 
             for key in ("source_evidence", "update_candidates", "_cancel_backups"):
                 if key in (existing_run.result or {}):
                     result[key] = existing_run.result[key]
+            from startup_updates.ops_recovery import preserve_scheduler_decisions
+            preserve_scheduler_decisions(existing_run.result, result)
             data["result"] = result
             if data.get("status") == "blocked" and result.get("review_required"):
                 # A saved draft waiting for the founder's factual review is

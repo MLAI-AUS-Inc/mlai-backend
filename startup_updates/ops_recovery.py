@@ -1,8 +1,9 @@
 """Compact operations on the Pulse scheduler's retry metadata."""
 
 import json
-from uuid import uuid4
+from collections import Counter
 from datetime import datetime, timedelta
+from uuid import uuid4
 
 from django.db import connection, models
 from django.db.models import F, Func, Q, Value
@@ -46,6 +47,36 @@ def dead_letter_page(rows, limit):
         "runs": [{"run_id": row["run_id"]} for row in rows[:limit]],
         "next_cursor": rows[limit - 1]["id"] if len(rows) > limit else None,
     }
+
+
+def preserve_scheduler_decisions(saved, incoming):
+    """Retain server-owned retry history when a worker checkpoints an older copy."""
+    meta = (saved or {}).get("_valley_meta") or {}
+    letters = meta.get("dead_letters") or []
+    # Unmanaged legacy runs keep their existing checkpoint contract.
+    if "automatic_recovery_count" not in meta and not any(
+        isinstance(letter, dict) and letter.get("ops_managed") for letter in letters
+    ):
+        return
+    updated = dict(incoming.get("_valley_meta") or {})
+    if "automatic_recovery_count" in meta:
+        updated["automatic_recovery_count"] = meta["automatic_recovery_count"]
+    # Workers append a letter on terminal failure. Match repeated failures by
+    # occurrence so an identical new failure is still added to the history.
+    def identity(letter):
+        return str(letter.get("step_key", "")), str(letter.get("error", ""))
+
+    existing = Counter(identity(letter) for letter in letters if isinstance(letter, dict))
+    merged = list(letters)
+    for letter in updated.get("dead_letters") or []:
+        if isinstance(letter, dict):
+            key = identity(letter)
+            if existing[key]:
+                existing[key] -= 1
+                continue
+            merged.append(letter)
+    updated["dead_letters"] = merged
+    incoming["_valley_meta"] = updated
 
 
 def _write_letters(pk, letters):
@@ -94,6 +125,7 @@ def admit_dead_letter(run_id, max_replays, validate_binding, *, delivered=None):
         error = str(letter.get("error", ""))
         if "context_length_exceeded" in error or "pulse_context_limit" in error:
             letter["retryable"] = False
+            letter["ops_managed"] = True
             dirty = True
             continue
         if letter.get("resolved") or due is not None:
@@ -112,6 +144,7 @@ def admit_dead_letter(run_id, max_replays, validate_binding, *, delivered=None):
         # Reserve until the next deadline. Only a broker acknowledgement
         # consumes the retry, including the last allowed attempt.
         token = uuid4().hex
+        due["ops_managed"] = True
         due["delivery_reservation"] = {"token": token, "count": next_count, "limit": max_replays}
         due["next_retry_at"] = (now + timedelta(minutes=30)).isoformat()
         decision["delivery_token"] = token
