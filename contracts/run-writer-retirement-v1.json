@@ -1853,7 +1853,7 @@
         "locked_runs"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "16ff29e1622bbe405810d1397bc55d50f929515b307c80ba777ac2b2d590ec7c",
+      "function_sha256": "af1bde7144ceb41182f8afd7031b4abc5cb7e14a8185688101aaf509c240fd5b",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_verified_delivery.py",
@@ -1862,7 +1862,7 @@
         "content_factory/tests_editorial_snapshot_unit.py",
         "content_factory/tests_pulse_sync.py"
       ],
-      "reason": "Worker snapshots return current owned projection before defaults, lifecycle, request, Step or Attempt writes. Snapshots cannot enroll authority. A worker snapshot that is blocked only for founder factual review (result.review_required) is stored as completed with resume_available false, so the saved draft does not hold an open run that blocks the next Pulse draft; this happens after the authoritative early return and does not change the guard. Pulse step serialization preserves the existing scoped progress observation and strips any worker-supplied copy of that marker.",
+      "reason": "Worker snapshots return current owned projection before defaults, lifecycle, request, Step or Attempt writes. Snapshots cannot enroll authority. A worker snapshot that is blocked only for founder factual review (result.review_required) is stored as completed with resume_available false, so the saved draft does not hold an open run that blocks the next Pulse draft; this happens after the authoritative early return and does not change the guard. Pulse step serialization preserves the existing scoped progress observation and strips any worker-supplied copy of that marker. Pulse worker checkpoints keep the scheduler's acknowledged retry budget and append new failures under the same run lock.",
       "guard": "The fresh locked authoritative_run early return preserves admitted ownership. Raw backend-private keys are stripped. Candidate lineage enters only through the matching server-reserved website operation, parent and deterministic child.",
       "pending_owner": null
     },
@@ -1878,7 +1878,7 @@
       "direct_model_chain": true,
       "inferred_receivers": [],
       "local_guard_mentioned": true,
-      "function_sha256": "16ff29e1622bbe405810d1397bc55d50f929515b307c80ba777ac2b2d590ec7c",
+      "function_sha256": "af1bde7144ceb41182f8afd7031b4abc5cb7e14a8185688101aaf509c240fd5b",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_verified_delivery.py",
@@ -1887,7 +1887,7 @@
         "content_factory/tests_editorial_snapshot_unit.py",
         "content_factory/tests_pulse_sync.py"
       ],
-      "reason": "Worker snapshots return current owned projection before defaults, lifecycle, request, Step or Attempt writes. Snapshots cannot enroll authority. A worker snapshot that is blocked only for founder factual review (result.review_required) is stored as completed with resume_available false, so the saved draft does not hold an open run that blocks the next Pulse draft; this happens after the authoritative early return and does not change the guard. Pulse step serialization preserves the existing scoped progress observation and strips any worker-supplied copy of that marker.",
+      "reason": "Worker snapshots return current owned projection before defaults, lifecycle, request, Step or Attempt writes. Snapshots cannot enroll authority. A worker snapshot that is blocked only for founder factual review (result.review_required) is stored as completed with resume_available false, so the saved draft does not hold an open run that blocks the next Pulse draft; this happens after the authoritative early return and does not change the guard. Pulse step serialization preserves the existing scoped progress observation and strips any worker-supplied copy of that marker. Pulse worker checkpoints keep the scheduler's acknowledged retry budget and append new failures under the same run lock.",
       "guard": "The fresh locked authoritative_run early return preserves admitted ownership. Raw backend-private keys are stripped. Candidate lineage enters only through the matching server-reserved website operation, parent and deterministic child.",
       "pending_owner": null
     },
@@ -1907,7 +1907,7 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "16ff29e1622bbe405810d1397bc55d50f929515b307c80ba777ac2b2d590ec7c",
+      "function_sha256": "af1bde7144ceb41182f8afd7031b4abc5cb7e14a8185688101aaf509c240fd5b",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_verified_delivery.py",
@@ -1916,7 +1916,7 @@
         "content_factory/tests_editorial_snapshot_unit.py",
         "content_factory/tests_pulse_sync.py"
       ],
-      "reason": "Worker snapshots return current owned projection before defaults, lifecycle, request, Step or Attempt writes. Snapshots cannot enroll authority. A worker snapshot that is blocked only for founder factual review (result.review_required) is stored as completed with resume_available false, so the saved draft does not hold an open run that blocks the next Pulse draft; this happens after the authoritative early return and does not change the guard. Pulse step serialization preserves the existing scoped progress observation and strips any worker-supplied copy of that marker.",
+      "reason": "Worker snapshots return current owned projection before defaults, lifecycle, request, Step or Attempt writes. Snapshots cannot enroll authority. A worker snapshot that is blocked only for founder factual review (result.review_required) is stored as completed with resume_available false, so the saved draft does not hold an open run that blocks the next Pulse draft; this happens after the authoritative early return and does not change the guard. Pulse step serialization preserves the existing scoped progress observation and strips any worker-supplied copy of that marker. Pulse worker checkpoints keep the scheduler's acknowledged retry budget and append new failures under the same run lock.",
       "guard": "The fresh locked authoritative_run early return preserves admitted ownership. Raw backend-private keys are stripped. Candidate lineage enters only through the matching server-reserved website operation, parent and deterministic child.",
       "pending_owner": null
     },
@@ -1934,7 +1934,7 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "16ff29e1622bbe405810d1397bc55d50f929515b307c80ba777ac2b2d590ec7c",
+      "function_sha256": "af1bde7144ceb41182f8afd7031b4abc5cb7e14a8185688101aaf509c240fd5b",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_verified_delivery.py",
@@ -1943,7 +1943,7 @@
         "content_factory/tests_editorial_snapshot_unit.py",
         "content_factory/tests_pulse_sync.py"
       ],
-      "reason": "Worker snapshots return current owned projection before defaults, lifecycle, request, Step or Attempt writes. Snapshots cannot enroll authority. A worker snapshot that is blocked only for founder factual review (result.review_required) is stored as completed with resume_available false, so the saved draft does not hold an open run that blocks the next Pulse draft; this happens after the authoritative early return and does not change the guard. Pulse step serialization preserves the existing scoped progress observation and strips any worker-supplied copy of that marker.",
+      "reason": "Worker snapshots return current owned projection before defaults, lifecycle, request, Step or Attempt writes. Snapshots cannot enroll authority. A worker snapshot that is blocked only for founder factual review (result.review_required) is stored as completed with resume_available false, so the saved draft does not hold an open run that blocks the next Pulse draft; this happens after the authoritative early return and does not change the guard. Pulse step serialization preserves the existing scoped progress observation and strips any worker-supplied copy of that marker. Pulse worker checkpoints keep the scheduler's acknowledged retry budget and append new failures under the same run lock.",
       "guard": "The fresh locked authoritative_run early return preserves admitted ownership. Raw backend-private keys are stripped. Candidate lineage enters only through the matching server-reserved website operation, parent and deterministic child.",
       "pending_owner": null
     },
@@ -2011,7 +2011,7 @@
       "direct_model_chain": true,
       "inferred_receivers": [],
       "local_guard_mentioned": true,
-      "function_sha256": "16ff29e1622bbe405810d1397bc55d50f929515b307c80ba777ac2b2d590ec7c",
+      "function_sha256": "af1bde7144ceb41182f8afd7031b4abc5cb7e14a8185688101aaf509c240fd5b",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_verified_delivery.py",
@@ -2020,7 +2020,7 @@
         "content_factory/tests_editorial_snapshot_unit.py",
         "content_factory/tests_pulse_sync.py"
       ],
-      "reason": "Worker snapshots return current owned projection before defaults, lifecycle, request, Step or Attempt writes. Snapshots cannot enroll authority. A worker snapshot that is blocked only for founder factual review (result.review_required) is stored as completed with resume_available false, so the saved draft does not hold an open run that blocks the next Pulse draft; this happens after the authoritative early return and does not change the guard. Pulse step serialization preserves the existing scoped progress observation and strips any worker-supplied copy of that marker.",
+      "reason": "Worker snapshots return current owned projection before defaults, lifecycle, request, Step or Attempt writes. Snapshots cannot enroll authority. A worker snapshot that is blocked only for founder factual review (result.review_required) is stored as completed with resume_available false, so the saved draft does not hold an open run that blocks the next Pulse draft; this happens after the authoritative early return and does not change the guard. Pulse step serialization preserves the existing scoped progress observation and strips any worker-supplied copy of that marker. Pulse worker checkpoints keep the scheduler's acknowledged retry budget and append new failures under the same run lock.",
       "guard": "The fresh locked authoritative_run early return preserves admitted ownership. Raw backend-private keys are stripped. Candidate lineage enters only through the matching server-reserved website operation, parent and deterministic child.",
       "pending_owner": null
     },
@@ -2060,7 +2060,7 @@
       "direct_model_chain": true,
       "inferred_receivers": [],
       "local_guard_mentioned": true,
-      "function_sha256": "16ff29e1622bbe405810d1397bc55d50f929515b307c80ba777ac2b2d590ec7c",
+      "function_sha256": "af1bde7144ceb41182f8afd7031b4abc5cb7e14a8185688101aaf509c240fd5b",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_verified_delivery.py",
@@ -2069,7 +2069,7 @@
         "content_factory/tests_editorial_snapshot_unit.py",
         "content_factory/tests_pulse_sync.py"
       ],
-      "reason": "Worker snapshots return current owned projection before defaults, lifecycle, request, Step or Attempt writes. Snapshots cannot enroll authority. A worker snapshot that is blocked only for founder factual review (result.review_required) is stored as completed with resume_available false, so the saved draft does not hold an open run that blocks the next Pulse draft; this happens after the authoritative early return and does not change the guard. Pulse step serialization preserves the existing scoped progress observation and strips any worker-supplied copy of that marker.",
+      "reason": "Worker snapshots return current owned projection before defaults, lifecycle, request, Step or Attempt writes. Snapshots cannot enroll authority. A worker snapshot that is blocked only for founder factual review (result.review_required) is stored as completed with resume_available false, so the saved draft does not hold an open run that blocks the next Pulse draft; this happens after the authoritative early return and does not change the guard. Pulse step serialization preserves the existing scoped progress observation and strips any worker-supplied copy of that marker. Pulse worker checkpoints keep the scheduler's acknowledged retry budget and append new failures under the same run lock.",
       "guard": "The fresh locked authoritative_run early return preserves admitted ownership. Raw backend-private keys are stripped. Candidate lineage enters only through the matching server-reserved website operation, parent and deterministic child.",
       "pending_owner": null
     },

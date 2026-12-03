@@ -67,6 +67,22 @@ class PulseSyncPersistenceTests(TestCase):
         saved = self.client.get("/api/content-factory/runs/pulse-full-relations/")
         self.assertEqual(response.data["step_states"], saved.data["step_states"])
 
+    def test_stale_worker_cannot_erase_acknowledgement_or_a_new_failure(self):
+        payload = copy.deepcopy(self.sequence[0])
+        run_id = "pulse-ops-ack"
+        self.assertEqual(self.put(run_id, payload).status_code, 201)
+        run = ContentFactoryRun.objects.get(run_id=run_id)
+        original = {"step_key": "review", "error": "retry", "replay_count": 0}
+        acknowledged = {**original, "ops_managed": True, "replay_count": 1, "retryable": False}
+        run.result["_valley_meta"] = {"automatic_recovery_count": 2, "dead_letters": [acknowledged]}
+        run.save(update_fields=["result"])
+        payload["result"]["_valley_meta"] = {"dead_letters": [original, original]}
+        self.assertEqual(self.put(run_id, payload).status_code, 200)
+        run.refresh_from_db()
+        meta = run.result["_valley_meta"]
+        self.assertEqual(meta["dead_letters"], [acknowledged, original])
+        self.assertEqual(meta["automatic_recovery_count"], 2)
+
     def test_identical_puts_with_truncated_attempt_history_write_no_step_or_attempt_rows(self):
         payload = copy.deepcopy(self.sequence[-1])
         payload["step_states"]["gmail_backfill"]["attempt_history"] = [

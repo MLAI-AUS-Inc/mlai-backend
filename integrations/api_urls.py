@@ -374,6 +374,7 @@ urlpatterns = [
     path('startup-updates/runs/<str:run_id>/founder-review/auto-approve', startup_update_api_views.StartupUpdateFounderReviewAutoApproveView.as_view(), name='startup_updates_founder_review_auto_approve'),
     path('startup-updates/runs/<str:run_id>/curated-timeline', startup_update_api_views.StartupUpdateCuratedTimelineView.as_view(), name='startup_updates_curated_timeline'),
     path('startup-updates/runs/<str:run_id>/source-evidence-refresh', startup_update_api_views.StartupUpdateSourceEvidenceRefreshView.as_view(), name='startup_updates_source_evidence_refresh'),
+    path('startup-updates/runs/<str:run_id>/dead-letter-recovery', startup_update_api_views.StartupUpdateDeadLetterRecoveryView.as_view(), name='startup_updates_dead_letter_recovery'),
     path('startup-updates/runs/<str:run_id>/execution', startup_update_api_views.StartupUpdateExecutionView.as_view(), name='startup_updates_execution'),
     path('startup-updates/runs/<str:run_id>/source-preflight', startup_update_api_views.StartupUpdateSourcePreflightView.as_view(), name='startup_updates_source_preflight'),
     path('startup-updates/runs/<str:run_id>/evidence-snapshot', startup_update_api_views.StartupUpdateEvidenceSnapshotView.as_view(), name='startup_updates_evidence_snapshot'),
