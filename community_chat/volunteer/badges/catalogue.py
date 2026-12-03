@@ -19,9 +19,15 @@ CATALOGUE_PATH = Path(__file__).resolve().parent.parent / "badge_catalogue.json"
 MODES = ("auto", "approval", "confirm", "reviewed")
 AUDIENCES = ("everyone", "founder", "volunteer", "mentor")
 FIELDS = ("id", "name", "track", "criterion", "mode", "rule", "tiers", "private",
-          "reversible", "audience", "unit", "staff_ok")
+          "reversible", "audience", "unit", "staff_ok", "reveal_band")
+# Roo paid the first time a member flips a badge over (badges/reveal.py). Each
+# badge names its band; a tiered badge's later tiers step up one band each,
+# automatic badges no higher than gold.
+REVEAL_BANDS = {"starter": 2, "bronze": 5, "silver": 15, "gold": 40, "legend": 100}
+REVEAL_BAND_ORDER = tuple(REVEAL_BANDS)
+AUTO_TIER_BAND_CAP = "gold"
 DEFAULTS = dict(mode="reviewed", rule=None, tiers=(), private=False, reversible=False,
-                audience="everyone", unit=None)
+                audience="everyone", unit=None, reveal_band="bronze")
 
 
 class CatalogueError(ValueError):
@@ -120,6 +126,22 @@ def next_tier(badge_id, threshold):
     return next((value for value in tiers(badge_id) if threshold is None or value > threshold), None)
 
 
+def reveal_roo(badge_id, level=None):
+    """Whole Roo paid on the first reveal of a badge, or of tier ``level`` (1-based).
+
+    Tier 1 pays the badge's own band; each later tier steps up one band,
+    capped at gold for automatic badges and at legend otherwise. Unknown
+    badges and unknown bands pay 0.
+    """
+    entry = definition(badge_id)
+    if entry is None or entry["reveal_band"] not in REVEAL_BANDS:
+        return 0
+    start = REVEAL_BAND_ORDER.index(entry["reveal_band"])
+    cap = REVEAL_BAND_ORDER.index(AUTO_TIER_BAND_CAP) if entry["mode"] == "auto" else len(REVEAL_BAND_ORDER) - 1
+    step = max(0, (level or 1) - 1)
+    return REVEAL_BANDS[REVEAL_BAND_ORDER[max(start, min(start + step, cap))]]
+
+
 def tier_level(badge_id, threshold):
     """1-based position of ``threshold`` in the badge's tiers, or None."""
     values = tiers(badge_id)
@@ -169,6 +191,8 @@ def validation_errors(entries=None, *, rules=None, tracks=None):
             errors.append(f"{badge_id}: mode {entry['mode']!r} is not one of {MODES}")
         if entry["audience"] not in AUDIENCES:
             errors.append(f"{badge_id}: audience {entry['audience']!r} is not one of {AUDIENCES}")
+        if "reveal_band" not in raw or raw["reveal_band"] not in REVEAL_BANDS:
+            errors.append(f"{badge_id}: reveal_band must be one of {list(REVEAL_BANDS)}")
         for key in ("private", "reversible", "staff_ok"):
             if type(entry[key]) is not bool:
                 errors.append(f"{badge_id}: {key} must be a bool")

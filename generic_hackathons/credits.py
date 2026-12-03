@@ -49,16 +49,57 @@ class BuilderCreditsSerializer(serializers.Serializer):
         return offers
 
 
-def configured_credits():
-    """Missing/malformed configuration fails closed; never log its value or errors."""
-    raw = getattr(settings, "KINDNESS_CREDITS_JSON", "")
-    if not raw or len(raw) > 100_000:
-        return None
+# Only schema-owned path segments and fixed messages may leave the validator.
+# DRF error text can interpolate a coupon/unknown choice; never render it.
+_FIELDS = frozenset({"title", "intro", "before_arrival", "offers", "footer", "id",
+                     "description", "steps", "callouts", "help", "text", "links",
+                     "code", "example", "label", "url", "non_field_errors"})
+_MESSAGES = {
+    "required": "Required field is missing.",
+    "blank": "Must not be blank.",
+    "null": "Must not be null.",
+    "empty": "Must contain at least one item.",
+    "max_length": "Exceeds the schema length limit.",
+    "min_length": "Does not meet the schema length requirement.",
+    "invalid_choice": "Use a canonical partner ID: autohand, exa or prune.",
+    "not_a_list": "Must be a list.",
+    "invalid": "Invalid value or type; check the documented schema.",
+}
+
+
+def _diagnostics(errors, path="content"):
+    if isinstance(errors, dict):
+        for field, children in errors.items():
+            # ListField uses integer keys; other keys must belong to our schema.
+            segment = f"[{field}]" if isinstance(field, int) else f".{field}" if field in _FIELDS else ".field"
+            yield from _diagnostics(children, path + segment)
+    elif isinstance(errors, list):
+        for index, child in enumerate(errors):
+            yield from _diagnostics(child, f"{path}[{index}]" if isinstance(child, (dict, list)) else path)
+    else:
+        message = _MESSAGES.get(getattr(errors, "code", "invalid"), _MESSAGES["invalid"])
+        if path in {"content.offers", "content.offers.non_field_errors"}:
+            message = "Require exactly three offers in order: autohand, exa, prune; no duplicates."
+        yield f"{path}: {message}"
+
+
+def validate_credits(raw):
+    """Return (validated content, safe diagnostics), never raw input/error text."""
+    if not raw:
+        return None, ["content: KINDNESS_CREDITS_JSON is not configured."]
+    if not isinstance(raw, str) or len(raw) > 100_000:
+        return None, ["content: Expected a JSON string of at most 100000 characters."]
     try:
         payload = json.loads(raw)
-    except (ValueError, TypeError):
-        return None
-    serializer = BuilderCreditsSerializer(data=payload)
-    if not serializer.is_valid():
-        return None
-    return serializer.validated_data
+        serializer = BuilderCreditsSerializer(data=payload)
+        if not serializer.is_valid():
+            return None, list(_diagnostics(serializer.errors))
+        return serializer.validated_data, []
+    except (ValueError, TypeError, RecursionError):
+        return None, ["content: Invalid JSON or unsupported structure."]
+
+
+def configured_credits():
+    """Participant API stays silent and fails closed on invalid configuration."""
+    content, _ = validate_credits(getattr(settings, "KINDNESS_CREDITS_JSON", ""))
+    return content

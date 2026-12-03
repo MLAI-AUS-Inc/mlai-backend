@@ -12936,6 +12936,14 @@ def _overlay_live_bootstrap_fields(payload, *, context, request, config=None, la
         )
     runs = latest_runs if latest_runs is not None else _latest_runs_for_org(context.organization, limit=24,
         config=website_config, prefetch_feedback=True)
+    from .discovery_handoff import pending_selection, selection_request_id
+    # A paid child, decline or revoked authority closes the ask even on cached bootstrap reads.
+    selection = pending_selection(website_config)
+    payload["pendingTopicSelection"] = None
+    if selection:
+        source, choices = selection
+        payload["pendingTopicSelection"] = {"runId": source.run_id, "candidates": choices,
+            "clientRequestId": selection_request_id(source.organization_id, source.run_id)}
     if capabilities is None:
         from .no_website_capabilities import apply_no_website_capabilities
         capabilities = apply_no_website_capabilities(
@@ -17648,22 +17656,6 @@ class VibeMarketingAutofillView(APIView):
                 {"detail": "Startup location is required to draft your profile.", "field": "location"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        if not (
-            getattr(request.user, "is_staff", False) or getattr(request.user, "is_superuser", False)
-        ) and not domain_is_available_to(request.user, domain):
-            # First-claim-wins tenancy: never bind a founder's autofill to a
-            # domain another founder already owns. The founder can carry on
-            # without the website, and ops hear about the dispute (IF-09).
-            return _domain_claimed_response(
-                request, CompanyDomainClaimedError(claimed_organization(domain)))
-        gate_response, gate_balance = _require_roo_points_for_ai_agent(
-            request.user,
-            domain=domain,
-            action="startup_autofill",
-        )
-        if gate_response is not None:
-            return gate_response
-
         # Binding the company can still meet a claim that raced the check above
         # (a confirmed domain change, or an existing organisation's history).
         # The writes roll back first; only then is the dispute queued.
@@ -17684,6 +17676,27 @@ class VibeMarketingAutofillView(APIView):
                     company = None
                 else:
                     company = resolve_active_company(profile)
+
+                if company is not None:
+                    company = membership.lock_company_edit(request.user, company)
+                staff = getattr(request.user, "is_staff", False) or getattr(request.user, "is_superuser", False)
+                if not staff and not domain_is_available_to(request.user, domain):
+                    from founder_tools.services import user_may_use_organization
+
+                    existing = claimed_organization(domain)
+                    if existing is None or not user_may_use_organization(request.user, existing):
+                        raise CompanyDomainClaimedError(existing)
+                    if (create_new or company is None or company.organization_id != existing.pk
+                            or normalize_company_domain(company.domain) != domain):
+                        return Response({"code": "duplicate_company_domain", "field": "domain",
+                                         "detail": "Select the existing startup to research this website."},
+                                        status=status.HTTP_409_CONFLICT)
+
+                gate_response, gate_balance = _require_roo_points_for_ai_agent(
+                    request.user, domain=domain, action="startup_autofill",
+                )
+                if gate_response is not None:
+                    return gate_response
 
                 # Autofill used to adopt whatever company was active and rewrite its
                 # name/domain in place — so "researching" a second startup destroyed
@@ -18503,11 +18516,16 @@ class VibeMarketingArticleSystemSetupView(APIView):
             )
 
         route_path = str(article_surface_hint.get("route_path") or article_surface_url or "").strip()
+        from .website_nested_review import setup_inventory_id
+        request_key = str(request.headers.get("Idempotency-Key") or request.data.get("idempotency_key")
+                          or request.data.get("clientRequestId") or _mint_dispatch_client_request_id("article_system_setup"))
+        scan_id = setup_inventory_id(getattr(config, "website_connection", None), str(
+            _request_value(request.data, "sourceScanRunId", "source_scan_run_id", default="") or ""), request_key)
         pending = _store_pending_article_system_setup(
             config,
             mode=article_surface_mode,
             route_path=route_path,
-            source_scan_run_id=str(_request_value(request.data, "sourceScanRunId", "source_scan_run_id", default="") or ""),
+            source_scan_run_id=scan_id,
             article_surface_hint=article_surface_hint,
         )
         payload = {
@@ -18527,7 +18545,7 @@ class VibeMarketingArticleSystemSetupView(APIView):
             ),
             "analytics_article_manifest": analytics_article_manifest(context.organization),
         }
-        payload["client_request_id"] = str(request.headers.get("Idempotency-Key") or request.data.get("idempotency_key") or request.data.get("clientRequestId") or _mint_dispatch_client_request_id("article_system_setup"))
+        payload["client_request_id"] = request_key
         if getattr(request, "_website_prepare_dispatch", False):
             payload["retry_epoch"] = request.data.get("retry_epoch", "initial")
             for field in ("strategy_pin", "strategy_goal_id", "strategy_revision", "strategy_binding", "goal_budget", "verification_mode",
@@ -18977,6 +18995,19 @@ def _topic_selection_candidates_for_source(organization, config, source_run_id):
     source = current_research_runs(rows, config).first()
     if source is None:
         return []
+    from .run_reconciliation import authoritative_run
+    if source.workflow == "auto_discovery" and authoritative_run(source):
+        from .run_execution_control import require_current_principal
+        from .run_topic_delivery import verified_topic_delivery
+        try:
+            require_current_principal(source)
+        except ValueError:
+            return []
+        proof = verified_topic_delivery(source, current=True)
+        if proof is None or not isinstance(proof["payload"].get("selection"), dict):
+            return []
+        # This is a query-local model instance. Use only the current, verified choices.
+        source.result = {"selection": proof["payload"]["selection"]}
     declined = {
         normalize_topic_feedback_keyword(item.keyword)
         for item in list_topic_feedback(organization, feedback_type="declined", limit=100)
@@ -19104,6 +19135,20 @@ def start_article_generation(*, user, context, data, request_hash=None, website_
     require_writable()
     command = ContentCommand(user=user, data=data)
     config = _get_config(context.organization)
+    from .discovery_handoff import pending_selection, previously_started_article, selection_request_id
+    source_id = str(_request_value(command.data, "source_run_id", "sourceRunId", default="") or "").strip()
+    request_id = _request_value(command.data, "client_request_id", "clientRequestId", default="")
+    if source_id and request_id == selection_request_id(context.organization.pk, source_id):
+        selection = pending_selection(config)
+        candidate_id = _request_value(command.data, "topic_candidate_id", "topicCandidateId", default="")
+        if (selection is None or selection[0].run_id != source_id
+                or not any(candidate["id"] == candidate_id for candidate in selection[1])):
+            previous = previously_started_article(config, source_id, candidate_id, request_id, user)
+            if previous:
+                return Response({"run_id": previous.run_id, "runId": previous.run_id, "status": previous.status},
+                    status=status.HTTP_202_ACCEPTED)
+            return Response({"detail": "These topic choices changed. Open your saved topics to continue.",
+                "field": "topicCandidateId"}, status=status.HTTP_409_CONFLICT)
     from .portable_drafts import copy_ready_request, has_connected_website, keeps_copy_ready_start, requests_content_only
     try:
         from .channel_switch import article_start_delivery_mode

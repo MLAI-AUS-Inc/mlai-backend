@@ -196,6 +196,7 @@ def _copy(event, state, organization):
     if event.startswith("your_turn"):
         count = projection.claims_count(run) if run else None
         rows = {
+            "choose_research_topic": ("Your article topics are ready", "Choose one of your saved topics to start an article.", "Choose a topic"),
             "approve_setup": ("Your blog page is ready", "Take a look, then add it to your website.", "Add to my website"),
             "approve_on_github": ("GitHub needs your approval", "Approve one change on GitHub for your blog.", "Approve on GitHub"),
             "authorize_github": ("MLAI needs access to your website on GitHub", "Give MLAI access on GitHub so we can keep going.", "Give access on GitHub"),
@@ -261,7 +262,9 @@ def _reserve(config, item, event, state, *, now, only_user=None):
         else:
             recipients = [user for user in recipients if user.pk == only_user.pk]
     link = projection.destination(organization, company.pk, run_id=state.get("run_id"), ask=ask, item=item)
-    if link and event == "research_ready":
+    if event == "research_ready" and state.get("topic_choices"):
+        link = projection.destination(organization, company.pk, run_id=state["run_id"], ask="choose_research_topic")
+    elif link and event == "research_ready":
         from urllib.parse import urlsplit, urlunsplit
         target = urlsplit(link)
         link = urlunsplit((target.scheme, target.netloc, "/my-startup/articles", target.query, ""))
@@ -272,7 +275,8 @@ def _reserve(config, item, event, state, *, now, only_user=None):
     outbox = notices.setdefault("outbox", {})
     created = 0
     for user in recipients:
-        for channel in ("email", "dm"):
+        channels = ("email",) if ask == "choose_research_topic" else ("email", "dm")
+        for channel in channels:
             full = logical_key(organization.pk, item, event, ask or state["state"], user.pk, channel)
             identifier = bounded_key(full, 100)
             if identifier in outbox:continue
@@ -428,7 +432,7 @@ def observe(config, item, state, *, now, budget=None):
     strategy = {**mapping(config.pillar_strategy), "founder_notices": {**notices, "version": 1}}
     OrganizationContentConfig.objects.filter(pk=config.pk).update(pillar_strategy=strategy)
     config.pillar_strategy = strategy
-    created = _reserve(config, item, event, state, now=now) if event else 0
+    created = _reserve(config, item, event, state, now=now) if event and not state.get("already_announced") else 0
     if same and state["state"] == "your_turn" and state.get("ask") and reminders:
         created += _remind(config, item, state, previous, now=now, budget=budget)
     return created
@@ -545,6 +549,19 @@ def _current(config, notice, *, now):
             return None
         if verified_topic_delivery(run, evidence_id=notice["state"][6:], current=True) is None:
             return None
+        from urllib.parse import parse_qs, urlsplit
+        if parse_qs(urlsplit(notice.get("link", "")).query).get("topic_selection") == ["1"]:
+            from .discovery_handoff import pending_discovery
+            current = pending_discovery(config)
+            if current is None or current.run_id != run.run_id:
+                return None
+    if notice.get("ask") == "choose_research_topic":
+        from .discovery_handoff import may_notify, pending_discovery
+        run = pending_discovery(config)
+        if notice["event"].startswith("your_turn_reminder_") and not getattr(settings, "MY_STARTUP_TURN_REMINDERS_ENABLED", False):
+            return None
+        return user if (run is not None and run.run_id == notice.get("run_id")
+                        and may_notify(config, run, user, notice.get("channel"))) else None
     if notice["event"] in {"your_turn", "your_turn_reminder_24h", "your_turn_reminder_72h"}:
         from workflow_runs.models import ContentFactoryRun
         if notice["item"].startswith("website:"):
@@ -677,6 +694,25 @@ def drain(now=None, *, limit=25, clock=time.monotonic):
     return counts
 
 
+def _observe_discovery(config, *, now, budget):
+    from .discovery_handoff import pending_discovery
+
+    run = pending_discovery(config)
+    item = "research:" + run.run_id if run else None
+    notices = mapping(mapping(config.pillar_strategy).get("founder_notices"))
+    previous = mapping(notices.get("last"))
+    for key, record in previous.items():
+        if key.startswith("research:") and key != item and mapping(record).get("state") == "your_turn":
+            observe(config, key, {"state": "done", "ask": None}, now=now, budget=budget)
+    if run is None:
+        return 0
+    already_announced = any(mapping(row).get("item") == item and mapping(row).get("event") == "research_ready"
+                            for row in mapping(notices.get("outbox")).values())
+    return observe(config, item, {"state": "your_turn", "ask": "choose_research_topic",
+        "run": run, "run_id": run.run_id, "already_announced": already_announced},
+        now=now, budget=budget)
+
+
 def run_transition_sweep(now=None, limit=None):
     """Observe bounded current P2 items, queue once, then drain recipient messages."""
     if not getattr(settings, "MY_STARTUP_TRANSITION_NOTIFICATIONS_ENABLED", False):
@@ -718,6 +754,7 @@ def run_transition_sweep(now=None, limit=None):
                 with registry_policy.organization_read_scope(config.organization, config):
                     state = item_state(config.organization, run, config=config, now=now)
                 created += observe(config, "article:" + run.run_id, state, now=now, budget=budget)
+            created += _observe_discovery(config, now=now, budget=budget)
             website = website_item_state(config, now=now, setup_run=setup_run)
             if website is not None:
                 created += observe(config, "website:" + str(config.organization_id), website, now=now, budget=budget)
@@ -781,7 +818,8 @@ def notify_verified_research_ready(run, *, evidence_id):
             return 0
         config.organization = current.organization
         return _reserve(config, "research:" + current.run_id, "research_ready",
-            {"state": "ready:" + evidence_id, "run_id": current.run_id}, now=timezone.now())
+            {"state": "ready:" + evidence_id, "run_id": current.run_id,
+             "topic_choices": current.workflow == "auto_discovery" and current.status == "awaiting_confirmation"}, now=timezone.now())
 
 
 def notify_join_approved(organization, *, member_user):

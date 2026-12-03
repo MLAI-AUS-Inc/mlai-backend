@@ -28,6 +28,7 @@ ENGINE_SOURCES = frozenset({"auto", "approval", "backfill"})
 POST_PUBLICATION_KEYS = frozenset({
     "seen_at", "member_visibility", "revoked_at", "revoked_reason", "revoked_by",
     "manual_revoke", "history", "dated_by", "dated_with_sha256",
+    "revealed_at", "reveal_roo", "reveal_ledger_id",
 })
 
 # Allowed status changes per kind. Anything else is a bug.

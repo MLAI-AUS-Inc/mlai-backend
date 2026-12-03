@@ -42,19 +42,88 @@ redemption cap and card requirement; Prune per-team versus per-person entitlemen
 automatic Billing versus code, and missing Discord invite. Do not invent answers,
 claim an alternative is available, or create/redeem vendor accounts to test.
 
-## Release sequence and verification
+## Release ownership and runbook (not executed by this PR)
 
-1. Review the separate backend and website draft PRs. This work does not authorize
-   merge, deployment, live configuration changes or an event resource release.
-2. After separate approval, deploy backend first. No migration is added or needed.
-   Without protected configuration it stays unavailable even to eligible users.
-3. Configure a staging backend with synthetic offer data. Deploy the website to
-   protected staging and verify signed-out, no-team, pending, approved, creator,
-   staff-without-team, wrong-event and revoked-member access through document,
-   React Router data, and direct API requests. Check no-store, noindex and copy UI.
-4. Separately provision the reviewed real payload in the protected production
-   runtime only when authorized. Verify every source instruction and unresolved
-   term with an eligible account. Do not copy staged briefs or modify row 5.
+The **backend deployment operator / secrets custodian** owns provisioning,
+validation, runtime recreation and rollback. The **event content approver** owns
+comparison with John's original Markdown and unresolved vendor wording. The
+**release tester** owns signed-in acceptance. These are required roles, not claims
+that a named person has accepted responsibility. Assign them before release.
+
+Both linked PRs remain draft; nothing here authorizes merge, deployment, secret
+writes, resource release, account creation or redemption. Backend goes first,
+then protected staging frontend, then separately approved production frontend.
+Credits adds no migration. Main's separate deadline migration still requires its
+own specific approval: do not apply it through these instructions. If the target
+schema is not ready for main's deadline code, stop the release until that separate
+work is approved/completed. Do not change the migration or event deadline here.
+
+1. In an approved private operator environment, prepare a UTF-8 candidate JSON
+   file outside the checkout/build context with owner-only permissions (0600).
+   Obtain content through the authorized private source; do not paste it into
+   shell arguments/history, PRs, logs or public previews. Keep all three known,
+   unique IDs in the required order. Subsets intentionally fail closed; one bad
+   offer makes the whole endpoint unavailable until the operator fixes it.
+2. Validate before provisioning using the candidate code and dependencies:
+   `python manage.py check_kindness_credits --file /secure/kindness-credits.json`.
+   Exit 0 means valid; a nonzero exit lists field paths such as
+   `content.offers[1].steps[0].links[0].url` and fixed schema diagnostics. It never
+   prints values, filenames or raw serializer/parser errors. It does not connect
+   to a database, run migrations, provision offers or check vendor entitlements.
+   Correct the reported fields in the private file and repeat until valid.
+3. Compare every participant instruction with John's source before provisioning:
+   all three offers; before-arrival checklist; numbered steps; AutoHand card,
+   renewal/cancellation and exact Sydney window; Exa US$50; complete Prune setup
+   including the example; help emails and prizes. Preserve the open questions
+   listed above explicitly. Schema validation does not verify these semantics.
+4. For staging, use synthetic values only. For separately approved production,
+   the secrets custodian updates **only** `KINDNESS_CREDITS_JSON` in the backend's
+   protected `.env` / deployment secret source using the approved secret editor.
+   Encode a single JSON string with newlines escaped and use the editor's dotenv
+   escaping for quotes/dollar signs; never hand-paste the value into a command.
+   Retain an encrypted/access-controlled prior version for rollback. `.env` is
+   runtime input through Compose `env_file`; never use a Docker build argument.
+5. On the authorized target console with the candidate image available, validate
+   the *parsed runtime setting* before replacing web:
+   `docker compose run --rm --no-deps web python manage.py check_kindness_credits`.
+   This overrides the service command, runs no migration and prints no payload.
+   A candidate-file pass alone is insufficient because dotenv escaping can alter
+   the runtime value. Do not use `docker compose config`, `printenv`, or commands
+   that display the secret. Do not run a general deploy/migration script for this
+   configuration-only step.
+6. After release approval, recreate only web so the new environment is read:
+   `docker compose up -d --no-deps --force-recreate web`.
+   The checked-in web service sets `RUN_MIGRATIONS_ON_START: "0"`; keep it at 0
+   and do not supply an override that enables migrations. A plain restart does
+   not reload Compose env-file values. Confirm the running configuration with
+   `docker compose exec -T web python manage.py check_kindness_credits`.
+7. The release tester enters through `/kindness/app` using approved staging test
+   accounts. Verify sign-in, team creation, pending join denied, accepted join
+   allowed, leave/revocation denied again; also staff without a team and a member
+   of another event denied. Check `/kindness/app/credits`, `.data`, and the direct
+   `/api/v1/hackathons/kindness/app/credits/` API: denied cases disclose no offers;
+   eligible responses show all content with private/no-store/noindex headers.
+   Check mobile copy success/failure, exact content and help links without
+   redeeming anything. Verify moved/closed Home and Submit deadlines using safe
+   staging data only; separately check sealed/released brief and video behavior.
+8. If validation or acceptance fails, keep the frontend release blocked. Restore
+   the prior protected config (or remove only this key to fail closed), repeat
+   runtime validation if restoring a valid payload, and recreate web as above.
+   With an empty key the checker intentionally fails and eligible API calls must
+   return 503 without content. Verify signed-out/no-team access is still denied.
+   Roll back the app image only through the separately approved release process;
+   no migration rollback or live resource change belongs to this runbook.
+
+## Test scope
+
+`python scripts/test_without_database.py generic_hackathons.tests_credits_unit`
+checks authenticated/anonymous view decisions with mocked membership, exact
+`hackathon=event, members=user` query arguments, rechecking after a mocked
+revocation, resource filtering before serialization, and validator redaction.
+It does **not** prove real ORM join/approval/staff records. The frontend browser
+suite exercises create → pending → accepted → leave with a stateful synthetic API.
+A real staging DB/session smoke remains required; no migration runner was used
+for these checks. Existing main deadline tests and enforcement are preserved.
 
 ## Existing resource embargo
 

@@ -381,11 +381,21 @@ class Hackathon(models.Model):
     start_date = models.DateField()
     end_date = models.DateField()
     bg_image_url = models.URLField(blank=True, null=True)
+    submission_deadline = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="Participants can't submit after this time. Leave blank for no deadline.",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     def __str__(self):
         return self.name
+
+    def submissions_closed(self, now=None):
+        if self.submission_deadline is None:
+            return False
+        return (now or timezone.now()) >= self.submission_deadline
 
 from django.core.cache import cache
 

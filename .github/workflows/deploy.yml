@@ -230,6 +230,7 @@ jobs:
           content_factory.tests_author_photos_unit \
           content_factory.tests_copy_author_photos_unit \
           content_factory.tests_article_website_preview_unit \
+          content_factory.tests_founder_incident_delivery_unit \
           founder_tools.tests_profile_fields_unit
 
     - name: Check startup connections and reporting months without database access
@@ -491,7 +492,7 @@ jobs:
       run: python scripts/test_article_review.py
 
     - name: Check setup review receipt reconciliation without database access
-      run: python scripts/test_without_database.py content_factory.tests_setup_review_receipt_reconciliation
+      run: python scripts/test_without_database.py content_factory.tests_setup_review_receipt_reconciliation content_factory.tests_website_moved_feedback
 
     - name: Run setup merge regression tests
       run: |
@@ -512,7 +513,7 @@ jobs:
       run: python manage.py test content_factory.tests_founder_journey_cohort content_factory.tests_founder_journey_cohort_command content_factory.tests_founder_journey_cors content_factory.tests_founder_journey_sweeps --noinput --verbosity 2
 
     - name: Run Pulse sync persistence and response tests
-      run: python manage.py test content_factory.tests_pulse_sync --verbosity 2
+      run: python manage.py test content_factory.tests_pulse_sync startup_updates.tests_pulse_heartbeat --verbosity 2
 
     - name: Test account-authenticated event member perks
       run: python manage.py test community_chat.tests.test_member_perks --noinput --verbosity 2
@@ -727,6 +728,7 @@ jobs:
           community_chat.tests.test_volunteer_presentation \
           community_chat.tests.test_badge_grants \
           community_chat.tests.test_badge_readers \
+          community_chat.tests.test_badge_reveal \
           community_chat.tests.test_badge_checkin_bridge \
           community_chat.tests.test_badge_approval_links \
           community_chat.tests.test_badge_daily \

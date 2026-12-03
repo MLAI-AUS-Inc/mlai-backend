@@ -26,6 +26,8 @@ CHILD = "hosted_setup_child_v1"
 PROOF = "hosted_setup_review_v1"
 WORKFLOW = "article_system_setup"
 STOP = "sandbox_authority_changed"
+SESSION_EXPIRED = "sandbox_session_expired"
+LEGACY_EXPIRY_MESSAGES = {"SDK session expired", "Articles directory scaffolding failed: SDK session expired"}
 HASH_KEYS = {"candidate_sha256", "plan_sha256", "capture_sha256", "verifier_receipt_sha256"}
 SCOPED_FIELDS = ("website_connection_id", "connection_generation", "repository_id", "branch", "app_root")
 MAX_RECEIPT_BYTES = 16 * 1024
@@ -64,7 +66,9 @@ def _snapshot(op, run_id):
     result, request = original.result or {}, original.run_request or {}
     binding = contract_for(site)
     source = request.get("expected_source_sha")
-    if (result.get("error_code") != STOP or not SHA_PATTERN.fullmatch(str(source or ""))
+    expired = result.get("error_code") == SESSION_EXPIRED or (
+        result.get("error_code") == STOP and original.error in LEGACY_EXPIRY_MESSAGES)
+    if (not expired or not SHA_PATTERN.fullmatch(str(source or ""))
             or any(type(request.get(key)) is not type(binding[key]) or request[key] != binding[key] for key in SCOPED_FIELDS)
             or type(result.get("generation")) is not int or type(result.get("state_version")) is not int
             or request.get("deletion_epoch") != deletion_epoch(site)):
@@ -133,7 +137,7 @@ def _reserve(prepare, run_id, proof, *, by_user, key, note):
             if saved.get("proof") != proof:
                 raise WebsiteAuthorityError("website_operation_changed", SCOPE_CHANGED_MESSAGE)
             return saved
-        if (prepare.state not in {"stopped", "needs_attention"} or prepare.receipt.get("reason_code") != STOP
+        if (prepare.state not in {"stopped", "needs_attention"} or prepare.receipt.get("reason_code") not in {STOP, SESSION_EXPIRED}
                 or prepare.receipt.get("current_step") != "setup" or target(prepare) != original.run_id
                 or (prepare.receipt or {}).get("goal") or (prepare.receipt or {}).get("staff_setup_recovery_v1")):
             raise WebsiteAuthorityError("website_operation_changed", SCOPE_CHANGED_MESSAGE)
