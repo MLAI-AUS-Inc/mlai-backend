@@ -3654,18 +3654,27 @@ class StartupUpdateWorkflowViewsTest(StartupUpdateApiTestCase):
         self.assertEqual(self.thread.extraction_status, ArtifactProcessingStatus.PROCESSED)
         self.assertEqual(other_thread.extraction_status, ArtifactProcessingStatus.PENDING)
 
+    def _read_extraction_fingerprint(self):
+        batch = self.client.get(reverse("startup_updates_extraction_batch", args=[self.run.run_id]),
+                                {"limit": 1}, **self.headers)
+        self.assertEqual(batch.status_code, status.HTTP_200_OK, batch.data)
+        self.assertEqual(batch.data["threads"][0]["gmail_thread_id"], self.thread.gmail_thread_id)
+        return batch.data["threads"][0]["source_fingerprint"]
+
     def test_extraction_results_round_over_precise_metric_value_number(self):
         """An LLM may emit value_number with >4 decimal places; the shared
         MetricResultSerializer should round to 4 places instead of 400-ing the
         whole extraction batch."""
         month_bucket = timezone.now().date().replace(day=1)
         with self._with_key():
+            fingerprint = self._read_extraction_fingerprint()
             response = self.client.post(
                 reverse("startup_updates_extraction_results", args=[self.run.run_id]),
                 {
                     "results": [
                         {
                             "gmail_thread_id": self.thread.gmail_thread_id,
+                            "source_fingerprint": fingerprint,
                             "extraction_status": ArtifactProcessingStatus.PROCESSED,
                             "attachment_updates": [],
                             "events": [],
@@ -3729,12 +3738,14 @@ class StartupUpdateWorkflowViewsTest(StartupUpdateApiTestCase):
         truncate to the column width so persistence doesn't 500 on a DataError."""
         month_bucket = timezone.now().date().replace(day=1)
         with self._with_key():
+            fingerprint = self._read_extraction_fingerprint()
             response = self.client.post(
                 reverse("startup_updates_extraction_results", args=[self.run.run_id]),
                 {
                     "results": [
                         {
                             "gmail_thread_id": self.thread.gmail_thread_id,
+                            "source_fingerprint": fingerprint,
                             "extraction_status": ArtifactProcessingStatus.PROCESSED,
                             "attachment_updates": [],
                             "events": [
