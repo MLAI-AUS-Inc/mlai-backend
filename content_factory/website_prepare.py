@@ -655,6 +655,10 @@ def prepare_failure(op, step, error, *, now=None):
             op.state, op.next_attempt_at = "needs_user", None
             op.receipt.update(status="needs_you", user_action=decision["failure"]["action"] if strict_policy else {
                 "id": "open_run", "label": "Open setup run", "run_id": op.receipt.get("child_run_id")})
+    elif code == "sandbox_session_expired":
+        op.state, op.next_attempt_at = "needs_attention", None
+        op.receipt.update(status="needs_attention", retryable=False)
+        op.receipt.pop("user_action", None)
     elif classification == "unsupported":
         op.next_attempt_at = None
         if strict_policy:
@@ -935,7 +939,8 @@ def _owner_request(op, context, config, step, *, user, journey=None):
             # Shown in website settings and the setup preview; the founder can change it.
             op.receipt["article_page_choice"] = choice
         pending = (config.article_system or {}).get("pending_article_system_setup") or {}
-        if op.payload.get("manual_setup_example_cleanup_retry") or op.payload.get("source_reverify"):
+        if (op.payload.get("manual_setup_example_cleanup_retry") or op.payload.get("source_reverify")
+                or (getattr(connection, "app_root", "") and op.receipt.get("scan_run_id"))):
             pending = {**pending, "source_scan_run_id": op.receipt.get("scan_run_id") or ""}
         data.update(article_surface_mode=mode, article_surface_url=surface,
             source_scan_run_id=pending.get("source_scan_run_id") or op.receipt.get("scan_run_id") or "")
@@ -1456,14 +1461,16 @@ def _advance_claimed_prepare(op, *, now, handlers):
                         limit=budget[2], now=now)
                 return saved
             if step == "setup" and setup_cap.reached(op):
-                # Facts that change on every pass never repeat a digest; this
-                # operation's own setup count bounds that loop instead.
-                setup_cap.hold(op, now=now)
-                saved = _finish_prepare(op, now=now)
-                if saved is not None:
-                    # Only a stop that was saved is one staff can act on.
-                    setup_cap.alert(saved, now=now)
-                return saved
+                from .website_setup_refresh import replacement_dispatch_allowed
+                source = (journey.get("repository") or {}).get("observedSourceSha")
+                if not replacement_dispatch_allowed(op, source):
+                    # Facts changing on every pass never repeat a digest; the
+                    # operation's own setup count bounds that loop instead.
+                    setup_cap.hold(op, now=now)
+                    saved = _finish_prepare(op, now=now)
+                    if saved is not None:
+                        setup_cap.alert(saved, now=now)
+                    return saved
             op.receipt.update(current_step=step, blocked_step=None, reason_code="", retryable=False,
                 status="working", message=f"Preparing articles: {step.replace('-', ' ')}.", user_action=None)
             handler = (handlers or {}).get(step)

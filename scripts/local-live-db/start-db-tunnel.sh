@@ -28,17 +28,15 @@ if [[ "$MODE" != "tunneled_live_db" ]]; then
   exit 1
 fi
 
+tunnel_running=false
 if [[ -S "$CONTROL_SOCKET" ]] && ssh -S "$CONTROL_SOCKET" -O check "$REMOTE_HOST" >/dev/null 2>&1; then
-  printf 'Local DB tunnel is already running.\n'
-  exit 0
-fi
-
-if port_is_listening "$LOCAL_DB_PORT"; then
+  tunnel_running=true
+elif port_is_listening "$LOCAL_DB_PORT"; then
   printf 'Port %s is already in use on localhost.\n' "$LOCAL_DB_PORT" >&2
   exit 1
 fi
 
-ssh "$REMOTE_HOST" "bash -s" -- "$REMOTE_APP_DIR" "$REMOTE_COMPOSE_FILE" "$LOCAL_DB_PORT" "$BRIDGE_NAME" <<'REMOTE'
+ssh "$REMOTE_HOST" "bash -s" -- "$REMOTE_APP_DIR" "$REMOTE_COMPOSE_FILE" "$LOCAL_DB_PORT" "$BRIDGE_NAME" "$tunnel_running" <<'REMOTE'
 set -euo pipefail
 
 APP_DIR="$1"
@@ -56,6 +54,17 @@ else
   printf 'docker compose is not available on the remote host.\n' >&2
   exit 1
 fi
+
+# A saved inspection can predate cutover. Check the current web target before
+# opening a bridge or reporting that an earlier tunnel is still valid.
+"${compose[@]}" -f "$COMPOSE_FILE" config --format json | python3 -c '
+import json, sys
+from urllib.parse import urlsplit
+env = json.load(sys.stdin)["services"]["web"]["environment"]
+if urlsplit(env.get("DATABASE_URL", "")).hostname != "db":
+    sys.exit("The backend no longer selects the local database. Close any existing tunnel and refresh the inspection.")
+'
+if [[ "$5" == "true" ]]; then exit 0; fi
 
 db_container_id="$("${compose[@]}" -f "$COMPOSE_FILE" ps -q db)"
 if [[ -z "$db_container_id" ]]; then
@@ -77,6 +86,11 @@ docker run -d --rm \
   alpine/socat \
   -d -d "TCP-LISTEN:${LOCAL_PORT},fork,reuseaddr" "TCP:db:5432" >/dev/null
 REMOTE
+
+if [[ "$tunnel_running" == true ]]; then
+  printf 'Local DB tunnel is already running.\n'
+  exit 0
+fi
 
 rm -f "$CONTROL_SOCKET"
 ssh -M -S "$CONTROL_SOCKET" -fnNT -L "${LOCAL_DB_PORT}:127.0.0.1:${LOCAL_DB_PORT}" "$REMOTE_HOST"

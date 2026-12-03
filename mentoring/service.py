@@ -353,7 +353,7 @@ def validate_profile_update(payload, current):
         ):
             raise MentoringError(
                 'invalid_field',
-                f'session_minutes must be a multiple of 5 from {MIN_SESSION_MINUTES} to {MAX_SESSION_MINUTES}.', 400,
+                f'Session length must be a multiple of 5 from {MIN_SESSION_MINUTES} to {MAX_SESSION_MINUTES} minutes.', 400,
             )
         clean['session_minutes'] = minutes
     if 'price_roo' in payload:

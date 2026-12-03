@@ -221,6 +221,9 @@ def _decide(subject, *, now=None, prospective=False):
     attempts = _count(receipt.get('attempts'))
     attempt = attempts + 1
     code = _code(result)
+    if code == 'sandbox_session_expired' or (code == 'setup_verification_required' and result.get('pr_creation_failure')):
+        # Only the scoped verifier or approved PR flow can act on these receipts.
+        return Decision('observe', None, 'execution_owned', 0, None, 'observe')
     entry = registry_policy.report_entry(code) if prospective else registry_policy.effective_entry(code, organization)
     limits = registry_policy.limits()
     first = min(stamp(receipt.get('first_failed_at')) or stamp(result.get('first_failed_at'))

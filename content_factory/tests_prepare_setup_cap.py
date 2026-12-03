@@ -136,6 +136,42 @@ class SetupDispatchCapPrepareTests(SimpleTestCase):
         self.assertEqual(self.op.state, "pending")
         self.assertEqual(setup_cap.dispatched(self.op), ["setup-1", "setup-2", "setup-3"])
 
+    def test_one_accepted_stale_review_replacement_dispatches_then_the_cap_holds(self):
+        from .staff_setup_recovery import CLAIM
+
+        source = "a" * 40
+        self.op.payload.update(attempt=8, repair_setup=True)
+        self.op.receipt = {setup_cap.RECEIPT_KEY: ["setup-1", "setup-2", "setup-3"], CLAIM: {
+            "state": "superseded", "dispatches_before_replacement": 3,
+            "replacement_offer": {"operation_attempt": 7, "source_sha": source}}}
+        journey = self.replay.journey()
+        journey["repository"]["observedSourceSha"] = source
+        setup = Mock(return_value={"run_id": "setup-4"})
+        with patch.object(self.replay, "journey", return_value=journey), \
+                patch.object(prepare, "_return_to_open_setup_pr", return_value=None):
+            self.advance(setup)
+            self.assertEqual(setup_cap.dispatched(self.op), ["setup-1", "setup-2", "setup-3", "setup-4"])
+            self.op.receipt.pop("child_run_id")
+            self.advance(setup)
+        setup.assert_called_once()
+        self.assertEqual(self.op.state, "needs_attention")
+
+    def test_accepted_replacement_does_not_dispatch_against_another_source(self):
+        from .staff_setup_recovery import CLAIM
+
+        self.op.payload.update(attempt=8, repair_setup=True)
+        self.op.receipt = {setup_cap.RECEIPT_KEY: ["setup-1", "setup-2", "setup-3"], CLAIM: {
+            "state": "superseded", "dispatches_before_replacement": 3,
+            "replacement_offer": {"operation_attempt": 7, "source_sha": "a" * 40}}}
+        journey = self.replay.journey()
+        journey["repository"]["observedSourceSha"] = "b" * 40
+        setup = Mock()
+        with patch.object(self.replay, "journey", return_value=journey), \
+                patch.object(prepare, "_return_to_open_setup_pr", return_value=None):
+            self.advance(setup)
+        setup.assert_not_called()
+        self.assertEqual(self.op.state, "needs_attention")
+
     def test_the_cap_waits_for_staff_instead_of_dispatching_another_setup(self):
         self.op.receipt = {setup_cap.RECEIPT_KEY: ["setup-1", "setup-2", "setup-3"],
             "failure_occurrence_id": "stale", "failure_class": "repairable"}
@@ -192,7 +228,8 @@ class SetupDispatchCapPrepareTests(SimpleTestCase):
 class StoppedOperationAlertTests(SimpleTestCase):
     def op(self):
         return SimpleNamespace(pk=41, action="prepare", state="needs_attention", attempts=6,
-            connection=SimpleNamespace(organization_id=7))
+            connection=SimpleNamespace(organization_id=7),
+            receipt={"setup_dispatch_run_ids": ["setup-run-1"], "scan_dispatches": 2, "deployment_attempts": 3})
 
     def test_the_alert_uses_the_sweeps_own_slot(self):
         with patch.object(stuck, "_queue", return_value=1) as queue:
@@ -202,6 +239,10 @@ class StoppedOperationAlertTests(SimpleTestCase):
         self.assertEqual(condition.kind, "operation_stopped")
         self.assertEqual(condition.code, "prepare_no_progress")
         self.assertEqual(condition.details["website_operation_id"], "41")
+        self.assertEqual(condition.details["attempts"], 6)
+        self.assertEqual(condition.details["setup_dispatches"], 1)
+        self.assertEqual(condition.details["scan_dispatches"], 2)
+        self.assertEqual(condition.details["deployment_attempts"], 3)
         self.assertEqual(queue.call_args.kwargs["organization_ids"], {7})
 
     @override_settings(ARTICLES_FOUNDER_STUCK_ALERTS_ENABLED=False)

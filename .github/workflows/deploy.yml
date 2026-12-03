@@ -70,13 +70,13 @@ jobs:
       with:
         python-version: "3.11"
 
-    - name: Install Nginx for isolated web handoff test
+    - name: Install Nginx and PostgreSQL for isolated deployment tests
       run: |
         sudo apt-get update -qq
-        sudo apt-get install -y -qq --no-install-recommends nginx
+        sudo apt-get install -y -qq --no-install-recommends nginx postgresql
 
     - name: Verify release freshness and live web route flip
-      run: python -m unittest tests.test_deploy_release_freshness tests.test_backend_web_handoff -v
+      run: python -m unittest tests.test_deploy_release_freshness tests.test_backend_web_handoff tests.test_database_deployment tests.test_database_cutover tests.test_postgres_backup -v
 
     - name: Install hash-pinned workflow test dependencies
       run: |
@@ -123,8 +123,8 @@ jobs:
         python scripts/check_native_inventory_summary_contract.py --remote
         python -m unittest tests.test_native_inventory_summary_contract -q
 
-    - name: Test Pulse source selection and cached-account boundaries
-      run: python scripts/test_without_database.py startup_updates.tests_generation_reliability.SelectionMatrixTests startup_updates.tests_generation_reliability.CachedAccountScopeTests
+    - name: Test Pulse source selection, recovery and alert boundaries
+      run: python scripts/test_without_database.py startup_updates.tests_generation_reliability.SelectionMatrixTests startup_updates.tests_generation_reliability.CachedAccountScopeTests startup_updates.tests_generation_reliability.SourceRetryRecoveryTests content_factory.tests_founder_journey_alerts.PulseStructuredOutputAlertTests
 
     - name: Check Roo Linear meeting write safety without database access
       run: python scripts/test_without_database.py tests.test_linear_meeting_issue_guard integrations.tests_linear_project_update_receipts
@@ -235,6 +235,7 @@ jobs:
           content_factory.tests_author_photos_unit \
           content_factory.tests_copy_author_photos_unit \
           content_factory.tests_article_website_preview_unit \
+          content_factory.tests_founder_incident_delivery_unit \
           founder_tools.tests_profile_fields_unit
 
     - name: Check startup connections and reporting months without database access
@@ -337,7 +338,7 @@ jobs:
       run: python scripts/test_without_database.py content_factory.tests_island_regions_unit content_factory.tests_island_refresh_domain_unit content_factory.tests_island_research_unit content_factory.tests_island_research_cancel_unit content_factory.tests_island_removal_unit content_factory.tests_custom_islands_unit content_factory.tests_editorial_catalog_unit
 
     - name: Run formerly unassigned database-free suites
-      run: python scripts/test_without_database.py content_factory.tests_preserve_publish_targets content_factory.tests_connection_contract_schema content_factory.tests_repo_health_unit content_factory.tests_single_source_resolver content_factory.tests_scaffold_accept core.tests.test_observability core.tests.test_email_aliases_unit core.tests.test_profile_avatar_uploads generic_hackathons.tests_smart_home integrations.tests_valley_harness tests.test_article_system_registry tests.test_customerio_template_docs tests.test_github_app_credentials_command tests.test_jobs_public_pages tests.test_jobs_sources tests.test_jobs_startup_boards tests.test_scan_force_refresh vibe_raising.tests_acn_validators
+      run: python scripts/test_without_database.py content_factory.tests_preserve_publish_targets content_factory.tests_connection_contract_schema content_factory.tests_repo_health_unit content_factory.tests_single_source_resolver content_factory.tests_scaffold_accept core.tests.test_observability core.tests.test_email_aliases_unit core.tests.test_profile_avatar_uploads generic_hackathons.tests_smart_home generic_hackathons.tests_credits_unit integrations.tests_valley_harness tests.test_article_system_registry tests.test_customerio_template_docs tests.test_github_app_credentials_command tests.test_jobs_public_pages tests.test_jobs_sources tests.test_jobs_startup_boards tests.test_scan_force_refresh vibe_raising.tests_acn_validators
 
     - name: Scan tracked source for credentials
       run: python scripts/check_secrets.py
@@ -496,7 +497,7 @@ jobs:
       run: python scripts/test_article_review.py
 
     - name: Check setup review receipt reconciliation without database access
-      run: python scripts/test_without_database.py content_factory.tests_setup_review_receipt_reconciliation
+      run: python scripts/test_without_database.py content_factory.tests_setup_review_receipt_reconciliation content_factory.tests_website_moved_feedback
 
     - name: Run setup merge regression tests
       run: |
@@ -517,7 +518,7 @@ jobs:
       run: python manage.py test content_factory.tests_founder_journey_cohort content_factory.tests_founder_journey_cohort_command content_factory.tests_founder_journey_cors content_factory.tests_founder_journey_sweeps --noinput --verbosity 2
 
     - name: Run Pulse sync persistence and response tests
-      run: python manage.py test content_factory.tests_pulse_sync --verbosity 2
+      run: python manage.py test content_factory.tests_pulse_sync startup_updates.tests_pulse_heartbeat --verbosity 2
 
     - name: Test account-authenticated event member perks
       run: python manage.py test community_chat.tests.test_member_perks --noinput --verbosity 2
@@ -732,6 +733,7 @@ jobs:
           community_chat.tests.test_volunteer_presentation \
           community_chat.tests.test_badge_grants \
           community_chat.tests.test_badge_readers \
+          community_chat.tests.test_badge_reveal \
           community_chat.tests.test_badge_checkin_bridge \
           community_chat.tests.test_badge_approval_links \
           community_chat.tests.test_badge_daily \
@@ -1408,6 +1410,8 @@ jobs:
           data_access.tests \
           generic_hackathons.tests \
           generic_hackathons.tests_join_requests \
+          generic_hackathons.tests_kindness_organisers \
+          generic_hackathons.tests_kindness_pitches \
           generic_hackathons.tests_team_leadership \
           generic_hackathons.tests_team_provisioning \
           generic_hackathons.tests_watt_unity_sessions \

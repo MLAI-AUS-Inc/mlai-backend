@@ -5329,6 +5329,27 @@
     {
       "action_id": null,
       "aliases": [],
+      "code": "VERIFIER_RESOURCE_EXHAUSTED",
+      "emitter_scopes": [
+        "content_factory"
+      ],
+      "failure_class": "transient",
+      "fingerprint_profile": "semantic_findings_v1",
+      "founder_copy_id": "working",
+      "introduced_in": 1,
+      "legacy": {
+        "code": "VERIFIER_RESOURCE_EXHAUSTED",
+        "failure_class": "transient",
+        "retryable": true
+      },
+      "owner": "content_factory",
+      "refund": true,
+      "retry_policy": "retry_same_step",
+      "user_message": "The isolated verifier reached its memory limit. The saved website candidate can be checked on the larger verifier."
+    },
+    {
+      "action_id": null,
+      "aliases": [],
       "code": "WEBSITE_BASELINE_FAILED",
       "emitter_scopes": [
         "content_factory"
@@ -11383,6 +11404,27 @@
       "refund": true,
       "retry_policy": "stop_contract",
       "user_message": "Setup stopped at a safety check in MLAI's build workspace. MLAI has been told and will check it."
+    },
+    {
+      "action_id": null,
+      "aliases": [],
+      "code": "sandbox_session_expired",
+      "emitter_scopes": [
+        "content_factory"
+      ],
+      "failure_class": "repairable",
+      "fingerprint_profile": "semantic_findings_v1",
+      "founder_copy_id": "fixing",
+      "introduced_in": 1,
+      "legacy": {
+        "code": "sandbox_session_expired",
+        "failure_class": "repairable",
+        "retryable": false
+      },
+      "owner": "content_factory",
+      "refund": true,
+      "retry_policy": "repair_owned_candidate",
+      "user_message": "The website setup session expired. MLAI can verify any saved changes or prepare a fresh preview."
     },
     {
       "action_id": null,

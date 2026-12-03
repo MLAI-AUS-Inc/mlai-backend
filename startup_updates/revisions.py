@@ -268,20 +268,41 @@ def revision_payload(revision, *, include_evidence=True):
     }
 
 
+DRAFT_RECEIPT_VERSION = 3
+
+
+def saved_revision_reference(revision):
+    """Return immutable identity fields without serializing the evidence."""
+    return {
+        "receiptVersion": DRAFT_RECEIPT_VERSION,
+        "organizationId": revision.snapshot.organization_id,
+        "updateId": revision.draft_id,
+        "month": revision.snapshot.month.isoformat(),
+        "revisionId": revision.pk,
+        "revision": revision.number,
+        "revisionHash": revision.content_hash,
+        "snapshotId": revision.snapshot_id,
+        "snapshotHash": revision.snapshot.content_hash,
+        "audience": revision.audience,
+    }
+
+
 def worker_revision_payload(revision, *, version=1):
     """Return negotiated worker evidence without changing the immutable snapshot."""
     if version == 1:
         return revision_payload(revision)
     if version != 2:
         raise ValueError("Unsupported worker receipt version.")
-    legacy = revision_payload(revision)
-    proof = legacy["evidenceSnapshot"].get("financial_history_evidence")
-    return {**legacy, "receiptVersion": 2,
-        "organizationId": revision.snapshot.organization_id,
-        "updateId": revision.draft_id, "month": revision.snapshot.month.isoformat(),
-        "snapshotHash": revision.snapshot.content_hash,
-        "evidenceSnapshot": copy.deepcopy(revision.snapshot.payload),
-        "reviewContext": {"financialHistoryEvidence": proof}}
+    from startup_updates.financial_history import history_review_evidence
+    evidence = revision.snapshot.payload
+    proof = evidence.get("financial_history_evidence")
+    if isinstance((revision.structured_memo or {}).get("financial_history"), dict):
+        proof = history_review_evidence(revision)
+    return {
+        **saved_revision_reference(revision), "receiptVersion": version,
+        "evidenceSnapshot": copy.deepcopy(evidence),
+        "reviewContext": {"financialHistoryEvidence": proof},
+    }
 
 
 def frozen_memo(draft, *, published=False):

@@ -582,6 +582,9 @@ class StartupUpdateCancellationTest(StartupUpdateApiTestCase):
         restored_metric.refresh_from_db()
 
         self.assertTrue(result["cancel_applied"])
+        self.assertEqual(current_run.result["cancellation_reason"], "owner_cancelled")
+        self.assertEqual(current_run.result["cancelled_by"], "owner")
+        self.assertEqual(current_run.result["_valley_meta"]["cancellation"]["cancel_reason"], "user_requested")
         self.assertEqual(result["cleanup"]["drafts_deleted"], 1)
         self.assertEqual(result["cleanup"]["events_deleted"], 1)
         self.assertEqual(result["cleanup"]["metrics_deleted"], 1)

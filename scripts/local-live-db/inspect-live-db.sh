@@ -130,14 +130,14 @@ if parsed and parsed.hostname:
         redacted_netloc = f"{parsed.username}:***@{redacted_netloc}"
     result["database_url_redacted"] = parsed._replace(netloc=redacted_netloc).geturl()
 
-compose = compose_command()
-db_container_id = subprocess.run(
-    [*compose, "-f", str(compose_file), "ps", "-q", "db"],
-    cwd=app_dir,
-    capture_output=True,
-    text=True,
-    check=False,
-).stdout.strip()
+# In external mode a retained local container can belong to the old cutover source.
+db_container_id = None
+if mode == "tunneled_live_db":
+    compose = compose_command()
+    db_container_id = subprocess.run(
+        [*compose, "-f", str(compose_file), "ps", "-q", "db"],
+        cwd=app_dir, capture_output=True, text=True, check=False,
+    ).stdout.strip()
 
 if db_container_id:
     result["db_container_id"] = db_container_id

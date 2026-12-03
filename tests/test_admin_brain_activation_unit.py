@@ -16,7 +16,7 @@ args = sys.argv[1:]
 with open(os.environ["FAKE_DOCKER_TRACE"], "a") as stream:
     stream.write(json.dumps(args) + "\n")
 if "config" in args:
-    print(json.dumps({"services": {"web": {"environment": {"RUN_MIGRATIONS_ON_START": os.environ.get("FAKE_MIGRATIONS", "0")}}}}))
+    print(json.dumps({"name": "mlai-backend", "services": {"db": {}, "web": {"environment": {"DATABASE_URL": "postgres://fixture@db/medhack", "RUN_MIGRATIONS_ON_START": os.environ.get("FAKE_MIGRATIONS", "0")}}}}))
 elif "exec" in args and "-c" in args:
     print(os.environ["FAKE_LIVE_RELEASE"])
 elif "manage.py" in args:

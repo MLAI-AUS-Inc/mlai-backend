@@ -7,6 +7,7 @@ from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.db.models import Sum, Q
 from django.utils import timezone
+from startup_updates.benefits import has_monthly_update_discount
 from .cybertest_personal_scope import personal_binding, workspace_id as personal_workspace_id
 from .cybertest_models import CybertestCheckout as Receipt
 from .cybertest_policy import CheckoutError, binding, binding_digest, price_points, token_digest, failure_settlement
@@ -75,6 +76,20 @@ def _sponsored(normalized):
 
 def is_sponsored(row):
     return (row.pricing_snapshot or {}).get('sponsored') is True
+
+
+def _quote_price(contract, payer, *, sponsored):
+    if not contract:
+        return price_points(getattr(settings, 'CYBERTEST_AUDIT_POINTS', 10)), {}
+    # The versioned plan price stays stable for consent and delivery digests.
+    standard_points = price_points(2 * phase_price(contract)['duePoints'])
+    if sponsored:
+        return standard_points, {'sponsored': True}
+    discounted = payer is not None and has_monthly_update_discount(payer)
+    return (standard_points // 2 if discounted else standard_points), {
+        'standard_points': standard_points,
+        'monthly_update_discount_applied': discounted,
+    }
 
 
 def _unexpired(row):
@@ -164,6 +179,7 @@ def create_quote(checkout_id, token, intent, *, execution_plan=None):
         return receipt_status(existing,include_plan=True)
     contract = normalized.get('purchase') or {}
     parent = None
+    payer = None
     if contract:
         if not getattr(settings, 'CYBERTEST_PHASED_SCANS_ENABLED', False):
             raise CheckoutError('BILLING_UNAVAILABLE', 'Phased scans are not enabled.', 503)
@@ -184,12 +200,16 @@ def create_quote(checkout_id, token, intent, *, execution_plan=None):
                 raise CheckoutError('WRONG_ACCOUNT','An active MLAI payer is required.',403)
             if _pending_basic(normalized,test_mode=test_mode).exclude(pk=_uuid(checkout_id)).exists():
                 raise CheckoutError('BASIC_PURCHASE_PENDING','Recover the existing basic purchase before creating another.')
+    sponsored = _sponsored(normalized)
+    if contract and not sponsored and payer is None:
+        payer = get_user_model().objects.filter(pk=normalized['mlai_user_id'], is_active=True).first()
+    points, price_snapshot = _quote_price(contract, payer, sponsored=sponsored)
     row,_=Receipt.objects.get_or_create(pk=_uuid(checkout_id),defaults={
         'binding':normalized,'binding_sha256':digest,'handoff_hash':secret_hash,
-        'points':phase_price(contract)['duePoints'] if contract else price_points(getattr(settings,'CYBERTEST_AUDIT_POINTS',10)),
+        'points':points,
         'phase_contract':{**contract,**({'executionPlan':stored_plan} if stored_plan else {})},'parent_checkout':parent,
         'pricing_snapshot':{'usd_per_aud':str(getattr(settings,'CYBERTEST_USD_PER_AUD','0.697')), 'aud_per_point':str(getattr(settings,'CYBERTEST_AUD_PER_POINT','1.2798')),
-            **({'sponsored':True} if _sponsored(normalized) else {})},
+            **price_snapshot},
         'test_mode':test_mode,'expires_at':timezone.now()+timedelta(minutes=30)})
     if not hmac.compare_digest(row.binding_sha256,digest) or not hmac.compare_digest(row.handoff_hash,secret_hash) or row.test_mode!=test_mode:
         raise CheckoutError('CHECKOUT_CONFLICT','This checkout ID is already bound to another request.')

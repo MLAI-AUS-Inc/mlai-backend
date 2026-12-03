@@ -28,6 +28,7 @@ from corsheaders.defaults import default_headers
 import dj_database_url
 from django.core.exceptions import ImproperlyConfigured
 from django.db.backends.signals import connection_created
+from mlai.database_topology import validate_external
 load_dotenv()
 
 # Roll out the private Progress dashboard independently of existing updates.
@@ -396,6 +397,15 @@ WATT_THE_HACK_MAX_JUDGING_RUNS = int(os.getenv('WATT_THE_HACK_MAX_JUDGING_RUNS',
 
 
 database_url = os.getenv('DATABASE_URL')
+database_mode = os.getenv('MLAI_DATABASE_MODE', 'local')
+if database_mode not in {'local', 'external'}:
+    raise ImproperlyConfigured('Unknown MLAI_DATABASE_MODE')
+managed_database = database_mode == 'external'
+if managed_database:
+    try:
+        validate_external(os.environ)
+    except ValueError as exc:
+        raise ImproperlyConfigured(str(exc)) from None
 is_sqlite_database = (database_url or '').startswith('sqlite:')
 database_conn_max_age = 0 if is_sqlite_database else 600
 SQLITE_TIMEOUT_SECONDS = int(os.getenv('SQLITE_TIMEOUT_SECONDS', '30'))
@@ -407,7 +417,8 @@ SQLITE_LOCK_RETRY_AFTER_SECONDS = int(os.getenv('SQLITE_LOCK_RETRY_AFTER_SECONDS
 default_config = dj_database_url.config(
     default=os.environ.get('DATABASE_URL'),
     conn_max_age=database_conn_max_age,
-    ssl_require=os.getenv('DATABASE_SSL_REQUIRE', 'False') == 'True'
+    # dj-database-url's shorthand overwrites sslmode with 'require'.
+    ssl_require=not managed_database and os.getenv('DATABASE_SSL_REQUIRE', 'False') == 'True'
 )
 
 if default_config.get('ENGINE') == 'django.db.backends.sqlite3':
@@ -668,6 +679,13 @@ COMMUNITY_CHAT_BADGES_APPROVAL_GRANTS_ENABLED = _env_is_true('COMMUNITY_CHAT_BAD
 COMMUNITY_CHAT_BADGES_AUTO_PLUS_ENABLED = _env_is_true('COMMUNITY_CHAT_BADGES_AUTO_PLUS_ENABLED', False)
 # Member badge endpoints (B11): unseen, acknowledge, visibility and Still to earn.
 COMMUNITY_CHAT_BADGES_MEMBER_API_ENABLED = _env_is_true('COMMUNITY_CHAT_BADGES_MEMBER_API_ENABLED', False)
+# Badge reveal: grants written from COMMUNITY_CHAT_BADGE_REVEAL_FROM (ISO time,
+# empty means never) arrive face down on the member's profile until they flip
+# them; earlier grants stay face up. POINTS pays the catalogue band in Roo on the
+# first flip (never counted toward level). Needs the member badge API on too.
+COMMUNITY_CHAT_BADGE_REVEAL_ENABLED = _env_is_true('COMMUNITY_CHAT_BADGE_REVEAL_ENABLED', False)
+COMMUNITY_CHAT_BADGE_REVEAL_POINTS_ENABLED = _env_is_true('COMMUNITY_CHAT_BADGE_REVEAL_POINTS_ENABLED', False)
+COMMUNITY_CHAT_BADGE_REVEAL_FROM = os.getenv('COMMUNITY_CHAT_BADGE_REVEAL_FROM', '')
 # Committee nominations for Confirm badges from Roo (B14).
 COMMUNITY_CHAT_BADGES_NOMINATIONS_ENABLED = _env_is_true('COMMUNITY_CHAT_BADGES_NOMINATIONS_ENABLED', False)
 # Signed Approve and Skip buttons in the daily badge report, decided through Roo (B13).
@@ -3136,3 +3154,7 @@ globals().update(production_entry_settings({
 # Each entry explicitly binds a provider installation to a Chat community.
 MANAGED_CHANNEL_SOURCES = json.loads(os.environ.get("MANAGED_CHANNEL_SOURCES", "{}"))
 MANAGED_CHANNEL_SLACK_SECTIONS = json.loads(os.environ.get("MANAGED_CHANNEL_SLACK_SECTIONS", "{}"))
+
+# Private participant offer copy/codes/links: supplied only to the backend runtime.
+# Never set this in source, image build args, frontend VITE_* vars, or public previews.
+KINDNESS_CREDITS_JSON = os.environ.get("KINDNESS_CREDITS_JSON", "")

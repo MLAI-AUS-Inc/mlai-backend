@@ -49,7 +49,7 @@ class GenericHackathonApiTests(TestCase):
         self.assertEqual(response.status_code, 201)
         self.assertTrue(response.data['created'])
         self.assertEqual(response.data['team']['team_name'], 'Grid Builders')
-        self.assertEqual(response.data['team']['code'], 'TEAM1')
+        self.assertRegex(response.data['team']['code'], r'^[ABCDEFGHJKMNPQRSTUVWXYZ]{6}$')
         self.assertTrue(GenericHackathonTeam.objects.get(team_name='Grid Builders').members.filter(id=self.user.id).exists())
 
     def test_join_while_on_a_team_is_blocked(self):
@@ -340,6 +340,61 @@ class GenericHackathonApiTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data['id'], self.user.id)
         self.assertTrue(response.data['has_team'])
+
+
+    def _deadline_team(self):
+        team = GenericHackathonTeam.objects.create(hackathon=self.hackathon, team_name='Deadline Team')
+        team.members.add(self.user)
+        return team
+
+    def _submit(self):
+        return self.client.post(
+            '/api/v1/hackathons/watt-the-hack/app/submissions/',
+            {'title': 'Late Project', 'summary': 'Video submission', 'demo_url': 'https://youtu.be/dQw4w9WgXcQ'},
+            format='json',
+        )
+
+    def test_submission_accepted_before_deadline(self):
+        self._deadline_team()
+        self.hackathon.submission_deadline = timezone.now() + timedelta(hours=1)
+        self.hackathon.save()
+        self.assertEqual(self._submit().status_code, 201)
+
+    def test_submission_rejected_after_deadline(self):
+        self._deadline_team()
+        self.hackathon.submission_deadline = timezone.now() - timedelta(minutes=1)
+        self.hackathon.save()
+        response = self._submit()
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.data['error'], 'Submissions are closed.')
+        self.assertFalse(GenericHackathonSubmission.objects.filter(title='Late Project').exists())
+
+    def test_staff_can_submit_after_deadline(self):
+        self._deadline_team()
+        self.user.is_staff = True
+        self.user.save()
+        self.hackathon.submission_deadline = timezone.now() - timedelta(minutes=1)
+        self.hackathon.save()
+        self.assertEqual(self._submit().status_code, 201)
+
+    def test_no_deadline_means_open(self):
+        self._deadline_team()
+        self.assertIsNone(self.hackathon.submission_deadline)
+        self.assertEqual(self._submit().status_code, 201)
+
+    def test_detail_reports_deadline(self):
+        deadline = timezone.now() + timedelta(hours=2)
+        self.hackathon.submission_deadline = deadline
+        self.hackathon.save()
+        response = self.client.get('/api/v1/hackathons/watt-the-hack/app/')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['slug'], 'watt-the-hack')
+        self.assertEqual(response.data['submission_deadline'], deadline)
+        self.assertFalse(response.data['submissions_closed'])
+
+    def test_detail_requires_sign_in(self):
+        self.client.force_authenticate(user=None)
+        self.assertEqual(self.client.get('/api/v1/hackathons/watt-the-hack/app/').status_code, 401)
 
 
 @override_settings(ROO_API_KEY='roo-test-key')

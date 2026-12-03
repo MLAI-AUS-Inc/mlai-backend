@@ -97,6 +97,10 @@ points at another caller.
   heartbeats, and performs a durable transition before enqueueing a failed run.
   Automatic dead-letter recovery is capped at five attempts. Cancellation and
   changed draft revisions cannot be overwritten by recovery.
+- A fresh claim of a stopped run gives the failed source step a new bounded
+  retry allowance while retaining completed evidence and the recovery history.
+  A structured model output failure is reported as `LLM_INVALID_STRUCTURED_OUTPUT`.
+  The founder journey alert reports the failed step and its attempt count.
 - Generation checkpoints paid synthesis units and adaptively splits oversized
   context without dropping evidence. Shared production Redis leases bound
   concurrent calls per model (`SHARED_LLM_CONCURRENCY`, default 8). Capacity waits
@@ -106,6 +110,39 @@ points at another caller.
   replay the saved revision. Remaining review problems produce a saved draft
   requiring founder review, not a false ready result. Publication still requires
   the founder's explicit exact-revision approval.
+
+## Recover a saved draft with a compact receipt
+
+The worker execution claim advertises `draft_receipt_version: 3`,
+`progress_protocol: 1` and the configured `max_checkpoint_bytes`. For workers
+that negotiate v3, a draft-results POST with `X-Pulse-Receipt-Version: 3`
+returns only revision and snapshot references. After a lost save response or a
+worker restart, a fenced GET on that same resource with `receipt_version=3`
+resolves the references from the original save transaction. A dated founder
+edit, a cancelled run or stale execution token prevents recovery against
+the newer draft.
+
+The worker sends `{"transition":"draft_saved","revision_ids":[...]}` to
+`PATCH /api/content-factory/runs/<run_id>/`. The 64 KiB route checks the
+current worker token and exact committed revision IDs under lock. It marks
+generation complete and sets factual review as the next durable step. The
+stale-run sweeper can pick up that step if the worker loses the transition
+acknowledgment or its queue delivery.
+
+Factual review fetches one exact saved revision by adding `revision_id` to
+the draft-results GET. The response uses the v2 review shape with the original
+evidence and proof. Legacy progress and collection retain their current
+transport. If a legacy checkpoint exceeds the limit, the worker can send
+`{"transition":"checkpoint_rejected"}` to the small route, which records
+`PULSE_CHECKPOINT_TOO_LARGE` without sending the rejected snapshot.
+
+Workers with the negotiated `stage_progress_protocol: 1` can send numeric
+progress observations on the same route. The observation contains the current
+step, a sequence within the execution, completed and total counts, and a unit.
+It updates one step row, leaving the run snapshot and execution lease alone.
+Stale sequences cannot rewind the counter. Older snapshot clients still use the
+full run protocol. The Pulse run-status response exposes the current observation
+when one has been recorded for this execution.
 
 ## Validation and reproduction
 

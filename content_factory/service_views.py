@@ -4,7 +4,7 @@ import os
 import time
 from datetime import date as calendar_date, datetime, timedelta, timezone as datetime_timezone
 from typing import Any, Optional
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -2627,7 +2627,7 @@ def _clear_pending_article_system_setup_for_domain(domain: str) -> None:
         logger.warning("Failed to clear pending article system setup for %s: %s", domain, exc)
 
 
-def _update_pending_article_system_setup_for_domain(domain: str, **updates) -> None:
+def _update_pending_article_system_setup_for_domain(domain: str, *, expected_setup_run_id=None, **updates) -> None:
     domain = str(domain or "").strip()
     if not domain:
         return
@@ -2636,9 +2636,15 @@ def _update_pending_article_system_setup_for_domain(domain: str, **updates) -> N
         org = Organization.objects.filter(domain=domain).first()
         if not org:
             return
-        config = org.content_config
+        config = (
+            OrganizationContentConfig.objects.select_for_update().get(organization=org)
+            if expected_setup_run_id else org.content_config
+        )
         article_system = sanitize_json_for_postgres(dict(config.article_system or {}))
         pending = sanitize_json_for_postgres(dict(article_system.get("pending_article_system_setup") or {}))
+        selected = pending.get("setup_run_id") or pending.get("setupRunId")
+        if expected_setup_run_id and selected and selected != expected_setup_run_id:
+            return
         clearable_empty_keys = {
             "error",
             "errorCode",
@@ -2763,6 +2769,35 @@ def _mark_article_system_setup_generation_ready_for_domain(domain: str, *, pr_ur
         config.save(update_fields=update_fields)
     except Exception as exc:
         logger.warning("Failed to mark article system setup ready for %s: %s", domain, exc)
+
+
+def _setup_review_action(run_id) -> str:
+    frontend = str(getattr(settings, "FOUNDER_TOOLS_URL", "") or "").rstrip("/")
+    if not frontend or not run_id:
+        return "Open website setup in My Startup"
+    url = marketing_delivery_url(f"{frontend}/founder-tools/marketing/runs/{quote(str(run_id), safe='')}")
+    return f"<{url}|Open website setup>"
+
+
+def _scaffold_callback_is_superseded(*, pending, data, job_id, parent_run_id, organization_id) -> bool:
+    selected = pending.get("setup_run_id") or pending.get("setupRunId")
+    source = pending.get("source_scan_run_id") or pending.get("sourceScanRunId")
+    if selected == job_id or not (selected or source):
+        return False
+    if not selected and parent_run_id:
+        return source != parent_run_id
+    if selected:
+        runs = dict(ContentFactoryRun.objects.filter(
+            organization_id=organization_id, run_id__in=(selected, job_id),
+        ).values_list("run_id", "created_at"))
+        if selected in runs and job_id in runs:
+            return runs[job_id] < runs[selected]
+    boundary = _callback_event_emitted_at({
+        "emitted_at": pending.get("updated_at") or pending.get("updatedAt")
+        or pending.get("saved_at") or pending.get("savedAt"),
+    })
+    emitted = _callback_event_emitted_at(data)
+    return not (emitted and boundary and emitted > boundary)
 
 
 def _article_system_setup_common_callback_fields(*, data: dict, setup_payload: dict, result: dict) -> dict:
@@ -3179,6 +3214,56 @@ def _sync_article_system_setup_callback_to_run(*, data: dict, event_type: str) -
         approval_state = ContentFactoryApprovalState.APPROVED
         current_step = "create_pull_request"
         error = ""
+    elif event_type == "article_system_setup_pr_create_failed":
+        previous = existing_run.result if existing_run and isinstance(existing_run.result, dict) else {}
+        if not existing_run or existing_run.workflow != "article_system_setup":
+            return existing_run
+        previous_setup = previous.get("article_system_setup")
+        previous_setup = previous_setup if isinstance(previous_setup, dict) else {}
+        if (existing_run.status in {ContentFactoryRunStatus.CANCELLED, ContentFactoryRunStatus.COMPLETED,
+                                    ContentFactoryRunStatus.DENIED}
+                or existing_run.approval_state == ContentFactoryApprovalState.DENIED
+                or any(row.get(key) for row in (previous, previous_setup)
+                       for key in ("pr_url", "prUrl", "pr_number", "prNumber"))):
+            return existing_run
+        setup_payload = {**previous_setup, **setup_payload}
+        reason = data.get("reason")
+        if reason not in ("github_context_missing", "github_pr_verification_pending"):
+            reason = "github_pr_create_failed"
+        error = {
+            "github_context_missing": "The setup repository, branch or GitHub authorisation is missing.",
+            "github_pr_verification_pending": "Verify the setup pull request's current revision in GitHub before continuing.",
+            "github_pr_create_failed": "GitHub could not create the setup pull request after approval.",
+        }[reason]
+        failure = {
+            "code": "setup_verification_required",
+            "reason": reason,
+            "provider_status": data.get("provider_status") if type(data.get("provider_status")) is int else None,
+            "candidate_pr_number": data.get("candidate_pr_number") if type(data.get("candidate_pr_number")) is int else None,
+            "branch_name": data.get("branch_name") or setup_payload.get("branch_name"),
+            "base_branch": data.get("base_branch") or setup_payload.get("base_branch"),
+            "reviewed_head_sha": data.get("reviewed_head_sha") or setup_payload.get("head_sha"),
+            "reviewed_base_sha": data.get("reviewed_base_sha") or setup_payload.get("source_sha"),
+        }
+        setup_payload.update(
+            status="setup_pr_create_failed", setup_status="setup_pr_create_failed",
+            setupStatus="setup_pr_create_failed", current_step="create_pull_request",
+            error_code="setup_verification_required", pr_creation_failure=failure,
+        )
+        for key in ("parent_run_id", "scan_run_id", "preview_url", "fallback_preview_url",
+                    "live_preview_url", "livePreview", "live_preview"):
+            if not result.get(key) and key in previous:
+                result[key] = previous[key]
+        result.update(
+            status="setup_pr_create_failed", error_code="setup_verification_required",
+            current_step="create_pull_request", currentStep="create_pull_request",
+            article_system_setup=setup_payload, pr_creation_failure=failure,
+            retry_available=data.get("retry_available") is True, retryable=data.get("retry_available") is True,
+        )
+        data = {**data, "resume_available": result["retry_available"]}
+        run_status = ContentFactoryRunStatus.BLOCKED
+        approval_state = ContentFactoryApprovalState.APPROVED
+        current_step = "create_pull_request"
     elif event_type in {"article_system_setup_preview_failed", "article_system_setup_failed"}:
         setup_payload = dict(setup_payload)
         setup_payload.update(common_fields)
@@ -3599,6 +3684,7 @@ def _sync_article_system_setup_callback_to_run(*, data: dict, event_type: str) -
 
     _update_pending_article_system_setup_for_domain(
         result["domain"],
+        **({"expected_setup_run_id": run_id} if event_type == "article_system_setup_pr_create_failed" else {}),
         setupRunId=run_id,
         setup_run_id=run_id,
         status=setup_payload.get("status") or result.get("status"),
@@ -4045,12 +4131,12 @@ class ContentFactoryCallbackView(APIView):
             'article_system_setup_code_review_ready',
             'article_system_setup_preview_fallback_ready',
             'article_system_setup_revision_ready',
-            'article_system_setup_progress',
             'article_system_setup_preview_failed',
             'article_system_setup_failed',
             'article_system_setup_cancelled',
             'article_system_setup_completed',
             'article_system_setup_pr_created',
+            'article_system_setup_pr_create_failed',
             'article_system_setup_manual_merge_required',
         }:
             synced_run = _sync_article_system_setup_callback_to_run(data=data, event_type=event_type)
@@ -6432,11 +6518,13 @@ class ContentFactoryCallbackView(APIView):
                         f"{error_message}\n\n"
                         f"If this keeps happening, please contact support."
                     )
-                elif workflow == 'scaffold':
+                elif workflow in {'scaffold', 'article_system_setup'} or error_code == "sandbox_session_expired":
+                    action = _setup_review_action(run_id or job_id)
                     message = (
-                        f"❌ *Articles directory setup failed for {domain}*\n\n"
+                        f"❌ Articles directory setup paused for {domain}\n\n"
                         f"{error_message}\n\n"
-                        f"If this keeps happening, please contact support."
+                        f"{action} to see the recovery options. If the setup asks for staff help, share this run: "
+                        f"`{run_id or job_id}`."
                     )
                 else:
                     message = (
@@ -6685,9 +6773,14 @@ class ContentFactoryCallbackView(APIView):
                 job.error_message = error
             else:
                 job.status = 'completed'
-                job.pr_url = pr_url
-            save_job_facts(job, update_fields=["status", "error_message" if error else "pr_url", "updated_at"],
-                           legacy_full_save=True)
+                if pr_url:
+                    job.pr_url = pr_url
+            fields = ["status", "updated_at"]
+            if error:
+                fields.append("error_message")
+            elif pr_url:
+                fields.append("pr_url")
+            save_job_facts(job, update_fields=fields, legacy_full_save=True)
 
         parent_job = ContentFactoryJob.objects.filter(job_id=parent_run_id).first() if parent_run_id else None
 
@@ -6735,8 +6828,13 @@ class ContentFactoryCallbackView(APIView):
         try:
             normalized_domain = normalize_domain(domain)
             org = Organization.objects.get(domain=normalized_domain)
-            config = org.content_config
+            config = OrganizationContentConfig.objects.select_for_update().get(organization=org)
             article_system_payload = dict(config.article_system or {})
+            pending = dict(article_system_payload.get('pending_article_system_setup') or {})
+            if _scaffold_callback_is_superseded(
+                pending=pending, data=data, job_id=job_id, parent_run_id=parent_run_id, organization_id=org.pk,
+            ):
+                return Response({'status': 'ignored_stale_setup', 'job_id': job_id}, status=status.HTTP_200_OK)
             if already_exists:
                 existing_system = resolve_article_system(config)
                 existing_system.update(
@@ -6751,9 +6849,16 @@ class ContentFactoryCallbackView(APIView):
                 next_article_system.pop('pending_article_system_setup', None)
                 config.article_system = next_article_system
             else:
-                pending = dict(article_system_payload.get('pending_article_system_setup') or {})
-                pending.update(
-                    {
+                same_setup = job_id and job_id == (pending.get("setup_run_id") or pending.get("setupRunId"))
+                later_status = pending.get("status") in {
+                    "preview_ready", "code_review_ready", "fallback_ready", "preview_failed",
+                    "setup_pr_create_failed", "pr_created", "merged_verifying",
+                }
+                if same_setup and not pr_url and later_status:
+                    # The detailed setup callback may have arrived first.
+                    setup_status = pending["status"]
+                else:
+                    pending.update({
                         'status': setup_status,
                         'setupStatus': setup_status,
                         'setup_status': setup_status,
@@ -6771,8 +6876,7 @@ class ContentFactoryCallbackView(APIView):
                         'build_verified': bool(build_verified),
                         'updatedAt': timezone.now().isoformat(),
                         'updated_at': timezone.now().isoformat(),
-                    }
-                )
+                    })
                 article_system_payload['pending_article_system_setup'] = pending
                 config.article_system = article_system_payload
             if pr_url:
@@ -6868,11 +6972,14 @@ class ContentFactoryCallbackView(APIView):
                     ],
                 )
             else:
-                _send(
-                    f"📁 Articles directory scaffolded for *{domain}*, but "
-                    f"the PR could not be created. Check the repo for a "
-                    f"`feature/articles-scaffolding` branch."
-                )
+                action = _setup_review_action(job_id)
+                if setup_status in {"pr_created", "merged_verifying", "setup_pr_create_failed"}:
+                    # The detailed callback has already advanced past this notice.
+                    pass
+                elif setup_status in {"preview_ready", "code_review_ready", "fallback_ready"}:
+                    _send(f"📁 Your articles directory is ready for review for *{domain}*. {action} to review it.")
+                else:
+                    _send(f"📁 The articles directory is prepared for *{domain}*. {action} to check its review status.")
         except Exception as e:
             logger.warning(f"Failed to send scaffold_complete notification: {e}")
 
@@ -9248,8 +9355,14 @@ def _run_fields(data):
     }
 
 
-def _step_fields(index, state_payload):
+def _step_fields(index, state_payload, *, pulse=False, existing_step=None):
     """Map step fields identically for comparison and persistence."""
+    artifacts = state_payload.get("artifacts") or []
+    if pulse:
+        from startup_updates.stage_progress import merge_stage_progress_artifact, stage_progress_marker
+
+        marker = stage_progress_marker(existing_step.artifacts) if existing_step else None
+        artifacts = merge_stage_progress_artifact(artifacts, marker)
     return {
         "display_order": index,
         "required": bool(state_payload.get("required", True)),
@@ -9260,7 +9373,7 @@ def _step_fields(index, state_payload):
         "completed_at": _parse_optional_datetime(state_payload.get("completed_at")),
         "error": state_payload.get("error") or "",
         "latest_attempt_path": state_payload.get("latest_attempt_path") or "",
-        "artifacts": state_payload.get("artifacts") or [],
+        "artifacts": artifacts,
     }
 
 
@@ -9305,7 +9418,9 @@ def _content_factory_run_snapshot_unchanged(run: ContentFactoryRun, *, data: dic
         if step is None:
             return False
         state_payload = dict(step_states.get(step_key) or {"name": step_key})
-        expected_step = _step_fields(index, state_payload)
+        expected_step = _step_fields(
+            index, state_payload, pulse=run.workflow == "startup_monthly_update", existing_step=step,
+        )
         for field, expected in expected_step.items():
             if getattr(step, field) != expected:
                 return False
@@ -9466,8 +9581,10 @@ def _sync_content_factory_run_snapshot(*, run_id: str, data: dict, step_states: 
         ordered_steps = data.get("step_order") or list(step_states.keys())
         for index, step_key in enumerate(ordered_steps):
             state_payload = dict(step_states.get(step_key) or {"name": step_key})
-            fields = _step_fields(index, state_payload)
             step = existing_steps.get(step_key)
+            fields = _step_fields(
+                index, state_payload, pulse=run.workflow == "startup_monthly_update", existing_step=step,
+            )
             if step is None:
                 step = ContentFactoryRunStep.objects.create(run=run, step_key=step_key, **fields)
                 attempts = {}
@@ -9530,6 +9647,13 @@ def _guard_p2_terminal_snapshot(data):
             and result.get("cancellation_reason") in {"owner_cancelled", "draft_deleted", "article_discarded"}):
         return
     cause = _mapping(result.get("failure")).get("code") or result.get("error_code")
+    if data.get("workflow") == "startup_monthly_update":
+        from startup_updates.execution import PULSE_STRUCTURED_OUTPUT_ERROR
+
+        # Valley owns this Pulse failure code. The Articles registry is vendored
+        # from a different worker and has no entry for it.
+        if cause == PULSE_STRUCTURED_OUTPUT_ERROR:
+            return
     if registry_policy.is_registered(cause):
         return
     from .website_failure_contract import classify_failure
@@ -9556,6 +9680,11 @@ class ContentFactoryRunView(APIView):
         if not run:
             return Response({"error": "Run not found"}, status=status.HTTP_404_NOT_FOUND)
         return Response(_serialize_content_factory_run(run, include_admission=True), status=status.HTTP_200_OK)
+
+    def patch(self, request, run_id: str):
+        from startup_updates.worker_progress import apply_pulse_progress
+
+        return apply_pulse_progress(request, run_id)
 
     def put(self, request, run_id: str):
         from .run_owned_observations import maybe_receive_owned_observation

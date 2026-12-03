@@ -1,0 +1,71 @@
+# Select with the host COMPOSE_FILE alongside docker-compose.yml.
+x-external-database: &external-database
+  environment:
+    MLAI_DATABASE_MODE: external
+    MLAI_MANAGED_DATABASE_HOST: ${MLAI_MANAGED_DATABASE_HOST:?Set the managed database DNS hostname}
+  secrets: [backend_postgres_ca]
+
+services:
+  # Compose v2 applies !reset by YAML path, so each service must declare its own reset.
+  mentor-intro-worker:
+    <<: *external-database
+    depends_on: !reset []
+  managed-channel-worker:
+    <<: *external-database
+    depends_on: !reset []
+  event-discount-worker:
+    <<: *external-database
+    depends_on: !reset []
+  roo-points-worker:
+    <<: *external-database
+    depends_on: !reset []
+  web:
+    <<: *external-database
+    depends_on: !reset []
+  web-candidate:
+    <<: *external-database
+    depends_on: !reset []
+  scheduler:
+    <<: *external-database
+    depends_on: !reset []
+  jobs-worker:
+    <<: *external-database
+    depends_on: !reset []
+  analytics-sync:
+    <<: *external-database
+    depends_on: !reset []
+  memory-worker:
+    <<: *external-database
+    depends_on: !reset []
+  memory-scheduler:
+    <<: *external-database
+    depends_on: !reset []
+  password-email-worker:
+    <<: *external-database
+    depends_on: !reset []
+  startup-invite-worker:
+    <<: *external-database
+    depends_on: !reset []
+  community-email-worker:
+    <<: *external-database
+    depends_on: !reset []
+  bridge-worker:
+    <<: *external-database
+    depends_on: !reset []
+  bridge-retention:
+    <<: *external-database
+    depends_on: !reset []
+  native-agent-worker:
+    <<: *external-database
+    depends_on: !reset []
+  community-agent-worker:
+    <<: *external-database
+    depends_on: !reset []
+  db: !reset null
+
+volumes:
+  postgres_data: !reset null
+
+secrets:
+  backend_postgres_ca:
+    file: /etc/mlai/postgres/ca.crt
