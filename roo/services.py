@@ -614,7 +614,11 @@ class PointsService:
     
     @staticmethod
     def get_or_create_account(user: User) -> PointsAccount:
-        """Get the account, serializing first-time creation on the member row."""
+        """Get the account, serializing first-time creation on the member row where supported."""
+        if not connection.features.has_select_for_no_key_update:
+            account, _ = PointsAccount.objects.get_or_create(user=user)
+            return account
+
         account = PointsAccount.objects.filter(user=user).first()
         if account is not None:
             return account

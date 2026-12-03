@@ -111,25 +111,28 @@ class CommunityHomeFirstLoginConcurrencyTests(TransactionTestCase):
             journey = pool.submit(request, journey_url)
             concurrent_responses = {home_url: home.result(timeout=25), journey_url: journey.result(timeout=25)}
 
-        retry = api.get(home_url)
-        with self.subTest(request="retry"):
-            self.assertEqual(retry.status_code, 200)
-            self.assertEqual(retry.data["points"]["balance"], 0)
-        with self.subTest(account="initial balance"):
-            self.assertEqual(accounts.count(), 1)
-            account = accounts.get()
-            self.assertEqual(account.balance, 0)
-            self.assertEqual(account.balance_microroo, 0)
         for url, response in concurrent_responses.items():
-            with self.subTest(request=url):
-                error = response.exc_info[1] if response.exc_info else None
-                cause = getattr(error, "__cause__", None) or error
-                sqlstate = getattr(cause, "sqlstate", None)
-                self.assertEqual(response.status_code, 200, f"{url} failed ({sqlstate}): {cause}")
-                if url == home_url:
-                    self.assertEqual(response.data["points"]["balance"], 0)
-                else:
-                    self.assertEqual(response.data["wallet_balance"], "0")
+            error = response.exc_info[1] if response.exc_info else None
+            cause = getattr(error, "__cause__", None) or error
+            sqlstate = getattr(cause, "sqlstate", None)
+            self.assertEqual(response.status_code, 200, f"{url} failed ({sqlstate}): {cause}")
+            if url == home_url:
+                self.assertEqual(response.data["points"]["balance"], 0)
+            else:
+                self.assertEqual(response.data["wallet_balance"], "0")
+
+        self.assertEqual(accounts.count(), 1)
+        account = accounts.get()
+        self.assertEqual(account.balance, 0)
+        self.assertEqual(account.balance_microroo, 0)
+
+        retry = api.get(home_url)
+        self.assertEqual(retry.status_code, 200)
+        self.assertEqual(retry.data["points"]["balance"], 0)
+        self.assertEqual(accounts.count(), 1)
+        account.refresh_from_db()
+        self.assertEqual(account.balance, 0)
+        self.assertEqual(account.balance_microroo, 0)
 
 
 class CommunityHomeTests(APITestCase):
