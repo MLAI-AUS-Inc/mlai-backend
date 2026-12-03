@@ -710,6 +710,8 @@ If the current inventory is missing or belongs to an older head, the founder set
 
 The founder who connected the selected website can recover a comment update that failed before a worker started. Chat reads `GET /api/v1/my-startup/vibe-marketing/runs/{run_id}/setup-preview/abandoned-update?company_id={company_id}`. An authorized startup participant receives `recovery: null` when the setup has no active update reservation. A verified recoverable reservation returns an object with `operationId`, `batchId` and `previewRevision` to the connecting founder. An active reservation with conflicting or incomplete evidence returns 409 and blocks retry. To clear that reservation, send the exact object to the same URL with POST. Success returns `{"status":"cleared","recovery":null}`.
 
+When a worker has already returned a verified failed review update, an active member of the website’s shared startup may recover its saved feedback. This includes moving the original comment to a private preview after the source changes. Recovery records the acting member and preserves the original comment author. Publication and pre-dispatch cancellation retain their existing authorization checks.
+
 Recovery requires the original website generation, both GitHub branch commits, and the exact request digest reconstructed from the saved draft comments. The worker verifies and closes the specific abandoned claim before the backend records the founder’s cancellation. An exact repeat returns the same result. A changed draft or evidence returns 409 on POST. A temporarily unreachable verifier returns 503. The founder can then review the preserved comments and submit a fresh update.
 
 ## Hosted native verification recovery

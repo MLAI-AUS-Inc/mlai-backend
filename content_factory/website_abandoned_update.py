@@ -8,6 +8,7 @@ from django.utils.dateparse import parse_datetime
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from founder_tools import membership
 from founder_tools.services import user_may_use_organization
 from integrations import http_client
 from workflow_runs.models import ContentFactoryRun
@@ -53,6 +54,18 @@ def _uuid(value):
 def _require_owner(user, site):
     if not (user and user.is_active and site.authorized_by_id == user.pk and user_may_use_organization(user, site.organization)):
         raise WebsiteAuthorityError("website_owner_review_required", "Only the founder who connected this website can recover its update.", status=403)
+
+
+def require_feedback_reviewer(user, site):
+    """A connected founder or an active member of the site's shared startup may recover private feedback."""
+    if user and user.is_active:
+        if site.authorized_by_id == user.pk:
+            _require_owner(user, site)
+            return
+        workspace = membership.shared_workspace(site.organization)
+        if workspace is not None and membership.has_membership(user, workspace):
+            return
+    raise WebsiteAuthorityError("website_owner_review_required", "You need access to this startup to recover its saved feedback.", status=403)
 
 
 @dataclass(frozen=True)
@@ -259,8 +272,8 @@ class WebsiteAbandonedUpdateView(APIView):
         if site is None:
             return Response({"detail": "The selected website changed."}, status=409)
         try:
-            _require_owner(request.user, site)
             if terminal:
+                require_feedback_reviewer(request.user, site)
                 if submit and request.data.get("kind") == moved.KIND:
                     return moved.handle(run, site, context, request, submit=True)
                 fields = PUBLIC_FIELDS | {"kind"}
@@ -280,6 +293,7 @@ class WebsiteAbandonedUpdateView(APIView):
                             raise
                     raise
                 return Response({"recovery": offer, **({"status": "cleared"} if submit else {})})
+            _require_owner(request.user, site)
             if submit:
                 if set(request.data) - {"company_id", "companyId"} != PUBLIC_FIELDS:
                     raise _changed()

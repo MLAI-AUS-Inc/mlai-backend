@@ -6052,13 +6052,13 @@
         "comment"
       ],
       "local_guard_mentioned": false,
-      "function_sha256": "dc9a0e40e4b7cb94de20ed59a14b6f94e5c8ce13af2f69e923d043656b394139",
+      "function_sha256": "971ebda55e7fcb4d4d18b895567c945e0371183a7c9fce3180fddde62fcd8d0e",
       "classification": "owned_backend_command_metadata",
       "test_refs": [
         "content_factory/tests_setup_review_receipt_reconciliation.py"
       ],
       "reason": "Restore the exact in-scope submitted feedback as a draft after the worker proves the accepted child produced no edits.",
-      "guard": "Owner and connection generation guard, locked parent and current operation, exact child worker receipt, and exact submitted feedback IDs.",
+      "guard": "The connection generation guard rechecks the connecting founder or active member of the website's shared startup before restoring drafts. The locked parent and operation must match the child receipt and submitted feedback IDs.",
       "pending_owner": null
     },
     {
@@ -6077,13 +6077,13 @@
         "operation"
       ],
       "local_guard_mentioned": false,
-      "function_sha256": "dc9a0e40e4b7cb94de20ed59a14b6f94e5c8ce13af2f69e923d043656b394139",
+      "function_sha256": "971ebda55e7fcb4d4d18b895567c945e0371183a7c9fce3180fddde62fcd8d0e",
       "classification": "owned_backend_command_metadata",
       "test_refs": [
         "content_factory/tests_setup_review_receipt_reconciliation.py"
       ],
       "reason": "Settle only the reserved workflow operation for the already-failed child. No provider write is dispatched by recovery.",
-      "guard": "Owner and connection generation guard, locked parent and current operation, exact child worker receipt, and exact submitted feedback IDs.",
+      "guard": "The connection generation guard rechecks the connecting founder or active member of the website's shared startup before restoring drafts. The locked parent and operation must match the child receipt and submitted feedback IDs.",
       "pending_owner": null
     },
     {
