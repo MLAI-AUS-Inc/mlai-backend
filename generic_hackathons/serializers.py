@@ -49,7 +49,12 @@ class GenericHackathonTeamSerializer(serializers.ModelSerializer):
         read_only_fields = ['id', 'team_id', 'code', 'member_count', 'members', 'leader_id', 'eval_token', 'eval_team_uuid', 'created_at', 'updated_at']
 
     def get_code(self, obj):
-        return obj.code
+        # The join code is the only way in, so only teammates and staff see it.
+        request = self.context.get('request')
+        user = getattr(request, 'user', None)
+        if user is not None and user.is_authenticated and user.is_staff:
+            return obj.code
+        return obj.code if self._requesting_member(obj) else None
 
     def get_member_count(self, obj):
         return obj.members.count()

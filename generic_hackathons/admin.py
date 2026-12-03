@@ -8,6 +8,7 @@ from django.contrib import admin, messages
 
 from .models import (
     GenericHackathonAnnouncement,
+    GenericHackathonParticipant,
     GenericHackathonResource,
     GenericHackathonSubmission,
     GenericHackathonTeam,
@@ -27,9 +28,10 @@ _EVAL_PROVISION_TIMEOUT_S = 20
 
 @admin.register(GenericHackathonTeam)
 class GenericHackathonTeamAdmin(admin.ModelAdmin):
-    list_display = ('team_name', 'team_id', 'hackathon', 'created_at', 'has_eval_token')
+    list_display = ('team_name', 'join_code', 'team_id', 'hackathon', 'created_at', 'has_eval_token')
     list_filter = ('hackathon',)
-    search_fields = ('team_name',)
+    search_fields = ('team_name', 'join_code')
+    readonly_fields = ('join_code',)
     filter_horizontal = ('members',)
     actions = ['approve_teams_for_eval']
 
@@ -157,6 +159,14 @@ class GenericHackathonTeamAdmin(admin.ModelAdmin):
         if parts:
             level = messages.SUCCESS if (success_count or skipped_count) and not error_count else messages.WARNING
             self.message_user(request, "Teams: " + ", ".join(parts) + ".", level=level)
+
+
+@admin.register(GenericHackathonParticipant)
+class GenericHackathonParticipantAdmin(admin.ModelAdmin):
+    list_display = ('user', 'hackathon', 'location', 'updated_at')
+    list_filter = ('hackathon', 'location')
+    search_fields = ('user__email', 'user__first_name', 'user__last_name')
+    raw_id_fields = ('user',)
 
 
 @admin.register(GenericHackathonSubmission)
