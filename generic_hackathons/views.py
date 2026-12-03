@@ -1262,3 +1262,52 @@ class GenericHackathonStaffParticipantView(APIView):
             hackathon=hackathon, user=user, defaults={'location': location},
         )
         return Response({'location': location}, status=status.HTTP_200_OK)
+
+
+# Organiser announcements ------------------------------------------------------
+
+
+def _announcement_fields(data):
+    title = str(data.get('title') or '').strip()[:255]
+    body = str(data.get('body') or '').strip()[:10000]
+    if not title or not body:
+        return None, Response({'error': 'Give the update a title and a message.'}, status=status.HTTP_400_BAD_REQUEST)
+    return (title, body), None
+
+
+class GenericHackathonStaffAnnouncementsView(APIView):
+    """Organisers post an update every participant sees."""
+
+    permission_classes = [permissions.IsAdminUser]
+
+    def post(self, request, slug):
+        hackathon = _get_hackathon(slug)
+        fields, error = _announcement_fields(request.data)
+        if error:
+            return error
+        announcement = GenericHackathonAnnouncement.objects.create(
+            hackathon=hackathon, title=fields[0], body=fields[1], author=request.user,
+        )
+        return Response(GenericHackathonAnnouncementSerializer(announcement).data, status=status.HTTP_201_CREATED)
+
+
+class GenericHackathonStaffAnnouncementView(APIView):
+    """Organisers fix or remove an update."""
+
+    permission_classes = [permissions.IsAdminUser]
+
+    def patch(self, request, slug, announcement_pk):
+        hackathon = _get_hackathon(slug)
+        announcement = get_object_or_404(GenericHackathonAnnouncement, hackathon=hackathon, pk=announcement_pk)
+        fields, error = _announcement_fields(request.data)
+        if error:
+            return error
+        announcement.title, announcement.body = fields
+        announcement.save(update_fields=['title', 'body', 'updated_at'])
+        return Response(GenericHackathonAnnouncementSerializer(announcement).data, status=status.HTTP_200_OK)
+
+    def delete(self, request, slug, announcement_pk):
+        hackathon = _get_hackathon(slug)
+        announcement = get_object_or_404(GenericHackathonAnnouncement, hackathon=hackathon, pk=announcement_pk)
+        announcement.delete()
+        return Response({'deleted': True}, status=status.HTTP_200_OK)

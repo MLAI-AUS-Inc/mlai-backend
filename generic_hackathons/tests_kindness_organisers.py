@@ -7,7 +7,7 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from core.models import Hackathon
-from .models import GenericHackathonJoinRequest, GenericHackathonParticipant, GenericHackathonTeam
+from .models import GenericHackathonAnnouncement, GenericHackathonJoinRequest, GenericHackathonParticipant, GenericHackathonTeam
 
 
 User = get_user_model()
@@ -240,3 +240,45 @@ class KindnessStaffTeamEditingTests(TestCase):
             response = getattr(self.client, method)(f"{BASE}/{path}", body, format="json")
             self.assertEqual(response.status_code, 403, path)
         self.assertEqual(self.team_b.members.count(), 1)
+
+
+class KindnessAnnouncementTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.hackathon = Hackathon.objects.create(
+            name="Hacks of Kindness", slug=SLUG, description="", start_date="2026-12-04", end_date="2026-12-05",
+        )
+        self.staff = User.objects.create_user(email="staff@example.com", is_staff=True, first_name="Sam", last_name="Organiser")
+        self.person = User.objects.create_user(email="person@example.com")
+
+    def test_staff_post_edit_and_delete_and_everyone_sees_it(self):
+        self.client.force_authenticate(self.staff)
+        response = self.client.post(
+            f"{BASE}/staff/announcements/", {"title": "Lunch is here", "body": "Level 2 kitchen."}, format="json",
+        )
+        self.assertEqual(response.status_code, 201)
+        pk = response.data["id"]
+        self.assertEqual(GenericHackathonAnnouncement.objects.get(pk=pk).author, self.staff)
+
+        self.client.force_authenticate(self.person)
+        rows = self.client.get(f"{BASE}/announcements/").data
+        self.assertEqual([(r["title"], r["body"]) for r in rows], [("Lunch is here", "Level 2 kitchen.")])
+
+        self.client.force_authenticate(self.staff)
+        self.client.patch(f"{BASE}/staff/announcements/{pk}/", {"title": "Lunch moved", "body": "Level 3."}, format="json")
+        self.assertEqual(GenericHackathonAnnouncement.objects.get(pk=pk).title, "Lunch moved")
+        self.assertEqual(self.client.delete(f"{BASE}/staff/announcements/{pk}/").status_code, 200)
+        self.assertFalse(GenericHackathonAnnouncement.objects.filter(hackathon=self.hackathon).exists())
+
+    def test_needs_title_and_message(self):
+        self.client.force_authenticate(self.staff)
+        for body in [{"title": "", "body": "x"}, {"title": "x", "body": "  "}]:
+            self.assertEqual(self.client.post(f"{BASE}/staff/announcements/", body, format="json").status_code, 400)
+
+    def test_participants_cannot_post_edit_or_delete(self):
+        post = GenericHackathonAnnouncement.objects.create(hackathon=self.hackathon, title="T", body="B")
+        self.client.force_authenticate(self.person)
+        self.assertEqual(self.client.post(f"{BASE}/staff/announcements/", {"title": "x", "body": "y"}, format="json").status_code, 403)
+        self.assertEqual(self.client.patch(f"{BASE}/staff/announcements/{post.pk}/", {"title": "x", "body": "y"}, format="json").status_code, 403)
+        self.assertEqual(self.client.delete(f"{BASE}/staff/announcements/{post.pk}/").status_code, 403)
+        self.assertTrue(GenericHackathonAnnouncement.objects.filter(pk=post.pk).exists())
