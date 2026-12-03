@@ -5,14 +5,14 @@ const path = require("node:path");
 const vm = require("node:vm");
 const src = fs.readFileSync(path.join(__dirname, "extension/worker.js"), "utf8");
 const url = "https://chatgpt.com/dots/1234567890123456";
-function fixture(rows = []) {
+function fixture(rows = [], address = url) {
   const nop = { addListener() {} };
   const button = { innerText: "@pilot", checkVisibility: () => true };
   const editor = { innerText: "", focus() {}, checkVisibility: () => true };
   const send = { disabled: true, count: 0, checkVisibility: () => true, click() { this.count++; } };
   const context = vm.createContext({
     chrome: { action: { onClicked: nop }, tabs: { onRemoved: nop, onUpdated: nop } },
-    location: new URL(url), TextEncoder,
+    location: new URL(address), TextEncoder,
     document: {
       querySelectorAll: (query) => query.startsWith("article") ? rows : [button],
       querySelector: (query) => query.startsWith("button") ? send : editor,
@@ -20,7 +20,7 @@ function fixture(rows = []) {
     },
   });
   vm.runInContext(src, context);
-  return { editor, send, run: (operation, fields = {}) =>
+  return { editor, send, enrolledAddress: context.enrolledAddress, run: (operation, fields = {}) =>
     context.dotOperation({ url, handle: "@pilot", operation, prompt: "question",
       marker: "MLAI-test", ...fields }) };
 }
@@ -31,7 +31,7 @@ const row = (text, owner = false, dot = false) => ({
 test("only the pinned Dot can pair and only the unchanged draft can be submitted", () => {
   const f = fixture();
   assert.equal(f.run("pair"), true);
-  assert.throws(() => f.run("pair", { handle: "@someone-else" }));
+  assert.equal(f.run("pair", { handle: "@someone-else" }), false);
   assert.throws(() => f.run("pair", { url: url + "other" }));
   assert.equal(f.run("idle"), true);
   f.run("draft");
@@ -49,4 +49,16 @@ test("read correlates one Dot reply, stopping at intervening human messages", ()
   assert.equal(f.run("read").text, "answer");
   rows.splice(2, 0, row("different request", true));
   assert.equal(f.run("read").text, undefined);
+});
+
+test("the web-only link retains the exact enrolled conversation", () => {
+  const web = fixture([], url + "?no_universal_links=1");
+  assert.equal(web.enrolledAddress(url + "?no_universal_links=1"), url);
+  assert.equal(web.run("pair"), true);
+  assert.equal(web.run("idle"), true);
+  assert.throws(() => web.run("pair", { url: url + "other" }));
+  for (const suffix of ["?other=1", "?no_universal_links=1&room=other", "#other", "/more"]) {
+    assert.equal(web.enrolledAddress(url + suffix), undefined);
+    assert.throws(() => fixture([], url + suffix).run("pair"));
+  }
 });

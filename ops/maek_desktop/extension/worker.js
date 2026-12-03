@@ -7,15 +7,24 @@ function badge(tabId, text, title) {
   chrome.action.setTitle({ tabId, title }).catch(() => {});
 }
 
+// The desktop web link can include this exact presentation flag.
+function enrolledAddress(raw) {
+  return /^(https:\/\/chatgpt\.com\/dots\/[A-Za-z0-9~-]{16,200})(?:\?no_universal_links=1)?$/.exec(raw || "")?.[1];
+}
+
 // Serialized by Chrome and executed in the isolated world of the top frame.
 function dotOperation(request) {
-  if (location.href !== request.url || location.origin !== "https://chatgpt.com") {
+  const sameRoom = location.href === request.url || location.href === request.url + "?no_universal_links=1";
+  if (!sameRoom || location.origin !== "https://chatgpt.com") {
     throw new Error("The paired conversation changed");
   }
   const profile = [...document.querySelectorAll('[role="dialog"] button')].some(
     (button) => button.checkVisibility() && button.innerText.trim() === request.handle,
   );
-  if (!profile) throw new Error("Open the paired Dot profile");
+  if (!profile) {
+    if (request.operation === "pair") return false;
+    throw new Error("Open the paired Dot profile");
+  }
   if (request.operation === "pair") return true;
 
   const editor = document.querySelector('[role="textbox"][aria-label="Message"][contenteditable="true"]');
@@ -66,26 +75,28 @@ chrome.action.onClicked.addListener((tab) => {
     }
     return;
   }
-  if (!tab.id || !/^https:\/\/chatgpt\.com\/dots\/[A-Za-z0-9~-]{16,200}$/.test(tab.url || "")) {
+  const url = enrolledAddress(tab.url);
+  if (!tab.id || !url) {
     if (tab.id) badge(tab.id, "!", "Open your Maek conversation and click to pair");
     return;
   }
   const port = chrome.runtime.connectNative(host);
-  const session = { port, tabId: tab.id, url: tab.url, paired: false };
+  const session = { port, tabId: tab.id, url, paired: false, failure: null };
   pairing = session;
   badge(tab.id, "…", "Checking your Maek profile");
   port.onDisconnect.addListener(() => {
     const disconnected = chrome.runtime.lastError;
     if (pairing !== session) return;
     pairing = null;
-    badge(tab.id, disconnected || !session.paired ? "!" : "",
+    badge(tab.id, session.failure?.badge || (disconnected || !session.paired ? "!" : ""),
       session.paired ? "Disconnected. Click to pair Maek again" :
-      "Could not pair. Check the installed companion and open the enrolled Dot profile");
+      session.failure?.title || "Chrome could not connect to the MLAI Maek helper on this Mac");
   });
   port.onMessage.addListener(async (request) => {
     if (pairing !== session) return;
     try {
       if (request.url !== session.url || (!session.paired && request.operation !== "pair")) {
+        session.failure = { badge: "TAB", title: "Open the Maek conversation enrolled in MLAI" };
         throw new Error("Wrong pairing");
       }
       const [result] = await chrome.scripting.executeScript({
@@ -96,9 +107,15 @@ chrome.action.onClicked.addListener((tab) => {
         session.paired = true;
         badge(tab.id, "ON", "Maek is paired. Click to disconnect");
       }
+      if (request.operation === "pair" && result?.result !== true) {
+        session.failure = { badge: "ID", title: "Open Maek’s Dot profile so its enrolled @handle is visible, then click again" };
+      }
       port.postMessage({ id: request.id, ok: true, value: result?.result ?? null });
     } catch {
-      if (pairing === session) port.postMessage({ id: request.id, ok: false });
+      if (pairing === session) {
+        session.failure ??= { badge: "TAB", title: "Chrome could not verify this tab. Reopen the enrolled Maek conversation" };
+        port.postMessage({ id: request.id, ok: false });
+      }
     }
   });
 });
@@ -111,5 +128,5 @@ function stopPairing(tabId) {
 }
 chrome.tabs.onRemoved.addListener(stopPairing);
 chrome.tabs.onUpdated.addListener((id, change) => {
-  if (change.status === "loading" || (change.url && pairing?.url !== change.url)) stopPairing(id);
+  if (change.status === "loading" || (change.url && pairing?.url !== enrolledAddress(change.url))) stopPairing(id);
 });
