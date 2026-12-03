@@ -386,6 +386,15 @@ class Hackathon(models.Model):
         blank=True,
         help_text="Participants can't submit after this time. Leave blank for no deadline.",
     )
+    pitch_schedule_published = models.BooleanField(
+        default=False,
+        help_text="When ticked, teams can see their pitch room, Zoom link and time.",
+    )
+    pitch_minutes = models.PositiveSmallIntegerField(
+        null=True,
+        blank=True,
+        help_text="Length of each pitch slot in minutes, set when the schedule is made.",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
