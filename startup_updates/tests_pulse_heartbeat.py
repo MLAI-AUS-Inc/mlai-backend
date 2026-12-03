@@ -74,6 +74,8 @@ class PulseOpsTests(TestCase):
         for name, workflow, state, letters in [
             ("second", "startup_monthly_update", "blocked", [self.due]),
             ("empty", "startup_monthly_update", "queued", []),
+            ("disabled", "startup_monthly_update", "running", [{"retryable": False}]),
+            ("resolved", "startup_monthly_update", "running", [{"resolved": True}]),
             ("closed", "startup_monthly_update", "cancelled", [self.due]),
             ("different", "another_workflow", "running", [self.due]),
         ]:
@@ -89,8 +91,21 @@ class PulseOpsTests(TestCase):
 
     def test_active_decision_patches_only_retry_metadata_and_rechecks_on_repeat(self):
         self.assertEqual(self.decide(max_replays=False).status_code, 400)
-        self.assertEqual(self.decide().data, {"enqueue": True, "step_key": "review"})
+        decision = self.decide().data
+        self.assertTrue(decision["enqueue"])
+        self.assertEqual(decision["step_key"], "review")
         self.assertEqual(self.decide().data, {"enqueue": False, "step_key": ""})
+        self.run.refresh_from_db()
+        letter = self.run.result["_valley_meta"]["dead_letters"][1]
+        self.assertNotIn("replay_count", letter)
+        # A lost delivery can be retried after its reservation expires.
+        letter.update(next_retry_at=self.due["next_retry_at"])
+        self.run.save(update_fields=["result"])
+        second = self.decide().data
+        self.assertNotEqual(second["delivery_token"], decision["delivery_token"])
+        for token in [decision["delivery_token"], second["delivery_token"], second["delivery_token"]]:
+            self.assertEqual(self.decide(delivery_token=token).data, {"enqueue": False, "step_key": ""})
+        self.assertFalse(self.decide().data["enqueue"])
         self.run.refresh_from_db()
         self.assertEqual(self.run.result["evidence"], "x" * (1024**2))
         meta = self.run.result["_valley_meta"]

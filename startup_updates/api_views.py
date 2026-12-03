@@ -4641,6 +4641,12 @@ class StartupUpdateDeadLetterRecoveryView(APIView):
     def post(self, request, run_id):
         from startup_updates.ops_recovery import admit_dead_letter
 
+        if isinstance(request.data, dict) and set(request.data) == {"delivery_token"}:
+            token = request.data["delivery_token"]
+            if not isinstance(token, str) or len(token) != 32 or any(c not in "0123456789abcdef" for c in token):
+                return Response({"detail": "Invalid delivery token."}, status=400)
+            return Response(admit_dead_letter(run_id, None, _get_org_and_binding_for_run, delivered=token))
+
         limit = request.data.get("max_replays") if isinstance(request.data, dict) else None
         if type(limit) is not int or not 1 <= limit <= 2**31 - 1:
             return Response({"detail": "A positive max_replays integer is required."}, status=400)

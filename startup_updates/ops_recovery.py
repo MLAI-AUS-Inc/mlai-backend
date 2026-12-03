@@ -1,10 +1,12 @@
 """Compact operations on the Pulse scheduler's retry metadata."""
 
 import json
+from uuid import uuid4
 from datetime import datetime, timedelta
 
 from django.db import connection, models
 from django.db.models import F, Func, Q, Value
+from django.db.models.expressions import RawSQL
 from django.utils import timezone
 
 from startup_updates.execution import claim_execution
@@ -20,8 +22,24 @@ def recoverable_runs():
 
 def dead_letter_page(rows, limit):
     """Project only stable IDs, including one lookahead row for the cursor."""
-    rows = list(rows.filter(result___valley_meta__dead_letters__0__isnull=False)
-                .values("id", "run_id")[:limit + 1])
+    # Skip permanently disabled or resolved entries in SQL. A large history of
+    # stopped updates should not cause an HTTP admission call for each one.
+    if connection.vendor == "postgresql":
+        eligible = RawSQL(
+            "jsonb_path_exists(result, %s::jsonpath)",
+            ["$._valley_meta.dead_letters[*] ? ((!exists(@.retryable) || @.retryable != false)"
+             " && (!exists(@.resolved) || @.resolved != true))"],
+            output_field=models.BooleanField(),
+        )
+    else:
+        eligible = RawSQL(
+            """EXISTS (SELECT 1 FROM json_each(result, '$._valley_meta.dead_letters') AS candidate
+                      WHERE candidate.type = 'object'
+                      AND coalesce(json_extract(candidate.value, '$.retryable'), 1)
+                      AND NOT coalesce(json_extract(candidate.value, '$.resolved'), 0))""",
+            [], output_field=models.BooleanField(),
+        )
+    rows = list(rows.filter(eligible).values("id", "run_id")[:limit + 1])
     return {
         "view": "dead_letters",
         "count": min(limit, len(rows)),
@@ -44,13 +62,27 @@ def _write_letters(pk, letters):
     ContentFactoryRun.objects.filter(pk=pk).update(result=value, updated_at=timezone.now())
 
 
-def admit_dead_letter(run_id, max_replays, validate_binding):
+def admit_dead_letter(run_id, max_replays, validate_binding, *, delivered=None):
     """Decide one retry while holding the row lock in the caller's transaction."""
     skip = {"enqueue": False, "step_key": ""}
     run = (recoverable_runs().select_for_update().only("id", "status", "run_id")
            .annotate(letters=F("result___valley_meta__dead_letters"))
            .filter(run_id=run_id).first())
     if run is None or not isinstance(run.letters, list):
+        return skip
+
+    if delivered is not None:
+        for letter in run.letters:
+            if not isinstance(letter, dict):
+                continue
+            reservation = letter.get("delivery_reservation")
+            if isinstance(reservation, dict) and reservation.get("token") == delivered:
+                letter.pop("delivery_reservation")
+                letter["replay_count"] = reservation["count"]
+                if reservation["count"] >= reservation["limit"]:
+                    letter["retryable"] = False
+                _write_letters(run.pk, run.letters)
+                break
         return skip
 
     now = timezone.now()
@@ -75,11 +107,14 @@ def admit_dead_letter(run_id, max_replays, validate_binding):
             due = letter
             next_count = count + 1
 
+    decision = {"enqueue": True, "step_key": str(due.get("step_key") or "unknown")[:120]} if due else skip
     if due is not None and run.status not in {"failed", "blocked"}:
-        due["replay_count"] = next_count
+        # Reserve until the next deadline. Only a broker acknowledgement
+        # consumes the retry, including the last allowed attempt.
+        token = uuid4().hex
+        due["delivery_reservation"] = {"token": token, "count": next_count, "limit": max_replays}
         due["next_retry_at"] = (now + timedelta(minutes=30)).isoformat()
-        if next_count >= max_replays:
-            due["retryable"] = False
+        decision["delivery_token"] = token
         dirty = True
     if dirty:
         _write_letters(run.pk, run.letters)
@@ -90,4 +125,4 @@ def admit_dead_letter(run_id, max_replays, validate_binding):
         # the worker execution endpoint, only for a due terminal recovery.
         validate_binding(run)
         claim_execution(run, owner="dead-letter-recovery", resume=True)
-    return {"enqueue": True, "step_key": str(due.get("step_key") or "unknown")[:120]}
+    return decision
