@@ -128,6 +128,13 @@ class GenericHackathonPitchRoom(models.Model):
     )
     name = models.CharField(max_length=80)
     url = models.URLField(max_length=500, help_text="Zoom link teams join.")
+    location = models.CharField(
+        max_length=20,
+        blank=True,
+        default='',
+        choices=[('sydney', 'Sydney'), ('melbourne', 'Melbourne'), ('virtual', 'Virtual')],
+        help_text="Only teams from this location pitch here. Blank takes any location without its own room.",
+    )
     order = models.PositiveIntegerField(default=0)
 
     class Meta:

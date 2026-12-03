@@ -840,6 +840,16 @@ def _staff_pitch(team):
     }
 
 
+def _team_locations(hackathon, teams):
+    """Each team's pitch location: where most of its members said they are."""
+    from .pitches import team_location
+
+    by_user = dict(
+        GenericHackathonParticipant.objects.filter(hackathon=hackathon).values_list('user_id', 'location')
+    )
+    return {team.id: team_location(by_user.get(member.id) for member in team.members.all()) for team in teams}
+
+
 def _no_store(response):
     response['Cache-Control'] = 'private, no-store'
     return response
@@ -887,16 +897,23 @@ class GenericHackathonStaffPitchesView(APIView):
             .prefetch_related('members')
             .order_by('pitch_at', 'pitch_order', 'team_name')
         )
+        teams = list(teams)
+        locations = _team_locations(hackathon, teams)
         return _no_store(Response(
             {
                 'published': hackathon.pitch_schedule_published,
                 'minutes': hackathon.pitch_minutes,
-                'rooms': [{'id': r.id, 'name': r.name, 'url': r.url} for r in rooms],
+                'rooms': [{'id': r.id, 'name': r.name, 'url': r.url, 'location': r.location} for r in rooms],
                 'teams': [
                     {
                         'id': team.id,
                         'team_name': team.team_name,
-                        'member_count': team.members.count(),
+                        'member_count': len(team.members.all()),
+                        'members': [
+                            {'id': m.id, 'full_name': m.full_name or m.email, 'leader': m.id == team.leader_id}
+                            for m in sorted(team.members.all(), key=lambda m: (m.id != team.leader_id, m.id))
+                        ],
+                        'location': locations[team.id],
                         'pitch': _staff_pitch(team),
                     }
                     for team in teams
@@ -941,17 +958,23 @@ class GenericHackathonStaffPitchRoomsView(APIView):
                     {'error': f'Room {index} needs a name and an https:// Zoom link.'},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
+            location = str(row.get('location') or '').strip().lower()
+            if location not in ('', 'sydney', 'melbourne', 'virtual'):
+                return Response(
+                    {'error': f'Room {index} location must be Sydney, Melbourne, Virtual or blank.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
             room_id = row.get('id')
-            cleaned.append((room_id if isinstance(room_id, int) else None, name, url))
+            cleaned.append((room_id if isinstance(room_id, int) else None, name, url, location))
 
         with transaction.atomic():
             existing = {room.id: room for room in GenericHackathonPitchRoom.objects.filter(hackathon=hackathon)}
             kept = set()
-            for order, (room_id, name, url) in enumerate(cleaned):
+            for order, (room_id, name, url, location) in enumerate(cleaned):
                 room = existing.get(room_id)
                 if room is None:
                     room = GenericHackathonPitchRoom(hackathon=hackathon)
-                room.name, room.url, room.order = name, url, order
+                room.name, room.url, room.order, room.location = name, url, order, location
                 room.save()
                 kept.add(room.id)
             removed = [room_id for room_id in existing if room_id not in kept]
@@ -1000,7 +1023,17 @@ class GenericHackathonStaffPitchScheduleView(APIView):
                 .distinct()
             )
             teams = list(GenericHackathonTeam.objects.select_for_update().filter(id__in=list(team_ids)))
-            for team, room, pitch_at, order in build_schedule(teams, rooms, start_at, minutes):
+            locations = _team_locations(hackathon, teams)
+            try:
+                schedule = build_schedule(
+                    teams, rooms, start_at, minutes,
+                    location_of_team=lambda team: locations[team.id],
+                    location_of_room=lambda room: room.location,
+                )
+            except ValueError as error:
+                transaction.set_rollback(True)
+                return Response({'error': str(error)}, status=status.HTTP_400_BAD_REQUEST)
+            for team, room, pitch_at, order in schedule:
                 team.pitch_room, team.pitch_at, team.pitch_order = room, pitch_at, order
                 team.save(update_fields=['pitch_room', 'pitch_at', 'pitch_order'])
             hackathon.pitch_schedule_published = False

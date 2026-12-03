@@ -164,9 +164,9 @@ class GenericHackathonTeamAdmin(admin.ModelAdmin):
 
 @admin.register(GenericHackathonPitchRoom)
 class GenericHackathonPitchRoomAdmin(admin.ModelAdmin):
-    list_display = ('name', 'hackathon', 'order', 'url')
+    list_display = ('name', 'hackathon', 'location', 'order', 'url')
     list_editable = ('order',)
-    list_filter = ('hackathon',)
+    list_filter = ('hackathon', 'location')
 
 
 @admin.register(GenericHackathonParticipant)

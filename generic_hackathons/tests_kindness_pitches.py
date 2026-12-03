@@ -9,7 +9,8 @@ from rest_framework.test import APIClient
 
 from core.models import Hackathon
 from .models import GenericHackathonPitchRoom, GenericHackathonTeam
-from .pitches import build_schedule
+from .models import GenericHackathonParticipant
+from .pitches import build_schedule, team_location
 
 
 User = get_user_model()
@@ -39,6 +40,39 @@ class BuildScheduleTests(SimpleTestCase):
     def test_needs_a_room(self):
         with self.assertRaises(ValueError):
             build_schedule([1], [], START, 5)
+
+    def test_team_location_is_where_most_members_are(self):
+        self.assertEqual(team_location(["sydney", "sydney", "virtual"]), "sydney")
+        self.assertEqual(team_location(["melbourne", None]), "melbourne")
+        self.assertEqual(team_location(["sydney", "melbourne"]), "virtual")
+        self.assertEqual(team_location([None, None]), "virtual")
+        self.assertEqual(team_location([]), "virtual")
+
+    def test_teams_only_go_to_rooms_for_their_location(self):
+        teams = [("syd", i) for i in range(5)] + [("mel", i) for i in range(2)] + [("vir", i) for i in range(3)]
+        rooms = [("S1", "sydney"), ("S2", "sydney"), ("M1", "melbourne"), ("ANY", "")]
+        where = {"syd": "sydney", "mel": "melbourne", "vir": "virtual"}
+        schedule = build_schedule(
+            teams, rooms, START, 10, rng=random.Random(3),
+            location_of_team=lambda team: where[team[0]], location_of_room=lambda room: room[1],
+        )
+        placed = {team: room[0] for team, room, *_ in schedule}
+        self.assertTrue(all(placed[t] in ("S1", "S2") for t in teams if t[0] == "syd"))
+        self.assertTrue(all(placed[t] == "M1" for t in teams if t[0] == "mel"))
+        # Virtual has no tagged room, so it uses the untagged one.
+        self.assertTrue(all(placed[t] == "ANY" for t in teams if t[0] == "vir"))
+        self.assertEqual(Counter(placed[t] for t in teams if t[0] == "syd"), {"S1": 3, "S2": 2})
+        self.assertEqual(sorted(order for _, room, _, order in schedule if room[0] == "ANY"), [1, 2, 3])
+        self.assertEqual(
+            max(at for _, room, at, _ in schedule if room[0] == "ANY"), START + datetime.timedelta(minutes=20),
+        )
+
+    def test_location_without_a_room_is_an_error(self):
+        with self.assertRaisesRegex(ValueError, "no room for Melbourne"):
+            build_schedule(
+                ["t"], [("S1", "sydney")], START, 10,
+                location_of_team=lambda team: "melbourne", location_of_room=lambda room: room[1],
+            )
 
 
 class KindnessPitchApiTests(TestCase):
@@ -228,3 +262,36 @@ class KindnessPitchApiTests(TestCase):
         self.assertNotIn("Empty", names)
         empty.refresh_from_db()
         self.assertIsNone(empty.pitch_room)
+
+    def test_shuffle_respects_room_locations(self):
+        GenericHackathonParticipant.objects.create(hackathon=self.hackathon, user=self.alice, location="melbourne")
+        GenericHackathonParticipant.objects.create(hackathon=self.hackathon, user=self.bob, location="sydney")
+        self.save_rooms([
+            {"name": "Melbourne room", "url": "https://zoom.us/j/1", "location": "melbourne"},
+            {"name": "Sydney room", "url": "https://zoom.us/j/2", "location": "Sydney"},
+            {"name": "Virtual room", "url": "https://zoom.us/j/3", "location": "virtual"},
+        ])
+        response = self.shuffle()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([r["location"] for r in response.data["rooms"]], ["melbourne", "sydney", "virtual"])
+        rows = {team["team_name"]: team for team in response.data["teams"]}
+        self.assertEqual(rows["Team 0"]["location"], "melbourne")
+        self.assertEqual(rows["Team 0"]["pitch"]["room_name"], "Melbourne room")
+        self.assertEqual(rows["Team 1"]["pitch"]["room_name"], "Sydney room")
+        for name in ["Team 2", "Team 3", "Team 4"]:
+            self.assertEqual(rows[name]["location"], "virtual")
+            self.assertEqual(rows[name]["pitch"]["room_name"], "Virtual room")
+        self.assertEqual(rows["Team 0"]["members"], [{"id": self.alice.id, "full_name": self.alice.full_name or self.alice.email, "leader": False}])
+
+    def test_shuffle_refuses_when_a_location_has_no_room(self):
+        GenericHackathonParticipant.objects.create(hackathon=self.hackathon, user=self.alice, location="melbourne")
+        self.save_rooms([{"name": "Sydney room", "url": "https://zoom.us/j/2", "location": "sydney"}])
+        self.publish_state = None
+        response = self.shuffle()
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("Melbourne", response.data["error"])
+        self.assertFalse(GenericHackathonTeam.objects.filter(pitch_room__isnull=False).exists())
+
+    def test_room_location_must_be_known(self):
+        response = self.save_rooms([{"name": "R", "url": "https://zoom.us/j/1", "location": "perth"}])
+        self.assertEqual(response.status_code, 400)
