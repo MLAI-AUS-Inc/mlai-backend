@@ -6,6 +6,8 @@ from . import views
 urlpatterns = [
     path('credits/', views.KindnessCreditsView.as_view(), name='kindness-builder-credits'),
     path('', views.GenericHackathonDetailView.as_view(), name='generic-hackathon-detail'),
+    path('me/', views.GenericHackathonParticipantView.as_view(), name='generic-hackathon-participant'),
+    path('staff/teams/', views.GenericHackathonStaffTeamsView.as_view(), name='generic-hackathon-staff-teams'),
     path('teams/', views.GenericHackathonTeamListCreateView.as_view(), name='generic-hackathon-teams'),
     path('team/', views.GenericHackathonCurrentTeamView.as_view(), name='generic-hackathon-current-team'),
     path('teams/join/', views.GenericHackathonJoinTeamView.as_view(), name='generic-hackathon-join-team'),

@@ -1405,6 +1405,7 @@ jobs:
           data_access.tests \
           generic_hackathons.tests \
           generic_hackathons.tests_join_requests \
+          generic_hackathons.tests_kindness_organisers \
           generic_hackathons.tests_team_leadership \
           generic_hackathons.tests_team_provisioning \
           generic_hackathons.tests_watt_unity_sessions \

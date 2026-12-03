@@ -5,6 +5,7 @@ from django.db import IntegrityError
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 from rest_framework import permissions, status
 from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle
@@ -20,9 +21,11 @@ from core.slack_users import (
 from .models import (
     GenericHackathonAnnouncement,
     GenericHackathonJoinRequest,
+    GenericHackathonParticipant,
     GenericHackathonResource,
     GenericHackathonSubmission,
     GenericHackathonTeam,
+    normalise_join_code,
 )
 from .serializers import (
     GenericHackathonAnnouncementSerializer,
@@ -54,18 +57,6 @@ ALLOWED_ATTACHMENT_CONTENT_TYPES = {
 
 def _get_hackathon(slug):
     return get_object_or_404(Hackathon, slug=slug)
-
-
-def _team_code_to_id(code):
-    if not code:
-        return None
-    code = str(code).strip()
-    if code.upper().startswith('TEAM'):
-        try:
-            return int(code[4:])
-        except (TypeError, ValueError):
-            return None
-    return None
 
 
 def _current_team(user, hackathon):
@@ -201,9 +192,9 @@ class GenericHackathonJoinTeamView(APIView):
         if team_id is not None:
             team = GenericHackathonTeam.objects.filter(hackathon=hackathon, team_id=team_id).first()
         elif code:
-            code_team_id = _team_code_to_id(code)
-            if code_team_id is not None:
-                team = GenericHackathonTeam.objects.filter(hackathon=hackathon, team_id=code_team_id).first()
+            join_code = normalise_join_code(code)
+            if join_code:
+                team = GenericHackathonTeam.objects.filter(hackathon=hackathon, join_code=join_code).first()
             if team is None:
                 team = GenericHackathonTeam.objects.filter(
                     hackathon=hackathon,
@@ -629,21 +620,132 @@ def release_resources_now(queryset):
     return queryset.filter(release_at__gt=now).update(release_at=now)
 
 
+def _hackathon_detail(hackathon):
+    return {
+        'name': hackathon.name,
+        'slug': hackathon.slug,
+        'start_date': hackathon.start_date,
+        'end_date': hackathon.end_date,
+        'submission_deadline': hackathon.submission_deadline,
+        'submissions_closed': hackathon.submissions_closed(),
+    }
+
+
 class GenericHackathonDetailView(APIView):
-    """Event details the signed-in app needs, such as the submission deadline."""
+    """Event details the signed-in app needs, such as the submission deadline.
+
+    Staff can move the deadline with PATCH {"submission_deadline": ISO-8601 or null}.
+    """
 
     permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request, slug):
+        return Response(_hackathon_detail(_get_hackathon(slug)), status=status.HTTP_200_OK)
+
+    def patch(self, request, slug):
+        if not request.user.is_staff:
+            return Response({'error': 'Only organisers can change the deadline.'}, status=status.HTTP_403_FORBIDDEN)
+        if 'submission_deadline' not in request.data:
+            return Response({'error': 'Send "submission_deadline".'}, status=status.HTTP_400_BAD_REQUEST)
         hackathon = _get_hackathon(slug)
+        raw = request.data.get('submission_deadline')
+        if raw in (None, ''):
+            deadline = None
+        else:
+            deadline = parse_datetime(str(raw))
+            if deadline is None or timezone.is_naive(deadline):
+                return Response(
+                    {'error': 'Send the deadline as an ISO 8601 time with a timezone.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+        hackathon.submission_deadline = deadline
+        hackathon.save(update_fields=['submission_deadline', 'updated_at'])
+        return Response(_hackathon_detail(hackathon), status=status.HTTP_200_OK)
+
+
+class GenericHackathonParticipantView(APIView):
+    """The signed-in person's own event details: where they're taking part from."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    @staticmethod
+    def _payload(participant):
+        return {'location': participant.location if participant else None}
+
+    def get(self, request, slug):
+        hackathon = _get_hackathon(slug)
+        participant = GenericHackathonParticipant.objects.filter(hackathon=hackathon, user=request.user).first()
+        return Response(self._payload(participant), status=status.HTTP_200_OK)
+
+    def put(self, request, slug):
+        hackathon = _get_hackathon(slug)
+        location = str(request.data.get('location') or '').strip().lower()
+        valid = dict(GenericHackathonParticipant.LOCATION_CHOICES)
+        if location not in valid:
+            return Response(
+                {'error': 'Choose Melbourne, Sydney or Virtual.', 'choices': list(valid)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        participant, _ = GenericHackathonParticipant.objects.update_or_create(
+            hackathon=hackathon,
+            user=request.user,
+            defaults={'location': location},
+        )
+        return Response(self._payload(participant), status=status.HTTP_200_OK)
+
+
+class GenericHackathonStaffTeamsView(APIView):
+    """Every registered team with codes, members, emails and locations (staff only)."""
+
+    permission_classes = [permissions.IsAdminUser]
+
+    def get(self, request, slug):
+        hackathon = _get_hackathon(slug)
+        locations = dict(
+            GenericHackathonParticipant.objects
+            .filter(hackathon=hackathon)
+            .values_list('user_id', 'location')
+        )
+        teams = (
+            GenericHackathonTeam.objects
+            .filter(hackathon=hackathon)
+            .prefetch_related('members')
+            .order_by('team_id')
+        )
+        team_rows = []
+        on_a_team = set()
+        for team in teams:
+            members = sorted(team.members.all(), key=lambda m: (m.id != team.leader_id, (m.full_name or m.email or '').lower()))
+            on_a_team.update(m.id for m in members)
+            team_rows.append({
+                'id': team.id,
+                'team_name': team.team_name,
+                'code': team.code,
+                'created_at': team.created_at,
+                'member_count': len(members),
+                'pending_requests': team.join_requests.count(),
+                'members': [
+                    {
+                        'id': m.id,
+                        'full_name': m.full_name,
+                        'email': m.email,
+                        'role': 'leader' if m.id == team.leader_id else 'member',
+                        'location': locations.get(m.id),
+                    }
+                    for m in members
+                ],
+            })
+        counts = {key: 0 for key, _ in GenericHackathonParticipant.LOCATION_CHOICES}
+        for location in locations.values():
+            counts[location] = counts.get(location, 0) + 1
         return Response(
             {
-                'name': hackathon.name,
-                'slug': hackathon.slug,
-                'start_date': hackathon.start_date,
-                'end_date': hackathon.end_date,
-                'submission_deadline': hackathon.submission_deadline,
-                'submissions_closed': hackathon.submissions_closed(),
+                'teams': team_rows,
+                'participants': {
+                    'with_location': len(locations),
+                    'by_location': counts,
+                    'without_team': len(set(locations) - on_a_team),
+                },
             },
             status=status.HTTP_200_OK,
         )

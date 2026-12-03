@@ -49,7 +49,7 @@ class GenericHackathonApiTests(TestCase):
         self.assertEqual(response.status_code, 201)
         self.assertTrue(response.data['created'])
         self.assertEqual(response.data['team']['team_name'], 'Grid Builders')
-        self.assertEqual(response.data['team']['code'], 'TEAM1')
+        self.assertRegex(response.data['team']['code'], r'^[ABCDEFGHJKMNPQRSTUVWXYZ]{6}$')
         self.assertTrue(GenericHackathonTeam.objects.get(team_name='Grid Builders').members.filter(id=self.user.id).exists())
 
     def test_join_while_on_a_team_is_blocked(self):
