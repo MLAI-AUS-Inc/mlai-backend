@@ -256,12 +256,29 @@ class GmailWindowCanaries(StartupUpdateApiTestCase):
             run_request={"organization_id": self.organization.pk, "binding_id": self.binding.pk, "google_connection_id": self.google_connection.pk,
                 "input_sources": ["gmail"], "draft_months": ["2026-02-01"], "backfill_window_start": "2026-02-01T00:00:00+00:00", "backfill_window_end": "2026-02-28T23:59:59+00:00"})
 
+    def test_hydration_page_groups_replies_and_keeps_scans_in_the_reporting_window(self):
+        from startup_updates.api_views import _gmail_threads_to_hydrate
+
+        for thread, day, identifier in [("one", 5, "old"), ("one", 8, "new"), ("two", 7, "second"),
+                                        ("three", 2, "third"), ("ready", 9, "already-hydrated")]:
+            GmailMessageArtifact.objects.create(
+                organization=self.organization, google_connection=self.google_connection,
+                gmail_message_id=identifier, gmail_thread_id=thread, cleaned_text="x" * 4096,
+                internal_date=datetime(2026, 2, day, tzinfo=timezone.utc),
+                relevance_label="relevant", needs_thread_context=True,
+            )
+        GmailThreadArtifact.objects.create(organization=self.organization, google_connection=self.google_connection,
+                                           gmail_thread_id="ready", hydration_status="hydrated")
+        page = _gmail_threads_to_hydrate(self.run, self.organization, self.google_connection, 2)
+        self.assertEqual([item["gmail_message_id"] for item in page], ["new", "second"])
+        self.assertNotIn("cleaned_text", str(page.query))
+
     def test_all_forty_five_threads_remain_eligible_after_later_reply(self):
-        from startup_updates.api_views import _get_prioritized_run_thread_ids
+        from startup_updates.api_views import _gmail_threads_to_hydrate
         for index in range(45):
             GmailMessageArtifact.objects.create(organization=self.organization, google_connection=self.google_connection,
                 gmail_message_id=f"feb-{index}", gmail_thread_id=f"thread-{index}", internal_date=datetime(2026, 2, 12, tzinfo=timezone.utc), relevance_label="relevant", needs_thread_context=True)
-        ids = _get_prioritized_run_thread_ids(run=self.run, organization=self.organization, google_connection=self.google_connection)
+        ids = _gmail_threads_to_hydrate(self.run, self.organization, self.google_connection, 100)
         self.assertEqual(len(ids), 45)
         GmailThreadArtifact.objects.create(organization=self.organization, google_connection=self.google_connection,
             gmail_thread_id="thread-44", hydration_status="hydrated", extraction_status="processed", latest_message_internal_date=datetime(2026, 9, 5, tzinfo=timezone.utc),

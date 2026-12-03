@@ -1102,7 +1102,7 @@ def _build_manual_structured_memo(payload):
     return memo
 
 
-def _serialize_monthly_update(draft, structured_memo=None, *, published=False, shared=None):
+def _serialize_monthly_update(draft, structured_memo=None, *, published=False, shared=None, include_evidence=True):
     from .progress import public_chart_payload
     from startup_updates.financial_history import history_payload, history_selection, history_owner_preview
     from startup_updates.revisions import frozen_memo, revision_payload
@@ -1119,7 +1119,7 @@ def _serialize_monthly_update(draft, structured_memo=None, *, published=False, s
     value = {
         **identity_payload(draft, structured_memo),
         "id": draft.id,
-        **(revision_payload(revision, include_evidence=not published) if revision else {}),
+        **(revision_payload(revision, include_evidence=include_evidence and not published and not shared) if revision else {}),
         "evidenceStatus": "snapshot" if revision and not revision.validation.get("legacy_unverified") else "legacy_unverified",
         "metricEvidence": {item.get("metric_key"): {key: item.get(key) for key in ("quality", "label", "unit", "source_provider", "basis", "limitations")} for item in structured_memo.get("kpi_snapshot", []) if isinstance(item, dict)},
         "isoMonth": draft.month.isoformat(),

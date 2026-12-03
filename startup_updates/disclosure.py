@@ -27,6 +27,17 @@ _FINANCIAL_TERM = re.compile(
 )
 _NUMBER = re.compile(r"\b\d[\d,.]*(?:\s*[kmb])?\b|\b(?:hundred|thousand|million|billion)\b", re.I)
 
+# These numbers describe a calendar date and these terms describe legal status.
+# They are not amounts or financial claims by themselves. Always check explicit
+# currency and frozen metric tokens before discarding this context.
+_NONPROFIT = re.compile(r"\b(?:not[\s‐‑–-]+for[\s‐‑–-]+profit|non[\s‐‑–-]?profit)s?\b", re.I)
+_MONTH = r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"
+_DAY = r"(?:0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?"
+_CALENDAR_DATE = re.compile(
+    rf"\b(?:{_DAY}\s+{_MONTH}|{_MONTH}\s+{_DAY})\b(?:,?\s+(?:19|20)\d{{2}}\b)?",
+    re.I,
+)
+
 
 def financial_metric_keys(metrics: list[dict] | None) -> set[str]:
     """Use frozen metric units to classify financially ambiguous placeholders."""
@@ -40,8 +51,11 @@ def has_financial_amount(text: str, *, metric_keys=()) -> bool:
     """Identify financial placeholders and numeric monetary claims in prose."""
     tokens = [match.group()[9:-2] for match in _METRIC_TOKEN.finditer(text)]
     text = re.sub(r"[*_`]", " ", text)
-    return bool(any(key in metric_keys or _FINANCIAL_KEY.search(key) for key in tokens) or _EXPLICIT_MONEY.search(text)
-        or (_FINANCIAL_TERM.search(text) and (_NUMBER.search(text) or tokens)))
+    if any(key in metric_keys or _FINANCIAL_KEY.search(key) for key in tokens) or _EXPLICIT_MONEY.search(text):
+        return True
+    prose = _CALENDAR_DATE.sub(" ", _NONPROFIT.sub(" ", text))
+    return bool(_FINANCIAL_TERM.search(prose) and (_NUMBER.search(prose) or tokens))
+
 
 
 def shared_narrative(value, *, metric_keys=()):

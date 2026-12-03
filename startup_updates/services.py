@@ -2658,10 +2658,11 @@ def build_notion_run_context(*, organization: Organization, connection_id=None) 
         )
         .filter(**({"pk": connection_id} if connection_id is not None else {}))
         .exclude(status=ExternalServiceConnectionStatus.DISCONNECTED)
+        .only("id", "account_label", "last_synced_at")
+        .annotate(previous_partial=F("sync_cursor__startup_update_index_partial"))
         .order_by("-updated_at", "-id")
         .first()
     )
-    sync_cursor = connection.sync_cursor if connection is not None and isinstance(connection.sync_cursor, dict) else {}
     return {
         "source": "notion",
         "purpose": "founder_workspace_context",
@@ -2669,7 +2670,7 @@ def build_notion_run_context(*, organization: Organization, connection_id=None) 
         "connection_id": connection.id if connection else None,
         "workspace": connection.account_label if connection else "",
         "last_synced_at": connection.last_synced_at.isoformat() if connection and connection.last_synced_at else None,
-        "index_partial": bool(sync_cursor.get("startup_update_index_partial", True)) if connection else True,
+        "index_partial": bool(connection.previous_partial) if connection and connection.previous_partial is not None else True,
         "warnings": [] if connection else ["Notion was selected but no Notion connection is available."],
     }
 
@@ -2930,16 +2931,24 @@ def build_manual_documents_run_context(
             context["warnings"].append("Manual documents were selected but no uploaded documents or summary were provided.")
         return context
 
-    documents_by_id = {
-        str(document.id): document
-        for document in StartupManualDocument.objects.filter(
-            organization=organization,
-            id__in=normalized_ids,
-        ).order_by("-created_at")
-    }
+    from django.db.models import Case, When
+    def in_selection_order():
+        for offset in range(0, len(normalized_ids), 128):
+            group = normalized_ids[offset:offset + 128]
+            position = Case(*(When(pk=pk, then=index) for index, pk in enumerate(group)))
+            rows = StartupManualDocument.objects.filter(organization=organization, pk__in=group).annotate(
+                position=position,
+            ).order_by("position").iterator(chunk_size=1)
+            document = next(rows, None)
+            for index, pk in enumerate(group):
+                if document is not None and document.position == index:
+                    yield pk, document
+                    document = next(rows, None)
+                else:
+                    yield pk, None
+
     remaining_chars = MAX_MANUAL_DOCUMENT_CONTEXT_CHARS
-    for document_id in normalized_ids:
-        document = documents_by_id.get(document_id)
+    for document_id, document in in_selection_order():
         if document is None:
             context["warnings"].append(f"Manual document {document_id} was not found for this startup.")
             continue
@@ -3908,6 +3917,7 @@ def create_startup_update_run(
             "timezone": reporting_timezone, "kpi_definitions": copy.deepcopy(profile.kpi_definitions) if profile else [],
             "config_version": profile.reporting_config_version if profile else 1},
         "source_preflight_version": 1,
+        "source_receipt_storage_version": 2,
         "audience_visibility": requested_audience,
         "cover_image": normalize_cover_image(cover_image),
         "startup_profile_id": profile.id if profile else None,
@@ -4784,11 +4794,27 @@ def clear_slack_connection_startup_lineage_locked(
         for pin in (run.run_request or {}).get("evidence_snapshots", {}).values()
         if isinstance(pin, dict) and pin.get("snapshot_id")
     }
-    for frozen in MonthlyEvidenceSnapshot.objects.filter(organization=organization):
-        payload = frozen.payload or {}
-        if (event_id_values.intersection(str(item.get("id")) for item in payload.get("events", []))
-            or metric_id_values.intersection(str(item.get("observation_id")) for item in payload.get("metrics", []))):
-            revoked_snapshot_ids.add(frozen.pk)
+    from itertools import islice
+    from startup_updates.models import MonthlyEvidenceFragment
+    archived_ids = iter(event_id_values)
+    while batch := list(islice(archived_ids, 512)):
+        revoked_snapshot_ids.update(MonthlyEvidenceFragment.objects.filter(snapshot__organization=organization,
+            section="events", offset=0, entry_key__in=batch).values_list("snapshot_id", flat=True))
+    snapshots = MonthlyEvidenceSnapshot.objects.filter(organization=organization)
+    from django.db import connections
+    if connections[snapshots.db].vendor == "postgresql":
+        from django.db.models import JSONField
+        from django.db.models.expressions import RawSQL
+        ids = snapshots.annotate(
+            events=RawSQL("jsonb_path_query_array(payload, '$.events[*].id')", (), output_field=JSONField()),
+            observations=RawSQL("jsonb_path_query_array(payload, '$.metrics[*].observation_id')", (), output_field=JSONField()),
+        ).values_list("pk", "events", "observations").iterator(chunk_size=32)
+    else:
+        ids = ((pk, [item.get("id") for item in events or []], [item.get("observation_id") for item in metrics or []])
+            for pk, events, metrics in snapshots.values_list("pk", "payload__events", "payload__metrics").iterator(chunk_size=16))
+    for snapshot_id, events, observations in ids:
+        if event_id_values.intersection(map(str, events)) or metric_id_values.intersection(map(str, observations)):
+            revoked_snapshot_ids.add(snapshot_id)
     candidate_drafts = list(
         MonthlyUpdateDraft.objects.filter(organization=organization).only(
             "id",
@@ -4981,6 +5007,7 @@ def clear_slack_connection_startup_lineage_locked(
                     "updated_at",
                 )
             )
+            run.source_extraction_receipts.all().delete()
             run.steps.filter(status=ContentFactoryStepStatus.RUNNING).update(
                 status=ContentFactoryStepStatus.CANCELLED,
                 message="Slack source disconnected.",
@@ -4994,15 +5021,23 @@ def clear_slack_connection_startup_lineage_locked(
             for key, value in result_payload.items()
             if key not in {VALLEY_META_KEY, RUN_CANCEL_BACKUPS_KEY}
         }
-        result_has_lineage = _payload_references_slack_lineage(
-            inspect_payload,
-            connection_id=connection.pk,
-            legacy_thread_ids=legacy_thread_ids,
-            source_message_ids=source_message_ids,
-            event_ids=event_ids,
-            metric_ids=metric_ids,
-        )
+        lineage = dict(connection_id=connection.pk, legacy_thread_ids=legacy_thread_ids,
+                       source_message_ids=source_message_ids, event_ids=event_ids, metric_ids=metric_ids)
+        pins = (run.run_request or {}).get("evidence_snapshots") or {}
+        used_revoked_snapshot = any(isinstance(pin, dict) and pin.get("snapshot_id") in revoked_snapshot_ids
+                                    for pin in pins.values()) if isinstance(pins, dict) else False
+        result_has_lineage = used_revoked_snapshot or _payload_references_slack_lineage(inspect_payload, **lineage)
+        from startup_updates import receipt_rows
+        if not result_has_lineage:
+            scoped_receipts = run.source_extraction_receipts.all()
+            if not receipt_rows.enabled(run):
+                scoped_receipts = scoped_receipts.filter(provider__in=("pulse_work_unit_v1", "pulse_curation_v1", "pulse_snapshot_queue_v1"))
+            # Raw receipts used to be inside result and participated in the same
+            # provenance check. Inspect them individually during source erasure.
+            result_has_lineage = any(_payload_references_slack_lineage(payload, **lineage)
+                for payload in scoped_receipts.values_list("output", flat=True).iterator(chunk_size=1))
         if result_has_lineage:
+            run.source_extraction_receipts.all().delete()
             operational_meta = result_payload.get(VALLEY_META_KEY)
             run.result = (
                 {VALLEY_META_KEY: operational_meta}
@@ -5285,10 +5320,13 @@ def apply_profile_scoring(
     artifact.heuristic_reasons = reasons
     if artifact.classified_at is None:
         artifact.relevance_label = label
-    artifact.needs_thread_context = artifact.relevance_label in {
-        GmailRelevanceLabel.RELEVANT,
-        GmailRelevanceLabel.AMBIGUOUS,
-    }
+    if artifact.classified_at is None:
+        artifact.needs_thread_context = artifact.relevance_label in {
+            GmailRelevanceLabel.RELEVANT, GmailRelevanceLabel.UPDATE_WORTHY, GmailRelevanceLabel.AMBIGUOUS,
+        }
+    elif artifact.relevance_label == GmailRelevanceLabel.UPDATE_WORTHY:
+        # Old hydration workers could overwrite the classifier's decision.
+        artifact.needs_thread_context = True
 
     if persist:
         update_fields = [
@@ -5794,7 +5832,7 @@ def compact_linear_project_bundle(project: LinearProjectArtifact, *, activity_pe
     }
 
 
-def build_timeline_payload(*, organization: Organization, requested_months=None, run=None) -> dict:
+def build_timeline_payload(*, organization: Organization, requested_months=None, run=None, curation=False) -> dict:
     months = iter_recent_month_starts(6)
     event_queryset = organization.startup_events.order_by("month_bucket", "-investor_importance", "title")
     metric_queryset = organization.startup_metric_observations.order_by("period_month", "metric_key")
@@ -5812,14 +5850,34 @@ def build_timeline_payload(*, organization: Organization, requested_months=None,
         end = (parse_datetime(narrative["end"]) - timedelta(microseconds=1)).astimezone(zone).date()
         event_queryset = event_queryset.filter(run=run, event_date__gte=start, event_date__lte=end)
     grouped = {month.isoformat(): {"events": [], "metrics": []} for month in months}
-    for event in event_queryset:
-        bucket = str((run.run_request or {})["target_month"]) if narrative else event.month_bucket.isoformat()
-        grouped.setdefault(bucket, {"events": [], "metrics": []})
-        grouped[bucket]["events"].append(_serialize_event(event))
-    for metric in metric_queryset:
-        bucket = metric.period_month.isoformat()
-        grouped.setdefault(bucket, {"events": [], "metrics": []})
-        grouped[bucket]["metrics"].append(_serialize_metric(metric))
+    if curation:
+        # These are the worker's model-input fields. Keeping raw evidence IDs
+        # and provider reports in Django avoids shipping them just to discard them.
+        events = event_queryset.values("id", "canonical_key", "event_type", "title", "summary",
+            "event_date", "month_bucket", "sentiment", "investor_importance", "quantitative_facts",
+            "confidence", "status", "needs_review")
+        metrics = metric_queryset.values("id", "metric_key", "metric_name", "value_text", "value_number",
+            "unit", "observed_at", "period_month", "confidence", "summary", "source_provider")
+        for item in events.iterator(chunk_size=128):
+            item["month_bucket"] = item["month_bucket"].isoformat()
+            item["event_date"] = item["event_date"].isoformat() if item["event_date"] else None
+            item["quantitative_facts"] = item["quantitative_facts"] or []
+            bucket = str((run.run_request or {})["target_month"]) if narrative else item["month_bucket"]
+            grouped.setdefault(bucket, {"events": [], "metrics": []})["events"].append(item)
+        for item in metrics.iterator(chunk_size=128):
+            item["period_month"] = item["period_month"].isoformat()
+            item["observed_at"] = _serialize_datetime(item["observed_at"])
+            item["value_number"] = str(item["value_number"]) if item["value_number"] is not None else None
+            item["source_provider"] = item["source_provider"] or ""
+            item["summary"] = item["summary"] or ""
+            grouped.setdefault(item["period_month"], {"events": [], "metrics": []})["metrics"].append(item)
+    else:
+        for event in event_queryset.iterator(chunk_size=128):
+            bucket = str((run.run_request or {})["target_month"]) if narrative else event.month_bucket.isoformat()
+            grouped.setdefault(bucket, {"events": [], "metrics": []})["events"].append(_serialize_event(event))
+        for metric in metric_queryset.iterator(chunk_size=128):
+            bucket = metric.period_month.isoformat()
+            grouped.setdefault(bucket, {"events": [], "metrics": []})["metrics"].append(_serialize_metric(metric))
 
     return {
         "organization_id": organization.id,

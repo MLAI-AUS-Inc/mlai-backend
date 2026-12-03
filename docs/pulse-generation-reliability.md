@@ -144,6 +144,70 @@ Stale sequences cannot rewind the counter. Older snapshot clients still use the
 full run protocol. The Pulse run-status response exposes the current observation
 when one has been recorded for this execution.
 
+### Monthly source capture and document generation
+
+New monthly runs use run-scoped extraction receipts for Gmail, Notion, bank feed,
+Humanitix and Luma. Capture merges completed receipts with older inline evidence in
+canonical key order. The Django capture worker writes the original receipts, events and
+selected manual documents to 24 KiB fragments in the same transaction as the snapshot.
+A saved revision keeps its evidence after deleting its generating run. Erasing the
+snapshot deletes the linked fragments. Older snapshots remain readable inline.
+The checksum covers the original logical JSON, including the full document text.
+
+A worker negotiating `generation_documents_protocol` uses the `generation-v2`
+snapshot projection. It reads original documents in pages, verifies each document's
+content hash, and sends overlapping text slices for quote extraction. Events and
+verified quotes feed draft synthesis in batches. Material developments from each
+batch are combined into the monthly memo before independent factual review. The legacy
+generation projection reconstructs its original document list. Client progress
+reads use a separate projection that excludes source bodies.
+
+When both sides negotiate `snapshot_queue_protocol`, capture returns HTTP 202
+while `run_pulse_snapshot_worker` prepares the snapshot. Valley waits between
+polls and starts model work after the frozen snapshot is available. PostgreSQL
+serializes duplicate capture workers. Cancellation, erasure and changes to
+the selected inputs or draft revision are checked before the snapshot is pinned.
+
+### Paged factual review
+
+Workers negotiating `review_evidence_pages_protocol: 1` request
+`evidence_transport=pages_v1` alongside the existing committed-revision
+receipt. For monthly snapshots with the standard sections the response
+contains the saved memo, rendered markdown, original chart proof, revision
+and snapshot hashes, and `evidencePagesVersion: 1`. Read the frozen snapshot
+from `/api/v1/integrations/startup-updates/runs/{run_id}/evidence-pages`.
+Each page carries at most 24 KiB of UTF-8 bytes before base64 encoding.
+Requests carry the execution token, revision ID and revision hash. A cursor
+also binds the section and pinned snapshot identity.
+
+The worker verifies the canonical hash from temporary files before evaluating
+claims. It replays all record paths for each claim group and stores validated
+shard findings under exact content keys. A later contradiction overrides
+earlier support. After a restart, the worker can rebuild a lost spool and
+reuse completed checks. A lost verdict acknowledgement can be replayed using
+the current saved revision and original chart proof. Legacy snapshots with
+a different JSON layout retain their existing receipt format.
+
+Review disk space grows with frozen evidence. Peak worker memory also depends
+on the largest decoded individual entry, the saved memo and historical chart
+proof. A paged correction uses contradictions traced to original source passages.
+Legacy workers continue to read a complete revision when required.
+The legacy inline JSONB reader projects pages in PostgreSQL. For archived
+sources the reader accesses only rows that overlap the requested byte range.
+
+### Durable work units
+
+An execution claim advertising `work_units_protocol: 1` supports GET and PUT
+at `/api/v1/integrations/startup-updates/runs/{run_id}/work-units/{key}`.
+Use the worker API key, the current `X-Pulse-Execution-Token`, and a 64-character
+lowercase hexadecimal key identifying the inputs and algorithm version.
+A GET returns `{"value": ...}` or HTTP 404. PUT accepts the same envelope
+up to the advertised `max_work_unit_bytes` (131,072 bytes including JSON
+encoding). The first successful value wins. Reclaimed workers can retrieve
+the same value with their new execution token. A change to source authority,
+run cancellation or data erasure prevents further access. Erasure deletes
+these receipts with the rest of the run's source data.
+
 ## Validation and reproduction
 
 The source-selection test visits all 2,047 nonempty subsets of eleven supported

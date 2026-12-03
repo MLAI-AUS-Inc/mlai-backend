@@ -10,12 +10,14 @@ from typing import Any, Optional, Tuple
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.db import OperationalError, transaction
-from django.db.models import Exists, OuterRef, Q
+from django.db.models import Exists, F, OuterRef, Q, Window
+from django.db.models.functions import RowNumber
 from django.shortcuts import get_object_or_404
 from django.utils.dateparse import parse_datetime
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
+from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -879,34 +881,56 @@ def _get_run_max_source_threads(run: ContentFactoryRun) -> int:
     return max(value, 1)
 
 
-def _get_prioritized_run_thread_ids(
-    *,
-    run: ContentFactoryRun,
-    organization: Organization,
-    google_connection: GoogleConnection,
-) -> list[str]:
-    queryset = _apply_run_window(
+def _eligible_gmail_messages(run, organization, google_connection):
+    """Eligible messages within this run's company, connection and activity window."""
+    return _apply_run_window(
         GmailMessageArtifact.objects.filter(
             organization=organization,
             google_connection=google_connection,
+            # The classifier contract requires context for every one of these
+            # labels. Older hydration workers cleared the flag while rescoring.
             relevance_label__in=EXTRACTABLE_RELEVANCE_LABELS,
-            needs_thread_context=True,
-        )
-        .exclude(gmail_thread_id="")
-        .order_by("-internal_date", "-updated_at")
-        .only("gmail_thread_id"),
+        ).exclude(gmail_thread_id=""),
         run,
         "internal_date",
     )
 
-    thread_ids: list[str] = []
-    seen_thread_ids: set[str] = set()
-    for artifact in queryset:
-        if artifact.gmail_thread_id in seen_thread_ids:
-            continue
-        seen_thread_ids.add(artifact.gmail_thread_id)
-        thread_ids.append(artifact.gmail_thread_id)
-    return thread_ids
+
+def _gmail_threads_to_hydrate(run, organization, google_connection, limit):
+    hydrated = GmailThreadArtifact.objects.filter(
+        organization=organization, google_connection=google_connection,
+        gmail_thread_id=OuterRef("gmail_thread_id"),
+        hydration_status=ArtifactProcessingStatus.HYDRATED,
+    )
+    messages = _eligible_gmail_messages(run, organization, google_connection)
+    newest = [F("internal_date").desc(), F("pk").desc()]
+    return messages.filter(~Exists(hydrated)).alias(
+        position=Window(RowNumber(), partition_by=[F("gmail_thread_id")], order_by=newest),
+    ).filter(position=1).order_by(*newest).values(
+        "gmail_thread_id", "gmail_message_id", "internal_date",
+    )[:limit]
+
+
+def _gmail_threads_to_extract(run, organization, google_connection, limit):
+    eligible = _eligible_gmail_messages(run, organization, google_connection)
+    threads = GmailThreadArtifact.objects.filter(
+        organization=organization, google_connection=google_connection,
+        gmail_thread_id__in=eligible.order_by().values("gmail_thread_id"),
+        hydration_status=ArtifactProcessingStatus.HYDRATED,
+    ).order_by("gmail_thread_id")
+    from startup_updates import receipt_rows
+    if receipt_rows.enabled(run, "gmail"):
+        return threads.filter(~Exists(receipt_rows.completed_gmail_threads(run)))[:limit]
+    # Check the current run's receipts, including legacy ones, before fetching
+    # message bodies. Never expand the entire mailbox into an SQL IN clause.
+    receipts = (run.result or {}).get("source_evidence") or {}
+    selected = []
+    for thread_id in threads.values_list("gmail_thread_id", flat=True).iterator(chunk_size=256):
+        if receipts.get(f"gmail:{thread_id}", {}).get("output") is None:
+            selected.append(thread_id)
+            if len(selected) == limit:
+                break
+    return threads.filter(gmail_thread_id__in=selected)
 
 
 def _get_org_and_binding_for_run(run: ContentFactoryRun):
@@ -935,6 +959,8 @@ def _get_org_and_binding_for_run(run: ContentFactoryRun):
     elif google_connection_id is None:
         google_connection = google_connection_for_binding(binding)
         if google_connection is not None:
+            if getattr(run, "authority_projection", False):
+                run.refresh_from_db(fields=["run_request"])
             pin_startup_update_run_connection(run, google_connection.id)
     else:
         google_connection = get_object_or_404(GoogleConnection, id=google_connection_id)
@@ -1489,61 +1515,14 @@ class StartupUpdateHydrationCandidatesView(APIView):
         if google_connection is None:
             return _gmail_connection_required_response()
         _update_run_step(run, step_key="thread_hydration")
-        eligible_thread_ids = set(
-            _get_prioritized_run_thread_ids(
-                run=run,
-                organization=organization,
-                google_connection=google_connection,
-            )
-        )
-        if not eligible_thread_ids:
-            return Response(
-                {
-                    "run": _serialize_run(run, request),
-                    "count": 0,
-                    "threads": [],
-                },
-                status=status.HTTP_200_OK,
-            )
-
-        hydrated_by_thread = {
-            item["gmail_thread_id"]: item["hydration_status"]
-            for item in GmailThreadArtifact.objects.filter(
-                organization=organization,
-                google_connection=google_connection,
-            ).values("gmail_thread_id", "hydration_status")
-        }
-
-        seen_thread_ids = set()
-        candidates = []
-        queryset = _apply_run_window(
-            GmailMessageArtifact.objects.filter(
-                organization=organization,
-                google_connection=google_connection,
-                relevance_label__in=EXTRACTABLE_RELEVANCE_LABELS,
-                needs_thread_context=True,
-                gmail_thread_id__in=eligible_thread_ids,
-            ).order_by("-internal_date"),
-            run,
-            "internal_date",
-        )
-
-        for artifact in queryset:
-            if artifact.gmail_thread_id in seen_thread_ids:
-                continue
-            thread_status = hydrated_by_thread.get(artifact.gmail_thread_id)
-            if thread_status == ArtifactProcessingStatus.HYDRATED:
-                continue
-            seen_thread_ids.add(artifact.gmail_thread_id)
-            candidates.append(
-                {
-                    "gmail_thread_id": artifact.gmail_thread_id,
-                    "source_message_ids": [artifact.gmail_message_id],
-                    "latest_message_internal_date": artifact.internal_date.isoformat(),
-                }
-            )
-            if len(candidates) >= limit:
-                break
+        candidates = [
+            {
+                "gmail_thread_id": item["gmail_thread_id"],
+                "source_message_ids": [item["gmail_message_id"]],
+                "latest_message_internal_date": item["internal_date"].isoformat(),
+            }
+            for item in _gmail_threads_to_hydrate(run, organization, google_connection, limit)
+        ]
 
         return Response(
             {
@@ -1697,33 +1676,12 @@ class StartupUpdateExtractionBatchView(APIView):
             payload.update({"count": 0, "threads": []})
             return Response(payload, status=status.HTTP_200_OK)
         _update_run_step(run, step_key="event_extraction")
-        eligible_thread_ids = _get_prioritized_run_thread_ids(
-            run=run,
-            organization=organization,
-            google_connection=google_connection,
-        )
-
-        if not eligible_thread_ids:
-            return Response(
-                {
-                    "run": _serialize_run(run, request),
-                    "count": 0,
-                    "threads": [],
-                },
-                status=status.HTTP_200_OK,
-            )
-
         from startup_updates.source_evidence import period_gmail_bundle, stage_source
-        # Membership is decided by in-period messages, not the latest reply.
-        queryset = GmailThreadArtifact.objects.filter(
-            organization=organization, google_connection=google_connection,
-            gmail_thread_id__in=eligible_thread_ids,
-            hydration_status=ArtifactProcessingStatus.HYDRATED,
-        ).exclude(gmail_thread_id__in=[key.removeprefix("gmail:") for key, receipt in (run.result or {}).get("source_evidence", {}).items() if key.startswith("gmail:") and receipt.get("output") is not None]).order_by("gmail_thread_id")
+        queryset = _gmail_threads_to_extract(run, organization, google_connection, limit)
         bundles = []
         start, end = _get_run_window_bounds(run)
         try:
-            for thread_artifact in queryset:
+            for thread_artifact in queryset.iterator(chunk_size=1):
                 attachments = ensure_thread_attachments_hydrated(
                     organization=organization, connection=google_connection, thread_artifact=thread_artifact,
                 )
@@ -1737,9 +1695,8 @@ class StartupUpdateExtractionBatchView(APIView):
                 staged = stage_source(run, "gmail", thread_artifact.gmail_thread_id, bundle)
                 if staged is not None:
                     bundles.append(staged)
-                if len(bundles) >= limit:
-                    break
-            run.save(update_fields=["result", "updated_at"])
+            if bundles:
+                run.save(update_fields=["result", "updated_at"])
 
         except Exception as exc:
             if is_gmail_insufficient_permissions_error(exc):
@@ -1787,7 +1744,7 @@ class StartupUpdateExtractionResultsView(APIView):
         for item in serializer.validated_data["results"]:
             complete_source(run, "gmail", item["gmail_thread_id"], item)
             thread_artifact = get_object_or_404(
-                GmailThreadArtifact,
+                GmailThreadArtifact.objects.only("id", "gmail_thread_id"),
                 organization=organization,
                 google_connection=google_connection,
                 gmail_thread_id=item["gmail_thread_id"],
@@ -1970,7 +1927,7 @@ def _resolve_run_slack_connection(
 
 def _locked_slack_run_context(
     run_id: str,
-    *, request=None,
+    *, request=None, load=None, initial_run=None, capture_job=False,
 ) -> tuple[
     ContentFactoryRun,
     Organization,
@@ -1982,14 +1939,16 @@ def _locked_slack_run_context(
     # Resolve immutable ids without locks, then follow the connector-wide
     # canonical order user -> grants -> connection -> run. Disconnect uses the
     # same order before erasing run lineage, avoiding a run/user deadlock.
-    initial_run = get_object_or_404(
+    load = load or get_object_or_404
+    initial_run = initial_run or load(
         ContentFactoryRun,
         run_id=run_id,
         workflow=STARTUP_UPDATE_WORKFLOW,
     )
     from startup_updates.execution import validate_execution
     token = request.headers.get("X-Pulse-Execution-Token") if request else None
-    validate_execution(initial_run, token)
+    if not capture_job:
+        validate_execution(initial_run, token)
     if (initial_run.run_request or {}).get("source_preflight_version") and not (initial_run.run_request or {}).get("source_preflight_complete"):
         from startup_updates.revisions import RevisionConflict
         raise RevisionConflict("Check every selected source before collecting or saving evidence.")
@@ -2015,14 +1974,15 @@ def _locked_slack_run_context(
             "Slack authorization changed after this startup-update run began. Start a new run."
         )
 
-    run = get_object_or_404(
+    run = load(
         ContentFactoryRun.objects.select_for_update(),
         pk=initial_run.pk,
         run_id=run_id,
         workflow=STARTUP_UPDATE_WORKFLOW,
         domain=initial_run.domain,
     )
-    validate_execution(run, token)
+    if not capture_job:
+        validate_execution(run, token)
     locked_binding_id = (run.run_request or {}).get("binding_id")
     if str(locked_binding_id or "") != str(binding.pk):
         raise ConnectorOAuthError(
@@ -2038,6 +1998,8 @@ def _locked_slack_run_context(
             "Slack authorization changed after this startup-update run began. Start a new run."
         )
     if locked_expected is None:
+        if getattr(run, "authority_projection", False):
+            run.refresh_from_db(fields=["run_request"])
         run.run_request = pin_slack_run_authority(run.run_request, authority)
         # A legacy run may have captured organization-wide selections. Replace
         # them while the exact connection is locked so another Slack identity's
@@ -2061,13 +2023,15 @@ def _locked_slack_run_context(
 
 
 def _locked_pipeline_run_context(
-    run_id: str, *, request=None,
+    run_id: str, *, request=None, load=None, capture_job=False,
 ) -> tuple[ContentFactoryRun, Organization, UserStartupBinding, Any, Any]:
     """Lock a downstream run at its source-authority linearization point."""
 
-    initial_run = _get_run_or_404(run_id)
+    initial_run = load(ContentFactoryRun, run_id=run_id, workflow=STARTUP_UPDATE_WORKFLOW) if load else _get_run_or_404(run_id)
+    load = load or get_object_or_404
     from startup_updates.execution import validate_execution
-    validate_execution(initial_run, request.headers.get("X-Pulse-Execution-Token") if request else None)
+    if not capture_job:
+        validate_execution(initial_run, request.headers.get("X-Pulse-Execution-Token") if request else None)
     if (initial_run.run_request or {}).get("source_preflight_version") and not (initial_run.run_request or {}).get("source_preflight_complete"):
         from startup_updates.revisions import RevisionConflict
         raise RevisionConflict("Check every selected source before collecting or saving evidence.")
@@ -2084,20 +2048,22 @@ def _locked_pipeline_run_context(
             profile,
             _connection,
             _authority,
-        ) = _locked_slack_run_context(run_id, request=request)
+        ) = _locked_slack_run_context(run_id, request=request, load=load, initial_run=initial_run, capture_job=capture_job)
         _organization, _binding, google_connection, _profile = (
             _get_org_and_binding_for_run(run)
         )
-        validate_execution(run, request.headers.get("X-Pulse-Execution-Token") if request else None)
+        if not capture_job:
+            validate_execution(run, request.headers.get("X-Pulse-Execution-Token") if request else None)
         return run, organization, binding, google_connection, profile
 
-    run = get_object_or_404(
+    run = load(
         ContentFactoryRun.objects.select_for_update(),
         pk=initial_run.pk,
         run_id=run_id,
         workflow=STARTUP_UPDATE_WORKFLOW,
     )
-    validate_execution(run, request.headers.get("X-Pulse-Execution-Token") if request else None)
+    if not capture_job:
+        validate_execution(run, request.headers.get("X-Pulse-Execution-Token") if request else None)
     return (run, *_get_org_and_binding_for_run(run))
 
 
@@ -3224,10 +3190,10 @@ def _fetch_notion_children(connection, block_id: str, *, max_blocks: Optional[in
         payload = response.json()
         results = payload.get("results") if isinstance(payload.get("results"), list) else []
         blocks.extend(item for item in results if isinstance(item, dict))
-        if not payload.get("has_more") or not payload.get("next_cursor"):
+        if not payload.get("has_more"):
             break
         cursor = payload.get("next_cursor")
-        if cursor in seen_cursors:
+        if not cursor or cursor in seen_cursors:
             raise ValueError("Notion pagination did not advance; source coverage is incomplete.")
         seen_cursors.add(cursor)
     return blocks
@@ -3236,30 +3202,32 @@ def _fetch_notion_children(connection, block_id: str, *, max_blocks: Optional[in
 def _build_notion_page_bundle(connection, page: dict[str, Any]) -> dict[str, Any]:
     page_id = str(page.get("id") or "").strip()
     title = _notion_page_title(page)
-    blocks = []
-    visited = set()
-    def walk(parent_id, depth=0):
-        if depth > 64 or parent_id in visited:
-            raise ValueError("Notion block hierarchy cannot be fully traversed.")
-        visited.add(parent_id)
-        for block in _fetch_notion_children(connection, parent_id):
-            blocks.append(block)
-            if block.get("has_children") and block.get("id"):
-                walk(str(block["id"]), depth + 1)
-    if page_id:
-        walk(page_id)
+    visited = {page_id}
+    parents = [iter(_fetch_notion_children(connection, page_id))] if page_id else []
     text_lines = [title]
     source_block_ids: list[str] = []
     heading_path: list[str] = []
-    for block in blocks:
+    omitted = 0
+    while parents:
+        block = next(parents[-1], None)
+        if block is None:
+            parents.pop()
+            continue
         text, heading = _notion_block_text(block)
         block_id = str(block.get("id") or "").strip()
         if block_id:
             source_block_ids.append(f"notion:block:{block_id}")
+        else:
+            omitted += 1
         if heading:
             heading_path = [heading]
         if text:
             text_lines.append(text)
+        if block.get("has_children") and block_id:
+            if block_id in visited:
+                raise ValueError("Notion block hierarchy contains a cycle.")
+            visited.add(block_id)
+            parents.append(iter(_fetch_notion_children(connection, block_id)))
     cleaned_text = "\n".join(line for line in text_lines if line).strip()
     haystack = f"{title}\n{cleaned_text}".lower()
     reasons = []
@@ -3290,7 +3258,7 @@ def _build_notion_page_bundle(connection, page: dict[str, Any]) -> dict[str, Any
         "relevance_score": 0.0,
         "relevance_reason": "",
         "extraction_hints": {},
-        "omitted_block_count": max(len(blocks) - len(source_block_ids), 0),
+        "omitted_block_count": omitted,
         "compression_notes": ["Complete paginated block tree, including nested blocks and tables."],
     }
 
@@ -3334,6 +3302,14 @@ def notion_results_reached_before_period(results, period):
     return False
 
 
+def _notion_pipeline_connection(run, user, organization):
+    from integrations.services.source_accounts import connection_for_run
+    from startup_updates.receipt_rows import enabled
+    if enabled(run, "notion"):
+        return connection_for_run(run, user, organization, "notion", lock_for_index=True)
+    return connection_for_run(run, user, organization, "notion")
+
+
 class StartupUpdateNotionBackfillView(APIView):
     authentication_classes = []
     permission_classes = [HasRooApiKey]
@@ -3349,8 +3325,7 @@ class StartupUpdateNotionBackfillView(APIView):
             return cancelled_response
         _update_run_step(run, step_key="notion_backfill")
 
-        from integrations.services.source_accounts import connection_for_run
-        connection = connection_for_run(run, binding.user, organization, "notion")
+        connection = _notion_pipeline_connection(run, binding.user, organization)
         pin = (run.run_request or {}).get("notion_connection_id")
         if pin and (connection is None or str(connection.pk) != str(pin)):
             return Response({"error": "source_authority_changed", "detail": "Notion changed. Recheck the connection before continuing."}, status=409)
@@ -3358,6 +3333,12 @@ class StartupUpdateNotionBackfillView(APIView):
             return Response({"error": "Notion is not connected."}, status=status.HTTP_400_BAD_REQUEST)
         if not str(connection.access_token or "").strip():
             return Response({"error": "Notion connection is missing an access token."}, status=status.HTTP_400_BAD_REQUEST)
+
+        from startup_updates.receipt_rows import enabled
+        if enabled(run, "notion"):
+            from startup_updates.notion_collection import NotionCollection
+            result = NotionCollection(run, connection).advance()
+            return Response({"run": _serialize_run(run, request), **result})
 
         store = _get_notion_run_store(connection, run.run_id)
         cursor = store.get("next_cursor")
@@ -3529,14 +3510,18 @@ class StartupUpdateNotionClassificationBatchView(APIView):
         if cancelled_response is not None:
             return cancelled_response
         _update_run_step(run, step_key="notion_relevance_classification")
-        from integrations.services.source_accounts import connection_for_run
-        connection = connection_for_run(run, binding.user, organization, "notion")
+        connection = _notion_pipeline_connection(run, binding.user, organization)
         pin = (run.run_request or {}).get("notion_connection_id")
         if pin and (connection is None or str(connection.pk) != str(pin)):
             return Response({"error": "source_authority_changed", "detail": "Notion changed. Recheck the connection before continuing."}, status=409)
         if connection is None:
             return Response({"error": "Notion is not connected."}, status=status.HTTP_400_BAD_REQUEST)
-        store = _get_notion_run_store(connection, run.run_id)
+        from startup_updates.notion_index import NotionRunIndex
+        index = NotionRunIndex.for_run(run, connection)
+        store = {} if index else _get_notion_run_store(connection, run.run_id)
+        if index:
+            pages = list(index.batch("unclassified", limit))
+            return Response({"run": _serialize_run(run, request), "count": len(pages), "pages": pages})
         classifications = store.get("classifications") or {}
         pages = [
             page
@@ -3562,19 +3547,20 @@ class StartupUpdateNotionClassificationResultsView(APIView):
         if cancelled_response is not None:
             return cancelled_response
         _update_run_step(run, step_key="notion_relevance_classification")
-        from integrations.services.source_accounts import connection_for_run
-        connection = connection_for_run(run, binding.user, organization, "notion")
+        connection = _notion_pipeline_connection(run, binding.user, organization)
         pin = (run.run_request or {}).get("notion_connection_id")
         if pin and (connection is None or str(connection.pk) != str(pin)):
             return Response({"error": "source_authority_changed", "detail": "Notion changed. Recheck the connection before continuing."}, status=409)
         if connection is None:
             return Response({"error": "Notion is not connected."}, status=status.HTTP_400_BAD_REQUEST)
-        store = _get_notion_run_store(connection, run.run_id)
+        from startup_updates.notion_index import NotionRunIndex
+        index = NotionRunIndex.for_run(run, connection)
+        store = {} if index else _get_notion_run_store(connection, run.run_id)
         classifications = dict(store.get("classifications") or {})
         updated = 0
         for item in serializer.validated_data["results"]:
             chunk_id = item.get("notion_chunk_id") or f"{item['notion_page_id']}:main"
-            classifications[chunk_id] = {
+            classification = {
                 **item,
                 "notion_chunk_id": chunk_id,
                 "extraction_hints": {
@@ -3582,9 +3568,14 @@ class StartupUpdateNotionClassificationResultsView(APIView):
                     "extraction_hint": item.get("extraction_hint", ""),
                 },
             }
+            if index:
+                index.classify(chunk_id, classification, EXTRACTABLE_RELEVANCE_LABELS)
+            else:
+                classifications[chunk_id] = classification
             updated += 1
-        store["classifications"] = classifications
-        _save_notion_run_store(connection, run.run_id, store)
+        if not index:
+            store["classifications"] = classifications
+            _save_notion_run_store(connection, run.run_id, store)
         return Response({"run": _serialize_run(run, request), "updated_count": updated}, status=status.HTTP_200_OK)
 
 
@@ -3605,22 +3596,23 @@ class StartupUpdateNotionExtractionBatchView(APIView):
         if cancelled_response is not None:
             return cancelled_response
         _update_run_step(run, step_key="notion_event_extraction")
-        from integrations.services.source_accounts import connection_for_run
-        connection = connection_for_run(run, binding.user, organization, "notion")
+        connection = _notion_pipeline_connection(run, binding.user, organization)
         pin = (run.run_request or {}).get("notion_connection_id")
         if pin and (connection is None or str(connection.pk) != str(pin)):
             return Response({"error": "source_authority_changed", "detail": "Notion changed. Recheck the connection before continuing."}, status=409)
         if connection is None:
             return Response({"error": "Notion is not connected."}, status=status.HTTP_400_BAD_REQUEST)
-        store = _get_notion_run_store(connection, run.run_id)
+        from startup_updates.notion_index import NotionRunIndex
+        index = NotionRunIndex.for_run(run, connection)
+        store = {} if index else _get_notion_run_store(connection, run.run_id)
         classifications = store.get("classifications") or {}
         extracted = set(store.get("extracted_chunk_ids") or [])
         pages = []
-        for page in store.get("pages", []):
+        for page in index.batch("extract", limit) if index else store.get("pages", []):
             if not isinstance(page, dict) or not message_in_activity_window(page, run_activity_period(run.run_request or {})):
                 continue
             chunk_id = page.get("notion_chunk_id")
-            classification = classifications.get(chunk_id) or {}
+            classification = page if index else classifications.get(chunk_id) or {}
             label = classification.get("relevance_label")
             if chunk_id in extracted:
                 continue
@@ -3659,14 +3651,15 @@ class StartupUpdateNotionExtractionResultsView(APIView):
         if cancelled_response is not None:
             return cancelled_response
         _update_run_step(run, step_key="notion_event_extraction")
-        from integrations.services.source_accounts import connection_for_run
-        connection = connection_for_run(run, binding.user, organization, "notion")
+        connection = _notion_pipeline_connection(run, binding.user, organization)
         pin = (run.run_request or {}).get("notion_connection_id")
         if pin and (connection is None or str(connection.pk) != str(pin)):
             return Response({"error": "source_authority_changed", "detail": "Notion changed. Recheck the connection before continuing."}, status=409)
         if connection is None:
             return Response({"error": "Notion is not connected."}, status=status.HTTP_400_BAD_REQUEST)
-        store = _get_notion_run_store(connection, run.run_id)
+        from startup_updates.notion_index import NotionRunIndex
+        index = NotionRunIndex.for_run(run, connection)
+        store = {} if index else _get_notion_run_store(connection, run.run_id)
         extracted = set(store.get("extracted_chunk_ids") or [])
         backups = get_startup_update_run_cancel_backups(run)
         backups_changed = False
@@ -3747,9 +3740,13 @@ class StartupUpdateNotionExtractionResultsView(APIView):
                     },
                 )
                 metric_count += 1
-            extracted.add(chunk_id)
-        store["extracted_chunk_ids"] = sorted(extracted)
-        _save_notion_run_store(connection, run.run_id, store)
+            if index:
+                index.finish_chunk(chunk_id)
+            else:
+                extracted.add(chunk_id)
+        if not index:
+            store["extracted_chunk_ids"] = sorted(extracted)
+            _save_notion_run_store(connection, run.run_id, store)
         if backups_changed:
             set_startup_update_run_cancel_backups(run, backups)
         run.save(update_fields=["result", "updated_at"])
@@ -4039,7 +4036,19 @@ class StartupUpdateGoogleAnalyticsExtractionResultsView(APIView):
         )
 
 
+def _iter_run_result_candidates(run: ContentFactoryRun):
+    from startup_updates.curation_upload import candidates as uploaded_candidates, manifest
+    selection = manifest(run)
+    if selection:
+        return uploaded_candidates(run, selection)
+    return iter(_legacy_result_candidates(run))
+
+
 def _run_result_candidates(run: ContentFactoryRun) -> list[dict[str, Any]]:
+    return list(_iter_run_result_candidates(run))
+
+
+def _legacy_result_candidates(run: ContentFactoryRun) -> list[dict[str, Any]]:
     result = run.result if isinstance(run.result, dict) else {}
     candidates = result.get("update_candidates")
     if isinstance(candidates, list):
@@ -4056,7 +4065,7 @@ def _run_result_candidates(run: ContentFactoryRun) -> list[dict[str, Any]]:
     return []
 
 
-def _save_run_result_candidates(run: ContentFactoryRun, candidates: list[dict[str, Any]]) -> None:
+def _save_run_result_candidates(run: ContentFactoryRun, candidates: list[dict[str, Any]] | dict) -> None:
     result = dict(run.result or {})
     result["update_candidates"] = candidates
     run.result = result
@@ -4091,10 +4100,16 @@ class StartupUpdateCurationContextView(APIView):
             if current_month is not None:
                 draft_queryset = draft_queryset.filter(month__lt=current_month)
             prior_updates = [prior_update_context(draft) for draft in draft_queryset[:6]]
+        input_view = getattr(request, "headers", {}).get("X-Pulse-Input-View")
+        paged = input_view == "timeline-pages-v1"
+        projected = paged or input_view == "curation-v1"
+        if paged:
+            from startup_updates.execution import validate_execution
+            validate_execution(run, request.headers.get("X-Pulse-Execution-Token"), required=True)
         return Response(
             {
-                "run": _serialize_run(run, request),
-                "timeline": build_timeline_payload(organization=organization, requested_months=(run.run_request or {}).get("draft_months"), run=run),
+                **({} if projected else {"run": _serialize_run(run, request)}),
+                "timeline": None if paged else build_timeline_payload(organization=organization, requested_months=(run.run_request or {}).get("draft_months"), run=run, curation=projected),
                 "startup_context": (run.run_request or {}).get("startup_context") or {},
                 "external_context": (run.run_request or {}).get("external_context") or {},
                 "startup_memory": (run.run_request or {}).get("startup_memory") or {},
@@ -4110,6 +4125,9 @@ class StartupUpdateCurationResultsView(APIView):
 
     @transaction.atomic
     def post(self, request, run_id: str):
+        if request.headers.get("X-Pulse-Curation-Upload") == "v1":
+            from startup_updates.curation_upload import upload
+            return upload(request, run_id)
         serializer = CurationResultsSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         try:
@@ -4177,29 +4195,19 @@ class StartupUpdateFounderReviewAutoApproveView(APIView):
         if cancelled_response is not None:
             return cancelled_response
         _update_run_step(run, step_key="founder_review")
-        candidates = _run_result_candidates(run)
-        counts = {"approved": 0, "maybe": 0, "background": 0, "excluded": 0}
-        reviewed = []
-        for candidate in candidates:
-            item = dict(candidate)
-            decision = str(item.get("include_decision") or "").lower()
-            include_score = float(item.get("include_score") or 0.0)
-            evidence_quality = float(item.get("evidence_quality_score") or 0.0)
-            sensitivity_risk = float(item.get("sensitivity_risk_score") or 0.0)
-            if decision == "include" and include_score >= 0.80 and evidence_quality >= 0.35 and (sensitivity_risk < 0.80 or "private" in (item.get("target_audiences") or [])):
-                item["founder_status"] = item.get("founder_status") or "auto_approved"
-                counts["approved"] += 1
-            elif decision == "maybe":
-                item["founder_status"] = item.get("founder_status") or "needs_review"
-                counts["maybe"] += 1
-            elif decision == "background":
-                item["founder_status"] = item.get("founder_status") or "background"
-                counts["background"] += 1
-            else:
-                item["founder_status"] = item.get("founder_status") or "excluded"
-                counts["excluded"] += 1
-            reviewed.append(item)
-        _save_run_result_candidates(run, reviewed)
+        from startup_updates.curation_upload import BUCKETS, manifest, reviewed as review_candidate
+        selection = manifest(run)
+        if selection:
+            counts = selection["buckets"]
+            _save_run_result_candidates(run, {**selection, "reviewed": True})
+        else:
+            reviewed = []
+            counts = dict.fromkeys(BUCKETS, 0)
+            for candidate in _legacy_result_candidates(run):
+                item, bucket = review_candidate(candidate)
+                counts[bucket] += 1
+                reviewed.append(item)
+            _save_run_result_candidates(run, reviewed)
         outcome = {f"{key}_count": value for key, value in counts.items()}
         if request.headers.get("X-Pulse-Result-Response") == "ack":
             return Response(outcome)
@@ -4207,7 +4215,7 @@ class StartupUpdateFounderReviewAutoApproveView(APIView):
             {
                 "run": _serialize_run(run, request),
                 **outcome,
-                "candidates": reviewed,
+                "candidates": _run_result_candidates(run) if selection else reviewed,
             },
             status=status.HTTP_200_OK,
         )
@@ -4231,10 +4239,11 @@ class StartupUpdateCuratedTimelineView(APIView):
         audience = str(request.query_params.get("audience") or "investor").strip().lower()
         if audience not in {"investor", "community"}:
             return Response({"error": "audience must be investor or community."}, status=status.HTTP_400_BAD_REQUEST)
-        candidates = _run_result_candidates(run)
+        candidate_count = 0
         approved_event_ids = set()
         approved_metric_ids = set()
-        for candidate in candidates:
+        for candidate in _iter_run_result_candidates(run):
+            candidate_count += 1
             audiences = set(candidate.get("target_audiences") or [])
             founder_status = str(candidate.get("founder_status") or "").lower()
             if founder_status not in {"approved", "auto_approved"}:
@@ -4257,10 +4266,10 @@ class StartupUpdateCuratedTimelineView(APIView):
             ]
         return Response(
             {
-                "run": _serialize_run(run, request),
+                **({} if request.headers.get("X-Pulse-Input-View") == "curation-v1" else {"run": _serialize_run(run, request)}),
                 "audience": audience,
                 "timeline": timeline,
-                "candidate_count": len(candidates),
+                "candidate_count": candidate_count,
             },
             status=status.HTTP_200_OK,
         )
@@ -4284,7 +4293,7 @@ class StartupUpdateTimelineView(APIView):
         _update_run_step(run, step_key="timeline_merge")
         return Response(
             {
-                "run": _serialize_run(run, request),
+                **({} if request.headers.get("X-Pulse-Input-View") == "curation-v1" else {"run": _serialize_run(run, request)}),
                 "timeline": build_timeline_payload(organization=organization, requested_months=(run.run_request or {}).get("draft_months"), run=run),
             },
             status=status.HTTP_200_OK,
@@ -4342,6 +4351,11 @@ class StartupUpdateDraftResultsView(APIView):
             return Response({"drafts": [saved_revision_reference(revision) for _, revision in pairs]})
 
         [(draft, revision)] = pairs
+        if request.query_params.get("evidence_transport") == "pages_v1":
+            from startup_updates.evidence_pages import paged_review_header
+            header = paged_review_header(run, draft, revision)
+            if header is not None:
+                return Response({"drafts": [header]})
         require_month_source_contract(run.run_request or {}, snapshot=revision.snapshot)
         return Response({"drafts": [{
             **_serialize_draft(draft, include_revision=False),
@@ -4428,14 +4442,24 @@ class StartupUpdateDraftResultsView(APIView):
                     from startup_updates.financial_history import generated_history_selection
                     memo = generated_history_selection(memo, run.run_request)
                     from startup_updates.overview import founder_overview
-                    memo = founder_overview(memo, run.run_request,
-                        draft.current_revision.structured_memo if draft.current_revision_id else draft.structured_memo)
-                    from startup_updates.evidence_contract import content_hash, validate_generated_metric_claims
+                    previous_memo = draft.current_revision.structured_memo if draft.current_revision_id else draft.structured_memo
+                    before_overview = memo
+                    memo = founder_overview(memo, run.run_request, previous_memo)
+                    from startup_updates.evidence_contract import FinancialNarrativeError, content_hash, validate_generated_metric_claims
                     try:
                         validate_generated_metric_claims(memo, snapshot.payload.get("metrics"))
-                    except ValueError as exc:
-                        from rest_framework.exceptions import ValidationError
-                        raise ValidationError(str(exc))
+                    except FinancialNarrativeError as exc:
+                        # The worker may rewrite its own prose. A founder-pinned
+                        # introduction requires a founder decision.
+                        pinned = memo is not before_overview and ["startupOverview"] in exc.paths
+                        error = ValidationError({
+                            "code": "PULSE_FOUNDER_FINANCIAL_NARRATIVE" if pinned else "PULSE_DRAFT_FINANCIAL_NARRATIVE",
+                            "detail": str(exc),
+                            "month": item["month"].isoformat(),
+                        })
+                        # DRF otherwise converts numeric list indexes into strings.
+                        error.detail["paths"] = exc.paths
+                        raise error from exc
                     # A generation retry may only acknowledge the exact same output.
                     prior = (run.run_request or {}).get("saved_revisions", {}).get(item["month"].isoformat())
                     repair_id = item.get("repair_revision_id")
@@ -4714,17 +4738,35 @@ class StartupUpdateEvidenceSnapshotView(APIView):
     def post(self, request, run_id):
         from startup_updates.revisions import capture_snapshot
         from startup_updates.models import MonthlyEvidenceSnapshot
-        run, organization, binding, connection, profile = _locked_pipeline_run_context(run_id, request=request)
+        queued = (getattr(request, "headers", {}).get("X-Pulse-Capture-Mode") == "queued-v1"
+                  and request.headers.get("X-Pulse-Snapshot-View") == "generation-v2")
+        if queued:
+            from functools import partial
+            from startup_updates.work_units import projected_run_authority
+            load = partial(projected_run_authority, monthly=True)
+            run, organization, *_ = _locked_pipeline_run_context(run_id, request=request, load=load)
+        else:
+            run, organization, *_ = _locked_pipeline_run_context(run_id, request=request)
         cancelled = _reject_if_run_cancelled(run)
         if cancelled is not None:
             return cancelled
+        projection = getattr(request, "headers", {}).get("X-Pulse-Snapshot-View")
+        writer_view = projection in {"generation-v1", "generation-v2"}
+        if writer_view:
+            from startup_updates.execution import validate_execution
+            validate_execution(run, request.headers.get("X-Pulse-Execution-Token"), required=True)
         run_request = dict(run.run_request or {})
         require_month_source_contract(run_request)
         pinned = run_request.get("evidence_snapshots")
+        if pinned is None and queued:
+            from startup_updates.snapshot_queue import enqueue_response
+            return enqueue_response(run)
         if pinned is None:
             if "source_evidence_refresh" in (run.step_order or []) and not run_request.get("source_evidence_refreshed"):
                 return Response({"error": "Refresh source evidence before capturing the reporting snapshot."}, status=409)
-            if any(receipt.get("output") is None for receipt in (run.result or {}).get("source_evidence", {}).values()):
+            from startup_updates import receipt_rows
+            if (any(receipt.get("output") is None for receipt in (run.result or {}).get("source_evidence", {}).values())
+                    or (receipt_rows.enabled(run) and receipt_rows.has_pending_receipts(run))):
                 return Response({"error": "Complete staged source extraction before capturing the reporting snapshot."}, status=409)
             pinned = {}
             for raw_month in run_request.get("draft_months", []):
@@ -4741,9 +4783,18 @@ class StartupUpdateEvidenceSnapshotView(APIView):
             run.save(update_fields=["run_request", "updated_at"])
         snapshots = {}
         for month, item in pinned.items():
-            snapshot = get_object_or_404(MonthlyEvidenceSnapshot, pk=item["snapshot_id"], organization=organization)
+            if writer_view:
+                from startup_updates.generation_inputs import generation_inputs
+                snapshot = generation_inputs(organization, item["snapshot_id"], page_documents=projection == "generation-v2")
+            else:
+                snapshot = get_object_or_404(MonthlyEvidenceSnapshot, pk=item["snapshot_id"], organization=organization)
             require_month_source_contract(run_request, snapshot=snapshot)
-            snapshots[month] = {**item, "payload": snapshot.payload}
+            if writer_view:
+                payload = snapshot.payload
+            else:
+                from startup_updates.monthly_snapshot_archive import logical_payload
+                payload = logical_payload(snapshot)
+            snapshots[month] = {**item, "payload": payload}
         return Response({"snapshots": snapshots})
 
 
@@ -5080,7 +5131,9 @@ class StartupUpdateExecutionView(APIView):
         from startup_updates.execution import claim_execution
         from startup_updates.revisions import DRAFT_RECEIPT_VERSION
         from startup_updates.stage_progress import STAGE_PROGRESS_PROTOCOL
+        from startup_updates.work_units import MAX_WORK_UNIT_BYTES, WORK_UNITS_PROTOCOL
         from startup_updates.worker_progress import HEARTBEAT_PROTOCOL, PROGRESS_PROTOCOL
+        from startup_updates.timeline_pages import supports_timeline_pages
 
         run = get_object_or_404(ContentFactoryRun.objects.select_for_update(), run_id=run_id, workflow=STARTUP_UPDATE_WORKFLOW)
         organization, binding, _google, _profile = _get_org_and_binding_for_run(run)
@@ -5092,4 +5145,11 @@ class StartupUpdateExecutionView(APIView):
             "stage_progress_protocol": STAGE_PROGRESS_PROTOCOL,
             "heartbeat_protocol": HEARTBEAT_PROTOCOL,
             "max_checkpoint_bytes": settings.DATA_UPLOAD_MAX_MEMORY_SIZE,
+            "work_units_protocol": WORK_UNITS_PROTOCOL,
+            "curation_upload_protocol": 1,
+            "timeline_pages_protocol": int(supports_timeline_pages(run)),
+            "snapshot_queue_protocol": 1,
+            "review_evidence_pages_protocol": 1,
+            "generation_documents_protocol": 1,
+            "max_work_unit_bytes": MAX_WORK_UNIT_BYTES,
         })

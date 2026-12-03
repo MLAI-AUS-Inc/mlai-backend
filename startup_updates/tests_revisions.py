@@ -8,6 +8,7 @@ from rest_framework.exceptions import ValidationError
 from organizations.models import Organization
 from startup_updates.models import MonthlyEvidenceSnapshot, MonthlyUpdateDraft, MonthlyUpdateApproval
 from startup_updates.evidence_contract import content_hash
+from startup_updates.monthly_snapshot_archive import logical_payload
 from startup_updates.revisions import save_revision, approve_and_publish, frozen_memo, RevisionConflict
 
 
@@ -295,6 +296,35 @@ class MonthlyEvidencePipelineTests(StartupUpdateApiTestCase):
         with self._with_key():
             return self.client.post(reverse("startup_updates_draft_results", args=[self.run.run_id]), {"drafts": [item]}, format="json", **self.headers)
 
+    def test_generation_view_excludes_raw_sources_but_preserves_the_exact_review_snapshot(self):
+        import json
+        from startup_updates.source_evidence import source_receipt
+
+        receipt = source_receipt(self.run, "gmail", "big", {"cleaned_text": "x" * 2_000_000})
+        self.run.result = {"source_evidence": {"gmail:big": {**receipt, "output": {"events": []}}}}
+        self.run.save(update_fields=["result"])
+        original = self.pin()
+        self.run.refresh_from_db()
+        self.run.result["_pulse_execution"] = {"token": "7"}
+        self.run.save(update_fields=["result"])
+        url = reverse("startup_updates_evidence_snapshot", args=[self.run.run_id])
+        with self._with_key():
+            wrong = self.client.post(url, {}, format="json", HTTP_X_PULSE_SNAPSHOT_VIEW="generation-v1",
+                                     HTTP_X_PULSE_EXECUTION_TOKEN="8", **self.headers)
+            right = self.client.post(url, {}, format="json", HTTP_X_PULSE_SNAPSHOT_VIEW="generation-v1",
+                                     HTTP_X_PULSE_EXECUTION_TOKEN="7", **self.headers)
+        self.assertEqual(wrong.status_code, 409)
+        self.assertEqual(right.status_code, 200, right.data)
+        pin = right.data["snapshots"]["2026-03-01"]
+        self.assertEqual(pin["snapshot_id"], original["snapshot_id"])
+        self.assertEqual(pin["payload"]["hash"], original["payload"]["hash"])
+        self.assertEqual(pin["payload"]["events"], original["payload"]["events"])
+        self.assertLess(len(json.dumps(pin)), 16000)
+        stored = logical_payload(MonthlyEvidenceSnapshot.objects.get(pk=pin["snapshot_id"]))
+        self.assertEqual(stored, original["payload"])
+        self.assertIn("report_payload", next(m for m in stored["metrics"] if m["key"] == "revenue")["metadata"])
+        self.assertNotIn("report_payload", next(m for m in pin["payload"]["metrics"] if m["key"] == "revenue")["metadata"])
+
     def test_snapshot_hoists_context_once_from_modern_receipts(self):
         from startup_updates.source_evidence import source_receipt
         from startup_updates.revisions import capture_snapshot
@@ -303,8 +333,8 @@ class MonthlyEvidencePipelineTests(StartupUpdateApiTestCase):
         self.run.result = {"source_evidence": {"gmail:thread": receipt, "gmail:other": dict(receipt)}}
         snapshot = capture_snapshot(self.organization, date(2026, 3, 1), run=self.run)
         self.assertEqual(snapshot.payload["startup_context"], self.run.run_request["startup_context"])
-        self.assertTrue(all("startup_context" not in r for r in snapshot.payload["source_evidence"].values()))
-        self.assertEqual(snapshot.payload["source_evidence"]["gmail:thread"]["fingerprint"], receipt["fingerprint"])
+        self.assertTrue(all("startup_context" not in r for r in logical_payload(snapshot)["source_evidence"].values()))
+        self.assertEqual(logical_payload(snapshot)["source_evidence"]["gmail:thread"]["fingerprint"], receipt["fingerprint"])
 
     def test_snapshot_normalizes_legacy_receipts_but_keeps_distinct_contexts(self):
         from startup_updates.revisions import capture_snapshot
@@ -315,13 +345,13 @@ class MonthlyEvidencePipelineTests(StartupUpdateApiTestCase):
             "gmail:2": {"startup_context": dict(context), "bundle": {}}}}
         snapshot = capture_snapshot(self.organization, date(2026, 3, 1), run=self.run)
         self.assertEqual(snapshot.payload["startup_context"], context)
-        for receipt in snapshot.payload["source_evidence"].values():
+        for receipt in logical_payload(snapshot)["source_evidence"].values():
             self.assertNotIn("startup_context", receipt)
             self.assertEqual(receipt["startup_context_hash"], content_hash(context))
         self.run.result["source_evidence"]["gmail:2"]["startup_context"] = {"notes": "Distinct context."}
         mixed = capture_snapshot(self.organization, date(2026, 3, 1), run=self.run)
         self.assertIsNone(mixed.payload["startup_context"])
-        self.assertEqual(mixed.payload["source_evidence"], self.run.result["source_evidence"])
+        self.assertEqual(logical_payload(mixed)["source_evidence"], self.run.result["source_evidence"])
 
     def test_amendment_keeps_base_snapshot_startup_context(self):
         from startup_updates.revisions import capture_snapshot

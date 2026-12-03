@@ -495,13 +495,18 @@ def _delete_gmail_derived_outputs(
     run_ids = [run.id for run in gmail_runs]
     if gmail_only:
         # Founder edits may no longer reference the generating run, but copied evidence still does.
-        snapshot_ids = []
-        for snapshot in MonthlyEvidenceSnapshot.objects.filter(organization_id__in=organization_ids):
-            if "gmail" in (snapshot.payload or {}).get("source_providers", []):
-                snapshot_ids.append(snapshot.pk)
-        if snapshot_ids:
-            counts["monthlyDrafts"] += _delete_count(MonthlyUpdateDraft.objects.filter(revisions__snapshot_id__in=snapshot_ids))
-            counts["evidenceSnapshots"] += _delete_count(MonthlyEvidenceSnapshot.objects.filter(pk__in=snapshot_ids))
+        # Only read provenance. Frozen source records and private founder
+        # uploads can be large even when this deletion targets a different mailbox.
+        snapshots = MonthlyEvidenceSnapshot.objects.filter(organization_id__in=organization_ids)
+        after_id = 0
+        while rows := list(snapshots.filter(pk__gt=after_id).order_by("pk")
+                           .values_list("pk", "payload__source_providers")[:200]):
+            after_id = rows[-1][0]
+            selected = [pk for pk, providers in rows if isinstance(providers, list) and "gmail" in providers]
+            if selected:
+                counts["monthlyDrafts"] += _delete_count(MonthlyUpdateDraft.objects.filter(
+                    revisions__snapshot_id__in=selected).distinct())
+                counts["evidenceSnapshots"] += _delete_count(snapshots.filter(pk__in=selected))
         counts["monthlyDrafts"] += _delete_count(
             MonthlyUpdateDraft.objects.filter(organization_id__in=organization_ids, run_id__in=run_ids)
         )

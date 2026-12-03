@@ -362,6 +362,24 @@ services:
     restart: unless-stopped
     stop_grace_period: 30s
 
+  pulse-snapshot-worker:
+    image: mlai-backend-web
+    logging: *default-logging
+    command: >-
+      sh -ec '
+        until python manage.py migrate --check --noinput; do sleep 5; done;
+        exec python manage.py run_pulse_snapshot_worker
+      '
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      RUN_MIGRATIONS_ON_START: "0"
+    env_file:
+      - .env
+    depends_on:
+      - db
+    restart: unless-stopped
+    stop_grace_period: 30s
+
   startup-invite-worker:
     image: mlai-backend-web
     logging: *default-logging

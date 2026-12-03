@@ -1465,8 +1465,22 @@ class StartupUpdateSlackBackfillViewTest(StartupUpdateApiTestCase):
             evidence_metric_ids=[orphan_metric.pk],
         )
 
+        from startup_updates.models import MonthlyEvidenceFragment, MonthlyEvidenceSnapshot
+        from startup_updates.monthly_snapshot_archive import freeze
+        month = date(2026, 3, 1)
+        # No pinned run or current draft identifies these frozen snapshots. A
+        # historical amendment can retain the raw event after its draft moves on.
+        private = freeze(self.organization, month, {"source_evidence": {}, "events": []},
+            receipts=iter(()), events=iter([{"id": orphan_event.pk, "summary":"Private Slack text"}]))
+        unaffected = freeze(self.organization, month, {"source_evidence": {}, "events": []},
+            receipts=iter(()), events=iter([{"id": orphan_event.pk + 1000, "summary":"Other source"}]))
+        self.assertEqual(private.payload["events"], [])
+
         revoke_user_grant(self.user)
 
+        self.assertFalse(MonthlyEvidenceSnapshot.objects.filter(pk=private.pk).exists())
+        self.assertFalse(MonthlyEvidenceFragment.objects.filter(snapshot_id=private.pk).exists())
+        self.assertTrue(MonthlyEvidenceSnapshot.objects.filter(pk=unaffected.pk).exists())
         self.assertFalse(StartupEvent.objects.filter(pk=orphan_event.pk).exists())
         self.assertFalse(
             StartupMetricObservation.objects.filter(pk=orphan_metric.pk).exists()
@@ -2923,6 +2937,24 @@ class StartupUpdateWorkflowViewsTest(StartupUpdateApiTestCase):
             "revenue",
             [item.get("metric_key") for item in stored_draft.structured_memo["kpi_snapshot"]],
         )
+
+    def test_update_worthy_classification_survives_full_message_hydration_and_retries(self):
+        from startup_updates.api_views import _gmail_threads_to_extract
+        from startup_updates.services import apply_profile_scoring
+        self.message.relevance_label = GmailRelevanceLabel.UPDATE_WORTHY
+        self.message.needs_thread_context = False  # Existing row written by the old worker.
+        self.message.classified_at = timezone.now()
+        self.message.save(update_fields=["relevance_label", "needs_thread_context", "classified_at"])
+        hydrated, _ = GmailThreadArtifact.objects.get_or_create(
+            organization=self.organization, google_connection=self.google_connection, gmail_thread_id=self.message.gmail_thread_id,
+        )
+        hydrated.hydration_status = ArtifactProcessingStatus.HYDRATED
+        hydrated.save(update_fields=["hydration_status"])
+        self.assertIn(hydrated, _gmail_threads_to_extract(self.run, self.organization, self.google_connection, 10))
+        apply_profile_scoring(self.profile, self.message)
+        self.message.refresh_from_db()
+        self.assertTrue(self.message.needs_thread_context)
+        self.assertEqual(self.message.relevance_label, GmailRelevanceLabel.UPDATE_WORTHY)
 
     def test_hydration_candidates_endpoint_returns_unhydrated_threads(self):
         GmailThreadArtifact.objects.filter(pk=self.thread.pk).update(hydration_status=ArtifactProcessingStatus.PENDING)
