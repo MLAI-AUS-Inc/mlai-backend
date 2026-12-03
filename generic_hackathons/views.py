@@ -1,7 +1,7 @@
 import os
 from uuid import uuid4
 
-from django.db import IntegrityError
+from django.db import IntegrityError, transaction
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -22,6 +22,7 @@ from .models import (
     GenericHackathonAnnouncement,
     GenericHackathonJoinRequest,
     GenericHackathonParticipant,
+    GenericHackathonPitchRoom,
     GenericHackathonResource,
     GenericHackathonSubmission,
     GenericHackathonTeam,
@@ -709,6 +710,7 @@ class GenericHackathonStaffTeamsView(APIView):
         teams = (
             GenericHackathonTeam.objects
             .filter(hackathon=hackathon)
+            .select_related('pitch_room')
             .prefetch_related('members')
             .order_by('team_id')
         )
@@ -724,6 +726,7 @@ class GenericHackathonStaffTeamsView(APIView):
                 'created_at': team.created_at,
                 'member_count': len(members),
                 'pending_requests': team.join_requests.count(),
+                'pitch': _staff_pitch(team),
                 'members': [
                     {
                         'id': m.id,
@@ -819,3 +822,226 @@ class KindnessCreditsView(APIView):
         if content is None:
             return Response({"error": "Credits are not available yet."}, status=503)
         return Response(content)
+
+
+# Live pitches ---------------------------------------------------------------
+
+MAX_PITCH_ROOMS = 12
+
+
+def _staff_pitch(team):
+    if team.pitch_room_id is None:
+        return None
+    return {
+        'room_id': team.pitch_room_id,
+        'room_name': team.pitch_room.name,
+        'pitch_at': team.pitch_at,
+        'order': team.pitch_order,
+    }
+
+
+def _no_store(response):
+    response['Cache-Control'] = 'private, no-store'
+    return response
+
+
+class GenericHackathonTeamPitchView(APIView):
+    """A team's own pitch room, Zoom link and time, once organisers publish the schedule."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request, slug):
+        hackathon = _get_hackathon(slug)
+        team = _current_team(request.user, hackathon)
+        if team is None:
+            return _no_store(Response({'error': 'Join a team first.'}, status=status.HTTP_404_NOT_FOUND))
+        room = team.pitch_room
+        if not hackathon.pitch_schedule_published or room is None or team.pitch_at is None:
+            return _no_store(Response({'published': False}, status=status.HTTP_200_OK))
+        return _no_store(Response(
+            {
+                'published': True,
+                'room': {'name': room.name, 'url': room.url},
+                'pitch_at': team.pitch_at,
+                'order': team.pitch_order,
+                'room_size': room.teams.count(),
+                'minutes': hackathon.pitch_minutes,
+            },
+            status=status.HTTP_200_OK,
+        ))
+
+
+class GenericHackathonStaffPitchesView(APIView):
+    """The whole running order for organisers, including unscheduled teams."""
+
+    permission_classes = [permissions.IsAdminUser]
+
+    def get(self, request, slug):
+        hackathon = _get_hackathon(slug)
+        rooms = GenericHackathonPitchRoom.objects.filter(hackathon=hackathon)
+        teams = (
+            GenericHackathonTeam.objects
+            .filter(hackathon=hackathon)
+            .select_related('pitch_room')
+            .prefetch_related('members')
+            .order_by('pitch_at', 'pitch_order', 'team_name')
+        )
+        return _no_store(Response(
+            {
+                'published': hackathon.pitch_schedule_published,
+                'minutes': hackathon.pitch_minutes,
+                'rooms': [{'id': r.id, 'name': r.name, 'url': r.url} for r in rooms],
+                'teams': [
+                    {
+                        'id': team.id,
+                        'team_name': team.team_name,
+                        'member_count': team.members.count(),
+                        'pitch': _staff_pitch(team),
+                    }
+                    for team in teams
+                ],
+            },
+            status=status.HTTP_200_OK,
+        ))
+
+
+def _https_url(value):
+    from urllib.parse import urlsplit
+
+    text = str(value or '').strip()
+    if len(text) > 500:
+        return None
+    parts = urlsplit(text)
+    if parts.scheme != 'https' or not parts.hostname or '.' not in parts.hostname or parts.username or parts.password:
+        return None
+    return text
+
+
+class GenericHackathonStaffPitchRoomsView(APIView):
+    """Replace the list of pitch rooms. Teams in a removed room lose their slot."""
+
+    permission_classes = [permissions.IsAdminUser]
+
+    def put(self, request, slug):
+        hackathon = _get_hackathon(slug)
+        rows = request.data.get('rooms')
+        if not isinstance(rows, list) or not 1 <= len(rows) <= MAX_PITCH_ROOMS:
+            return Response(
+                {'error': f'Send between 1 and {MAX_PITCH_ROOMS} rooms.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        cleaned = []
+        for index, row in enumerate(rows, start=1):
+            row = row if isinstance(row, dict) else {}
+            name = str(row.get('name') or '').strip()[:80]
+            url = _https_url(row.get('url'))
+            if not name or not url:
+                return Response(
+                    {'error': f'Room {index} needs a name and an https:// Zoom link.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            room_id = row.get('id')
+            cleaned.append((room_id if isinstance(room_id, int) else None, name, url))
+
+        with transaction.atomic():
+            existing = {room.id: room for room in GenericHackathonPitchRoom.objects.filter(hackathon=hackathon)}
+            kept = set()
+            for order, (room_id, name, url) in enumerate(cleaned):
+                room = existing.get(room_id)
+                if room is None:
+                    room = GenericHackathonPitchRoom(hackathon=hackathon)
+                room.name, room.url, room.order = name, url, order
+                room.save()
+                kept.add(room.id)
+            removed = [room_id for room_id in existing if room_id not in kept]
+            if removed:
+                GenericHackathonTeam.objects.filter(pitch_room_id__in=removed).update(
+                    pitch_room=None, pitch_at=None, pitch_order=None,
+                )
+                GenericHackathonPitchRoom.objects.filter(id__in=removed).delete()
+        return GenericHackathonStaffPitchesView().get(request, slug)
+
+
+class GenericHackathonStaffPitchScheduleView(APIView):
+    """Shuffle every team across the rooms. Always hides the schedule until re-published."""
+
+    permission_classes = [permissions.IsAdminUser]
+
+    def post(self, request, slug):
+        from .pitches import build_schedule
+
+        hackathon = _get_hackathon(slug)
+        start_at = parse_datetime(str(request.data.get('start_at') or ''))
+        if start_at is None or timezone.is_naive(start_at):
+            return Response(
+                {'error': 'Send the first pitch time as an ISO 8601 time with a timezone.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            minutes = int(request.data.get('minutes_per_team'))
+        except (TypeError, ValueError):
+            minutes = 0
+        if not 1 <= minutes <= 60:
+            return Response({'error': 'Minutes per team must be 1 to 60.'}, status=status.HTTP_400_BAD_REQUEST)
+        rooms = list(GenericHackathonPitchRoom.objects.filter(hackathon=hackathon))
+        if not rooms:
+            return Response({'error': 'Add at least one room first.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        with transaction.atomic():
+            teams = list(GenericHackathonTeam.objects.select_for_update().filter(hackathon=hackathon))
+            for team, room, pitch_at, order in build_schedule(teams, rooms, start_at, minutes):
+                team.pitch_room, team.pitch_at, team.pitch_order = room, pitch_at, order
+                team.save(update_fields=['pitch_room', 'pitch_at', 'pitch_order'])
+            hackathon.pitch_schedule_published = False
+            hackathon.pitch_minutes = minutes
+            hackathon.save(update_fields=['pitch_schedule_published', 'pitch_minutes', 'updated_at'])
+        return GenericHackathonStaffPitchesView().get(request, slug)
+
+
+class GenericHackathonStaffTeamPitchView(APIView):
+    """Move one team to a room and time, or clear its slot with room_id null."""
+
+    permission_classes = [permissions.IsAdminUser]
+
+    def patch(self, request, slug, team_pk):
+        from .pitches import renumber_room
+
+        hackathon = _get_hackathon(slug)
+        team = get_object_or_404(GenericHackathonTeam, hackathon=hackathon, pk=team_pk)
+        old_room = team.pitch_room
+        room_id = request.data.get('room_id')
+        if room_id in (None, ''):
+            team.pitch_room, team.pitch_at, team.pitch_order = None, None, None
+        else:
+            room = GenericHackathonPitchRoom.objects.filter(hackathon=hackathon, pk=room_id).first()
+            pitch_at = parse_datetime(str(request.data.get('pitch_at') or ''))
+            if room is None:
+                return Response({'error': 'Room not found.'}, status=status.HTTP_400_BAD_REQUEST)
+            if pitch_at is None or timezone.is_naive(pitch_at):
+                return Response(
+                    {'error': 'Send the pitch time as an ISO 8601 time with a timezone.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            team.pitch_room, team.pitch_at = room, pitch_at
+        with transaction.atomic():
+            team.save(update_fields=['pitch_room', 'pitch_at', 'pitch_order'])
+            for room in {old_room, team.pitch_room} - {None}:
+                renumber_room(room)
+        return GenericHackathonStaffPitchesView().get(request, slug)
+
+
+class GenericHackathonStaffPitchPublishView(APIView):
+    """Show or hide the schedule (rooms, links, times) from teams."""
+
+    permission_classes = [permissions.IsAdminUser]
+
+    def post(self, request, slug):
+        hackathon = _get_hackathon(slug)
+        published = request.data.get('published')
+        if not isinstance(published, bool):
+            return Response({'error': 'Send "published": true or false.'}, status=status.HTTP_400_BAD_REQUEST)
+        if published and not GenericHackathonTeam.objects.filter(hackathon=hackathon, pitch_room__isnull=False).exists():
+            return Response({'error': 'Make the schedule before publishing it.'}, status=status.HTTP_400_BAD_REQUEST)
+        hackathon.pitch_schedule_published = published
+        hackathon.save(update_fields=['pitch_schedule_published', 'updated_at'])
+        return GenericHackathonStaffPitchesView().get(request, slug)

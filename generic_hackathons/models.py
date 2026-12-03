@@ -32,6 +32,19 @@ class GenericHackathonTeam(models.Model):
         editable=False,
         help_text="Random code teammates enter to ask to join.",
     )
+    pitch_room = models.ForeignKey(
+        'GenericHackathonPitchRoom',
+        on_delete=models.SET_NULL,
+        related_name='teams',
+        null=True,
+        blank=True,
+    )
+    pitch_at = models.DateTimeField(null=True, blank=True)
+    pitch_order = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        help_text="Position in its room's running order, from 1.",
+    )
     avatar_url = models.URLField(blank=True, null=True)
     members = models.ManyToManyField(
         settings.AUTH_USER_MODEL,
@@ -103,6 +116,25 @@ class GenericHackathonTeam(models.Model):
 
     def __str__(self):
         return f"{self.team_name} ({self.hackathon.slug})"
+
+
+class GenericHackathonPitchRoom(models.Model):
+    """A Zoom room where teams pitch live. Several run at the same time."""
+
+    hackathon = models.ForeignKey(
+        'core.Hackathon',
+        on_delete=models.CASCADE,
+        related_name='pitch_rooms',
+    )
+    name = models.CharField(max_length=80)
+    url = models.URLField(max_length=500, help_text="Zoom link teams join.")
+    order = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ['order', 'id']
+
+    def __str__(self):
+        return f"{self.name} ({self.hackathon.slug})"
 
 
 class GenericHackathonParticipant(models.Model):
