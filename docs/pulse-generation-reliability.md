@@ -275,3 +275,19 @@ subsets. All 11,612 current canonical CI selectors collect; model checks find no
 drift. Hosted validation and production acceptance remain required before
 declaring the release complete. Preserve the CRM release's adoption/deployment
 order and require a fresh production migration plan before promotion.
+
+## Scheduled maintenance
+
+Valley reads heartbeat metadata and pages the service-key authenticated
+`open-runs?view=dead_letters` by stable ID. Each recovery page returns at most
+50 run IDs. For each candidate, `POST runs/{run_id}/dead-letter-recovery`
+takes a positive `max_replays` and returns `enqueue` and `step_key`. The backend
+checks the current deadline under a row lock. Stopped runs pass through the
+existing membership, revision and execution guards. A retry of a decision
+cannot replay the same letter until its next deadline. Stale queued runs
+remain visible to heartbeat recovery if delivery to the broker fails.
+
+Monthly dispatch checks `drafts?domain=...&dispatch_month=YYYY-MM-01`. The
+response contains the domain and two existence flags, `has_draft` and
+`has_open_run`. Existing clients can still request full draft and run lists.
+Deploy the backend projections before switching Valley's scheduled job.

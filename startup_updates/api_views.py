@@ -4521,6 +4521,21 @@ class StartupUpdateDraftListView(APIView):
             )
 
         organization = get_object_or_404(Organization, domain=domain)
+        if "dispatch_month" in request.query_params:
+            from startup_updates.ops_recovery import recoverable_runs
+
+            raw_month = request.query_params["dispatch_month"]
+            try:
+                month = date.fromisoformat(raw_month)
+                if month.day != 1 or month.isoformat() != raw_month:
+                    raise ValueError
+            except ValueError:
+                return Response({"detail": "dispatch_month must be YYYY-MM-01."}, status=400)
+            return Response({
+                "domain": organization.domain,
+                "has_draft": organization.monthly_update_drafts.filter(month=month).exists(),
+                "has_open_run": recoverable_runs().filter(domain=organization.domain).exists(),
+            })
         drafts = organization.monthly_update_drafts.order_by("-month", "-updated_at")
         return Response(
             {
@@ -4579,6 +4594,11 @@ class StartupUpdateOpenRunsView(APIView):
         if request.query_params.get("view") == "heartbeat":
             return self._heartbeat_page(rows, min(limit, 50))
 
+        if request.query_params.get("view") == "dead_letters":
+            from startup_updates.ops_recovery import dead_letter_page, recoverable_runs
+
+            return Response(dead_letter_page(recoverable_runs().filter(id__gt=after).order_by("id"), min(limit, 50)))
+
         rows = list(rows.filter(
             Q(status__in=list(OPEN_RUN_STATUSES)) | Q(status="failed", resume_available=True),
         )[:limit + 1])
@@ -4611,6 +4631,20 @@ class StartupUpdateOpenRunsView(APIView):
             "runs": runs,
             "next_cursor": rows[limit - 1]["id"] if len(rows) > limit else None,
         })
+
+
+class StartupUpdateDeadLetterRecoveryView(APIView):
+    authentication_classes = []
+    permission_classes = [HasRooApiKey]
+
+    @transaction.atomic
+    def post(self, request, run_id):
+        from startup_updates.ops_recovery import admit_dead_letter
+
+        limit = request.data.get("max_replays") if isinstance(request.data, dict) else None
+        if type(limit) is not int or not 1 <= limit <= 2**31 - 1:
+            return Response({"detail": "A positive max_replays integer is required."}, status=400)
+        return Response(admit_dead_letter(run_id, limit, _get_org_and_binding_for_run))
 
 
 class MonthlyDispatchTargetsView(APIView):

@@ -1,0 +1,93 @@
+"""Compact operations on the Pulse scheduler's retry metadata."""
+
+import json
+from datetime import datetime, timedelta
+
+from django.db import connection, models
+from django.db.models import F, Func, Q, Value
+from django.utils import timezone
+
+from startup_updates.execution import claim_execution
+from startup_updates.services import OPEN_RUN_STATUSES, STARTUP_UPDATE_WORKFLOW
+from workflow_runs.models import ContentFactoryRun
+
+
+def recoverable_runs():
+    return ContentFactoryRun.objects.filter(workflow=STARTUP_UPDATE_WORKFLOW).filter(
+        Q(status__in=OPEN_RUN_STATUSES) | Q(status="failed", resume_available=True)
+    )
+
+
+def dead_letter_page(rows, limit):
+    """Project only stable IDs, including one lookahead row for the cursor."""
+    rows = list(rows.filter(result___valley_meta__dead_letters__0__isnull=False)
+                .values("id", "run_id")[:limit + 1])
+    return {
+        "view": "dead_letters",
+        "count": min(limit, len(rows)),
+        "runs": [{"run_id": row["run_id"]} for row in rows[:limit]],
+        "next_cursor": rows[limit - 1]["id"] if len(rows) > limit else None,
+    }
+
+
+def _write_letters(pk, letters):
+    # The row is locked. Update just this path in the database so a metadata
+    # repair never pulls the run's evidence into Python or overwrites a checkpoint.
+    if connection.vendor == "postgresql":
+        from django.contrib.postgres.fields import ArrayField
+
+        value = Func(F("result"), Value(["_valley_meta", "dead_letters"], output_field=ArrayField(models.TextField())),
+                     Value(letters, output_field=models.JSONField()), function="jsonb_set")
+    else:
+        value = Func(F("result"), Value("$._valley_meta.dead_letters"),
+                     Func(Value(json.dumps(letters)), function="json"), function="json_set")
+    ContentFactoryRun.objects.filter(pk=pk).update(result=value, updated_at=timezone.now())
+
+
+def admit_dead_letter(run_id, max_replays, validate_binding):
+    """Decide one retry while holding the row lock in the caller's transaction."""
+    skip = {"enqueue": False, "step_key": ""}
+    run = (recoverable_runs().select_for_update().only("id", "status", "run_id")
+           .annotate(letters=F("result___valley_meta__dead_letters"))
+           .filter(run_id=run_id).first())
+    if run is None or not isinstance(run.letters, list):
+        return skip
+
+    now = timezone.now()
+    dirty = False
+    due = None
+    for letter in run.letters:
+        if not isinstance(letter, dict) or not letter.get("retryable", True):
+            continue
+        error = str(letter.get("error", ""))
+        if "context_length_exceeded" in error or "pulse_context_limit" in error:
+            letter["retryable"] = False
+            dirty = True
+            continue
+        if letter.get("resolved") or due is not None:
+            continue
+        try:
+            retry_at = datetime.fromisoformat(str(letter.get("next_retry_at") or "").strip())
+            count = int(letter.get("replay_count") or 0)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if timezone.is_aware(retry_at) and retry_at <= now:
+            due = letter
+            next_count = count + 1
+
+    if due is not None and run.status not in {"failed", "blocked"}:
+        due["replay_count"] = next_count
+        due["next_retry_at"] = (now + timedelta(minutes=30)).isoformat()
+        if next_count >= max_replays:
+            due["retryable"] = False
+        dirty = True
+    if dirty:
+        _write_letters(run.pk, run.letters)
+    if due is None:
+        return skip
+    if run.status in {"failed", "blocked"}:
+        # Use the same membership, pinned-revision and retry-budget checks as
+        # the worker execution endpoint, only for a due terminal recovery.
+        validate_binding(run)
+        claim_execution(run, owner="dead-letter-recovery", resume=True)
+    return {"enqueue": True, "step_key": str(due.get("step_key") or "unknown")[:120]}
