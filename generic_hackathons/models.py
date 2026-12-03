@@ -163,7 +163,11 @@ class GenericHackathonJudgingCriterion(models.Model):
 
 
 class GenericHackathonJudge(models.Model):
-    """Someone organisers made a judge. They score the teams pitching in their rooms."""
+    """Someone organisers made a judge. They score the teams pitching in their rooms.
+
+    A judge either has an account (and uses the signed-in Judging tab), or only a name and a
+    private judging link, or both. Only a hash of the link's secret is stored.
+    """
 
     hackathon = models.ForeignKey(
         'core.Hackathon',
@@ -172,24 +176,42 @@ class GenericHackathonJudge(models.Model):
     )
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL,
-        on_delete=models.CASCADE,
+        on_delete=models.SET_NULL,
         related_name='generic_hackathon_judge_roles',
+        null=True,
+        blank=True,
     )
+    name = models.CharField(max_length=120, blank=True, help_text="Shown for judges without an account.")
     rooms = models.ManyToManyField(
         GenericHackathonPitchRoom,
         blank=True,
         related_name='judges',
         help_text="The pitch rooms this judge scores.",
     )
+    link_token_hash = models.CharField(max_length=64, blank=True, db_index=True, editable=False)
+    link_created_at = models.DateTimeField(null=True, blank=True, editable=False)
+    active = models.BooleanField(default=True, help_text="Removed judges keep their scores but can't judge.")
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         constraints = [
-            models.UniqueConstraint(fields=['hackathon', 'user'], name='generic_judge_unique_per_hackathon'),
+            models.UniqueConstraint(
+                fields=['hackathon', 'user'],
+                condition=models.Q(user__isnull=False),
+                name='generic_judge_unique_per_hackathon',
+            ),
         ]
 
+    @property
+    def display_name(self):
+        if self.name:
+            return self.name
+        if self.user_id:
+            return self.user.full_name or self.user.email
+        return f"Judge {self.pk}"
+
     def __str__(self):
-        return f"{self.user} judging {self.hackathon.slug}"
+        return f"{self.display_name} judging {self.hackathon.slug}"
 
 
 class GenericHackathonScore(models.Model):
@@ -201,9 +223,9 @@ class GenericHackathonScore(models.Model):
         related_name='judge_scores',
     )
     judge = models.ForeignKey(
-        settings.AUTH_USER_MODEL,
+        GenericHackathonJudge,
         on_delete=models.CASCADE,
-        related_name='generic_hackathon_scores',
+        related_name='scores',
     )
     scores = models.JSONField(default=dict, help_text="Criterion id (as text) to a whole number from 0 to 5.")
     recused = models.BooleanField(default=False, help_text="The judge has a conflict and did not score this team.")

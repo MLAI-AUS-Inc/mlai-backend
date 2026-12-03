@@ -6,6 +6,9 @@ out of the sum of the points (50 with the defaults). Scores are stored per judge
 {criterion id (as a string): whole number}.
 """
 
+import hashlib
+import secrets
+
 MIN_SCORE = 0
 MAX_SCORE = 5
 MAX_CRITERIA = 10
@@ -134,3 +137,16 @@ def rank(rows):
             position, previous = index, row['average_total']
         row['rank'] = position
     return ordered
+
+
+LINK_HEADER = 'HTTP_X_JUDGE_LINK'
+MAX_LINK_TOKEN = 200
+
+
+def new_link_token():
+    """A fresh judging-link secret (256 bits). Only its hash is stored."""
+    return secrets.token_urlsafe(32)
+
+
+def hash_link_token(token):
+    return hashlib.sha256(token.encode('utf-8')).hexdigest()

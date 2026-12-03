@@ -189,18 +189,19 @@ class GenericHackathonJudgingCriterionAdmin(admin.ModelAdmin):
 
 @admin.register(GenericHackathonJudge)
 class GenericHackathonJudgeAdmin(admin.ModelAdmin):
-    list_display = ('user', 'hackathon', 'created_at')
-    list_filter = ('hackathon',)
-    search_fields = ('user__email', 'user__first_name', 'user__last_name')
+    list_display = ('__str__', 'hackathon', 'user', 'active', 'link_created_at', 'created_at')
+    list_filter = ('hackathon', 'active')
+    search_fields = ('name', 'user__email', 'user__first_name', 'user__last_name')
     raw_id_fields = ('user',)
     filter_horizontal = ('rooms',)
+    readonly_fields = ('link_created_at',)
 
 
 @admin.register(GenericHackathonScore)
 class GenericHackathonScoreAdmin(admin.ModelAdmin):
     list_display = ('team', 'judge', 'recused', 'updated_at')
     list_filter = ('team__hackathon',)
-    search_fields = ('team__team_name', 'judge__email')
+    search_fields = ('team__team_name', 'judge__name', 'judge__user__email')
     raw_id_fields = ('team', 'judge')
 
 
