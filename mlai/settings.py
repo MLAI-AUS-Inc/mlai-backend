@@ -3154,3 +3154,7 @@ globals().update(production_entry_settings({
 # Each entry explicitly binds a provider installation to a Chat community.
 MANAGED_CHANNEL_SOURCES = json.loads(os.environ.get("MANAGED_CHANNEL_SOURCES", "{}"))
 MANAGED_CHANNEL_SLACK_SECTIONS = json.loads(os.environ.get("MANAGED_CHANNEL_SLACK_SECTIONS", "{}"))
+
+# Private participant offer copy/codes/links: supplied only to the backend runtime.
+# Never set this in source, image build args, frontend VITE_* vars, or public previews.
+KINDNESS_CREDITS_JSON = os.environ.get("KINDNESS_CREDITS_JSON", "")
