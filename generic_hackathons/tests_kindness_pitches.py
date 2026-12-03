@@ -54,8 +54,7 @@ class KindnessPitchApiTests(TestCase):
         self.teams = []
         for index, user in enumerate([self.alice, self.bob, None, None, None]):
             team = GenericHackathonTeam.objects.create(hackathon=self.hackathon, team_name=f"Team {index}")
-            if user:
-                team.members.add(user)
+            team.members.add(user or User.objects.create_user(email=f"member{index}@example.com"))
             self.teams.append(team)
 
     def as_staff(self):
@@ -220,3 +219,12 @@ class KindnessPitchApiTests(TestCase):
         self.as_staff()
         rows = self.client.get(f"{BASE}/staff/teams/").data["teams"]
         self.assertTrue(all(row["pitch"]["room_name"].startswith("Room") for row in rows))
+
+    def test_empty_teams_are_not_scheduled(self):
+        empty = GenericHackathonTeam.objects.create(hackathon=self.hackathon, team_name="Empty")
+        self.save_rooms()
+        response = self.shuffle()
+        names = [team["team_name"] for team in response.data["teams"]]
+        self.assertNotIn("Empty", names)
+        empty.refresh_from_db()
+        self.assertIsNone(empty.pitch_room)
