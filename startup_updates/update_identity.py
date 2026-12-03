@@ -76,7 +76,6 @@ def allocate_monthly_titles(drafts, month):
     return max(numbers.values(), default=0)
 
 
-@transaction.atomic
 def empty_shell(drafts, month):
     """The oldest update for ``month`` with nothing ever saved and no draft in progress."""
     candidates = list(drafts.filter(month=month, current_revision__isnull=True, published_revision__isnull=True)
@@ -92,6 +91,7 @@ def empty_shell(drafts, month):
     return next((draft for draft in candidates if str(draft.pk) not in busy), None)
 
 
+@transaction.atomic
 def resolve_update(organization, *, month, update_id=None, creation_key=None, update_date=None):
     """Edit an explicit ID or allocate an independent retry-safe monthly copy."""
     Organization.objects.select_for_update().get(pk=organization.pk)

@@ -7677,10 +7677,11 @@
     {
       "path": "startup_updates/worker_progress.py",
       "function": "apply_pulse_progress",
-      "function_sha256": "5c26819669528db7ee1fcd8de6c28f2d375507719ca0e4e744d973e36ab45aef",
-      "reason": "The compact request is validated before mutation. Draft handoff checks the current execution, source authority and exact saved revision. Size-failure reporting checks the current execution and requires a legacy active Pulse run before changing state.",
+      "function_sha256": "20fe834350d9af3108ce6161747449d6b2a51f2bfea4603fabdcef61c300fa73",
+      "reason": "A heartbeat checks the current execution token and an open run, then stamps only _valley_meta.last_heartbeat_at with one jsonb_set; it changes no status, step or updated_at. The compact request is validated before mutation. Draft handoff checks the current execution, source authority and exact saved revision. Size-failure reporting checks the current execution and requires a legacy active Pulse run before changing state.",
       "test_refs": [
-        "content_factory/tests_pulse_sync.py"
+        "content_factory/tests_pulse_sync.py",
+        "startup_updates/tests_pulse_run_queue_unit.py"
       ]
     },
     {
