@@ -117,9 +117,11 @@ def _linear_projects(organization, *, monthly_budget=False) -> list[dict[str, An
     try:
         from integrations.services.monthly_reconciliation_budget import MAX_BYTES, MonthlyReconciliationLimit
         xero_options = active_xero_project_options(organization=organization, **({"max_response_bytes": MAX_BYTES} if monthly_budget else {}))
-    except Exception:
+    except MonthlyReconciliationLimit:
+        raise
+    except Exception as error:
         if monthly_budget:
-            raise MonthlyReconciliationLimit("Complete Xero tracking options are unavailable.")
+            raise MonthlyReconciliationLimit("tracking_catalog_unavailable") from error
         xero_options = []
     by_name = {_normalized_name(item["name"]): item for item in projects.values()}
     for option in xero_options:

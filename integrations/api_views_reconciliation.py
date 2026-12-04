@@ -867,18 +867,14 @@ class ReconciliationEnrichmentContextView(APIView):
     permission_classes = [HasRooApiKey]
 
     def get(self, request):
-        from django.db import connection, transaction
-        from integrations.services.monthly_reconciliation_budget import MonthlyReconciliationLimit
-        bounded = request.query_params.get("pulse_view") == "bounded-monthly-v1"
+        from integrations.services.monthly_reconciliation_budget import MonthlyReconciliationLimit, catalog_snapshot
+        if request.query_params.get("pulse_view") != "bounded-monthly-v1":
+            return self._get_context(request, bounded=False)
         try:
-            if bounded and connection.vendor == "postgresql" and not connection.in_atomic_block:
-                with transaction.atomic():
-                    with connection.cursor() as cursor:
-                        cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-                    return self._get_context(request, bounded=True)
-            return self._get_context(request, bounded=bounded)
-        except MonthlyReconciliationLimit:
-            return Response({"monthly_budget": "deferred", "reason": "full_reconciliation_input_exceeds_monthly_budget"})
+            with catalog_snapshot():
+                return self._get_context(request, bounded=True)
+        except MonthlyReconciliationLimit as error:
+            return Response({"monthly_budget": "deferred", "reason": error.reason})
 
     def _get_context(self, request, *, bounded):
         organization, error = _organization_or_response(request)
@@ -1030,11 +1026,10 @@ class ReconciliationEnrichmentContextView(APIView):
                     status=status.HTTP_409_CONFLICT,
                 )
         from contextlib import nullcontext
-        from django.db import transaction
-        from integrations.services.monthly_reconciliation_budget import MonthlyReconciliationLimit, check_catalogs
+        from integrations.services.monthly_reconciliation_budget import MonthlyReconciliationLimit, catalog_snapshot, check_catalogs
         bounded = run.workflow == "startup_monthly_update" and request.data.get("pulse_view") == "bounded-monthly-v1"
         try:
-            with transaction.atomic() if bounded else nullcontext():
+            with catalog_snapshot() if bounded else nullcontext():
                 if bounded:
                     check_catalogs(organization)
                 saved = save_reconciliation_suggestions(
@@ -1051,8 +1046,8 @@ class ReconciliationEnrichmentContextView(APIView):
                     model_name=str(request.data.get("model_name") or ""),
                     **({"monthly_budget": True} if bounded else {}),
                 )
-        except MonthlyReconciliationLimit:
-            return Response({"monthly_budget": "deferred", "reason": "reconciliation_inputs_changed"})
+        except MonthlyReconciliationLimit as error:
+            return Response({"monthly_budget": "deferred", "reason": error.reason})
         except (TypeError, ValueError) as exc:
             return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         automatic_postings = []

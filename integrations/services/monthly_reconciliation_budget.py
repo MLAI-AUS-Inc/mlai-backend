@@ -1,7 +1,8 @@
 """Admission bounds for optional accounting suggestions generated during Pulse."""
+from contextlib import contextmanager
 from datetime import timedelta
 
-from django.db import connection, models
+from django.db import connection, models, transaction
 from django.db.models import F, Func, IntegerField, Max, Min, Q, Value
 from django.db.models.fields.json import KeyTransform
 from django.db.models.functions import Cast, Coalesce, Least, Length
@@ -14,7 +15,21 @@ MAX_BYTES = 64 * 1024
 
 
 class MonthlyReconciliationLimit(Exception):
-    pass
+    def __init__(self, reason="full_input_budget"):
+        super().__init__(reason)
+        self.reason = reason
+
+
+@contextmanager
+def catalog_snapshot():
+    # Preflight and all reads contributing to a proposal use the same catalog.
+    # For callbacks, commit both classes of suggestions together.
+    new_transaction = not connection.in_atomic_block
+    with transaction.atomic():
+        if new_transaction and connection.vendor == "postgresql":
+            with connection.cursor() as cursor:
+                cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        yield
 
 
 def candidates_exist(organization):
