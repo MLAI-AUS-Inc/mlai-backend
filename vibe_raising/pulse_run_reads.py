@@ -2,6 +2,7 @@
 
 from types import SimpleNamespace
 
+from content_factory.run_ownership import OWNER_RESULT_KEY
 from startup_updates.preflight import PROVIDERS
 from startup_updates.run_projection import RunJSONProjection
 
@@ -19,6 +20,7 @@ _RESULT = RunJSONProjection("result", {
     **{key: (key,) for key in (
         "_valley_meta", "_founder_acknowledged", "generated_draft_months", "review_required", "source_warnings", "skipped_sources",
     )},
+    OWNER_RESULT_KEY: (OWNER_RESULT_KEY,),
     "checks": ("source_preflight", "checks"),
     "failure_code": ("failure", "code"),
     "skipped_rows": ("event_source_progress", "bank_feed", "skipped_rows"),
@@ -37,6 +39,8 @@ def read_run_status(queryset):
         source: {"warnings": warnings} for source in _SOURCES if (warnings := request.pop(f"warnings_{source}", None))
     }
     result = _RESULT.read(row)
+    if result.get(OWNER_RESULT_KEY) is None:
+        result.pop(OWNER_RESULT_KEY, None)
     result["source_preflight"] = {"checks": result.pop("checks", None) or []}
     result["failure"] = {"code": result.pop("failure_code", None)}
     result["event_source_progress"] = {"bank_feed": {"skipped_rows": result.pop("skipped_rows", None)}}

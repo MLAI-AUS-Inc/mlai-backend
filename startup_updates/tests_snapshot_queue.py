@@ -150,6 +150,21 @@ class SnapshotQueueTests(TransactionTestCase):
         self.assertEqual(self.poll().status_code, 200)
         self.assertEqual(MonthlyEvidenceSnapshot.objects.count(), 1)
 
+    def test_retained_owner_during_capture_rolls_back_worker_evidence(self):
+        from content_factory.run_ownership import OWNER_RESULT_KEY
+
+        def switch_owner():
+            self.run.refresh_from_db()
+            self.run.result[OWNER_RESULT_KEY] = {"generation": 1}
+            self.run.save(update_fields=["result", "updated_at"])
+
+        self.while_capturing(switch_owner)
+        self.run.refresh_from_db()
+        self.assertIn(OWNER_RESULT_KEY, self.run.result)
+        self.assertNotIn("evidence_snapshots", self.run.run_request)
+        self.assertFalse(MonthlyEvidenceSnapshot.objects.exists())
+        self.assertFalse(MonthlyEvidenceFragment.objects.exists())
+
     def test_cancelled_run_rolls_back_speculative_snapshot(self):
         self.while_capturing(
             lambda: ContentFactoryRun.objects.filter(pk=self.run.pk).update(

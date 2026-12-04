@@ -137,6 +137,31 @@ class CurationUploadTests(TestCase):
             len(pages),
         )
 
+    def test_final_candidate_commit_requires_the_run_and_binding_to_share_a_startup(self):
+        from organizations.models import Organization
+
+        _, commit = self.plan([])
+        other = Organization.objects.create(name="Other", domain="other-fixture.invalid")
+        self.run.organization = other
+        self.run.save(update_fields=["organization", "updated_at"])
+        previous = self.run.result, self.run.updated_at
+        self.assertEqual(self.post_page(commit).status_code, 409)
+        self.run.refresh_from_db()
+        self.assertEqual((self.run.result, self.run.updated_at), previous)
+
+    def test_retained_backend_owner_rejects_worker_claim_and_final_candidate_commit(self):
+        from content_factory.run_ownership import OWNER_RESULT_KEY
+
+        _, commit = self.plan([])
+        self.run.result[OWNER_RESULT_KEY] = {"generation": 1}
+        self.run.save(update_fields=["result", "updated_at"])
+        previous = (self.run.result, self.run.run_request, self.run.status, self.run.current_step, self.run.updated_at)
+        self.assertEqual(self.post_page(commit).status_code, 409)
+        self.assertEqual(self.api.post(self.url_named("execution"), {"owner": "worker"}, format="json").status_code, 409)
+        self.run.refresh_from_db()
+        self.assertEqual((self.run.result, self.run.run_request, self.run.status,
+                          self.run.current_step, self.run.updated_at), previous)
+
     def test_empty_plan_and_execution_fence(self):
         self.api.credentials(
             HTTP_X_API_KEY="test-work-units", HTTP_X_PULSE_EXECUTION_TOKEN="0"

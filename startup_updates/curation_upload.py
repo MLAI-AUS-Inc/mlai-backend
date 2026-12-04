@@ -214,7 +214,7 @@ def upload(request, run_id):
     plan = data["plan"]
     page_write = set(data) == {"plan", "page", "data"}
     try:
-        run, _, _, _, _ = _locked_pipeline_run_context(
+        run, organization, _, _, _ = _locked_pipeline_run_context(
             run_id,
             request=request,
             load=projected_run_authority if page_write else None,
@@ -224,6 +224,8 @@ def upload(request, run_id):
     validate_execution(
         run, request.headers.get("X-Pulse-Execution-Token"), required=True
     )
+    if organization.pk != run.organization_id:
+        raise RevisionConflict("The run's startup does not match its source authority.")
     if run.status not in {"queued", "running"} or run.run_request.get("data_deleted"):
         raise RevisionConflict("This run no longer accepts candidate decisions.")
     if page_write:

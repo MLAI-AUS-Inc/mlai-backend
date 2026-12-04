@@ -3,6 +3,7 @@
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
+from content_factory.run_ownership import OWNER_RESULT_KEY
 from startup_updates.revisions import RevisionConflict
 
 
@@ -17,8 +18,15 @@ def blocked_by_checkpoint_size(run):
     return run.status == "blocked" and isinstance(failure, dict) and failure.get("code") == PULSE_CHECKPOINT_SIZE_ERROR
 
 
+def require_worker_ownership(run):
+    """Retained journal ownership excludes Valley even when an earlier token still matches."""
+    if OWNER_RESULT_KEY in (run.result or {}):
+        raise RevisionConflict("The backend owns execution for this run.")
+
+
 def validate_execution(run, token, *, required=False):
     """Reject expired workers, including legacy writes once a run is fenced."""
+    require_worker_ownership(run)
     current = (run.result or {}).get("_pulse_execution", {}).get("token")
     if required and current is None:
         raise RevisionConflict("Claim worker execution before using this Pulse endpoint.")
@@ -35,6 +43,8 @@ def resume_refusal(run, *, resume=True):
     """
     from startup_updates.run_queue import is_held
 
+    if OWNER_RESULT_KEY in (run.result or {}):
+        return "The backend owns execution for this run."
     if run.status in {"completed", "cancelled", "denied"}:
         return "This run cannot resume."
     if is_held(run):
@@ -66,6 +76,7 @@ def resume_refusal(run, *, resume=True):
 
 def claim_execution(run, *, owner, resume=False):
     """Advance an execution token under the caller's run-row transaction lock."""
+    require_worker_ownership(run)
     if not isinstance(owner, str) or not owner.strip() or len(owner) > 200:
         raise ValidationError({"owner": "A worker identity is required."})
     refusal = resume_refusal(run, resume=resume)
