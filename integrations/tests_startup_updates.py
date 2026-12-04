@@ -2628,6 +2628,12 @@ class StartupUpdateWorkflowViewsTest(StartupUpdateApiTestCase):
         self.thread.attachment_ids = [self.attachment.id]
         self.thread.save(update_fields=["attachment_ids", "updated_at"])
 
+    def use_legacy_gmail_thread_fixture(self):
+        # These tests load a pre-upgrade, whole-thread artifact as their input.
+        # Persist the original wire contract explicitly to exercise old runs.
+        self.run.run_request.pop("gmail_message_storage_version", None)
+        self.run.save(update_fields=["run_request"])
+
     def _set_run_month(self, month):
         from startup_updates.services import set_startup_update_run_target_month
 
@@ -2968,8 +2974,8 @@ class StartupUpdateWorkflowViewsTest(StartupUpdateApiTestCase):
 
     def test_large_cached_gmail_excerpt_cannot_discard_unseen_text(self):
         from startup_updates.gmail_collection import CLASSIFIER_CHARS
-        self.run.run_request.update(source_receipt_storage_version=2, gmail_message_storage_version=1)
-        self.run.save(update_fields=["run_request"])
+        self.assertEqual(self.run.run_request["source_receipt_storage_version"], 2)
+        self.assertEqual(self.run.run_request["gmail_message_storage_version"], 1)
         self.message.cleaned_text = "x" * (CLASSIFIER_CHARS + 10) + "The customer signed a material contract."
         self.message.save(update_fields=["cleaned_text"])
         with self._with_key():
@@ -2994,8 +3000,8 @@ class StartupUpdateWorkflowViewsTest(StartupUpdateApiTestCase):
         from startup_updates import receipt_rows
         from startup_updates.api_views import _get_run_window_bounds
         from startup_updates.gmail_collection import GmailCollection
-        self.run.run_request.update(source_receipt_storage_version=2, gmail_message_storage_version=1)
-        self.run.save(update_fields=["run_request"])
+        self.assertEqual(self.run.run_request["source_receipt_storage_version"], 2)
+        self.assertEqual(self.run.run_request["gmail_message_storage_version"], 1)
         start, _ = _get_run_window_bounds(self.run)
         stamp = str(int((start + timedelta(hours=1)).timestamp() * 1000))
         thread_id = self.thread.gmail_thread_id
@@ -3039,18 +3045,23 @@ class StartupUpdateWorkflowViewsTest(StartupUpdateApiTestCase):
         import base64
         from startup_updates import receipt_rows
         from startup_updates.api_views import _get_run_window_bounds
-        self.run.run_request.update(source_receipt_storage_version=2, gmail_message_storage_version=1)
-        self.run.save(update_fields=["run_request"])
+        self.assertEqual(self.run.run_request["source_receipt_storage_version"], 2)
+        self.assertEqual(self.run.run_request["gmail_message_storage_version"], 1)
         start, _ = _get_run_window_bounds(self.run)
         stamp = str(int((start + timedelta(hours=2)).timestamp() * 1000))
         self.message.internal_date = start + timedelta(hours=2)
         self.message.save(update_fields=["internal_date"])
         thread_id = self.thread.gmail_thread_id
+        _, other = self._create_secondary_connection()
+        GmailMessageArtifact.objects.create(organization=self.organization, google_connection=other,
+            gmail_thread_id="foreign-thread", gmail_message_id="foreign-message", internal_date=self.message.internal_date,
+            relevance_label=GmailRelevanceLabel.UPDATE_WORTHY, needs_thread_context=True)
         source = {self.message.gmail_message_id: "First update", "message-two": "Second update"}
         def roster(*args):
             return {"id": thread_id, "messages": [{"id": mid, "internalDate": stamp} for mid in source] +
                     [{"id": "old", "internalDate": "1"}]}
         def fetch(connection, mid):
+            self.assertEqual(connection.pk, self.google_connection.pk)
             return {"id": mid, "threadId": thread_id, "internalDate": stamp, "historyId": "rev-1", "payload": {
                 "mimeType": "text/plain", "headers": [{"name": "Subject", "value": "Update"}],
                 "body": {"data": base64.urlsafe_b64encode(source[mid].encode()).decode()}}}
@@ -3064,7 +3075,8 @@ class StartupUpdateWorkflowViewsTest(StartupUpdateApiTestCase):
         with self._with_key(), patch("integrations.services.gmail.get_thread_message_index", side_effect=roster) as index, \
             patch("integrations.services.gmail.get_message_full", side_effect=fetch) as read, \
             patch("integrations.services.gmail.get_thread_full", side_effect=AssertionError("Unbounded thread read")):
-            self.assertEqual(get("hydration_candidates")["count"], 1)
+            candidates = get("hydration_candidates")
+            self.assertEqual([item["gmail_thread_id"] for item in candidates["threads"]], [thread_id])
             for _ in source:
                 result = submit("hydrate_threads", {"thread_ids": [thread_id]})
                 self.assertEqual(result.status_code, 200, result.data)
@@ -3092,8 +3104,8 @@ class StartupUpdateWorkflowViewsTest(StartupUpdateApiTestCase):
         from startup_updates import receipt_rows
         from startup_updates.gmail_collection import GmailCollection, TEXT_CHARS
         from startup_updates.api_views import _get_run_window_bounds
-        self.run.run_request.update(source_receipt_storage_version=2, gmail_message_storage_version=1)
-        self.run.save(update_fields=["run_request"])
+        self.assertEqual(self.run.run_request["source_receipt_storage_version"], 2)
+        self.assertEqual(self.run.run_request["gmail_message_storage_version"], 1)
         start, _ = _get_run_window_bounds(self.run)
         at = str(int((start + timedelta(hours=1)).timestamp() * 1000))
         thread_id = self.thread.gmail_thread_id
@@ -3347,6 +3359,7 @@ class StartupUpdateWorkflowViewsTest(StartupUpdateApiTestCase):
 
     @patch("startup_updates.api_views.hydrate_thread_artifact")
     def test_hydrate_threads_message_id_lookup_uses_run_connection(self, mock_hydrate_thread_artifact):
+        self.use_legacy_gmail_thread_fixture()
         _other_user, other_connection = self._create_secondary_connection()
         GmailMessageArtifact.objects.create(
             organization=self.organization,
@@ -3444,6 +3457,7 @@ class StartupUpdateWorkflowViewsTest(StartupUpdateApiTestCase):
 
     @patch("integrations.services.gmail.get_attachment_payload")
     def test_extraction_batch_lazily_hydrates_missing_attachments(self, mock_get_attachment_payload):
+        self.use_legacy_gmail_thread_fixture()
         self.message.attachment_manifest = [
             {
                 "part_id": "1.2",
@@ -3486,6 +3500,7 @@ class StartupUpdateWorkflowViewsTest(StartupUpdateApiTestCase):
 
     @patch("integrations.services.gmail.get_attachment_payload")
     def test_extraction_batch_records_failed_attachment_hydration_without_failing(self, mock_get_attachment_payload):
+        self.use_legacy_gmail_thread_fixture()
         self.message.attachment_manifest = [
             {
                 "part_id": "1.2",
@@ -3530,6 +3545,7 @@ class StartupUpdateWorkflowViewsTest(StartupUpdateApiTestCase):
 
     @patch("integrations.services.gmail.get_attachment_payload")
     def test_extraction_batch_reuses_failed_attachment_without_refetching(self, mock_get_attachment_payload):
+        self.use_legacy_gmail_thread_fixture()
         self.message.attachment_manifest = [
             {
                 "part_id": "1.2",
@@ -3565,6 +3581,7 @@ class StartupUpdateWorkflowViewsTest(StartupUpdateApiTestCase):
         self.assertEqual(attachment_payload["extraction_status"], ArtifactProcessingStatus.ERROR)
 
     def test_extraction_batch_preserves_complete_in_period_source_text(self):
+        self.use_legacy_gmail_thread_fixture()
         self.thread.message_payloads = [
             {
                 "message_id": "msg-123",
@@ -3612,6 +3629,7 @@ class StartupUpdateWorkflowViewsTest(StartupUpdateApiTestCase):
 
     @patch("integrations.services.gmail.get_attachment_payload")
     def test_extraction_batch_accepts_long_gmail_attachment_ids(self, mock_get_attachment_payload):
+        self.use_legacy_gmail_thread_fixture()
         long_attachment_id = "att-" + ("x" * 400)
         self.message.attachment_manifest = [
             {
@@ -3650,6 +3668,7 @@ class StartupUpdateWorkflowViewsTest(StartupUpdateApiTestCase):
         )
 
     def test_extraction_batch_scopes_to_run_window_and_top_threads(self):
+        self.use_legacy_gmail_thread_fixture()
         now = datetime(2026, 4, 26, 5, 30, tzinfo=dt_timezone.utc)
         self._set_run_month(now.date().replace(day=1))
         self.message.internal_date = now - timedelta(minutes=20)
@@ -3771,6 +3790,7 @@ class StartupUpdateWorkflowViewsTest(StartupUpdateApiTestCase):
         self.assertEqual(response.data["threads"][0]["gmail_thread_id"], self.thread.gmail_thread_id)
 
     def test_extraction_batch_and_results_scope_threads_to_run_connection(self):
+        self.use_legacy_gmail_thread_fixture()
         _other_user, other_connection = self._create_secondary_connection()
         other_thread = GmailThreadArtifact.objects.create(
             organization=self.organization,
@@ -3831,6 +3851,7 @@ class StartupUpdateWorkflowViewsTest(StartupUpdateApiTestCase):
         return batch.data["threads"][0]["source_fingerprint"]
 
     def test_extraction_results_round_over_precise_metric_value_number(self):
+        self.use_legacy_gmail_thread_fixture()
         """An LLM may emit value_number with >4 decimal places; the shared
         MetricResultSerializer should round to 4 places instead of 400-ing the
         whole extraction batch."""
@@ -3903,6 +3924,7 @@ class StartupUpdateWorkflowViewsTest(StartupUpdateApiTestCase):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
     def test_extraction_results_truncate_over_long_text_fields(self):
+        self.use_legacy_gmail_thread_fixture()
         """LLM free text can exceed DB varchar widths; the shared serializers
         truncate to the column width so persistence doesn't 500 on a DataError."""
         month_bucket = timezone.now().date().replace(day=1)
@@ -3979,6 +4001,7 @@ class StartupUpdateWorkflowViewsTest(StartupUpdateApiTestCase):
         self.assertEqual(batch_response.data["messages"][0]["gmail_message_id"], self.message.gmail_message_id)
 
     def test_classification_extraction_timeline_and_drafts(self):
+        self.use_legacy_gmail_thread_fixture()
         with self._with_key():
             batch_response = self.client.get(
                 reverse("startup_updates_classification_batch", args=[self.run.run_id]),
