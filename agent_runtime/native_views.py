@@ -12,7 +12,7 @@ from rest_framework.views import APIView
 
 from .authentication import OwnerAuthentication, bearer_value
 from .models import AgentEnrollment, AgentInstallation
-from . import dot_matrix, native_installations, native_sources, serializers as schema
+from . import bridge_signin, dot_matrix, native_installations, native_sources, serializers as schema
 from .views import RuntimeView
 
 
@@ -166,17 +166,24 @@ class NativeConversationView(NativeOwnerView):
             raise PermissionDenied("Use a verified MLAI Chat device.")
         native_sources.current_device(request.user, public_key=key)
         transport = NATIVE_CONVERSATION_TRANSPORTS[installation.app_id]
+        self.installation = installation
         return transport, transport.available_room(installation, channel_id)
 
     def get(self, request, installation_id, channel_id):
         transport, binding = self.conversation(request, installation_id, channel_id)
-        return Response(transport.recent_messages(binding))
+        result = transport.recent_messages(binding)
+        state = bridge_signin.connection(self.installation)
+        if state is not None:
+            # Lets the DM show "disconnected" and Reconnect instead of silence.
+            result["connection"] = state
+        return Response(result)
 
     def post(self, request, installation_id, channel_id):
         data = request.data
         if not isinstance(data, dict) or set(data) not in ({"text", "transaction_id"}, {"event_id", "choice"}):
             raise ValidationError("Choose a message or an approval.")
         transport, binding = self.conversation(request, installation_id, channel_id)
+        bridge_signin.require_connected(self.installation)
         if "text" in data:
             result = transport.send_text(binding, data["text"], data["transaction_id"])
         else:

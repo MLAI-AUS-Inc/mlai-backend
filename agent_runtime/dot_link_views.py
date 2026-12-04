@@ -2,10 +2,10 @@
 
 from django.http import HttpResponseRedirect
 from django.shortcuts import get_object_or_404
-from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.exceptions import MethodNotAllowed, PermissionDenied, ValidationError
 from rest_framework.response import Response
 
-from . import dot_link, dot_matrix, native_sources
+from . import bridge_signin, dot_link, dot_matrix, native_sources
 from .authentication import require_service_key
 from .models import AgentInstallation
 from .native_views import NativeOwnerView, native_crypto_public_key
@@ -27,8 +27,14 @@ class OwnerDotLinkView(NativeOwnerView):
         native_sources.current_device(request.user, public_key=key)
         return row
 
+    def enrolling_device(self, request, row):
+        if not row.owner_device_id or row.owner_device.public_key != request.headers["X-MLAI-Public-Key"]:
+            raise PermissionDenied("Start sign-in with the device that enrolled this Dot.")
+
     def get(self, request, installation_id):
         row = self.owner_installation(request, installation_id)
+        if bridge_signin.enabled_for(row):
+            return Response(bridge_signin.status(row))
         dot_link.current(row)
         binding = dot_matrix.configured_binding(row)
         if binding is not None:
@@ -39,9 +45,44 @@ class OwnerDotLinkView(NativeOwnerView):
         row = self.owner_installation(request, installation_id)
         if not isinstance(request.data, dict) or set(request.data) != {"authorize_bridge"} or request.data["authorize_bridge"] is not True:
             raise ValidationError("Approve connecting this Dot first.")
-        if not row.owner_device_id or row.owner_device.public_key != request.headers["X-MLAI-Public-Key"]:
-            raise PermissionDenied("Start sign-in with the device that enrolled this Dot.")
+        self.enrolling_device(request, row)
+        if bridge_signin.enabled_for(row):
+            return Response(bridge_signin.start(row), status=201)
         return Response(dot_link.start(row), status=201)
+
+    def delete(self, request, installation_id):
+        """Disconnect: the bridge deletes the provider session and the room stops being served."""
+        row = self.owner_installation(request, installation_id)
+        if not bridge_signin.enabled_for(row):
+            raise PermissionDenied(bridge_signin.NOT_AVAILABLE)
+        return Response(bridge_signin.disconnect(row))
+
+
+class OwnerDotLinkStepView(OwnerDotLinkView):
+    """Forward one completed sign-in step. Its body holds provider credentials: never log it."""
+
+    def get(self, request, installation_id):
+        raise MethodNotAllowed("GET")
+
+    def delete(self, request, installation_id):
+        raise MethodNotAllowed("DELETE")
+
+    def post(self, request, installation_id):
+        row = self.owner_installation(request, installation_id)
+        self.enrolling_device(request, row)
+        if not bridge_signin.enabled_for(row):
+            raise PermissionDenied(bridge_signin.NOT_AVAILABLE)
+        return Response(bridge_signin.submit(row, request.data))
+
+
+class OwnerDotLinkCancelView(OwnerDotLinkStepView):
+    """The owner closed the sign-in window before it finished."""
+
+    def post(self, request, installation_id):
+        row = self.owner_installation(request, installation_id)
+        if not bridge_signin.enabled_for(row):
+            raise PermissionDenied(bridge_signin.NOT_AVAILABLE)
+        return Response(bridge_signin.cancel(row))
 
 
 class DotAuthorizeView(RuntimeView):

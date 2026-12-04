@@ -1,0 +1,17 @@
+# Synapse appservice registration for the MLAI backend on the private bridge homeserver.
+# It lets the backend create, and act as, one passwordless account per MLAI owner
+# (@mlai-u<user id>:<server>). Replace both tokens with `openssl rand -hex 32` values,
+# put the file in Synapse's app_service_config_files, and restart Synapse.
+# as_token becomes AGENT_RUNTIME_BRIDGE_MATRIX_TOKEN. Nothing ever calls the url.
+id: mlai-backend
+url: null
+as_token: REPLACE_WITH_AS_TOKEN
+hs_token: REPLACE_WITH_HS_TOKEN
+sender_localpart: mlai-backend
+rate_limited: false
+namespaces:
+  users:
+    - exclusive: true
+      regex: "@mlai-u[0-9]+:.*"
+  aliases: []
+  rooms: []

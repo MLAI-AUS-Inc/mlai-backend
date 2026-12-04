@@ -38,8 +38,12 @@ class Binding:
     token: str = field(repr=False)
     service_users: tuple[str, ...] = ()
     retire_legacy_watch: bool = False
+    # Set for bridge sign-in rooms: the appservice token acts as this owner account.
+    act_as: str = field(default="", repr=False)
 
     def request(self, method, path, *, version="v3", params=None, body=None, allow_missing=False):
+        if self.act_as:
+            params = {**(params or {}), "user_id": self.act_as}
         try:
             with requests.request(method, f"{self.origin}/_matrix/client/{version}/{path}",
                     headers={"Authorization": "Bearer " + self.token}, params=params,
@@ -165,8 +169,14 @@ def provisioned_binding(installation):
 
 
 def configured_binding(installation):
-    """Broker-created bindings become usable only after this exact handoff completed."""
-    from . import dot_link
+    """The owner's one-click bridge room first, else an operator file binding.
+
+    Broker-created file bindings become usable only after this exact handoff completed.
+    """
+    from . import bridge_signin, dot_link
+    binding = bridge_signin.binding_for(installation)
+    if binding is not None:
+        return binding
     binding, nonce = provisioned_binding(installation)
     if binding is None:
         return None

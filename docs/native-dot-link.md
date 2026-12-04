@@ -1,5 +1,20 @@
 # Native Dot sign-in pilot
 
+## One-click sign-in through the hosted bridge (bridge-signin-v1)
+
+For owners listed in `AGENT_RUNTIME_BRIDGE_SIGNIN_USERS`, with `AGENT_RUNTIME_BRIDGE_SIGNIN_ENABLED` on, the link routes below drive Beeper's ChatGPT Dots bridge on MLAI's private bridge host instead of a broker. This is the Beeper model: **the bridge host holds the member's ChatGPT session**, which reaches their whole ChatGPT account, not only the Dot. It replaces the "do not collect an existing browser session credential" rule for those owners only, and needs the owner's explicit acceptance before anyone else is listed. Host setup and lifecycle: [`ops/agent_bridges/README.md`](../ops/agent_bridges/README.md). Code: `agent_runtime/bridge_signin.py`.
+
+All routes need owner authentication and a verified device's `X-MLAI-Public-Key`. Starting and submitting need the device that enrolled the Dot.
+
+- `POST installations/{id}/link/` with `{"authorize_bridge":true}` returns `{"method":"bridge-signin-v1","step":{…},"expires_in":900}`. `step` is the bridge's own step without its login handle: `type` (`cookies` for ChatGPT), `step_id`, `instructions`, and the type's parameters. For `cookies` the client opens `cookies.url` in a private window, runs `cookies.extract_js` after each load, and submits the object it resolves to. A new start cancels any earlier attempt.
+- `POST installations/{id}/link/step/` with `{"step_id":…,"fields":{…}}` (no `fields` for `display_and_wait`). The values go to the bridge once and are never stored or logged. Returns the next `step`, or the link state below. Refusals are 400 with a message safe to show.
+- `POST installations/{id}/link/cancel/` when the owner closes the window.
+- `GET installations/{id}/link/` returns `{"linked":bool,"state":…,"native_dm_channel_id"?}`. `state` is `none`, `signing_in`, `finishing` (signed in, the Dot's room is still being made: keep polling), `connected` or `reconnect_required`.
+- `DELETE installations/{id}/link/` logs the bridge out, which deletes the tokens, and stops serving the room.
+- Apps & agents adds `native_link_method: "bridge-signin-v1"` and `native_link_state`. The conversation GET adds `connection`, and sends are refused while it is `reconnect_required`.
+
+## Broker contract
+
 Apps & agents can start a fresh MLAI conversation with the owner’s existing personal Dot through a qualified broker. A connector only needs to send new messages to that Dot and receive subsequent replies and approval updates. This is a backend contract. The current Beeper ChatGPT Dots connector has no supported provider redirect that can complete it. Leave the broker unset until a provider-authorized adapter can establish a new native session and confirm the selected Dot.
 
 ## Owner API

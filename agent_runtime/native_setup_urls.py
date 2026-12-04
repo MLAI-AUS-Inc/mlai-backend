@@ -15,6 +15,8 @@ urlpatterns = [
     path("installations/<uuid:installation_id>/picture/", native_views.NativeInstallationPictureView.as_view()),
     path("installations/<uuid:installation_id>/renew/", native_views.NativeInstallationRenewView.as_view()),
     path("installations/<uuid:installation_id>/link/", dot_link_views.OwnerDotLinkView.as_view()),
+    path("installations/<uuid:installation_id>/link/step/", dot_link_views.OwnerDotLinkStepView.as_view()),
+    path("installations/<uuid:installation_id>/link/cancel/", dot_link_views.OwnerDotLinkCancelView.as_view()),
     path("installations/<uuid:installation_id>/link/authorize/", dot_link_views.DotAuthorizeView.as_view(),
          name="native-dot-link-authorize"),
     path("internal/dot-link/<uuid:installation_id>/readiness/",
