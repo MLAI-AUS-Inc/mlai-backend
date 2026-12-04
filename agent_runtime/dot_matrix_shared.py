@@ -2,7 +2,7 @@
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models import CharField, Exists, OuterRef, Value
+from django.db.models import Exists, OuterRef, TextField, Value
 from django.db.models.fields.json import KeyTextTransform
 from django.db.models.functions import Cast, Replace
 from django.utils import timezone
@@ -19,13 +19,7 @@ SENT = "native.matrix.sent"
 def dispatch(*, limit=50):
     if not settings.AGENT_RUNTIME_DOT_MATRIX_BINDINGS_FILE:
         return 0
-    queued = AgentAuditEvent.objects.filter(event_type=QUEUED, grant_id=OuterRef("grant_id")).alias(
-        invocation_key=Replace(KeyTextTransform("invocation_id", "metadata"), Value("-")),
-    ).filter(invocation_key=OuterRef("portable_key"))
-    candidates = AgentInvocation.objects.filter(status="pending", expires_at__gt=timezone.now(),
-        reply__isnull=True).alias(portable_key=Replace(Cast("pk", CharField()), Value("-"))).filter(
-        Exists(queued),
-    ).order_by("created_at", "pk")
+    candidates = pending_candidates()
     processed = 0
     for invocation_id in list(candidates.values_list("pk", flat=True)[:limit]):
         try:
@@ -34,6 +28,26 @@ def dispatch(*, limit=50):
                 AgentPermissionDenied, PermissionDenied, ValidationError):
             continue
     return processed
+
+
+def pending_candidates():
+    """Pending invocations with a queued native Matrix request, oldest first.
+
+    Both keys are text with dashes removed, so a UUID compares the same however
+    it was written. Each Replace names its output type: Postgres JSON text and
+    a Value literal otherwise mix TextField and CharField and Django refuses the
+    query.
+    """
+    queued = AgentAuditEvent.objects.filter(event_type=QUEUED, grant_id=OuterRef("grant_id")).alias(
+        invocation_key=Replace(
+            KeyTextTransform("invocation_id", "metadata"), Value("-"), output_field=TextField()),
+    ).filter(invocation_key=OuterRef("portable_key"))
+    return AgentInvocation.objects.filter(status="pending", expires_at__gt=timezone.now(),
+        reply__isnull=True).alias(
+        portable_key=Replace(Cast("pk", TextField()), Value("-"), output_field=TextField()),
+    ).filter(
+        Exists(queued),
+    ).order_by("created_at", "pk")
 
 
 @transaction.atomic
