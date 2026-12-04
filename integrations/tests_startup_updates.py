@@ -2966,6 +2966,175 @@ class StartupUpdateWorkflowViewsTest(StartupUpdateApiTestCase):
             [item.get("metric_key") for item in stored_draft.structured_memo["kpi_snapshot"]],
         )
 
+    def test_large_cached_gmail_excerpt_cannot_discard_unseen_text(self):
+        from startup_updates.gmail_collection import CLASSIFIER_CHARS
+        self.run.run_request.update(source_receipt_storage_version=2, gmail_message_storage_version=1)
+        self.run.save(update_fields=["run_request"])
+        self.message.cleaned_text = "x" * (CLASSIFIER_CHARS + 10) + "The customer signed a material contract."
+        self.message.save(update_fields=["cleaned_text"])
+        with self._with_key():
+            response = self.client.get(reverse("startup_updates_classification_batch", args=[self.run.run_id]),
+                                       {"limit": 10}, **self.headers)
+            self.assertEqual(response.status_code, 200, response.data)
+            item = next(m for m in response.data["messages"] if m["gmail_message_id"] == self.message.gmail_message_id)
+            self.assertEqual(len(item["cleaned_text"]), CLASSIFIER_CHARS)
+            self.assertIn("full_message_requires_extraction", item["heuristic_reasons"])
+            response = self.client.post(reverse("startup_updates_classification_results", args=[self.run.run_id]), {"results": [{
+                "gmail_message_id": self.message.gmail_message_id, "relevance_label":"irrelevant", "needs_thread_context":False,
+            }]}, format="json", **self.headers)
+            self.assertEqual(response.status_code, 200, response.data)
+        self.message.refresh_from_db()
+        self.assertEqual(self.message.relevance_label, GmailRelevanceLabel.AMBIGUOUS)
+        self.assertTrue(self.message.needs_thread_context)
+
+    def test_gmail_attachment_is_fetched_once_and_frozen_on_its_exact_piece(self):
+        import base64
+        from googleapiclient.errors import HttpError
+        from httplib2 import Response
+        from startup_updates import receipt_rows
+        from startup_updates.api_views import _get_run_window_bounds
+        from startup_updates.gmail_collection import GmailCollection
+        self.run.run_request.update(source_receipt_storage_version=2, gmail_message_storage_version=1)
+        self.run.save(update_fields=["run_request"])
+        start, _ = _get_run_window_bounds(self.run)
+        stamp = str(int((start + timedelta(hours=1)).timestamp() * 1000))
+        thread_id = self.thread.gmail_thread_id
+        message_id = self.message.gmail_message_id
+        raw = b"customer result" * 2000
+        data = {"id": message_id, "threadId": thread_id, "internalDate": stamp, "payload": {
+            "mimeType": "multipart/mixed", "parts": [
+                {"mimeType": "text/plain", "body": {"data": base64.urlsafe_b64encode(b"Attachment below").decode()}},
+                {"mimeType": "text/plain", "filename": "context.txt", "partId": "a1",
+                 "body": {"size": len(raw), "attachmentId": "attachment"}},
+            ]}}
+        collector = GmailCollection(self.run, self.google_connection)
+        with patch("integrations.services.gmail.get_thread_message_index", return_value={"id":thread_id, "messages":[
+              {"id":message_id,"internalDate":stamp},{"id":"removed","internalDate":stamp}]}), \
+            patch("integrations.services.gmail.get_message_full", side_effect=[
+                data, HttpError(Response({"status": "404"}), b"message removed")]):
+            self.assertFalse(collector.hydrate(thread_id))
+            self.assertTrue(collector.hydrate(thread_id))
+        self.assertTrue(self.run.run_request["external_context"]["gmail"]["index_partial"])
+        with patch("integrations.services.gmail.get_attachment_payload",
+                   return_value={"data":base64.urlsafe_b64encode(raw).decode()}) as fetch:
+            body = collector.batch()[0]
+            self.assertFalse(body["attachments"])
+            self.assertFalse(collector.submit({"gmail_thread_id":thread_id, "source_fingerprint":body["source_fingerprint"],
+                                 "attachment_updates":[], "events":[], "metrics":[]}))
+            piece = collector.batch()[0]
+            self.assertEqual(piece["source_message_ids"], [message_id])
+            self.assertEqual(base64.b64decode(piece["attachments"][0]["raw_content_base64"]), raw)
+            self.assertEqual(collector.batch()[0]["source_fingerprint"], piece["source_fingerprint"])
+            self.assertEqual(fetch.call_count, 1)
+            result = {"gmail_thread_id":thread_id, "source_fingerprint":piece["source_fingerprint"], "events":[], "metrics":[],
+                "attachment_updates":[{"id":piece["attachments"][0]["id"], "extraction_status":"processed", "extracted_text":raw.decode()}]}
+            self.assertTrue(collector.submit(result))
+            self.assertTrue(collector.submit(result))
+        entries = dict(receipt_rows.iter_completed_receipts(self.run))
+        receipt = next(value for value in entries.values() if value["bundle"]["attachments"])
+        self.assertEqual(receipt["bundle"]["attachments"][0]["extracted_text"], raw.decode())
+        self.assertNotIn("raw_content_base64", receipt["bundle"]["attachments"][0])
+
+    def test_versioned_gmail_full_flow_retains_every_message_and_exact_retries(self):
+        import base64
+        from startup_updates import receipt_rows
+        from startup_updates.api_views import _get_run_window_bounds
+        self.run.run_request.update(source_receipt_storage_version=2, gmail_message_storage_version=1)
+        self.run.save(update_fields=["run_request"])
+        start, _ = _get_run_window_bounds(self.run)
+        stamp = str(int((start + timedelta(hours=2)).timestamp() * 1000))
+        self.message.internal_date = start + timedelta(hours=2)
+        self.message.save(update_fields=["internal_date"])
+        thread_id = self.thread.gmail_thread_id
+        source = {self.message.gmail_message_id: "First update", "message-two": "Second update"}
+        def roster(*args):
+            return {"id": thread_id, "messages": [{"id": mid, "internalDate": stamp} for mid in source] +
+                    [{"id": "old", "internalDate": "1"}]}
+        def fetch(connection, mid):
+            return {"id": mid, "threadId": thread_id, "internalDate": stamp, "historyId": "rev-1", "payload": {
+                "mimeType": "text/plain", "headers": [{"name": "Subject", "value": "Update"}],
+                "body": {"data": base64.urlsafe_b64encode(source[mid].encode()).decode()}}}
+        def get(name):
+            response = self.client.get(reverse("startup_updates_" + name, args=[self.run.run_id]), {"limit": 5}, **self.headers)
+            self.assertEqual(response.status_code, 200, response.data)
+            return response.data
+        def submit(name, data):
+            return self.client.post(reverse("startup_updates_" + name, args=[self.run.run_id]), data,
+                                    format="json", **self.headers)
+        with self._with_key(), patch("integrations.services.gmail.get_thread_message_index", side_effect=roster) as index, \
+            patch("integrations.services.gmail.get_message_full", side_effect=fetch) as read, \
+            patch("integrations.services.gmail.get_thread_full", side_effect=AssertionError("Unbounded thread read")):
+            self.assertEqual(get("hydration_candidates")["count"], 1)
+            for _ in source:
+                result = submit("hydrate_threads", {"thread_ids": [thread_id]})
+                self.assertEqual(result.status_code, 200, result.data)
+            self.assertEqual(get("hydration_candidates")["count"], 0)
+            self.assertEqual(index.call_count, 1)
+            self.assertEqual(read.call_count, len(source))
+            item = get("extraction_batch")["threads"][0]
+            self.assertEqual(set(item["source_message_ids"]), set(source))
+            self.assertEqual(item["gmail_thread_id"], thread_id)
+            self.assertIn("First update", item["cleaned_text"])
+            self.assertIn("Second update", item["cleaned_text"])
+            self.assertTrue(receipt_rows.has_pending_receipts(self.run))
+            self.assertEqual(submit("extraction_results", {"results": [{
+                "gmail_thread_id": "different", "source_fingerprint": item["source_fingerprint"], "events": [], "metrics": []}]}).status_code, 400)
+            result = {"gmail_thread_id": thread_id, "source_fingerprint": item["source_fingerprint"], "metrics": [], "events": []}
+            for _ in range(2):
+                response = submit("extraction_results", {"results": [result]})
+                self.assertEqual(response.status_code, 200, response.data)
+            self.assertEqual(get("extraction_batch")["count"], 0)
+            self.assertFalse(receipt_rows.has_pending_receipts(self.run))
+            self.assertEqual(len(list(receipt_rows.iter_completed_receipts(self.run))), 1)
+
+    def test_versioned_gmail_many_messages_and_giant_body_use_bounded_provider_units(self):
+        import base64
+        from startup_updates import receipt_rows
+        from startup_updates.gmail_collection import GmailCollection, TEXT_CHARS
+        from startup_updates.api_views import _get_run_window_bounds
+        self.run.run_request.update(source_receipt_storage_version=2, gmail_message_storage_version=1)
+        self.run.save(update_fields=["run_request"])
+        start, _ = _get_run_window_bounds(self.run)
+        at = str(int((start + timedelta(hours=1)).timestamp() * 1000))
+        thread_id = self.thread.gmail_thread_id
+        messages = {f"m{i}": f"Message {i}. " + "x" * (35000 if i == 0 else 8000) for i in range(12)}
+        def fetch(_, mid):
+            data = base64.urlsafe_b64encode(messages[mid].encode()).decode()
+            return {"id": mid, "threadId": thread_id, "internalDate": at,
+                "payload": {"mimeType": "text/plain", "body": {"data": data}}}
+        self.message.internal_date = start + timedelta(hours=1)
+        self.message.save(update_fields=["internal_date"])
+        def request(name, data=None):
+            url = reverse("startup_updates_" + name, args=[self.run.run_id])
+            with self._with_key():
+                response = (self.client.get(url, {"limit": 5}, **self.headers) if data is None else
+                            self.client.post(url, data, format="json", **self.headers))
+            self.assertEqual(response.status_code, 200, response.data)
+            return response.data
+        with patch("integrations.services.gmail.get_thread_message_index", return_value={
+            "id": thread_id, "messages": [{"id": mid, "internalDate": at} for mid in messages]
+        }), patch("integrations.services.gmail.get_message_full", side_effect=fetch) as full:
+            for idx in range(len(messages)):
+                self.assertEqual(request("hydration_candidates")["count"], 1)
+                self.assertEqual(request("hydrate_threads", {"thread_ids":[thread_id]})["hydrated_count"],
+                                 int(idx == len(messages) - 1))
+                self.assertEqual(full.call_count, idx + 1)
+        found = {}
+        self.assertEqual(request("hydration_candidates")["count"], 0)
+        while batch := request("extraction_batch")["threads"]:
+            item = batch[0]
+            self.assertLessEqual(len(item["cleaned_text"]), TEXT_CHARS)
+            self.assertEqual(item["gmail_thread_id"], thread_id)
+            self.assertEqual(request("extraction_batch")["threads"][0]["source_fingerprint"], item["source_fingerprint"])
+            source_id = item["source_message_ids"][0]
+            found.setdefault(source_id, []).append(item["cleaned_text"])
+            request("extraction_results", {"results": [{"gmail_thread_id": thread_id, "source_fingerprint": item["source_fingerprint"], "events": [], "metrics": []}]})
+        self.assertEqual(set(found), set(messages))
+        for source_id, parts in found.items():
+            self.assertEqual(parts[0] + "".join(x[400:] for x in parts[1:]), messages[source_id])
+        self.assertEqual(len(list(receipt_rows.iter_completed_receipts(self.run))), sum(len(x) for x in found.values()))
+        self.assertFalse(receipt_rows.has_pending_receipts(self.run))
+
     def test_update_worthy_classification_survives_full_message_hydration_and_retries(self):
         from startup_updates.api_views import _gmail_threads_to_extract
         from startup_updates.services import apply_profile_scoring

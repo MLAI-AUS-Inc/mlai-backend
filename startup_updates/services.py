@@ -3953,6 +3953,7 @@ def create_startup_update_run(
         "backfill_window_end": (parse_datetime(narrative_period["end"]) - timedelta(microseconds=1)).isoformat(),
         "narrative_period": narrative_period,
         "source_period_contract": "calendar_month_v1",
+        "gmail_message_storage_version": 1,
         "startup_context": startup_context,
     }
     if financial_history_selection is not None:

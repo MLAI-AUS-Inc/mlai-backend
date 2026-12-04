@@ -11,7 +11,7 @@ from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.db import OperationalError, transaction
 from django.db.models import Exists, F, OuterRef, Q, Window
-from django.db.models.functions import RowNumber
+from django.db.models.functions import Length, RowNumber, Substr
 from django.shortcuts import get_object_or_404
 from django.utils.dateparse import parse_datetime
 from django.urls import reverse
@@ -984,6 +984,9 @@ def _gmail_source_unavailable_payload(
     connection=None,
     warning: str = GMAIL_RECONNECT_WARNING,
 ) -> dict:
+    from startup_updates import gmail_collection
+    if connection and gmail_collection.enabled(run):
+        gmail_collection.GmailCollection(run, connection).abandon_unread(warning)
     scope_status = gmail_scope_status_payload(connection)
     scope_status.update(
         {
@@ -1466,8 +1469,19 @@ class StartupUpdateHydrateThreadsView(APIView):
         hydrated = []
         attachment_count = 0
         fetch_attachments = bool(data.get("fetch_attachments", False))
+        from startup_updates import gmail_collection
+        collector = gmail_collection.GmailCollection(run, google_connection) if gmail_collection.enabled(run) else None
         try:
             for thread_id in sorted(thread_ids):
+                if collector:
+                    if collector.rows_for(gmail_collection.PLAN).filter(source_id=thread_id, extraction_version="ready").exists():
+                        hydrated.append(thread_id)
+                        continue
+                    if collector.hydrate(thread_id, fetch_attachments=fetch_attachments):
+                        hydrated.append(thread_id)
+                    attachment_count += collector.attachments_hydrated
+                    # Each worker turn reads at most one full provider message.
+                    break
                 thread_artifact = hydrate_thread_artifact(
                     organization=organization,
                     connection=google_connection,
@@ -1490,6 +1504,7 @@ class StartupUpdateHydrateThreadsView(APIView):
                 "hydrated_thread_ids": hydrated,
                 "hydrated_count": len(hydrated),
                 "attachment_count": attachment_count,
+                **({"has_more": len(hydrated) < len(thread_ids)} if collector else {}),
             },
             status=status.HTTP_200_OK,
         )
@@ -1515,13 +1530,16 @@ class StartupUpdateHydrationCandidatesView(APIView):
         if google_connection is None:
             return _gmail_connection_required_response()
         _update_run_step(run, step_key="thread_hydration")
+        from startup_updates import gmail_collection
+        rows = (gmail_collection.GmailCollection(run, google_connection).candidates(limit) if gmail_collection.enabled(run)
+                else _gmail_threads_to_hydrate(run, organization, google_connection, limit))
         candidates = [
             {
                 "gmail_thread_id": item["gmail_thread_id"],
                 "source_message_ids": [item["gmail_message_id"]],
                 "latest_message_internal_date": item["internal_date"].isoformat(),
             }
-            for item in _gmail_threads_to_hydrate(run, organization, google_connection, limit)
+            for item in rows
         ]
 
         return Response(
@@ -1566,6 +1584,13 @@ class StartupUpdateClassificationBatchView(APIView):
             "internal_date",
         )[:limit]
 
+        from startup_updates import gmail_collection
+        versioned = gmail_collection.enabled(run)
+        if versioned:
+            queryset = queryset.defer("cleaned_text").annotate(
+                classification_excerpt=Substr("cleaned_text", 1, gmail_collection.CLASSIFIER_CHARS),
+                full_text_size=Length("cleaned_text"),
+            )
         payload = []
         for artifact in queryset:
             payload.append(
@@ -1578,10 +1603,11 @@ class StartupUpdateClassificationBatchView(APIView):
                     "to_addresses": artifact.to_addresses or [],
                     "cc_addresses": artifact.cc_addresses or [],
                     "snippet": artifact.snippet,
-                    "cleaned_text": artifact.cleaned_text,
+                    "cleaned_text": artifact.classification_excerpt if versioned else artifact.cleaned_text,
                     "attachment_manifest": artifact.attachment_manifest or [],
                     "heuristic_score": artifact.heuristic_score,
-                    "heuristic_reasons": artifact.heuristic_reasons or [],
+                    "heuristic_reasons": [*(artifact.heuristic_reasons or []), "full_message_requires_extraction"]
+                        if versioned and artifact.full_text_size > gmail_collection.CLASSIFIER_CHARS else artifact.heuristic_reasons or [],
                 }
             )
 
@@ -1615,14 +1641,22 @@ class StartupUpdateClassificationResultsView(APIView):
             return _gmail_connection_required_response()
         _update_run_step(run, step_key="relevance_classification")
 
+        from startup_updates import gmail_collection
+        versioned = gmail_collection.enabled(run)
+        messages = GmailMessageArtifact.objects.only("id", "header_values")
+        if versioned:
+            messages = messages.annotate(full_text_size=Length("cleaned_text"))
         updated = 0
         for item in serializer.validated_data["results"]:
             artifact = get_object_or_404(
-                GmailMessageArtifact,
+                messages,
                 organization=organization,
                 google_connection=google_connection,
                 gmail_message_id=item["gmail_message_id"],
             )
+            if versioned and artifact.full_text_size > gmail_collection.CLASSIFIER_CHARS and item["relevance_label"] not in EXTRACTABLE_RELEVANCE_LABELS:
+                item = {**item, "relevance_label": GmailRelevanceLabel.AMBIGUOUS, "needs_thread_context": True,
+                        "relevance_reason": "The classifier saw an excerpt. Extract the complete Gmail message before deciding."}
             artifact.relevance_label = item["relevance_label"]
             artifact.relevance_score = item.get("relevance_score", 0.0)
             artifact.relevance_reason = item.get("relevance_reason", "")
@@ -1676,6 +1710,16 @@ class StartupUpdateExtractionBatchView(APIView):
             payload.update({"count": 0, "threads": []})
             return Response(payload, status=status.HTTP_200_OK)
         _update_run_step(run, step_key="event_extraction")
+        from startup_updates import gmail_collection
+        if gmail_collection.enabled(run):
+            try:
+                pieces = gmail_collection.GmailCollection(run, google_connection).batch()
+            except Exception as exc:
+                if not is_gmail_insufficient_permissions_error(exc):
+                    raise
+                payload = _gmail_source_unavailable_payload(run, request, connection=google_connection)
+                return Response({**payload, "count": 0, "threads": []})
+            return Response({"run": _serialize_run(run, request), "count": len(pieces), "threads": pieces})
         from startup_updates.source_evidence import period_gmail_bundle, stage_source
         queryset = _gmail_threads_to_extract(run, organization, google_connection, limit)
         bundles = []
@@ -1741,20 +1785,27 @@ class StartupUpdateExtractionResultsView(APIView):
         metric_count = 0
         attachment_count = 0
         from startup_updates.source_evidence import complete_source
+        from startup_updates import gmail_collection
+        collector = gmail_collection.GmailCollection(run, google_connection) if gmail_collection.enabled(run) else None
         for item in serializer.validated_data["results"]:
-            complete_source(run, "gmail", item["gmail_thread_id"], item)
+            if collector:
+                completed_thread = collector.submit(item)
+            else:
+                complete_source(run, "gmail", item["gmail_thread_id"], item)
+                completed_thread = True
             thread_artifact = get_object_or_404(
                 GmailThreadArtifact.objects.only("id", "gmail_thread_id"),
                 organization=organization,
                 google_connection=google_connection,
                 gmail_thread_id=item["gmail_thread_id"],
             )
-            thread_artifact.extraction_status = item.get(
-                "extraction_status",
-                ArtifactProcessingStatus.PROCESSED,
-            )
-            thread_artifact.extracted_at = timezone.now()
-            thread_artifact.save(update_fields=["extraction_status", "extracted_at", "updated_at"])
+            if completed_thread:
+                thread_artifact.extraction_status = item.get(
+                    "extraction_status",
+                    ArtifactProcessingStatus.PROCESSED,
+                )
+                thread_artifact.extracted_at = timezone.now()
+                thread_artifact.save(update_fields=["extraction_status", "extracted_at", "updated_at"])
 
             for attachment_update in item.get("attachment_updates", []):
                 attachment = get_object_or_404(

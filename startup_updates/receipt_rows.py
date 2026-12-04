@@ -71,6 +71,12 @@ def completed_gmail_threads(run):
 
 
 def has_pending_receipts(run):
+    from startup_updates import gmail_collection
+    if gmail_collection.enabled(run):
+        unsettled = SourceExtractionReceipt.objects.filter(run=run, organization_id=run.organization_id)
+        if unsettled.filter(provider=gmail_collection.PART).exists() or unsettled.filter(
+                provider=gmail_collection.PLAN, extraction_version="collect").exists():
+            return True
     return SourceExtractionReceipt.objects.filter(
         organization_id=run.organization_id, run_id=run.pk, provider__in=_PROVIDERS.values(), extraction_version__startswith=PENDING,
     ).exists()
