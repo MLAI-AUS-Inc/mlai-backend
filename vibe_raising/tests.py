@@ -2308,9 +2308,11 @@ class VibeRaisingApiTests(TestCase):
                 format="json",
             )
 
-        self.assertEqual(response.status_code, 503)
-        self.assertEqual(response.data["error"], "valley_dispatch_failed")
-        self.assertTrue(response.data["retryable"])
+        # The run and update are saved, so a dispatch failure is a delayed
+        # start, not an error: the run self-heals on the next status poll.
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(response.data["code"], "pulse_start_delayed")
+        self.assertTrue(response.data["startDelayed"])
         run = ContentFactoryRun.objects.get(run_id=response.data["runId"])
         valley_meta = run.result["_valley_meta"]
         self.assertEqual(valley_meta["dispatch_status"], "failed")
@@ -2568,13 +2570,19 @@ class VibeRaisingApiTests(TestCase):
         self.client.force_authenticate(user=self.user)
         _, company = self._create_founder_company()
         draft = MonthlyUpdateDraft.objects.create(organization=company.organization, month=date(2026, 8, 1))
+        # "Try again" is offered only to the founder who started the run,
+        # because that is who the resume endpoint accepts.
+        binding = UserStartupBinding.objects.create(
+            user=self.user, organization=company.organization, role="founder", is_default_for_gmail=True,
+        )
         run = ContentFactoryRun.objects.create(
             workflow="startup_monthly_update", run_id="pulse-size-stop", domain=company.domain,
             organization=company.organization, status=ContentFactoryRunStatus.BLOCKED,
             current_step="groundedness_review", resume_available=True,
             error="Your draft is saved. MLAI paused while recording its factual review progress.",
             result={"failure": {"code": PULSE_CHECKPOINT_SIZE_ERROR, "step": "groundedness_review"}},
-            run_request={"update_id": draft.pk, "input_sources": [], "target_month": "2026-08-01"},
+            run_request={"update_id": draft.pk, "input_sources": [], "target_month": "2026-08-01",
+                "binding_id": binding.pk},
         )
         draft.run = run
         draft.rendered_markdown = "A synthetic draft."

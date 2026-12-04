@@ -3714,10 +3714,13 @@ def get_open_startup_update_run(
     target_month: Optional[date] = None,
     input_sources: Optional[list[str]] = None,
 ) -> Optional[ContentFactoryRun]:
+    from startup_updates.run_queue import is_held
+
+    # A held run waits behind the one drafting now; it is never "the" open run.
     runs = [run for run in _iter_startup_update_runs(
         organization=organization,
         statuses=OPEN_RUN_STATUSES,
-    ) if not settle_review_required_run(run)]
+    ) if not is_held(run) and not settle_review_required_run(run)]
     target = _month_start(target_month) if target_month is not None else None
 
     def matches_target(run: ContentFactoryRun) -> bool:

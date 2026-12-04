@@ -20,6 +20,8 @@ from workflow_runs.models import (
 
 
 PROGRESS_PROTOCOL = 1
+# Valley sends {"transition": "heartbeat"} every 30 seconds while it holds a run.
+HEARTBEAT_PROTOCOL = 1
 MAX_PROGRESS_BYTES = 64 * 1024
 
 
@@ -36,7 +38,7 @@ def _progress_payload(request):
     transition = data.get("transition")
     if transition == "stage_progress":
         return validate_stage_progress(data)
-    if transition == "checkpoint_rejected" and set(data) == {"transition"}:
+    if transition in {"checkpoint_rejected", "heartbeat"} and set(data) == {"transition"}:
         return data
     revision_ids = data.get("revision_ids")
     if (
@@ -116,6 +118,8 @@ def apply_pulse_progress(request, run_id):
 
     data = _progress_payload(request)
     token = request.headers.get("X-Pulse-Execution-Token")
+    if data["transition"] == "heartbeat":
+        return Response(record_heartbeat(run_id, token))
     if data["transition"] == "stage_progress":
         run = save_stage_progress(run_id, data, token)
     elif data["transition"] == "draft_saved":
@@ -145,6 +149,37 @@ def apply_pulse_progress(request, run_id):
         "current_step": run.current_step,
         "updated_at": run.updated_at.isoformat(),
     })
+
+
+def record_heartbeat(run_id, token):
+    """Stamp ``_valley_meta.last_heartbeat_at`` without reading or rewriting the result.
+
+    The result can hold large evidence, so the stamp is a single ``jsonb_set``.
+    ``updated_at`` is left alone: a heartbeat is liveness, not progress, and the
+    worker's next checkpoint compares against ``updated_at``.
+    """
+    from django.db.models.expressions import RawSQL
+    from django.db.models.fields.json import KeyTextTransform, KeyTransform
+    from django.shortcuts import get_object_or_404
+
+    run = get_object_or_404(
+        ContentFactoryRun.objects.select_for_update().only("status", "current_step", "updated_at").annotate(
+            progress_execution=KeyTextTransform("token", KeyTransform("_pulse_execution", "result")),
+        ),
+        run_id=run_id,
+        workflow="startup_monthly_update",
+    )
+    if not token or run.progress_execution is None or token != str(run.progress_execution):
+        raise RevisionConflict("This worker execution was superseded.")
+    if run.status not in {ContentFactoryRunStatus.QUEUED, ContentFactoryRunStatus.RUNNING}:
+        raise RevisionConflict("This run is no longer accepting work.")
+    now = timezone.now().isoformat()
+    ContentFactoryRun.objects.filter(pk=run.pk).update(result=RawSQL(
+        "jsonb_set(COALESCE(result, '{}'::jsonb), '{_valley_meta}', "
+        "COALESCE(result->'_valley_meta', '{}'::jsonb) || jsonb_build_object('last_heartbeat_at', %s::text))",
+        (now,),
+    ))
+    return {"status": run.status, "current_step": run.current_step, "last_heartbeat_at": now}
 
 
 def _require_active(run):

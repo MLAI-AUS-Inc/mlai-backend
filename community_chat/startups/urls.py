@@ -4,6 +4,7 @@ from .blockers import PulseBlockerView
 from .agent_connections import AgentConnectionView, AgentAuthorizationView, AgentDraftTaskView
 from .public_views import PublicUpdateView
 from .connections import ConnectView, DisconnectView, connect_browser
+from .runs import AcknowledgeRunView, RunsView
 
 urlpatterns = [
     path("financial-refresh/", views.RefreshFinancialsView.as_view()),
@@ -26,11 +27,13 @@ urlpatterns = [
     path("updates/<int:update_id>/publish/", views.PublishView.as_view(), name="chat_startups_publish"),
     path("community/", views.CommunityView.as_view(), name="chat_startups_community"),
     path("generate/", views.GenerateView.as_view()),
+    path("runs/", RunsView.as_view(), name="chat_startups_runs"),
     path("runs/active/", views.ActiveRunView.as_view()),
     path("runs/<str:run_id>/", views.RunView.as_view()),
     path("runs/<str:run_id>/results/", views.ResultsView.as_view()),
     path("runs/<str:run_id>/retry/", views.ResumeView.as_view()),
     path("runs/<str:run_id>/cancel/", views.CancelView.as_view()),
+    path("runs/<str:run_id>/acknowledge/", AcknowledgeRunView.as_view()),
     path("documents/", views.DocumentsView.as_view()),
     path("documents/session/", views.UploadSessionView.as_view()),
     path("documents/complete/", views.UploadCompleteView.as_view()),

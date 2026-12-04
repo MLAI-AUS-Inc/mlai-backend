@@ -1988,6 +1988,12 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "PULSE_RUN_NOTIFICATIONS_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
       "name": "RECONCILIATION_SCHEDULER_ENABLED",
       "default": "true",
       "owner": "platform",

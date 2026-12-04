@@ -4590,7 +4590,10 @@ class StartupUpdateOpenRunsView(APIView):
             after = max(0, int(request.query_params.get("after_id", 0)))
         except (TypeError, ValueError):
             return Response({"detail": "Invalid recovery cursor."}, status=400)
-        rows = ContentFactoryRun.objects.filter(workflow=STARTUP_UPDATE_WORKFLOW, id__gt=after).order_by("id")
+        # Held runs wait behind another month and are released by the backend,
+        # never by Valley's recovery. The marker is removed on release.
+        rows = (ContentFactoryRun.objects.filter(workflow=STARTUP_UPDATE_WORKFLOW, id__gt=after)
+                .exclude(run_request__has_key="pulse_queue").order_by("id"))
         if request.query_params.get("view") == "heartbeat":
             return self._heartbeat_page(rows, min(limit, 50))
 
@@ -5077,7 +5080,7 @@ class StartupUpdateExecutionView(APIView):
         from startup_updates.execution import claim_execution
         from startup_updates.revisions import DRAFT_RECEIPT_VERSION
         from startup_updates.stage_progress import STAGE_PROGRESS_PROTOCOL
-        from startup_updates.worker_progress import PROGRESS_PROTOCOL
+        from startup_updates.worker_progress import HEARTBEAT_PROTOCOL, PROGRESS_PROTOCOL
 
         run = get_object_or_404(ContentFactoryRun.objects.select_for_update(), run_id=run_id, workflow=STARTUP_UPDATE_WORKFLOW)
         organization, binding, _google, _profile = _get_org_and_binding_for_run(run)
@@ -5087,5 +5090,6 @@ class StartupUpdateExecutionView(APIView):
             "draft_receipt_version": DRAFT_RECEIPT_VERSION,
             "progress_protocol": PROGRESS_PROTOCOL,
             "stage_progress_protocol": STAGE_PROGRESS_PROTOCOL,
+            "heartbeat_protocol": HEARTBEAT_PROTOCOL,
             "max_checkpoint_bytes": settings.DATA_UPLOAD_MAX_MEMORY_SIZE,
         })

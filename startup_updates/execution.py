@@ -26,16 +26,22 @@ def validate_execution(run, token, *, required=False):
         raise RevisionConflict("This worker execution was superseded.")
 
 
-def claim_execution(run, *, owner, resume=False):
-    """Advance an execution token under the caller's run-row transaction lock."""
-    if not isinstance(owner, str) or not owner.strip() or len(owner) > 200:
-        raise ValidationError({"owner": "A worker identity is required."})
+def resume_refusal(run, *, resume=True):
+    """Why claiming this run would be refused, or None when it would be accepted.
+
+    The single source of truth for both :func:`claim_execution` and the
+    founder's "Try again" button, so the button is only offered when the
+    retry will be accepted.
+    """
+    from startup_updates.run_queue import is_held
+
     if run.status in {"completed", "cancelled", "denied"}:
-        raise RevisionConflict("This run cannot resume.")
-    stopped = run.status in {"failed", "blocked"}
-    if stopped:
+        return "This run cannot resume."
+    if is_held(run):
+        return "This draft is waiting for another month to finish."
+    if run.status in {"failed", "blocked"}:
         if not resume or not run.resume_available:
-            raise RevisionConflict("Explicit safe recovery is required.")
+            return "Explicit safe recovery is required."
         from startup_updates.models import MonthlyUpdateDraft
 
         request = run.run_request or {}
@@ -47,18 +53,25 @@ def claim_execution(run, *, owner, resume=False):
             if draft is None or draft.current_revision_id != request.get(
                 "base_revision"
             ):
-                raise RevisionConflict(
-                    "The draft changed; recovery cannot overwrite it."
-                )
+                return "The draft changed; recovery cannot overwrite it."
         for month, pin in saved.items():
             if not MonthlyUpdateDraft.objects.filter(
                 organization_id=run.organization_id,
                 month=month,
                 current_revision_id=pin["revision_id"],
             ).exists():
-                raise RevisionConflict(
-                    "The saved draft changed; recovery cannot overwrite it."
-                )
+                return "The saved draft changed; recovery cannot overwrite it."
+    return None
+
+
+def claim_execution(run, *, owner, resume=False):
+    """Advance an execution token under the caller's run-row transaction lock."""
+    if not isinstance(owner, str) or not owner.strip() or len(owner) > 200:
+        raise ValidationError({"owner": "A worker identity is required."})
+    refusal = resume_refusal(run, resume=resume)
+    if refusal:
+        raise RevisionConflict(refusal)
+    stopped = run.status in {"failed", "blocked"}
     result = dict(run.result or {})
     previous = result.get("_pulse_execution") or {}
     token = int(previous.get("token", 0)) + 1

@@ -16,6 +16,7 @@ from content_factory.founder_stuck_alerts import run_founder_stuck_alert_sweep
 from content_factory.system_stopped_runs import run_system_stopped_run_sweep
 from content_factory.website_connection_invariants import run_connection_invariant_sweep
 from content_factory.founder_journey_sweeps import scheduled_founder_journey_sweeps
+from startup_updates.pulse_notifications import scheduled_pulse_sweeps
 from content_factory.founder_website_checks import scheduled_founder_website_checks
 from content_factory.self_heal_sweeps import scheduled_self_heal_sweeps
 from content_factory.reconciliation import run_content_factory_reconciliation_sweep
@@ -168,6 +169,11 @@ class Command(BaseCommand):
             # Runs only while MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED is on;
             # each sweep checks its own flag and never raises.
             ("founder_journey_sweeps", scheduled_founder_journey_sweeps),
+            # Pulse: release the next month a founder queued once the one
+            # before it ends (a backstop for the immediate release), and tell
+            # the founder by Chat DM and email when a draft is ready or needs
+            # them. Notices are off unless PULSE_RUN_NOTIFICATIONS_ENABLED.
+            ("pulse_sweeps", scheduled_pulse_sweeps),
             ("founder_website_checks", scheduled_founder_website_checks),
             # Prunes stale GitHub App installations (founder uninstalled the
             # App) from the founder registry so dead rows stop poisoning the
