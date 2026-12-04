@@ -202,6 +202,7 @@ def installation_payload(installation, *, now=None):
     if status == "active":
         status = "reconnect_required" if not grant else "unavailable" if not ready else "ready" if reply else "needs_setup"
     return {"installation_id": str(installation.pk), "app_id": APP_ID, "name": installation.name,
+        "consent_version": CONSENT_VERSION,
         "community_id": str(installation.community_id), "status": status,
         "public_key": installation.public_key, "resources": grant.resources if grant else [],
         "subscription_active": ready,

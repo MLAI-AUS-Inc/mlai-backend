@@ -38,6 +38,10 @@ benefit halves it to 6. Bootstrap, company billing and first-article setup
 consent quote the requesting founder's eligibility. Topic research retains its
 existing pricing. Retries and refunds retain the original article debit.
 
+Security checks use the same eligibility rule at checkout. The benefit halves
+the new Basic or upgrade charge. Retrying a checkout or settling a check uses
+the price saved on its receipt. See the [Security pricing contract](cybertest-two-phase.md).
+
 Runtime pricing remains governed by the existing catalogue and settings.
 Before rollout, confirm the active `COWORKING_DAY` catalogue item is 8,
 `COWORKING_DAY_COST_POINTS=8`, `COWORKING_DAY_DISCOUNT_COST_POINTS=4`, and

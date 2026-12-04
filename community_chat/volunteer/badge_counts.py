@@ -3,6 +3,8 @@
 import hashlib
 import json
 
+from .badges.keys import ENGINE_SOURCES
+
 COUNT_ORIGIN = "volunteer_badge_counts"
 COUNT_KIND = "badge_earn_count"
 PUBLISHED = "published"
@@ -35,8 +37,29 @@ def valid_value(badge_id, count, status, progress):
     )
 
 
-def public_count(grant, badge_id, receipt):
-    """Return only public, validated count fields for the corresponding active grant."""
+def _engine_count(badge_id, top_tier):
+    """Counts for engine grants: exact 1 when untiered, else at least the top tier reached."""
+    from .badges.catalogue import next_tier, tiers
+
+    if not tiers(badge_id):
+        return dict(earn_count=1, earn_count_status="exact", earn_count_progress={}, next_tier=None)
+    if type(top_tier) is not int or top_tier < 1:
+        return dict(earn_count=1, earn_count_status="at_least", earn_count_progress={},
+                    next_tier=next_tier(badge_id, None))
+    return dict(earn_count=top_tier, earn_count_status="at_least", earn_count_progress={},
+                next_tier=next_tier(badge_id, top_tier))
+
+
+def public_count(grant, badge_id, receipt, *, top_tier=None):
+    """Return only public, validated count fields for the corresponding active grant.
+
+    Engine grants (``metadata.source`` set) count from their tier rows:
+    ``top_tier`` is the highest threshold awarded. Reviewed import grants keep
+    the reviewed count receipt path.
+    """
+    metadata = grant.metadata if isinstance(grant.metadata, dict) else {}
+    if metadata.get("source") in ENGINE_SOURCES:
+        return _engine_count(badge_id, top_tier)
     unknown = dict(earn_count=None, earn_count_status="unresolved", earn_count_progress={})
     if receipt is None or receipt.actor_id != grant.actor_id or not isinstance(receipt.metadata, dict):
         return unknown

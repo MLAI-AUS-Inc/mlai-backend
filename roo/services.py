@@ -23,13 +23,12 @@ from django.db import (
     models,
     transaction,
 )
-from django.db.models import Count, Min, Q
+from django.db.models import Count, Min
 from django.utils import timezone
 
 from .models import (
     PointsAccount, Ledger, BoostPostAdmission, Task, TaskAssignment, TaskSubmission, TaskActivity,
     CoworkingBooking, CoworkingDayCapacity,
-    OfficeManagerAssignment, OfficeManagerClaimAttempt, OfficeManagerDay,
     RewardsCatalog, RewardRedemption, PointsAdmin, PointsPurchase
 )
 from .purchase_tax import inclusive_gst_snapshot, validate_gst_rate
@@ -74,6 +73,22 @@ class CoworkingBatchBookingError(ValueError):
 
 class _CancellationOwnerChanged(RuntimeError):
     """Internal signal to restart after a concurrent identity merge."""
+
+
+class HistoricalCoworkingBookingError(Exception):
+    """A booking from the retired free-day pilot cannot be cancelled.
+
+    Those bookings cost nothing and are kept as attendance history, so a
+    cancellation has nothing to refund and would rewrite that history.
+    """
+
+    code = "historical_booking"
+    message = (
+        "This is a historical Office Manager booking and can't be cancelled."
+    )
+
+    def __init__(self):
+        super().__init__(self.message)
 
 
 class PointsPurchaseService:
@@ -967,18 +982,19 @@ class PointsService:
         reference_id: str,
         description: str,
         actor_id: str,
-        level_bonus: bool = False,
         reference_type: str | None = None,
     ) -> Tuple[Ledger, bool]:
-        """Credit exact Volunteer Roo, keeping milestone bonuses wallet-only.
+        """Credit exact Volunteer Roo.
 
         The caller records canonical recognition and holds its member lock.
-        Existing gross lifetime semantics stay unchanged for ordinary awards;
-        bonuses neither buy credits nor inflate committee eligibility.
+        Level-up bonuses are retired: existing ``VOLUNTEER_LEVEL_BONUS`` rows
+        are read-only history and no new one is ever written.
         """
         if isinstance(delta_microroo, bool) or not isinstance(delta_microroo, int) or delta_microroo <= 0:
             raise ValueError("Award must be positive integer microroo")
-        reference_type = reference_type or ("VOLUNTEER_LEVEL_BONUS" if level_bonus else "VOLUNTEER_CONTRIBUTION")
+        if reference_type == "VOLUNTEER_LEVEL_BONUS":
+            raise ValueError("level_bonus_retired")
+        reference_type = reference_type or "VOLUNTEER_CONTRIBUTION"
         account, _ = PointsAccount.objects.get_or_create(user=user)
         account = PointsAccount.objects.select_for_update().get(pk=account.pk)
         PointsService._ensure_microroo_account(account)
@@ -989,8 +1005,7 @@ class PointsService:
         ledger = Ledger.objects.create(user=user, delta=PointsService.microroo_to_legacy_whole(delta_microroo), delta_microroo=delta_microroo, kind="EARN", source="MANUAL", reference_type=reference_type, reference_id=reference_id, description=description, created_by_slack_id=actor_id, idempotency_key=idempotency_key)
         account.balance_microroo += delta_microroo
         account.earned_balance_microroo += delta_microroo
-        if not level_bonus:
-            account.lifetime_earned_microroo += delta_microroo
+        account.lifetime_earned_microroo += delta_microroo
         PointsService._sync_legacy_account(account)
         account.save()
         return ledger, True
@@ -1394,15 +1409,16 @@ class CoworkingService:
         *,
         source: User,
         target: User,
-    ) -> tuple[int, int]:
-        """Move bookings and their Office Manager ownership as one unit.
+    ) -> int:
+        """Move coworking bookings to the merge target as one unit.
 
         An active target booking on the same date is an ambiguous authority,
         so the entire surrounding account merge must fail rather than deleting
-        the source-owned booking or assignment through ``CASCADE``.
+        the source-owned booking through ``CASCADE``. Returns the number of
+        bookings moved.
         """
         if source.pk == target.pk:
-            return 0, 0
+            return 0
         locked_users = {
             user.pk: user
             for user in User.objects.select_for_update()
@@ -1428,41 +1444,6 @@ class CoworkingService:
             .order_by('date', 'pk')
         )
         booking_ids = [booking.pk for booking in bookings]
-        assignments = list(
-            OfficeManagerAssignment.objects.select_for_update()
-            .filter(Q(user_id=source.pk) | Q(booking_id__in=booking_ids))
-            .order_by('day_id', 'pk')
-        )
-        source_slack_id = str(locked_users[source.pk].slack_id or '').strip()
-        target_slack_id = str(locked_users[target.pk].slack_id or '').strip()
-        if (
-            source_slack_id
-            and target_slack_id
-            and source_slack_id != target_slack_id
-            and (
-                assignments
-                or OfficeManagerClaimAttempt.objects.filter(
-                    slack_user_id=source_slack_id
-                ).exists()
-            )
-        ):
-            raise ValueError(
-                'Cannot merge different Slack identities while Office Manager '
-                'attempts or assignments still reference the source identity'
-            )
-        booking_owner_by_id = {
-            booking.pk: booking.user_id for booking in bookings
-        }
-        for assignment in assignments:
-            if (
-                assignment.user_id != source.pk
-                or booking_owner_by_id.get(assignment.booking_id)
-                != source.pk
-            ):
-                raise ValueError(
-                    'Office Manager assignment and booking ownership disagree; '
-                    'the account merge was refused'
-                )
 
         active_dates = [
             booking.date for booking in bookings if booking.status == 'booked'
@@ -1484,13 +1465,9 @@ class CoworkingService:
                 f'{rendered}'
             )
 
-        assignment_count = OfficeManagerAssignment.objects.filter(
-            pk__in=[assignment.pk for assignment in assignments]
-        ).update(user_id=target.pk)
-        booking_count = CoworkingBooking.objects.filter(
+        return CoworkingBooking.objects.filter(
             pk__in=booking_ids
         ).update(user_id=target.pk)
-        return booking_count, assignment_count
     
     @staticmethod
     def get_standard_coworking_cost() -> int:
@@ -2022,8 +1999,6 @@ class CoworkingService:
     def cancel(
         booking_id: str,
         requester_slack_id: str,
-        *,
-        office_manager_authorized: bool = False,
     ) -> Tuple[CoworkingBooking, bool]:
         """Cancel with a bounded retry for transaction-level aborts."""
         for attempt in range(DATABASE_TRANSACTION_RETRY_ATTEMPTS):
@@ -2031,7 +2006,6 @@ class CoworkingService:
                 return CoworkingService._cancel_once(
                     booking_id,
                     requester_slack_id,
-                    office_manager_authorized=office_manager_authorized,
                 )
             except _CancellationOwnerChanged:
                 if attempt + 1 >= DATABASE_TRANSACTION_RETRY_ATTEMPTS:
@@ -2053,8 +2027,6 @@ class CoworkingService:
     def _cancel_once(
         booking_id: str,
         requester_slack_id: str,
-        *,
-        office_manager_authorized: bool = False,
     ) -> Tuple[CoworkingBooking, bool]:
         """
         Cancel a booking with conditional refund.
@@ -2068,6 +2040,9 @@ class CoworkingService:
             
         Raises:
             ValueError: If booking not found
+            HistoricalCoworkingBookingError: If an active booking came from
+                the retired free-day pilot (anything other than a points
+                booking). Already-cancelled ones still return unchanged.
         """
         try:
             booking_snapshot = CoworkingBooking.objects.values(
@@ -2101,24 +2076,6 @@ class CoworkingService:
         requester_is_admin = is_points_admin(requester_slack_id)
         CoworkingService._lock_booking_date(booking_date)
 
-        from .legacy_office_manager import cancel_legacy_office_manager_booking
-
-        office_manager_assignment_ref = (
-            OfficeManagerAssignment.objects.filter(
-                booking_id=booking_id,
-            )
-            .order_by('-claimed_at', '-pk')
-            .values('id', 'day_id')
-            .first()
-        )
-        locked_office_manager_day = None
-        if office_manager_assignment_ref is not None:
-            locked_office_manager_day = (
-                OfficeManagerDay.objects.select_for_update().get(
-                    pk=office_manager_assignment_ref['day_id']
-                )
-            )
-
         booking = CoworkingBooking.objects.select_for_update().get(id=booking_id)
         if booking.user_id != booking_snapshot['user_id']:
             # The owner changed between discovery and the ordered user locks.
@@ -2126,8 +2083,8 @@ class CoworkingService:
             raise _CancellationOwnerChanged
 
         # Revalidate authority only after locking/reloading the mutable booking.
-        # This closes both points->Office-Manager conversion and identity-merge
-        # races between the view's lookup and the transactional mutation.
+        # This closes identity-merge races between the view's lookup and the
+        # transactional mutation.
         if (
             booking.user_id != getattr(requester, 'pk', None)
             and not requester_is_admin
@@ -2135,11 +2092,6 @@ class CoworkingService:
             raise PermissionDeniedError(
                 'Not authorized to cancel this booking'
             )
-        if booking.booking_source == 'office_manager' and not office_manager_authorized:
-            raise PermissionDeniedError(
-                'Office Manager cancellation requires Roo authorization'
-            )
-
         booking._already_cancelled = booking.status == 'cancelled'
         if booking.status == 'cancelled':
             cancellation_refunded = bool(
@@ -2149,14 +2101,12 @@ class CoworkingService:
             )
             return booking, cancellation_refunded
 
-        refunded = False
+        # Only points bookings can be cancelled. The one other source is the
+        # retired free-day pilot, whose bookings stay as attendance history.
+        if booking.booking_source != 'points':
+            raise HistoricalCoworkingBookingError()
 
-        if booking.booking_source == 'office_manager':
-            cancel_legacy_office_manager_booking(
-                booking,
-                requester_slack_id=requester_slack_id,
-                locked_day=locked_office_manager_day,
-            )
+        refunded = False
 
         booking.status = 'cancelled'
         booking.cancelled_at = timezone.now()
@@ -2227,10 +2177,85 @@ class BoostPostPayloadConflictError(ValueError):
 
 
 class BoostPostAdmissionService:
-    """Atomically price and debit direct Slack boost-channel root posts."""
+    """Atomically price and debit Slack boost-channel root posts.
+
+    A Slack root that the bridge mirrored from a native MLAI Chat post is not
+    charged again when the native post already has a charge ledger
+    (``roo.native_boost``); it is approved against that charge instead.
+    """
 
     BASE_COST_POINTS = 8
     DISCOUNT_COST_POINTS = 4
+
+    @classmethod
+    def price_for(cls, user) -> tuple[int, bool]:
+        """Return ``(price, discount_applied)`` for one boost post by ``user``.
+
+        Slack and native MLAI Chat posts share this so their prices never drift.
+        """
+        discount_applied = CoworkingService._has_ready_monthly_update(
+            user,
+            timezone.localdate(timezone=ZoneInfo("Australia/Melbourne")),
+        )
+        price = cls.DISCOUNT_COST_POINTS if discount_applied else cls.BASE_COST_POINTS
+        return price, discount_applied
+
+    @classmethod
+    def _approve_native_origin(
+        cls, admission, user, *, channel_id, root_message_ts, poster_slack_id, retrying_native_mirror,
+    ):
+        """Approve a Slack mirror of a charged native post without a second debit.
+
+        Returns True when the admission was approved here. Raises
+        ``NativeMirrorPendingError`` while a charged native post is still being
+        linked to its Slack copy. Without a live native charge it returns False
+        and the ordinary Slack charge applies, exactly as before.
+        """
+        from .native_boost import (
+            NativeMirrorPendingError,
+            live_native_charge,
+            native_origin_for_slack_root,
+        )
+
+        native_id, in_flight = native_origin_for_slack_root(
+            channel_id=channel_id,
+            root_message_ts=root_message_ts,
+            poster_slack_id=poster_slack_id,
+            retrying_native_mirror=retrying_native_mirror,
+        )
+        if in_flight:
+            # The atomic rollback also drops this request's 'processing' row.
+            raise NativeMirrorPendingError('native MLAI Chat mirror is not linked yet')
+        ledger = live_native_charge(native_id) if native_id else None
+        if ledger is None or (user is not None and ledger.user_id != user.pk):
+            return False
+        charged = -ledger.delta
+        admission.user = ledger.user
+        admission.status = 'approved'
+        admission.charged_points = charged
+        admission.discount_applied = charged == cls.DISCOUNT_COST_POINTS
+        admission.balance_before = None
+        admission.new_balance = None
+        admission.ledger_entry = (
+            None if BoostPostAdmission.objects.filter(ledger_entry=ledger).exists() else ledger
+        )
+        admission.rejection_message = ''
+        admission.save(
+            update_fields=[
+                'user',
+                'status',
+                'charged_points',
+                'discount_applied',
+                'balance_before',
+                'new_balance',
+                'ledger_entry',
+                'rejection_message',
+                'updated_at',
+            ]
+        )
+        # Transient marker for the view; replays read the ledger reference.
+        admission.native_origin = True
+        return True
 
     @classmethod
     def _validate_payload(
@@ -2283,6 +2308,7 @@ class BoostPostAdmissionService:
         root_text: str,
         social_post_url: str,
         recheck_insufficient_points: bool = False,
+        retrying_native_mirror: bool = False,
     ) -> tuple[BoostPostAdmission, bool]:
         # Campaign content is not an admission rule. Keep the first URL only as
         # optional metadata while points balance remains the sole business gate.
@@ -2332,25 +2358,46 @@ class BoostPostAdmissionService:
         if admission.status != 'processing':
             return admission, False
 
+        if cls._approve_native_origin(
+            admission,
+            user,
+            channel_id=channel_id,
+            root_message_ts=root_message_ts,
+            poster_slack_id=poster_slack_id,
+            retrying_native_mirror=retrying_native_mirror,
+        ):
+            return admission, created
+
         if user is None:
             admission.status = 'member_unlinked'
             admission.rejection_message = 'Slack member is not linked to a Roo Points account'
             admission.save(update_fields=['status', 'rejection_message', 'updated_at'])
             return admission, created
 
-        discount_applied = CoworkingService._has_ready_monthly_update(
-            user,
-            timezone.localdate(timezone=ZoneInfo("Australia/Melbourne")),
-        )
-        charged_points = (
-            cls.DISCOUNT_COST_POINTS if discount_applied else cls.BASE_COST_POINTS
-        )
+        charged_points, discount_applied = cls.price_for(user)
         account = PointsAccount.objects.select_for_update().filter(user=user).first()
         if account is None:
             account = PointsAccount.objects.create(user=user)
             account = PointsAccount.objects.select_for_update().get(user=user)
         balance_before = account.balance
-        if balance_before < charged_points:
+        ledger = None
+        if balance_before >= charged_points:
+            try:
+                ledger, _ = PointsService.spend(
+                    user=user,
+                    delta=charged_points,
+                    source='TOOLS',
+                    description='Boost My Startup post approval',
+                    created_by_slack_id='ROO',
+                    idempotency_key=f'boost_post:{submission_key}',
+                    reference_type='BOOST_POST',
+                    reference_id=submission_key,
+                )
+            except InsufficientBalanceError:
+                # Digital-first spending also honours active reservations, so
+                # it can refuse after the whole-Roo balance check passed.
+                ledger = None
+        if ledger is None:
             admission.user = user
             admission.status = 'insufficient_points'
             admission.charged_points = charged_points
@@ -2375,16 +2422,6 @@ class BoostPostAdmissionService:
             )
             return admission, created
 
-        ledger, _ = PointsService.spend(
-            user=user,
-            delta=charged_points,
-            source='TOOLS',
-            description='Boost My Startup post approval',
-            created_by_slack_id='ROO',
-            idempotency_key=f'boost_post:{submission_key}',
-            reference_type='BOOST_POST',
-            reference_id=submission_key,
-        )
         account.refresh_from_db(fields=['balance'])
         admission.user = user
         admission.status = 'approved'

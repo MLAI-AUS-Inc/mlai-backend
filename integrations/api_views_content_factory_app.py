@@ -222,6 +222,9 @@ def _content_factory_headers() -> dict:
 
 
 def _content_factory_request(method: str, path: str, *, payload: dict | None = None):
+    if method.upper() not in {"GET", "HEAD", "OPTIONS"}:
+        from content_factory.service_capabilities import require_writable
+        require_writable()
     require_unlocked_remote_call()
     url = f"{_content_factory_base_url()}{path}"
     request = getattr(http_requests, method.lower())

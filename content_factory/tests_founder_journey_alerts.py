@@ -1,11 +1,12 @@
 """Founder-journey ops alerts on synthetic database rows (P0.1, IF-15)."""
 from datetime import timedelta
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from django.contrib.auth import get_user_model
-from django.test import TestCase, override_settings
+from django.test import SimpleTestCase, TestCase, override_settings
 from django.utils import timezone
 
 from founder_tools.models import VibeRaisingCompany, VibeRaisingProfile
@@ -24,6 +25,49 @@ SLACK = "integrations.services.slack.SlackService.get_client"
 
 def acknowledged(**kwargs):
     return {"ok": True, "ts": f"1700000000.{kwargs['client_msg_id'][:6]}"}
+
+
+class PulseStructuredOutputAlertTests(SimpleTestCase):
+    @override_settings(ARTICLES_NO_CODELESS_TERMINAL_ENABLED=True)
+    def test_alert_reports_code_and_failed_step_without_private_diagnostics(self):
+        from .service_views import _guard_p2_terminal_snapshot
+
+        failure = {"code": "LLM_INVALID_STRUCTURED_OUTPUT", "stage": "event_extraction",
+                   "message": "private provider details", "response_id": "private-response-id"}
+        snapshot = {"status": "failed", "workflow": "startup_monthly_update", "result": {"failure": failure}}
+        _guard_p2_terminal_snapshot(snapshot)
+        self.assertEqual(snapshot["result"], {"failure": failure})
+
+        steps = Mock()
+        steps.filter.return_value.values_list.return_value.first.return_value = 13
+        run = SimpleNamespace(
+            pk=5873, run_id="synthetic-pulse", workflow="startup_monthly_update", status="failed",
+            current_step="event_extraction", steps=steps,
+            result=snapshot["result"],
+        )
+        receipt = {"run_pk": run.pk, "alert_reason": "run_terminal", "attempts": 1,
+                   "details": {"item": "article", "attempts": ""}}
+        with patch.object(ContentFactoryRun.objects, "filter") as runs, patch.object(alerts, "_admin_link"):
+            runs.return_value.first.return_value = run
+            context = alerts._alert_context(SimpleNamespace(), receipt)
+        text = alerts.alert_text(receipt, context)
+
+        steps.filter.assert_called_once_with(step_key="event_extraction")
+        steps.aggregate.assert_not_called()
+        self.assertIn("Code LLM_INVALID_STRUCTURED_OUTPUT.", text)
+        self.assertIn("Failed step event_extraction. Step attempts 13.", text)
+        self.assertIn("Alert delivery attempt 1 of 3.", text)
+        self.assertNotIn("item=article", text)
+        self.assertNotIn("private", text)
+
+    @override_settings(ARTICLES_NO_CODELESS_TERMINAL_ENABLED=True)
+    def test_pulse_failure_code_does_not_bypass_article_registry(self):
+        from .service_views import _guard_p2_terminal_snapshot
+
+        snapshot = {"status": "failed", "workflow": "article_generation",
+                    "result": {"failure": {"code": "LLM_INVALID_STRUCTURED_OUTPUT"}}}
+        _guard_p2_terminal_snapshot(snapshot)
+        self.assertEqual(snapshot["result"]["failure"]["code"], "TERMINAL_CODE_MISSING")
 
 
 class FounderJourneyFixture(TestCase):

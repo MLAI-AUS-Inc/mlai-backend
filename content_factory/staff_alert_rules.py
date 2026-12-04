@@ -13,7 +13,16 @@ from django.utils.dateparse import parse_datetime
 
 from workflow_runs.models import ContentFactoryRun
 from . import staff_signals
-from .founder_journey_alerts import queue_founder_journey_alert, queue_founder_journey_alerts_batch, ack_due_at, _safe_details, is_scheduler_run
+from .founder_journey_alerts import (
+    _safe_details,
+    ack_due_at,
+    alert_stop_code,
+    is_monthly_owner_cancel,
+    is_scheduler_run,
+    queue_founder_journey_alert,
+    queue_founder_journey_alerts_batch,
+    run_alert_id,
+)
 from .models import OrganizationContentConfig
 from .registry_policy import is_registered
 
@@ -34,9 +43,7 @@ def mapping(value):
 
 def failure_code(run):
     """Read the authoritative worker failure without persisting its free text."""
-    result = mapping(run.result)
-    return (result.get("error_code") or mapping(result.get("failure")).get("code")
-            or mapping(result.get("article_preview_quality")).get("blocker_code"))
+    return alert_stop_code(run.result)
 
 
 def open_alert(receipt):
@@ -62,10 +69,13 @@ def enrich_alert_details(receipt, *, organization, run):
     quality = mapping(result.get("article_preview_quality"))
     transitions = result.get("last_transitions", heal.get("history", []))
     transitions = transitions if isinstance(transitions, list) else []
+    workflow = getattr(run, "workflow", "")
+    item = {"article_system_setup": "website", "startup_monthly_update": "monthly_update"}.get(workflow, "article")
     details = {"founder_user_id": request.get("roo_points_requested_by_user_id") or organization.billing_user_id,
-               "item": "website" if getattr(run, "workflow", "") == "article_system_setup" else "article",
+               "item": item,
                "code": failure_code(run) if run else None, "run_id": getattr(run, "run_id", None),
-               "attempts": quality.get("self_heal_attempt", heal.get("attempts", 0)), "last_transitions": transitions[-3:]}
+               "self_heal_attempts": quality.get("self_heal_attempt", heal.get("attempts")),
+               "last_transitions": transitions[-3:]}
     return _safe_details(details)
 
 
@@ -124,7 +134,7 @@ def _run_reasons(run, now):
     if code and not is_registered(code):
         reasons.append("unregistered_failure_code")
     owner_cancel = result.get("cancellation_reason") in {"owner_cancelled", "draft_deleted", "article_discarded", "superseded"}
-    if (run.status in TERMINAL and not owner_cancel and not code) or code == "TERMINAL_CODE_MISSING":
+    if not is_monthly_owner_cancel(run) and ((run.status in TERMINAL and not owner_cancel and not code) or code == "TERMINAL_CODE_MISSING"):
         reasons.append("codeless_terminal")
     if run.status in {"queued", "pending", "starting"} and run.created_at < now - timedelta(minutes=10):
         reasons.append("queue_age")
@@ -173,7 +183,7 @@ def run_alert_rule_sweep(now=None, limit=None):
         .filter(
         Q(status__in=TERMINAL | {"queued", "pending", "starting"}) | Q(created_at__gte=day_start)
         | Q(result__article_preview_quality__self_heal_exhausted=True))
-        .only("run_id", "organization_id", "status", "workflow", "created_at", "result", "run_request")
+        .only("run_id", "organization_id", "status", "workflow", "created_at", "result", "run_request", "error")
         .order_by("organization_id", "pk").iterator(chunk_size=50))
     queued = 0
     incidents = []
@@ -185,10 +195,10 @@ def run_alert_rule_sweep(now=None, limit=None):
         row = by_org[run.organization_id]
         receipts = mapping(mapping(row.pillar_strategy).get("ops_alerts"))
         for reason in _run_reasons(run, now):
-            from .founder_journey_alerts import founder_journey_alert_id
-            key = founder_journey_alert_id(organization_id=run.organization_id, alert_reason=reason, run_id=run.run_id)
+            key = run_alert_id(run, reason)
             if key not in receipts:
-                incidents.append({"organization": row.organization, "alert_reason": reason, "run": run})
+                incidents.append({"organization": row.organization, "alert_reason": reason, "run": run,
+                                  "details": {"staff_rule": reason} if reason == "our_team_item" else {}})
                 receipts[key] = {"run_id": run.run_id}
                 queued += 1
         if run.workflow == "article_system_setup" and run.created_at.astimezone(LOCAL).date() == current_day:

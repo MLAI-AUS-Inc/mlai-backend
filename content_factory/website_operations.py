@@ -228,9 +228,36 @@ def validate_operation(connection, payload, *, worker_cleanup=False, restoration
     return op
 
 
-def reserve_workflow_operation(connection, *, workflow, payload):
+def _new_setup_source_preflight(connection, key, scan_id):
+    """Check a new explicitly enrolled setup against GitHub outside the SQL locks."""
+    from .website_connections import verify_repository_head
+    from .website_contract import SetupSourceScanRequired
+    from .website_hosted_build import current_setup_scan_source
+    from .website_setup_preview import explicitly_enrolled
+
+    if not explicitly_enrolled(getattr(getattr(connection, "organization", None), "domain", "")):
+        return None, None
+    if connection.operations.filter(idempotency_key=key).exists():
+        # A saved execution owns its original request. If it disappears before the lock,
+        # a replacement cannot inherit the skipped verification.
+        return None, SetupSourceScanRequired()
+    scan_sha = current_setup_scan_source(connection, scan_run_id=scan_id)
+    if scan_sha:
+        try:
+            return verify_repository_head(connection, scan_sha), None
+        except WebsiteAuthorityError as exc:
+            if exc.authority_code != "website_source_changed":
+                return None, exc
+    return None, SetupSourceScanRequired()
+
+
+def reserve_workflow_operation(connection, *, workflow, payload, pin_setup_source=False):
     """Reserve a stable operation before any dispatch, preserving debit identity."""
     from .website_connections import authority_guard
+    if pin_setup_source:
+        # The server chooses this pin after locking the operation. A client
+        # value or a populated payload reused on retry cannot choose the SHA.
+        payload.pop("expected_source_sha", None)
     # Request keys survive reload in the operation row. An in-flight logical
     # scan/setup also resumes when an older client minted a replacement key.
     # Billing appends its free-domain verdict after this operation is reserved.
@@ -239,6 +266,9 @@ def reserve_workflow_operation(connection, *, workflow, payload):
     digest = evidence_digest({key: value for key, value in payload.items() if not key.startswith("roo_points_") and key not in {
         "client_request_id", "idempotency_key", "roo_points_gate", "roo_points_authorized", "free_domain", "article_delivery_v1", "workflow_order_v1", "operation_id", "operation_attempt", "deletion_epoch", "dispatch_outbox_reserved"}})
     key = f"{connection.pk}:workflow:{payload['client_request_id']}"
+    verified_sha, source_error = (None, None)
+    if pin_setup_source:
+        verified_sha, source_error = _new_setup_source_preflight(connection, key, payload.get("source_scan_run_id"))
     with authority_guard(payload, action="read"):
         active = None
         if workflow in {"repo_scan", "content_factory_scan", "article_system_setup"}:
@@ -278,10 +308,37 @@ def reserve_workflow_operation(connection, *, workflow, payload):
         if (op.generation != connection.generation or op.payload.get("workflow") != workflow
                 or op.payload.get("request_digest") != digest or op.state in {"cancelled", "deleted", "denied"}):
             raise WebsiteAuthorityError("operation_key_conflict", "This request identity belongs to different or cancelled work.")
-        payload.update(operation_id=str(op.pk), operation_attempt=op.payload.get("attempt", 1), deletion_epoch=deletion_epoch(connection))
         from .setup_delivery_enrollment import enroll_setup_delivery
         fields = ["receipt", "updated_at"]
-        if enroll_setup_delivery(op, payload, connection, workflow, new_run=created):
+        source_sha = None
+        if pin_setup_source:
+            # A retry keeps the original pin, including its absence on old
+            # operations. A new key takes fresh evidence for this generation.
+            source_sha = op.payload.get("expected_source_sha")
+            if created:
+                from .website_hosted_build import current_scan_source, current_setup_scan_source
+                from .website_contract import SetupSourceScanRequired
+
+                if source_error is not None:
+                    raise source_error
+                resolve_scan = current_setup_scan_source if verified_sha else current_scan_source
+                source_sha = resolve_scan(connection, scan_run_id=payload.get("source_scan_run_id"))
+                if verified_sha and source_sha != verified_sha:
+                    # Raising inside the website transaction rolls back this empty reservation.
+                    # Existing operations retain their original pre-rollout pin on replay.
+                    raise SetupSourceScanRequired()
+            if source_sha:
+                payload["expected_source_sha"] = source_sha
+                if created:
+                    op.payload = {**op.payload, "expected_source_sha": source_sha}
+                    from .website_nested_review import scope_for
+
+                    nested_review = scope_for(connection)
+                    if nested_review:
+                        op.payload["nested_model_led_review"] = nested_review
+                        op.payload["source_scan_run_id"] = payload.get("source_scan_run_id") or ""
+        payload.update(operation_id=str(op.pk), operation_attempt=op.payload.get("attempt", 1), deletion_epoch=deletion_epoch(connection))
+        if enroll_setup_delivery(op, payload, connection, workflow, new_run=created) or (created and source_sha):
             fields.insert(0, "payload")
         op.receipt = {**(getattr(op, "receipt", None) or {}), "dispatch_outcome": "new_attempt" if created else "replayed"}
         op.save(update_fields=fields)
@@ -336,6 +393,27 @@ def bind_operation_run(operation, run):
                 run.status, run.resume_available, run.error = current.status, current.resume_available, current.error
 
 
+CHANNEL_CHOICE_ACTION = "choose_article_channel"
+
+
+def without_stale_channel_options(receipt):
+    """A copy of ``receipt`` that offers ``channel_options`` only when its current stop asks for a channel.
+
+    Receipts saved before the write-side fix can still carry an earlier stop's
+    ``["portable"]`` beside a repairable, owner-retryable stop; clients read
+    that as "This site can't be done yet".
+    """
+    receipt = dict(receipt or {})
+    action = receipt.get("user_action") if isinstance(receipt.get("user_action"), dict) else {}
+    failure = receipt.get("failure") if isinstance(receipt.get("failure"), dict) else {}
+    klass = failure.get("failure_class") or receipt.get("failure_class")
+    offered = (action.get("id") == CHANNEL_CHOICE_ACTION or klass == "unsupported"
+               or receipt.get("status") == "cant_be_done_yet")
+    if "channel_options" in receipt and not offered:
+        receipt.pop("channel_options")
+    return receipt
+
+
 def prepare_receipt(op):
     """Describe saved preparation without promising an unscheduled retry.
 
@@ -343,7 +421,22 @@ def prepare_receipt(op):
     it never mutates the persisted receipt or writes the operation.
     """
     from .website_prepare_counters import at_cap, owner_can_retry, same_failure_stops
-    receipt = dict(op.receipt or {})
+    receipt = without_stale_channel_options(op.receipt)
+    from .website_prepare_setup_cap import held_for_staff
+    if op.state == "cancelled" and held_for_staff(op.state, receipt):
+        receipt["message"] = "Website preparation is stopped. Select Try again to ask the MLAI team to review the setup attempt limit."
+    recovery = receipt.pop("staff_setup_recovery_v1", None)
+    from .staff_verified_setup_recovery import CLAIM as VERIFIED_RECOVERY, holds as holds_verified_recovery
+    receipt.pop(VERIFIED_RECOVERY, None)
+    if holds_verified_recovery(op):
+        receipt.update(owner_can_retry=False, retryable=False)
+        return receipt
+    if (isinstance(recovery, dict) and recovery.get("run_id") == receipt.get("child_run_id")
+            and receipt.get("status") in {"recovering_setup", "working", "needs_you", "needs_attention", "setup_merged"}):
+        receipt.update(owner_can_retry=False, retryable=False)
+        for key in ("failure", "failure_class", "blocked_step", "error_code", "last_error"):
+            receipt.pop(key, None)
+        return receipt
     if receipt.get("status") in {"staff_fixing", "cant_be_done_yet", "delivered_not_live", "handoff_prepared"}:
         # B11/B25: ours to fix, or an honest closed-list answer; never "Try again".
         # C7: delivered as content files, not yet live; a retry cannot change that.
@@ -396,9 +489,16 @@ def operation_summary(op):
         if run and run.status in {"completed", "failed", "cancelled", "denied", "blocked"}:
             state = workflow_operation_state(run)
     receipt = prepare_receipt(op) if op.action == "prepare" else op.receipt
+    if op.action == "workflow" and "setup_authorization_incident_v1" in (receipt or {}):
+        receipt = dict(receipt)
+        receipt.pop("setup_authorization_incident_v1")
     if op.action == "prepare":
         from .website_goal_audit import public_receipt
+        from .website_verifier_recovery import RECEIPT
+        receipt.pop(RECEIPT, None)
         receipt = public_receipt(op, receipt)
+    if op.action == "workflow" and "verification_failure" in (receipt or {}):
+        receipt = {key: value for key, value in receipt.items() if key != "verification_failure"}
     next_attempt = getattr(op, "next_attempt_at", None)
     if op.action == "prepare" and state not in {"pending", "running"}:
         next_attempt = None
@@ -527,7 +627,8 @@ def observe_workflow_status(run, payload=None):
         wake_prepare_after_commit(op.connection_id)
 
 
-def advance_workflow_attempt(run, *, preserve_run_clock=False, follow_moved_preview=False):
+def advance_workflow_attempt(run, *, preserve_run_clock=False, follow_moved_preview=False,
+                             expected_stopped_attempt=None, sweep_redrive_version=None):
     """Fence a resumed attempt; policy commands keep the original activity clock.
 
     ``follow_moved_preview`` is only for the owner's preview retry, which
@@ -539,7 +640,27 @@ def advance_workflow_attempt(run, *, preserve_run_clock=False, follow_moved_prev
     owned = (owner_receipt(run) or {}).get("authority", {}).get("event_protocol") == 1
     original_run = run
     follow = {"follow_moved_preview": True} if follow_moved_preview else {}
-    with authority_guard(binding, action="read", **follow) as website:
+    if expected_stopped_attempt is not None:
+        follow["require_current_head"] = True
+    # A staff continuation needs the original setup source even when ordinary reads can follow a moved head.
+    authority = "setup" if expected_stopped_attempt is not None else "read"
+    with authority_guard(binding, action=authority, **follow) as website:
+        identifier = binding.get("operation_id")
+        op = None
+        if sweep_redrive_version is not None:
+            from workflow_runs.models import ContentFactoryRun
+            from .failure_policy_engine import owns_recovery
+            from .run_reconciliation import authoritative_run
+
+            if identifier:
+                op = WebsiteConnectionOperation.objects.select_for_update().get(pk=identifier, connection=website)
+            run = ContentFactoryRun.objects.select_for_update().get(pk=run.pk)
+            if (run.status != "blocked" or run.updated_at != original_run.updated_at
+                    or run.run_request != original_run.run_request or run.organization_id != website.organization_id
+                    or authoritative_run(run)
+                    or (op is not None and (op.action != "workflow" or op.payload.get("run_id") != run.run_id))
+                    or (run.result or {}).get("sweep_redrive_attempted") or owns_recovery(run)):
+                raise WebsiteAuthorityError("website_operation_changed", "The blocked run changed before automatic resume.")
         if owned:
             from workflow_runs.models import ContentFactoryRun
             from .run_ownership import current_execution_ticket, RunOwnershipConflict
@@ -547,7 +668,6 @@ def advance_workflow_attempt(run, *, preserve_run_clock=False, follow_moved_prev
             run = ContentFactoryRun.objects.select_for_update().get(pk=run.pk)
             if current_execution_ticket(run) != expected_ticket:
                 raise RunOwnershipConflict("The authorized execution changed before resume.")
-        identifier = binding.get("operation_id")
         if not identifier:
             # Older saved runs have consent identity but predate the operation
             # ledger. Upgrade only an eligible run under the current consent
@@ -561,7 +681,11 @@ def advance_workflow_attempt(run, *, preserve_run_clock=False, follow_moved_prev
                     "payload": {"workflow": run.workflow, "run_id": run.run_id, "attempt": 1, "deletion_epoch": 0}},
             )
             identifier = legacy.pk
-        op = WebsiteConnectionOperation.objects.select_for_update().get(pk=identifier, connection=website)
+        if op is None:
+            op = WebsiteConnectionOperation.objects.select_for_update().get(pk=identifier, connection=website)
+        if expected_stopped_attempt is not None and (op.state != "blocked"
+                or op.payload.get("attempt") != expected_stopped_attempt or binding.get("operation_attempt") != expected_stopped_attempt):
+            raise WebsiteAuthorityError("website_operation_changed", "The stopped website attempt changed.")
         if op.state == "completed":
             if _approved_publish_child_continuation(website, op, run):
                 fields = {key: run.run_request[key] for key in OPERATION_FIELDS}
@@ -598,6 +722,13 @@ def advance_workflow_attempt(run, *, preserve_run_clock=False, follow_moved_prev
         from .setup_delivery_enrollment import enroll_setup_delivery
         if enroll_setup_delivery(op, run.run_request, website, getattr(run, "workflow", "")):
             op.save(update_fields=["payload", "updated_at"])
-        run.save(update_fields=["run_request"] if preserve_run_clock else ["run_request", "updated_at"])
+        if sweep_redrive_version is not None:
+            run.result = {**(run.result or {}), "sweep_redrive_attempted": True,
+                          "sweep_redrive_version": sweep_redrive_version}
+            original_run.result = run.result
+            original_run.run_request = run.run_request
+            run.save(update_fields=["run_request", "result"] if preserve_run_clock else ["run_request", "result", "updated_at"])
+        else:
+            run.save(update_fields=["run_request"] if preserve_run_clock else ["run_request", "updated_at"])
         extend_owner_operation_contract(fields)
         return fields

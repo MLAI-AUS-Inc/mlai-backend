@@ -1,4 +1,9 @@
-"""Pure, exact Volunteer policy; no database or Django initialisation required."""
+"""Pure, exact Volunteer action policy; no database or Django initialisation required.
+
+The action catalogue, Roo amounts and calendar periods live here. Levels and
+ranks are the 200-level ladder in ``ladder.py``. The retired seven-level
+ladder and its wallet bonuses were removed in November 2026.
+"""
 
 from datetime import datetime, timedelta
 from decimal import Decimal, DecimalException
@@ -6,67 +11,11 @@ from zoneinfo import ZoneInfo
 
 from startup_updates.reward_policy import MONTHLY_POINTS, STANDARD_POINTS
 
-VERSION = "mlai-volunteer-v5"
+# Label written into each recognition's ``policy_snapshot``; the action
+# catalogue below still carries it. Levels are ``ladder.VERSION`` (v6).
+ACTIONS_VERSION = "mlai-volunteer-v5"
 MICROROO = 1_000_000
 MELBOURNE = ZoneInfo("Australia/Melbourne")
-LEVELS = (
-    (
-        "level_0",
-        0,
-        "MLAI Curious",
-        0,
-        0,
-        "Meet people and try beginner community actions.",
-    ),
-    (
-        "level_1",
-        1,
-        "MLAI Connected",
-        4,
-        2,
-        "Event volunteering, induction and starter contributions.",
-    ),
-    (
-        "level_2",
-        2,
-        "MLAI Contributor",
-        10,
-        3,
-        "Guided fixes, recaps and small project deliverables.",
-    ),
-    (
-        "level_3",
-        3,
-        "MLAI Regular",
-        20,
-        4,
-        "Discuss an AI session or a defined project outcome.",
-    ),
-    (
-        "level_4",
-        4,
-        "MLAI Collaborator",
-        50,
-        8,
-        "Explore a small workstream or mentoring with a lead.",
-    ),
-    (
-        "level_5",
-        5,
-        "MLAI Community Builder",
-        100,
-        12,
-        "Explore committee involvement with a person.",
-    ),
-    (
-        "level_6",
-        6,
-        "MLAI Steward",
-        250,
-        20,
-        "Sustained stewardship and succession opportunities.",
-    ),
-)
 
 
 def roo(value):
@@ -94,41 +43,6 @@ def microroo(value):
         return int(amount * MICROROO)
     except DecimalException as exc:
         raise ValueError("invalid_reward") from exc
-
-
-def levels():
-    """Return immutable-policy public rank descriptions."""
-    return [
-        dict(
-            key=key,
-            level=n,
-            name=name,
-            threshold_roo=str(threshold),
-            bonus_roo=str(bonus),
-            pathway=pathway,
-        )
-        for key, n, name, threshold, bonus, pathway in LEVELS
-    ]
-
-
-def progress(total):
-    """Compute progress inside the current level; bonuses are not an input."""
-    rank = max(row[1] for row in LEVELS if total >= row[3] * MICROROO)
-    public = levels()
-    current = public[rank]
-    following = public[rank + 1] if rank + 1 < len(public) else None
-    earned = total - LEVELS[rank][3] * MICROROO
-    required = (LEVELS[rank + 1][3] - LEVELS[rank][3]) * MICROROO if following else 0
-    return dict(
-        current_level=current,
-        next_level=following,
-        points_to_next=roo(max(required - earned, 0)) if following else "0",
-        progress=dict(
-            earned_roo=roo(earned),
-            required_roo=roo(required),
-            fraction=min(earned / required, 1) if required else 1,
-        ),
-    )
 
 
 def period_bounds(occurred_at, period):

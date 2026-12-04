@@ -243,6 +243,7 @@ class ContributionProfilePublicationTests(TestCase):
         self.assertEqual(profile["rank"]["level"], 181)
         self.assertEqual(profile["contribution_roo"], "18599")
         self.assertEqual(profile["badges"][0]["evidence_url"], "https://luma.com/example")
+        self.assertEqual(profile["badges"][0]["public_prevalence"], 0.5)
         self.assertNotIn("evidence_ref", profile["badges"][0])
         self.assertNotIn("contributions", self.profiles(include=False).data["profiles"][self.key])
         self.assertIn(self.profiles(authenticate=False).status_code, (401, 403))
@@ -251,6 +252,16 @@ class ContributionProfilePublicationTests(TestCase):
         VolunteerSourceReceipt.objects.filter(community=self.scope, kind="profile_publication").update(
             status="withdrawn"
         )
+        # Withdrawing the publication withdraws the rank and Roo total. The
+        # badge is held independently, so it still shows (badge engine 2.1).
+        withdrawn = self.profiles().data["profiles"]
+        self.assertEqual(before[self.other_key], withdrawn[self.other_key])
+        self.assertEqual(withdrawn[self.key]["contributions"], dict(
+            rank=None, contribution_roo=None, badges=profile["badges"],
+        ))
+        grant = VolunteerSourceReceipt.objects.get(community=self.scope, kind="badge_grant")
+        grant.status = "revoked"
+        grant.save(update_fields=["status"])
         self.assertEqual(before, self.profiles().data["profiles"])
 
     def test_batch_rejects_unreconciled_or_out_of_cohort_accounts(self):

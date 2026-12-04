@@ -393,13 +393,16 @@ class ProfileAdminFormTests(unittest.TestCase):
         with self.assertRaises(forms.ValidationError):
             form.clean_session_minutes()
 
-    def test_price_must_be_1_to_1000(self):
+    def test_price_must_be_a_tier_or_the_existing_saved_value(self):
         from django import forms
-        for bad in (0, 1001, 5000):
+        for bad in (0, 35, 40, 60, 1001, 5000):
             with self.subTest(price=bad), self.assertRaises(forms.ValidationError):
                 self.form(price_roo=bad).clean_price_roo()
-        for good in (1, 40, 1000):
+        for good in (10, 20, 30, 50, 80, 130):
             self.assertEqual(self.form(price_roo=good).clean_price_roo(), good)
+        kept = self.form(price_roo=40)
+        kept.instance = SimpleNamespace(pk=9, price_roo=40)
+        self.assertEqual(kept.clean_price_roo(), 40)
 
     def test_admin_and_its_list_page_use_the_validating_form(self):
         from django.contrib import admin

@@ -115,12 +115,19 @@ class SealedWorkflowTests(SimpleTestCase):
         self.assertEqual(value.target.capabilities[sealed.REQUIRED_VERSION], 3)
         self.assertFalse(value.target.capabilities["publishingReady"])
 
+    @override_settings(ARTICLES_HOSTED_VERIFIER_MEMORY_LARGE_ENABLED=True)
     def test_lost_dispatch_response_reuses_original_child_and_budget(self):
+        from . import website_verifier_recovery as recovery
         from workflow_runs.models import ContentFactoryRun
         from .website_hosted_verification import request_for
         value = self.value
         with self.boundaries():
             pending = self.pending()
+            source = self.proof["source_sha"]
+            value.prepare.receipt[recovery.RECEIPT] = {
+                "scope": {"source_sha": source, "candidate_sha256": self.candidate["digest"]},
+                "memory_attempted": True, "retry_of": "original-native-job", "resource_class": recovery.LARGE_MEMORY,
+            }
             existing = []
             operation_rows = value.website.operations.filter.side_effect
             value.website.operations.filter.side_effect = lambda **query: (
@@ -139,6 +146,8 @@ class SealedWorkflowTests(SimpleTestCase):
                 replay, repeated = request_for(value.prepare, value.context, value.config, value.target, self.proof["source_sha"])
             self.assertEqual(replay.pk, first.pk)
             self.assertEqual(repeated, request)
+            self.assertEqual(request["verifier_resource_class"], recovery.LARGE_MEMORY)
+            self.assertEqual(request["publishing_inputs_digest"], self.candidate["digest"])
             self.assertNotIn("baseline_source_sha", request)
             self.assertNotIn("verifier_sha256", request)
             reservation.assert_called_once()

@@ -335,6 +335,8 @@ def _retained_header(context, header):
 
 def execute(*, context, user, data, header, start):
     """Only explicit keyed v2 HTTP commands gain this durable replay contract."""
+    from content_factory.service_capabilities import require_writable
+    require_writable()
     from .founder_journey_cohort import is_new_journey
     if not isinstance(data, dict) or not (data.get('client_request_id') or data.get('clientRequestId')):
         if _retained_header(context, header):

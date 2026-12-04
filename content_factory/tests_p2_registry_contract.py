@@ -29,8 +29,8 @@ ROOT = Path(__file__).resolve().parents[1]
 # PROFILE_DRAFT_UNAVAILABLE back on its pre-P2 stop in both views (E12) ahead of
 # the CF pin bump, and the four deployment_* stops on "fixing" copy (F4 rule 3).
 VENDORED_SHA256 = {
-    "contracts/failure-codes.json": "a1b8216d7921c207299f95088dbbd97b4681f9f96ea99ee18f1064779246761f",
-    "contracts/failure-envelope-v1.schema.json": "ccea15565eae9506b5f9d22f7af258edc4f1c073263b56805fbe27fef2cec97b",
+    "contracts/failure-codes.json": "6847320167d0bd8baadf3844d68bebbecd15e5a5bc34af7b695c0dd137acf729",
+    "contracts/failure-envelope-v1.schema.json": "84fa89a755853a41e67df56b219639a32ef8ab5c09c6adc6df9bb187bd108bd2",
     "contracts/setup-delivery-v1.schema.json": "6a604e610716ba45c6c1e8491daae94cc51ece99e8e3d6c693ac378674581069",
     "content_factory/failure_registry_pre_p2.json": "b13710a9e61383e259226187c6a8b1a23af1b922d85d2369b830eab599b1934e",
     "content_factory/tests/fixtures/p2/failure-codes.pre-p2.json": "5dc161ae1f02212f3898ec0a2bc4bee347ccbc0cf8c26cf640ced545dd4d8b3e",

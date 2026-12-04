@@ -25,8 +25,8 @@ def chat_role(user):
     return "member"
 
 
-def device_chat_role(public_key):
-    """Resolve authority only through a live, verified device/account binding."""
+def verified_device_user(public_key):
+    """Return the active account behind a live, verified device key, or None."""
     device = (
         CommunityChatDevice.objects.select_related("user")
         .filter(
@@ -37,7 +37,13 @@ def device_chat_role(public_key):
         )
         .first()
     )
-    return chat_role(device.user) if device else "member"
+    return device.user if device else None
+
+
+def device_chat_role(public_key):
+    """Resolve authority only through a live, verified device/account binding."""
+    user = verified_device_user(public_key)
+    return chat_role(user) if user else "member"
 
 
 def device_protection_role(public_key):

@@ -28,6 +28,7 @@ from corsheaders.defaults import default_headers
 import dj_database_url
 from django.core.exceptions import ImproperlyConfigured
 from django.db.backends.signals import connection_created
+from mlai.database_topology import validate_external
 load_dotenv()
 
 # Roll out the private Progress dashboard independently of existing updates.
@@ -238,6 +239,13 @@ APPEND_SLASH = False
 
 # Application definition
 
+# Schema-bearing training is opt-in at process startup, not a runtime UI toggle.
+# Until its specifically approved migrations exist, disabled deployments must not
+# register an unmigrated app that Django would sync before canonical core tables.
+COMMUNITY_CHAT_TRAINING_ENABLED = _env_is_true(
+    "COMMUNITY_CHAT_TRAINING_ENABLED", False
+)
+
 INSTALLED_APPS = [
     'corsheaders',
     'django.contrib.admin',
@@ -273,8 +281,14 @@ INSTALLED_APPS = [
     "crm",
     "system_email",
 ]
+if COMMUNITY_CHAT_TRAINING_ENABLED:
+    INSTALLED_APPS.append("training.apps.TrainingConfig")
+
+
+CONTENT_FACTORY_READ_ONLY = _env_is_true("CONTENT_FACTORY_READ_ONLY", False)
 
 MIDDLEWARE = [
+    "content_factory.service_capability_middleware.ContentServiceCapabilityMiddleware",
     'django.middleware.security.SecurityMiddleware',
     'core.middleware.DesktopAuthCorsMiddleware',
     'corsheaders.middleware.CorsMiddleware',
@@ -383,6 +397,15 @@ WATT_THE_HACK_MAX_JUDGING_RUNS = int(os.getenv('WATT_THE_HACK_MAX_JUDGING_RUNS',
 
 
 database_url = os.getenv('DATABASE_URL')
+database_mode = os.getenv('MLAI_DATABASE_MODE', 'local')
+if database_mode not in {'local', 'external'}:
+    raise ImproperlyConfigured('Unknown MLAI_DATABASE_MODE')
+managed_database = database_mode == 'external'
+if managed_database:
+    try:
+        validate_external(os.environ)
+    except ValueError as exc:
+        raise ImproperlyConfigured(str(exc)) from None
 is_sqlite_database = (database_url or '').startswith('sqlite:')
 database_conn_max_age = 0 if is_sqlite_database else 600
 SQLITE_TIMEOUT_SECONDS = int(os.getenv('SQLITE_TIMEOUT_SECONDS', '30'))
@@ -394,7 +417,8 @@ SQLITE_LOCK_RETRY_AFTER_SECONDS = int(os.getenv('SQLITE_LOCK_RETRY_AFTER_SECONDS
 default_config = dj_database_url.config(
     default=os.environ.get('DATABASE_URL'),
     conn_max_age=database_conn_max_age,
-    ssl_require=os.getenv('DATABASE_SSL_REQUIRE', 'False') == 'True'
+    # dj-database-url's shorthand overwrites sslmode with 'require'.
+    ssl_require=not managed_database and os.getenv('DATABASE_SSL_REQUIRE', 'False') == 'True'
 )
 
 if default_config.get('ENGINE') == 'django.db.backends.sqlite3':
@@ -475,6 +499,12 @@ CACHES = _build_cache_settings(
     redis_available=_REDIS_CACHE_AVAILABLE,
     is_production=IS_PRODUCTION_ENV,
 )
+# Broker availability is ephemeral. Bound this lookup independently from other
+# Redis workloads so an outage cannot stall an owner's Apps & agents screen.
+CACHES["dot_link"] = {**CACHES["default"], "KEY_PREFIX": "mlai_dot_link"}
+if CACHES["dot_link"]["BACKEND"].endswith(".RedisCache"):
+    CACHES["dot_link"]["OPTIONS"] = {"socket_connect_timeout": 1, "socket_timeout": 1, "retry_on_timeout": False}
+
 
 
 def _configure_sqlite_connection(sender, connection, **kwargs):
@@ -553,6 +583,7 @@ REST_FRAMEWORK = {
         'community_chat_slack_read_receipt': os.getenv('COMMUNITY_CHAT_SLACK_READ_RECEIPT_RATE', '60/minute'),
         'community_chat_slack_directory': os.getenv('COMMUNITY_CHAT_SLACK_DIRECTORY_RATE', '120/minute'),
         'community_chat_home': os.getenv('COMMUNITY_CHAT_HOME_RATE', '60/minute'),
+        "mlai_arcade_verification": "6/hour",
         'community_chat_crm': os.getenv('COMMUNITY_CHAT_CRM_RATE', '240/minute'),
         'community_chat_mentoring': os.getenv('COMMUNITY_CHAT_MENTORING_RATE', '60/minute'),
         'community_chat_mentoring_write': os.getenv('COMMUNITY_CHAT_MENTORING_WRITE_RATE', '20/minute'),
@@ -576,6 +607,7 @@ REST_FRAMEWORK = {
         'token_usage_leaderboard': os.getenv('TOKEN_USAGE_LEADERBOARD_RATE', '60/minute'),
         'token_usage_insights': os.getenv('TOKEN_USAGE_INSIGHTS_RATE', '120/minute'),
         'community_chat_home': os.getenv('COMMUNITY_CHAT_HOME_RATE', '60/minute'),
+        "mlai_arcade_verification": "6/hour",
         'community_chat_crm': os.getenv('COMMUNITY_CHAT_CRM_RATE', '240/minute'),
         'community_chat_admin': os.getenv('COMMUNITY_CHAT_ADMIN_RATE', '120/minute'),
         'community_chat_slack_delete': os.getenv(
@@ -593,8 +625,21 @@ REST_FRAMEWORK = {
 # only the public relay/client URLs are returned to browsers.
 COMMUNITY_CHAT_RELAY_URL = os.getenv('COMMUNITY_CHAT_RELAY_URL', 'wss://chat.mlai.au')
 COMMUNITY_CHAT_ROLE_SERVICE_TOKEN = os.getenv('COMMUNITY_CHAT_ROLE_SERVICE_TOKEN', '')
+# Native MLAI Chat boost posts: the relay asks the backend to charge each
+# top-level post in the boost room before storing it (roo/native_boost.py).
+# The service token is debit-capable and must differ from the role token.
+COMMUNITY_CHAT_BOOST_SERVICE_TOKEN = os.getenv('COMMUNITY_CHAT_BOOST_SERVICE_TOKEN', '')
+COMMUNITY_CHAT_NATIVE_BOOST_ADMISSIONS_ENABLED = _env_is_true('COMMUNITY_CHAT_NATIVE_BOOST_ADMISSIONS_ENABLED', False)
+COMMUNITY_CHAT_BOOST_CHANNEL_ID = os.getenv('COMMUNITY_CHAT_BOOST_CHANNEL_ID', '1d9af6d1-0b19-5bc1-9246-c85110cf5c8d')
 # Volunteer is a separate, read-first rollout. No UI preference enables awards.
 COMMUNITY_CHAT_VOLUNTEER_ENABLED = _env_is_true('COMMUNITY_CHAT_VOLUNTEER_ENABLED', True)
+MLAI_ARCADE_SPONSOR_VERIFICATION_ENABLED = _env_is_true("MLAI_ARCADE_SPONSOR_VERIFICATION_ENABLED", False)
+MLAI_ARCADE_WELCOME_TRACKING_ENABLED = _env_is_true("MLAI_ARCADE_WELCOME_TRACKING_ENABLED", False)
+MLAI_ARCADE_WELCOME_SHADOW = _env_is_true("MLAI_ARCADE_WELCOME_SHADOW", False)
+MLAI_ARCADE_WELCOME_PERCENT = min(100, max(0, int(os.getenv("MLAI_ARCADE_WELCOME_PERCENT", "0"))))
+COMMUNITY_CHAT_TRAINING_COMMUNITY = os.getenv('COMMUNITY_CHAT_TRAINING_COMMUNITY', '')
+TRAINING_PROGRAMME_POLICIES = {'volunteer_v1': 'community_chat.volunteer.training.policy.VolunteerPolicy'}
+COMMUNITY_CHAT_VOLUNTEER_TRAINING_ENABLED = _env_is_true('COMMUNITY_CHAT_VOLUNTEER_TRAINING_ENABLED', False)
 COMMUNITY_CHAT_VOLUNTEER_RECOGNITION_ENABLED = _env_is_true('COMMUNITY_CHAT_VOLUNTEER_RECOGNITION_ENABLED', False)
 COMMUNITY_CHAT_VOLUNTEER_AWARDS_ENABLED = _env_is_true('COMMUNITY_CHAT_VOLUNTEER_AWARDS_ENABLED', False)
 COMMUNITY_CHAT_VOLUNTEER_ADVICE_REWARDS_ENABLED = _env_is_true('COMMUNITY_CHAT_VOLUNTEER_ADVICE_REWARDS_ENABLED', False)
@@ -604,7 +649,6 @@ COMMUNITY_CHAT_VOLUNTEER_INTRO_ACTIVE_FROM = os.getenv('COMMUNITY_CHAT_VOLUNTEER
 COMMUNITY_CHAT_INTRO_WELCOME_ENABLED = _env_is_true('COMMUNITY_CHAT_INTRO_WELCOME_ENABLED', True)
 COMMUNITY_CHAT_VOLUNTEER_BOOST_REWARDS_ENABLED = _env_is_true('COMMUNITY_CHAT_VOLUNTEER_BOOST_REWARDS_ENABLED', False)
 COMMUNITY_CHAT_VOLUNTEER_BOOST_ACTIVE_FROM = os.getenv('COMMUNITY_CHAT_VOLUNTEER_BOOST_ACTIVE_FROM', '')
-COMMUNITY_CHAT_VOLUNTEER_BONUSES_ENABLED = _env_is_true('COMMUNITY_CHAT_VOLUNTEER_BONUSES_ENABLED', False)
 COMMUNITY_CHAT_VOLUNTEER_ATTENDANCE_ENABLED = _env_is_true('COMMUNITY_CHAT_VOLUNTEER_ATTENDANCE_ENABLED', False)
 # One record per contribution: labelled wallet credits, opening entries and a
 # stored level (volunteer build step 2). Off until the back-fill is ready.
@@ -613,14 +657,65 @@ COMMUNITY_CHAT_VOLUNTEER_PROFILE_CONTRIBUTIONS_ENABLED = _env_is_true(
     'COMMUNITY_CHAT_VOLUNTEER_PROFILE_CONTRIBUTIONS_ENABLED', True
 )
 COMMUNITY_CHAT_VOLUNTEER_COMMUNITY = os.getenv('COMMUNITY_CHAT_VOLUNTEER_COMMUNITY', '')
+# Level and badge gates (v6 ladder only). GATES serves the member's "what's
+# unlocked" card; GATES_PREVIEW also lists perks no code enforces yet, for
+# staging QA; RELAY_PROGRESS lets the trusted relay ask for level and badges.
+COMMUNITY_CHAT_VOLUNTEER_GATES_ENABLED = _env_is_true('COMMUNITY_CHAT_VOLUNTEER_GATES_ENABLED', False)
+COMMUNITY_CHAT_VOLUNTEER_GATES_PREVIEW_ENABLED = _env_is_true('COMMUNITY_CHAT_VOLUNTEER_GATES_PREVIEW_ENABLED', False)
+COMMUNITY_CHAT_VOLUNTEER_RELAY_PROGRESS_ENABLED = _env_is_true('COMMUNITY_CHAT_VOLUNTEER_RELAY_PROGRESS_ENABLED', False)
 COMMUNITY_CHAT_MEMBER_PROGRESS_LOCATION_ACCOUNT_IDS = {
     value.strip()
     for value in os.getenv('COMMUNITY_CHAT_MEMBER_PROGRESS_LOCATION_ACCOUNT_IDS', '').split(',')
     if value.strip().isdecimal()
 }
+# Badge engine (community_chat/volunteer/badges). Every switch is off by default.
+# DAILY runs the daily job and digest; AUTO_GRANT writes grants (off means the
+# "would have awarded" shadow mode); APPROVAL_GRANTS links badges to approvals.
+COMMUNITY_CHAT_BADGES_DAILY_ENABLED = _env_is_true('COMMUNITY_CHAT_BADGES_DAILY_ENABLED', False)
+COMMUNITY_CHAT_BADGES_AUTO_GRANT_ENABLED = _env_is_true('COMMUNITY_CHAT_BADGES_AUTO_GRANT_ENABLED', False)
+COMMUNITY_CHAT_BADGES_APPROVAL_GRANTS_ENABLED = _env_is_true('COMMUNITY_CHAT_BADGES_APPROVAL_GRANTS_ENABLED', False)
+# Auto+ capture (B10a): record a member-set photo time, hackathon team joins,
+# who confirmed a startup's details, and allow a signed-in Health Hack guess claim.
+COMMUNITY_CHAT_BADGES_AUTO_PLUS_ENABLED = _env_is_true('COMMUNITY_CHAT_BADGES_AUTO_PLUS_ENABLED', False)
+# Member badge endpoints (B11): unseen, acknowledge, visibility and Still to earn.
+COMMUNITY_CHAT_BADGES_MEMBER_API_ENABLED = _env_is_true('COMMUNITY_CHAT_BADGES_MEMBER_API_ENABLED', False)
+# Badge reveal: grants written from COMMUNITY_CHAT_BADGE_REVEAL_FROM (ISO time,
+# empty means never) arrive face down on the member's profile until they flip
+# them; earlier grants stay face up. POINTS pays the catalogue band in Roo on the
+# first flip (never counted toward level). Needs the member badge API on too.
+COMMUNITY_CHAT_BADGE_REVEAL_ENABLED = _env_is_true('COMMUNITY_CHAT_BADGE_REVEAL_ENABLED', False)
+COMMUNITY_CHAT_BADGE_REVEAL_POINTS_ENABLED = _env_is_true('COMMUNITY_CHAT_BADGE_REVEAL_POINTS_ENABLED', False)
+COMMUNITY_CHAT_BADGE_REVEAL_FROM = os.getenv('COMMUNITY_CHAT_BADGE_REVEAL_FROM', '')
+# Committee nominations for Confirm badges from Roo (B14).
+COMMUNITY_CHAT_BADGES_NOMINATIONS_ENABLED = _env_is_true('COMMUNITY_CHAT_BADGES_NOMINATIONS_ENABLED', False)
+# Signed Approve and Skip buttons in the daily badge report, decided through Roo (B13).
+# Off unless the secret (shared with Roo, at least 32 characters) is also set.
+COMMUNITY_CHAT_BADGES_SLACK_DECISIONS_ENABLED = _env_is_true('COMMUNITY_CHAT_BADGES_SLACK_DECISIONS_ENABLED', False)
+BADGE_ACTION_SIGNING_SECRET = os.getenv('BADGE_ACTION_SIGNING_SECRET', '')
+# Automatic event check-in capture, from this ISO date; the first-event Roo
+# reward is paid from the bridge only from ATTEND_REWARD_ACTIVE_FROM (empty: never).
+COMMUNITY_CHAT_VOLUNTEER_ATTENDANCE_AUTO_SYNC_ENABLED = _env_is_true(
+    'COMMUNITY_CHAT_VOLUNTEER_ATTENDANCE_AUTO_SYNC_ENABLED', False
+)
+COMMUNITY_CHAT_VOLUNTEER_ATTENDANCE_AUTO_SYNC_FROM = os.getenv('COMMUNITY_CHAT_VOLUNTEER_ATTENDANCE_AUTO_SYNC_FROM', '')
+COMMUNITY_CHAT_VOLUNTEER_ATTEND_REWARD_ACTIVE_FROM = os.getenv('COMMUNITY_CHAT_VOLUNTEER_ATTEND_REWARD_ACTIVE_FROM', '')
+# Account pks that always receive the daily badge report (the owner).
+BADGE_DIGEST_OWNER_ACCOUNT_IDS = {
+    value.strip()
+    for value in os.getenv('BADGE_DIGEST_OWNER_ACCOUNT_IDS', '').split(',')
+    if value.strip().isdecimal()
+}
+# Optional exact Slack digest roster. Non-admin recipients get an anonymous report.
+BADGE_DIGEST_RECIPIENT_ACCOUNT_IDS = os.getenv('BADGE_DIGEST_RECIPIENT_ACCOUNT_IDS', '')
 COMMUNITY_CHAT_VOLUNTEER_ACTIVE_FROM = os.getenv('COMMUNITY_CHAT_VOLUNTEER_ACTIVE_FROM', '')
 COMMUNITY_CHAT_VOLUNTEER_RECEIPT_TOKEN = os.getenv('COMMUNITY_CHAT_VOLUNTEER_RECEIPT_TOKEN', '')
 COMMUNITY_CHAT_VOLUNTEER_REVIEWER_ID = os.getenv('COMMUNITY_CHAT_VOLUNTEER_REVIEWER_ID') or None
+COMMUNITY_CHAT_BADGE_RELAY_CHANNELS = json.loads(os.getenv('COMMUNITY_CHAT_BADGE_RELAY_CHANNELS', '{}'))
+COMMUNITY_CHAT_BADGE_SLACK_ENABLED = _env_is_true('COMMUNITY_CHAT_BADGE_SLACK_ENABLED', False)
+COMMUNITY_CHAT_BADGE_SLACK_AUTO_JOIN = _env_is_true('COMMUNITY_CHAT_BADGE_SLACK_AUTO_JOIN', False)
+COMMUNITY_CHAT_BADGE_RELAY_TENANT = os.getenv('COMMUNITY_CHAT_BADGE_RELAY_TENANT', '').strip()
+COMMUNITY_CHAT_BADGE_RELAY_DISCOVERY_FROM = os.getenv('COMMUNITY_CHAT_BADGE_RELAY_DISCOVERY_FROM', '').strip()
+COMMUNITY_CHAT_BADGE_RELAY_PUBKEY = os.getenv('COMMUNITY_CHAT_BADGE_RELAY_PUBKEY', '').strip()
 COMMUNITY_CHAT_VOLUNTEER_CHANNELS = json.loads(os.getenv('COMMUNITY_CHAT_VOLUNTEER_CHANNELS', '{}'))
 COMMUNITY_CHAT_VOLUNTEER_LIKE_REACTIONS = json.loads(os.getenv('COMMUNITY_CHAT_VOLUNTEER_LIKE_REACTIONS', '[]'))
 # Handed to members in the reporter setup snippet. The tokenmaxer CLI appends
@@ -753,6 +848,9 @@ MEETING_ROOM_BOOKING_ENABLED = _env_is_true(
 )
 # Vibe Mentoring pilot. Off by default; see docs/mentoring.md.
 MENTOR_BOOKING_ENABLED = _env_is_true('MENTOR_BOOKING_ENABLED', False)
+MENTOR_INTRODUCTIONS_ENABLED = _env_is_true('MENTOR_INTRODUCTIONS_ENABLED', False)
+MENTOR_INTRO_OWNER_IDS = os.environ.get('MENTOR_INTRO_OWNER_IDS', '')
+MENTOR_INTRO_VIEWER_IDS = os.environ.get('MENTOR_INTRO_VIEWER_IDS', '')
 # Independent admission flag: existing request clients never charge implicitly.
 MENTOR_INSTANT_BOOKING_ENABLED = _env_is_true('MENTOR_INSTANT_BOOKING_ENABLED', False)
 # Mentoring admin emails mentor invites (system_email, Resend) instead of only
@@ -798,6 +896,7 @@ PASSWORD_RESET_DELIVERY_SECRET = os.getenv(
     SECRET_KEY,
 )
 
+HEALTH_HACK_BADGE_ELIGIBLE_FROM = os.getenv('HEALTH_HACK_BADGE_ELIGIBLE_FROM', '').strip()
 HEALTH_HACK_ACTIVE_CASE_ID = int(os.getenv('HEALTH_HACK_ACTIVE_CASE_ID', '1'))
 # Scoring truth is intentionally stored outside this public repository. The
 # configured file must use the ID,predicted_label,Usage contract validated by
@@ -1977,6 +2076,9 @@ GITHUB_OAUTH_REDIRECT_URI = os.environ.get(
 GITHUB_WEBHOOK_SECRET = os.environ.get("GITHUB_WEBHOOK_SECRET", "")
 
 # Points System Configuration
+# Shared with Roo; no default grant when the identity is not configured.
+POINTS_SUPER_ADMIN_SLACK_ID = os.getenv('POINTS_SUPER_ADMIN_SLACK_ID', '')
+POINTS_SUPER_ADMIN_SLACK_TEAM_ID = os.getenv('POINTS_SUPER_ADMIN_SLACK_TEAM_ID', '')
 POINTS_BOOTSTRAP_ADMIN_SLACK_IDS = [s.strip() for s in os.getenv('POINTS_BOOTSTRAP_ADMIN_SLACK_IDS', '').split(',') if s.strip()]
 DEFAULT_COWORKING_CAPACITY = int(os.getenv('DEFAULT_COWORKING_CAPACITY', '24'))
 # Standard coworking cost. The active 'COWORKING_DAY' RewardsCatalog row takes
@@ -2468,6 +2570,16 @@ CRM_LUMA_WHATSAPP_QUESTION_LABELS = [
 # Contacts API for Chat owners and admins (/api/v1/community-chat/crm/).
 # Off by default; the API answers 404 crm_disabled until an operator enables it.
 COMMUNITY_CHAT_CRM_ENABLED = _env_is_true('COMMUNITY_CHAT_CRM_ENABLED', False)
+STUDIO_SALES_ENABLED = _env_is_true('STUDIO_SALES_ENABLED', False)
+STUDIO_SALES_STAFF_IDS = tuple(
+    int(value) for item in os.getenv('STUDIO_SALES_STAFF_IDS', '').split(',')
+    if (value := item.strip()).isascii() and value.isdecimal()
+)
+STUDIO_SALES_SENDING_ENABLED = _env_is_true('STUDIO_SALES_SENDING_ENABLED', False)
+STUDIO_SALES_FROM_EMAIL = os.getenv('STUDIO_SALES_FROM_EMAIL', '').strip()
+STUDIO_SALES_REPLY_TO = os.getenv('STUDIO_SALES_REPLY_TO', '').strip()
+STUDIO_SALES_RESEND_API_KEY = os.getenv('STUDIO_SALES_RESEND_API_KEY', '').strip()
+
 CRM_SEGMENT_BUILDER_V2_ENABLED = _env_is_true('CRM_SEGMENT_BUILDER_V2_ENABLED', True)
 # Email blasts go through a self-hosted listmonk (v6.2) reached on the
 # mlai-shared network, e.g. LISTMONK_BASE_URL=http://listmonk:9000, as a
@@ -2520,6 +2632,9 @@ HUMANITIX_API_BASE_URL = os.environ.get(
 
 # Public identity of the deployed MLAI Chat Roo assistant (not a signing key).
 COMMUNITY_CHAT_ROO_PUBLIC_KEY = os.getenv("COMMUNITY_CHAT_ROO_PUBLIC_KEY", "")
+# Published relay identity of the Roo Points channel worker. This is a mention
+# alias for Public Roo, not the identity of a native general-purpose assistant.
+COMMUNITY_CHAT_ROO_POINTS_PUBLIC_KEY = os.getenv("COMMUNITY_CHAT_ROO_POINTS_PUBLIC_KEY")
 # Public disclosures must name the providers actually used by the deployed Roo.
 # Empty configuration disables consent grants; never substitute guessed names.
 COMMUNITY_CHAT_AI_DISCLOSURE_VERSION = os.getenv("COMMUNITY_CHAT_AI_DISCLOSURE_VERSION", "")
@@ -2603,6 +2718,14 @@ AGENT_RUNTIME_NATIVE_SERVICE_PRIVATE_KEY = os.getenv("AGENT_RUNTIME_NATIVE_SERVI
 AGENT_RUNTIME_NATIVE_REGISTRY_KEY = os.getenv("AGENT_RUNTIME_NATIVE_REGISTRY_KEY", "")
 AGENT_RUNTIME_NATIVE_PERSONAL_LIMIT = int(os.getenv("AGENT_RUNTIME_NATIVE_PERSONAL_LIMIT", "1"))
 AGENT_RUNTIME_DOT_SETUP_URL = os.getenv("AGENT_RUNTIME_DOT_SETUP_URL", "")
+AGENT_RUNTIME_DOT_MATRIX_ORIGIN = os.getenv("AGENT_RUNTIME_DOT_MATRIX_ORIGIN", "")
+AGENT_RUNTIME_DOT_MATRIX_BINDINGS_FILE = os.getenv("AGENT_RUNTIME_DOT_MATRIX_BINDINGS_FILE", "")
+AGENT_RUNTIME_DOT_LINK_INSTALLATIONS = frozenset(filter(None, (
+    item.strip() for item in os.getenv("AGENT_RUNTIME_DOT_LINK_INSTALLATIONS", "").split(",")
+)))
+AGENT_RUNTIME_DOT_LINK_BROKER_URL = os.getenv("AGENT_RUNTIME_DOT_LINK_BROKER_URL", "")
+AGENT_RUNTIME_DOT_LINK_SERVICE_KEY = os.getenv("AGENT_RUNTIME_DOT_LINK_SERVICE_KEY", "")
+AGENT_RUNTIME_DOT_MATRIX_CA_FILE = os.getenv("AGENT_RUNTIME_DOT_MATRIX_CA_FILE", "")
 
 # Future Maek rollout controls: defaults preserve the current pilot.
 def _native_bounded_int(name, default, low, high):
@@ -2703,6 +2826,7 @@ ARTICLES_ARTICLE_RECOVERY_ENABLED = _env_is_true("ARTICLES_ARTICLE_RECOVERY_ENAB
 CONTENT_FACTORY_ARTICLE_DELIVERY_V1_APPLY_ENABLED = _env_is_true("CONTENT_FACTORY_ARTICLE_DELIVERY_V1_APPLY_ENABLED", False)
 
 ARTICLES_HOSTED_VERIFICATION_ENABLED = _env_is_true("ARTICLES_HOSTED_VERIFICATION_ENABLED", False)
+ARTICLES_HOSTED_VERIFIER_MEMORY_LARGE_ENABLED = _env_is_true("ARTICLES_HOSTED_VERIFIER_MEMORY_LARGE_ENABLED", False)
 ARTICLES_HOSTED_ENVIRONMENT_RECOVERY_ENABLED = _env_is_true("ARTICLES_HOSTED_ENVIRONMENT_RECOVERY_ENABLED", False)
 
 # C3 post-merge native hosted proof must be available before this default changes.
@@ -2776,6 +2900,8 @@ ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE = _env_is_true(
 ARTICLES_PORTABLE_START_ALL_COHORTS_ENABLED = _env_is_true("ARTICLES_PORTABLE_START_ALL_COHORTS_ENABLED", False)
 ARTICLES_COPY_READY_BEFORE_VERIFICATION_ENABLED = _env_is_true("ARTICLES_COPY_READY_BEFORE_VERIFICATION_ENABLED", False)
 ARTICLES_DRAFT_READY_NOTIFICATIONS_ENABLED = _env_is_true("ARTICLES_DRAFT_READY_NOTIFICATIONS_ENABLED", False)
+# Pulse: Chat DM + email when a monthly update draft is ready or needs the founder.
+PULSE_RUN_NOTIFICATIONS_ENABLED = _env_is_true("PULSE_RUN_NOTIFICATIONS_ENABLED", False)
 ARTICLES_COPY_WITHOUT_PREVIEW_ENABLED = _env_is_true("ARTICLES_COPY_WITHOUT_PREVIEW_ENABLED", False)
 ARTICLES_DRAFT_TOOLS_ENABLED = _env_is_true("ARTICLES_DRAFT_TOOLS_ENABLED", False)
 ARTICLES_LIVE_URL_VERIFICATION_ENABLED = _env_is_true("ARTICLES_LIVE_URL_VERIFICATION_ENABLED", False)
@@ -2831,6 +2957,10 @@ ARTICLES_SOURCE_SYNC_ENABLED = _env_is_true("ARTICLES_SOURCE_SYNC_ENABLED", Fals
 # of organisation ids is an operator override on top of that marker, for the
 # host's .env only (never a deploy variable): comma-separated ids, e.g. "63".
 FOUNDER_TEST_ORGANIZATION_IDS = os.getenv("FOUNDER_TEST_ORGANIZATION_IDS", "").strip()
+STARTUP_PORTFOLIO_TEST_COMPANY_IDS = os.getenv("STARTUP_PORTFOLIO_TEST_COMPANY_IDS", "")
+STARTUP_PORTFOLIO_REVIEW_ORGANIZATION_IDS = os.getenv("STARTUP_PORTFOLIO_REVIEW_ORGANIZATION_IDS", "")
+STARTUP_PORTFOLIO_SNAPSHOTS_ENABLED = _env_is_true("STARTUP_PORTFOLIO_SNAPSHOTS_ENABLED", False)
+STARTUP_PORTFOLIO_REMINDERS_ENABLED = _env_is_true("STARTUP_PORTFOLIO_REMINDERS_ENABLED", False)
 # Plan F9, decision D12: the daily founder-health report and its SLO lines.
 # Staged rollout, default off. Off, the scheduler posts nothing; the read-only
 # ``manage.py founder_health_report`` and the staff console view still work.
@@ -2849,6 +2979,11 @@ ARTICLES_SOURCE_SYNC_DAILY_SCAN_CAP = max(0, int(os.getenv("ARTICLES_SOURCE_SYNC
 # as published and never consumes the free article. Pairs with Content
 # Factory's CONTENT_FACTORY_SETUP_LADDER.
 ARTICLES_SETUP_LADDER_ENABLED = _env_is_true("ARTICLES_SETUP_LADDER_ENABLED", False)
+ARTICLES_MODEL_LED_READY_ENABLED = _env_is_true("ARTICLES_MODEL_LED_READY_ENABLED", False)
+ARTICLES_TTHUYNH_SETUP_PUBLISH_ENABLED = _env_is_true("ARTICLES_TTHUYNH_SETUP_PUBLISH_ENABLED", False)
+ARTICLES_TTHUYNH_FIXTURE_NESTED_REVIEW_ENABLED = _env_is_true("ARTICLES_TTHUYNH_FIXTURE_NESTED_REVIEW_ENABLED", False)
+ARTICLES_SETUP_VISUAL_PREVIEW_REQUIRED = _env_is_true("ARTICLES_SETUP_VISUAL_PREVIEW_REQUIRED", False)
+ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS = os.environ.get("ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS", "")
 # Plan E1: the website preflight (POST founder-tools/website-preflight/) says
 # before a startup exists whether its address resolves, what kind of host it
 # is, what it will be called and whether the founder already added it; the
@@ -2872,6 +3007,17 @@ ARTICLES_REPO_HEALTH_ENABLED = _env_is_true("ARTICLES_REPO_HEALTH_ENABLED", Fals
 # Opening a fix pull request on the founder's repo (lockfile or patch bump). Held
 # off until the owner approves a write to founder repositories.
 ARTICLES_REPO_HEALTH_FIX_PR_ENABLED = _env_is_true("ARTICLES_REPO_HEALTH_FIX_PR_ENABLED", False)
+
+# Website readiness record (content_factory.website_readiness). Shadow writes
+# the stored record and its check events beside today's computed answer and
+# never changes behaviour; reads, recheck rules and the setup pin apply only
+# to ARTICLES_READINESS_DOMAINS; nightly compare is report-only.
+ARTICLES_READINESS_SHADOW_ENABLED = _env_is_true("ARTICLES_READINESS_SHADOW_ENABLED", True)
+ARTICLES_READINESS_READS_ENABLED = _env_is_true("ARTICLES_READINESS_READS_ENABLED", False)
+ARTICLES_READINESS_RECHECK_RULES_ENABLED = _env_is_true("ARTICLES_READINESS_RECHECK_RULES_ENABLED", False)
+ARTICLES_READINESS_PIN_ENABLED = _env_is_true("ARTICLES_READINESS_PIN_ENABLED", False)
+ARTICLES_READINESS_NIGHTLY_COMPARE_ENABLED = _env_is_true("ARTICLES_READINESS_NIGHTLY_COMPARE_ENABLED", True)
+ARTICLES_READINESS_DOMAINS = os.getenv("ARTICLES_READINESS_DOMAINS", "talathrive.com,la-vie.com.au,mlai.au")
 
 # P2 founder journey ("self-healing"). Every switch defaults off, so a deploy
 # alone changes nothing. New behaviour applies only to the P2 cohort
@@ -3010,3 +3156,10 @@ globals().update(production_entry_settings({
 # Each entry explicitly binds a provider installation to a Chat community.
 MANAGED_CHANNEL_SOURCES = json.loads(os.environ.get("MANAGED_CHANNEL_SOURCES", "{}"))
 MANAGED_CHANNEL_SLACK_SECTIONS = json.loads(os.environ.get("MANAGED_CHANNEL_SLACK_SECTIONS", "{}"))
+
+# Private participant offer copy/codes/links: supplied only to the backend runtime.
+# Never set this in source, image build args, frontend VITE_* vars, or public previews.
+KINDNESS_CREDITS_JSON = os.environ.get("KINDNESS_CREDITS_JSON", "")
+# The same content as URL-safe base64, which is how deploys carry it: raw JSON isn't safe
+# in a Docker Compose .env file ($ and " #" are interpreted). Used when the raw value is empty.
+KINDNESS_CREDITS_ENCODED = os.environ.get("KINDNESS_CREDITS_ENCODED", "")

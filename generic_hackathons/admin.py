@@ -1,10 +1,15 @@
 import os
+import re
+from uuid import uuid4
 
 import requests
+from django import forms
 from django.contrib import admin, messages
 
 from .models import (
     GenericHackathonAnnouncement,
+    GenericHackathonParticipant,
+    GenericHackathonPitchRoom,
     GenericHackathonResource,
     GenericHackathonSubmission,
     GenericHackathonTeam,
@@ -24,9 +29,10 @@ _EVAL_PROVISION_TIMEOUT_S = 20
 
 @admin.register(GenericHackathonTeam)
 class GenericHackathonTeamAdmin(admin.ModelAdmin):
-    list_display = ('team_name', 'team_id', 'hackathon', 'created_at', 'has_eval_token')
+    list_display = ('team_name', 'join_code', 'pitch_room', 'pitch_at', 'pitch_order', 'hackathon', 'created_at', 'has_eval_token')
     list_filter = ('hackathon',)
-    search_fields = ('team_name',)
+    search_fields = ('team_name', 'join_code')
+    readonly_fields = ('join_code',)
     filter_horizontal = ('members',)
     actions = ['approve_teams_for_eval']
 
@@ -156,6 +162,21 @@ class GenericHackathonTeamAdmin(admin.ModelAdmin):
             self.message_user(request, "Teams: " + ", ".join(parts) + ".", level=level)
 
 
+@admin.register(GenericHackathonPitchRoom)
+class GenericHackathonPitchRoomAdmin(admin.ModelAdmin):
+    list_display = ('name', 'hackathon', 'location', 'order', 'url')
+    list_editable = ('order',)
+    list_filter = ('hackathon', 'location')
+
+
+@admin.register(GenericHackathonParticipant)
+class GenericHackathonParticipantAdmin(admin.ModelAdmin):
+    list_display = ('user', 'hackathon', 'location', 'updated_at')
+    list_filter = ('hackathon', 'location')
+    search_fields = ('user__email', 'user__first_name', 'user__last_name')
+    raw_id_fields = ('user',)
+
+
 @admin.register(GenericHackathonSubmission)
 class GenericHackathonSubmissionAdmin(admin.ModelAdmin):
     list_display = ('title', 'team', 'hackathon', 'user', 'created_at')
@@ -170,11 +191,65 @@ class GenericHackathonAnnouncementAdmin(admin.ModelAdmin):
     search_fields = ('title', 'body')
 
 
+MAX_RESOURCE_PDF_BYTES = 25 * 1024 * 1024
+
+
+class GenericHackathonResourceAdminForm(forms.ModelForm):
+    pdf = forms.FileField(
+        required=False,
+        help_text=(
+            "Optional PDF (25MB max). It is stored privately and its link replaces the URL above. "
+            "Participants only receive the link once the release time has passed."
+        ),
+    )
+
+    class Meta:
+        model = GenericHackathonResource
+        fields = '__all__'
+
+    def clean_pdf(self):
+        pdf = self.cleaned_data.get('pdf')
+        if not pdf:
+            return pdf
+        if pdf.size > MAX_RESOURCE_PDF_BYTES:
+            raise forms.ValidationError("The PDF must be 25MB or smaller.")
+        head = pdf.read(5)
+        pdf.seek(0)
+        if head != b'%PDF-':
+            raise forms.ValidationError("That file is not a PDF.")
+        return pdf
+
+
+def _upload_resource_pdf(pdf, hackathon_slug):
+    from core.firebase_utils import upload_file_to_storage
+
+    stem = os.path.splitext(os.path.basename(pdf.name or 'brief'))[0]
+    safe_stem = re.sub(r'[^A-Za-z0-9]+', '-', stem).strip('-').lower()[:60] or 'brief'
+    destination = f"generic-hackathons/{hackathon_slug}/resources/{uuid4().hex}/{safe_stem}.pdf"
+    return upload_file_to_storage(pdf, destination, content_type='application/pdf')
+
+
+@admin.action(description="Release selected now")
+def release_selected_now(modeladmin, request, queryset):
+    from .views import release_resources_now
+
+    released = release_resources_now(queryset)
+    modeladmin.message_user(request, f"Released {released} sealed item(s).", messages.SUCCESS)
+
+
 @admin.register(GenericHackathonResource)
 class GenericHackathonResourceAdmin(admin.ModelAdmin):
-    list_display = ('title', 'hackathon', 'category', 'order')
+    form = GenericHackathonResourceAdminForm
+    list_display = ('title', 'hackathon', 'category', 'release_at', 'order')
     list_filter = ('hackathon', 'category')
     search_fields = ('title', 'summary', 'body')
+    actions = [release_selected_now]
+
+    def save_model(self, request, obj, form, change):
+        pdf = form.cleaned_data.get('pdf')
+        if pdf:
+            obj.url = _upload_resource_pdf(pdf, obj.hackathon.slug)
+        super().save_model(request, obj, form, change)
 
 
 @admin.register(WattTheHackSettings)

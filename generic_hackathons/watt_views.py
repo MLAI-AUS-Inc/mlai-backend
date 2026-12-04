@@ -67,7 +67,9 @@ def _class_id():
 
 
 def _household_id(team):
-    return _firebase_segment(team.code or f"TEAM{team.pk}", f"TEAM{team.pk}")
+    # Firebase households are keyed TEAM<n>, independent of the random join code.
+    sequential = f"TEAM{team.team_id}" if team.team_id is not None else None
+    return _firebase_segment(sequential or f"TEAM{team.pk}", f"TEAM{team.pk}")
 
 
 def _team_size_gate(team):

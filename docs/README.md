@@ -72,15 +72,20 @@ subsystem-specific contracts and runbooks.
 
 ## Community chat APIs
 
+- [Admin startup portfolio](p3-founder-funnel-and-returns.md#admin-startup-portfolio) — access, reports, follow-up, and reminders
+
 - [Dependency signals and polling callers](community-chat-dependency-signals.md) — source-level G3 tracing for preview, Slack storage and cursor callback waits
 
 - [MLAI remote MCP](mlai-mcp.md) — unified Pulse, Articles and explicit-channel Community capabilities with legacy audience isolation
 
 - [Personal Dot on MLAI MCP](mlai-mcp-native-dot.md) — fresh installation-bound consent, mention events and native replies on the existing connection
 
+- [Native Dot sign-in pilot](native-dot-link.md) — owner handoff, broker capability and private-room verification
 - [Personal Maek and Maek · community](mlai-community-agent.md) — separate guest identity, tool-free inference and opt-in rollout
 
 - [Valley remote MCP](valley-mcp.md) — client installation, scoped OAuth consent, private narrative handoff and rollout
+
+- [Member platform authority and reconciliation](member-platform-authority.md) — field/capability ownership, opt-in-only projection, independent CRM and account-ban workers
 
 - [Private member onboarding](community-chat-onboarding.md) — email signup,
   adults-only admission, private preferences and committee review
@@ -102,6 +107,8 @@ subsystem-specific contracts and runbooks.
 - [`community-chat-roo-dm.md`](community-chat-roo-dm.md) — owner-scoped Slack Roo chat
 - [`community-chat-coworking.md`](community-chat-coworking.md) — signed booking handoff to Public Roo
 - [Roo avatar account contract](community-chat-roo-avatar.md) — persistent outfits, fur colour and current verified rank unlocks
+- [Shared training programmes](training.md) — scoped courses, assessments, progress and certificates; default-off schema/pilot boundaries
+- [Volunteer training adapter](volunteer-training.md) — Volunteer policy, availability, roster and restricted event briefing authority
 - [`volunteer-api.md`](volunteer-api.md) — gated member journey, recognition and Roo contracts
 
 - [Startup settings profile contract](startup-settings-profile-contract.md) — sparse profile saves, reviewed research, logo branding and scoped Chat facade
@@ -131,6 +138,10 @@ state when using those operational documents.
 - [Server inbox account bindings](mlai-chat-inbox-accounts.md) — opaque HMAC grouping, verification, revocation and dry-run backfill
 - [Server inbox rollout](mlai-chat-inbox-rollout.md) — default-off flag order, controlled Slack acceptance, account erasure and rollback
 - [`mlai-chat-release-runbook.md`](mlai-chat-release-runbook.md)
+
+## Studio sales
+
+- [Studio sales CRM API and email worker](crm.md#studio-sales-crm)
 
 ## Organisational memory
 
@@ -164,12 +175,12 @@ rollout sequence.
 
 - [`roo-points-gst.md`](roo-points-gst.md) — inclusive GST checkout, payment evidence and release configuration
 
+- [Points Admin management](roo-points-admin-management.md) — environment-specific Slack authority and workspace checks
 - [Roo rate-card reads](roo-rate-card.md) — authentication, active rates, and empty/error responses
 - [`meeting-room-booking.md`](meeting-room-booking.md)
-- [`coworking-booking.md`](coworking-booking.md)
-- [`office-manager.md`](office-manager.md) includes the backend-first rollout,
-  scheduler health chain, rollback/drain procedure, and the mandatory
-  read-only audit for historical Roo migration identities `0029`–`0036`.
+- [`coworking-booking.md`](coworking-booking.md) — booking, cancellation, and
+  the read-only `audit_roo_migrations` check for historical Roo migration
+  identities and paid booking provenance
 - [`roo-linear-channel-issues.md`](roo-linear-channel-issues.md)
 - [`slack-founder-actor-migration-recovery.md`](slack-founder-actor-migration-recovery.md)
 
@@ -216,3 +227,5 @@ identified as current by a maintained architecture document.
 - [Website connection lifecycle and repository consent](website-connections.md) — schema, API, revocation, reviewed cleanup, and local verification.
 
 - [Managed Chat channels](managed-channel-sections.md) covers scoped Linear, Plane and Luma sync, durable room identity and optional Slack event conversations.
+
+- [Kindness participant credits](kindness-participant-credits.md) — team eligibility, private runtime content and release verification.

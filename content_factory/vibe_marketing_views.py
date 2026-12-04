@@ -22,7 +22,7 @@ import uuid
 import time
 from contextlib import contextmanager, nullcontext
 
-from .website_contract import CONNECTION_FIELDS, WebsiteAuthorityError, connection_contract
+from .website_contract import CONNECTION_FIELDS, SetupSourceScanRequired, WebsiteAuthorityError, connection_contract
 from .website_connection_codes import not_connected as _not_connected
 from .website_connections import (
     REPOSITORY_WORKFLOWS, authority_guard, bind_website, contract_for,
@@ -827,6 +827,7 @@ def _quoted_price_response(request, *, cost_points, require_quote=False):
 def _reserve_article_start_connection(context, payload, *, reserve_operation=True):
     """Bind the original snapshot; reserve its operation with the debit transaction."""
     if payload.get("delivery_mode") != "content_only":
+        website = None
         try:
             config = _get_config(context.organization)
             website = config.website_connection
@@ -848,6 +849,8 @@ def _reserve_article_start_connection(context, payload, *, reserve_operation=Tru
                 from .website_operations import reserve_workflow_operation
                 reserve_workflow_operation(website, workflow="article_generation", payload=payload)
         except WebsiteAuthorityError as exc:
+            from .website_readiness_rules import queue_after_delivery_failure
+            queue_after_delivery_failure(website, exc)
             return Response(exc.as_dict(), status=exc.status)
     return None
 
@@ -898,9 +901,39 @@ def _validate_article_start_reservation(context, payload, *, require_website=Fal
     # publishing proof can be recorded meanwhile without changing the website
     # generation, so recheck its stored authority before spending or dispatching.
     from .activation import durable_integration_evidence
-    if not durable_integration_evidence(config, website).get("verified"):
+    if (not durable_integration_evidence(config, website).get("verified")
+            and not _readiness_allows_draft_start(context.organization, website, payload)):
         raise WebsiteAuthorityError("website_publish_verification_required",
             "Verify the current articles integration before starting this article.")
+
+
+def _readiness_allows_draft_start(organization, website, payload):
+    """With ARTICLES_READINESS_READS_ENABLED for the organisation, a draft start stands on the stored record.
+
+    The start gate already answers ``canGenerateArticle`` from the record's
+    ``can_draft`` (ready, checking, fixing); this keeps the reservation re-check
+    in step for review drafts. A ``publish_code`` start keeps today's proof.
+    """
+    if payload.get("delivery_mode") == "publish_code":
+        return False
+    from .website_readiness import readiness_enabled, stored
+    if not readiness_enabled("reads", organization):
+        return False
+    row = stored(website)
+    return bool(row is not None and row.can_draft and row.verified_sha == website.verified_sha)
+
+
+def _queue_readiness_recheck_after_refusal(context, exc):
+    """An article start refused for its website proof queues one verify-only check (never raises)."""
+    if not isinstance(exc, WebsiteAuthorityError):
+        return
+    try:
+        website = getattr(_get_config(context.organization), "website_connection", None)
+        from .website_readiness_rules import queue_after_delivery_failure
+        queue_after_delivery_failure(website, exc)
+    except Exception:  # noqa: BLE001 - the refusal answer stands
+        logger.warning("website_readiness_refusal_recheck_failed organization=%s",
+                       getattr(context.organization, "pk", None), exc_info=True)
 
 
 class _FreeArticleUnavailable(Exception):
@@ -919,6 +952,8 @@ def _normalize_portable_article_payload(payload):
 def _charge_roo_points_for_article(request, *, context, payload: dict, goal_operation_id=None):
     # Only the internal goal dispatcher can supply this argument. HTTP/MCP body
     # fields cannot bypass the normal current-price and wallet checks.
+    from content_factory.service_capabilities import require_writable
+    require_writable()
     if goal_operation_id is not None:
         from .website_first_article_billing import generation_key
         try:
@@ -1080,6 +1115,9 @@ def _charge_roo_points_for_article(request, *, context, payload: dict, goal_oper
         )
 
     except (ArticleGenerationError, WebsiteAuthorityError) as exc:
+        # The reservation re-check refuses inside the rolled-back transaction;
+        # its verify-only check is queued here, after the rollback.
+        _queue_readiness_recheck_after_refusal(context, exc)
         return None, None, None, Response({"detail": str(exc), "code": getattr(exc, "code", "company_billing_founder_unavailable")}, status=409)
 
     return charged_user, charge_ledger, article_request, None
@@ -1093,6 +1131,8 @@ def _charge_roo_points_for_content_island_topic_generation(request, *, context, 
     of up to four topics is free for a startup that still has its free first
     article. Island research always keeps its price.
     """
+    from content_factory.service_capabilities import require_writable
+    require_writable()
     from . import first_article_entitlement as first_article
     domain = context.organization.domain
     cost_points = get_content_factory_research_cost_points(domain, payload.get("requested_topic_count", 4))
@@ -5662,7 +5702,7 @@ def _serialize_component_comment(comment):
     }
 
 
-def _component_feedback_from_run(run):
+def _component_feedback_from_run(run, *, review_snapshot=None):
     run_request = run.run_request if isinstance(run.run_request, dict) else {}
     result = run.result or {}
     source_run_id = (
@@ -5723,7 +5763,8 @@ def _component_feedback_from_run(run):
             "revisionRunId": latest_batch.get("revisionRunId") or run.run_id,
             "status": batch_status,
         }
-    from content_factory.article_review_feedback import inherited_feedback
+    from content_factory.article_review_feedback import inherited_feedback, setup_batch_state
+    latest_batch = setup_batch_state(run, latest_batch, snapshot=review_snapshot)
     inherited_comments = [record for _, record in inherited_feedback(run, comments)]
     return {
         "comments": [_serialize_component_comment(comment) for comment in comments] + inherited_comments,
@@ -7122,6 +7163,8 @@ def _mark_setup_pr_changes_checking(*, run, config):
 
 
 def _request_setup_pr_reverification(*, run, head_sha, context):
+    from content_factory.service_capabilities import require_writable
+    require_writable()
     remote = _content_factory_remote_config()
     if not remote["enabled"]:
         raise ValueError("Content Factory is not configured.")
@@ -7215,18 +7258,26 @@ def _setup_pr_changes_outcome(*, run, context, config, pull, pr_number, checks, 
     return {"outcome": "waiting", "detail": SETUP_PR_CHECKING_DETAIL, "checks": checks, "run": run}
 
 
-def _attempt_setup_publish_merge(*, run, context, automatic=False):
+def _attempt_setup_publish_merge(*, run, context, automatic=False, owner_publish=False, hosted_publish=None):
     from .p2_foundation import run_merge_policy, BACKEND_WORKER
-    if run_merge_policy(run) == BACKEND_WORKER:
+    from .website_nested_review import publication_enabled
+
+    config = _get_config(context.organization) if owner_publish else None
+    nested_publish = bool(config and publication_enabled(config.website_connection))
+    if run_merge_policy(run) == BACKEND_WORKER and not (nested_publish or hosted_publish):
         return {"outcome": "waiting", "detail": "Waiting for the publication worker.", "run": run, "checks": {}}
-    outcome = _attempt_setup_publish_merge_authorized(run=run, context=context, automatic=automatic)
+    owner_intent = {"owner_publish": True} if nested_publish or hosted_publish else {}
+    if hosted_publish:
+        owner_intent["hosted_publish"] = hosted_publish
+    outcome = _attempt_setup_publish_merge_authorized(run=run, context=context, automatic=automatic, **owner_intent)
     if outcome.get("outcome") == "merged":
         outcome["run"] = _maybe_verify_merged_setup_for_blocked_articles(run=outcome["run"], context=context)
     return outcome
 
 
 @guarded_backend_run_action("setup")
-def _attempt_setup_publish_merge_authorized(*, run, context, automatic=False):
+def _attempt_setup_publish_merge_authorized(*, run, context, automatic=False, owner_publish=False,
+                                          hosted_publish=None):
     """Merge the setup PR under current consent and an exact GitHub head fence.
 
     Protected pull requests remain available for review and an explicit retry.
@@ -7237,6 +7288,17 @@ def _attempt_setup_publish_merge_authorized(*, run, context, automatic=False):
     if run.workflow != "article_system_setup":
         return {"outcome": "error", "detail": "This action is only available for article system setup runs.", "checks": {}, "run": run}
     config = _get_config(context.organization)
+    from .website_nested_review import scope_for, publication_enabled, verify_publication_pull, verify_publication_files
+    from . import website_verified_setup_publication as hosted
+    site = getattr(config, "website_connection", None)
+    recovered = hosted.is_recovered(run)
+    if recovered and (automatic or not owner_publish or not hosted_publish):
+        return {"outcome": "manual_required", "detail": "Publish this verified directory from its founder review.",
+                "checks": {}, "run": run}
+    nested = bool(site and scope_for(site))
+    if nested and (automatic or not owner_publish or not publication_enabled(site)):
+        return {"outcome": "manual_required", "detail": "The setup is ready for review on GitHub.",
+                "checks": {}, "run": run}
     repo = run.github_repo or (config.github_repo if config else "")
     if not repo:
         return {"outcome": "no_repo", "detail": "No GitHub repository is configured for this setup run.", "checks": {}, "run": run}
@@ -7258,12 +7320,25 @@ def _attempt_setup_publish_merge_authorized(*, run, context, automatic=False):
     except (ArticleGenerationError, TokenRefreshError, ValueError, http_client.RequestException) as exc:
         return {"outcome": "error", "detail": str(exc), "checks": {}, "run": run}
 
+    hosted_approved, hosted_user = hosted_publish or (None, None)
+    if hosted_approved:
+        hosted.require_current(site, run, hosted_approved, hosted_user)
+        hosted.verify_pull(site, hosted_approved, pull, allow_merged=True)
     if pull.get("merged"):
+        merge_response = None
+        if hosted_approved:
+            from .website_reconciliation import commit_tree_sha
+            merged_sha = pull.get("merge_commit_sha")
+            reviewed_tree = commit_tree_sha(site, hosted_approved.head)
+            if not merged_sha or not reviewed_tree or commit_tree_sha(site, merged_sha) != reviewed_tree:
+                raise WebsiteAuthorityError("setup_verification_required", "The merged content could not be matched to the approved directory.")
+            merge_response = {"sha": merged_sha, "merged": True}
         return {
             "outcome": "merged",
             "detail": "Pull request is already merged.",
             "checks": checks,
-            "run": _apply_setup_merge_result(run=run, context=context, checks_status="merged"),
+            "run": _apply_setup_merge_result(run=run, context=context, checks_status="merged",
+                **({"merge_response": merge_response} if merge_response else {})),
         }
     if pull.get("state") == "closed":
         # A closed setup PR is never re-verified or resumed; preparing again opens a new one.
@@ -7271,11 +7346,37 @@ def _attempt_setup_publish_merge_authorized(*, run, context, automatic=False):
         _mark_setup_merge_blocked(run=run, config=config, reason=reason, status_value="pr_closed")
         return {"outcome": "closed", "detail": reason, "checks": checks, "run": run}
 
+    from .website_setup_preview import merge_allowed as setup_visual_merge_allowed
+    if not setup_visual_merge_allowed(run):
+        return {"outcome": "error", "code": "website_owner_review_required",
+                "detail": "Review and approve the current website preview before merging.", "checks": checks, "run": run}
+
     from .website_connections import validate_setup_merge_source
+    if hosted_approved and pull.get("draft") is True:
+        validate_setup_merge_source(run, hosted_approved.head)
+        hosted.mark_ready(site, run, hosted_approved, pull, hosted_user, token)
+        try:
+            pull, checks = _github_pull_checks_state_lenient(repo=repo, pr_number=pr_number, token=token)
+        except (ArticleGenerationError, TokenRefreshError, ValueError, http_client.RequestException):
+            return {"outcome": "manual_required", "detail": "GitHub has not confirmed the draft status yet. Try publishing again.",
+                    "checks": {}, "run": run}
+        hosted.verify_pull(site, hosted_approved, pull)
+        if pull.get("draft") is not False:
+            return {"outcome": "manual_required", "detail": "GitHub hasn’t confirmed the pull request is ready. Try publishing again.",
+                    "checks": checks, "run": run}
+    if nested:
+        verify_publication_pull(site, run, pull, pr_number)
+        if pull.get("draft") is not False:
+            return {"outcome": "manual_required", "detail": "Mark the draft pull request ready for review in GitHub first.",
+                    "checks": checks, "run": run}
+        files = _github_api_request("GET", f"/repos/{repo}/pulls/{pr_number}/files?per_page=100", token=token)
+        verify_publication_files(site, files)
+        latest_pull = _github_api_request("GET", f"/repos/{repo}/pulls/{pr_number}", token=token)
+        verify_publication_pull(site, run, latest_pull, pr_number)
     try:
         validate_setup_merge_source(run, (pull.get("head") or {}).get("sha"))
     except WebsiteAuthorityError as exc:
-        if exc.code != "setup_verification_required":
+        if hosted_approved or exc.code != "setup_verification_required":
             raise
         # The exact-head guard refused. If an approved setup's PR merely changed
         # after its preview passed, check the new head instead of dead-ending.
@@ -7307,9 +7408,23 @@ def _attempt_setup_publish_merge_authorized(*, run, context, automatic=False):
             checks_source=checks.get("source"))
         return {"outcome": "checks_failed", "detail": reason, "checks": checks, "run": run}
 
+    reviewed = False
+    if hosted_approved:
+        decision, reviewed = hosted.protection_decision(hosted_approved, pull, token=token)
+        if decision == "wait":
+            hosted.persist_waiting(run, hosted_approved, hosted_user)
+            return {"outcome": "waiting", "detail": "Waiting for GitHub checks and branch protection.",
+                    "checks": checks, "run": run}
+        if decision in {"review", "manual"}:
+            detail = ("Get the required review in GitHub, then try publishing again." if decision == "review"
+                      else "GitHub requires you to update or resolve the pull request before it can merge.")
+            return {"outcome": "manual_required", "detail": detail, "checks": checks, "run": run}
     policy = setup_merge_policy(config.website_connection, pull, token=token, checks=checks,
-        requires_review=automatic and bool(config.requires_review))
+        requires_review=automatic and bool(config.requires_review),
+        **({"reviews_satisfied": reviewed} if hosted_approved else {}))
     if policy["decision"] == "wait":
+        if hosted_approved:
+            hosted.persist_waiting(run, hosted_approved, hosted_user)
         return {"outcome": "waiting", "detail": policy["reason"], "checks": checks, "run": run}
     if policy["decision"] == "needs_user":
         _mark_setup_merge_blocked(run=run, config=config, reason=policy["reason"])
@@ -7323,12 +7438,26 @@ def _attempt_setup_publish_merge_authorized(*, run, context, automatic=False):
         "merge_method": "squash",
     }
     try:
-        from .website_connections import record_publish_merge_intent
-        record_publish_merge_intent(run, pull, pr_number, action="setup")
-        merged = _github_api_request(
-            "PUT", f"/repos/{repo}/pulls/{pr_number}/merge", token=token,
-            body=merge_payload, expected=(200, 201),
-        )
+        from contextlib import nullcontext
+        from .website_connections import nested_setup_merge_intent, record_publish_merge_intent
+        if hosted_approved:
+            repository = _github_api_request("GET", f"/repos/{repo}", token=token)
+            method = hosted.merge_method(site, repository)
+            pull = _github_api_request("GET", f"/repos/{repo}/pulls/{pr_number}", token=token)
+            hosted.verify_pull(site, hosted_approved, pull)
+            if pull.get("draft") is not False:
+                raise WebsiteAuthorityError("setup_verification_required", "The pull request returned to draft before publishing.")
+            hosted.require_current(site, run, hosted_approved, hosted_user)
+            merge_payload["merge_method"] = method
+        record_publish_merge_intent(run, pull, pr_number, action="setup",
+            **({"source_sha": (pull["base"] or {}).get("sha")} if nested or hosted_approved else {}))
+        scope = nested_setup_merge_intent(run, pr_number, merge_payload["sha"]) if nested else nullcontext()
+        founder_intent = hosted.publication_intent(run, hosted_approved, hosted_user) if hosted_approved else nullcontext()
+        with scope, founder_intent:
+            merged = _github_api_request(
+                "PUT", f"/repos/{repo}/pulls/{pr_number}/merge", token=token,
+                body=merge_payload, expected=(200, 201),
+            )
         if merged.get("merged") is not True:
             refusal = setup_merge_refusal(merged.get("message"))
         else:
@@ -7337,6 +7466,8 @@ def _attempt_setup_publish_merge_authorized(*, run, context, automatic=False):
     except (ValueError, http_client.RequestException) as exc:
         refusal = setup_merge_refusal(exc)
     if refusal["decision"] == "wait":
+        if hosted_approved:
+            hosted.persist_waiting(run, hosted_approved, hosted_user)
         return {"outcome": "waiting", "detail": refusal["reason"],
             "checks": {"state": "pending", "ready": False, "message": refusal["reason"]}, "run": run}
     _mark_setup_merge_blocked(run=run, config=config, reason=refusal["reason"])
@@ -7344,11 +7475,11 @@ def _attempt_setup_publish_merge_authorized(*, run, context, automatic=False):
         "checks": {"state": "manual_merge_required", "ready": False, "message": refusal["reason"]}, "run": run}
 
 
-def _merge_setup_pr_for_run(*, run, context):
+def _merge_setup_pr_for_run(*, run, context, owner_publish=False):
     """Manual 'Publish' action wrapper around _attempt_setup_publish_merge. Returns
     (run, None) when merged or publishing (native auto-merge enabled), else
     (None, error Response)."""
-    outcome = _attempt_setup_publish_merge(run=run, context=context)
+    outcome = _attempt_setup_publish_merge(run=run, context=context, **({"owner_publish": True} if owner_publish else {}))
     kind = outcome.get("outcome")
     if kind in ("merged", "auto_merge_pending", "waiting"):
         return outcome.get("run") or run, None
@@ -9075,9 +9206,10 @@ def _merge_django_owned_article_result(local_result, remote_result):
     from content_factory.article_publication_evidence import SETTLEMENT_RESULT_KEYS
     from .p2_foundation import P2_BACKEND_RESULT_KEYS
     from .run_ownership import R3_BACKEND_RESULT_KEYS
+    from .website_setup_preview import APPROVED, merge_preview
     local = _run_mapping(local_result)
     # A status poll of a failed run must not erase, or invent, its refund work.
-    backend_merge_keys = {"publish_merge_intent", "merge_response", "merge_status", "merge_sha", "merged_at", *SETTLEMENT_RESULT_KEYS, *P2_BACKEND_RESULT_KEYS, *R3_BACKEND_RESULT_KEYS}
+    backend_merge_keys = {"publish_merge_intent", "merge_response", "merge_status", "merge_sha", "merged_at", APPROVED, *SETTLEMENT_RESULT_KEYS, *P2_BACKEND_RESULT_KEYS, *R3_BACKEND_RESULT_KEYS}
     merged = {key: value for key, value in _run_mapping(remote_result).items()
         if key not in backend_merge_keys or key in local}
     remote_quality = _run_mapping(merged.get("article_preview_quality"))
@@ -9105,7 +9237,7 @@ def _merge_django_owned_article_result(local_result, remote_result):
             merged[key] = value
         elif key in DJANGO_AUTHORITATIVE_ARTICLE_RESULT_KEYS and value not in (None, "", {}, []):
             merged[key] = value
-    return merged
+    return merge_preview(local, merged, observation=remote_result)
 
 # How long the per-poll publish-child remote refresh is suppressed between
 # attempts, and how often the auto-merge may hit the GitHub API.
@@ -12281,6 +12413,8 @@ def _serialize_run(
         "recorded_at": run.created_at.isoformat(), "brief": saved_brief,
         "admission": saved_request.get("editorial_admission"),
         "provenance_status": "recorded" if saved_request.get("editorial_admission") else "partial"} if saved_brief else None)
+    from .website_setup_preview import projection as visual_projection, strip_raw
+    visual = visual_projection(run, context)
     if compact:
         compact_result = _compact_result_for_run(run)
         if settle_preview:
@@ -12291,6 +12425,7 @@ def _serialize_run(
             compact_result["article_preview_quality"] = raw_quality
         return {
             "runId": run.run_id,
+            **visual,
             **p2_fields,
             **billing_receipt,
             **connection_contract(run.run_request or {}),
@@ -12346,7 +12481,7 @@ def _serialize_run(
                 context=context, run=run, latest_runs=latest_runs, checks=checks, topic_candidates=topic_candidates, config=config
             ) if include_workflow_progress else None,
             "result": founder_result(
-                public_run_value(_strip_missing_setup_run_refs(compact_result)),
+                public_run_value(_strip_missing_setup_run_refs(strip_raw(compact_result))),
                 target=current_preview_target(result),
                 safety_alert=_run_mapping(result.get("ops_alerts")).get("article_safety_review_required"),
             ),
@@ -12376,6 +12511,7 @@ def _serialize_run(
         response_result = {**response_result,"previewRecovery":recovery_view}
     return {
         "runId": run.run_id,
+        **visual,
         **p2_fields,
         **billing_receipt,
             **connection_contract(run.run_request or {}),
@@ -12435,7 +12571,7 @@ def _serialize_run(
             context=context, run=run, latest_runs=latest_runs, checks=checks, topic_candidates=topic_candidates, config=config
         ) if include_workflow_progress else None,
         "result": founder_result(
-            public_run_value(_strip_missing_setup_run_refs(response_result)),
+            public_run_value(_strip_missing_setup_run_refs(strip_raw(response_result))),
             safety_alert=_run_mapping(result.get("ops_alerts")).get("article_safety_review_required"),
         ),
         **reliability_presentation(result, status=run.status, workflow=run.workflow,
@@ -12800,14 +12936,26 @@ def _overlay_live_bootstrap_fields(payload, *, context, request, config=None, la
         )
     runs = latest_runs if latest_runs is not None else _latest_runs_for_org(context.organization, limit=24,
         config=website_config, prefetch_feedback=True)
+    from .discovery_handoff import pending_selection, selection_request_id
+    # A paid child, decline or revoked authority closes the ask even on cached bootstrap reads.
+    selection = pending_selection(website_config)
+    payload["pendingTopicSelection"] = None
+    if selection:
+        source, choices = selection
+        payload["pendingTopicSelection"] = {"runId": source.run_id, "candidates": choices,
+            "clientRequestId": selection_request_id(source.organization_id, source.run_id)}
     if capabilities is None:
         from .no_website_capabilities import apply_no_website_capabilities
         capabilities = apply_no_website_capabilities(
             _article_capabilities_for_context(context, website_config, latest_runs=runs, allow_probe=False),
             organization=context.organization, config=website_config)
+    from .service_capabilities import project_capabilities
+    capabilities = project_capabilities(capabilities)  # Recheck even a cached live overlay.
     payload["articleCapabilities"] = capabilities
     from .website_journey import journey_for_context
     payload["websiteJourney"] = journey_for_context(context, website_config, capabilities=capabilities, owner_view=True)
+    from .website_readiness import founder_payload as website_readiness_payload
+    payload["websiteReadiness"] = website_readiness_payload(website_config)
     from .website_status import add_status
     add_status(payload, context, website_config, journey=payload["websiteJourney"])
     # Older clients also consume these flags; keep per-user permissions live on
@@ -13499,6 +13647,17 @@ def _verify_github_repository_access_b1(context, config, *, force=False, allow_p
 
 
 def _article_capabilities_for_context(context, config, *, latest_runs=None, force=False, allow_probe=None):
+    from .service_capabilities import writable, project_capabilities
+    if not writable():
+        # Saved-content mode must not probe providers or reconcile setup work
+        # merely to advertise that no new worker action can be admitted.
+        return project_capabilities({"version": 1, "githubConnected": False,
+            "accountStatus": "unavailable", "accountAccessVerified": False,
+            "repositorySelected": bool(getattr(config, "github_repo", "")),
+            "repositoryAccessVerified": False, "repositoryWriteVerified": False,
+            "repositorySourceSha": None, "repositoryBranch": None,
+            "integrationVerified": False, "routePath": "", "surfaceLabel": "",
+            "verifiedAt": None, "prices": {}})
     # Projections (including the website GET and MCP capability read) observe.
     # Admission/background callers already request force=True explicitly.
     if allow_probe is None:
@@ -13512,13 +13671,19 @@ def _article_capabilities_for_context(context, config, *, latest_runs=None, forc
         # a cached bootstrap overlay cannot promote an incomplete integration.
         evidence = {**evidence, "verified": False, "reasonCode": "integration_required"}
     access = _verify_github_repository_access(context, config, force=force, allow_probe=allow_probe) if account.get("saved") and getattr(config, "github_repo", "") else {}
-    if evidence.get("verified") and access.get("verified") and (access.get("branch") != evidence.get("branch") or access.get("sha") != evidence.get("sha")):
+    from .website_readiness import apply_to_capabilities, for_reads
+    readiness = for_reads(config, context.organization)
+    if readiness is None and evidence.get("verified") and access.get("verified") and (access.get("branch") != evidence.get("branch") or access.get("sha") != evidence.get("sha")):
+        # With the readiness record read (ARTICLES_READINESS_READS_ENABLED), a
+        # new live HEAD is the push handler's to judge, not a read-time downgrade.
         evidence = {**evidence, "verified": False, "reasonCode": "verification_stale"}
     user = getattr(getattr(context, "profile", None), "user", None)
     from .first_article_entitlement import entitlement_state
-    return article_capabilities(config, domain=context.organization.domain, user=user, account=account,
-                                evidence=evidence, repository_access=access,
-                                first_article=entitlement_state(context.organization, user, config=config))
+    capabilities = article_capabilities(config, domain=context.organization.domain, user=user, account=account,
+                                        evidence=evidence, repository_access=access,
+                                        first_article=entitlement_state(context.organization, user, config=config))
+    return (apply_to_capabilities(capabilities, readiness, account=account, repository_access=access)
+            if readiness is not None else capabilities)
 
 
 def _setup_blocked_response_for_generation(context, config, *, run=None, publishing=False, request_data=None):
@@ -13900,6 +14065,7 @@ def _parse_remote_datetime(value):
 
 def _run_result_from_remote(remote_data):
     from content_factory.run_state import merge_reliability_fields
+    from .website_setup_preview import APPROVED, STAMP
 
     if not isinstance(remote_data, dict):
         return {}
@@ -13935,6 +14101,7 @@ def _run_result_from_remote(remote_data):
         "route_path",
         "livePreview",
         "live_preview",
+        "setup_preview_v1",
         "componentManifest",
         "component_manifest",
         "publish_child_status",
@@ -14037,6 +14204,8 @@ def _run_result_from_remote(remote_data):
             merged[key] = remote_data.get(key)
     if not merged and remote_data:
         merged = dict(remote_data)
+    merged.pop(APPROVED, None)
+    merged.pop(STAMP, None)
     if str(remote_data.get("status") or merged.get("status") or "").lower() == "setup_pr_create_failed":
         # Failure wins over the previous preview_ready phase in the nested
         # setup object, including historical snapshots received by status polls.
@@ -14868,7 +15037,7 @@ def _sync_local_run_from_remote_locked(run, remote_data):
             run.result or {}, result,
             allow_retry=remote_current_retry_attempt or remote_active_retry_attempt,
         )
-        if run.workflow in ARTICLE_WORKFLOWS or run.workflow in {"article_system_setup", "publish_article", "article_publish"}:
+        if run.workflow in ARTICLE_WORKFLOWS or run.workflow in {"article_system_setup", "scaffold_articles", "publish_article", "article_publish"}:
             # Review lineage and publish/merge evidence are written locally,
             # so Content Factory status polling must not erase them.
             result = _merge_django_owned_article_result(run.result, result)
@@ -15245,6 +15414,8 @@ def _resolve_dispatch_token_run(run):
 
 
 def _queue_content_factory_run(*, endpoint, workflow, context, config, payload, billing_refund_context=None):
+    from content_factory.service_capabilities import require_writable
+    require_writable()
     from .p2_foundation import stamp_run_request
     stamp_run_request(payload, organization=context.organization,
         requester_user_id=getattr(getattr(getattr(context, "profile", None), "user", None), "pk", None))
@@ -15259,14 +15430,19 @@ def _queue_content_factory_run(*, endpoint, workflow, context, config, payload, 
             if supplied and any(connection_contract(contract_for(website)).get(key) != value for key, value in supplied.items() if key != "connection_target_id"):
                 raise WebsiteAuthorityError("website_connection_changed", "The website changed before dispatch.")
             payload.update(contract_for(website))
-            with authority_guard(payload, action="scan" if endpoint == "scan" else "setup" if workflow in {"article_system_setup", "scaffold_articles"} else "read"):
+            setup_options = {"pin_setup_source": True} if workflow == "article_system_setup" and endpoint == "article-system-setup" else {}
+            authority_options = {"nested_review_dispatch": True} if setup_options else {}
+            with authority_guard(payload, action="scan" if endpoint == "scan" else "setup" if workflow in {"article_system_setup", "scaffold_articles"} else "read", **authority_options):
                 pass
             from .website_operations import reserve_workflow_operation, bind_operation_run
             payload.setdefault("client_request_id", _mint_dispatch_client_request_id(workflow))
-            operation = reserve_workflow_operation(website, workflow=workflow, payload=payload)
+            operation = reserve_workflow_operation(website, workflow=workflow, payload=payload, **setup_options)
             run = _queue_content_factory_run_authorized(endpoint=endpoint, workflow=workflow, context=context, config=config, payload=payload, billing_refund_context=billing_refund_context)
             bind_operation_run(operation, run)
             return run
+        except SetupSourceScanRequired:
+            # Prompt for inventory without creating a blocked setup run or sending a dispatch.
+            raise
         except WebsiteAuthorityError as exc:
             if billing_refund_context:
                 refund = _refund_roo_points_for_content_island_topic_start if billing_refund_context.get("kind") == CONTENT_FACTORY_ACTION_CONTENT_ISLAND_TOPIC_GENERATION else _refund_roo_points_for_article_start
@@ -15278,6 +15454,8 @@ def _queue_content_factory_run(*, endpoint, workflow, context, config, payload, 
 
 
 def _queue_content_factory_run_authorized(*, endpoint, workflow, context, config, payload, billing_refund_context=None):
+    from content_factory.service_capabilities import require_writable
+    require_writable()
     require_unlocked_remote_call()
     actor_id = founder_actor_id_for_user(context.profile.user)
     remote_config = _content_factory_remote_config()
@@ -15773,7 +15951,17 @@ def _call_content_factory_run_action(
     control_command_key=None,
     expected_run_binding=None,
     staff_capability=None,
+    staff_setup_recovery=None,
 ):
+    from content_factory.service_capabilities import require_writable
+    require_writable()
+    payload = dict(payload or {})
+    payload.pop("staff_setup_recovery_v1", None)
+    from .staff_setup_recovery import Dispatch as SetupRecoveryDispatch
+    guarded_recovery = (action == "resume" and staff_capability is STAFF_ACTION_CAPABILITY
+                        and isinstance(staff_setup_recovery, SetupRecoveryDispatch))
+    if guarded_recovery:
+        payload["staff_setup_recovery_v1"] = staff_setup_recovery.wire()
     if action in STAFF_ONLY_REMOTE_ACTIONS and staff_capability is not STAFF_ACTION_CAPABILITY:
         return {"error": "Unsupported run action.", "errors": ["Unsupported run action."],
                 "content_factory_status_code": 404, "retryable": False}
@@ -15824,8 +16012,10 @@ def _call_content_factory_run_action(
                 saved = scoped_run_contract(scoped_run)
                 if action == "resume":
                     from .website_operations import advance_workflow_attempt
-                    payload.update(advance_workflow_attempt(scoped_run, preserve_run_clock=True)
-                        if preserve_run_clock else advance_workflow_attempt(scoped_run))
+                    attempt_options = {"preserve_run_clock": True} if preserve_run_clock else {}
+                    if guarded_recovery:
+                        attempt_options["expected_stopped_attempt"] = staff_setup_recovery.original_attempt
+                    payload.update(advance_workflow_attempt(scoped_run, **attempt_options))
                     saved = scoped_run_contract(scoped_run)
                 from .website_connections import run_action_authority
                 operation = "read" if parent_consent else run_action_authority(scoped_run, action)
@@ -15890,9 +16080,13 @@ def _call_content_factory_run_action(
     before_transport(run_id=run_id, action=action, payload=payload)
     from . import founder_library_commands
     founder_library_commands.before_transport(run_id=run_id, action=action, payload=payload)
+    endpoint = "staff-setup-recovery" if guarded_recovery else action
+    if guarded_recovery:
+        staff_setup_recovery.submitted = True
     try:
         response = http_client.post(
-            f"{remote_config['base_url']}/api/runs/{run_id}/{action}",
+            f"{remote_config['base_url']}/api/runs/{run_id}/{endpoint}",
+            **({"allow_redirects": False} if guarded_recovery else {}),
             json=payload or {},
             headers=_content_factory_headers(),
             timeout=timeout,
@@ -15935,6 +16129,14 @@ def _call_content_factory_run_action(
             holding = resolve_dispatch_outcome(admitted_child)
             return {"status": "action_pending", "action": action, "child_run_id": holding.json()["run_id"],
                     "child_dispatch_pending_resolution": True, "retryable": True}
+        if guarded_recovery:
+            marker = data.get("staff_setup_recovery_v1") if isinstance(data, dict) else None
+            if not (isinstance(data, dict) and data.get("status") == "queued" and isinstance(marker, dict) and type(marker.get("version")) is int
+                    and marker == staff_setup_recovery.wire() and data.get("run_id") == run_id):
+                return {"status": "blocked", "error": "The resumed run has not been confirmed.",
+                        "content_factory_status_code": 502, "retryable": False}
+            staff_setup_recovery.accepted = True
+            data.pop("staff_setup_recovery_v1")
         observe_acknowledgement(run_id=run_id, action=action, data=data)
         if admitted_child is not None:
             if publication_dispatch:
@@ -15949,6 +16151,8 @@ def _call_content_factory_run_action(
         response_payload = response.json()
     except Exception:
         response_payload = {}
+    if guarded_recovery and response.status_code in {400, 401, 403, 404, 409, 410, 422}:
+        staff_setup_recovery.refused = True
     raw_detail = response_payload.get("detail") or response_payload.get("error") or response.text
     approval_blocker = raw_detail if isinstance(raw_detail, dict) else None
     detail = (
@@ -15971,6 +16175,8 @@ def _content_factory_action_transport_pending(remote_data):
 
 
 def _call_content_factory_component_revision(*, organization, run_id, payload, user=None):
+    from content_factory.service_capabilities import require_writable
+    require_writable()
     require_unlocked_remote_call()
     original = ContentFactoryRun.objects.filter(run_id=run_id).first()
     remote_config = _content_factory_remote_config()
@@ -16048,6 +16254,8 @@ def _call_content_factory_component_revision(*, organization, run_id, payload, u
 
 
 def _call_content_factory_editorial_learnings_apply(*, payload):
+    from content_factory.service_capabilities import require_writable
+    require_writable()
     require_unlocked_remote_call()
     remote_config = _content_factory_remote_config()
     if not remote_config["enabled"]:
@@ -16101,6 +16309,8 @@ def _request_editorial_learnings_fold(*, organization, github_repo=""):
 
 
 def _call_content_factory_article_system_revision(*, run_id, payload, user=None):
+    from content_factory.service_capabilities import require_writable
+    require_writable()
     require_unlocked_remote_call()
     original = ContentFactoryRun.objects.filter(run_id=run_id).first()
     from .run_revision_child_admission import require_revision_requester
@@ -16165,6 +16375,8 @@ def _call_content_factory_article_system_revision(*, run_id, payload, user=None)
 
 
 def _call_content_factory_live_preview(*, run_id, method="GET", payload=None):
+    from content_factory.service_capabilities import require_writable
+    require_writable()
     require_unlocked_remote_call()
     remote_config = _content_factory_remote_config()
     if not remote_config["enabled"]:
@@ -17444,22 +17656,6 @@ class VibeMarketingAutofillView(APIView):
                 {"detail": "Startup location is required to draft your profile.", "field": "location"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        if not (
-            getattr(request.user, "is_staff", False) or getattr(request.user, "is_superuser", False)
-        ) and not domain_is_available_to(request.user, domain):
-            # First-claim-wins tenancy: never bind a founder's autofill to a
-            # domain another founder already owns. The founder can carry on
-            # without the website, and ops hear about the dispute (IF-09).
-            return _domain_claimed_response(
-                request, CompanyDomainClaimedError(claimed_organization(domain)))
-        gate_response, gate_balance = _require_roo_points_for_ai_agent(
-            request.user,
-            domain=domain,
-            action="startup_autofill",
-        )
-        if gate_response is not None:
-            return gate_response
-
         # Binding the company can still meet a claim that raced the check above
         # (a confirmed domain change, or an existing organisation's history).
         # The writes roll back first; only then is the dispute queued.
@@ -17480,6 +17676,27 @@ class VibeMarketingAutofillView(APIView):
                     company = None
                 else:
                     company = resolve_active_company(profile)
+
+                if company is not None:
+                    company = membership.lock_company_edit(request.user, company)
+                staff = getattr(request.user, "is_staff", False) or getattr(request.user, "is_superuser", False)
+                if not staff and not domain_is_available_to(request.user, domain):
+                    from founder_tools.services import user_may_use_organization
+
+                    existing = claimed_organization(domain)
+                    if existing is None or not user_may_use_organization(request.user, existing):
+                        raise CompanyDomainClaimedError(existing)
+                    if (create_new or company is None or company.organization_id != existing.pk
+                            or normalize_company_domain(company.domain) != domain):
+                        return Response({"code": "duplicate_company_domain", "field": "domain",
+                                         "detail": "Select the existing startup to research this website."},
+                                        status=status.HTTP_409_CONFLICT)
+
+                gate_response, gate_balance = _require_roo_points_for_ai_agent(
+                    request.user, domain=domain, action="startup_autofill",
+                )
+                if gate_response is not None:
+                    return gate_response
 
                 # Autofill used to adopt whatever company was active and rewrite its
                 # name/domain in place — so "researching" a second startup destroyed
@@ -18262,7 +18479,7 @@ class VibeMarketingScanView(APIView):
 
 
 class VibeMarketingArticleSystemSetupView(APIView):
-    @guarded_owner_operation("setup", bind_selected=True)
+    @guarded_owner_operation("setup", bind_selected=True, nested_review_dispatch=True)
     def post(self, request):
         context, error_response = _resolve_context_or_response(request)
         if error_response:
@@ -18299,11 +18516,16 @@ class VibeMarketingArticleSystemSetupView(APIView):
             )
 
         route_path = str(article_surface_hint.get("route_path") or article_surface_url or "").strip()
+        from .website_nested_review import setup_inventory_id
+        request_key = str(request.headers.get("Idempotency-Key") or request.data.get("idempotency_key")
+                          or request.data.get("clientRequestId") or _mint_dispatch_client_request_id("article_system_setup"))
+        scan_id = setup_inventory_id(getattr(config, "website_connection", None), str(
+            _request_value(request.data, "sourceScanRunId", "source_scan_run_id", default="") or ""), request_key)
         pending = _store_pending_article_system_setup(
             config,
             mode=article_surface_mode,
             route_path=route_path,
-            source_scan_run_id=str(_request_value(request.data, "sourceScanRunId", "source_scan_run_id", default="") or ""),
+            source_scan_run_id=scan_id,
             article_surface_hint=article_surface_hint,
         )
         payload = {
@@ -18323,12 +18545,18 @@ class VibeMarketingArticleSystemSetupView(APIView):
             ),
             "analytics_article_manifest": analytics_article_manifest(context.organization),
         }
-        payload["client_request_id"] = str(request.headers.get("Idempotency-Key") or request.data.get("idempotency_key") or request.data.get("clientRequestId") or _mint_dispatch_client_request_id("article_system_setup"))
+        payload["client_request_id"] = request_key
         if getattr(request, "_website_prepare_dispatch", False):
             payload["retry_epoch"] = request.data.get("retry_epoch", "initial")
-            for field in ("strategy_pin", "strategy_goal_id", "strategy_revision", "strategy_binding", "goal_budget", "verification_mode"):
+            for field in ("strategy_pin", "strategy_goal_id", "strategy_revision", "strategy_binding", "goal_budget", "verification_mode",
+                          "pinned_setup_run_id"):
                 if field in request.data:
                     payload[field] = request.data[field]
+        else:
+            # A founder's own setup POST replays the pinned setup too (ARTICLES_READINESS_PIN_ENABLED),
+            # unless they chose to set up again or picked a different article route.
+            from .website_readiness_rules import direct_setup_pin
+            payload.update(direct_setup_pin(getattr(config, "website_connection", None), request.data, route_path=route_path))
         _mark_roo_points_gate_authorized(
             payload,
             domain=context.organization.domain,
@@ -18767,6 +18995,19 @@ def _topic_selection_candidates_for_source(organization, config, source_run_id):
     source = current_research_runs(rows, config).first()
     if source is None:
         return []
+    from .run_reconciliation import authoritative_run
+    if source.workflow == "auto_discovery" and authoritative_run(source):
+        from .run_execution_control import require_current_principal
+        from .run_topic_delivery import verified_topic_delivery
+        try:
+            require_current_principal(source)
+        except ValueError:
+            return []
+        proof = verified_topic_delivery(source, current=True)
+        if proof is None or not isinstance(proof["payload"].get("selection"), dict):
+            return []
+        # This is a query-local model instance. Use only the current, verified choices.
+        source.result = {"selection": proof["payload"]["selection"]}
     declined = {
         normalize_topic_feedback_keyword(item.keyword)
         for item in list_topic_feedback(organization, feedback_type="declined", limit=100)
@@ -18890,8 +19131,24 @@ def _start_website_preview_article(*, user, context, config, data, request_hash=
 
 def start_article_generation(*, user, context, data, request_hash=None, website_contract=None, goal_operation_id=None):
     """Execute the canonical owned operation for HTTP and MCP transports."""
+    from content_factory.service_capabilities import require_writable
+    require_writable()
     command = ContentCommand(user=user, data=data)
     config = _get_config(context.organization)
+    from .discovery_handoff import pending_selection, previously_started_article, selection_request_id
+    source_id = str(_request_value(command.data, "source_run_id", "sourceRunId", default="") or "").strip()
+    request_id = _request_value(command.data, "client_request_id", "clientRequestId", default="")
+    if source_id and request_id == selection_request_id(context.organization.pk, source_id):
+        selection = pending_selection(config)
+        candidate_id = _request_value(command.data, "topic_candidate_id", "topicCandidateId", default="")
+        if (selection is None or selection[0].run_id != source_id
+                or not any(candidate["id"] == candidate_id for candidate in selection[1])):
+            previous = previously_started_article(config, source_id, candidate_id, request_id, user)
+            if previous:
+                return Response({"run_id": previous.run_id, "runId": previous.run_id, "status": previous.status},
+                    status=status.HTTP_202_ACCEPTED)
+            return Response({"detail": "These topic choices changed. Open your saved topics to continue.",
+                "field": "topicCandidateId"}, status=status.HTTP_409_CONFLICT)
     from .portable_drafts import copy_ready_request, has_connected_website, keeps_copy_ready_start, requests_content_only
     try:
         from .channel_switch import article_start_delivery_mode
@@ -20607,9 +20864,29 @@ def _project_setup_pr_creation_failure(run, config, remote_data):
     return detail
 
 
-def control_article_run(*, user, context, run, action, data, run_id=None, goal_operation_id=None, idempotency_key=None):
+def control_article_run(*, user, context, run, action, data, run_id=None, goal_operation_id=None, idempotency_key=None, staff_setup_recovery=None):
     """Execute the canonical owned operation for HTTP and MCP transports."""
+    from .website_verified_setup_publication import is_recovered
+    if is_recovered(run) and action in {"resume", "restart", "revise", "retry-preview-quality"}:
+        return Response({"detail": "This setup is limited to review of its verified preview."}, status=409)
     from . import founder_run_commands
+    from . import website_setup_preview as setup_visual
+    reviewed_visual = None
+    if action == "approve" and setup_visual.required(run):
+        from founder_tools.services import user_may_use_organization
+        if not user_may_use_organization(user, context.organization):
+            return Response({"detail": "Only the startup owner can approve this website setup."}, status=403)
+        try:
+            reviewed_visual = setup_visual.require_reviewed_revision(
+                run, context.organization, _run_mapping(data).get("setup_preview_revision"), verify_source=True)
+        except WebsiteAuthorityError as exc:
+            return Response(exc.as_dict(), status=exc.status)
+        editor_error = setup_visual.editor_approval_error(run, reviewed_visual, _run_mapping(data))
+        if editor_error is not None:
+            return editor_error
+        site, _ = setup_visual.bound_site(run, context.organization)
+        if site is not None and setup_visual.approval_effect(run, site) == "draft_pr":
+            data = {**_run_mapping(data), "merge": "manual"}
     if founder_run_commands.applies(run, action, idempotency_key):
         return founder_run_commands.execute(context=context, user=user, run=run, action=action, data=data,
             header=idempotency_key, invoke=lambda current: control_article_run(user=user, context=context,
@@ -20652,7 +20929,8 @@ def control_article_run(*, user, context, run, action, data, run_id=None, goal_o
             return Response({"detail": "Only your startup's owner can add this to your website.", "reason": "owner_required"}, status=403)
         from .publish_merge_worker import record_owner_approval
         choice = "manual" if command.data.get("merge") == "manual" else "auto"
-        if not record_owner_approval(run=run, organization=context.organization, user=command.user, choice=choice):
+        if not record_owner_approval(run=run, organization=context.organization, user=command.user, choice=choice,
+                                     **({"preview_revision": reviewed_visual["revision"]} if reviewed_visual else {})):
             return Response({"detail": "The website setup changed. Review its current preview.", "reason": "publish_receipt_changed"}, status=409)
         from .website_setup_owner_approval import on_owner_setup_approve
         on_owner_setup_approve(organization=context.organization, user=command.user, run=run, data=command.data)
@@ -20964,7 +21242,31 @@ def control_article_run(*, user, context, run, action, data, run_id=None, goal_o
         return Response(_serialize_run(run, context=context), status=status.HTTP_200_OK)
 
     if action == "merge-setup-pr":
-        merged_run, merge_error = _merge_setup_pr_for_run(run=run, context=context)
+        from founder_tools.services import user_may_use_organization
+        from .website_nested_review import scope_for
+        from . import website_verified_setup_publication as hosted
+        setup_config = _get_config(context.organization)
+        site = getattr(setup_config, "website_connection", None)
+        if hosted.is_recovered(run):
+            try:
+                hosted.require_actor(site, user)
+            except WebsiteAuthorityError as error:
+                return Response(error.as_dict(), status=error.status)
+            revision = payload.get("setup_preview_revision")
+            approved = hosted.approved_pull(site, run, revision) if isinstance(revision, str) and revision else None
+            if not approved:
+                return Response({"detail": "Open the current approved preview before publishing the directory."}, status=409)
+            result = _attempt_setup_publish_merge(run=run, context=context, owner_publish=True,
+                hosted_publish=(approved, user))
+            outcome = result.get("outcome")
+            if outcome in {"waiting", "merged"}:
+                body = _serialize_run(result.get("run") or run, context=context)
+                return Response({**body, "setupPublicationOutcome": hosted.WAITING if outcome == "waiting" else "merged"})
+            return Response({"detail": result.get("detail") or "The directory could not be published."}, status=409)
+        nested = bool(site and scope_for(site))
+        if nested and not user_may_use_organization(user, context.organization):
+            return Response({"detail": "Only the startup owner can publish this website setup."}, status=403)
+        merged_run, merge_error = _merge_setup_pr_for_run(run=run, context=context, **({"owner_publish": True} if nested else {}))
         if merge_error:
             return merge_error
         return Response(_serialize_run(merged_run or run, context=context), status=status.HTTP_200_OK)
@@ -21091,6 +21393,8 @@ def control_article_run(*, user, context, run, action, data, run_id=None, goal_o
         action=action,
         payload=payload,
         workflow=remote_run.workflow,
+        **({"staff_capability": STAFF_ACTION_CAPABILITY, "staff_setup_recovery": staff_setup_recovery}
+           if staff_setup_recovery is not None and action == "resume" else {}),
         # Wait for the worker's durable publication acknowledgement so its exact-review
         # receipt is saved, including an explicit worker rejection.
         timeout=(3, 45) if approval_requires_receipt else (
@@ -21559,6 +21863,8 @@ def control_article_run(*, user, context, run, action, data, run_id=None, goal_o
                     current_step=run.current_step,
                 )
             run.result = result
+        if reviewed_visual and handled_setup_pr_created:
+            run.result = {**run.result, setup_visual.APPROVED: reviewed_visual["revision"]}
         run.save(update_fields=["approval_state", "status", "current_step", "resume_available", "result", "error", "updated_at"])
         if approval_requires_receipt and not _record_article_publish_approval_receipt(
             run,
@@ -21595,7 +21901,8 @@ class VibeMarketingRunControlView(APIView):
             if owner_receipt(run) is not None and request.headers.get("Idempotency-Key"):
                 data = {**request.data, "_backend_control_command_key": request.headers["Idempotency-Key"]}
         return control_article_run(user=request.user, context=context, data=data, run=run, action=action,
-            run_id=run_id, idempotency_key=request.headers.get("Idempotency-Key"))
+            run_id=run_id, idempotency_key=request.headers.get("Idempotency-Key"),
+            **({"staff_setup_recovery": request.staff_setup_recovery} if hasattr(request, "staff_setup_recovery") else {}))
 
 
 class VibeMarketingDailyReplayView(APIView):

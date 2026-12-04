@@ -195,3 +195,13 @@ class StartupTeamInviteDelivery(models.Model):
             models.Index(fields=["state", "available_at"], name="startup_invite_delivery_due"),
             models.Index(fields=["actor", "created_at"], name="startup_invite_actor_recent"),
         ]
+
+# Register the staff portfolio records with this app's model registry.
+from .portfolio_models import (  # noqa: E402,F401
+    PortfolioAssignment,
+    PortfolioBlocker,
+    PortfolioFollowUp,
+    PortfolioInteraction,
+    PortfolioReminder,
+    PortfolioWeek,
+)

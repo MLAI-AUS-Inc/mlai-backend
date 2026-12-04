@@ -11,7 +11,10 @@ grant at the existing preview-lease endpoint. Its URL stays under the registered
 `/api/v1/vibe-marketing/article-preview/` route and includes `cfInspector=1`.
 For server-rendered article documents the grant preserves the rendered article,
 styles, media, structured data and comment inspector while removing the site's
-hydration and analytics scripts. This prevents client routing at the capability
+hydration and analytics scripts. When React streams an article behind a loading
+placeholder, the grant places completed HTML fragments into their page slots
+before removing those scripts. Reopening the review displays the saved copy.
+This prevents client routing at the capability
 path and storage errors in the opaque-origin sandbox. The sandbox continues to
 allow scripts without granting same-origin access. Text updates and approval
 still require the separate authenticated owner operations.
@@ -127,6 +130,20 @@ exercises the real API. Production already has migration 0024; this feature
 still introduces no migration.
 
 ## Website cleanup status
+
+The current website operation includes a disconnect only while the website is
+disconnected. If a connected website has outstanding cleanup from an older
+disconnect, its current preparation can present its own next action.
+
+When an unapproved staff-recovered preview has a verified older source, the
+connecting founder can refresh it on the latest observed source. The
+`websiteJourney.operation.receipt.refresh_setup` object binds the parent
+operation and attempt, saved run, preview revision and latest source. Echo it
+with the ordinary company and connection scope in a `POST` to
+`website-connection/prepare`. The backend rechecks ownership and the exact
+current GitHub source, retires the old execution through cancellation, and
+queues a fresh scan. One replacement is allowed for the accepted attempt and
+source while all previous setup dispatches remain counted.
 
 The company-scoped `websiteJourney` response includes optional `historicalCleanup`
 entries alongside the current operation. Each bounded entry contains `id`,

@@ -46,6 +46,11 @@ def main(labels):
         "DATABASE_URL": "sqlite:///:memory:",
         "DJANGO_SETTINGS_MODULE": "mlai.settings",
         "ALLOWED_HOSTS": "testserver,localhost",
+        # Mocked Content Factory suites exercise writable contracts. Supply only
+        # a synthetic configuration; socket/DB fences below remain authoritative.
+        # Explicit unavailable/read-only tests override these settings normally.
+        "CONTENT_FACTORY_URL": "http://content-factory.invalid",
+        "CONTENT_FACTORY_API_KEY": "synthetic-database-free-content-key",
     }
     with (
         patch.dict(os.environ, safe_environment, clear=True),

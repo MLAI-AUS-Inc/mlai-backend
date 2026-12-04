@@ -18,6 +18,8 @@ WINDOWS = '[{"start": "2026-11-07T22:00:00Z", "end": "2026-11-08T03:00:00Z"}]'
 # The P1 founder journey keys that are neither switches nor counts.
 JOURNEY_VALUES = {
     "ARTICLES_SAVED_PREVIEW_RECOVERY_DOMAINS": "mlai.au,fixture.example.com",
+    "ARTICLES_READINESS_DOMAINS": "talathrive.com,fixture.example.com",
+    "ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS": "mlai.au,talathrive.com",
     "MY_STARTUP_FOUNDER_JOURNEY_V2_LAUNCHED_AT": "2026-11-07T09:00:00+11:00",
     "MY_STARTUP_ONBOARDING_V3_LAUNCHED_AT": "2026-11-21T09:00:00+11:00",
     "MY_STARTUP_FOUNDER_JOURNEY_V2_DISABLED_ORGANIZATIONS": "123, pawshare.com.au",
@@ -28,6 +30,15 @@ JOURNEY_VALUES = {
 
 
 class ArticlesDeployConfigTests(unittest.TestCase):
+    def test_saved_content_read_only_flag_is_explicit_and_strict(self):
+        self.assertIn("CONTENT_FACTORY_READ_ONLY", FLAG_KEYS)
+        for value in ("true", "false", ""):
+            validate({"CONTENT_FACTORY_READ_ONLY": value})
+        for value in ("yes", "TRUE", "1", "false\nsecret"):
+            with self.assertRaises(ValueError) as caught:
+                validate({"CONTENT_FACTORY_READ_ONLY": value})
+            self.assertNotIn(value, str(caught.exception))
+
     def test_every_setting_is_optional(self):
         validate({})
         validate({key: "" for key in KEYS})
@@ -144,6 +155,7 @@ class ArticlesDeployConfigTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, (key, result.stderr))
             before = env_file.read_bytes()
             for key, value in (("ARTICLES_FREE_FIRST_ARTICLE_ENABLED", "sensitive"),
+                               ("ARTICLES_TTHUYNH_FIXTURE_NESTED_REVIEW_ENABLED", "sensitive"),
                                ("AUTH_THROTTLE_IP_VERIFY_PER_10M", "0"),
                                ("ARTICLES_WORKSHOP_WINDOWS", '[{"start": "sensitive"}]')):
                 result = upsert(key, value)
@@ -158,6 +170,10 @@ class ArticlesDeployConfigTests(unittest.TestCase):
             self.assertIn("AUTH_THROTTLE_IP_DEVICE_AUTH_PER_10M=7\n", text)
             self.assertIn(f"ARTICLES_WORKSHOP_WINDOWS={WINDOWS}\n", text)
             self.assertIn("MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=true\n", text)
+            fixture_review = "ARTICLES_TTHUYNH_FIXTURE_NESTED_REVIEW_ENABLED"
+            self.assertIn(f"{fixture_review}=true\n", text)
+            self.assertEqual(upsert(fixture_review, "false").returncode, 0)
+            self.assertIn(f"{fixture_review}=false\n", env_file.read_text())
             for key, value in JOURNEY_VALUES.items():
                 self.assertIn(f"{key}={value}\n", text)
             for key in ("CONTENT_FACTORY_DISCOVERY_RECONCILIATION_SINCE", "CONTENT_FACTORY_NIGHTLY_REFRESH_RECONCILIATION_SINCE"):

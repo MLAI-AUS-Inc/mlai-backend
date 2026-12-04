@@ -115,6 +115,202 @@ class DispatchObservationTests(SimpleTestCase):
     def response(status, body):
         return SimpleNamespace(status_code=status, content=b"synthetic", json=lambda: body)
 
+    def test_setup_reservation_seals_server_scan_source_once_for_dispatch_and_replay(self):
+        website = SimpleNamespace(pk="w", generation=2, repository_id=42, installation_id="17", blockers=[],
+            operations=rows(), organization_id=7)
+        saved = {}
+
+        def reserve(*, idempotency_key, defaults):
+            if idempotency_key in saved:
+                return saved[idempotency_key], False
+            op = SimpleNamespace(pk="op", receipt={}, save=Mock(), **defaults)
+            saved[idempotency_key] = op
+            return op, True
+
+        def dispatch(scan_id):
+            payload = {"client_request_id": "setup-key", "source_scan_run_id": scan_id,
+                "expected_source_sha": "f" * 40}
+            operation = website_operations.reserve_workflow_operation(website, workflow="article_system_setup",
+                payload=payload, pin_setup_source=True)
+            return operation, payload
+
+        for scan_id, initial_sha in (("", "a" * 40), ("matching-scan", "a" * 40), ("unknown-scan", None)):
+            saved.clear()
+            with self.subTest(scan_id=scan_id), \
+                    patch("content_factory.website_connections.authority_guard", return_value=nullcontext(website)), \
+                    patch.object(WebsiteConnectionOperation.objects, "get_or_create", side_effect=reserve), \
+                    patch("content_factory.website_hosted_build.current_scan_source", return_value=initial_sha) as resolve:
+                op, payload = dispatch(scan_id)
+                resolve.assert_called_once_with(website, scan_run_id=scan_id)
+                self.assertEqual(payload.get("expected_source_sha"), initial_sha)
+                self.assertEqual(op.payload.get("expected_source_sha"), initial_sha)
+                if initial_sha:
+                    self.assertIn("payload", op.save.call_args.kwargs["update_fields"])
+                resolve.return_value = "b" * 40
+                _, repeated = dispatch(scan_id)
+                self.assertEqual(repeated, payload)
+                self.assertEqual(resolve.call_count, 1)
+
+    @override_settings(ARTICLES_SETUP_VISUAL_PREVIEW_REQUIRED=True, ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS="fixture.test")
+    def test_new_enrolled_setup_requires_complete_scan_matching_the_observed_head(self):
+        from .website_contract import SetupSourceScanRequired
+
+        sha = "a" * 40
+        website = SimpleNamespace(pk="w", generation=2, repository_id=42, installation_id="17", blockers=[],
+            operations=rows(), organization_id=7, organization=SimpleNamespace(domain="fixture.test"))
+        for scan, observed, created, allowed in (
+                (None, sha, True, False), (sha, "b" * 40, True, False),
+                (sha, sha, True, True), (None, sha, False, True)):
+            payload = {"client_request_id": "k", "source_scan_run_id": "inventory", "expected_source_sha": "c" * 40}
+
+            def reserve(*, defaults, **kwargs):
+                self.operation = SimpleNamespace(pk="op", receipt={}, save=Mock(), **defaults)
+                return self.operation, created
+
+            def verify(site, expected):
+                if expected != observed:
+                    raise WebsiteAuthorityError("website_source_changed", "The branch moved.")
+                return observed
+
+            with self.subTest(scan=scan, observed=observed, created=created), \
+                    patch("content_factory.website_connections.authority_guard", return_value=nullcontext(website)), \
+                    patch.object(WebsiteConnectionOperation.objects, "get_or_create", side_effect=reserve), \
+                    patch("content_factory.website_connections.verify_repository_head", side_effect=verify), \
+                    patch("content_factory.website_hosted_build.current_setup_scan_source", return_value=scan) as select:
+                if not created:
+                    website.operations.exists.return_value = True
+                if allowed:
+                    result = website_operations.reserve_workflow_operation(website, workflow="article_system_setup",
+                        payload=payload, pin_setup_source=True)
+                    self.assertEqual(payload.get("expected_source_sha"), scan)
+                    self.assertEqual(result.payload.get("expected_source_sha"), scan)
+                    self.assertEqual(select.call_count, 2 if created else 0)
+                else:
+                    with self.assertRaises(SetupSourceScanRequired) as raised:
+                        website_operations.reserve_workflow_operation(website, workflow="article_system_setup",
+                            payload=payload, pin_setup_source=True)
+                    self.assertEqual(raised.exception.as_dict()["next_action"], "scan")
+                    self.assertNotIn("expected_source_sha", payload)
+                    self.assertNotIn("operation_id", payload)
+                    self.operation.save.assert_not_called()
+
+    @override_settings(ARTICLES_SETUP_VISUAL_PREVIEW_REQUIRED=True, ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS="fixture.test")
+    def test_scan_change_after_github_check_or_outage_cannot_bind_the_new_setup(self):
+        from .website_contract import SetupSourceScanRequired
+
+        site = SimpleNamespace(pk="w", generation=2, repository_id=42, installation_id="17", blockers=[],
+            operations=rows(), organization_id=7, organization=SimpleNamespace(domain="fixture.test"))
+        local = {}
+        def reserve(*, defaults, **kwargs):
+            op = SimpleNamespace(pk="op", receipt={}, save=Mock(), **defaults)
+            local["op"] = op
+            return op, True
+
+        for outage in (False, True):
+            with self.subTest(outage=outage), patch("content_factory.website_connections.authority_guard", return_value=nullcontext(site)), \
+                    patch.object(WebsiteConnectionOperation.objects, "get_or_create", side_effect=reserve), \
+                    patch("content_factory.website_hosted_build.current_setup_scan_source", side_effect=["a"*40, "b"*40]), \
+                    patch("content_factory.website_connections.verify_repository_head", return_value="a"*40) as verify:
+                if outage:
+                    verify.side_effect = WebsiteAuthorityError("github_source_unavailable", "GitHub unavailable.", retryable=True)
+                payload = {"client_request_id": "key"}
+                with self.assertRaises(WebsiteAuthorityError if outage else SetupSourceScanRequired) as caught:
+                    website_operations.reserve_workflow_operation(site, workflow="article_system_setup", payload=payload, pin_setup_source=True)
+                self.assertEqual(caught.exception.authority_code, "github_source_unavailable" if outage else "scan_required")
+                self.assertNotIn("expected_source_sha", payload)
+                self.assertNotIn("operation_id", payload)
+                local["op"].save.assert_not_called()
+
+    def test_missing_source_reaches_founder_response_without_work_or_fake_run(self):
+        from .website_contract import SetupSourceScanRequired
+
+        organization = SimpleNamespace(pk=7, domain="fixture.test")
+        website = SimpleNamespace(pk="w", generation=2, repository_id=42, github_repo="fixture/site",
+            app_root="", branch="main", organization=organization)
+        config = SimpleNamespace(website_connection=website, refresh_from_db=Mock())
+        with patch("content_factory.p2_foundation.stamp_run_request"), \
+                patch.object(views, "authority_guard", return_value=nullcontext(website)), \
+                patch.object(website_operations, "reserve_workflow_operation", side_effect=SetupSourceScanRequired()), \
+                patch.object(views, "_queue_content_factory_run_authorized") as send, \
+                patch.object(views, "_create_local_run") as local:
+            with self.assertRaises(SetupSourceScanRequired):
+                views._queue_content_factory_run(endpoint="article-system-setup", workflow="article_system_setup",
+                    context=SimpleNamespace(organization=organization), config=config, payload={})
+            send.assert_not_called()
+            local.assert_not_called()
+
+    @override_settings(ARTICLES_SETUP_VISUAL_PREVIEW_REQUIRED=True)
+    def test_only_explicit_canary_domains_require_scan_at_reservation(self):
+        from .website_setup_preview import explicitly_enrolled, required
+        run = SimpleNamespace(domain="fixture.test", workflow="article_system_setup")
+        with override_settings(ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS=""):
+            self.assertTrue(required(run))
+            self.assertFalse(explicitly_enrolled(run.domain))
+        with override_settings(ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS="other.test"):
+            self.assertFalse(required(run))
+            self.assertFalse(explicitly_enrolled(run.domain))
+        with override_settings(ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS="fixture.test", ARTICLES_SETUP_VISUAL_PREVIEW_REQUIRED=False):
+            self.assertFalse(explicitly_enrolled(run.domain))
+
+    def test_setup_source_uses_only_the_selected_generations_inventory_and_exact_scan(self):
+        from .website_hosted_build import current_scan_source
+        source = "a" * 40
+        scan = SimpleNamespace(source_sha=source, evidence={"repository_inventory": {"discovery_complete": True}})
+        inventory = rows(first=scan)
+        website = SimpleNamespace(generation=2, scan_snapshots=inventory)
+        with patch("content_factory.website_connections.observed_source_sha", return_value=source):
+            self.assertEqual(current_scan_source(website, scan_run_id="selected"), source)
+        inventory.filter.assert_any_call(generation=2)
+        inventory.exclude.assert_called_once_with(detector_version="github_head")
+        inventory.filter.assert_any_call(run_id="selected")
+        inventory.filter.assert_any_call(source_sha=source)
+
+    def test_complete_config_inventory_survives_same_source_setup_checkpoint(self):
+        from .website_contract import evidence_digest
+        from .website_hosted_build import current_setup_scan_source
+
+        sha = "a"*40
+        evidence = {"repository_inventory": {"discovery_complete": True, "source_sha": sha}}
+        digest = evidence_digest(evidence)
+        snapshot = SimpleNamespace(run_id="config:"+digest, fingerprint=digest, evidence=evidence)
+        inventory = rows(items=[snapshot])
+        site = SimpleNamespace(generation=3, organization_id=17, scan_snapshots=inventory)
+        with patch("content_factory.website_hosted_build.current_scan_source", return_value=None), \
+                patch("content_factory.website_connections.observed_source_sha", return_value=sha), \
+                patch("workflow_runs.models.ContentFactoryRun.objects.filter") as runs, \
+                patch("content_factory.website_nested_review.inventory_run_source", return_value=None) as selected:
+            self.assertEqual(current_setup_scan_source(site), sha)
+            inventory.filter.assert_called_with(generation=3, source_sha=sha, run_id__startswith="config:")
+            self.assertIsNone(current_setup_scan_source(site, scan_run_id="foreign"))
+            runs.assert_called_once_with(run_id="foreign", organization_id=17)
+            selected.return_value = sha
+            self.assertEqual(current_setup_scan_source(site, scan_run_id="owned"), sha)
+            snapshot.fingerprint = "b"*64
+            self.assertIsNone(current_setup_scan_source(site))
+            snapshot.fingerprint = digest
+            snapshot.evidence = {"repository_inventory": {"discovery_complete": False}}
+            self.assertIsNone(current_setup_scan_source(site))
+
+    def test_only_initial_repository_setup_requests_a_source_pin(self):
+        company = SimpleNamespace(pk=7, domain="fixture.test")
+        website = SimpleNamespace(pk="w", generation=2, repository_id=42, github_repo="fixture/site",
+            app_root="", branch="main", organization=company)
+        config = SimpleNamespace(website_connection=website, refresh_from_db=Mock())
+        context = SimpleNamespace(organization=company)
+        with patch("content_factory.p2_foundation.stamp_run_request"), \
+                patch.object(views, "authority_guard", return_value=nullcontext(website)), \
+                patch.object(website_operations, "reserve_workflow_operation") as reserve, \
+                patch.object(website_operations, "bind_operation_run"), \
+                patch.object(views, "_queue_content_factory_run_authorized") as send:
+            for endpoint, workflow, expected in (("article-system-setup", "article_system_setup", True), ("scan", "repo_scan", False)):
+                views._queue_content_factory_run(endpoint=endpoint, workflow=workflow, context=context, config=config, payload={})
+                self.assertEqual(reserve.call_args.kwargs.get("pin_setup_source", False), expected)
+            reserve.reset_mock()
+            views._queue_content_factory_run(endpoint="generate", workflow="article_generation", context=context, config=config,
+                payload={"delivery_mode": "content_only", "expected_source_sha": "f" * 40})
+            reserve.assert_not_called()
+            self.assertNotIn("expected_source_sha", send.call_args.kwargs["payload"])
+
     def pending_run(self):
         now = timezone.now()
         return SimpleNamespace(pk=12, run_id="saved-key", workflow="article_generation", status="blocked",
@@ -241,7 +437,7 @@ class DispatchObservationTests(SimpleTestCase):
         from roo.services import PointsService
         user = get_user_model()(pk=4, is_active=True)
         organization = SimpleNamespace(pk=7, domain="fixture.test")
-        op = SimpleNamespace(pk="operation", state="running", updated_at=timezone.now(), receipt={},
+        op = SimpleNamespace(pk="operation", action="workflow", state="running", updated_at=timezone.now(), receipt={},
             payload={"client_request_id": "saved-key"},
             connection=SimpleNamespace(organization_id=7, organization=organization), save=Mock())
         spend = SimpleNamespace(id=20, user=user, delta_microroo=-6_000_000, created_by_slack_id="mlai_user:4")

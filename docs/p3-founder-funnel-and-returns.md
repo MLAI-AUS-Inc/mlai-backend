@@ -85,3 +85,25 @@ first-draft SLO uses the writer's `draft_ready_v1` clock or the completed packag
 never a run's `updated_at`; a request with neither is counted as unknown. The
 authority-refusal ops alert is not filtered: it is a platform-integrity signal, not a
 founder alert.
+
+## Admin startup portfolio
+
+The Chat staff portfolio lists every organisation from the Content Factory organisation registry and includes unlinked saved company records. Linked legacy aliases appear on a single organisation row. Verified MLAI administrators with Django staff access can see the portfolio, detail, trends and reminder previews. The API enforces the same gate as the existing staff console. Reminder confirmation also requires the `founder_tools.add_portfolioreminder` permission.
+
+The default list is all time and includes labelled test, closed, provisional, review and unmatched records. The portfolio and its drill-downs use organisation IDs. Founder reminder links use company UUIDs.
+
+### Configuration
+
+- `MY_STARTUP_STAFF_CONSOLE_ENABLED` controls the Admin Startups section.
+- `FOUNDER_TEST_ORGANIZATION_IDS` and the existing founder test marker apply to the portfolio. `STARTUP_PORTFOLIO_TEST_COMPANY_IDS` additionally labels portfolio-only fixtures by exact company UUID. Set it from the private deployment checklist. Test records remain visible for admin review and stay outside trends, actions and reminders.
+- `STARTUP_PORTFOLIO_REVIEW_ORGANIZATION_IDS` labels unresolved organisation IDs and holds their outreach until a staff member resolves their classification.
+- `STARTUP_PORTFOLIO_SNAPSHOTS_ENABLED` enables the daily snapshot runner. Run `manage.py refresh_startup_portfolio` to preview, or pass `--apply` to backfill. It uses CRM's activity collection for public Slack and explicit app sign-ins and preserves coverage gaps. Time-qualified Luma check-ins and product activity are read directly.
+- `STARTUP_PORTFOLIO_REMINDERS_ENABLED` enables confirmation and the dispatch runner. Add `startup_portfolio_pulse` to `SYSTEM_EMAIL_RESEND_MESSAGES` to route it. An eligible preview has a ten-minute lifetime. The worker rechecks current owner access, publication, opt-in, suppressions and cooldown. Timeouts with ambiguous outcomes need provider-log reconciliation before retry.
+
+Apply the approved `founder_tools.0014_admin_startup_portfolio` migration in the relevant environment before switching clients. Activate snapshot collection before using engagement for outreach. Existing diagnostic links and APIs continue to work. To pause outreach, turn off the reminder switch. Queued rows are retained and rechecked on resume.
+
+### API
+
+Staff endpoints are under `/api/v1/community-chat/admin/startups/`. Use `portfolio/` for the list and `portfolio/trends/` for weekly and monthly cohorts. Numeric organisation paths expose `portfolio/`, `timeline/`, `follow-up/` and `interactions/`. Reminder operations use `portfolio/reminders/preview/`, `portfolio/reminders/confirm/` and `portfolio/reminders/<batch>/`. The preview identifies the reporting month and contact. Confirmation queues a request, and the batch endpoint reports individual outcomes.
+
+The founder's optional blocker is shared through the existing company-scoped Pulse access at `/api/v1/community-chat/startups/blocker/`. It is stored outside draft revisions and publication payloads.

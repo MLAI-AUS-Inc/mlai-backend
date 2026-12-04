@@ -23,13 +23,19 @@ import uuid
 
 import requests
 from django.conf import settings
+from django.contrib.auth import get_user_model
+from django.core import signing
 from django.db import IntegrityError, transaction
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 from rest_framework import serializers, status
 from rest_framework.response import Response
-from rest_framework.throttling import AnonRateThrottle
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.throttling import AnonRateThrottle, UserRateThrottle
 from rest_framework.views import APIView
 
+from community_chat.authentication import CommunityChatAccountAuthentication
+from core.authentication import CustomJWTAuthentication
 from core.permissions import HasHealthHackApiKey, HasStrictRooApiKey
 from .models import SimCaseWinner, SimDiagnosisGuess, SimParticipant
 from .sim_security import LimitedJSONParser, participant_log_id, read_limited_json
@@ -269,6 +275,11 @@ class SimGuessCheckView(APIView):
                 {'detail': 'diagnosis service returned an invalid response'},
                 status=status.HTTP_502_BAD_GATEWAY,
             )
+        cutoff = _badge_cutoff()
+        if cutoff and projected['outcome'] in ('pending_claim', 'ticket', 'discount'):
+            guess = SimDiagnosisGuess.objects.filter(client_id=client_id, case_id=expected_case_id).first()
+            if _badge_claimable(guess, cutoff):
+                projected['badge_claimable'] = True
         return Response(projected)
 
 
@@ -299,6 +310,27 @@ class SimGuessClaimSerializer(serializers.Serializer):
     email = serializers.EmailField(max_length=254)
 
 
+# The Worker verifies its signed participant cookie and authenticates using
+# HasHealthHackApiKey. Only this purpose/sender/recipient pair may mint tickets.
+BADGE_TICKET_SALT = 'hospital.health-hack-worker.mlai-chat.diagnosis-claim.v1'
+BADGE_TICKET_TTL_SECONDS = 15 * 60
+
+
+def _badge_cutoff():
+    if not settings.COMMUNITY_CHAT_BADGES_AUTO_PLUS_ENABLED:
+        return None
+    try:
+        cutoff = parse_datetime(settings.HEALTH_HACK_BADGE_ELIGIBLE_FROM)
+    except ValueError:
+        return None
+    return cutoff if cutoff is not None and timezone.is_aware(cutoff) else None
+
+
+def _badge_claimable(guess, cutoff):
+    return bool(cutoff and guess and guess.is_correct and guess.created_at >= cutoff
+                and guess.user_claimed_at is None and guess.participant_id is not None)
+
+
 def _case_status(client_id, case_id):
     """One case's authoritative one-shot and prize state for this player."""
     guess = SimDiagnosisGuess.objects.filter(
@@ -327,6 +359,7 @@ def _case_status(client_id, case_id):
         'state': state,
         'outcome': guess.outcome,
         'prize_kind': guess.prize_kind,
+        **({'badge_claimable': True} if _badge_claimable(guess, _badge_cutoff()) else {}),
         'redemption_url': (
             _prize_url(guess.prize_kind, case_id)
             if state == 'completed'
@@ -515,3 +548,83 @@ class SimGuessClaimView(APIView):
             'redemption_url': _prize_url(guess.prize_kind, case_id),
             'already_claimed': False,
         })
+
+
+class SimGuessLinkThrottle(UserRateThrottle):
+    """Rate limiting for the signed-in link endpoint (per account)."""
+    rate = '30/hour'
+
+
+class SimGuessTicketRequest(serializers.Serializer):
+    case_id = serializers.IntegerField(min_value=1)
+    client_id = serializers.UUIDField()
+
+
+class SimGuessLinkTicketView(APIView):
+    """Give the authenticated game Worker a short-lived proof for its participant's correct guess."""
+    authentication_classes = []
+    permission_classes = [HasHealthHackApiKey]
+    parser_classes = [LimitedJSONParser]
+
+    def post(self, request):
+        cutoff = _badge_cutoff()
+        if cutoff is None:
+            return Response({'code': 'disabled'}, status=404)
+        serializer = SimGuessTicketRequest(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        case_id = serializer.validated_data['case_id']
+        if case_id not in _open_case_ids():
+            return Response({'code': 'inactive_case'}, status=409)
+        participant = serializer.validated_data['client_id']
+        guess = SimDiagnosisGuess.objects.filter(
+            case_id=case_id, participant_id=participant, client_id=str(participant),
+        ).first()
+        if not _badge_claimable(guess, cutoff):
+            return Response({'code': 'not_found'}, status=404)
+        ticket = signing.dumps({'guess': guess.pk, 'case': case_id}, salt=BADGE_TICKET_SALT)
+        return Response({'ticket': ticket}, headers={'Cache-Control': 'no-store'})
+
+
+class SimGuessLinkSerializer(serializers.Serializer):
+    ticket = serializers.CharField(max_length=512)
+
+
+class SimGuessLinkView(APIView):
+    """Bind a signed game proof to the authenticated member; prize registration is independent."""
+    authentication_classes = [CommunityChatAccountAuthentication, CustomJWTAuthentication]
+    permission_classes = [IsAuthenticated]
+    throttle_classes = [SimGuessLinkThrottle]
+    parser_classes = [LimitedJSONParser]
+
+    def post(self, request):
+        cutoff = _badge_cutoff()
+        if cutoff is None:
+            return Response({'code': 'disabled'}, status=404)
+        serializer = SimGuessLinkSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            proof = signing.loads(serializer.validated_data['ticket'], salt=BADGE_TICKET_SALT,
+                                  max_age=BADGE_TICKET_TTL_SECONDS)
+        except signing.BadSignature:
+            return Response({'code': 'invalid_ticket'}, status=400)
+        if proof['case'] not in _open_case_ids():
+            return Response({'code': 'inactive_case'}, status=409)
+        with transaction.atomic():
+            # Serialise two different winning guesses being linked to the same member/case.
+            get_user_model().objects.select_for_update().only('pk').get(pk=request.user.pk)
+            guess = SimDiagnosisGuess.objects.select_for_update().filter(
+                pk=proof['guess'], case_id=proof['case'], is_correct=True,
+                created_at__gte=cutoff, participant__isnull=False,
+            ).first()
+            if guess is None:
+                return Response({'code': 'not_found'}, status=404)
+            if guess.user_id == request.user.pk:
+                return Response({'linked': True, 'already_linked': True})
+            if guess.user_claimed_at is not None or guess.user_id is not None:
+                return Response({'code': 'linked_elsewhere'}, status=409)
+            if SimDiagnosisGuess.objects.filter(case_id=guess.case_id, user=request.user).exists():
+                return Response({'code': 'already_linked_case'}, status=409)
+            guess.user = request.user
+            guess.user_claimed_at = timezone.now()
+            guess.save(update_fields=['user', 'user_claimed_at'])
+        return Response({'linked': True, 'already_linked': False})

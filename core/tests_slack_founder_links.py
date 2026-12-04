@@ -75,6 +75,18 @@ def _migration_attestation_fingerprint(error):
     return fingerprint
 
 
+def _historical_user_model(apps):
+    """Run today's identity lookups against the User table at the tested migration."""
+    return patch("django.contrib.auth.get_user_model", return_value=apps.get_model("core", "User"))
+
+
+def _resolve_historical_actor(apps, actor_id):
+    from integrations.services.github_installations import resolve_user_for_actor_id
+
+    with _historical_user_model(apps):
+        return resolve_user_for_actor_id(actor_id)
+
+
 def _raw_delete_historical_models(*models):
     """Clear migration fixtures without traversing models removed on main."""
     with connection.constraint_checks_disabled():
@@ -599,16 +611,12 @@ class SlackFounderActorReferenceMigrationTests(TransactionTestCase):
         )
 
         from integrations.services.github_connections import get_owned_org_configs
-        from integrations.services.github_installations import (
-            resolve_user_for_actor_id,
-        )
-
         self.assertEqual(
-            resolve_user_for_actor_id(self.legacy_actor_id).pk,
+            _resolve_historical_actor(self.apps, self.legacy_actor_id).pk,
             self.user_pk,
         )
         self.assertEqual(
-            resolve_user_for_actor_id(self.canonical_actor_id).pk,
+            _resolve_historical_actor(self.apps, self.canonical_actor_id).pk,
             self.user_pk,
         )
         self.assertEqual(
@@ -698,10 +706,8 @@ class SlackFounderActorReferenceMigrationTests(TransactionTestCase):
             _get_content_factory_user_for_job,
         )
 
-        self.assertEqual(
-            _get_content_factory_user_for_job(job).pk,
-            self.user_pk,
-        )
+        with _historical_user_model(self.apps):
+            self.assertEqual(_get_content_factory_user_for_job(job).pk, self.user_pk)
 
 
 @tag("postgres-only")
@@ -837,12 +843,12 @@ class SlackFounderActorMigrationHistoryGuardTests(TransactionTestCase):
         config.refresh_from_db()
         self.assertEqual(config.connected_slack_user_id, canonical_actor_id)
 
-        from integrations.services.github_installations import (
-            resolve_user_for_actor_id,
+        self.assertEqual(
+            _resolve_historical_actor(self.apps, legacy_actor_id).pk, user.pk
         )
-
-        self.assertEqual(resolve_user_for_actor_id(legacy_actor_id).pk, user.pk)
-        self.assertEqual(resolve_user_for_actor_id(canonical_actor_id).pk, user.pk)
+        self.assertEqual(
+            _resolve_historical_actor(self.apps, canonical_actor_id).pk, user.pk
+        )
 
     def test_current_0063_legacy_collision_requires_attestation(self):
         user, legacy_actor_id, canonical_actor_id, config, job = (
@@ -862,12 +868,12 @@ class SlackFounderActorMigrationHistoryGuardTests(TransactionTestCase):
         self.assertEqual(config.connected_slack_user_id, legacy_actor_id)
         self.assertEqual(job.slack_user_id, legacy_actor_id)
 
-        from integrations.services.github_installations import (
-            resolve_user_for_actor_id,
+        self.assertEqual(
+            _resolve_historical_actor(self.apps, legacy_actor_id).pk, user.pk
         )
-
-        self.assertEqual(resolve_user_for_actor_id(legacy_actor_id).pk, user.pk)
-        self.assertEqual(resolve_user_for_actor_id(canonical_actor_id).pk, user.pk)
+        self.assertEqual(
+            _resolve_historical_actor(self.apps, canonical_actor_id).pk, user.pk
+        )
 
     def test_allows_identical_bundles_for_every_reference_placement(self):
         actor_ids = {}
@@ -950,12 +956,12 @@ class SlackFounderActorMigrationHistoryGuardTests(TransactionTestCase):
         self.assertEqual(legacy_job.slack_user_id, legacy_actor_id)
         self.assertEqual(canonical_job.slack_user_id, canonical_actor_id)
 
-        from integrations.services.github_installations import (
-            resolve_user_for_actor_id,
+        self.assertEqual(
+            _resolve_historical_actor(self.apps, legacy_actor_id).pk, user.pk
         )
-
-        self.assertEqual(resolve_user_for_actor_id(legacy_actor_id).pk, user.pk)
-        self.assertEqual(resolve_user_for_actor_id(canonical_actor_id).pk, user.pk)
+        self.assertEqual(
+            _resolve_historical_actor(self.apps, canonical_actor_id).pk, user.pk
+        )
 
     def test_attestation_is_invalidated_when_the_finding_set_changes(self):
         user, legacy_actor_id, _, _, _ = self._create_collision(
@@ -1018,12 +1024,12 @@ class SlackFounderActorMigrationHistoryGuardTests(TransactionTestCase):
         ):
             self._migrate_forward()
 
-        from integrations.services.github_installations import (
-            resolve_user_for_actor_id,
+        self.assertEqual(
+            _resolve_historical_actor(self.apps, legacy_actor_id).pk, user.pk
         )
-
-        self.assertEqual(resolve_user_for_actor_id(legacy_actor_id).pk, user.pk)
-        self.assertEqual(resolve_user_for_actor_id(canonical_actor_id).pk, user.pk)
+        self.assertEqual(
+            _resolve_historical_actor(self.apps, canonical_actor_id).pk, user.pk
+        )
 
     def test_non_actor_json_rewrite_requires_attestation(self):
         user = self.User.objects.create(email="historical-json@example.com")
@@ -1054,11 +1060,9 @@ class SlackFounderActorMigrationHistoryGuardTests(TransactionTestCase):
         job.refresh_from_db()
         self.assertEqual(job.request_meta["topic"], canonical_actor_id)
 
-        from integrations.services.github_installations import (
-            resolve_user_for_actor_id,
+        self.assertEqual(
+            _resolve_historical_actor(self.apps, canonical_actor_id).pk, user.pk
         )
-
-        self.assertEqual(resolve_user_for_actor_id(canonical_actor_id).pk, user.pk)
 
 
 @tag("postgres-only")
@@ -1273,12 +1277,8 @@ class SlackFounderActorOrphanedPrincipalGuardTests(TransactionTestCase):
         self.assertTrue(self.ContentFactoryRun.objects.filter(pk=run.pk).exists())
         self.assertTrue(self.UserIntegration.objects.filter(pk=integration.pk).exists())
 
-        from integrations.services.github_installations import (
-            resolve_user_for_actor_id,
-        )
-
         self.assertFalse(self.User.objects.filter(pk=deleted_user_pk).exists())
-        self.assertIsNone(resolve_user_for_actor_id(actor_id))
+        self.assertIsNone(_resolve_historical_actor(self.apps, actor_id))
 
     def test_attestation_is_invalidated_when_orphaned_state_changes(self):
         user = self.User.objects.create(email="orphan-state@example.com")
@@ -1368,10 +1368,6 @@ class SlackFounderActorOrphanedPrincipalGuardTests(TransactionTestCase):
 
         self._migrate_forward()
 
-        from integrations.services.github_installations import (
-            resolve_user_for_actor_id,
-        )
-
         self.assertFalse(
             self.UserIntegration.objects.filter(pk=orphaned_actor_id).exists()
         )
@@ -1379,7 +1375,7 @@ class SlackFounderActorOrphanedPrincipalGuardTests(TransactionTestCase):
             self.UserIntegration.objects.filter(pk=verified_actor_id).exists()
         )
         self.assertEqual(
-            resolve_user_for_actor_id(verified_actor_id).pk,
+            _resolve_historical_actor(self.apps, verified_actor_id).pk,
             verified_user.pk,
         )
 
@@ -1396,11 +1392,9 @@ class SlackFounderActorOrphanedPrincipalGuardTests(TransactionTestCase):
 
         self._migrate_forward()
 
-        from integrations.services.github_installations import (
-            resolve_user_for_actor_id,
+        self.assertEqual(
+            _resolve_historical_actor(self.apps, actor_id).pk, user.pk
         )
-
-        self.assertEqual(resolve_user_for_actor_id(actor_id).pk, user.pk)
 
 
 @tag("postgres-only")

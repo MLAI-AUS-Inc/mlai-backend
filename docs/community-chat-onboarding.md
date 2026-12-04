@@ -28,6 +28,16 @@ An active shared MLAI account alone does not prove community admission while
 signup is enabled. Existing application decisions remain enforced when the
 signup flag is disabled. The flag is not a suspension/revocation mechanism.
 
+## Public homepage sign-in button
+
+The marketing homepage sends a credentialed GET to
+`/api/v1/community-chat/auth/session/entry/`. The API accepts the configured
+marketing origin and validates the browser's existing Chat refresh cookie.
+A restorable session returns `{"signedIn": true, "initial": "C"}`. The initial
+may be empty. A signed-out browser receives `{"signedIn": false}`.
+The response is private and uncached. This read preserves session expiry and
+credentials. Chat checks admission when the visitor opens `/home`.
+
 ## GET/PUT /api/v1/community-chat/account/onboarding/
 
 Authentication is the existing Chat account session; bootstrap credentials
@@ -47,8 +57,10 @@ PUT accepts one of two steps:
 {"step":"basics","first_name":"Alex","last_name":"Member","adult_confirmed":true,"accept_rules":true,"policy_version":"2026-09-21"}
 ```
 
-First name and surname are required; each is limited to 80 characters and
-must contain non-whitespace text. Incomplete applications saved without either
+New two-step applications require a first name and surname of up to 80
+characters each. When one-step join is enabled, an existing member who
+accepted an earlier policy with a single name can renew consent with that
+same name and a blank surname. Incomplete applications saved without either
 name resume the basics step and cannot complete or receive committee approval
 until both are present. Already approved members keep access and can update
 optional preferences without repeating onboarding. This validation change
@@ -59,7 +71,7 @@ and the conduct rules in the canonical terms. No DOB is collected. Repeating
 the same decision/version is idempotent.
 
 ```json
-{"step":"complete","city":"Melbourne","interests":["research"],"marketing_opt_in":false}
+{"step":"complete","city":"Melbourne","interests":["research"]}
 ```
 
 City and interests are optional; zero to three unique supported interest IDs
@@ -91,10 +103,14 @@ not add an admin suspension workflow. Existing device/relay revocation must
 still be used when removing a previously admitted member; changing a profile
 status alone does not remove an already-issued relay membership.
 
-Marketing history distinguishes not asked, no and yes. Profile edits record
-withdrawal, but this release creates no Customer.io marketing campaign or
-subscription synchronization. Future sends must use current purpose-specific
-permission and existing suppression/unsubscribe state. AI-sharing consent is
+The [community CRM reconciler](member-platform-authority.md#independent-opt-in-reconciliation)
+creates or links a contact once a verified, active account submits onboarding,
+including applications awaiting review. An unfinished application does not create
+a contact. Marketing history independently distinguishes not asked, no and yes.
+An affirmative choice from an approved member can grant marketing permission,
+and profile edits record withdrawals. Post-commit refreshes and periodic recovery
+create no marketing campaign or remote subscription. Sends must use current
+purpose-specific permission and existing suppression/unsubscribe state. AI-sharing consent is
 unchanged and separate. Private onboarding answers are never public metadata.
 
 ## Rollback and validation

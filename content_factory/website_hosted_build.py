@@ -14,18 +14,64 @@ def enabled(website):
     return getattr(settings,"ARTICLES_HOSTED_VERIFICATION_ENABLED",False) and goals.enrolled(getattr(website,"organization_id",None))
 
 
-def current_scan_source(website):
+def current_scan_source(website, *, scan_run_id=None):
     """The current scan/observed source takes precedence over a last-successful SHA."""
     from .website_connections import observed_source_sha
     from .website_discovery import discovery_snapshot
     observed=observed_source_sha(website)
     rows=website.scan_snapshots.filter(generation=website.generation).exclude(detector_version="github_head")
     if observed:rows=rows.filter(source_sha=observed)
-    scan=rows.order_by("-created_at","-pk").first()
+    exact = rows.filter(run_id=scan_run_id) if scan_run_id else rows
+    scan=exact.order_by("-created_at","-pk").first()
+    if scan is None and scan_run_id:
+        from .website_nested_review import inventory_run_source, scope_for
+
+        if scope_for(website):
+            from workflow_runs.models import ContentFactoryRun
+
+            # Config sync can recognize inventory before the run callback and
+            # key the snapshot by its evidence digest. Corroborate it against
+            # the operator's selected saved run and the same source SHA.
+            run = ContentFactoryRun.objects.filter(run_id=scan_run_id, organization_id=website.organization_id).first()
+            source = inventory_run_source(website, run)
+            if source:
+                scan = rows.filter(source_sha=source).order_by("-created_at", "-pk").first()
     if not scan or not isinstance(scan.source_sha,str) or not goals.SHA.fullmatch(scan.source_sha):return None
     evidence=goals.mapping(scan.evidence)
     discovery=discovery_snapshot({**goals.mapping(evidence.get("scan_summary")),**evidence})
     return scan.source_sha if discovery.get("complete") is True and (not observed or observed==scan.source_sha) else None
+
+
+def current_setup_scan_source(website, *, scan_run_id=None):
+    """A partial setup checkpoint can follow complete inventory at the same SHA."""
+    from .website_connections import observed_source_sha
+    from .website_contract import evidence_digest
+    from .website_discovery import discovery_snapshot
+
+    source = current_scan_source(website, scan_run_id=scan_run_id)
+    if source:
+        return source
+    observed = observed_source_sha(website)
+    if not isinstance(observed, str) or not goals.SHA.fullmatch(observed):
+        return None
+    if scan_run_id:
+        from workflow_runs.models import ContentFactoryRun
+        from .website_nested_review import inventory_run_source
+
+        # A caller-supplied scan cannot borrow a different run's evidence.
+        run = ContentFactoryRun.objects.filter(run_id=scan_run_id, organization_id=website.organization_id).first()
+        if inventory_run_source(website, run) != observed:
+            return None
+    rows = website.scan_snapshots.filter(generation=website.generation, source_sha=observed,
+        run_id__startswith="config:").exclude(detector_version="github_head").order_by("-created_at", "-pk")
+    for snapshot in rows[:16]:
+        evidence = goals.mapping(snapshot.evidence)
+        if snapshot.run_id != "config:" + snapshot.fingerprint or evidence_digest(evidence) != snapshot.fingerprint:
+            continue
+        discovery = discovery_snapshot({**goals.mapping(evidence.get("scan_summary")), **evidence})
+        if discovery.get("complete") is True and discovery.get("sourceSha") in (None, "", observed):
+            return observed
+    return None
 
 
 def valid_hosted_build(run, preview, head, website, *, now=None):

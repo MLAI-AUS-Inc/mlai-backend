@@ -10,8 +10,7 @@ from django.utils import timezone
 from rest_framework.test import APITestCase
 
 from community_chat.models import CommunityChatDevice
-from community_chat.volunteer.access import VolunteerError, community_id
-from community_chat.volunteer.backfill import historical_bonus_preview
+from community_chat.volunteer.access import community_id
 from community_chat.volunteer.credits import (
     COUNTS,
     NOT_LEVEL,
@@ -26,9 +25,9 @@ from community_chat.volunteer.models import (
     VolunteerRecognition,
     VolunteerSourceReceipt,
 )
-from community_chat.volunteer.policy import VERSION, microroo
+from community_chat.volunteer.ladder import VERSION
+from community_chat.volunteer.policy import microroo
 from community_chat.volunteer.services import (
-    award_milestones,
     contribution_total,
     journey,
     state_for,
@@ -212,31 +211,29 @@ class OneRecordTotalTests(TestCase):
         record("update", "monthly_startup_update", "20")
         self.assertEqual(contribution_total(self.user, self.state), microroo("14"))
 
-    def test_bonuses_are_never_paid_for_levels_inside_the_opening(self):
+    def test_wallet_credits_never_pay_level_bonuses(self):
         self.entry(60, "linear:issue-1")
-        with override_settings(
-            COMMUNITY_CHAT_VOLUNTEER_AWARDS_ENABLED=True,
-            COMMUNITY_CHAT_VOLUNTEER_BONUSES_ENABLED=True,
-        ):
-            award_milestones(self.user)
-            self.assertFalse(VolunteerMilestone.objects.exists())
+        with override_settings(COMMUNITY_CHAT_VOLUNTEER_AWARDS_ENABLED=True):
             ledger = self.award(
                 45, "MANUAL", "manual:1", reference_type="MANUAL_ADJUSTMENT"
             )
             record_wallet_credit(ledger)
-        # 60 opening + 45 crosses 100 only, so only that bonus is paid.
-        self.assertEqual(
-            list(VolunteerMilestone.objects.values_list("level_key", flat=True)),
-            ["level_5"],
+        self.assertEqual(contribution_total(self.user, self.state), microroo("105"))
+        self.assertFalse(VolunteerMilestone.objects.exists())
+        self.assertFalse(
+            Ledger.objects.filter(reference_type="VOLUNTEER_LEVEL_BONUS").exists()
         )
 
     def test_journey_stores_the_level_and_the_highest_level(self):
+        # 55 Roo is Level 4 on the 200-level ladder (Level 4 needs 54).
         self.entry(55, "linear:issue-1")
         journey(self.user)
         state = VolunteerMemberState.objects.get(pk=self.state.pk)
         self.assertEqual(
-            (state.level, state.highest_level, state.level_policy), (4, 4, VERSION)
+            (state.level, state.highest_level, state.level_policy),
+            (4, 4, "mlai-volunteer-v6"),
         )
+        self.assertEqual(state.level_policy, VERSION)
         VolunteerOpeningEntry.objects.update(
             reversed_at=timezone.now(), reversed_by=self.admin
         )
@@ -244,12 +241,17 @@ class OneRecordTotalTests(TestCase):
         state.refresh_from_db()
         self.assertEqual((state.level, state.highest_level), (0, 4))
 
-    def test_one_shot_historical_bonus_refuses_members_with_entries(self):
-        superuser = User.objects.create_user(email="super@example.test", is_superuser=True)
-        self.entry(60, "linear:issue-1")
-        with self.assertRaises(VolunteerError) as error:
-            historical_bonus_preview(self.user, superuser)
-        self.assertEqual(error.exception.code, "opening_entries_present")
+    def test_v5_stored_highest_level_is_replaced_not_mixed(self):
+        self.entry(39, "linear:issue-1")
+        VolunteerMemberState.objects.filter(pk=self.state.pk).update(
+            level=6, highest_level=6, level_policy="mlai-volunteer-v5"
+        )
+        journey(self.user)
+        state = VolunteerMemberState.objects.get(pk=self.state.pk)
+        self.assertEqual(
+            (state.level, state.highest_level, state.level_policy),
+            (3, 3, "mlai-volunteer-v6"),
+        )
 
 
 @override_settings(

@@ -34,6 +34,60 @@ Adding a service also requires its Compose definition, settings inventory, tests
 and an owning subsystem contract. The database is infrastructure, not an
 application writer.
 
+## Backend PostgreSQL deployment modes
+
+Follow the [database cutover and recovery runbook](../ops/database-cutover/README.md) for the maintenance window.
+
+An existing production installation uses the local Compose service `db` and its
+`postgres_data` volume. App releases start a missing local database with
+`--no-recreate`. An external database deployment uses the same app images and
+writer inventory. Configure the backend host's protected `.env` during the
+approved writer freeze. Preserve the existing ordered `COMPOSE_FILE` paths and append the
+project’s `docker-compose.external-db.yml` last. The example assumes a base-only
+installation. Relative and absolute paths are supported. Existing operator files
+may pin web and candidate images and tune their `GUNICORN_TIMEOUT`. The deploy
+profile, project resources and every other service setting stay canonical.
+
+```dotenv
+COMPOSE_FILE=docker-compose.yml:docker-compose.external-db.yml
+MLAI_MANAGED_DATABASE_HOST=private-cluster.example.test
+DATABASE_URL=postgresql://APP_ROLE:ENCODED_PASSWORD@private-cluster.example.test:25060/medhack?sslmode=verify-full&sslrootcert=/run/secrets/backend_postgres_ca
+```
+
+Use the provider's actual private hostname, direct primary port, database name
+and percent-encoded credentials. Install the provider CA certificate on the host
+at `/etc/mlai/postgres/ca.crt` before activation. Compose mounts it read-only
+in each web slot and worker. The host's Compose version must support YAML
+`!reset` and optional service env files. Test the actual host CLI against the
+overlay before the maintenance window.
+
+* Before cutover, restore the full archive into an isolated managed instance.
+  Establish the required owners, grants, sequences, `vector` and `btree_gist`
+  extensions. Test Django reads, Roo ledger and balances, and verify the backup
+  destination and ability to restore the new primary. The operator runbook for
+  the existing archive is [PostgreSQL recovery](../ops/postgres-backup/README.md).
+* Pause deployments, external ingress, all writers, optional workers and host
+  watchdogs. Close any support tunnels to the old `db` service. Drain sessions and fence the old database, including independent
+  consumers outside this Compose project. Capture and compare the agreed final
+  checkpoint before introducing the managed settings. Keep the source volume.
+* From the backend project directory, run `python3 scripts/check_database_deployment.py`.
+  It reads the effective Compose configuration in memory and reports `local`
+  or `external`. It rejects mixed targets and a switch while project clients
+  still point at the former endpoint. Run the same preflight on the staging
+  host first. Printing the full Compose configuration exposes service secrets.
+* With the matching application image available and writers still paused, run
+  `docker compose run --rm -T --no-deps web python manage.py deploy_preflight`.
+  Managed mode checks TLS, a writable primary and both required extensions on
+  the connection. Run cutover acceptance and release writers deliberately. The
+  normal deploy script can perform independently approved schema changes and
+  restart runtime writers; it is not the freeze or data transfer procedure.
+* Code rollbacks keep the selected database and CA. To abandon a cutover
+  before the first managed write, stop all clients and restore the previous
+  host configuration under the same freeze. Once the target accepts writes,
+  reconcile or replicate the new transactions before changing the primary.
+  App and watchdog restarts inherit the host `COMPOSE_FILE`. Keep independent
+  clients on the active DSN and update their backup and restore checks.
+
 ## Shared images and retired features
 
 Deployment builds two images: `web` targets the common `runtime` stage and all
@@ -48,10 +102,11 @@ common image. Release checks no longer rebuild every memory search vector or
 write Firebase bucket CORS: those existing commands are explicit maintenance.
 The governed Admin Brain rollout operations remain unchanged.
 
-Office Manager, Victor intake/applicant reporting and committee weekly payouts
-are retired. Models, historical migrations and financial evidence remain.
-Release the Roo consumer retirement and closed Victor website before the backend
-removes their endpoints. See [Office Manager retirement](office-manager.md).
+Victor intake/applicant reporting and committee weekly payouts are retired.
+Models, historical migrations and financial evidence remain. Release the Roo
+consumer retirement and closed Victor website before the backend removes their
+endpoints. See [`feature-lifecycle.md`](feature-lifecycle.md) for removed
+features.
 
 ## Scheduling and Jobs
 

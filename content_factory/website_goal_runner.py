@@ -34,6 +34,14 @@ def start_goal(current, *, company_id, user, retry, target, now, force_successor
     compatible = goals.valid_goal(goal, scope) and goal.get("target") == target
     if compatible and selected is not None and setup_consent.valid(goal) and selected != goal["consent"]["answers"]:
         force_successor = True
+    from .website_verifier_recovery import halted, resume_access
+    if latest and compatible and halted(latest.receipt) and not force_successor:
+        return latest
+    if (latest and retry and not force_successor and str(latest.payload.get("company_id")) == str(company_id)
+            and (compatible or goal is None and target == "ready")):
+        from .website_prepare_setup_cap import handle_held_restart
+        if handle_held_restart(latest):
+            return latest
     if compatible and selected is not None and not setup_consent.valid(goal):
         # Explicit owner submission can enroll an existing ready goal without a new run.
         goal = {**goal, "consent": setup_consent.seal(goal, selected, user_id=user.pk, now=now), "revision": goal["revision"]+1}
@@ -42,6 +50,7 @@ def start_goal(current, *, company_id, user, retry, target, now, force_successor
     source = getattr(current, "verified_sha", "")
     if latest and compatible and latest.state not in TERMINAL and not force_successor:
         if retry and latest.state == "needs_user":
+            resume_access(latest, user=user)
             latest.state, latest.next_attempt_at = "pending", now
             latest.receipt = {**latest.receipt, "status": "working", "user_action": None, "dispatch_outcome": "replayed"}
             latest.save(update_fields=["state", "next_attempt_at", "receipt", "updated_at"])
@@ -115,7 +124,10 @@ def goal_journey(op, context, config, journey, *, now):
         raise WebsiteAuthorityError("website_prepare_blocked", "The saved setup consent has changed. Review the current goal choices.")
     from .website_run_authority import owned_goal_child, execution_request, wait_for_execution
     owned_child = owned_goal_child(op, include_completed=False)
-    if owned_child is not None and owned_child.status in {"failed", "blocked", "cancelled", "denied"}:
+    hosted_failure = (owned_child is not None and owned_child.status == "failed"
+        and owned_child.run_id == op.receipt.get("hosted_verification_run_id")
+        and getattr(owned_child, "workflow", None) == "hosted_native_verification")
+    if owned_child is not None and owned_child.status in {"failed", "blocked", "cancelled", "denied"} and not hosted_failure:
         wait_for_execution(op, owned_child, now=now)
         return {**journey, "nextAction": None}
     try:
@@ -269,6 +281,7 @@ def finish_goal(op, *, now=None):
             op.receipt = {**op.receipt, "goal": goal}
         except ValueError:
             op.state, op.next_attempt_at = "needs_attention", None
+            op.receipt.pop("channel_options", None)
             op.receipt = {**op.receipt, "status": "stopped", "reason_code": "prepare_no_progress", "retryable": False,
                 "message": "The goal occurrence journal is full. Review the recorded goal before starting a new one.",
                 "user_action": {"id": "open_run", "label": "Review goal", "run_id": op.receipt.get("setup_run_id")}}
@@ -305,6 +318,8 @@ def wake_goal_for_source(config, *, company_id, user, now):
         _cancel_prepare_child(latest, config)
         goal = goals.refresh_goal(goal, {}, scope=goal["scope"], source_sha=connection.verified_sha, now=now)
         goal["current_source_sha"] = connection.verified_sha
+        from .website_verifier_recovery import discard_for_new_candidate
+        discard_for_new_candidate(latest)
         receipt = {key: value for key, value in latest.receipt.items() if key not in
             {"scan_run_id", "setup_run_id", "child_run_id", "hosted_verification_run_id", "completed_steps", "child_resume_pending"}}
         latest.receipt = {**receipt, "goal": goal, "status": "working", "current_step": "scan", "user_action": None,
@@ -348,6 +363,7 @@ def stop_goal(op, goal, *, reason, now):
         goal["budget_alert"] = {"id": goals.digest({"goal": goal["goal_id"], "reason": reason}),
             "reason": reason, "at": now.isoformat(), "state": "pending"}
     op.state, op.next_attempt_at = "needs_attention", None
+    op.receipt.pop("channel_options", None)
     op.receipt = {**op.receipt, "goal": goal, "status": "stopped", "budget_stop_reason": reason,
         "message": "The articles goal reached its execution budget. Review its recorded usage.",
         "user_action": {"id": "inspect_goal", "label": "Review goal budget"}}

@@ -369,6 +369,8 @@ def scan_github_project(
     Raises:
         ScanError: If validation fails or the external call fails.
     """
+    from content_factory.service_capabilities import require_writable
+    require_writable()
     from content_factory.run_backend_facts import create_job_facts
     try:
         request_source = require_roo_request_source(request_source)
@@ -742,6 +744,8 @@ def scaffold_articles_directory(
     Raises:
         ScanError: If the API call fails.
     """
+    from content_factory.service_capabilities import require_writable
+    require_writable()
     from content_factory.website_connections import require_unlocked_remote_call
     require_unlocked_remote_call()
     from content_factory.run_ownership import admission_enabled
@@ -832,6 +836,8 @@ def decide_scan_scaffold(
     slack_thread_ts: str = None,
 ) -> dict:
     """Approve or deny a scaffold proposal for a repo scan run."""
+    from content_factory.service_capabilities import require_writable
+    require_writable()
     from content_factory.run_backend_facts import save_job_facts, update_or_create_job_facts
     from content_factory.website_connections import require_unlocked_remote_call
     require_unlocked_remote_call()
@@ -970,6 +976,8 @@ def trigger_scan_async(
     Logs errors instead of raising them (fire-and-forget).
     All progress updates are sent as threaded replies to the initial message.
     """
+    from content_factory.service_capabilities import require_writable
+    require_writable()
     import threading
     from integrations.services.slack import SlackService
 

@@ -69,10 +69,10 @@ class EnrollmentSerializer(StrictSerializer):
     community_id = serializers.UUIDField()
     app_id = serializers.ChoiceField(choices=("openai-dot", "mlai-community"))
     name = serializers.CharField(max_length=100)
-    resource = serializers.CharField(max_length=300)
+    resource = serializers.CharField(max_length=300, required=False)
     idempotency_key = serializers.CharField(max_length=160)
     owner_public_key = serializers.RegexField(r"^[0-9a-f]{64}$")
-    consent_version = serializers.ChoiceField(choices=("dot-public-thread-v1", "community-public-thread-v1"))
+    consent_version = serializers.ChoiceField(choices=("dot-public-thread-v1", "dot-personal-mentions-v2", "community-public-thread-v1"))
 
     def validate_name(self, value):
         if len(value.encode("utf-8")) > 100 or "\x00" in value:

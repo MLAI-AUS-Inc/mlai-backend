@@ -845,8 +845,9 @@ class CommunityChatDeviceAuthorityTransactionTests(TransactionTestCase):
         confirm_responses = []
         delete_responses = []
 
-        def blocked_membership(public_key_value):
+        def blocked_membership(public_key_value, *, request_id):
             self.assertEqual(public_key_value, self.public_key)
+            self.assertIsInstance(request_id, uuid.UUID)
             membership_started.set()
             if not finish_membership.wait(timeout=5):
                 raise RuntimeError("test timed out waiting to finish membership read")

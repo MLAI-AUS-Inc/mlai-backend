@@ -29,7 +29,7 @@ def community_id():
 
 
 def flag(name):
-    """Read separately gated visibility, submissions, awards and bonuses."""
+    """Read separately gated visibility, submissions and awards."""
     return bool(getattr(settings, f"COMMUNITY_CHAT_VOLUNTEER_{name.upper()}", False))
 
 

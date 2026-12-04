@@ -434,12 +434,18 @@ class CoverImageTests(SimpleTestCase):
             'snippetMetricKeys': ['revenue', 'monthlyCosts'],
         })
 
-    def test_generate_endpoint_passes_selected_cover_to_run_before_dispatch(self):
+    @override_settings(COMMUNITY_CHAT_STARTUP_UPDATES_ENABLED=True)
+    def test_chat_generate_returns_the_dispatched_run_without_loading_history(self):
         from vibe_raising import views as founder_views
 
         cover = {'kind': 'watercolor', 'artwork': 'orchard'}
-        org, company, binding = Obj(id=7), Obj(organization=Obj()), Obj(google_connection_id=None)
-        request = Obj(user=Obj(id=1), data={'displayConfig': {'coverImage': cover}, 'updateDate': '2026-09-30'}, query_params={})
+        org = Obj(id=7, domain='acme.example')
+        company = Obj(id='owned', name='Acme', domain=org.domain, organization=org, abn='', registered=False)
+        binding = Obj(google_connection_id=None)
+        request = APIRequestFactory().post('/api/v1/community-chat/startups/generate/?company_id=owned',
+            {'displayConfig': {'coverImage': cover}, 'updateDate': '2026-09-30',
+             'inputSources': ['manual_documents'], 'manualSummary': 'Founder notes'}, format='json')
+        force_authenticate(request, user=Obj(id=1, pk=1, is_authenticated=True), token=Obj(pk='session'))
         patches = {
             '_get_founder_company_context_or_response': ({'company': company, 'domain': 'acme.example'}, None),
             '_ensure_binding_for_company': (org, None, binding),
@@ -448,20 +454,34 @@ class CoverImageTests(SimpleTestCase):
             '_requested_target_month_from_request': date(2026, 9, 1), 'google_connection_for_org': None,
             'coerce_startup_update_sources_for_gmail_scope': (['manual_documents'], None, {}),
             '_sync_selected_connector_sources_for_draft': {}, 'get_open_startup_update_run': None,
-            '_monthly_update_drafts_cover_input_sources': False, '_build_email_draft_payload': {},
+            'get_default_binding_for_domain': None, '_resolve_owned_organization': org,
         }
         with ExitStack() as stack:
             for name, result in patches.items():
                 stack.enter_context(patch.object(founder_views, name, return_value=result))
+            stack.enter_context(patch.object(views, 'companies_for_user'))
+            stack.enter_context(patch.object(views, 'get_object_or_404', return_value=company))
             draft = Obj(pk=1, current_revision_id=None, month=date(2026, 9, 1), update_date=date(2026, 9, 30), save=MagicMock())
-            stack.enter_context(patch.object(founder_views.transaction, 'atomic', side_effect=lambda: nullcontext()))
             stack.enter_context(patch('startup_updates.update_identity.resolve_update', return_value=(draft, True)))
             stack.enter_context(patch('startup_updates.update_identity.identity_payload', return_value={}))
             stack.enter_context(patch('startup_updates.update_identity.narrative_window', return_value={'start': '2026-09-01T00:00:00Z', 'end': '2026-10-01T00:00:00Z'}))
-            create = stack.enter_context(patch.object(founder_views, 'create_startup_update_run', return_value=Obj(run_id='new', run_request={})))
+            stack.enter_context(patch.object(founder_views, 'run_in_retryable_transaction', side_effect=lambda fn, **kw: fn()))
+            run = MagicMock(run_id='new', status='queued', workflow=founder_views.STARTUP_UPDATE_WORKFLOW,
+                domain=org.domain, current_step='source_preflight', step_order=[], result={},
+                run_request={'target_month': '2026-09-01', 'update_id': 1, 'input_sources': ['manual_documents']},
+                created_at=timezone.now(), updated_at=timezone.now())
+            create = stack.enter_context(patch.object(founder_views, 'create_startup_update_run', return_value=run))
+            runs = stack.enter_context(patch.object(founder_views.ContentFactoryRun, 'objects'))
+            history = runs.filter.return_value.order_by.return_value
+            history.filter.return_value.first.return_value = run
+            history.__iter__.side_effect = AssertionError('Generation loaded the entire run history')
             dispatch = stack.enter_context(patch.object(founder_views, '_dispatch_run_to_valley', return_value=True))
-            response = founder_views.VibeRaisingEmailDraftStartView().post(request)
+            response = views.GenerateView.as_view(throttle_classes=())(request)
         self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data['runId'], 'new')
+        self.assertEqual(response.data['state'], 'queued')
+        history.filter.assert_called_once_with(run_id='new')
+        history.defer.assert_not_called()
         self.assertEqual(create.call_args.kwargs['cover_image'], cover)
         dispatch.assert_called_once()
 

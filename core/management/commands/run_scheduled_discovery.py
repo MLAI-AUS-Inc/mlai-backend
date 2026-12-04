@@ -16,6 +16,7 @@ from content_factory.founder_stuck_alerts import run_founder_stuck_alert_sweep
 from content_factory.system_stopped_runs import run_system_stopped_run_sweep
 from content_factory.website_connection_invariants import run_connection_invariant_sweep
 from content_factory.founder_journey_sweeps import scheduled_founder_journey_sweeps
+from startup_updates.pulse_notifications import scheduled_pulse_sweeps
 from content_factory.founder_website_checks import scheduled_founder_website_checks
 from content_factory.self_heal_sweeps import scheduled_self_heal_sweeps
 from content_factory.reconciliation import run_content_factory_reconciliation_sweep
@@ -56,10 +57,16 @@ from roo.cybertest_notifications import drain as drain_security_review_notificat
 from roo.coding import reconcile_coding_reservations
 from mentoring.instant_booking import process_due_bookings
 from community_chat.intro_welcome import run_chat_intro_welcome_sweep
+from community_chat.volunteer.badges.checkins import run_crm_checkin_bridge
+from community_chat.volunteer.badges.daily import run_badge_daily
+from community_chat.volunteer.badges.slack_public_sync import tick as run_slack_public_badges
+from community_chat.volunteer.badges.delivery import run_badge_digest_delivery
 from mentoring.calendar_sync import sync_due_sessions
 from mentoring.feedback import run_scheduler as run_mentor_feedback_scheduler
 from roo.models import ScheduledDiscoveryHeartbeat
 from startup_updates.monthly_update_reminders import run_monthly_update_reminder_scheduler
+from startup_updates.portfolio_reminders import dispatch_queued
+from founder_tools.portfolio_snapshots import scheduled_refresh
 
 from content_factory.website_consistency import run_website_consistency_sweep
 
@@ -162,6 +169,11 @@ class Command(BaseCommand):
             # Runs only while MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED is on;
             # each sweep checks its own flag and never raises.
             ("founder_journey_sweeps", scheduled_founder_journey_sweeps),
+            # Pulse: release the next month a founder queued once the one
+            # before it ends (a backstop for the immediate release), and tell
+            # the founder by Chat DM and email when a draft is ready or needs
+            # them. Notices are off unless PULSE_RUN_NOTIFICATIONS_ENABLED.
+            ("pulse_sweeps", scheduled_pulse_sweeps),
             ("founder_website_checks", scheduled_founder_website_checks),
             # Prunes stale GitHub App installations (founder uninstalled the
             # App) from the founder registry so dead rows stop poisoning the
@@ -220,6 +232,8 @@ class Command(BaseCommand):
             # Feature-gated, scheduled in Melbourne time, and idempotent per
             # recipient/reminder/date so the minute loop cannot double-send.
             ("monthly_update_reminders", run_monthly_update_reminder_scheduler),
+            ("portfolio_pulse_reminders", dispatch_queued),
+            ("startup_portfolio_snapshots", scheduled_refresh),
             # Copies MLAI Luma guests into crm contacts. Feature-gated,
             # cache-throttled to one pass per CRM_LUMA_SYNC_INTERVAL_SECONDS,
             # and paced under the calendar key's shared rate limit. A pass
@@ -254,6 +268,22 @@ class Command(BaseCommand):
             # Authenticated request paths only reconcile their own account;
             # this production scheduler is the sole global sweep.
             ("coding_reconciliation", lambda: {"status": "completed", **reconcile_coding_reservations()}),
+            # Bridges CRM check-ins (stored by crm_luma_guest_sync above) on or
+            # after ..._ATTENDANCE_AUTO_SYNC_FROM to verified accounts' attendance.
+            # Off unless ..._ATTENDANCE_AUTO_SYNC_ENABLED; throttled like the Luma
+            # sync. Kept last so a fault here can never skip another runner.
+            ("volunteer_attendance_from_crm", run_crm_checkin_bridge),
+            # Runs the badge rules once a Melbourne day from 07:00 and builds
+            # the day's badge report. Off unless COMMUNITY_CHAT_BADGES_DAILY_ENABLED;
+            # writes grants only with ..._AUTO_GRANT_ENABLED and a rule's own
+            # live_from (shadow otherwise). Never raises; kept last.
+            ("volunteer_badges_slack_rooms", run_slack_public_badges),
+            ("volunteer_badges_daily", run_badge_daily),
+            # Sends the day's badge report as one Public Roo DM per recipient
+            # (rows queued by the daily job above). Off unless
+            # COMMUNITY_CHAT_BADGES_DAILY_ENABLED; at most 20 a tick within a
+            # 20 s budget, never retries an ambiguous send. Never raises; kept last.
+            ("volunteer_badges_digest_delivery", run_badge_digest_delivery),
         ))
         self.stdout.write(json.dumps(results, sort_keys=True))
         if failures:

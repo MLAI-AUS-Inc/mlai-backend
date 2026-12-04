@@ -5,6 +5,7 @@ from community_chat.admin_authority import MemberAudienceAuthorityAdminMixin
 from .models import (
     AccountBan,
     GlobalSettings,
+    Hackathon,
     PasswordResetChallenge,
     PasswordResetEmailDelivery,
     User,
@@ -104,6 +105,18 @@ class GlobalSettingsAdmin(admin.ModelAdmin):
         return super().has_add_permission(request)
 
 admin.site.register(User, UserAdmin)
+
+
+@admin.register(Hackathon)
+class HackathonAdmin(admin.ModelAdmin):
+    """Hackathon events. The slug is the URL key the frontends use
+    (e.g. `kindness` for /api/v1/hackathons/kindness/app/...)."""
+
+    list_display = ("name", "slug", "start_date", "end_date", "submission_deadline", "pitch_schedule_published")
+    search_fields = ("name", "slug")
+    prepopulated_fields = {"slug": ("name",)}
+    readonly_fields = ("created_at", "updated_at")
+    ordering = ("-start_date",)
 
 
 @admin.register(PasswordResetChallenge)

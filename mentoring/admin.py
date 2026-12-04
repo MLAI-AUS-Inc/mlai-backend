@@ -8,7 +8,7 @@ from .models import (  # noqa: F401  (invite_link is re-exported for callers of 
     INVITE_TTL_DAYS, MAX_SESSION_MINUTES, NEW_MENTOR_PRICE_ROO, NEW_MENTOR_SESSION_MINUTES, MIN_SESSION_MINUTES, MentorAvailabilityRule, MentorInvite,
     MentorProfile, MentorSession, invite_link,
 )
-from .service import MAX_PRICE_ROO  # the bound the mentor API enforces
+from .models import MENTOR_PRICE_OPTIONS
 
 
 
@@ -27,6 +27,14 @@ class MentorProfileAdminForm(forms.ModelForm):
         model = MentorProfile
         fields = '__all__'
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if 'price_roo' in self.fields:
+            choices = [(value, f'{value} Roo') for value in MENTOR_PRICE_OPTIONS]
+            if self.instance.pk and self.instance.price_roo not in MENTOR_PRICE_OPTIONS:
+                choices.insert(0, (self.instance.price_roo, f'{self.instance.price_roo} Roo (existing price)'))
+            self.fields['price_roo'].widget = forms.Select(choices=choices)
+
     def clean_session_minutes(self):
         minutes = self.cleaned_data['session_minutes']
         if self.instance.pk and minutes == self.instance.session_minutes:
@@ -39,8 +47,8 @@ class MentorProfileAdminForm(forms.ModelForm):
 
     def clean_price_roo(self):
         price = self.cleaned_data['price_roo']
-        if not 1 <= price <= MAX_PRICE_ROO:
-            raise forms.ValidationError(f'Price must be a whole number from 1 to {MAX_PRICE_ROO} Roo Points.')
+        if price not in MENTOR_PRICE_OPTIONS and not (self.instance.pk and price == self.instance.price_roo):
+            raise forms.ValidationError('Choose a listed Roo price for the session.')
         return price
 
 

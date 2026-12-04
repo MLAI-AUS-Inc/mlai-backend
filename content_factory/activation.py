@@ -150,6 +150,9 @@ def live_deployment_verified(connection, target, *, now=None):
     """Require the current target's exact, fresh, authenticated live receipt."""
     if target is None:
         return False
+    from . import website_model_led_setup as model_led
+    if target.adapter == model_led.ADAPTER:
+        return target.source_sha == connection.verified_sha and model_led.verified_target(connection, target, now=now)
     now = now or timezone.now()
     contract = mapping(target.contract)
     from .website_sealed_workflow import required
@@ -177,8 +180,13 @@ def live_deployment_verified(connection, target, *, now=None):
         and now - VERIFICATION_MAX_AGE <= stamp <= now + timedelta(minutes=5))
 
 
-def durable_integration_evidence(config, connection, *, now=None):
-    """Use current-generation target proof, never legacy ready flags after binding."""
+def durable_integration_evidence(config, connection, *, now=None, ignore_age=False):
+    """Use current-generation target proof, never legacy ready flags after binding.
+
+    ``ignore_age`` (the readiness record's classification of aged proof) waives
+    only the seven-day age bound; missing or future stamps and every later
+    check (sealed CI attestation, live deployment) still apply.
+    """
     from .website_contract import SHA_PATTERN
     from .website_rollout import repository_write_policy
     now = now or timezone.now()
@@ -196,7 +204,8 @@ def durable_integration_evidence(config, connection, *, now=None):
     target = targets.filter(target_key=key).first() if key else None
     if target and target.adapter == "custom_contract_v1":
         return {**base, "reasonCode": "publishing_adapter_required"}
-    if connection.app_root or any(item.get("code") in {"APPLICATION_ROOT_VERIFICATION_REQUIRED", "SETUP_BRANCH_VERIFICATION_REQUIRED"} for item in connection.blockers):
+    from .website_nested_review import verified_article_target
+    if (connection.app_root or any(item.get("code") in {"APPLICATION_ROOT_VERIFICATION_REQUIRED", "SETUP_BRANCH_VERIFICATION_REQUIRED"} for item in connection.blockers)) and not verified_article_target(connection, target):
         return {**base, "reasonCode": "integration_required"}
     if any(item.get("code") == "github_access_required" for item in connection.blockers):
         # The repository moved to an account MLAI can't see yet.
@@ -213,12 +222,18 @@ def durable_integration_evidence(config, connection, *, now=None):
             or not connection.branch):
         return {**base, "reasonCode": "verification_required"}
     verified_at = connection.last_verified_at
-    if (not verified_at or verified_at > now + timedelta(minutes=5) or now - verified_at > VERIFICATION_MAX_AGE
-            or target.verified_at > now + timedelta(minutes=5) or now - target.verified_at > VERIFICATION_MAX_AGE):
+    # With the readiness recheck rules on, age alone is not a failure: the
+    # weekly look (website_readiness_rules) re-checks a ready website instead.
+    from .website_readiness_rules import age_waived
+    max_age = None if ignore_age or age_waived(connection) else VERIFICATION_MAX_AGE
+    if (not verified_at or verified_at > now + timedelta(minutes=5) or target.verified_at > now + timedelta(minutes=5)
+            or max_age is not None and (now - verified_at > max_age or now - target.verified_at > max_age)):
         return {**base, "reasonCode": "verification_stale"}
     from .website_sealed_workflow import required
     from .website_live_verification import accepted as live_url_accepted
-    if required(connection, target) and not live_url_accepted(connection, target):
+    from . import website_model_led_setup as model_led
+    recipe = target.adapter == model_led.ADAPTER
+    if not recipe and required(connection, target) and not live_url_accepted(connection, target):
         from .website_verification import current_ci_attestation
         if current_ci_attestation(connection, target) is None:
             return {**base, "reasonCode": "verification_required"}
@@ -230,6 +245,8 @@ def durable_integration_evidence(config, connection, *, now=None):
     # (website_live_status) unless ARTICLES_READY_ON_MERGE_ENABLED is off.
     # A target that needs sealed execution proof keeps its live check.
     from .website_live_status import enabled as ready_on_merge
+    if recipe and not live:
+        return {**base, "reasonCode": "verification_required"}
     proven = ready_on_merge() and not required(connection, target)
     return {**base, "verified": True, "publishingVerified": live or proven, "liveVerified": live,
             "routePath": "/" + route.strip("/"), "verifiedAt": verified_at.isoformat(), "reasonCode": ""}
@@ -255,6 +272,7 @@ def article_capabilities(config, *, domain="", user=None, account=None, evidence
     when it is free, the article price (for a copy-ready start only) or the
     first topic batch price is 0.
     """
+    from .service_capabilities import project_capabilities
     account = account or github_account_state(config)
     evidence = evidence or integration_evidence(config)
     access = repository_access or {}
@@ -293,7 +311,7 @@ def article_capabilities(config, *, domain="", user=None, account=None, evidence
         if first_article.get("topic_batch_free"):
             prices.update(researchTopic=0, research=0)
         extra["firstArticle"] = first_article_capability(first_article)
-    return {"version": 1, "canResearch": bool(domain), "canGenerateArticle": ready, "canGeneratePortableDraft": bool(domain), "canPublishArticle": publication_ready, "publishingReasonCode": publishing_code, "publishingReason": publishing_reason,
+    return project_capabilities({"version": 1, "canResearch": bool(domain), "canGenerateArticle": ready, "canGeneratePortableDraft": bool(domain), "canPublishArticle": publication_ready, "publishingReasonCode": publishing_code, "publishingReason": publishing_reason,
             "stage": "ready" if ready else "unavailable" if code == "github_unavailable" else "github" if not account.get("saved") or code == "github_access_required" else "repository" if not repo_selected else "verifying" if code in {"verification_required", "verification_stale", "github_verification_required", "github_unavailable"} else "integration",
             "reasonCode": code, "reason": "" if ready else reasons.get(code, "Complete articles setup to start writing."),
             "githubConnected": bool(account.get("saved")), "accountStatus": "connected" if account.get("verified") or access.get("verified") else account.get("status", "not_connected"),
@@ -304,7 +322,7 @@ def article_capabilities(config, *, domain="", user=None, account=None, evidence
             "integrationVerified": bool(evidence.get("verified")), "routePath": route, "surfaceLabel": label,
             "nextStep": "repository" if not repo_selected or not account.get("saved") or code.startswith("github_") else "articles",
             "verifiedAt": evidence.get("verifiedAt"),
-            "prices": prices, **extra}
+            "prices": prices, **extra})
 
 
 def founder_context_for_domain(user, domain):

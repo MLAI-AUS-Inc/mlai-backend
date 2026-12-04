@@ -12,6 +12,143 @@ from django.utils import timezone
 from . import reconciliation
 
 
+class FixedRedriveTests(SimpleTestCase):
+    def setUp(self):
+        from . import failure_policy_engine, website_operations
+        self.now = timezone.now()
+        self.run = SimpleNamespace(pk=17, organization_id=61, run_id="fixture-run", workflow="article_system_setup",
+            status="blocked", updated_at=self.now - timedelta(minutes=25),
+            result={"error_code": "website_configuration_changed", "generation": 3, "state_version": 7},
+            run_request={"operation_id": "fixture-operation", "operation_attempt": 2}, save=Mock())
+        self.url = "https://fixture.test/api/runs/fixture-run"
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(patch.object(reconciliation, "_remote_base_url", return_value="https://fixture.test"))
+        stack.enter_context(patch.object(reconciliation, "_remote_headers", return_value={}))
+        stack.enter_context(patch.object(failure_policy_engine, "owns_recovery", return_value=False))
+        query = Mock()
+        query.filter.return_value = query
+        query.order_by.return_value = query
+        query.__getitem__ = Mock(return_value=[self.run])
+        query.update.return_value = 1
+        self.query = query
+        stack.enter_context(patch.object(reconciliation.ContentFactoryRun.objects, "filter", return_value=query))
+        self.reserve_attempt = website_operations.advance_workflow_attempt
+        self.advance = stack.enter_context(patch.object(website_operations, "advance_workflow_attempt"))
+        self.adopt = stack.enter_context(patch.object(reconciliation, "_adopt_remote_payload"))
+        self.get = stack.enter_context(patch.object(reconciliation.requests, "get"))
+        self.post = stack.enter_context(patch.object(reconciliation.requests, "post"))
+
+    def response(self, status="blocked_verification", http=200, **fields):
+        payload = {"run_id": self.run.run_id, "workflow": self.run.workflow, "status": status,
+                   "generation": 3, "state_version": 7, "resume_available": True, **fields}
+        return Mock(status_code=http, json=Mock(return_value=payload))
+
+    def observe(self, *responses):
+        health = Mock(status_code=200, json=Mock(return_value={"runtime": {"version": "2.1.0"}}))
+        self.get.side_effect = [health, *responses]
+        return reconciliation._redrive_fixed_runs(limit=10, now=self.now)
+
+    def test_completed_or_founder_review_never_posts_resume(self):
+        for status in ("completed", "awaiting_approval", "approval_required"):
+            with self.subTest(status=status):
+                for _ in range(2):
+                    self.assertEqual(self.observe(self.response(status)), 0)
+                    self.assertEqual(self.adopt.call_args.args[1]["status"], status)
+        self.post.assert_not_called()
+        self.advance.assert_not_called()
+
+    def test_concurrent_sweep_that_loses_probe_claim_makes_no_run_request(self):
+        self.query.update.return_value = 0
+        self.assertEqual(self.observe(), 0)
+        self.get.assert_called_once()
+        self.advance.assert_not_called()
+        self.post.assert_not_called()
+
+    def test_unconfirmed_or_ineligible_worker_state_does_not_reserve_attempt(self):
+        for response in (
+            reconciliation.requests.ConnectionError(),
+            self.response(http=503),
+            self.response(run_id="a-different-run"),
+            self.response(operation_attempt=1),
+            self.response(workflow="repo_scan"),
+            self.response(state_version=6),
+            self.response(resume_available=False),
+            self.response(status="unknown"),
+        ):
+            with self.subTest(response=response):
+                self.assertEqual(self.observe(response), 0)
+        self.advance.assert_not_called()
+        self.post.assert_not_called()
+        self.adopt.assert_not_called()
+
+    def test_newer_execution_is_adopted_without_resuming_old_failure(self):
+        self.assertEqual(self.observe(self.response(generation=4)), 0)
+        self.adopt.assert_called_once()
+        self.advance.assert_not_called()
+        self.post.assert_not_called()
+
+    def test_revoked_authority_cannot_submit(self):
+        from .website_contract import WebsiteAuthorityError
+        self.advance.side_effect = WebsiteAuthorityError("website_data_deleted", "Website was removed")
+        self.assertEqual(self.observe(self.response()), 0)
+        self.post.assert_not_called()
+
+    def test_conflict_reconciles_a_completion_race_without_posting_again(self):
+        self.post.return_value = self.response(http=409)
+        self.assertEqual(self.observe(self.response(), self.response("completed", state_version=8)), 0)
+        self.advance.assert_called_once_with(self.run, sweep_redrive_version="2.1.0")
+        self.post.assert_called_once_with(f"{self.url}/resume", headers={}, timeout=(3, 30))
+        self.assertEqual(self.adopt.call_args.args[1]["status"], "completed")
+
+    def test_lost_reply_and_delayed_status_are_observed_without_resending(self):
+        self.post.side_effect = reconciliation.requests.Timeout
+        self.assertEqual(self.observe(self.response(), self.response(http=503)), 0)
+        self.run.result["sweep_redrive_attempted"] = True
+        self.assertEqual(self.observe(self.response("processing", generation=4, state_version=8)), 0)
+        self.advance.assert_called_once()
+        self.post.assert_called_once()
+        self.assertEqual(self.adopt.call_args.args[1]["status"], "running")
+
+    def test_eligible_failure_accepts_one_explicit_resume(self):
+        self.post.return_value = self.response("queued", http=202)
+        self.assertEqual(self.observe(self.response(), self.response("queued", generation=4)), 1)
+        self.advance.assert_called_once()
+        self.post.assert_called_once()
+
+    def test_worker_snapshot_cannot_erase_or_create_backend_resume_claim(self):
+        from .service_views import _merge_django_owned_run_result
+
+        receipt = {"sweep_redrive_attempted": True, "sweep_redrive_version": "2.1.0"}
+        self.assertEqual(_merge_django_owned_run_result({}, receipt), {})
+        self.assertEqual(_merge_django_owned_run_result(receipt, {"sweep_redrive_attempted": False}), receipt)
+
+    def test_attempt_reservation_rechecks_locked_run_before_any_operation_write(self):
+        from . import website_connections, website_operations
+        from .website_contract import WebsiteAuthorityError
+
+        op = SimpleNamespace(action="workflow", payload={"run_id": self.run.run_id}, save=Mock())
+        variants = ({"status": "completed"}, {"updated_at": self.now},
+                    {"result": {"sweep_redrive_attempted": True}},
+                    {"result": {"run_owner_v1": {"schema_version": 1, "identity": {},
+                                                 "authority": {"event_protocol": 1}}}})
+        for changed in variants:
+            with self.subTest(changed=changed), ExitStack() as scope:
+                current = SimpleNamespace(**{**vars(self.run), **changed})
+                scope.enter_context(patch.object(website_connections, "authority_guard",
+                    return_value=nullcontext(SimpleNamespace(organization_id=self.run.organization_id))))
+                locked = scope.enter_context(patch.object(reconciliation.ContentFactoryRun.objects,
+                    "select_for_update"))
+                locked.return_value.get.return_value = current
+                ops = scope.enter_context(patch.object(website_operations.WebsiteConnectionOperation.objects,
+                    "select_for_update"))
+                ops.return_value.get.return_value = op
+                with self.assertRaises(WebsiteAuthorityError):
+                    self.reserve_attempt(self.run, sweep_redrive_version="2.1.0")
+        self.run.save.assert_not_called()
+        op.save.assert_not_called()
+
+
 class SplitRunRecoveryTests(SimpleTestCase):
     def test_older_worker_sweep_cannot_claim_recovery_or_exhaust_refund(self):
         run, now = self.fake_run(), timezone.now()

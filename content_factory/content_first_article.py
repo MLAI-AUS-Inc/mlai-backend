@@ -531,6 +531,7 @@ def _in_flight_article_run(organization):
 
 def card_payload(context, user, config=None, *, include_profile_intake=False) -> dict:
     """The GET body of IF-P1-09. Reads only; never creates a run or calls Content Factory."""
+    from .service_capabilities import project_first_article
     from .activation import first_article_capability
     from .first_article_entitlement import entitlement_state
     from .founder_journey import article_price_and_balance
@@ -547,7 +548,7 @@ def card_payload(context, user, config=None, *, include_profile_intake=False) ->
     available = _in_flight_article_run(organization) is None and first_article["status"] != "in_progress"
     from .article_profile_intake import intake_hint
     intake = intake_hint(config, facts) if include_profile_intake and _first_article_write_allowed(user, organization, config) else {}
-    return {
+    return project_first_article({
         "version": VERSION,
         "available": available,
         "topic": _public_topic(topics[0]) if topics else None,
@@ -564,7 +565,7 @@ def card_payload(context, user, config=None, *, include_profile_intake=False) ->
         **intake,
         **({"access": {"canStart": _first_article_write_allowed(user, organization, config)}}
             if cohorts.is_new_journey(organization, config) else {}),
-    }
+    })
 
 
 def _config(organization):
@@ -990,6 +991,8 @@ def _approve(context, user, config, prepared) -> dict:
 
 def _dispatch(context, user, prepared, brief, entitlement, *, attempt_source, command_data=None):
     """Start the ``content_only`` run on the real charge path. Returns ``(status, body)`` or raises."""
+    from content_factory.service_capabilities import require_writable
+    require_writable()
     from . import vibe_marketing_views as views
     organization, company = context.organization, context.company
     free = bool(entitlement.get("free"))
@@ -1024,6 +1027,8 @@ def start_first_article(context, user, data, *, attempt_source="start", idempote
     article is reserved in the same transaction as the dispatch. One press
     per startup at a time (:func:`press_lock`).
     """
+    from content_factory.service_capabilities import require_writable
+    require_writable()
     from .first_article_entitlement import entitlement_state
     organization, company = context.organization, context.company
     require_owner(user, organization)
@@ -1080,6 +1085,8 @@ def switch_topic(context, user, data, *, idempotency_key=None):
     started, so a refused switch leaves the running article untouched. A third
     attempt is never offered.
     """
+    from content_factory.service_capabilities import require_writable
+    require_writable()
     if idempotency_key is not None and applies(context.organization):
         from .first_article_switch_commands import switch_topic_command
         return switch_topic_command(context, user, data, idempotency_key)

@@ -315,6 +315,8 @@ class NativeDisabledBoundaryTests(SimpleTestCase):
         owner = SimpleNamespace(pk=7, is_authenticated=True, is_active=True)
         revoked = SimpleNamespace(pk=uuid4(), app_id="openai-dot", name="Revoked Dot", state="revoked",
             community_id=COMMUNITY, public_key="a" * 64, native_cursor={})
+        revoked.enrollments = MagicMock()
+        revoked.enrollments.order_by.return_value.first.return_value = None
         revoked.grants = MagicMock()
         revoked.grants.filter.return_value.order_by.return_value.first.return_value = None
         request = APIRequestFactory().get("/installations/", {"community": COMMUNITY})
@@ -407,11 +409,52 @@ class NativeDisabledBoundaryTests(SimpleTestCase):
 
 
 class NativeCatalogSafetyTests(SimpleTestCase):
+    @override_settings(AGENT_RUNTIME_ENABLED=False)
+    def test_optional_channel_inventory_can_time_out_but_an_authority_rejection_propagates(self):
+        with patch.object(native_sources, "community_for_relay", return_value=(COMMUNITY, {"relay_url": "https://chat.example"})), \
+                patch.object(native_installations, "dot_available", return_value=True), \
+                patch.object(native_sources, "eligible_channels") as inventory:
+            inventory.side_effect = native_sources.SourceUnavailable()
+            result = native_installations.catalog(object(), relay_url="https://chat.example")
+            self.assertEqual(result["channels"], [])
+            self.assertFalse(result["channel_inventory_available"])
+            self.assertEqual(result["apps"][0]["id"], "openai-dot")
+            inventory.side_effect = PermissionDenied()
+            with self.assertRaises(PermissionDenied):
+                native_installations.catalog(object(), relay_url="https://chat.example")
+
     def test_operator_url_and_client_errors_do_not_enable_catalog(self):
         with override_settings(AGENT_RUNTIME_DOT_SETUP_URL="https://[invalid"):
             self.assertIsNone(native_installations.setup_url())
         with override_settings(AGENT_RUNTIME_OAUTH_CLIENTS={"bad": {"app_id": "openai-dot", "scopes": None}}):
             self.assertFalse(native_installations.dot_available())
+
+    @override_settings(AGENT_RUNTIME_ENABLED=False, AGENT_RUNTIME_NATIVE_COMMUNITIES=CONFIG)
+    @patch.object(native_sources, "eligible_channels")
+    def test_catalog_lists_grok_and_muse_without_enabling_other_access(self, eligible_channels):
+        request = APIRequestFactory().get("/apps/", {"relay_url": "https://chat.example"})
+        force_authenticate(request, user=SimpleNamespace(pk=7, is_authenticated=True, is_active=True))
+        response = NativeAppsView.as_view()(request)
+        self.assertEqual(response.status_code, 200)
+        catalog = response.data
+        apps = {app["id"]: app for app in catalog["apps"]}
+        self.assertFalse(catalog["enabled"])
+        self.assertEqual(catalog["channels"], [])
+        self.assertEqual(catalog["limits"]["personal_used"], 0)
+        eligible_channels.assert_not_called()
+
+        for app_id in ("grok-bot", "meta-muse"):
+            with self.subTest(app_id=app_id):
+                app = apps[app_id]
+                self.assertEqual(app["status"], "coming_soon")
+                self.assertEqual(app["native_connection"], {"availability": "unavailable"})
+                self.assertIsNone(app["setup_url"])
+                data = {"community_id": COMMUNITY, "app_id": app_id, "name": "Agent",
+                        "idempotency_key": "synthetic-link", "owner_public_key": "a" * 64,
+                        "consent_version": native_installations.PERSONAL_MENTIONS_CONSENT_VERSION}
+                with self.assertRaises(ValidationError) as error:
+                    serializers.validated(serializers.EnrollmentSerializer, data)
+                self.assertEqual(set(error.exception.detail), {"app_id"})
 
     def test_profile_name_byte_limit_rejects_before_reserving_a_slot(self):
         data = {"community_id": COMMUNITY, "app_id": "openai-dot", "name": "🦘" * 30,
@@ -419,6 +462,102 @@ class NativeCatalogSafetyTests(SimpleTestCase):
                 "consent_version": native_installations.CONSENT_VERSION}
         with self.assertRaises(ValidationError):
             serializers.validated(serializers.EnrollmentSerializer, data)
+
+
+class PersonalEnrollmentContractTests(SimpleTestCase):
+    @override_settings(AGENT_RUNTIME_ENABLED=True)
+    def test_catalog_only_offers_automatic_registration_when_personal_mentions_work(self):
+        with patch.object(native_sources, "community_for_relay", return_value=(COMMUNITY, {"relay_url": "https://chat.example"})), \
+                patch.object(native_installations, "limits", return_value={}), \
+                patch.object(native_sources, "eligible_channels", return_value=[]), \
+                patch.object(native_installations, "dot_available") as available:
+            for dot_available, personal_mentions, expected in (
+                    (True, True, "dot-personal-mentions-v2"), (True, False, None), (False, True, None)):
+                available.return_value = dot_available
+                with self.subTest(dot_available=dot_available, personal_mentions=personal_mentions), self.settings(
+                        AGENT_RUNTIME_PERSONAL_CONTEXT_ENABLED=personal_mentions):
+                    catalog = native_installations.catalog(object(), relay_url="https://chat.example")
+                    self.assertEqual(catalog["apps"][0]["registration_consent_version"], expected)
+
+    @override_settings(AGENT_RUNTIME_PERSONAL_CONTEXT_ENABLED=False)
+    def test_disabled_personal_mentions_reject_automatic_registration_before_reserving(self):
+        with patch.object(native_installations, "dot_available", return_value=True), self.assertRaises(PermissionDenied):
+            native_installations.enroll.__wrapped__(object(), {"app_id": "openai-dot", "consent_version": "dot-personal-mentions-v2"})
+
+    def test_only_v2_personal_consent_can_omit_the_resource(self):
+        base = {"community_id": COMMUNITY, "app_id": "openai-dot", "name": "My Dot",
+                "idempotency_key": "personal-setup", "owner_public_key": "a" * 64}
+        v2 = "dot-personal-mentions-v2"
+        legacy = "dot-public-thread-v1"
+        shared = "community-public-thread-v1"
+        accepted = (
+            {"consent_version": v2},
+            {"consent_version": legacy, "resource": RESOURCE},
+            {"app_id": "mlai-community", "consent_version": shared, "resource": RESOURCE},
+        )
+        for fields in accepted:
+            with self.subTest(fields=fields):
+                parsed = serializers.validated(serializers.EnrollmentSerializer, {**base, **fields})
+                native_installations._requested_enrollment_resource(parsed)
+        other = f"community:{uuid4()}:channel:{CHANNEL}"
+        rejected = (
+            {"consent_version": legacy},
+            {"consent_version": v2, "resource": RESOURCE},
+            {"consent_version": v2, "resource": ""},
+            {"consent_version": legacy, "resource": other},
+            {"app_id": "mlai-community", "consent_version": shared},
+            {"app_id": "mlai-community", "consent_version": shared, "resource": other},
+            {"app_id": "mlai-community", "consent_version": v2},
+            {"app_id": "mlai-community", "consent_version": legacy, "resource": RESOURCE},
+            {"consent_version": shared, "resource": RESOURCE},
+        )
+        for fields in rejected:
+            with self.subTest(fields=fields), self.assertRaises(ValidationError):
+                parsed = serializers.validated(serializers.EnrollmentSerializer, {**base, **fields})
+                native_installations._requested_enrollment_resource(parsed)
+
+    @override_settings(AGENT_RUNTIME_ENABLED=True, AGENT_RUNTIME_NATIVE_ENABLED=True)
+    def test_selects_first_eligible_configured_stream_for_the_signing_device(self):
+        hidden, first, later = (str(uuid4()) for _ in range(3))
+        ids = [hidden, first, later]
+        config = {COMMUNITY: {"relay_url": "https://chat.example", "channel_ids": ids}}
+        # The first configured stream is inaccessible. Alphabetical order differs
+        # from relay policy order, and a v1 client can explicitly select the last.
+        rows = [{"id": first, "name": "Zulu"}, {"id": later, "name": "Alpha"}]
+        first_resource = f"community:{COMMUNITY}:channel:{first}"
+        later_resource = f"community:{COMMUNITY}:channel:{later}"
+        owner = SimpleNamespace(pk=4)
+        device = SimpleNamespace(public_key="a" * 64)
+        with self.settings(AGENT_RUNTIME_NATIVE_COMMUNITIES=config), \
+                patch.object(native_sources, "current_device", return_value=device) as current_device, \
+                patch.object(native_sources, "_request", return_value={"channels": rows}) as relay:
+            self.assertEqual(native_installations._enrollment_resource(owner, COMMUNITY, device, None), first_resource)
+            self.assertEqual(native_installations._enrollment_resource(owner, COMMUNITY, device, later_resource), later_resource)
+            self.assertTrue(current_device.called)
+            for call in current_device.call_args_list:
+                self.assertEqual(call.args, (owner,))
+                self.assertEqual(call.kwargs, {"public_key": device.public_key})
+            self.assertTrue(relay.called)
+            for call in relay.call_args_list:
+                directive = call.args[2][0]["native_agent"]
+                self.assertEqual(directive["channel_ids"], ids)
+                self.assertEqual(directive["owner_pubkey"], device.public_key)
+            with self.assertRaises((PermissionDenied, ValidationError)):
+                native_installations._enrollment_resource(owner, COMMUNITY, device, f"community:{COMMUNITY}:channel:{hidden}")
+            relay.return_value = {"channels": []}
+            with self.assertRaises((PermissionDenied, ValidationError)):
+                native_installations._enrollment_resource(owner, COMMUNITY, device, None)
+
+    @override_settings(AGENT_RUNTIME_ENABLED=True, AGENT_RUNTIME_NATIVE_ENABLED=True,
+                       AGENT_RUNTIME_NATIVE_COMMUNITIES={COMMUNITY: {"relay_url": "https://chat.example", "channel_ids": []}})
+    def test_empty_operator_allowlist_does_not_send_an_invalid_relay_query(self):
+        owner = SimpleNamespace(pk=4)
+        device = SimpleNamespace(public_key="a" * 64)
+        with patch.object(native_sources, "current_device", return_value=device), patch.object(native_sources, "_request") as relay:
+            self.assertEqual(native_sources.eligible_channels(owner, COMMUNITY, owner_public_key=device.public_key), [])
+            with self.assertRaises(PermissionDenied):
+                native_installations._enrollment_resource(owner, COMMUNITY, device, None)
+            relay.assert_not_called()
 
 
 class NativeRegistryContractTests(SimpleTestCase):

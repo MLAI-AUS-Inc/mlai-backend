@@ -17,6 +17,8 @@ Company facts, editorial policy, generated articles and history remain company-o
 
 ## Contract
 
+If PostgreSQL aborts the authorization transaction due to a deadlock or serialization conflict, the authorization endpoint returns HTTP 503 with `code=CONNECTION_SERVICE_TRANSIENT`, `allowed=false` and `retryable=true`. A retry performs the full consent check again.
+
 Every repository request, saved run, child run, token request, callback and repository-derived config update carries `website_connection_id` and `connection_generation`. `repository_id` verifies GitHub's immutable identity. `connection_target_id` identifies a verified target for publishing; when omitted the selected default must be verified. Worker retry `generation` is a separate counter.
 
 `GET /api/content-factory/connections/authorize` accepts that tuple, `domain`, `github_repo`, and `action=read|scan|config_write|preview|setup|publish|merge|cleanup`. It uses existing internal API-key authentication. Missing, stale, revoked, cross-company and mismatched repository authority returns a stable 409 error. No legacy OAuth fallback overrides denial. A successful check is not a lease: workers recheck immediately before each external mutation. The backend serializes its writes with lifecycle changes using organization/connection row locks.
@@ -51,7 +53,9 @@ Private repository provider proof uses the separate `ci_evidence` permission pro
 
 Provider check responses validate documented states, scalar metadata and inventory counts before inspection. Native verification may find its exact provider-sealed attestation on the first bounded page of 100 checks; that attestation does not imply that every repository check passed. Cleanup verification requires the complete inventory and rejects paginated or unfinished checks. Malformed provider evidence returns retryable unavailability, never a missing-permission diagnosis or successful verification.
 
-Owner routes are `/api/v1/vibe-marketing/website-connection` and the equivalent `/api/v1/my-startup/vibe-marketing/website-connection` facade, with slash and no-slash forms. Actions include prepare, pause, disconnect, reconnect, reset, cleanup, purge, cancel-operation, reconcile, verify-access, verify, verify-cleanup, custom-contract, ci-attestation and github-revoke. They preserve existing authenticated company ownership checks. Bootstrap exposes `websiteConnection`, its generation, capabilities, blockers, allowed actions and latest operation.
+Owner routes are `/api/v1/vibe-marketing/website-connection` and the equivalent `/api/v1/my-startup/vibe-marketing/website-connection` facade, with slash and no-slash forms. Actions include prepare, pause, disconnect, reconnect, reset, cleanup, purge, cancel-operation, reconcile, verify-access, verify, verify-cleanup, custom-contract, ci-attestation, github-revoke and readiness-check. They preserve existing authenticated company ownership checks. Bootstrap exposes `websiteConnection`, its generation, capabilities, blockers, allowed actions and latest operation.
+
+Readiness recheck rules (`ARTICLES_READINESS_RECHECK_RULES_ENABLED`, off, for the domains in `ARTICLES_READINESS_DOMAINS`; `content_factory/website_readiness_rules.py`) apply to a website whose stored readiness record (`WebsiteReadiness`) is `ready`, `checking` or `fixing` with a pinned contract of the current connection generation (a reset or reconnect drops the pin), and never to a sealed-CI target, which keeps today's CI re-verification and preparation wake. A push to a `fixing` website always queues a verify-only check (no compare, nothing carried). A non-owned push is judged by one GitHub compare against the pinned footprint: when no footprint file changed (fast-forward, readable compare) the verified commit and the default target's source move forward even without MLAI build proof (sealed-CI targets keep the old lock), with no blocker, no dropped `publishingReady` and no preparation wake. Otherwise the record moves to `checking` (drafts allowed, publishing paused) and one `source-reverify` operation with `payload.verify_only=true` is queued; preparation is not reopened and never adopts that check. A verify-only check reads the tree at the new commit (`blog_files`), fetches the blog address (`live_page`) and asks Content Factory `POST /api/runs/{setupRunId}/verify-installed` (`build_render`, `not_run` when unavailable). A check at a new commit (a footprint push) passes only with `build_render` passed, because the live page is still served from the previous deploy; a manual, weekly or refused-article check of the already-verified commit may pass on the live page. A stack Content Factory cannot build in place (Next, Astro, React Router and other non-static sites: `build_render` `not_run` with `evidence.reason` `render_unsupported_for_stack` and `evidence.unsupported` true; the older reasons `no_static_materialization_contract` and `witness_not_required`, now only `evidence.cause`, do not count on their own) passes on `blog_files` and `live_page`, recording `build_render` as `not_run` with a plain detail; a transient `not_run` (timeout, 5xx, 404/409, retryable witness) keeps retrying. It never scans or dispatches a setup; passing moves the verified commit forward and clears `repository_source_changed`, failing settles `needs_attention`, pauses publishing and records `fixing` (or `needs_user` for access; the refusal code stays on the receipt so later derivations agree). After a pass the record is derived from the promoted facts rather than forced to `ready`. The owner action `readiness-check` queues one such check per commit per hour; an article start refused with `website_source_changed`, `verified_target_required` or `website_publish_verification_required` queues one per commit for a website the rules track, as does Content Factory's `generation_failed` callback for an article run whose delivery failed with a source or publishing-target code (`SOURCE_CHANGED`, `PUBLISH_TARGET_UNVERIFIED`, `PUBLISHING_ADAPTER_REQUIRED` and the backend codes above; the website comes from the run's saved request); and the `readiness_weekly_look` self-heal sweep reads the branch head and the blog page of each ready, current-generation website of the listed domains weekly, queuing a check after two failed looks. Under the rules, proof age alone no longer makes a held website stale; the readiness record also re-judges aged proof with only the age bound waived (sealed CI attestation and live checks still apply). With `ARTICLES_READINESS_READS_ENABLED`, the article start reservation re-check accepts the record's `can_draft` for a review-draft start (a `publish_code` start keeps today's proof), and a definite live access denial (access removed, repository changed or archived, no write permission) keeps today's refusal over the record. Repository identity and access blockers record an `access_change` readiness event. `ARTICLES_READINESS_DOMAINS` is deploy-configurable like the other Articles settings. `ARTICLES_READINESS_PIN_ENABLED` adds `pinned_setup_run_id` and `strategy_pin` (from the pinned adapter mode) to a preparation's setup request, and to a founder's own POST to the setup view, unless the founder chose to set up again (`repair_setup` / `set_up_again`) or, on a direct POST, picked a different article route than the pinned one. The `readiness_nightly_compare` sweep (`ARTICLES_READINESS_NIGHTLY_COMPARE_ENABLED`, on, report-only) records a `nightly_compare` check event for each record whose saved state differs from today's derivation.
 
 Browser lifecycle and setup requests use `Idempotency-Key` and `X-Request-ID`; their CORS preflights allow both alongside Django's default headers. The existing exact browser origin and credential policies still apply. Native Tauri requests additionally allow `Idempotency-Key` only under `/api/v1/my-startup/`, without cookie credentials; community-chat's native header policy is unchanged. Connection and generation fences remain in the request body and are checked by the authenticated owner routes.
 
@@ -122,12 +126,31 @@ live check. With the flag off, merged articles still count as published and
 while explicitly retryable worker failures retain bounded retries. Owners may cancel
 an active or waiting prepare operation and explicitly reopen it with another Prepare
 click; cancelling fences its child and queues the ordinary run cancellation path.
+Once a preparation stops at its setup dispatch limit, retrying the same goal
+with unchanged consent returns HTTP 409 (`website_prepare_blocked`) and
+preserves its attempt count. An enrolled owner who submits different setup
+choices or a different goal follows the ordinary successor-goal consent checks.
+The owner card hides Prepare and Stop for that hold. If the owner previously
+stopped a capped operation, an explicit retry returns it to staff review
+without starting work or changing its dispatch count. Staff can review the
+operation and use its audited `restart_prepare` action with `resetAttemptCap`
+when the other recovery checks and the organisation's daily PR budget allow it.
 Choosing an ambiguous page through the existing setup form saves and attaches that
 direct setup child to the waiting prepare. Its saved company/domain, setup workflow,
 route and original connection tuple must match; its own workflow operation remains
 unchanged. A callback that wakes preparation before the handoff is saved adopts the
 same saved child, and bounded waiting while dispatch is in flight prevents a second
 setup request. A directly blocked child retains its actual failure prompt.
+New repository setup requests save the source commit from the selected website's
+current-generation inventory before dispatch. When the request selects a scan,
+that scan must supply the matching evidence. A retry uses the original pin.
+Setups without matching inventory keep their existing worker-side source check.
+
+An enrolled nested application also requires a completed inventory run for the selected
+organisation, connection generation, repository, branch, folder and observed commit.
+Preparation passes that run ID to the worker and retains it on the workflow operation for replay.
+If the inventory is missing or stale, preparation returns to the existing scan step before
+saving a new pending setup. The existing founder review and its comments remain available.
 
 Repository selection (plan E8). `GET /github/repos` ranks the founder's
 repositories (homepage equals the domain, the domain in `CNAME` or the wrangler,
@@ -175,7 +198,9 @@ Article debit and `ContentFactoryDispatchOutbox` reservation share one transacti
 
 A repeated article key cannot move its original spend to another billing founder or price. Such a retry returns HTTP 409 `content_factory_billing_key_conflict` and retains the original payer, requester audit and delivery outbox. Transient deferred-refund failures keep status polling readable, persist the original spend identity and retry through the scheduled sweep; settling the refund preserves newer worker receipts and cancellation state.
 
-The reconciliation sweep probes article work stale for ten minutes, adopts terminal worker state, asks a heartbeat-orphaned worker to `/recover` once, and fails/refunds it if it remains orphaned five minutes later. The worker must explicitly acknowledge a real requeue; HTTP success alone is not recovery proof. Orphan dispatch and original restart receipts also use authenticated key lookup before settling. Failed restarts release only their provisional reused authorization and create no new charge or refund. A small `REDRIVE_AFTER` map permits one resume only after `/health` confirms the deployed worker version contains the named fix; ordinary consent checks still apply.
+The reconciliation sweep probes article work stale for ten minutes, adopts terminal worker state, asks a heartbeat-orphaned worker to `/recover` once, and fails/refunds it if it remains orphaned five minutes later. The worker must explicitly acknowledge a real requeue; HTTP success alone is not recovery proof. Orphan dispatch and original restart receipts also use authenticated key lookup before settling. Failed restarts release only their provisional reused authorization and create no new charge or refund.
+
+For a failure in `REDRIVE_AFTER`, the sweep checks the worker release and reads the original run before reserving an automatic resume. Completed and founder-review states are reconciled without a resume request. Only a worker-reported resumable failure on the original execution can use the one automatic attempt. Repository consent and the current operation are rechecked when reserving it. A conflict or lost reply is reconciled by reading the original run and keeps the same reserved attempt.
 
 `GET .../website-metrics?company_id=...` returns `{websiteHealth:{windowHours:168,asOf,oneClick}}` for the selected founder company. Samples are bounded to 2,000 rows; truncation and missing action telemetry remain visible. Outcomes group paid article attempts by their saved spend/lineage, carry manual intervention counts, and report first-click setups, review completion, duration percentiles, review calls, refusals and sweep repairs. Bootstrap timing logs and `X-MLAI-Payload-Bytes` measure canonical compact DRF JSON bytes. Optional `CONTENT_FACTORY_OPS_SLACK_CHANNEL_ID` enables a sanitized ops alert after more than three refusals in ten minutes; empty disables external delivery. Saved alert leases, a deterministic Slack message identity and three delivery attempts prevent unlimited retries.
 
@@ -627,3 +652,74 @@ Founders can opt into the saved-preview projection on their existing article-rev
 The per-revision operation uses the existing on-commit executor and due-operation sweep, an immutable scope, and a 20-minute deadline. Content Factory reauthorizes at the source and deployment steps. Its separate token endpoint can mint a read-only credential for the exact repository. The builder receives no write authority. A ready callback schedules readback of the current review revision and authenticated artifact. The browser uses the original founder-scoped preview lease and proxy. A missing or expired proof hides the frame. Expiry of a previously proven deployment can produce one successor, capped at three operations in 24 hours for the revision. An old callback can affect only its own operation. Turning dispatch off leaves the saved draft available for review.
 
 When the builder reports a failed site build for the exact saved operation and Backend has settled that same failure, the owner can confirm the displayed destination again. The offer is bound to the failed operation, saved revision and current destination. Reading the draft leaves the failure in place. Confirming the offer creates one successor within the existing limit of three operations per revision in 24 hours.
+
+### Readiness for model-led article setup
+
+Founders can view four retained setup captures through the authenticated run's `setup-preview` asset route. Each capture must match its recorded revision, website connection generation, candidate commit and PNG digest. The optional interactive preview opens directly on its own origin. A design preview can be viewed while integration is pending.
+
+Tthuynh's app-folder pilot requires explicit `tthuynh.com.au` enrollment in `ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS` and exact visual review. It takes a fresh inventory pin for the connected `huynh-site` folder and current default branch. The worker may stage its own review branch and open a draft after founder approval. Website readiness and publication still require their separate authority and deployment proof. Removing the domain enrollment withdraws app-folder review authority.
+
+`ARTICLES_TTHUYNH_SETUP_PUBLISH_ENABLED` enables the separate founder **Publish directory** action for that same app-folder pilot. The founder first approves the exact preview and marks the resulting draft ready in GitHub. The action rechecks the approved base, review commit, repository and changed paths before requesting the merge. GitHub still enforces repository checks and review. A merge alone leaves deployment verification pending.
+
+`ARTICLES_SETUP_VISUAL_PREVIEW_REQUIRED` makes a verified exact capture and the founder's reviewed revision required for setup approval. This switch defaults to false so the metadata reader, capture producer and founder application can be rolled out before setting it. During a limited rollout, set `ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS` to the same exact domain list as Content Factory's `CONTENT_FACTORY_SETUP_VISUAL_PREVIEW_DOMAINS`. The preview-only recovery endpoint can attach visual evidence to a still-authorized, awaiting-approval setup without changing its approval or execution state.
+
+`ARTICLES_MODEL_LED_READY_ENABLED` enables intake of independently verified `site_recipe_v2` setup results. It defaults to false. The founder's approval opens a draft pull request. After the exact reviewed tree merges into the selected branch, an authenticated Content Factory scan can send the recipe as a provisional target. The backend checks the saved review and merges, then probes the canonical HTTPS listing, a missing article route and both private bookkeeping paths.
+
+A current canonical production deployment observed by Content Factory or the exact stamped recipe marker on the public listing identifies the initial deployment. A later article merge requires current production deployment evidence for that article's exact source. Recipe markers are constant across article writes. A missing proof keeps the target provisional. On success the backend records the deployment and exposes the verified target for the existing generation and publishing workflow. Setup examples remain local to verification.
+
+### Staff continuation after a pre-spend setup authorization deadlock
+
+For a stopped legacy website preparation, the deployment operator can attest an original timestamped Django web-log excerpt containing the complete PostgreSQL deadlock traceback and the associated failing HTTP authorization read. Keep the capture private. Run `python manage.py attest_setup_authorization_incident < authorization.log` in the backend deployment to verify the HTTP path, failure, run, operation, connection generation, repository, source and timestamp. Repeat with `--apply` to save the receipt on that workflow operation. Staff web requests cannot create an attestation.
+
+In the startup staff console, **Resume this setup run** uses the authorizing founder’s current website permissions and rechecks the original source. The worker must independently confirm the original released lease, zero spend and untouched execution. The action claims the original run once, logs the actor and note, and follows that same child through founder review. The original free setup billing approval and setup counts still apply. A refusal or unconfirmed handoff is visible on the preparation. A missing acknowledgement becomes a hold after fifteen minutes, with hourly checks on the dedicated read-only producer receipt for a late confirmation. Retrying the staff action cannot enqueue the child again. The merged receipt records the reviewed setup change. Normal site verification determines article readiness.
+
+### Recover a separately verified setup preview
+
+The staff recovery action `recover_verified_setup` takes the current preparation ID, exact original setup run ID, an idempotency key and an audit note. Content Factory must already hold exact independent verification and private editor capture receipts for that original source. Backend rereads current founder consent, repository identity, source commit, and the retained original operation before reserving one separately fenced review child. The original remains historical. The child carries no inference budget or first-article permission. After capture and source checks, the founder reviews the exact preview in Chat. Approval opens a draft pull request for that reviewed candidate.
+
+An SDK session that reaches its lease limit stops with `sandbox_session_expired`.
+The private verifier can admit the exact export saved by that session before validation.
+It rechecks the current operation, source and candidate digest and reuses its existing
+dispatch if one exists. Staff can request verified recovery after the hosted result and
+editor capture are complete. Without an exact export, staff must prepare a fresh preview.
+Older session-expiry records use `sandbox_authority_changed` and the explicit SDK expiry message.
+
+### Directory review updates
+
+The scoped review endpoint returns the latest directory update in `componentFeedback.latestBatch`, including text-only submissions. Chat follows `revisionRunId` for the child’s actual progress. A definite rejection before dispatch returns the selected comments to drafts and exposes a failed batch. An uncertain dispatch retains its identity for reconciliation. Existing verified previews use the saved source and candidate revisions when reserving an edit, including for connections created before run admission.
+
+An independently recovered setup or an accepted hosted revision can also be published through Chat. **Approve setup** opens the reviewed candidate as a draft. **Publish directory** separately asks GitHub to mark that exact pull request ready and merge it when repository checks and reviews allow. Backend verifies the current founder, website connection, saved preview revision, repository, branch and exact pull request head. It verifies GitHub's head again after changing draft status and uses the same head in the merge request. The background setup workers cannot merge these drafts. Chat can show pending checks and review requirements while GitHub retains control of its protection rules. After a merge, Chat shows **Live** only after independent public verification.
+
+## Source pin for a new directory setup
+
+The Tthuynh acceptance fixture uses `founder-fixture-tthuynh-staging.mlai.au`
+and the `huynh-site` folder on `main` in
+`mlai-adapter-fixtures/mlai-articles-fixture-cohort-tthuynh-20261201` (GitHub repository
+ID `1479907582`). Enable `ARTICLES_TTHUYNH_FIXTURE_NESTED_REVIEW_ENABLED` and
+include this exact domain in the required visual preview enrollment. The
+organization must select that connection and have the persisted test marker.
+The fixture uses the normal nested review, founder approval, GitHub merge and
+live deployment verification. Content Factory must enroll the same host in
+its model-led setup before the fixture can run.
+
+For websites named in the enabled visual setup canary, a new founder setup reservation must select a complete inventory from the current connection generation at the current GitHub branch head. The provider read occurs before SQL locks, and the selected scan is checked again while recording the operation. A later partial setup checkpoint can share the commit with an earlier complete inventory. In that case the backend can use a same-generation configuration snapshot whose content matches its recorded digest. A supplied scan ID restricts selection to that scan or its corroborated inventory. The backend stores the resulting SHA on the operation and initial setup request. A replay keeps the original operation’s source pin, including the historical absence of one.
+
+If the current inventory is missing or belongs to an older head, the founder setup endpoint returns HTTP 409 with `code: scan_required` and `next_action: scan`. The website preparation runner uses its bounded rescan path. When automatic rescanning is unavailable it exposes the scan action. The recorded page choice can be used after the scan completes.
+
+## Recovering a rejected setup preview update
+
+The founder who connected the selected website can recover a comment update that failed before a worker started. Chat reads `GET /api/v1/my-startup/vibe-marketing/runs/{run_id}/setup-preview/abandoned-update?company_id={company_id}`. An authorized startup participant receives `recovery: null` when the setup has no active update reservation. A verified recoverable reservation returns an object with `operationId`, `batchId` and `previewRevision` to the connecting founder. An active reservation with conflicting or incomplete evidence returns 409 and blocks retry. To clear that reservation, send the exact object to the same URL with POST. Success returns `{"status":"cleared","recovery":null}`.
+
+When a worker has already returned a verified failed review update, an active member of the website’s shared startup may recover its saved feedback. This includes moving the original comment to a private preview after the source changes. Recovery records the acting member and preserves the original comment author. Publication and pre-dispatch cancellation retain their existing authorization checks.
+
+Recovery requires the original website generation, both GitHub branch commits, and the exact request digest reconstructed from the saved draft comments. The worker verifies and closes the specific abandoned claim before the backend records the founder’s cancellation. An exact repeat returns the same result. A changed draft or evidence returns 409 on POST. A temporarily unreachable verifier returns 503. The founder can then review the preserved comments and submit a fresh update.
+
+## Hosted native verification recovery
+
+An authenticated terminal v2 failure includes a registered cause, stage, bounded diagnostic digest and candidate digest. Backend checks the response against the reserved run and source. A sealed setup must also match the original publishing-input digest. Historical untyped failures keep the original terminal behavior.
+
+With `ARTICLES_HOSTED_VERIFIER_MEMORY_LARGE_ENABLED`, confirmed resource exhaustion reserves one larger verification of the same sealed candidate. Enable the flag once Content Factory's dedicated larger worker capacity has been verified. The successor keeps its original parent, current permission check and source pin. Lost responses reuse its saved dispatch identity. An exhausted successor stops with a support reference. Ordinary setup retry is held at that stop.
+
+For verified GitHub access failures, the same preparation waits for its founder to authorize the selected repository. The existing prepare recheck reserves one verification of the saved candidate. Revocation, a changed source or candidate, and late outcomes from earlier jobs cannot authorize a new candidate.
+
+Chat can project `receipt.verification_recovery` with its stage, state and support reference. Saved diagnostic evidence stays on the server. Valid post-merge verification clears the diagnostic from the founder's operation.

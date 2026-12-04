@@ -6,6 +6,7 @@ R3: once preparation holds a newer setup pull request, MLAI's own older open
 setup pull requests of the same connection generation are closed.
 These run without a database or provider access.
 """
+from contextlib import nullcontext
 from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -79,6 +80,53 @@ class SetupDispatchCapPrepareTests(SimpleTestCase):
             self.replay.advance({"setup": setup})
         return alert
 
+    def test_repeated_owner_prepare_preserves_a_staff_hold_even_after_stop(self):
+        from .website_contract import WebsiteAuthorityError
+        from .website_operations import prepare_receipt
+        connection = self.op.connection
+        connection.blockers = []
+        connection.operations = Mock()
+        connection.operations.select_for_update.return_value.filter.return_value.order_by.return_value.first.return_value = self.op
+        self.op.receipt = {setup_cap.HELD_KEY: {"limit": 3}, setup_cap.RECEIPT_KEY: ["s1", "s2", "s3"]}
+        self.op.payload["attempt"] = 4
+        for state in ("needs_attention", "cancelled"):
+            for enrolled in (False, True):
+                self.op.state = state
+                self.assertEqual(prepare_receipt(self.op)["owner_can_retry"], state == "cancelled")
+                with self.subTest(state=state, enrolled=enrolled), \
+                        patch.object(prepare, "authority_guard", return_value=nullcontext(connection)), \
+                        patch.object(prepare.WebsiteConnectionOperation.objects, "get_or_create", return_value=(self.op, False)), \
+                        patch.object(prepare.WebsiteConnectionOperation.objects, "filter",
+                                     return_value=replay.FrozenPrepareContextTests.rows(first=None)), \
+                        patch("content_factory.website_goal.enrolled", return_value=enrolled), \
+                        patch.object(prepare, "_cancel_prepare_child") as cancel:
+                    if state == "cancelled":
+                        self.assertIn("ask the MLAI team", prepare_receipt(self.op)["message"])
+                        resumed = prepare.start_prepare(self.replay.config, expected={}, company_id=9, retry=True)
+                        self.assertIs(resumed, self.op)
+                        self.assertIsNone(resumed.next_attempt_at)
+                        self.assertIn("after 3 setup attempts", prepare_receipt(resumed)["message"])
+                        self.assertNotIn("after 1 attempt", prepare_receipt(resumed)["message"])
+                    else:
+                        with self.assertRaises(WebsiteAuthorityError) as raised:
+                            prepare.start_prepare(self.replay.config, expected={}, company_id=9, retry=True)
+                        self.assertEqual((raised.exception.status, raised.exception.code), (409, "website_prepare_blocked"))
+                self.assertEqual((self.op.state, self.op.payload["attempt"]), ("needs_attention", 4))
+                self.assertEqual(setup_cap.dispatched(self.op), ["s1", "s2", "s3"])
+                cancel.assert_not_called()
+
+    def test_owner_actions_distinguish_an_active_setup_from_a_saved_cap_stop(self):
+        from .website_journey import project_journey
+        website = {"status": "connected", "repositoryId": 123, "writePolicy": {"allowed": True}}
+        for state, receipt, expected in (("pending", {}, True),
+                ("needs_attention", {}, True), ("needs_attention", {setup_cap.HELD_KEY: {"limit": 3}}, False)):
+            with self.subTest(state=state, receipt=receipt):
+                result = project_journey(company_id=9, domain="fixture.test", website=website,
+                    capabilities={"repositoryAccessVerified": True, "repositoryWriteVerified": True},
+                    operation={"action": "prepare", "state": state, "receipt": receipt})
+                for action in ("prepare", "cancel-operation"):
+                    self.assertEqual(action in result["allowedActions"], expected)
+
     def test_setups_below_the_cap_are_dispatched_and_counted(self):
         self.op.receipt = {setup_cap.RECEIPT_KEY: ["setup-1", "setup-2"]}
         setup = Mock(return_value={"run_id": "setup-3"})
@@ -87,6 +135,42 @@ class SetupDispatchCapPrepareTests(SimpleTestCase):
         alert.assert_not_called()
         self.assertEqual(self.op.state, "pending")
         self.assertEqual(setup_cap.dispatched(self.op), ["setup-1", "setup-2", "setup-3"])
+
+    def test_one_accepted_stale_review_replacement_dispatches_then_the_cap_holds(self):
+        from .staff_setup_recovery import CLAIM
+
+        source = "a" * 40
+        self.op.payload.update(attempt=8, repair_setup=True)
+        self.op.receipt = {setup_cap.RECEIPT_KEY: ["setup-1", "setup-2", "setup-3"], CLAIM: {
+            "state": "superseded", "dispatches_before_replacement": 3,
+            "replacement_offer": {"operation_attempt": 7, "source_sha": source}}}
+        journey = self.replay.journey()
+        journey["repository"]["observedSourceSha"] = source
+        setup = Mock(return_value={"run_id": "setup-4"})
+        with patch.object(self.replay, "journey", return_value=journey), \
+                patch.object(prepare, "_return_to_open_setup_pr", return_value=None):
+            self.advance(setup)
+            self.assertEqual(setup_cap.dispatched(self.op), ["setup-1", "setup-2", "setup-3", "setup-4"])
+            self.op.receipt.pop("child_run_id")
+            self.advance(setup)
+        setup.assert_called_once()
+        self.assertEqual(self.op.state, "needs_attention")
+
+    def test_accepted_replacement_does_not_dispatch_against_another_source(self):
+        from .staff_setup_recovery import CLAIM
+
+        self.op.payload.update(attempt=8, repair_setup=True)
+        self.op.receipt = {setup_cap.RECEIPT_KEY: ["setup-1", "setup-2", "setup-3"], CLAIM: {
+            "state": "superseded", "dispatches_before_replacement": 3,
+            "replacement_offer": {"operation_attempt": 7, "source_sha": "a" * 40}}}
+        journey = self.replay.journey()
+        journey["repository"]["observedSourceSha"] = "b" * 40
+        setup = Mock()
+        with patch.object(self.replay, "journey", return_value=journey), \
+                patch.object(prepare, "_return_to_open_setup_pr", return_value=None):
+            self.advance(setup)
+        setup.assert_not_called()
+        self.assertEqual(self.op.state, "needs_attention")
 
     def test_the_cap_waits_for_staff_instead_of_dispatching_another_setup(self):
         self.op.receipt = {setup_cap.RECEIPT_KEY: ["setup-1", "setup-2", "setup-3"],
@@ -144,7 +228,8 @@ class SetupDispatchCapPrepareTests(SimpleTestCase):
 class StoppedOperationAlertTests(SimpleTestCase):
     def op(self):
         return SimpleNamespace(pk=41, action="prepare", state="needs_attention", attempts=6,
-            connection=SimpleNamespace(organization_id=7))
+            connection=SimpleNamespace(organization_id=7),
+            receipt={"setup_dispatch_run_ids": ["setup-run-1"], "scan_dispatches": 2, "deployment_attempts": 3})
 
     def test_the_alert_uses_the_sweeps_own_slot(self):
         with patch.object(stuck, "_queue", return_value=1) as queue:
@@ -154,6 +239,10 @@ class StoppedOperationAlertTests(SimpleTestCase):
         self.assertEqual(condition.kind, "operation_stopped")
         self.assertEqual(condition.code, "prepare_no_progress")
         self.assertEqual(condition.details["website_operation_id"], "41")
+        self.assertEqual(condition.details["attempts"], 6)
+        self.assertEqual(condition.details["setup_dispatches"], 1)
+        self.assertEqual(condition.details["scan_dispatches"], 2)
+        self.assertEqual(condition.details["deployment_attempts"], 3)
         self.assertEqual(queue.call_args.kwargs["organization_ids"], {7})
 
     @override_settings(ARTICLES_FOUNDER_STUCK_ALERTS_ENABLED=False)

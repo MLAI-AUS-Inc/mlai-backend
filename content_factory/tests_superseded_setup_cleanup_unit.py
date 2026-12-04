@@ -254,5 +254,6 @@ class SupersededSetupCleanupFollowupTests(SimpleTestCase):
             return SimpleNamespace(pk=uuid4(), action=action, state=state, generation=3,
                 created_at=now - timedelta(minutes=minutes), updated_at=now - timedelta(minutes=minutes))
         scan = op("workflow", "completed", 60)
-        connection = SimpleNamespace(generation=3, operations=OperationRows([scan, op("superseded-setup-cleanup", "pending", 1)]))
+        connection = SimpleNamespace(generation=3, state="connected",
+            operations=OperationRows([scan, op("superseded-setup-cleanup", "pending", 1)]))
         self.assertIs(current_operation(connection), scan)

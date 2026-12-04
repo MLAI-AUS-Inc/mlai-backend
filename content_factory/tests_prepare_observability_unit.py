@@ -13,6 +13,17 @@ from .website_contract import WebsiteAuthorityError
 
 
 class PrepareObservabilityTests(SimpleTestCase):
+    def test_expired_sdk_setup_waits_for_scoped_staff_recovery(self):
+        from .website_prepare_counters import owner_can_retry
+
+        handler = Mock(side_effect=WebsiteAuthorityError("sandbox_session_expired", "The setup session expired."))
+        op, _ = fixtures.PrepareJourneyTests().run_step("setup", handler)
+        self.assertEqual(op.state, "needs_attention")
+        self.assertIsNone(op.next_attempt_at)
+        self.assertEqual(op.receipt["reason_code"], "sandbox_session_expired")
+        self.assertFalse(owner_can_retry(op.state, op.receipt))
+        self.assertFalse(op.receipt.get("user_action"))
+
     def test_dispatch_and_failure_are_structured(self):
         fixture = fixtures.PrepareJourneyTests()
         with self.assertLogs("content_factory.website_prepare", level="INFO") as logged:

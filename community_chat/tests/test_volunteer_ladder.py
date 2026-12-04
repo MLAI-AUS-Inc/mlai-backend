@@ -9,10 +9,8 @@ from community_chat.volunteer.ladder import (
     catalogue,
     frame_for,
     level_for,
-    milestone_key,
     plain_label,
     position,
-    preview,
     rank_for,
     step_cost,
     threshold,
@@ -116,12 +114,6 @@ class LadderRankTests(unittest.TestCase):
         self.assertEqual(frame_for(199)["key"], "sky")
         self.assertEqual(frame_for(200)["name"], "The lanyard")
 
-    def test_new_milestone_keys_never_match_the_seven_level_keys(self):
-        self.assertEqual(milestone_key(1), "ladder_level_1")
-        seven = {f"level_{n}" for n in range(7)}
-        self.assertFalse(seven & {milestone_key(n) for n in range(MAX_LEVEL + 1)})
-        self.assertTrue(all(len(milestone_key(n)) <= 64 for n in range(MAX_LEVEL + 1)))
-
     def test_plain_label(self):
         self.assertEqual(plain_label(31), "Level 31 contributor")
 
@@ -154,18 +146,6 @@ class LadderPositionTests(unittest.TestCase):
         self.assertEqual(where["points_to_next_level"], "0")
         self.assertEqual(where["points_to_next_rank"], "0")
         self.assertEqual(where["progress"]["fraction"], 1)
-
-    def test_preview_counts_today_and_ladder_levels(self):
-        report = preview(
-            [(1, points(4)), (2, points(505)), (3, None), (4, points(250))],
-            lambda total: 6 if total >= points(250) else 1 if total >= points(4) else 0,
-        )
-        self.assertEqual(report["members"], 4)
-        self.assertEqual(report["unknown"], 1)
-        self.assertEqual(report["today_levels"], {"1": 1, "6": 2})
-        self.assertEqual(report["ladder_levels"], {"0": 1, "13": 1, "22": 1})
-        self.assertEqual(report["frames"], {"none": 1, "creek": 1, "paddock": 1})
-        self.assertEqual(report["rows"][2]["ladder"], None)
 
 
 if __name__ == "__main__":

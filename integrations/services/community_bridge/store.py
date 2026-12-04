@@ -435,6 +435,10 @@ def ingest_inbound_event(
     target_platform = _target_platform(channel=channel, source_platform=source_platform)
     if source_platform == "buzz" and target_platform == "slack":
         from .community_delivery import ENQUEUE, enqueue_marker
+        from .native_mentions import route_public_roo_mention
+
+        if normalized_event["delivery_type"] == CommunityBridgeDeliveryType.CREATE:
+            normalized_event = route_public_roo_mention(channel, normalized_event, raw_payload.get("tags") or [])
 
         marker = enqueue_marker(channel, normalized_event)
         if marker is not None:

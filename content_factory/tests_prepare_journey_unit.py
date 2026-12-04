@@ -562,6 +562,18 @@ class SourceChangedRepinTests(SimpleTestCase):
             self.assertNotIn(stale, self.op.receipt)
         self.assertIsNone(self.op.receipt["user_action"])
 
+    def test_missing_setup_scan_uses_bounded_rescan_then_names_blocking_action(self):
+        from .website_contract import SetupSourceScanRequired
+
+        with patch.object(prepare, "_repin_to_current_source", return_value=True) as refresh:
+            prepare.prepare_failure(self.op, "setup", SetupSourceScanRequired())
+            self.assertEqual(refresh.call_count, 1)
+        with patch.object(prepare, "_repin_to_current_source", return_value=False):
+            prepare.prepare_failure(self.op, "setup", SetupSourceScanRequired())
+        self.assertEqual(self.op.state, "needs_user")
+        self.assertIsNone(self.op.next_attempt_at)
+        self.assertEqual(self.op.receipt["user_action"]["id"], "scan")
+
     def test_the_worker_upper_case_code_from_a_setup_child_re_pins_and_queues_its_cleanup(self):
         self.op.receipt = {"child_run_id": "refused-setup", "current_step": "setup", "scan_run_id": "old-scan"}
         child = SimpleNamespace(run_id="refused-setup", status="failed", workflow="article_system_setup",

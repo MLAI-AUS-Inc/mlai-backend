@@ -150,8 +150,10 @@ Import requires an approved active member, verified email, affirmative current
 profile choice and latest affirmative `CommunityMemberConsent` evidence. It
 preserves the evidence's actual timestamp and policy version, fills only blank
 profile fields and never revives CRM withdrawals, unsubscribes, bounces, complaints
-or bans. The source is checked again at queueing and campaign start. During
-the run, withdrawals in the community profile are copied back to CRM.
+or bans. The source is checked again at queueing and campaign start. Withdrawals in the community profile are copied back to CRM by the independent
+[community opt-in worker](member-platform-authority.md#independent-opt-in-reconciliation)
+and immediate post-commit refreshes, including while warm-up is disabled. The
+warm-up retains its defensive reconciliation before admission.
 
 The saved schedule assigns each person to one sender and one weekday/time,
 10am–4pm Melbourne time. Week one includes only members active within 90 days;
@@ -306,13 +308,13 @@ access rules are in `crm/queries.py`, `crm/segments.py` and `crm/access.py`.
 - **Authentication:** the Volunteer API's classes (`CommunityChatAccountAuthentication`, `CustomJWTAuthentication`).
 - **Who:** an MLAI admin or committee member: an active account with a linked, active `roo.PointsAdmin` row whose role is `admin` or `committee`, or a superuser (`roo.permissions.mlai_admin_role`). Portfolio leads, partners, Slack-ID-only bootstrap admins and Chat owners or admins don't count.
 - **Session:** the account's own verified, unrevoked device installation (`community_chat.admin_access.is_mlai_admin_request`). A JWT session has no installation, so it is never an admin here.
-- **Granting access:** in MLAI Chat, Admin → Users and teams (below). Superusers and `admin` rows can add, change or remove people there. The roster in `roo/management/commands/sync_committee_points_admins.py` is exclusive, so running it with `--apply` deactivates anyone added in the app who isn't on it.
-- **Users and teams** (`community_chat/admin_team.py`, routes under `/api/v1/community-chat/admin/team/`): `GET` lists every active `PointsAdmin` row and every active superuser once, with role, team (`portfolio`) and whether they have admin access. `POST {account_id, role, team?}` grants `admin` or `committee`, reusing the account's existing row (an account with no Slack ID gets the placeholder `slack_user_id` `account:<profile id>`, swapped for the real one on a later change). `PATCH <id>/ {role?, team?}` changes a row; `DELETE <id>/` deactivates it, which also ends the person's Roo points-admin role. `GET search/?q=` finds accounts to add (two characters minimum, ten results). Committee members can look but get 403 `not_allowed` on writes. Superusers are read-only (409 `superuser_managed`); nobody changes their own role or removes themselves (409 `self_change`); the last `admin` can't go while no superuser exists (409 `last_admin`). Each change writes a `CrmAuditEvent` (`edit`, `target_type` `admin_team_member`).
+- **Granting access:** in MLAI Chat, Admin → Users and teams (below). Superusers and `admin` rows can add, change or remove people there. The old roster command `sync_committee_points_admins` is retired: it refuses to run.
+- **Users and teams** (`community_chat/admin_team.py`, routes under `/api/v1/community-chat/admin/team/`): `GET` lists every active `PointsAdmin` row and every active superuser once, with role, team (`portfolio`) and whether they have admin access. `POST {account_id, role, team?}` grants `admin` or `committee`, reusing the account's existing row (an account with no Slack ID gets the placeholder `slack_user_id` `account:<profile id>`, swapped for the real one on a later change). `PATCH <id>/ {role?, team?, teams?, primary_team?}` changes a row: `teams` replaces the person's whole set of portfolios (`roo.CommitteePortfolioMembership`, ended rather than deleted), `primary_team` must be one of them, and a single `team` (older clients) sets the primary and makes sure it is a membership, ending the old primary. `PointsAdmin.portfolio` is the primary and is always one of the active memberships, or null. Each member also carries `teams` (`key`, `is_lead`), `primary_team` (`team` is kept as an alias) and `digests.badge_digest` (`subscribed`, `source` `owner`/`portfolio`/`opt_in`, `muted`, `can_change`, `slack_ready`); the listing adds `digests`. `PATCH digests/<account_id>/ {notification: "badge_digest", subscribed}` turns someone's Daily badge report on or off: managers may change anyone's, a committee member only their own, and nobody but an owner changes an owner's (409 `owner_protected`); only MLAI admins can hold it (409 `not_eligible`). Report changes of an account with no row are audited with `target_type` `staff_notification`; `DELETE <id>/` deactivates it, which also ends the person's Roo points-admin role. `GET search/?q=` finds accounts to add (two characters minimum, ten results). Committee members can look but get 403 `not_allowed` on writes. Superusers are read-only (409 `superuser_managed`); nobody changes their own role or removes themselves (409 `self_change`); the last `admin` can't go while no superuser exists (409 `last_admin`). Each change writes a `CrmAuditEvent` (`edit`, `target_type` `admin_team_member`).
 - **Flag:** `COMMUNITY_CHAT_CRM_ENABLED` (default off).
 - **`GET access/`** always answers 200 for a signed-in account, with `enabled`, `can_view` and `can_send`. Admins also get `luma_sync` and per-channel availability (`disabled` when a channel's flag is off, `not_configured` when a credential is missing). Others get `null` for both.
 - **Every other route** answers 403 `not_authorised` to anyone who isn't an MLAI admin, whatever the flag says, and then 404 `crm_disabled` to admins while the flag is off. Every view subclasses `community_chat.admin_views.MlaiAdminView`; a route-audit test fails if one doesn't.
 - **Services:** each write the views call (contacts, segments, uploads, blast drafts, queue, test send and cancel) also refuses a non-admin actor, so a caller that skips the views is still refused. Dispatch fails a live blast whose creator has lost admin (`last_error` `not_authorised`). The scheduler, commands and signature-verified Twilio webhooks have no actor and aren't gated.
-- **`GET /api/v1/community-chat/admin/access/`** (MLAI Chat's Admin tab, not Django's `/admin/`) always answers 200 for a signed-in account: `{"is_admin": true, "sections": ["crm", "team"]}` for an admin (`crm` only while the flag is on; `team` always), `{"is_admin": false, "sections": []}` for anyone else. Throttle scope `community_chat_admin` (`COMMUNITY_CHAT_ADMIN_RATE`, default `120/minute`).
+- **`GET /api/v1/community-chat/admin/access/`** (MLAI Chat's Admin tab, not Django's `/admin/`) always answers 200 for a signed-in account: `{"is_admin": true, "sections": ["crm", "team"]}` for an admin (`crm` only while the flag is on; `team` always; `badge_proposals` while `COMMUNITY_CHAT_BADGES_DAILY_ENABLED` is on, see `docs/volunteer-api.md`), `{"is_admin": false, "sections": []}` for anyone else. Throttle scope `community_chat_admin` (`COMMUNITY_CHAT_ADMIN_RATE`, default `120/minute`).
 
 **Conventions**
 
@@ -1009,3 +1011,55 @@ Only authorised CRM admins on their verified device can import or see counts. St
 The existing discovery scheduler processes the reserved prize with the transactional Resend sender (`SYSTEM_EMAIL_RESEND_API_KEY`, `MLAI_SYSTEM_FROM_EMAIL`, `SYSTEM_EMAIL_REPLY_TO`). A winner receives both HTML and plain text, with their private activation link, instructions and the redemption deadline when one was supplied. Expiry is checked again at dispatch, including retries. A code that has expired before dispatch remains reserved for review. CRM records acceptance and exceptions in its audit log. System Email tracks Resend's subsequent delivery feedback. The message subject, logs and admin responses contain no codes. The code is reserved for that winner throughout retries.
 
 If **need review** increases, look up the matching `arcade_codex_delivery` CRM audit event and transactional System Email record using its reservation's `arcade-codex/<stock UUID>` key. Check address eligibility, suppressions, credentials and the provider receipt before contacting the winner. Ambiguous sends automatically retry with the same code/key for under 23 hours. A rejected or ambiguous reservation stays assigned to its original winner.
+
+## Studio sales CRM
+
+The Django CRM owns organisations, account and deal roles, deal workflow, notes,
+and one-to-one sales email. Every role links the existing canonical CRM contact.
+It does not change marketing consent or the separate MLAI account identity.
+Manual lead intake accepts email, referral, or discovery call details. A new
+enquiry can have no account and no owner.
+
+### Admin API
+
+The Studio API is under `/api/v1/community-chat/crm/studio/`. It requires the
+existing MLAI Admin session with a verified device and an active account in
+`STUDIO_SALES_STAFF_IDS` (comma-separated Django user IDs). Both
+`COMMUNITY_CHAT_CRM_ENABLED` and `STUDIO_SALES_ENABLED` must be on.
+
+- `GET/POST deals/` lists deals and records manual intake. Create accepts
+  `title`, contact `email`, optional `contact_name`, `source`, `summary`, optional
+  `account_id` and `source_reference`, and a UUID `request_key`. Replay with the
+  same key and contents returns the same deal, and changed contents return 409.
+  An address retained after a CRM email correction reuses that contact.
+- `GET/PATCH deals/<id>/` reads and edits details, with a required `revision`
+  for writes. `POST deals/<id>/transition/` validates allowed moves, ownership,
+  dated follow-up, proposal terms, and closure details under the same revision.
+- `POST deals/<id>/notes/` appends a note with its actual author and timestamp.
+- `GET/POST accounts/`, `GET/PATCH accounts/<id>/`, and each record's
+  `contacts/` routes manage account and deal roles. `GET contacts/?q=` searches
+  canonical contacts. `GET owners/` lists eligible Studio owners.
+- `POST deals/<id>/email/preview/` validates the draft without queueing.
+  `POST deals/<id>/email/send/` requires the reviewed sender and recipient,
+  content, contact ID, and UUID request key. The deal timeline shows delivery
+  status from the outbox and authenticated Resend receipts.
+
+Follow-up buckets and expected close date filters use Australia/Sydney dates.
+Expected close date and next-action date are independent.
+
+### Sales email
+
+The sales worker can run via
+`manage.py run_periodic_command dispatch_studio_sales_email --poll-seconds 15`.
+Enable sending separately with an approved `STUDIO_SALES_FROM_EMAIL`,
+`STUDIO_SALES_REPLY_TO` and a dedicated `STUDIO_SALES_RESEND_API_KEY`. The
+existing signed CRM Resend webhook records feedback for the Studio sender.
+Preview, queueing and dispatch honour active bans on the recipient's current
+address, retained former addresses and linked user. The worker also rechecks
+contact status and deal association before submission. It retries with the same
+provider idempotency key within the provider's retention window. Unknown
+submissions require staff review. Studio sales does not use campaign lists or
+the system email credential.
+
+The isolated OrbStack preview overrides only the final provider transport with
+Mailpit. It accepts synthetic recipients in `@example.test`.

@@ -234,6 +234,7 @@ def resolve_roo_actor(*, workspace_id, channel_id, message_id, thread_ts, bridge
             workspace_id=workspace_id, text=str(payload.get("text") or ""),
             tags=native_tags,
             bindings=(payload.get("metadata") or {}).get("mlai_mention_bindings"),
+            slack_mentions=set(mentions) - {target[1]},
         )
     except ValueError as exc:
         raise BridgeActorError("invalid_native_mentions", 403) from exc

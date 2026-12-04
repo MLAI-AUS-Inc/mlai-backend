@@ -15,6 +15,9 @@ from .volunteer.ladder import MAX_LEVEL, level_for
 from .volunteer.policy import MICROROO
 from .volunteer.profile_progression import public_position
 
+# HARD_BADGES and LEADERSHIP_PAIRS list existing ids only. Badges added by the
+# badge engine do not join them: they are awarded automatically, so they are
+# not "hard" in the committee's sense.
 HARD_BADGES = frozenset({
     "build.durable", "data.reuse", "event.handoff", "event.series",
     "mentor.repeat", "mentor.successor", "ops.continuity", "partner.repeat", "partner.train",
@@ -185,13 +188,24 @@ def _overview(people, end, start, windows, month, category, now):
             levels[level] += 1
     monthly_start = windows[0][0]
     dates_available = _award_dates_available(people)
+    profiles_published = sum(p.published for p in people)
     gain_rows = sorted(
         (_member(p, start, end) for p in people if (_gain(p.ranks) or 0) > 0),
         key=_movement_sort,
     )
+    last_recorded = dict(roo=None, badge=None, check_in=None, booking=None)
+    for person in people:
+        for entry in person.activity:
+            if entry.kind in last_recorded:
+                latest = last_recorded[entry.kind]
+                if latest is None or entry.day > latest:
+                    last_recorded[entry.kind] = entry.day
     result = dict(
+        last_recorded=last_recorded,
         summary=dict(
-            members=len(people), levels_known=sum(levels), level_gains=gains if gain_coverage else None,
+            members=len(people), wallet_earners=sum(p.has_wallet_earnings for p in people),
+            badge_only_members=sum(bool(p.badge_collection) and not p.has_wallet_earnings for p in people),
+            levels_known=sum(levels), level_gains=gains if gain_coverage else None,
             level_gain_coverage=gain_coverage,
             attended=sum(any(item.kind == "check_in" for item in _window(p, snapshot_start, end)) for p in people),
         ),
@@ -199,7 +213,10 @@ def _overview(people, end, start, windows, month, category, now):
         months=[_bucket(people, lower, upper, tracks=True, award_dates_available=dates_available) for lower, upper in windows],
         booking_summary=_booking_summary(people, monthly_start, end),
         badge_leaders=_boards(people), undated_badges=_undated_badges(people),
-        badges_published=sum(p.badge_collection is not None for p in people),
+        badge_holders=sum(bool(p.badge_collection) for p in people),
+        profiles_published=profiles_published,
+        # Old name, kept as an alias for safety; no client reads it today.
+        badges_published=profiles_published,
     )
     if month:
         month_end = min(_month_start(month, -1) - timedelta(days=1), end)
@@ -237,7 +254,9 @@ def _locations(people, region, start, end, days):
         ),
         summary=dict(
             members=len(group), active=activity["active"],
-            levels_known=comparable, check_ins=activity["check_ins"],
+            levels_known=comparable,  # Legacy clients use this as their comparison denominator.
+            current_levels_known=sum(p.ranks[0] is not None for p in group), level_gain_coverage=comparable,
+            check_ins=activity["check_ins"],
             level_gains=sum((_gain(p.ranks) or 0) > 0 for p in group) if comparable else None,
         ),
         buckets=[
@@ -279,12 +298,24 @@ def _leadership(people, end):
 def _members(people, filters, start, end):
     region, category, level = filters["region"], filters["category"], filters["level"]
     group = [p for p in people if region is None or p.region == region]
-    rows = [_member(p, start, end, category=category) for p in group]
-    summary = dict(
-        members=len(group), active=sum(row["last_activity"] is not None for row in rows),
-        roo=_roo(sum(a.amount for p in group for a in _window(p, start, end) if a.kind == "roo")),
-        check_ins=sum(row["check_ins"] for row in rows), bookings=sum(row["bookings"] for row in rows),
-    )
+    rows = [_member(person, start, end, category=category) for person in group]
+    engagement = filters.get("engagement")
+    if engagement:
+        prior = start - (end - start) - timedelta(days=1)
+        last_seen = {
+            person.id: max(
+                (item for item in person.activity if prior <= item.day < start and item.kind != "booking"),
+                key=lambda item: (item.day, item.kind, item.identity), default=None,
+            )
+            for person in group
+        }
+        rows = [
+            row for row in rows
+            if row["last_activity"] is None and bool(last_seen[row["id"]]) == (engagement == "went_quiet")
+        ]
+        for row in rows:
+            previous = last_seen[row["id"]]
+            row["previous_activity"] = dict(day=previous.day, kind=previous.kind) if previous else None
     if level is not None:
         expected = None if level == "pending" else level
         rows = [row for row in rows if row["level"] == expected]
@@ -313,10 +344,17 @@ def _members(people, filters, start, end):
             value = -(row[field] or 0) if field else 0
         return value, row["name"].casefold(), row["id"]
 
+    # Headline figures describe the full filtered result, before pagination.
+    summary = dict(
+        members=len(rows), active=sum(row["last_activity"] is not None for row in rows),
+        roo=sum((row["roo"] for row in rows), Decimal(0)),
+        check_ins=sum(row["check_ins"] for row in rows), bookings=sum(row["bookings"] for row in rows),
+    )
     rows.sort(key=sort_key)
     page = filters["page"]
     offset = (page - 1) * PAGE_SIZE
-    return dict(members=rows[offset:offset + PAGE_SIZE], total=len(rows), page=page, page_size=PAGE_SIZE, summary=summary)
+    return dict(members=rows[offset:offset + PAGE_SIZE], total=len(rows), page=page, page_size=PAGE_SIZE,
+                summary=summary, engagement=engagement)
 
 
 def _detail(people, member_id, start, end, month):
@@ -359,6 +397,8 @@ def member_progress(filters, now=None):
     lower = start
     if view == "overview":
         lower = min(lower, windows[0][0], end - timedelta(days=29))
+    if view == "members" and filters.get("engagement"):
+        lower = start - timedelta(days=days)
     if month is not None:
         if month > end or month < _month_start(end, 5):
             return None

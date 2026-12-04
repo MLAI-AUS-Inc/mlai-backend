@@ -4,7 +4,7 @@ import copy
 from datetime import date
 from itertools import combinations
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from django.contrib.auth import get_user_model
 from django.test import SimpleTestCase, TestCase, TransactionTestCase, override_settings
@@ -590,6 +590,84 @@ class PreflightBarrierTests(TestCase):
         self.run.save()
         with transaction.atomic(), self.assertRaises(RevisionConflict):
             claim_execution(self.run, owner="dead-letter-recovery", resume=True)
+
+
+class SourceRetryRecoveryTests(SimpleTestCase):
+    def setUp(self):
+        self.run = SimpleNamespace(
+            run_id="synthetic-pulse-run",
+            status="failed",
+            current_step="event_extraction",
+            organization_id=1,
+            resume_available=True,
+            error="The model's final answer did not match the required JSON schema.",
+            run_request={"update_id": 141, "base_revision": 221, "input_sources": ["gmail", "linear"]},
+            result={
+                "_pulse_execution": {"token": 15},
+                "_valley_meta": {"retry_count": 6, "automatic_recovery_count": 2,
+                                 "dead_letters": [{"resolved": False}]},
+                "gmail_step_retries": {"event_extraction": 6, "thread_hydration": 1},
+                "linear_step_retries": {"linear_event_extraction": 3},
+                "source_evidence": {"gmail:synthetic": {"output": {"events": []}}},
+                "repair_count": 1,
+                "failure": {"code": "LLM_INVALID_STRUCTURED_OUTPUT", "stage": "event_extraction"},
+            },
+            save=Mock(),
+        )
+
+    def test_resume_resets_only_failed_source_budget_and_fences_old_worker(self):
+        from startup_updates.execution import claim_execution, validate_execution
+        from startup_updates.revisions import RevisionConflict
+
+        before = copy.deepcopy(self.run.result)
+        with patch.object(MonthlyUpdateDraft.objects, "filter") as drafts:
+            drafts.return_value.first.return_value = SimpleNamespace(current_revision_id=221)
+            claim = claim_execution(self.run, owner="dead-letter-recovery", resume=True)
+
+        drafts.assert_called_once_with(pk=141, organization_id=1)
+        self.assertEqual(claim["status"], "queued")
+        self.assertEqual(claim["token"], 16)
+        validate_execution(self.run, 16)
+        with self.assertRaises(RevisionConflict):
+            validate_execution(self.run, 15)
+        result = self.run.result
+        self.assertEqual(result["gmail_step_retries"], {"thread_hydration": 1})
+        for key in ("linear_step_retries", "source_evidence", "repair_count"):
+            self.assertEqual(result[key], before[key])
+        self.assertEqual(result["_valley_meta"]["retry_count"], 0)
+        self.assertEqual(result["_valley_meta"]["automatic_recovery_count"], 3)
+        self.assertTrue(result["_valley_meta"]["dead_letters"][0]["resolved"])
+        self.assertNotIn("failure", result)
+        self.run.save.assert_called_once()
+
+    def test_changed_draft_rejects_resume_before_touching_the_failed_step(self):
+        from startup_updates.execution import claim_execution
+        from startup_updates.revisions import RevisionConflict
+
+        before = copy.deepcopy(self.run.result)
+        with patch.object(MonthlyUpdateDraft.objects, "filter") as drafts:
+            drafts.return_value.first.return_value = SimpleNamespace(current_revision_id=222)
+            with self.assertRaises(RevisionConflict):
+                claim_execution(self.run, owner="founder-resume:1", resume=True)
+
+        self.assertEqual(self.run.status, "failed")
+        self.assertEqual(self.run.result, before)
+        self.run.save.assert_not_called()
+
+    def test_automatic_recovery_remains_capped_with_retries_exhausted(self):
+        from startup_updates.execution import claim_execution
+        from startup_updates.revisions import RevisionConflict
+
+        self.run.result["_valley_meta"]["automatic_recovery_count"] = 5
+        before = copy.deepcopy(self.run.result)
+        with patch.object(MonthlyUpdateDraft.objects, "filter") as drafts:
+            drafts.return_value.first.return_value = SimpleNamespace(current_revision_id=221)
+            with self.assertRaises(RevisionConflict):
+                claim_execution(self.run, owner="dead-letter-recovery", resume=True)
+
+        self.assertEqual(self.run.status, "failed")
+        self.assertEqual(self.run.result, before)
+        self.run.save.assert_not_called()
 
 
 class CachedAccountScopeTests(SimpleTestCase):

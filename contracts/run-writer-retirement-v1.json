@@ -140,14 +140,15 @@
         "saved"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "63e765409f8c5ef21983aff8c6c340deee418dca4d5b5b8aa8fea5eb35c471a4",
+      "function_sha256": "926b1441a1e4f193f2d856a56465d16c425456f6fabea39952f2ae6237653554",
       "classification": "owned_backend_command_metadata",
       "test_refs": [
         "content_factory/tests_founder_review_commands.py",
         "content_factory/tests_run_provider_boundaries.py",
-        "content_factory/tests_run_retired_writers.py"
+        "content_factory/tests_run_retired_writers.py",
+        "tests/test_content_factory_writer_read_only_contract.py"
       ],
-      "reason": "Fresh locked image charge receipt remains backend billing metadata; actual event owner saves result only, preserving original execution clocks. The keyed review guard now rechecks current active reviewer and exact original ticket while the organization lock spans the actual image debit.",
+      "reason": "Fresh locked image charge receipt remains backend billing metadata; actual event owner saves result only, preserving original execution clocks. The keyed review guard now rechecks current active reviewer and exact original ticket while the organization lock spans the actual image debit. Reviewed read-only service addition refuses before the original debit/admission/writer path; existing event-owner fences and metadata-only save fields are unchanged.",
       "guard": "event_owned(saved) update_fields split after existing payer/operation/actual debit/refund checks.",
       "pending_owner": null
     },
@@ -332,7 +333,7 @@
       "identity": "content_factory/article_review_views.py:_record_update_result:afdecc9b7f359234fcfb80b64732d370eaa6004fbfa0a29f852069c471caf78f:1",
       "path": "content_factory/article_review_views.py",
       "function": "_record_update_result",
-      "line": 258,
+      "line": 282,
       "kind": "inferred_run_save",
       "fields": [
         "updated_at"
@@ -344,20 +345,22 @@
         "fresh"
       ],
       "local_guard_mentioned": false,
-      "function_sha256": "8c5c0fe9c45a8087370707a3027f0cb1d80b4c728f16bfd194fca6421c1d5745",
+      "function_sha256": "232a1bb1dee2e25a5c4ce41bbcf806947c958651b83657058830bd56454dadd4",
       "classification": "owned_backend_command_metadata",
       "test_refs": [
-        "content_factory/tests_r3_revision_child_admission.py"
+        "content_factory/tests_r3_revision_child_admission.py",
+        "content_factory/tests_article_review_compat_unit.py",
+        "content_factory/tests_article_review_update_unit.py"
       ],
-      "reason": "Current locked result is merged; known owned receipt/child dispatch preserves source clock.",
-      "guard": "_keeps_review_source_clock; fresh select_for_update source; immutable request untouched.",
+      "reason": "Merge the operation receipt into the freshly locked source. Retain only the corresponding current feedback projection and preserve owned source lifecycle clocks.",
+      "guard": "The current source row is locked, the request hash must match, and a rejection cannot revert an accepted update. A late response leaves a newer feedback batch in place.",
       "pending_owner": null
     },
     {
       "identity": "content_factory/article_review_views.py:_revert_update_submission:afdecc9b7f359234fcfb80b64732d370eaa6004fbfa0a29f852069c471caf78f:1",
       "path": "content_factory/article_review_views.py",
       "function": "_revert_update_submission",
-      "line": 288,
+      "line": 316,
       "kind": "inferred_run_save",
       "fields": [
         "updated_at"
@@ -369,65 +372,42 @@
         "fresh"
       ],
       "local_guard_mentioned": false,
-      "function_sha256": "6e10a35b3159efe35b17dff6d375ce0d3dd8256365481a83dee58eaac0c9981e",
+      "function_sha256": "6e1361c74a79fba02f6a2199565a809fc756563093c42ff978396633843e17b0",
       "classification": "owned_backend_command_metadata",
       "test_refs": [
-        "content_factory/tests_r3_revision_child_admission.py"
+        "content_factory/tests_r3_revision_child_admission.py",
+        "content_factory/tests_article_review_compat_unit.py",
+        "content_factory/tests_article_review_update_unit.py"
       ],
-      "reason": "Current locked result is merged; known owned receipt/child dispatch preserves source clock.",
-      "guard": "_keeps_review_source_clock; fresh select_for_update source; immutable request untouched.",
+      "reason": "Merge the operation receipt into the freshly locked source. Retain only the corresponding current feedback projection and preserve owned source lifecycle clocks.",
+      "guard": "The current source row is locked, the request hash must match, and a rejection cannot revert an accepted update. A late response leaves a newer feedback batch in place.",
       "pending_owner": null
     },
     {
-      "identity": "content_factory/article_review_views.py:apply_article_review_update:5377a4f49c7b64ba59e7a49b60e6ce06e4c3627a2da25e068a7a5105c002a20f:1",
+      "identity": "content_factory/article_review_views.py:_revert_update_submission:835a322530e90f533eba604a6621328bad1c38e33fa69486c071b98dfe39e3a6:1",
       "path": "content_factory/article_review_views.py",
-      "function": "apply_article_review_update",
-      "line": 436,
+      "function": "_revert_update_submission",
+      "line": 319,
       "kind": "model_update",
       "fields": [
         "status",
         "updated_at"
       ],
-      "statement_sha256": "5377a4f49c7b64ba59e7a49b60e6ce06e4c3627a2da25e068a7a5105c002a20f",
+      "statement_sha256": "835a322530e90f533eba604a6621328bad1c38e33fa69486c071b98dfe39e3a6",
       "duplicate_ordinal": 1,
       "direct_model_chain": false,
       "inferred_receivers": [
         "run"
       ],
       "local_guard_mentioned": false,
-      "function_sha256": "4ec38cfd7467571c59eade4267b12a6a965dc4b5d02a9879bf0d9abb21c6b4d5",
+      "function_sha256": "6e1361c74a79fba02f6a2199565a809fc756563093c42ff978396633843e17b0",
       "classification": "non_cf_model",
       "test_refs": [
-        "content_factory/tests_run_review_metadata_clocks.py@04e059f62936438d5e648dd48244e4a99a4a0fa2"
+        "content_factory/tests_article_review_compat_unit.py",
+        "content_factory/tests_article_review_update_unit.py"
       ],
-      "reason": "These sites claim/revert selected VibeMarketingComponentComment rows and preserve their existing editorial consent; they do not write CFRun.",
-      "guard": "Explicit views.VibeMarketingComponentComment queryset; current Run feedback mutation uses separately reviewed closed-field helpers.",
-      "pending_owner": null
-    },
-    {
-      "identity": "content_factory/article_review_views.py:apply_article_review_update:5377a4f49c7b64ba59e7a49b60e6ce06e4c3627a2da25e068a7a5105c002a20f:2",
-      "path": "content_factory/article_review_views.py",
-      "function": "apply_article_review_update",
-      "line": 409,
-      "kind": "model_update",
-      "fields": [
-        "status",
-        "updated_at"
-      ],
-      "statement_sha256": "5377a4f49c7b64ba59e7a49b60e6ce06e4c3627a2da25e068a7a5105c002a20f",
-      "duplicate_ordinal": 2,
-      "direct_model_chain": false,
-      "inferred_receivers": [
-        "run"
-      ],
-      "local_guard_mentioned": false,
-      "function_sha256": "4ec38cfd7467571c59eade4267b12a6a965dc4b5d02a9879bf0d9abb21c6b4d5",
-      "classification": "non_cf_model",
-      "test_refs": [
-        "content_factory/tests_run_review_metadata_clocks.py@04e059f62936438d5e648dd48244e4a99a4a0fa2"
-      ],
-      "reason": "These sites claim/revert selected VibeMarketingComponentComment rows and preserve their existing editorial consent; they do not write CFRun.",
-      "guard": "Explicit views.VibeMarketingComponentComment queryset; current Run feedback mutation uses separately reviewed closed-field helpers.",
+      "reason": "This queryset restores VibeMarketingComponentComment drafts after a verified rejection.",
+      "guard": "Within the locked source and matching unaccepted request, only the selected submitted comments on that run and batch can return to draft.",
       "pending_owner": null
     },
     {
@@ -568,14 +548,15 @@
         "operation"
       ],
       "local_guard_mentioned": false,
-      "function_sha256": "7bdd28ae8cba769eb682842cf742bca615bbc9e9fba4cda938f42b974ef3cba2",
+      "function_sha256": "c93270374cf39f3980188429ef2d94ed4c86fdb32620d20d3c14764c6000b122",
       "classification": "non_cf_model",
       "test_refs": [
         "content_factory/tests_run_policy_retirement.py",
         "content_factory/tests_failure_policy.py",
-        "content_factory/tests_self_heal_class_before_wall.py"
+        "content_factory/tests_self_heal_class_before_wall.py",
+        "content_factory/tests_p2_policy.py"
       ],
-      "reason": "This newly inferred save is WebsiteConnectionOperation receipt/payload/state, not Run; the enclosing legacy policy executor freshly refuses owned Run before effects. A capped stop records the engine stop under self_heal_v1.stop beside the unchanged original error_code (B2, flagged).",
+      "reason": "This newly inferred save is WebsiteConnectionOperation receipt/payload/state, not Run; the enclosing legacy policy executor freshly refuses owned Run before effects. A capped stop records the engine stop under self_heal_v1.stop beside the unchanged original error_code (B2, flagged). Only an exact versioned refusal for this setup recovery key proves the task was never reserved. A conflict transfers the uncertain attempt to staff.",
       "guard": "_fresh_owned_run early return; decide/apply/scheduler owned-goal child defer; operation queryset/type.",
       "pending_owner": null
     },
@@ -583,7 +564,7 @@
       "identity": "content_factory/founder_journey_alerts.py:queue_founder_journey_alerts_batch:5adbb928cf9ff656c8d707d2d99bb4b0f42e21b84fa7ad4138037ebea720ca8f:1",
       "path": "content_factory/founder_journey_alerts.py",
       "function": "queue_founder_journey_alerts_batch",
-      "line": 330,
+      "line": 359,
       "kind": "model_bulk_update",
       "fields": [],
       "statement_sha256": "5adbb928cf9ff656c8d707d2d99bb4b0f42e21b84fa7ad4138037ebea720ca8f",
@@ -591,14 +572,15 @@
       "direct_model_chain": true,
       "inferred_receivers": [],
       "local_guard_mentioned": false,
-      "function_sha256": "c2177b8cedf585cc1b466db6aff04dd54f1c80aa489aa0c71f6b01e0844dc7d4",
+      "function_sha256": "bb3f7a99ba7742ac72783048407c364d0624a52f168f11cabded374bbc9f3068",
       "classification": "owned_backend_observation",
       "test_refs": [
         "content_factory/tests_founder_journey_alerts.py",
         "content_factory/tests_background_alert_audience.py",
-        "content_factory/tests_self_heal_class_before_wall.py"
+        "content_factory/tests_self_heal_class_before_wall.py",
+        "content_factory/tests_founder_incident_delivery_unit.py"
       ],
-      "reason": "Bulk target writes only ops-alert result receipts on fresh locked Run rows, never status/approval/request/clocks; scheduler runs are skipped and get no receipt (A2). run_terminal and self_heal_capped default to the run incident slot (B5); the written fields are unchanged. F1 review: a marked test organisation is skipped before any receipt or Run mirror write, so the change only removes writes and adds no ContentFactoryRun state.",
+      "reason": "Bulk target writes only ops-alert result receipts on fresh locked Run rows, never status/approval/request/clocks; scheduler runs are skipped and get no receipt (A2). run_terminal and self_heal_capped default to the run incident slot (B5); the written fields are unchanged. F1 review: a marked test organisation is skipped before any receipt or Run mirror write, so the change only removes writes and adds no ContentFactoryRun state. Authenticated monthly owner cancellations skip stop receipts. Run incident receipts can retain the observed generation for grouping. The fresh locked bulk update still changes only the alert namespace inside result.",
       "guard": "Independent backend alert receipt namespace; bulk_update fields exactly result.",
       "pending_owner": null
     },
@@ -1272,6 +1254,32 @@
       "pending_owner": null
     },
     {
+      "identity": "content_factory/reconciliation.py:_redrive_fixed_runs:b0c4e7e10b53d1c18be6e48ad6749aa83a2acfc717f44c2f9374d523adefa954:1",
+      "path": "content_factory/reconciliation.py",
+      "function": "_redrive_fixed_runs",
+      "line": 1315,
+      "kind": "model_update",
+      "fields": [
+        "reconciled_at"
+      ],
+      "statement_sha256": "b0c4e7e10b53d1c18be6e48ad6749aa83a2acfc717f44c2f9374d523adefa954",
+      "duplicate_ordinal": 1,
+      "direct_model_chain": true,
+      "inferred_receivers": [
+        "run"
+      ],
+      "local_guard_mentioned": false,
+      "function_sha256": "938607185d1a1aafc68838ccdb9770557eaf68aee0f7442d2165c837124d572c",
+      "classification": "legacy_fenced",
+      "test_refs": [
+        "content_factory/tests_reconciliation_unit.py",
+        "content_factory/tests_website_connections.py"
+      ],
+      "pending_owner": null,
+      "reason": "The scheduler claims a bounded observation of the current blocked legacy Run. This write records reconciled_at only. Worker state and a separate locked authority check control the one resume.",
+      "guard": "The write repeats the legacy delivery predicate, exact status, observed update revision and due probe window."
+    },
+    {
       "identity": "content_factory/run_event_authority.py:_project_steps:3088aeed396d21b9bf27a031752e4c2187c31ba2c82c363c370049cf824dd459:1",
       "path": "content_factory/run_event_authority.py",
       "function": "_project_steps",
@@ -1612,7 +1620,7 @@
       "identity": "content_factory/service_views.py:_sync_article_system_setup_callback_to_run:91feb04c191afad8612115a8f56d703b6a5d7cc3327a83b7ccd27cccdf279b4d:1",
       "path": "content_factory/service_views.py",
       "function": "_sync_article_system_setup_callback_to_run",
-      "line": 3439,
+      "line": 3597,
       "kind": "model_update_or_create",
       "fields": [],
       "statement_sha256": "91feb04c191afad8612115a8f56d703b6a5d7cc3327a83b7ccd27cccdf279b4d",
@@ -1620,16 +1628,20 @@
       "direct_model_chain": true,
       "inferred_receivers": [],
       "local_guard_mentioned": false,
-      "function_sha256": "fada3312eead3ccf4ad4f1aaebdc34a604376334785c916e56b929a8902ba9f7",
+      "function_sha256": "9ce524b7b71988de1fd37d708fba3aa5af58fbbbcb5e9143021bd68b797063d1",
       "classification": "upstream_legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_retired_writers.py",
         "content_factory/tests_run_verified_delivery.py",
         "content_factory/tests_r3_event_callback.py",
-        "content_factory/tests_website_content_files_unit.py"
+        "content_factory/tests_website_content_files_unit.py",
+        "content_factory/tests_website_setup_preview_unit.py",
+        "content_factory/tests_setup_review_receipt_reconciliation.py",
+        "content_factory/tests_founder_incident_delivery_unit.py",
+        "content_factory/tests_setup_pr_failure_unit.py"
       ],
-      "reason": "Old callback handlers are reached only after authoritative observation routing; ordered callback dispatcher refuses current/validated owner before any handler writes. Binding target collision is separately fenced. The callback preserves the existing ladder identity across sparse updates and withholds generation readiness for static and files-only setup.",
-      "guard": "ContentFactoryCallbackView observation ingress then _dispatch_ordered_callback authoritative_run checks;09af binder target guard.",
+      "reason": "Old callback handlers are reached only after authoritative observation routing; ordered callback dispatcher refuses current/validated owner before any handler writes. Binding target collision is separately fenced. The callback preserves the existing ladder identity across sparse updates and withholds generation readiness for static and files-only setup. The authenticated post-approval PR failure can set an existing legacy setup to blocked at create_pull_request with the worker-recorded approval; it retains the preview and candidate PR diagnostics. Cancelled, denied, completed and PR-linked runs ignore a later failure.",
+      "guard": "Authenticated service routing and guarded repository writes fence connection scope before the ordered callback. Current owned runs use typed observation. Legacy candidate lineage requires the matching reserved operation, parent and child.",
       "pending_owner": null
     },
     {
@@ -1796,7 +1808,7 @@
       "identity": "content_factory/service_views.py:_sync_article_system_setup_callback_to_run:aba9a36ca1206d32883a8bbda90958ef77086aab2e310cfb01b97232b0ca8a1f:1",
       "path": "content_factory/service_views.py",
       "function": "_sync_article_system_setup_callback_to_run",
-      "line": 3508,
+      "line": 3666,
       "kind": "inferred_run_save",
       "fields": [
         "status",
@@ -1812,46 +1824,53 @@
         "parent"
       ],
       "local_guard_mentioned": false,
-      "function_sha256": "fada3312eead3ccf4ad4f1aaebdc34a604376334785c916e56b929a8902ba9f7",
+      "function_sha256": "9ce524b7b71988de1fd37d708fba3aa5af58fbbbcb5e9143021bd68b797063d1",
       "classification": "upstream_legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_retired_writers.py",
         "content_factory/tests_run_verified_delivery.py",
         "content_factory/tests_r3_event_callback.py",
-        "content_factory/tests_website_content_files_unit.py"
+        "content_factory/tests_website_content_files_unit.py",
+        "content_factory/tests_website_setup_preview_unit.py",
+        "content_factory/tests_setup_review_receipt_reconciliation.py",
+        "content_factory/tests_founder_incident_delivery_unit.py"
       ],
-      "reason": "Old callback handlers are reached only after authoritative observation routing; ordered callback dispatcher refuses current/validated owner before any handler writes. Binding target collision is separately fenced. The callback preserves the existing ladder identity across sparse updates and withholds generation readiness for static and files-only setup.",
-      "guard": "ContentFactoryCallbackView observation ingress then _dispatch_ordered_callback authoritative_run checks;09af binder target guard.",
+      "reason": "Old callback handlers are reached only after authoritative observation routing; ordered callback dispatcher refuses current/validated owner before any handler writes. Binding target collision is separately fenced. The callback preserves the existing ladder identity across sparse updates and withholds generation readiness for static and files-only setup. The existing parent save is reachable only with parent_run_id or scan_run_id on the incoming callback. The two new approved PR failure emitters address the setup run itself and omit both parent selectors.",
+      "guard": "Authenticated service routing and guarded repository writes fence connection scope before the ordered callback. Current owned runs use typed observation. Legacy candidate lineage requires the matching reserved operation, parent and child.",
       "pending_owner": null
     },
     {
-      "identity": "content_factory/service_views.py:_sync_content_factory_run_snapshot:c736ee99721570dc19466f8bd927879f1f9368291d2c0aaf51c569cb6651e265:1",
+      "identity": "content_factory/service_views.py:_sync_content_factory_run_snapshot:ac89f7bd3a2285e6edde28c30c70017042f938eb77e3d4aa9e781b14b934eeb0:1",
       "path": "content_factory/service_views.py",
       "function": "_sync_content_factory_run_snapshot",
-      "line": 9248,
+      "line": 9362,
       "kind": "model_get_or_create",
       "fields": [],
-      "statement_sha256": "c736ee99721570dc19466f8bd927879f1f9368291d2c0aaf51c569cb6651e265",
+      "statement_sha256": "ac89f7bd3a2285e6edde28c30c70017042f938eb77e3d4aa9e781b14b934eeb0",
       "duplicate_ordinal": 1,
       "direct_model_chain": false,
       "inferred_receivers": [
         "locked_runs"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "58b5fbd2e2cd43283a231f80dbcf49545b3555c1897aae69228f4f4f9af7ee1f",
+      "function_sha256": "af1bde7144ceb41182f8afd7031b4abc5cb7e14a8185688101aaf509c240fd5b",
       "classification": "legacy_fenced",
       "test_refs": [
-        "content_factory/tests_run_verified_delivery.py"
+        "content_factory/tests_run_verified_delivery.py",
+        "content_factory/tests_website_setup_preview_unit.py",
+        "content_factory/tests_setup_review_receipt_reconciliation.py",
+        "content_factory/tests_editorial_snapshot_unit.py",
+        "content_factory/tests_pulse_sync.py"
       ],
-      "reason": "Worker snapshots return current owned projection before defaults, lifecycle, request, Step or Attempt writes. Snapshots cannot enroll authority. A worker snapshot that is blocked only for founder factual review (result.review_required) is stored as completed with resume_available false, so the saved draft does not hold an open run that blocks the next Pulse draft; this happens after the authoritative early return and does not change the guard.",
-      "guard": "Fresh locked authoritative_run(existing_run) early return; backend-private keys stripped/preserved.",
+      "reason": "Worker snapshots return current owned projection before defaults, lifecycle, request, Step or Attempt writes. Snapshots cannot enroll authority. A worker snapshot that is blocked only for founder factual review (result.review_required) is stored as completed with resume_available false, so the saved draft does not hold an open run that blocks the next Pulse draft; this happens after the authoritative early return and does not change the guard. Pulse step serialization preserves the existing scoped progress observation and strips any worker-supplied copy of that marker. Pulse worker checkpoints keep the scheduler's acknowledged retry budget and append new failures under the same run lock.",
+      "guard": "The fresh locked authoritative_run early return preserves admitted ownership. Raw backend-private keys are stripped. Candidate lineage enters only through the matching server-reserved website operation, parent and deterministic child.",
       "pending_owner": null
     },
     {
       "identity": "content_factory/service_views.py:_sync_content_factory_run_snapshot:9658931d6d53055eee98af491523a9fdefd04dfbcab343675a7105cb3d5ebd7e:1",
       "path": "content_factory/service_views.py",
       "function": "_sync_content_factory_run_snapshot",
-      "line": 9345,
+      "line": 9466,
       "kind": "model_update_or_create",
       "fields": [],
       "statement_sha256": "9658931d6d53055eee98af491523a9fdefd04dfbcab343675a7105cb3d5ebd7e",
@@ -1859,20 +1878,24 @@
       "direct_model_chain": true,
       "inferred_receivers": [],
       "local_guard_mentioned": true,
-      "function_sha256": "58b5fbd2e2cd43283a231f80dbcf49545b3555c1897aae69228f4f4f9af7ee1f",
+      "function_sha256": "af1bde7144ceb41182f8afd7031b4abc5cb7e14a8185688101aaf509c240fd5b",
       "classification": "legacy_fenced",
       "test_refs": [
-        "content_factory/tests_run_verified_delivery.py"
+        "content_factory/tests_run_verified_delivery.py",
+        "content_factory/tests_website_setup_preview_unit.py",
+        "content_factory/tests_setup_review_receipt_reconciliation.py",
+        "content_factory/tests_editorial_snapshot_unit.py",
+        "content_factory/tests_pulse_sync.py"
       ],
-      "reason": "Worker snapshots return current owned projection before defaults, lifecycle, request, Step or Attempt writes. Snapshots cannot enroll authority. A worker snapshot that is blocked only for founder factual review (result.review_required) is stored as completed with resume_available false, so the saved draft does not hold an open run that blocks the next Pulse draft; this happens after the authoritative early return and does not change the guard.",
-      "guard": "Fresh locked authoritative_run(existing_run) early return; backend-private keys stripped/preserved.",
+      "reason": "Worker snapshots return current owned projection before defaults, lifecycle, request, Step or Attempt writes. Snapshots cannot enroll authority. A worker snapshot that is blocked only for founder factual review (result.review_required) is stored as completed with resume_available false, so the saved draft does not hold an open run that blocks the next Pulse draft; this happens after the authoritative early return and does not change the guard. Pulse step serialization preserves the existing scoped progress observation and strips any worker-supplied copy of that marker. Pulse worker checkpoints keep the scheduler's acknowledged retry budget and append new failures under the same run lock.",
+      "guard": "The fresh locked authoritative_run early return preserves admitted ownership. Raw backend-private keys are stripped. Candidate lineage enters only through the matching server-reserved website operation, parent and deterministic child.",
       "pending_owner": null
     },
     {
       "identity": "content_factory/service_views.py:_sync_content_factory_run_snapshot:eb8e3160ac24440e1adcedc82dc3d63ab1d882e4828e51493f88dce3eccb93dc:1",
       "path": "content_factory/service_views.py",
       "function": "_sync_content_factory_run_snapshot",
-      "line": 9349,
+      "line": 9470,
       "kind": "inferred_run_save",
       "fields": [
         "updated_at"
@@ -1884,20 +1907,24 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "58b5fbd2e2cd43283a231f80dbcf49545b3555c1897aae69228f4f4f9af7ee1f",
+      "function_sha256": "af1bde7144ceb41182f8afd7031b4abc5cb7e14a8185688101aaf509c240fd5b",
       "classification": "legacy_fenced",
       "test_refs": [
-        "content_factory/tests_run_verified_delivery.py"
+        "content_factory/tests_run_verified_delivery.py",
+        "content_factory/tests_website_setup_preview_unit.py",
+        "content_factory/tests_setup_review_receipt_reconciliation.py",
+        "content_factory/tests_editorial_snapshot_unit.py",
+        "content_factory/tests_pulse_sync.py"
       ],
-      "reason": "Worker snapshots return current owned projection before defaults, lifecycle, request, Step or Attempt writes. Snapshots cannot enroll authority. A worker snapshot that is blocked only for founder factual review (result.review_required) is stored as completed with resume_available false, so the saved draft does not hold an open run that blocks the next Pulse draft; this happens after the authoritative early return and does not change the guard.",
-      "guard": "Fresh locked authoritative_run(existing_run) early return; backend-private keys stripped/preserved.",
+      "reason": "Worker snapshots return current owned projection before defaults, lifecycle, request, Step or Attempt writes. Snapshots cannot enroll authority. A worker snapshot that is blocked only for founder factual review (result.review_required) is stored as completed with resume_available false, so the saved draft does not hold an open run that blocks the next Pulse draft; this happens after the authoritative early return and does not change the guard. Pulse step serialization preserves the existing scoped progress observation and strips any worker-supplied copy of that marker. Pulse worker checkpoints keep the scheduler's acknowledged retry budget and append new failures under the same run lock.",
+      "guard": "The fresh locked authoritative_run early return preserves admitted ownership. Raw backend-private keys are stripped. Candidate lineage enters only through the matching server-reserved website operation, parent and deterministic child.",
       "pending_owner": null
     },
     {
       "identity": "content_factory/service_views.py:_sync_content_factory_run_snapshot:af11c36f9a6d10b772242707fadaad759efadf45fe07524f7b03c35a26e84460:1",
       "path": "content_factory/service_views.py",
       "function": "_sync_content_factory_run_snapshot",
-      "line": 9382,
+      "line": 9505,
       "kind": "model_delete",
       "fields": [],
       "statement_sha256": "af11c36f9a6d10b772242707fadaad759efadf45fe07524f7b03c35a26e84460",
@@ -1907,13 +1934,17 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "58b5fbd2e2cd43283a231f80dbcf49545b3555c1897aae69228f4f4f9af7ee1f",
+      "function_sha256": "af1bde7144ceb41182f8afd7031b4abc5cb7e14a8185688101aaf509c240fd5b",
       "classification": "legacy_fenced",
       "test_refs": [
-        "content_factory/tests_run_verified_delivery.py"
+        "content_factory/tests_run_verified_delivery.py",
+        "content_factory/tests_website_setup_preview_unit.py",
+        "content_factory/tests_setup_review_receipt_reconciliation.py",
+        "content_factory/tests_editorial_snapshot_unit.py",
+        "content_factory/tests_pulse_sync.py"
       ],
-      "reason": "Worker snapshots return current owned projection before defaults, lifecycle, request, Step or Attempt writes. Snapshots cannot enroll authority. A worker snapshot that is blocked only for founder factual review (result.review_required) is stored as completed with resume_available false, so the saved draft does not hold an open run that blocks the next Pulse draft; this happens after the authoritative early return and does not change the guard.",
-      "guard": "Fresh locked authoritative_run(existing_run) early return; backend-private keys stripped/preserved.",
+      "reason": "Worker snapshots return current owned projection before defaults, lifecycle, request, Step or Attempt writes. Snapshots cannot enroll authority. A worker snapshot that is blocked only for founder factual review (result.review_required) is stored as completed with resume_available false, so the saved draft does not hold an open run that blocks the next Pulse draft; this happens after the authoritative early return and does not change the guard. Pulse step serialization preserves the existing scoped progress observation and strips any worker-supplied copy of that marker. Pulse worker checkpoints keep the scheduler's acknowledged retry budget and append new failures under the same run lock.",
+      "guard": "The fresh locked authoritative_run early return preserves admitted ownership. Raw backend-private keys are stripped. Candidate lineage enters only through the matching server-reserved website operation, parent and deterministic child.",
       "pending_owner": null
     },
     {
@@ -1972,7 +2003,7 @@
       "identity": "content_factory/service_views.py:_sync_content_factory_run_snapshot:da0d7c616ae6a1c5835d56850ae0983c99bad7f33731172fc294909113dd3b9a:1",
       "path": "content_factory/service_views.py",
       "function": "_sync_content_factory_run_snapshot",
-      "line": 9359,
+      "line": 9482,
       "kind": "model_create",
       "fields": [],
       "statement_sha256": "da0d7c616ae6a1c5835d56850ae0983c99bad7f33731172fc294909113dd3b9a",
@@ -1980,13 +2011,17 @@
       "direct_model_chain": true,
       "inferred_receivers": [],
       "local_guard_mentioned": true,
-      "function_sha256": "58b5fbd2e2cd43283a231f80dbcf49545b3555c1897aae69228f4f4f9af7ee1f",
+      "function_sha256": "af1bde7144ceb41182f8afd7031b4abc5cb7e14a8185688101aaf509c240fd5b",
       "classification": "legacy_fenced",
       "test_refs": [
-        "content_factory/tests_run_verified_delivery.py"
+        "content_factory/tests_run_verified_delivery.py",
+        "content_factory/tests_website_setup_preview_unit.py",
+        "content_factory/tests_setup_review_receipt_reconciliation.py",
+        "content_factory/tests_editorial_snapshot_unit.py",
+        "content_factory/tests_pulse_sync.py"
       ],
-      "reason": "Worker snapshots return current owned projection before defaults, lifecycle, request, Step or Attempt writes. Snapshots cannot enroll authority. A worker snapshot that is blocked only for founder factual review (result.review_required) is stored as completed with resume_available false, so the saved draft does not hold an open run that blocks the next Pulse draft; this happens after the authoritative early return and does not change the guard.",
-      "guard": "Fresh locked authoritative_run(existing_run) early return; backend-private keys stripped/preserved.",
+      "reason": "Worker snapshots return current owned projection before defaults, lifecycle, request, Step or Attempt writes. Snapshots cannot enroll authority. A worker snapshot that is blocked only for founder factual review (result.review_required) is stored as completed with resume_available false, so the saved draft does not hold an open run that blocks the next Pulse draft; this happens after the authoritative early return and does not change the guard. Pulse step serialization preserves the existing scoped progress observation and strips any worker-supplied copy of that marker. Pulse worker checkpoints keep the scheduler's acknowledged retry budget and append new failures under the same run lock.",
+      "guard": "The fresh locked authoritative_run early return preserves admitted ownership. Raw backend-private keys are stripped. Candidate lineage enters only through the matching server-reserved website operation, parent and deterministic child.",
       "pending_owner": null
     },
     {
@@ -2017,7 +2052,7 @@
       "identity": "content_factory/service_views.py:_sync_content_factory_run_snapshot:9c242e937382cdb29a1d60bc83cef8504e97c62ffa1b377bd3fe3ac902833b01:1",
       "path": "content_factory/service_views.py",
       "function": "_sync_content_factory_run_snapshot",
-      "line": 9374,
+      "line": 9497,
       "kind": "model_create",
       "fields": [],
       "statement_sha256": "9c242e937382cdb29a1d60bc83cef8504e97c62ffa1b377bd3fe3ac902833b01",
@@ -2025,20 +2060,24 @@
       "direct_model_chain": true,
       "inferred_receivers": [],
       "local_guard_mentioned": true,
-      "function_sha256": "58b5fbd2e2cd43283a231f80dbcf49545b3555c1897aae69228f4f4f9af7ee1f",
+      "function_sha256": "af1bde7144ceb41182f8afd7031b4abc5cb7e14a8185688101aaf509c240fd5b",
       "classification": "legacy_fenced",
       "test_refs": [
-        "content_factory/tests_run_verified_delivery.py"
+        "content_factory/tests_run_verified_delivery.py",
+        "content_factory/tests_website_setup_preview_unit.py",
+        "content_factory/tests_setup_review_receipt_reconciliation.py",
+        "content_factory/tests_editorial_snapshot_unit.py",
+        "content_factory/tests_pulse_sync.py"
       ],
-      "reason": "Worker snapshots return current owned projection before defaults, lifecycle, request, Step or Attempt writes. Snapshots cannot enroll authority. A worker snapshot that is blocked only for founder factual review (result.review_required) is stored as completed with resume_available false, so the saved draft does not hold an open run that blocks the next Pulse draft; this happens after the authoritative early return and does not change the guard.",
-      "guard": "Fresh locked authoritative_run(existing_run) early return; backend-private keys stripped/preserved.",
+      "reason": "Worker snapshots return current owned projection before defaults, lifecycle, request, Step or Attempt writes. Snapshots cannot enroll authority. A worker snapshot that is blocked only for founder factual review (result.review_required) is stored as completed with resume_available false, so the saved draft does not hold an open run that blocks the next Pulse draft; this happens after the authoritative early return and does not change the guard. Pulse step serialization preserves the existing scoped progress observation and strips any worker-supplied copy of that marker. Pulse worker checkpoints keep the scheduler's acknowledged retry budget and append new failures under the same run lock.",
+      "guard": "The fresh locked authoritative_run early return preserves admitted ownership. Raw backend-private keys are stripped. Candidate lineage enters only through the matching server-reserved website operation, parent and deterministic child.",
       "pending_owner": null
     },
     {
       "identity": "content_factory/setup_delivery_receiver.py:_project_state:6c35e5560fbee9c50db605e5a6906e085fc760a38c900a3f91b580f1314be761:1",
       "path": "content_factory/setup_delivery_receiver.py",
       "function": "_project_state",
-      "line": 361,
+      "line": 377,
       "kind": "inferred_run_save",
       "fields": [
         "status",
@@ -2056,20 +2095,21 @@
         "run"
       ],
       "local_guard_mentioned": false,
-      "function_sha256": "eedc4e77515fe67731b82cca0b247a0e981bc1d242d3a05895f343d8f924d678",
+      "function_sha256": "826fa673e44a7a5c90609bb7819bd3c1be6bc553bd5e28464b633759292ab2ac",
       "classification": "legacy_fenced",
       "test_refs": [
-        "content_factory/tests_run_verified_delivery.py"
+        "content_factory/tests_run_verified_delivery.py",
+        "content_factory/tests_website_setup_preview_unit.py"
       ],
       "reason": "Owned observation is intercepted before old setup terminal/lifecycle/Step projection; reservation-only stays old contract.",
-      "guard": "maybe_receive_owned_observation early branch before receiver projection.",
+      "guard": "maybe_receive_owned_observation early branch before receiver projection. Typed setup callbacks retain bounded visual references from the authenticated original projection. This does not confer owner approval.",
       "pending_owner": null
     },
     {
       "identity": "content_factory/setup_delivery_receiver.py:_project_state:055117834388b72817c788df978d4cace1bcd3bb5572b227b455e26a56b1eb96:1",
       "path": "content_factory/setup_delivery_receiver.py",
       "function": "_project_state",
-      "line": 366,
+      "line": 382,
       "kind": "model_update_or_create",
       "fields": [],
       "statement_sha256": "055117834388b72817c788df978d4cace1bcd3bb5572b227b455e26a56b1eb96",
@@ -2077,13 +2117,14 @@
       "direct_model_chain": true,
       "inferred_receivers": [],
       "local_guard_mentioned": false,
-      "function_sha256": "eedc4e77515fe67731b82cca0b247a0e981bc1d242d3a05895f343d8f924d678",
+      "function_sha256": "826fa673e44a7a5c90609bb7819bd3c1be6bc553bd5e28464b633759292ab2ac",
       "classification": "legacy_fenced",
       "test_refs": [
-        "content_factory/tests_run_verified_delivery.py"
+        "content_factory/tests_run_verified_delivery.py",
+        "content_factory/tests_website_setup_preview_unit.py"
       ],
       "reason": "Owned observation is intercepted before old setup terminal/lifecycle/Step projection; reservation-only stays old contract.",
-      "guard": "maybe_receive_owned_observation early branch before receiver projection.",
+      "guard": "maybe_receive_owned_observation early branch before receiver projection. Typed setup callbacks retain bounded visual references from the authenticated original projection. This does not confer owner approval.",
       "pending_owner": null
     },
     {
@@ -2252,6 +2293,32 @@
       "reason": "Signed3b0 now dispatches through private staff claimed-action authority, exact source/current owner/charge and named child admission; no second spend.",
       "guard": "run_staff_support plus carry refusal on already admitted target; actual HTTP/key replay tests.",
       "pending_owner": null
+    },
+    {
+      "identity": "content_factory/staff_verified_setup_recovery.py:_reserve:ec1c092a4f0db2970ab6535d0efe0953f9a718371f52158d35260bd54c347242:1",
+      "path": "content_factory/staff_verified_setup_recovery.py",
+      "function": "_reserve",
+      "line": 160,
+      "kind": "model_create",
+      "fields": [
+        "status",
+        "current_step",
+        "approval_state",
+        "run_request"
+      ],
+      "statement_sha256": "ec1c092a4f0db2970ab6535d0efe0953f9a718371f52158d35260bd54c347242",
+      "duplicate_ordinal": 1,
+      "direct_model_chain": true,
+      "inferred_receivers": [],
+      "local_guard_mentioned": false,
+      "function_sha256": "cb2d03d6fef9c57e919a3b873de8ad2f41f2ef8881b183351ecef68fe1f0820b",
+      "classification": "legacy_fenced",
+      "test_refs": [
+        "content_factory/tests_staff_verified_setup_recovery_unit.py"
+      ],
+      "pending_owner": null,
+      "reason": "The only Run write creates a separate review child from a trusted existing verification and capture receipt. The terminal original is immutable and the child receives no model grant. The reservation now admits either the typed session timeout or the exact legacy timeout confirmed by _snapshot. Genuine revocation, cancellation and an active session cannot reserve a recovery child.",
+      "guard": "Selected current website authority serializes the preparation row, compares the exact original operation, binding and hosted proof, and preserves a single backend child marker for idempotent retries."
     },
     {
       "identity": "content_factory/vibe_marketing_views.py:_mark_pending_article_system_setup_retry:00ad7fe327a91da4d78a9bc91d7f05e67f50c0a75d630218435a4ff3b78c8a57:1",
@@ -2451,7 +2518,7 @@
       "identity": "content_factory/vibe_marketing_views.py:_sync_local_run_from_remote_locked:06cf672a532583067e8576bcd9a310df46899e2ab70044d5c71a92117ec02bb7:1",
       "path": "content_factory/vibe_marketing_views.py",
       "function": "_sync_local_run_from_remote_locked",
-      "line": 14713,
+      "line": 15035,
       "kind": "inferred_run_save",
       "fields": [
         "status",
@@ -2468,13 +2535,14 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "f421e2fc96d7c7528fb54d99d2a87108a6cb4fd4eb75212a690ffbbe4a14990d",
+      "function_sha256": "7a4db8083d87275c61916a998816b38c0c83ff259035c7b067948cb9d07f70cb",
       "classification": "legacy_fenced",
       "test_refs": [
-        "content_factory/tests_run_retired_writers.py"
+        "content_factory/tests_run_retired_writers.py",
+        "content_factory/tests_website_setup_preview_unit.py"
       ],
       "reason": "Old polled snapshot projection returns before owned lifecycle/Step/Attempt writes.",
-      "guard": "authoritative_run(run) early return; owned adapter only refreshes typed history.",
+      "guard": "authoritative_run(run) early return; owned adapter only refreshes typed history. Versioned setup status polling preserves the locally approved visual revision and rejects stale replacement metadata.",
       "pending_owner": null
     },
     {
@@ -3032,7 +3100,7 @@
       "identity": "content_factory/vibe_marketing_views.py:control_article_run:a1a285a9d42b926c2996cce6d69065829e73c1dc4a8de28e218ec2483e708f5e:1",
       "path": "content_factory/vibe_marketing_views.py",
       "function": "control_article_run",
-      "line": 21408,
+      "line": 21708,
       "kind": "inferred_run_save",
       "fields": [
         "approval_state",
@@ -3049,7 +3117,7 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "927c6465c0af8e0f79e0d307ffd61baaf9987aa61ea9b20a2690753ff81043cb",
+      "function_sha256": "874b03faeda3d63c7109b60648f4d13f7eb7d1ba6b8a1931c32c9d9b898242aa",
       "classification": "canonical_control_before_legacy_projection",
       "test_refs": [
         "content_factory/tests_run_policy_retirement.py",
@@ -3058,10 +3126,14 @@
         "content_factory/tests_run_execution_control.py",
         "content_factory/tests_founder_run_commands.py",
         "content_factory/tests_founder_library_commands.py",
-        "content_factory/tests_self_heal_class_before_wall.py"
+        "content_factory/tests_self_heal_class_before_wall.py",
+        "content_factory/tests_staff_setup_recovery.py",
+        "content_factory/tests_website_setup_preview_unit.py",
+        "content_factory/tests_staff_verified_setup_recovery_unit.py",
+        "content_factory/tests_website_verified_setup_publication_unit.py"
       ],
-      "reason": "Owned approve/resume/deny responses return through exact canonical control/history before raw legacy lifecycle projection. Daily automation retains backend-only consent with ticket CAS and preserves clocks. Keyed owned approve/deny/cancel enter the private durable command wrapper before all prior-consent noops; the legacy writer path remains behind the existing owned response return. Keyed original group/library commands retain target identities before external effects; discard uses the original authority guard and commits its minimal receipt atomically with local deletion. Owned lifecycle writes remain bypassed. Current rights and the captured target are checked again around local group metadata; both cancelled and kept sibling PR cleanup use the original URL allowlist. Founder conflict copy now comes from founder_blocker() over the same stored blocker; the stored staff diagnostics, run write, response status and control authority are unchanged. A resume of a refunded or released run is refused with 409 before any write or dispatch (B1, D16).",
-      "guard": "prepare_owned_control; owned_control_response; daily automation owned result-only current-ticket CAS.",
+      "reason": "Owned approve/resume/deny responses return through exact canonical control/history before raw legacy lifecycle projection. Daily automation retains backend-only consent with ticket CAS and preserves clocks. Keyed owned approve/deny/cancel enter the private durable command wrapper before all prior-consent noops; the legacy writer path remains behind the existing owned response return. Keyed original group/library commands retain target identities before external effects; discard uses the original authority guard and commits its minimal receipt atomically with local deletion. Owned lifecycle writes remain bypassed. Current rights and the captured target are checked again around local group metadata; both cancelled and kept sibling PR cleanup use the original URL allowlist. Founder conflict copy now comes from founder_blocker() over the same stored blocker; the stored staff diagnostics, run write, response status and control authority are unchanged. A resume of a refunded or released run is refused with 409 before any write or dispatch (B1, D16). An internally claimed unspent setup resume is delegated to the original founder control, which still owns its fenced lifecycle write. Its special transport requires the matching queued receipt. An ordinary HTTP body conveys no staff authority.",
+      "guard": "prepare_owned_control; owned_control_response; daily automation owned result-only current-ticket CAS. An enrolled setup approval also requires exact current visual revision, integration proof, and the live repository base before consent or provider dispatch. The Tthuynh editor requires the saved visual and current editorial revisions, blocks outstanding feedback unless explicitly waived, and records draft-only approval. Nested merge is a separate explicit founder command. Exact verifier-only child markers refuse generic resume, restart, revise and quality retry before dispatch. Current owner approval still checks the exact preview and keeps its own write gate. Verified hosted publication is an explicit current founder action. It checks the exact saved operation, independent preview and PR before any provider mutation.",
       "pending_owner": null
     },
     {
@@ -3158,14 +3230,15 @@
         "portable_reservation"
       ],
       "local_guard_mentioned": false,
-      "function_sha256": "3b5cefca8cabe186ea0a2eae9263c4ca75db30571e3b1528cb43e2cb8f8720f1",
+      "function_sha256": "db0c4477244508b7845aded411791fc6c0bade8339d55abe57b030fac4c3227c",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_research_workspace_database.py",
         "content_factory/tests_run_ownership.py",
-        "content_factory/tests_research_minimum_balance.py"
+        "content_factory/tests_research_minimum_balance.py",
+        "tests/test_content_factory_writer_read_only_contract.py"
       ],
-      "reason": "Owned admission/dispatch acceptance early branch returns before portable legacy reservation/request/status mutation. A CF 4xx refusal that is not an explicit dispatch_rejected now records only its own error_code on remote_data (A18); status, ownership and refund paths are unchanged.",
+      "reason": "Owned admission/dispatch acceptance early branch returns before portable legacy reservation/request/status mutation. A CF 4xx refusal that is not an explicit dispatch_rejected now records only its own error_code on remote_data (A18); status, ownership and refund paths are unchanged. Reviewed read-only service addition refuses before the original debit/admission/writer path; existing event-owner fences and metadata-only save fields are unchanged.",
       "guard": "admission_enabled or retained wire admission -> reserve+post/accept before fallback. Retain dispatch-key lookup and refund reconciliation. Reserve fresh research for reset companies and stop new dispatch on a changed workspace.",
       "pending_owner": null
     },
@@ -3173,7 +3246,7 @@
       "identity": "content_factory/vibe_marketing_views.py:control_article_run:359df41f8947d95120db2d04df6fef4134183028112abfcb58bdac6bb37fb2b6:1",
       "path": "content_factory/vibe_marketing_views.py",
       "function": "control_article_run",
-      "line": 21024,
+      "line": 21322,
       "kind": "inferred_run_save",
       "fields": [
         "updated_at"
@@ -3185,7 +3258,7 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "927c6465c0af8e0f79e0d307ffd61baaf9987aa61ea9b20a2690753ff81043cb",
+      "function_sha256": "874b03faeda3d63c7109b60648f4d13f7eb7d1ba6b8a1931c32c9d9b898242aa",
       "classification": "canonical_control_before_legacy_projection",
       "test_refs": [
         "content_factory/tests_run_policy_retirement.py",
@@ -3194,17 +3267,21 @@
         "content_factory/tests_run_execution_control.py",
         "content_factory/tests_founder_run_commands.py",
         "content_factory/tests_founder_library_commands.py",
-        "content_factory/tests_self_heal_class_before_wall.py"
+        "content_factory/tests_self_heal_class_before_wall.py",
+        "content_factory/tests_staff_setup_recovery.py",
+        "content_factory/tests_website_setup_preview_unit.py",
+        "content_factory/tests_staff_verified_setup_recovery_unit.py",
+        "content_factory/tests_website_verified_setup_publication_unit.py"
       ],
-      "reason": "Owned approve/resume/deny responses return through exact canonical control/history before raw legacy lifecycle projection. Daily automation retains backend-only consent with ticket CAS and preserves clocks. Keyed owned approve/deny/cancel enter the private durable command wrapper before all prior-consent noops; the legacy writer path remains behind the existing owned response return. Keyed original group/library commands retain target identities before external effects; discard uses the original authority guard and commits its minimal receipt atomically with local deletion. Owned lifecycle writes remain bypassed. Current rights and the captured target are checked again around local group metadata; both cancelled and kept sibling PR cleanup use the original URL allowlist. Founder conflict copy now comes from founder_blocker() over the same stored blocker; the stored staff diagnostics, run write, response status and control authority are unchanged. A resume of a refunded or released run is refused with 409 before any write or dispatch (B1, D16).",
-      "guard": "prepare_owned_control; owned_control_response; daily automation owned result-only current-ticket CAS.",
+      "reason": "Owned approve/resume/deny responses return through exact canonical control/history before raw legacy lifecycle projection. Daily automation retains backend-only consent with ticket CAS and preserves clocks. Keyed owned approve/deny/cancel enter the private durable command wrapper before all prior-consent noops; the legacy writer path remains behind the existing owned response return. Keyed original group/library commands retain target identities before external effects; discard uses the original authority guard and commits its minimal receipt atomically with local deletion. Owned lifecycle writes remain bypassed. Current rights and the captured target are checked again around local group metadata; both cancelled and kept sibling PR cleanup use the original URL allowlist. Founder conflict copy now comes from founder_blocker() over the same stored blocker; the stored staff diagnostics, run write, response status and control authority are unchanged. A resume of a refunded or released run is refused with 409 before any write or dispatch (B1, D16). An internally claimed unspent setup resume is delegated to the original founder control, which still owns its fenced lifecycle write. Its special transport requires the matching queued receipt. An ordinary HTTP body conveys no staff authority.",
+      "guard": "prepare_owned_control; owned_control_response; daily automation owned result-only current-ticket CAS. An enrolled setup approval also requires exact current visual revision, integration proof, and the live repository base before consent or provider dispatch. The Tthuynh editor requires the saved visual and current editorial revisions, blocks outstanding feedback unless explicitly waived, and records draft-only approval. Nested merge is a separate explicit founder command. Exact verifier-only child markers refuse generic resume, restart, revise and quality retry before dispatch. Current owner approval still checks the exact preview and keeps its own write gate. Verified hosted publication is an explicit current founder action. It checks the exact saved operation, independent preview and PR before any provider mutation.",
       "pending_owner": null
     },
     {
       "identity": "content_factory/vibe_marketing_views.py:control_article_run:359df41f8947d95120db2d04df6fef4134183028112abfcb58bdac6bb37fb2b6:2",
       "path": "content_factory/vibe_marketing_views.py",
       "function": "control_article_run",
-      "line": 21074,
+      "line": 21372,
       "kind": "inferred_run_save",
       "fields": [
         "updated_at"
@@ -3216,7 +3293,7 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "927c6465c0af8e0f79e0d307ffd61baaf9987aa61ea9b20a2690753ff81043cb",
+      "function_sha256": "874b03faeda3d63c7109b60648f4d13f7eb7d1ba6b8a1931c32c9d9b898242aa",
       "classification": "canonical_control_before_legacy_projection",
       "test_refs": [
         "content_factory/tests_run_policy_retirement.py",
@@ -3225,17 +3302,21 @@
         "content_factory/tests_run_execution_control.py",
         "content_factory/tests_founder_run_commands.py",
         "content_factory/tests_founder_library_commands.py",
-        "content_factory/tests_self_heal_class_before_wall.py"
+        "content_factory/tests_self_heal_class_before_wall.py",
+        "content_factory/tests_staff_setup_recovery.py",
+        "content_factory/tests_website_setup_preview_unit.py",
+        "content_factory/tests_staff_verified_setup_recovery_unit.py",
+        "content_factory/tests_website_verified_setup_publication_unit.py"
       ],
-      "reason": "Owned approve/resume/deny responses return through exact canonical control/history before raw legacy lifecycle projection. Daily automation retains backend-only consent with ticket CAS and preserves clocks. Keyed owned approve/deny/cancel enter the private durable command wrapper before all prior-consent noops; the legacy writer path remains behind the existing owned response return. Keyed original group/library commands retain target identities before external effects; discard uses the original authority guard and commits its minimal receipt atomically with local deletion. Owned lifecycle writes remain bypassed. Current rights and the captured target are checked again around local group metadata; both cancelled and kept sibling PR cleanup use the original URL allowlist. Founder conflict copy now comes from founder_blocker() over the same stored blocker; the stored staff diagnostics, run write, response status and control authority are unchanged. A resume of a refunded or released run is refused with 409 before any write or dispatch (B1, D16).",
-      "guard": "prepare_owned_control; owned_control_response; daily automation owned result-only current-ticket CAS.",
+      "reason": "Owned approve/resume/deny responses return through exact canonical control/history before raw legacy lifecycle projection. Daily automation retains backend-only consent with ticket CAS and preserves clocks. Keyed owned approve/deny/cancel enter the private durable command wrapper before all prior-consent noops; the legacy writer path remains behind the existing owned response return. Keyed original group/library commands retain target identities before external effects; discard uses the original authority guard and commits its minimal receipt atomically with local deletion. Owned lifecycle writes remain bypassed. Current rights and the captured target are checked again around local group metadata; both cancelled and kept sibling PR cleanup use the original URL allowlist. Founder conflict copy now comes from founder_blocker() over the same stored blocker; the stored staff diagnostics, run write, response status and control authority are unchanged. A resume of a refunded or released run is refused with 409 before any write or dispatch (B1, D16). An internally claimed unspent setup resume is delegated to the original founder control, which still owns its fenced lifecycle write. Its special transport requires the matching queued receipt. An ordinary HTTP body conveys no staff authority.",
+      "guard": "prepare_owned_control; owned_control_response; daily automation owned result-only current-ticket CAS. An enrolled setup approval also requires exact current visual revision, integration proof, and the live repository base before consent or provider dispatch. The Tthuynh editor requires the saved visual and current editorial revisions, blocks outstanding feedback unless explicitly waived, and records draft-only approval. Nested merge is a separate explicit founder command. Exact verifier-only child markers refuse generic resume, restart, revise and quality retry before dispatch. Current owner approval still checks the exact preview and keeps its own write gate. Verified hosted publication is an explicit current founder action. It checks the exact saved operation, independent preview and PR before any provider mutation.",
       "pending_owner": null
     },
     {
       "identity": "content_factory/vibe_marketing_views.py:control_article_run:3418387b1f3686713bd20e8926e5824cf845c9fb6b6b0eff05d165df49eadd92:1",
       "path": "content_factory/vibe_marketing_views.py",
       "function": "control_article_run",
-      "line": 21113,
+      "line": 21411,
       "kind": "inferred_run_save",
       "fields": [
         "status",
@@ -3249,7 +3330,7 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "927c6465c0af8e0f79e0d307ffd61baaf9987aa61ea9b20a2690753ff81043cb",
+      "function_sha256": "874b03faeda3d63c7109b60648f4d13f7eb7d1ba6b8a1931c32c9d9b898242aa",
       "classification": "canonical_control_before_legacy_projection",
       "test_refs": [
         "content_factory/tests_run_policy_retirement.py",
@@ -3258,10 +3339,14 @@
         "content_factory/tests_run_execution_control.py",
         "content_factory/tests_founder_run_commands.py",
         "content_factory/tests_founder_library_commands.py",
-        "content_factory/tests_self_heal_class_before_wall.py"
+        "content_factory/tests_self_heal_class_before_wall.py",
+        "content_factory/tests_staff_setup_recovery.py",
+        "content_factory/tests_website_setup_preview_unit.py",
+        "content_factory/tests_staff_verified_setup_recovery_unit.py",
+        "content_factory/tests_website_verified_setup_publication_unit.py"
       ],
-      "reason": "Owned approve/resume/deny responses return through exact canonical control/history before raw legacy lifecycle projection. Daily automation retains backend-only consent with ticket CAS and preserves clocks. Keyed owned approve/deny/cancel enter the private durable command wrapper before all prior-consent noops; the legacy writer path remains behind the existing owned response return. Keyed original group/library commands retain target identities before external effects; discard uses the original authority guard and commits its minimal receipt atomically with local deletion. Owned lifecycle writes remain bypassed. Current rights and the captured target are checked again around local group metadata; both cancelled and kept sibling PR cleanup use the original URL allowlist. Founder conflict copy now comes from founder_blocker() over the same stored blocker; the stored staff diagnostics, run write, response status and control authority are unchanged. A resume of a refunded or released run is refused with 409 before any write or dispatch (B1, D16).",
-      "guard": "prepare_owned_control; owned_control_response; daily automation owned result-only current-ticket CAS.",
+      "reason": "Owned approve/resume/deny responses return through exact canonical control/history before raw legacy lifecycle projection. Daily automation retains backend-only consent with ticket CAS and preserves clocks. Keyed owned approve/deny/cancel enter the private durable command wrapper before all prior-consent noops; the legacy writer path remains behind the existing owned response return. Keyed original group/library commands retain target identities before external effects; discard uses the original authority guard and commits its minimal receipt atomically with local deletion. Owned lifecycle writes remain bypassed. Current rights and the captured target are checked again around local group metadata; both cancelled and kept sibling PR cleanup use the original URL allowlist. Founder conflict copy now comes from founder_blocker() over the same stored blocker; the stored staff diagnostics, run write, response status and control authority are unchanged. A resume of a refunded or released run is refused with 409 before any write or dispatch (B1, D16). An internally claimed unspent setup resume is delegated to the original founder control, which still owns its fenced lifecycle write. Its special transport requires the matching queued receipt. An ordinary HTTP body conveys no staff authority.",
+      "guard": "prepare_owned_control; owned_control_response; daily automation owned result-only current-ticket CAS. An enrolled setup approval also requires exact current visual revision, integration proof, and the live repository base before consent or provider dispatch. The Tthuynh editor requires the saved visual and current editorial revisions, blocks outstanding feedback unless explicitly waived, and records draft-only approval. Nested merge is a separate explicit founder command. Exact verifier-only child markers refuse generic resume, restart, revise and quality retry before dispatch. Current owner approval still checks the exact preview and keeps its own write gate. Verified hosted publication is an explicit current founder action. It checks the exact saved operation, independent preview and PR before any provider mutation.",
       "pending_owner": null
     },
     {
@@ -3466,14 +3551,15 @@
         "run"
       ],
       "local_guard_mentioned": false,
-      "function_sha256": "3b5cefca8cabe186ea0a2eae9263c4ca75db30571e3b1528cb43e2cb8f8720f1",
+      "function_sha256": "db0c4477244508b7845aded411791fc6c0bade8339d55abe57b030fac4c3227c",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_research_workspace_database.py",
         "content_factory/tests_run_ownership.py",
-        "content_factory/tests_research_minimum_balance.py"
+        "content_factory/tests_research_minimum_balance.py",
+        "tests/test_content_factory_writer_read_only_contract.py"
       ],
-      "reason": "Owned admission/dispatch acceptance early branch returns before portable legacy reservation/request/status mutation. A CF 4xx refusal that is not an explicit dispatch_rejected now records only its own error_code on remote_data (A18); status, ownership and refund paths are unchanged.",
+      "reason": "Owned admission/dispatch acceptance early branch returns before portable legacy reservation/request/status mutation. A CF 4xx refusal that is not an explicit dispatch_rejected now records only its own error_code on remote_data (A18); status, ownership and refund paths are unchanged. Reviewed read-only service addition refuses before the original debit/admission/writer path; existing event-owner fences and metadata-only save fields are unchanged.",
       "guard": "admission_enabled or retained wire admission -> reserve+post/accept before fallback. Retain dispatch-key lookup and refund reconciliation. Reserve fresh research for reset companies and stop new dispatch on a changed workspace.",
       "pending_owner": null
     },
@@ -3509,7 +3595,7 @@
       "identity": "content_factory/vibe_marketing_views.py:control_article_run:f4ff89e68ed66f9063658270eb03abec69d12cda8deea5e3abe011406ddb0f95:1",
       "path": "content_factory/vibe_marketing_views.py",
       "function": "control_article_run",
-      "line": 21361,
+      "line": 21659,
       "kind": "model_create",
       "fields": [
         "status",
@@ -3523,7 +3609,7 @@
       "direct_model_chain": true,
       "inferred_receivers": [],
       "local_guard_mentioned": true,
-      "function_sha256": "927c6465c0af8e0f79e0d307ffd61baaf9987aa61ea9b20a2690753ff81043cb",
+      "function_sha256": "874b03faeda3d63c7109b60648f4d13f7eb7d1ba6b8a1931c32c9d9b898242aa",
       "classification": "canonical_control_before_legacy_projection",
       "test_refs": [
         "content_factory/tests_run_policy_retirement.py",
@@ -3532,10 +3618,14 @@
         "content_factory/tests_run_execution_control.py",
         "content_factory/tests_founder_run_commands.py",
         "content_factory/tests_founder_library_commands.py",
-        "content_factory/tests_self_heal_class_before_wall.py"
+        "content_factory/tests_self_heal_class_before_wall.py",
+        "content_factory/tests_staff_setup_recovery.py",
+        "content_factory/tests_website_setup_preview_unit.py",
+        "content_factory/tests_staff_verified_setup_recovery_unit.py",
+        "content_factory/tests_website_verified_setup_publication_unit.py"
       ],
-      "reason": "Owned approve/resume/deny responses return through exact canonical control/history before raw legacy lifecycle projection. Daily automation retains backend-only consent with ticket CAS and preserves clocks. Keyed owned approve/deny/cancel enter the private durable command wrapper before all prior-consent noops; the legacy writer path remains behind the existing owned response return. Keyed original group/library commands retain target identities before external effects; discard uses the original authority guard and commits its minimal receipt atomically with local deletion. Owned lifecycle writes remain bypassed. Current rights and the captured target are checked again around local group metadata; both cancelled and kept sibling PR cleanup use the original URL allowlist. Founder conflict copy now comes from founder_blocker() over the same stored blocker; the stored staff diagnostics, run write, response status and control authority are unchanged. A resume of a refunded or released run is refused with 409 before any write or dispatch (B1, D16).",
-      "guard": "prepare_owned_control; owned_control_response; daily automation owned result-only current-ticket CAS.",
+      "reason": "Owned approve/resume/deny responses return through exact canonical control/history before raw legacy lifecycle projection. Daily automation retains backend-only consent with ticket CAS and preserves clocks. Keyed owned approve/deny/cancel enter the private durable command wrapper before all prior-consent noops; the legacy writer path remains behind the existing owned response return. Keyed original group/library commands retain target identities before external effects; discard uses the original authority guard and commits its minimal receipt atomically with local deletion. Owned lifecycle writes remain bypassed. Current rights and the captured target are checked again around local group metadata; both cancelled and kept sibling PR cleanup use the original URL allowlist. Founder conflict copy now comes from founder_blocker() over the same stored blocker; the stored staff diagnostics, run write, response status and control authority are unchanged. A resume of a refunded or released run is refused with 409 before any write or dispatch (B1, D16). An internally claimed unspent setup resume is delegated to the original founder control, which still owns its fenced lifecycle write. Its special transport requires the matching queued receipt. An ordinary HTTP body conveys no staff authority.",
+      "guard": "prepare_owned_control; owned_control_response; daily automation owned result-only current-ticket CAS. An enrolled setup approval also requires exact current visual revision, integration proof, and the live repository base before consent or provider dispatch. The Tthuynh editor requires the saved visual and current editorial revisions, blocks outstanding feedback unless explicitly waived, and records draft-only approval. Nested merge is a separate explicit founder command. Exact verifier-only child markers refuse generic resume, restart, revise and quality retry before dispatch. Current owner approval still checks the exact preview and keeps its own write gate. Verified hosted publication is an explicit current founder action. It checks the exact saved operation, independent preview and PR before any provider mutation.",
       "pending_owner": null
     },
     {
@@ -3554,14 +3644,15 @@
         "remote_data"
       ],
       "local_guard_mentioned": false,
-      "function_sha256": "3b5cefca8cabe186ea0a2eae9263c4ca75db30571e3b1528cb43e2cb8f8720f1",
+      "function_sha256": "db0c4477244508b7845aded411791fc6c0bade8339d55abe57b030fac4c3227c",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_research_workspace_database.py",
         "content_factory/tests_run_ownership.py",
-        "content_factory/tests_research_minimum_balance.py"
+        "content_factory/tests_research_minimum_balance.py",
+        "tests/test_content_factory_writer_read_only_contract.py"
       ],
-      "reason": "Owned admission/dispatch acceptance early branch returns before portable legacy reservation/request/status mutation. A CF 4xx refusal that is not an explicit dispatch_rejected now records only its own error_code on remote_data (A18); status, ownership and refund paths are unchanged.",
+      "reason": "Owned admission/dispatch acceptance early branch returns before portable legacy reservation/request/status mutation. A CF 4xx refusal that is not an explicit dispatch_rejected now records only its own error_code on remote_data (A18); status, ownership and refund paths are unchanged. Reviewed read-only service addition refuses before the original debit/admission/writer path; existing event-owner fences and metadata-only save fields are unchanged.",
       "guard": "admission_enabled or retained wire admission -> reserve+post/accept before fallback. Retain dispatch-key lookup and refund reconciliation. Reserve fresh research for reset companies and stop new dispatch on a changed workspace.",
       "pending_owner": null
     },
@@ -3581,14 +3672,15 @@
         "acknowledged"
       ],
       "local_guard_mentioned": false,
-      "function_sha256": "3b5cefca8cabe186ea0a2eae9263c4ca75db30571e3b1528cb43e2cb8f8720f1",
+      "function_sha256": "db0c4477244508b7845aded411791fc6c0bade8339d55abe57b030fac4c3227c",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_research_workspace_database.py",
         "content_factory/tests_run_ownership.py",
-        "content_factory/tests_research_minimum_balance.py"
+        "content_factory/tests_research_minimum_balance.py",
+        "tests/test_content_factory_writer_read_only_contract.py"
       ],
-      "reason": "Owned admission/dispatch acceptance early branch returns before portable legacy reservation/request/status mutation. A CF 4xx refusal that is not an explicit dispatch_rejected now records only its own error_code on remote_data (A18); status, ownership and refund paths are unchanged.",
+      "reason": "Owned admission/dispatch acceptance early branch returns before portable legacy reservation/request/status mutation. A CF 4xx refusal that is not an explicit dispatch_rejected now records only its own error_code on remote_data (A18); status, ownership and refund paths are unchanged. Reviewed read-only service addition refuses before the original debit/admission/writer path; existing event-owner fences and metadata-only save fields are unchanged.",
       "guard": "admission_enabled or retained wire admission -> reserve+post/accept before fallback. Retain dispatch-key lookup and refund reconciliation. Reserve fresh research for reset companies and stop new dispatch on a changed workspace.",
       "pending_owner": null
     },
@@ -3611,7 +3703,7 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "5b2de2b5099125b424c164f5b2fa5372109856470ffc89d8de21cf47ac967a04",
+      "function_sha256": "f89ed93abe7c3f8248e80bc9a6a93b561317bf7cfb3652a076affc494d159b77",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_owned_cancellation.py"
@@ -3851,7 +3943,7 @@
       "identity": "content_factory/website_hosted_verification.py:request_for:254bdf8f112131efee27f143f555413684bd87752152e1bd62ffea345f39184b:1",
       "path": "content_factory/website_hosted_verification.py",
       "function": "request_for",
-      "line": 123,
+      "line": 130,
       "kind": "inferred_run_save",
       "fields": [
         "updated_at"
@@ -3863,20 +3955,21 @@
         "child"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "95becb0f7c4ced86270735aa2ae63df5ce865944a876a1d5f49dc7a268fb7a34",
+      "function_sha256": "ed9531e70e5c20d79a4706bb15e5d0663c493eab7bc3563f616829c57d864005",
       "classification": "non_cf_model",
       "test_refs": [
-        "content_factory/tests_r3_named_admission.py"
+        "content_factory/tests_r3_named_admission.py",
+        "content_factory/tests_sealed_workflow_unit.py"
       ],
       "reason": "This save is the named WebsiteConnectionOperation, not the separately admitted Run.",
-      "guard": "request_for child Operation query.",
+      "guard": "request_for child Operation query. Capacity rechecks bind the same sealed source, proposal and saved dispatch identity.",
       "pending_owner": null
     },
     {
       "identity": "content_factory/website_hosted_verification.py:request_for:513a2e78e6f6c7529e886e111feda8ad9633f1208e8e5e72633be36e8160df95:1",
       "path": "content_factory/website_hosted_verification.py",
       "function": "request_for",
-      "line": 124,
+      "line": 131,
       "kind": "model_get_or_create",
       "fields": [],
       "statement_sha256": "513a2e78e6f6c7529e886e111feda8ad9633f1208e8e5e72633be36e8160df95",
@@ -3884,20 +3977,21 @@
       "direct_model_chain": true,
       "inferred_receivers": [],
       "local_guard_mentioned": true,
-      "function_sha256": "95becb0f7c4ced86270735aa2ae63df5ce865944a876a1d5f49dc7a268fb7a34",
+      "function_sha256": "ed9531e70e5c20d79a4706bb15e5d0663c493eab7bc3563f616829c57d864005",
       "classification": "new_admission",
       "test_refs": [
-        "content_factory/tests_r3_named_admission.py"
+        "content_factory/tests_r3_named_admission.py",
+        "content_factory/tests_sealed_workflow_unit.py"
       ],
       "reason": "Named native verification Run is sealed before POST; unrelated inferred child saves are WebsiteConnectionOperation rows.",
-      "guard": "Created-only seal; exact existing request/principal/organization before reuse.",
+      "guard": "Created-only seal; exact existing request/principal/organization before reuse. Capacity rechecks bind the same sealed source, proposal and saved dispatch identity.",
       "pending_owner": null
     },
     {
       "identity": "content_factory/website_hosted_verification.py:advance:2b45ea956b7bc680c157da9108dd6d93b24427702ba67045cccc528791bc0ff5:1",
       "path": "content_factory/website_hosted_verification.py",
       "function": "advance",
-      "line": 205,
+      "line": 226,
       "kind": "model_update",
       "fields": [
         "status",
@@ -3910,20 +4004,21 @@
         "runs"
       ],
       "local_guard_mentioned": false,
-      "function_sha256": "000a9d89e3e50db45b9b775e889b2103153b342917d8bb0069db09fc01d5ec7e",
+      "function_sha256": "fdc96c177981434d954f6802007edf0be0848e1e91e292b06a86fe0b1699b93b",
       "classification": "legacy_fenced",
       "test_refs": [
-        "content_factory/tests_r3_named_admission.py"
+        "content_factory/tests_r3_named_admission.py",
+        "content_factory/tests_website_hosted_verification_unit.py"
       ],
       "reason": "Typed current owner retains provider verification/usage observation digests as result-only. Legacy/reservation-only branch keeps previous status/clock projection. Operation status is separate from Run.",
-      "guard": "require_admission_identity + current require_event_execution; receipt.event_protocol==1 excludes lifecycle.",
+      "guard": "require_admission_identity + current require_event_execution; receipt.event_protocol==1 excludes lifecycle. Current child fence accepts only a matching terminal verifier outcome.",
       "pending_owner": null
     },
     {
       "identity": "content_factory/website_hosted_verification.py:request_for:254bdf8f112131efee27f143f555413684bd87752152e1bd62ffea345f39184b:2",
       "path": "content_factory/website_hosted_verification.py",
       "function": "request_for",
-      "line": 140,
+      "line": 147,
       "kind": "inferred_run_save",
       "fields": [
         "updated_at"
@@ -3935,20 +4030,21 @@
         "child"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "95becb0f7c4ced86270735aa2ae63df5ce865944a876a1d5f49dc7a268fb7a34",
+      "function_sha256": "ed9531e70e5c20d79a4706bb15e5d0663c493eab7bc3563f616829c57d864005",
       "classification": "non_cf_model",
       "test_refs": [
-        "content_factory/tests_r3_named_admission.py"
+        "content_factory/tests_r3_named_admission.py",
+        "content_factory/tests_sealed_workflow_unit.py"
       ],
       "reason": "This save is the named WebsiteConnectionOperation, not the separately admitted Run.",
-      "guard": "request_for child Operation query.",
+      "guard": "request_for child Operation query. Capacity rechecks bind the same sealed source, proposal and saved dispatch identity.",
       "pending_owner": null
     },
     {
       "identity": "content_factory/website_hosted_verification.py:advance:e7e49370a8321fe0158a10196124f35abd73f56be21fd949e23b6a1ab2265cf7:1",
       "path": "content_factory/website_hosted_verification.py",
       "function": "advance",
-      "line": 201,
+      "line": 222,
       "kind": "model_update",
       "fields": [
         "status",
@@ -3961,13 +4057,14 @@
         "runs"
       ],
       "local_guard_mentioned": false,
-      "function_sha256": "000a9d89e3e50db45b9b775e889b2103153b342917d8bb0069db09fc01d5ec7e",
+      "function_sha256": "fdc96c177981434d954f6802007edf0be0848e1e91e292b06a86fe0b1699b93b",
       "classification": "legacy_fenced",
       "test_refs": [
-        "content_factory/tests_r3_named_admission.py"
+        "content_factory/tests_r3_named_admission.py",
+        "content_factory/tests_website_hosted_verification_unit.py"
       ],
       "reason": "Typed current owner retains provider verification/usage observation digests as result-only. Legacy/reservation-only branch keeps previous status/clock projection. Operation status is separate from Run.",
-      "guard": "require_admission_identity + current require_event_execution; receipt.event_protocol==1 excludes lifecycle.",
+      "guard": "require_admission_identity + current require_event_execution; receipt.event_protocol==1 excludes lifecycle. Current child fence accepts only a matching terminal verifier outcome.",
       "pending_owner": null
     },
     {
@@ -4029,7 +4126,7 @@
       "identity": "content_factory/website_operations.py:advance_workflow_attempt:f0f4db58b1730239a66449bf3f7531a3e24e96686cc337dab5570ec3d0c2e8a7:1",
       "path": "content_factory/website_operations.py",
       "function": "advance_workflow_attempt",
-      "line": 578,
+      "line": 656,
       "kind": "inferred_run_save",
       "fields": [
         "updated_at"
@@ -4041,20 +4138,23 @@
         "op"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "0a3e076e324f02f7032b1015d7dab1829424bc1f3a33e522c1693abe8300cb9b",
+      "function_sha256": "dfdf0f7eb22db2f6abe22691ca4082b2312ff6d35b372f1f796a23a789b2fe8e",
       "classification": "non_cf_model",
       "test_refs": [
-        "content_factory/tests_r3_source_operation_control.py"
+        "content_factory/tests_r3_source_operation_control.py",
+        "content_factory/tests_staff_setup_recovery.py",
+        "content_factory/tests_reconciliation_unit.py",
+        "content_factory/tests_website_connections.py"
       ],
-      "reason": "This save is the website Operation ledger, not canonical Run. Re-pinned when #1383 (moved-preview fence) merged into the any-founder branch; neither side adds a ContentFactoryRun write here.",
-      "guard": "WebsiteConnectionOperation query/argument.",
+      "reason": "WebsiteConnectionOperation ledger save inside the current website authority check. The sweep compares the claimed Run and rejects an owned or changed attempt before the ledger save.",
+      "guard": "WebsiteConnectionOperation query and current website authorization.",
       "pending_owner": null
     },
     {
       "identity": "content_factory/website_operations.py:advance_workflow_attempt:3a90e99d2c1f8748f4f48f9375199a6fbfb6723adb0c18534689e18f15cb173a:1",
       "path": "content_factory/website_operations.py",
       "function": "advance_workflow_attempt",
-      "line": 597,
+      "line": 682,
       "kind": "inferred_run_save",
       "fields": [
         "run_request",
@@ -4068,13 +4168,16 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "0a3e076e324f02f7032b1015d7dab1829424bc1f3a33e522c1693abe8300cb9b",
+      "function_sha256": "dfdf0f7eb22db2f6abe22691ca4082b2312ff6d35b372f1f796a23a789b2fe8e",
       "classification": "legacy_fenced",
       "test_refs": [
-        "content_factory/tests_r3_source_operation_control.py"
+        "content_factory/tests_r3_source_operation_control.py",
+        "content_factory/tests_staff_setup_recovery.py",
+        "content_factory/tests_reconciliation_unit.py",
+        "content_factory/tests_website_connections.py"
       ],
-      "reason": "Owned resume issues exact current backend execution ticket and returns before original request save. Other inferred aliases are Operation rows. Re-pinned when #1383 (moved-preview fence) merged into the any-founder branch; neither side adds a ContentFactoryRun write here.",
-      "guard": "Typed owner.event_protocol1 branch with current ticket/fresh principal; legacy request path only else.",
+      "reason": "The event owner issues an execution ticket and returns before this legacy Run write. Explicit and staff continuations keep their existing clocks and scope.",
+      "guard": "Current website authority, original operation attempt fence, and backend ticket handling.",
       "pending_owner": null
     },
     {
@@ -4132,7 +4235,7 @@
       "identity": "content_factory/website_operations.py:advance_workflow_attempt:ba478e226c73c65413f78d91902e3238b6de8a0fca58f0c470a44e5625639b1f:1",
       "path": "content_factory/website_operations.py",
       "function": "advance_workflow_attempt",
-      "line": 596,
+      "line": 674,
       "kind": "inferred_run_save",
       "fields": [
         "updated_at"
@@ -4144,13 +4247,16 @@
         "op"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "0a3e076e324f02f7032b1015d7dab1829424bc1f3a33e522c1693abe8300cb9b",
+      "function_sha256": "dfdf0f7eb22db2f6abe22691ca4082b2312ff6d35b372f1f796a23a789b2fe8e",
       "classification": "non_cf_model",
       "test_refs": [
-        "content_factory/tests_r3_source_operation_control.py"
+        "content_factory/tests_r3_source_operation_control.py",
+        "content_factory/tests_staff_setup_recovery.py",
+        "content_factory/tests_reconciliation_unit.py",
+        "content_factory/tests_website_connections.py"
       ],
-      "reason": "This save is the website Operation ledger, not canonical Run. Re-pinned when #1383 (moved-preview fence) merged into the any-founder branch; neither side adds a ContentFactoryRun write here.",
-      "guard": "WebsiteConnectionOperation query/argument.",
+      "reason": "WebsiteConnectionOperation ledger save inside the current website authority check. The sweep compares the claimed Run and rejects an owned or changed attempt before the ledger save.",
+      "guard": "WebsiteConnectionOperation query and current website authorization.",
       "pending_owner": null
     },
     {
@@ -4183,7 +4289,7 @@
       "identity": "content_factory/website_operations.py:reserve_workflow_operation:cacb577350e738e7433fae7c535b1c7d25dbcc19f338a87739ad562d0825aa45:1",
       "path": "content_factory/website_operations.py",
       "function": "reserve_workflow_operation",
-      "line": 246,
+      "line": 294,
       "kind": "inferred_run_save",
       "fields": [
         "updated_at"
@@ -4195,10 +4301,13 @@
         "candidate"
       ],
       "local_guard_mentioned": false,
-      "function_sha256": "a20fa63c7bed2e31c547855301b47126472f1825b58854b734c1c9c05c6aabd6",
+      "function_sha256": "7a7fe48308ca42a9e5e51f49e01a2c307d6af6cb1187d32821337decf9ccb2f1",
       "classification": "non_cf_model",
-      "test_refs": [],
-      "reason": "candidate is WebsiteConnectionOperation; reservation/supersession modifies operation state only.",
+      "test_refs": [
+        "content_factory/tests_dispatch_outcomes_unit.py",
+        "content_factory/tests_website_nested_review_unit.py"
+      ],
+      "reason": "candidate is WebsiteConnectionOperation; reservation/supersession modifies operation state only. Newly created setup operations pin their verified scan under the existing connection guard. Replays reuse the recorded operation pin. A newly reserved operation also keeps the exact app-folder review scope when the selected site is enrolled. New explicitly enrolled setups also verify the selected GitHub head before reservation and recheck the exact scan under the website lock. Missing or changed evidence rolls back the operation before any run dispatch. A partial checkpoint may reuse only content-digest-matched complete config inventory from that same generation and verified commit. New nested setup operation payloads retain the verified inventory run ID for replay. The candidate.save witness still belongs to a WebsiteConnectionOperation.",
       "guard": "WebsiteConnectionOperation query assignment.",
       "pending_owner": null
     },
@@ -4232,10 +4341,38 @@
       "pending_owner": null
     },
     {
+      "identity": "content_factory/website_operations.py:advance_workflow_attempt:4f47b068fac683a4125e46436a8caf7828b6f4204b65753f7a288d634cbd8e4b:1",
+      "path": "content_factory/website_operations.py",
+      "function": "advance_workflow_attempt",
+      "line": 680,
+      "kind": "inferred_run_save",
+      "fields": [
+        "run_request",
+        "run_request",
+        "updated_at"
+      ],
+      "statement_sha256": "4f47b068fac683a4125e46436a8caf7828b6f4204b65753f7a288d634cbd8e4b",
+      "duplicate_ordinal": 1,
+      "direct_model_chain": false,
+      "inferred_receivers": [
+        "run"
+      ],
+      "local_guard_mentioned": true,
+      "function_sha256": "dfdf0f7eb22db2f6abe22691ca4082b2312ff6d35b372f1f796a23a789b2fe8e",
+      "classification": "legacy_fenced",
+      "test_refs": [
+        "content_factory/tests_reconciliation_unit.py",
+        "content_factory/tests_website_connections.py"
+      ],
+      "pending_owner": null,
+      "reason": "The sweep compares the locked blocked Run and authorized workflow operation before recording the one automatic retry alongside the exact attempt.",
+      "guard": "Current website authority and update-locked Run/operation, exact observed legacy scope, no event ownership, and no already-reserved retry."
+    },
+    {
       "identity": "content_factory/website_prepare.py:_advance_claimed_prepare:59a558ca649a0f901fe6ee3928fed748c5bfa5405967c2b3e6a15d82f619b69a:1",
       "path": "content_factory/website_prepare.py",
       "function": "_advance_claimed_prepare",
-      "line": 1168,
+      "line": 1280,
       "kind": "model_update",
       "fields": [
         "status"
@@ -4247,23 +4384,27 @@
         "op"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "5f5915ad641500a49d3df749366cd710e9a40d2ff39ed85c45c2e2f1c1a245b8",
+      "function_sha256": "b46ebdb598f3c7645a6634dedadb558380b01fa89f0eeeee5e3e71aa4f0ed955",
       "classification": "non_cf_model",
       "test_refs": [
         "content_factory/tests_website_first_article_billing_unit.py",
         "content_factory/tests_prepare_journey_unit.py",
         "content_factory/tests_prepare_setup_cap.py",
-        "content_factory/tests_website_content_files_unit.py"
+        "content_factory/tests_website_content_files_unit.py",
+        "content_factory/tests_staff_setup_recovery.py",
+        "content_factory/tests_website_setup_preview_unit.py",
+        "content_factory/tests_staff_verified_setup_recovery_unit.py",
+        "content_factory/tests_stopped_prepare_source_unit.py"
       ],
-      "reason": "All reported .update sites are op.receipt Python dictionary updates, not ContentFactoryRun ORM updates. Separate goal/doctor/prepare execution-controller retirement still needs its own behavioral proof. Blog hosting no longer cancels repository setup; remaining receipt dictionary writes and normal setup consent stay unchanged. Late approval reconciliation changes only the original prepare receipt after exact approved-child/PR and current company/connection/generation/repository/branch/root checks; no new control, run or merge authority. Existing compare-and-set persistence and retry history remain intact. Setup dispatch cap (16 Nov 2026): counts dispatched setup run ids in the same op.receipt dictionary and stops with prepare_no_progress; no ORM run write. Phase 2 (19 Nov 2026): C7 content-files settle and C15 CMS stop only update the same op.receipt dictionary and finish the prepare; no ORM run write. C15 stop is limited to repository selection (permissions or setup step, no earlier setup run, open or settled setup PR, or verified integration); read-only checks, no ORM run write. Waits for the same active child before re-pinning. Completion reads the correlated setup run and writes only the prepare receipt, refusing lower-rung readiness without independent proof.",
-      "guard": "Receiver is WebsiteConnectionOperation.receipt, not .objects queryset.",
+      "reason": "All reported .update sites are op.receipt Python dictionary updates, not ContentFactoryRun ORM updates. Separate goal/doctor/prepare execution-controller retirement still needs its own behavioral proof. Blog hosting no longer cancels repository setup; remaining receipt dictionary writes and normal setup consent stay unchanged. Late approval reconciliation changes only the original prepare receipt after exact approved-child/PR and current company/connection/generation/repository/branch/root checks; no new control, run or merge authority. Existing compare-and-set persistence and retry history remain intact. Setup dispatch cap (16 Nov 2026): counts dispatched setup run ids in the same op.receipt dictionary and stops with prepare_no_progress; no ORM run write. Phase 2 (19 Nov 2026): C7 content-files settle and C15 CMS stop only update the same op.receipt dictionary and finish the prepare; no ORM run write. C15 stop is limited to repository selection (permissions or setup step, no earlier setup run, open or settled setup PR, or verified integration); read-only checks, no ORM run write. Waits for the same active child before re-pinning. Completion reads the correlated setup run and writes only the prepare receipt, refusing lower-rung readiness without independent proof. An unresolved recovery follows only its existing child using a passive broker receipt. It may persist the preparation state through existing lease and consent checks. It cannot create, resume, or mutate a run. An explicit founder refresh of a stale staff-recovered preview permits one bounded replacement through the ordinary setup dispatcher.",
+      "guard": "Receiver is WebsiteConnectionOperation.receipt, not .objects queryset. A pending design can be surfaced to its founder without satisfying any exact website integration milestone or establishing approval. A retained verifier-only recovery is followed before generic setup and first-article dispatch. Other and founder-approved workflows use the ordinary leased preparation and unchanged writer gates. The refresh reserves a new attempt after checking ownership, old review revision, current source, and absence of a pull request. The worker checks that attempt, source, and cumulative setup count before the single replacement.",
       "pending_owner": null
     },
     {
       "identity": "content_factory/website_prepare.py:_advance_claimed_prepare:e0f6dc9a8b4e36827f0f0b6dd598f821f3c7219a519e129bd5d062ff6a2c438a:1",
       "path": "content_factory/website_prepare.py",
       "function": "_advance_claimed_prepare",
-      "line": 1361,
+      "line": 1474,
       "kind": "model_update",
       "fields": [
         "current_step",
@@ -4276,23 +4417,27 @@
         "op"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "5f5915ad641500a49d3df749366cd710e9a40d2ff39ed85c45c2e2f1c1a245b8",
+      "function_sha256": "b46ebdb598f3c7645a6634dedadb558380b01fa89f0eeeee5e3e71aa4f0ed955",
       "classification": "non_cf_model",
       "test_refs": [
         "content_factory/tests_website_first_article_billing_unit.py",
         "content_factory/tests_prepare_journey_unit.py",
         "content_factory/tests_prepare_setup_cap.py",
-        "content_factory/tests_website_content_files_unit.py"
+        "content_factory/tests_website_content_files_unit.py",
+        "content_factory/tests_staff_setup_recovery.py",
+        "content_factory/tests_website_setup_preview_unit.py",
+        "content_factory/tests_staff_verified_setup_recovery_unit.py",
+        "content_factory/tests_stopped_prepare_source_unit.py"
       ],
-      "reason": "All reported .update sites are op.receipt Python dictionary updates, not ContentFactoryRun ORM updates. Separate goal/doctor/prepare execution-controller retirement still needs its own behavioral proof. Blog hosting no longer cancels repository setup; remaining receipt dictionary writes and normal setup consent stay unchanged. Late approval reconciliation changes only the original prepare receipt after exact approved-child/PR and current company/connection/generation/repository/branch/root checks; no new control, run or merge authority. Existing compare-and-set persistence and retry history remain intact. Setup dispatch cap (16 Nov 2026): counts dispatched setup run ids in the same op.receipt dictionary and stops with prepare_no_progress; no ORM run write. Phase 2 (19 Nov 2026): C7 content-files settle and C15 CMS stop only update the same op.receipt dictionary and finish the prepare; no ORM run write. C15 stop is limited to repository selection (permissions or setup step, no earlier setup run, open or settled setup PR, or verified integration); read-only checks, no ORM run write. Waits for the same active child before re-pinning. Completion reads the correlated setup run and writes only the prepare receipt, refusing lower-rung readiness without independent proof.",
-      "guard": "Receiver is WebsiteConnectionOperation.receipt, not .objects queryset.",
+      "reason": "All reported .update sites are op.receipt Python dictionary updates, not ContentFactoryRun ORM updates. Separate goal/doctor/prepare execution-controller retirement still needs its own behavioral proof. Blog hosting no longer cancels repository setup; remaining receipt dictionary writes and normal setup consent stay unchanged. Late approval reconciliation changes only the original prepare receipt after exact approved-child/PR and current company/connection/generation/repository/branch/root checks; no new control, run or merge authority. Existing compare-and-set persistence and retry history remain intact. Setup dispatch cap (16 Nov 2026): counts dispatched setup run ids in the same op.receipt dictionary and stops with prepare_no_progress; no ORM run write. Phase 2 (19 Nov 2026): C7 content-files settle and C15 CMS stop only update the same op.receipt dictionary and finish the prepare; no ORM run write. C15 stop is limited to repository selection (permissions or setup step, no earlier setup run, open or settled setup PR, or verified integration); read-only checks, no ORM run write. Waits for the same active child before re-pinning. Completion reads the correlated setup run and writes only the prepare receipt, refusing lower-rung readiness without independent proof. An unresolved recovery follows only its existing child using a passive broker receipt. It may persist the preparation state through existing lease and consent checks. It cannot create, resume, or mutate a run. An explicit founder refresh of a stale staff-recovered preview permits one bounded replacement through the ordinary setup dispatcher.",
+      "guard": "Receiver is WebsiteConnectionOperation.receipt, not .objects queryset. A pending design can be surfaced to its founder without satisfying any exact website integration milestone or establishing approval. A retained verifier-only recovery is followed before generic setup and first-article dispatch. Other and founder-approved workflows use the ordinary leased preparation and unchanged writer gates. The refresh reserves a new attempt after checking ownership, old review revision, current source, and absence of a pull request. The worker checks that attempt, source, and cumulative setup count before the single replacement.",
       "pending_owner": null
     },
     {
       "identity": "content_factory/website_prepare.py:_advance_claimed_prepare:a8cabcadb8e0fa3cb68cc74238cfdb2c6b9b1e84dcd32c57caa5e8bc9ac13304:1",
       "path": "content_factory/website_prepare.py",
       "function": "_advance_claimed_prepare",
-      "line": 1239,
+      "line": 1350,
       "kind": "model_update",
       "fields": [
         "status"
@@ -4304,23 +4449,27 @@
         "op"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "5f5915ad641500a49d3df749366cd710e9a40d2ff39ed85c45c2e2f1c1a245b8",
+      "function_sha256": "b46ebdb598f3c7645a6634dedadb558380b01fa89f0eeeee5e3e71aa4f0ed955",
       "classification": "non_cf_model",
       "test_refs": [
         "content_factory/tests_website_first_article_billing_unit.py",
         "content_factory/tests_prepare_journey_unit.py",
         "content_factory/tests_prepare_setup_cap.py",
-        "content_factory/tests_website_content_files_unit.py"
+        "content_factory/tests_website_content_files_unit.py",
+        "content_factory/tests_staff_setup_recovery.py",
+        "content_factory/tests_website_setup_preview_unit.py",
+        "content_factory/tests_staff_verified_setup_recovery_unit.py",
+        "content_factory/tests_stopped_prepare_source_unit.py"
       ],
-      "reason": "All reported .update sites are op.receipt Python dictionary updates, not ContentFactoryRun ORM updates. Separate goal/doctor/prepare execution-controller retirement still needs its own behavioral proof. Blog hosting no longer cancels repository setup; remaining receipt dictionary writes and normal setup consent stay unchanged. Late approval reconciliation changes only the original prepare receipt after exact approved-child/PR and current company/connection/generation/repository/branch/root checks; no new control, run or merge authority. Existing compare-and-set persistence and retry history remain intact. Setup dispatch cap (16 Nov 2026): counts dispatched setup run ids in the same op.receipt dictionary and stops with prepare_no_progress; no ORM run write. Phase 2 (19 Nov 2026): C7 content-files settle and C15 CMS stop only update the same op.receipt dictionary and finish the prepare; no ORM run write. C15 stop is limited to repository selection (permissions or setup step, no earlier setup run, open or settled setup PR, or verified integration); read-only checks, no ORM run write. Waits for the same active child before re-pinning. Completion reads the correlated setup run and writes only the prepare receipt, refusing lower-rung readiness without independent proof.",
-      "guard": "Receiver is WebsiteConnectionOperation.receipt, not .objects queryset.",
+      "reason": "All reported .update sites are op.receipt Python dictionary updates, not ContentFactoryRun ORM updates. Separate goal/doctor/prepare execution-controller retirement still needs its own behavioral proof. Blog hosting no longer cancels repository setup; remaining receipt dictionary writes and normal setup consent stay unchanged. Late approval reconciliation changes only the original prepare receipt after exact approved-child/PR and current company/connection/generation/repository/branch/root checks; no new control, run or merge authority. Existing compare-and-set persistence and retry history remain intact. Setup dispatch cap (16 Nov 2026): counts dispatched setup run ids in the same op.receipt dictionary and stops with prepare_no_progress; no ORM run write. Phase 2 (19 Nov 2026): C7 content-files settle and C15 CMS stop only update the same op.receipt dictionary and finish the prepare; no ORM run write. C15 stop is limited to repository selection (permissions or setup step, no earlier setup run, open or settled setup PR, or verified integration); read-only checks, no ORM run write. Waits for the same active child before re-pinning. Completion reads the correlated setup run and writes only the prepare receipt, refusing lower-rung readiness without independent proof. An unresolved recovery follows only its existing child using a passive broker receipt. It may persist the preparation state through existing lease and consent checks. It cannot create, resume, or mutate a run. An explicit founder refresh of a stale staff-recovered preview permits one bounded replacement through the ordinary setup dispatcher.",
+      "guard": "Receiver is WebsiteConnectionOperation.receipt, not .objects queryset. A pending design can be surfaced to its founder without satisfying any exact website integration milestone or establishing approval. A retained verifier-only recovery is followed before generic setup and first-article dispatch. Other and founder-approved workflows use the ordinary leased preparation and unchanged writer gates. The refresh reserves a new attempt after checking ownership, old review revision, current source, and absence of a pull request. The worker checks that attempt, source, and cumulative setup count before the single replacement.",
       "pending_owner": null
     },
     {
       "identity": "content_factory/website_prepare.py:_advance_claimed_prepare:d422bdb8d43e50d6cf617d30aaa5bdd656e9c8ecd495c20a6cf44abd04f4d81e:1",
       "path": "content_factory/website_prepare.py",
       "function": "_advance_claimed_prepare",
-      "line": 1315,
+      "line": 1426,
       "kind": "model_update",
       "fields": [
         "current_step"
@@ -4332,23 +4481,27 @@
         "op"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "5f5915ad641500a49d3df749366cd710e9a40d2ff39ed85c45c2e2f1c1a245b8",
+      "function_sha256": "b46ebdb598f3c7645a6634dedadb558380b01fa89f0eeeee5e3e71aa4f0ed955",
       "classification": "non_cf_model",
       "test_refs": [
         "content_factory/tests_website_first_article_billing_unit.py",
         "content_factory/tests_prepare_journey_unit.py",
         "content_factory/tests_prepare_setup_cap.py",
-        "content_factory/tests_website_content_files_unit.py"
+        "content_factory/tests_website_content_files_unit.py",
+        "content_factory/tests_staff_setup_recovery.py",
+        "content_factory/tests_website_setup_preview_unit.py",
+        "content_factory/tests_staff_verified_setup_recovery_unit.py",
+        "content_factory/tests_stopped_prepare_source_unit.py"
       ],
-      "reason": "All reported .update sites are op.receipt Python dictionary updates, not ContentFactoryRun ORM updates. Separate goal/doctor/prepare execution-controller retirement still needs its own behavioral proof. Blog hosting no longer cancels repository setup; remaining receipt dictionary writes and normal setup consent stay unchanged. Late approval reconciliation changes only the original prepare receipt after exact approved-child/PR and current company/connection/generation/repository/branch/root checks; no new control, run or merge authority. Existing compare-and-set persistence and retry history remain intact. Setup dispatch cap (16 Nov 2026): counts dispatched setup run ids in the same op.receipt dictionary and stops with prepare_no_progress; no ORM run write. Phase 2 (19 Nov 2026): C7 content-files settle and C15 CMS stop only update the same op.receipt dictionary and finish the prepare; no ORM run write. C15 stop is limited to repository selection (permissions or setup step, no earlier setup run, open or settled setup PR, or verified integration); read-only checks, no ORM run write. Waits for the same active child before re-pinning. Completion reads the correlated setup run and writes only the prepare receipt, refusing lower-rung readiness without independent proof.",
-      "guard": "Receiver is WebsiteConnectionOperation.receipt, not .objects queryset.",
+      "reason": "All reported .update sites are op.receipt Python dictionary updates, not ContentFactoryRun ORM updates. Separate goal/doctor/prepare execution-controller retirement still needs its own behavioral proof. Blog hosting no longer cancels repository setup; remaining receipt dictionary writes and normal setup consent stay unchanged. Late approval reconciliation changes only the original prepare receipt after exact approved-child/PR and current company/connection/generation/repository/branch/root checks; no new control, run or merge authority. Existing compare-and-set persistence and retry history remain intact. Setup dispatch cap (16 Nov 2026): counts dispatched setup run ids in the same op.receipt dictionary and stops with prepare_no_progress; no ORM run write. Phase 2 (19 Nov 2026): C7 content-files settle and C15 CMS stop only update the same op.receipt dictionary and finish the prepare; no ORM run write. C15 stop is limited to repository selection (permissions or setup step, no earlier setup run, open or settled setup PR, or verified integration); read-only checks, no ORM run write. Waits for the same active child before re-pinning. Completion reads the correlated setup run and writes only the prepare receipt, refusing lower-rung readiness without independent proof. An unresolved recovery follows only its existing child using a passive broker receipt. It may persist the preparation state through existing lease and consent checks. It cannot create, resume, or mutate a run. An explicit founder refresh of a stale staff-recovered preview permits one bounded replacement through the ordinary setup dispatcher.",
+      "guard": "Receiver is WebsiteConnectionOperation.receipt, not .objects queryset. A pending design can be surfaced to its founder without satisfying any exact website integration milestone or establishing approval. A retained verifier-only recovery is followed before generic setup and first-article dispatch. Other and founder-approved workflows use the ordinary leased preparation and unchanged writer gates. The refresh reserves a new attempt after checking ownership, old review revision, current source, and absence of a pull request. The worker checks that attempt, source, and cumulative setup count before the single replacement.",
       "pending_owner": null
     },
     {
       "identity": "content_factory/website_prepare.py:_advance_claimed_prepare:7df6aacf491799a4394ea8be30fd75d393e852241163057d8b859237c1d3aabe:1",
       "path": "content_factory/website_prepare.py",
       "function": "_advance_claimed_prepare",
-      "line": 1265,
+      "line": 1376,
       "kind": "model_update",
       "fields": [
         "status"
@@ -4360,23 +4513,27 @@
         "op"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "5f5915ad641500a49d3df749366cd710e9a40d2ff39ed85c45c2e2f1c1a245b8",
+      "function_sha256": "b46ebdb598f3c7645a6634dedadb558380b01fa89f0eeeee5e3e71aa4f0ed955",
       "classification": "non_cf_model",
       "test_refs": [
         "content_factory/tests_website_first_article_billing_unit.py",
         "content_factory/tests_prepare_journey_unit.py",
         "content_factory/tests_prepare_setup_cap.py",
-        "content_factory/tests_website_content_files_unit.py"
+        "content_factory/tests_website_content_files_unit.py",
+        "content_factory/tests_staff_setup_recovery.py",
+        "content_factory/tests_website_setup_preview_unit.py",
+        "content_factory/tests_staff_verified_setup_recovery_unit.py",
+        "content_factory/tests_stopped_prepare_source_unit.py"
       ],
-      "reason": "All reported .update sites are op.receipt Python dictionary updates, not ContentFactoryRun ORM updates. Separate goal/doctor/prepare execution-controller retirement still needs its own behavioral proof. Blog hosting no longer cancels repository setup; remaining receipt dictionary writes and normal setup consent stay unchanged. Late approval reconciliation changes only the original prepare receipt after exact approved-child/PR and current company/connection/generation/repository/branch/root checks; no new control, run or merge authority. Existing compare-and-set persistence and retry history remain intact. Setup dispatch cap (16 Nov 2026): counts dispatched setup run ids in the same op.receipt dictionary and stops with prepare_no_progress; no ORM run write. Phase 2 (19 Nov 2026): C7 content-files settle and C15 CMS stop only update the same op.receipt dictionary and finish the prepare; no ORM run write. C15 stop is limited to repository selection (permissions or setup step, no earlier setup run, open or settled setup PR, or verified integration); read-only checks, no ORM run write. Waits for the same active child before re-pinning. Completion reads the correlated setup run and writes only the prepare receipt, refusing lower-rung readiness without independent proof.",
-      "guard": "Receiver is WebsiteConnectionOperation.receipt, not .objects queryset.",
+      "reason": "All reported .update sites are op.receipt Python dictionary updates, not ContentFactoryRun ORM updates. Separate goal/doctor/prepare execution-controller retirement still needs its own behavioral proof. Blog hosting no longer cancels repository setup; remaining receipt dictionary writes and normal setup consent stay unchanged. Late approval reconciliation changes only the original prepare receipt after exact approved-child/PR and current company/connection/generation/repository/branch/root checks; no new control, run or merge authority. Existing compare-and-set persistence and retry history remain intact. Setup dispatch cap (16 Nov 2026): counts dispatched setup run ids in the same op.receipt dictionary and stops with prepare_no_progress; no ORM run write. Phase 2 (19 Nov 2026): C7 content-files settle and C15 CMS stop only update the same op.receipt dictionary and finish the prepare; no ORM run write. C15 stop is limited to repository selection (permissions or setup step, no earlier setup run, open or settled setup PR, or verified integration); read-only checks, no ORM run write. Waits for the same active child before re-pinning. Completion reads the correlated setup run and writes only the prepare receipt, refusing lower-rung readiness without independent proof. An unresolved recovery follows only its existing child using a passive broker receipt. It may persist the preparation state through existing lease and consent checks. It cannot create, resume, or mutate a run. An explicit founder refresh of a stale staff-recovered preview permits one bounded replacement through the ordinary setup dispatcher.",
+      "guard": "Receiver is WebsiteConnectionOperation.receipt, not .objects queryset. A pending design can be surfaced to its founder without satisfying any exact website integration milestone or establishing approval. A retained verifier-only recovery is followed before generic setup and first-article dispatch. Other and founder-approved workflows use the ordinary leased preparation and unchanged writer gates. The refresh reserves a new attempt after checking ownership, old review revision, current source, and absence of a pull request. The worker checks that attempt, source, and cumulative setup count before the single replacement.",
       "pending_owner": null
     },
     {
       "identity": "content_factory/website_prepare.py:_advance_claimed_prepare:ef4dffd46122ec23aeb6f61b7685382377b67a830b501d53bae43c712ab415d0:1",
       "path": "content_factory/website_prepare.py",
       "function": "_advance_claimed_prepare",
-      "line": 1285,
+      "line": 1396,
       "kind": "model_update",
       "fields": [
         "status",
@@ -4389,16 +4546,20 @@
         "op"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "5f5915ad641500a49d3df749366cd710e9a40d2ff39ed85c45c2e2f1c1a245b8",
+      "function_sha256": "b46ebdb598f3c7645a6634dedadb558380b01fa89f0eeeee5e3e71aa4f0ed955",
       "classification": "non_cf_model",
       "test_refs": [
         "content_factory/tests_website_first_article_billing_unit.py",
         "content_factory/tests_prepare_journey_unit.py",
         "content_factory/tests_prepare_setup_cap.py",
-        "content_factory/tests_website_content_files_unit.py"
+        "content_factory/tests_website_content_files_unit.py",
+        "content_factory/tests_staff_setup_recovery.py",
+        "content_factory/tests_website_setup_preview_unit.py",
+        "content_factory/tests_staff_verified_setup_recovery_unit.py",
+        "content_factory/tests_stopped_prepare_source_unit.py"
       ],
-      "reason": "All reported .update sites are op.receipt Python dictionary updates, not ContentFactoryRun ORM updates. Separate goal/doctor/prepare execution-controller retirement still needs its own behavioral proof. Blog hosting no longer cancels repository setup; remaining receipt dictionary writes and normal setup consent stay unchanged. Late approval reconciliation changes only the original prepare receipt after exact approved-child/PR and current company/connection/generation/repository/branch/root checks; no new control, run or merge authority. Existing compare-and-set persistence and retry history remain intact. Setup dispatch cap (16 Nov 2026): counts dispatched setup run ids in the same op.receipt dictionary and stops with prepare_no_progress; no ORM run write. Phase 2 (19 Nov 2026): C7 content-files settle and C15 CMS stop only update the same op.receipt dictionary and finish the prepare; no ORM run write. C15 stop is limited to repository selection (permissions or setup step, no earlier setup run, open or settled setup PR, or verified integration); read-only checks, no ORM run write. Waits for the same active child before re-pinning. Completion reads the correlated setup run and writes only the prepare receipt, refusing lower-rung readiness without independent proof.",
-      "guard": "Receiver is WebsiteConnectionOperation.receipt, not .objects queryset.",
+      "reason": "All reported .update sites are op.receipt Python dictionary updates, not ContentFactoryRun ORM updates. Separate goal/doctor/prepare execution-controller retirement still needs its own behavioral proof. Blog hosting no longer cancels repository setup; remaining receipt dictionary writes and normal setup consent stay unchanged. Late approval reconciliation changes only the original prepare receipt after exact approved-child/PR and current company/connection/generation/repository/branch/root checks; no new control, run or merge authority. Existing compare-and-set persistence and retry history remain intact. Setup dispatch cap (16 Nov 2026): counts dispatched setup run ids in the same op.receipt dictionary and stops with prepare_no_progress; no ORM run write. Phase 2 (19 Nov 2026): C7 content-files settle and C15 CMS stop only update the same op.receipt dictionary and finish the prepare; no ORM run write. C15 stop is limited to repository selection (permissions or setup step, no earlier setup run, open or settled setup PR, or verified integration); read-only checks, no ORM run write. Waits for the same active child before re-pinning. Completion reads the correlated setup run and writes only the prepare receipt, refusing lower-rung readiness without independent proof. An unresolved recovery follows only its existing child using a passive broker receipt. It may persist the preparation state through existing lease and consent checks. It cannot create, resume, or mutate a run. An explicit founder refresh of a stale staff-recovered preview permits one bounded replacement through the ordinary setup dispatcher.",
+      "guard": "Receiver is WebsiteConnectionOperation.receipt, not .objects queryset. A pending design can be surfaced to its founder without satisfying any exact website integration milestone or establishing approval. A retained verifier-only recovery is followed before generic setup and first-article dispatch. Other and founder-approved workflows use the ordinary leased preparation and unchanged writer gates. The refresh reserves a new attempt after checking ownership, old review revision, current source, and absence of a pull request. The worker checks that attempt, source, and cumulative setup count before the single replacement.",
       "pending_owner": null
     },
     {
@@ -5397,12 +5558,12 @@
       "direct_model_chain": false,
       "inferred_receivers": [],
       "local_guard_mentioned": false,
-      "function_sha256": "03f7c7dbdcf13da092acc44cb7acbe4787b52cd7f19ea393c430dc7694093072",
+      "function_sha256": "60c714d944a9a01694e5f740ef9bd09ec7466b948e64842a3621d86dee551817",
       "classification": "non_cf_model",
       "test_refs": [
         "tests/test_research_automations.py"
       ],
-      "reason": "Saved run is AutomationRun in notification automation domain, not ContentFactoryRun.",
+      "reason": "Saved run is AutomationRun in notification automation domain, not ContentFactoryRun. Backend #1433: Changes email markup and preserves signed topic approval and unsubscribe confirmation.",
       "guard": "AutomationRun annotations/imports/query assignments.",
       "pending_owner": null
     },
@@ -5421,12 +5582,12 @@
       "direct_model_chain": false,
       "inferred_receivers": [],
       "local_guard_mentioned": false,
-      "function_sha256": "cd9623fd7b9db63a19e7e73099a90eddec615cb310ca3d794159fdcb5ea0a869",
+      "function_sha256": "0abd9299c81e73efb85a18f4b8d8280b5a2088b902adc467e8a289aad900a494",
       "classification": "non_cf_model",
       "test_refs": [
         "tests/test_research_automations.py"
       ],
-      "reason": "Saved run is AutomationRun in notification automation domain, not ContentFactoryRun.",
+      "reason": "Saved run is AutomationRun in notification automation domain, not ContentFactoryRun. Backend #1433: Changes email markup and preserves the policy excluding email delivery for the event.",
       "guard": "AutomationRun annotations/imports/query assignments.",
       "pending_owner": null
     },
@@ -5445,12 +5606,12 @@
       "direct_model_chain": false,
       "inferred_receivers": [],
       "local_guard_mentioned": false,
-      "function_sha256": "a270636b40761ceab4ffe4546d641f3ce7a9e633b09ee6ff1eb80b1573a71fc7",
+      "function_sha256": "dde324a90d45319c3ecde0eac0c2c4816dd9e72d171f319207cacc98ba12b16b",
       "classification": "non_cf_model",
       "test_refs": [
         "tests/test_research_automations.py"
       ],
-      "reason": "Saved run is AutomationRun in notification automation domain, not ContentFactoryRun.",
+      "reason": "Saved run is AutomationRun in notification automation domain, not ContentFactoryRun. Backend #1433: Changes email markup and preserves the existing content-ready destinations and dispatch policy.",
       "guard": "AutomationRun annotations/imports/query assignments.",
       "pending_owner": null
     },
@@ -5469,12 +5630,12 @@
       "direct_model_chain": false,
       "inferred_receivers": [],
       "local_guard_mentioned": false,
-      "function_sha256": "15ca2b0503c632bc235a35699fec46e937442c45b7c59ef02f6d047013af5ab9",
+      "function_sha256": "c865e15c89c73b9bead3d35676e9536fae6c927fba6509d52ae04926d20d6601",
       "classification": "non_cf_model",
       "test_refs": [
         "tests/test_research_automations.py"
       ],
-      "reason": "Saved run is AutomationRun in notification automation domain, not ContentFactoryRun.",
+      "reason": "Saved run is AutomationRun in notification automation domain, not ContentFactoryRun. Backend #1433: Changes email markup and preserves the signed opt-out and review destinations.",
       "guard": "AutomationRun annotations/imports/query assignments.",
       "pending_owner": null
     },
@@ -5703,7 +5864,7 @@
       "identity": "content_factory/website_setup_merge_proof.py:carry_setup_merge_proof:51a5152e7e06fb160848afb6389e04820d94762714aa47a79948a84b1b11df99:1",
       "path": "content_factory/website_setup_merge_proof.py",
       "function": "carry_setup_merge_proof",
-      "line": 120,
+      "line": 151,
       "kind": "inferred_run_save",
       "fields": [],
       "statement_sha256": "51a5152e7e06fb160848afb6389e04820d94762714aa47a79948a84b1b11df99",
@@ -5713,7 +5874,7 @@
         "locked"
       ],
       "local_guard_mentioned": false,
-      "function_sha256": "29dce05f1add073029c83a55ede9ac760f5e8f642de5fb9c47e537da95a06af5",
+      "function_sha256": "1c68cbe5ab84c03ebf7f3cbde70618d4d94d2939e04fb6f41f458ca9a319d1d3",
       "classification": "non_cf_model",
       "test_refs": [
         "content_factory/tests_setup_merge_proof.py"
@@ -5812,14 +5973,172 @@
       "direct_model_chain": false,
       "inferred_receivers": [],
       "local_guard_mentioned": false,
-      "function_sha256": "a57a3739e006b4ebe767daaa3dc6572cd14eb0913063d2a0882d088d7da6d47f",
+      "function_sha256": "72c3aa107edf87a775cbd438b6a3f1725204c018807e2ae12f5e8f0d02dbb91e",
       "classification": "non_cf_model",
       "test_refs": [
         "tests/test_research_automations.py"
       ],
-      "reason": "Saved run is AutomationRun in notification automation domain, not ContentFactoryRun.",
+      "reason": "Saved run is AutomationRun in notification automation domain, not ContentFactoryRun. Backend #1433: Separates presentation copy from the existing settings URL with no automation status or delivery-policy change.",
       "guard": "AutomationRun from resolve_automation_run; research_empty_applies checks slot, job id and delivered topics first.",
       "pending_owner": null
+    },
+    {
+      "identity": "content_factory/service_views.py:_sync_article_system_setup_callback_to_run:c0b66ea6cc1e5a38c5e574d62f9d3e4e89d7e85463d6262fffcd3e68adad75f5:1",
+      "path": "content_factory/service_views.py",
+      "function": "_sync_article_system_setup_callback_to_run",
+      "line": 3391,
+      "kind": "model_update",
+      "fields": [
+        "status"
+      ],
+      "statement_sha256": "c0b66ea6cc1e5a38c5e574d62f9d3e4e89d7e85463d6262fffcd3e68adad75f5",
+      "duplicate_ordinal": 1,
+      "direct_model_chain": false,
+      "inferred_receivers": [
+        "result"
+      ],
+      "local_guard_mentioned": false,
+      "function_sha256": "9ce524b7b71988de1fd37d708fba3aa5af58fbbbcb5e9143021bd68b797063d1",
+      "classification": "upstream_legacy_fenced",
+      "test_refs": [
+        "content_factory/tests_website_setup_preview_unit.py",
+        "content_factory/tests_website_setup_preview.py",
+        "content_factory/tests_setup_review_receipt_reconciliation.py",
+        "content_factory/tests_founder_incident_delivery_unit.py"
+      ],
+      "reason": "In-memory attachment of the authenticated, retained current visual sets the legacy review presentation to ready even when the sandbox has no interactive URL. This existing result.update call mutates a dictionary in the visual-ready branch; the new PR-failure branch uses its own projection.",
+      "guard": "Authenticated service routing and guarded repository writes fence connection scope before the ordered callback. Current owned runs use typed observation. Legacy candidate lineage requires the matching reserved operation, parent and child.",
+      "pending_owner": null
+    },
+    {
+      "identity": "content_factory/website_verified_setup_publication.py:persist_waiting:18dde663507100a819555f4b4b513a5424f2148fb5303728b0612758d0a192bc:1",
+      "path": "content_factory/website_verified_setup_publication.py",
+      "function": "persist_waiting",
+      "line": 259,
+      "kind": "inferred_run_save",
+      "fields": [
+        "updated_at"
+      ],
+      "statement_sha256": "18dde663507100a819555f4b4b513a5424f2148fb5303728b0612758d0a192bc",
+      "duplicate_ordinal": 1,
+      "direct_model_chain": false,
+      "inferred_receivers": [
+        "operation"
+      ],
+      "local_guard_mentioned": false,
+      "function_sha256": "cc33fbe711c320dbbb674ea2882ef654f8d1a66e4bb127162edd33009c4f7408",
+      "classification": "non_run_operation_receipt",
+      "test_refs": [
+        "content_factory/tests_website_verified_setup_publication_unit.py"
+      ],
+      "pending_owner": null,
+      "reason": "Only a WebsiteConnectionOperation receipt stores the observed provider wait. This call does not write ContentFactoryRun state.",
+      "guard": "Read authority locks the selected website, rechecks current founder and exact approved run, then locks the operation from that run's binding."
+    },
+    {
+      "identity": "content_factory/website_unapplied_feedback.py:recover:8922455bec1afb77b0b5f80dbac8f9726031a2da271406e6ab4fbea50262fe29:1",
+      "path": "content_factory/website_unapplied_feedback.py",
+      "function": "recover",
+      "line": 169,
+      "kind": "inferred_run_save",
+      "fields": [
+        "status",
+        "updated_at"
+      ],
+      "statement_sha256": "8922455bec1afb77b0b5f80dbac8f9726031a2da271406e6ab4fbea50262fe29",
+      "duplicate_ordinal": 1,
+      "direct_model_chain": false,
+      "inferred_receivers": [
+        "comment"
+      ],
+      "local_guard_mentioned": false,
+      "function_sha256": "971ebda55e7fcb4d4d18b895567c945e0371183a7c9fce3180fddde62fcd8d0e",
+      "classification": "owned_backend_command_metadata",
+      "test_refs": [
+        "content_factory/tests_setup_review_receipt_reconciliation.py"
+      ],
+      "reason": "Restore the exact in-scope submitted feedback as a draft after the worker proves the accepted child produced no edits.",
+      "guard": "The connection generation guard rechecks the connecting founder or active member of the website's shared startup before restoring drafts. The locked parent and operation must match the child receipt and submitted feedback IDs.",
+      "pending_owner": null
+    },
+    {
+      "identity": "content_factory/website_unapplied_feedback.py:recover:8385bf3b7666d4abb992b00e0b22a83a3119c0e6a48b3bf86ae18e51fef36e02:1",
+      "path": "content_factory/website_unapplied_feedback.py",
+      "function": "recover",
+      "line": 174,
+      "kind": "inferred_run_save",
+      "fields": [
+        "updated_at"
+      ],
+      "statement_sha256": "8385bf3b7666d4abb992b00e0b22a83a3119c0e6a48b3bf86ae18e51fef36e02",
+      "duplicate_ordinal": 1,
+      "direct_model_chain": false,
+      "inferred_receivers": [
+        "operation"
+      ],
+      "local_guard_mentioned": false,
+      "function_sha256": "971ebda55e7fcb4d4d18b895567c945e0371183a7c9fce3180fddde62fcd8d0e",
+      "classification": "owned_backend_command_metadata",
+      "test_refs": [
+        "content_factory/tests_setup_review_receipt_reconciliation.py"
+      ],
+      "reason": "Settle only the reserved workflow operation for the already-failed child. No provider write is dispatched by recovery.",
+      "guard": "The connection generation guard rechecks the connecting founder or active member of the website's shared startup before restoring drafts. The locked parent and operation must match the child receipt and submitted feedback IDs.",
+      "pending_owner": null
+    },
+    {
+      "identity": "content_factory/service_views.py:_sync_article_system_setup_callback_to_run:a12b28ea4e82e5b824dba7439ee88721ed008fca94b4c79651b16e7722fb7f49:1",
+      "path": "content_factory/service_views.py",
+      "function": "_sync_article_system_setup_callback_to_run",
+      "line": 3248,
+      "kind": "model_update",
+      "fields": [
+        "status",
+        "current_step"
+      ],
+      "statement_sha256": "a12b28ea4e82e5b824dba7439ee88721ed008fca94b4c79651b16e7722fb7f49",
+      "duplicate_ordinal": 1,
+      "direct_model_chain": false,
+      "inferred_receivers": [
+        "setup_payload"
+      ],
+      "local_guard_mentioned": false,
+      "function_sha256": "9ce524b7b71988de1fd37d708fba3aa5af58fbbbcb5e9143021bd68b797063d1",
+      "classification": "non_cf_model",
+      "test_refs": [
+        "content_factory/tests_founder_incident_delivery_unit.py",
+        "content_factory/tests_setup_pr_failure_unit.py"
+      ],
+      "pending_owner": null,
+      "reason": "The nested setup_payload is a Python dictionary. Its update records a blocked post-approval pull-request outcome for the later legacy Run upsert; the statement performs no ORM write.",
+      "guard": "The setup exists, is neither cancelled, denied nor completed, and has no saved pull-request URL or number. The worker emits this event after persisting approval. Authenticated ordered legacy callback routing rejects an authoritative target."
+    },
+    {
+      "identity": "content_factory/service_views.py:_sync_article_system_setup_callback_to_run:5cbf3035e50159cbbe69aa51dfe2e6d985479b71e927898da81cde760e293827:1",
+      "path": "content_factory/service_views.py",
+      "function": "_sync_article_system_setup_callback_to_run",
+      "line": 3257,
+      "kind": "model_update",
+      "fields": [
+        "status",
+        "current_step"
+      ],
+      "statement_sha256": "5cbf3035e50159cbbe69aa51dfe2e6d985479b71e927898da81cde760e293827",
+      "duplicate_ordinal": 1,
+      "direct_model_chain": false,
+      "inferred_receivers": [
+        "result"
+      ],
+      "local_guard_mentioned": false,
+      "function_sha256": "9ce524b7b71988de1fd37d708fba3aa5af58fbbbcb5e9143021bd68b797063d1",
+      "classification": "non_cf_model",
+      "test_refs": [
+        "content_factory/tests_founder_incident_delivery_unit.py",
+        "content_factory/tests_setup_pr_failure_unit.py"
+      ],
+      "pending_owner": null,
+      "reason": "The top-level result is a Python dictionary. Its update records a blocked post-approval pull-request outcome for the later legacy Run upsert; the statement performs no ORM write.",
+      "guard": "The setup exists, is neither cancelled, denied nor completed, and has no saved pull-request URL or number. The worker emits this event after persisting approval. Authenticated ordered legacy callback routing rejects an authoritative target."
     }
   ],
   "control_contexts": [
@@ -5835,20 +6154,22 @@
     {
       "path": "content_factory/failure_policy_engine.py",
       "function": "_decide",
-      "function_sha256": "45e3230e6a946d91ac854d75b868a8a3f967d4b85dbd99c396b53cc4c2f3be6c",
-      "reason": "Separately reviewed execution-effect policy selector and entrypoint excludes current owners or saved owned goal children before attempts or dispatch. An indeterminate reserved remote action hands off to staff and suppresses another dispatch or refund.",
+      "function_sha256": "b9487c789ad728946feff3f5bcf43603e78a48b851b8db4e4b9fcb40febdab32",
+      "reason": "Separately reviewed execution-effect policy selector and entrypoint excludes current owners or saved owned goal children before attempts or dispatch. An indeterminate reserved remote action hands off to staff and suppresses another dispatch or refund. A refused or staff-held recovery receipt is terminal for automatic recovery. A typed SDK expiry or setup-verification stop with a PR-creation receipt returns observe before registry policy or elapsed-time selection. The existing hosted verifier or approval flow owns the next action.",
       "test_refs": [
         "content_factory/tests_run_policy_retirement.py",
         "content_factory/tests_background_alert_audience.py",
         "content_factory/tests_self_heal_class_before_wall.py",
-        "content_factory/tests_p2_policy.py"
+        "content_factory/tests_p2_policy.py",
+        "content_factory/tests_prepare_observability_unit.py",
+        "content_factory/tests_setup_pr_failure_unit.py"
       ]
     },
     {
       "path": "content_factory/failure_policy_engine.py",
       "function": "apply",
-      "function_sha256": "3aa4f4b6cad8566108df449a5002fce89f1f44fd20be531beccd1a5747f5c856",
-      "reason": "Private policy metadata writes use the already locked fresh Run, retain event-owner refusal and unrelated result fields, preserve the worker clock, and keep every original authority and decision check in apply. All five apply call sites and the lock-acquiring compatibility wrapper were manually reviewed. After the third ambiguous authenticated resume response the locked action receipt transfers to staff, keeping the same attempt and budget.",
+      "function_sha256": "ce7d4eabc75d871901df682825ee68dc7806917b0a8dcd2d045373e44b1a2575",
+      "reason": "Private policy metadata writes use the already locked fresh Run, retain event-owner refusal and unrelated result fields, preserve the worker clock, and keep every original authority and decision check in apply. All five apply call sites and the lock-acquiring compatibility wrapper were manually reviewed. After the third ambiguous authenticated resume response the locked action receipt transfers to staff, keeping the same attempt and budget. An exact refusal releases only its unused slot after the organization, configuration and run are locked and the winning claim is rechecked. Ambiguous conflicts retain the slot.",
       "test_refs": [
         "content_factory/tests_p2_policy.py",
         "content_factory/tests_run_policy_retirement.py",
@@ -5878,11 +6199,12 @@
     {
       "path": "content_factory/failure_policy_engine.py",
       "function": "_execute_run",
-      "function_sha256": "7bdd28ae8cba769eb682842cf742bca615bbc9e9fba4cda938f42b974ef3cba2",
-      "reason": "Separately reviewed execution-effect policy selector and entrypoint excludes current owners or saved owned goal children before attempts or dispatch.",
+      "function_sha256": "c93270374cf39f3980188429ef2d94ed4c86fdb32620d20d3c14764c6000b122",
+      "reason": "Separately reviewed execution-effect policy selector and entrypoint excludes current owners or saved owned goal children before attempts or dispatch. Only an exact versioned refusal for this setup recovery key proves the task was never reserved. A conflict transfers the uncertain attempt to staff.",
       "test_refs": [
         "content_factory/tests_run_policy_retirement.py",
-        "content_factory/tests_self_heal_class_before_wall.py"
+        "content_factory/tests_self_heal_class_before_wall.py",
+        "content_factory/tests_p2_policy.py"
       ]
     },
     {
@@ -6019,8 +6341,8 @@
     {
       "path": "content_factory/founder_journey_contract.py",
       "function": "enrich_journey",
-      "function_sha256": "53892a58b5b0c3d53d9082466a7d038afab2a5f31cb87e245d75d4e316441ac7",
-      "reason": "Canonical current article DTO calls the read-only rights, verified review/resume and stop-control projections; no local lifecycle or monetary effects. Retired hosted delivery maps to contentOnly and emits no hosting capabilities. The website step reads has_connected_website (read-only) to stay pending until the site is connected when ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE is on. Re-reviewed 21 Nov 2026 (owner approved, backend #1399): adds the read-only repoHealth projection (ARTICLES_REPO_HEALTH_ENABLED, default off); no lifecycle or monetary effect. The repo-health projection reads evidence for the selected target and grants no command authority.",
+      "function_sha256": "ff62f41f8a71bae8cb76e3826e73b9a6906a9b1c88b9cb28856b964ead3ca56e",
+      "reason": "Canonical current article DTO calls the read-only rights, verified review/resume and stop-control projections; no local lifecycle or monetary effects. Retired hosted delivery maps to contentOnly and emits no hosting capabilities. The website step reads has_connected_website (read-only) to stay pending until the site is connected when ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE is on. Re-reviewed 21 Nov 2026 (owner approved, backend #1399): adds the read-only repoHealth projection (ARTICLES_REPO_HEALTH_ENABLED, default off); no lifecycle or monetary effect. The repo-health projection reads evidence for the selected target and grants no command authority. 28 Nov 2026 (backend #1432, awaiting owner review): the failed flag also skips owner-initiated stops (is_owner_initiated_stop, which replaces is_owner_cancel) and stale setup runs (is_stale_setup_run); both are read-only checks of the run record and connection generation, with no lifecycle or monetary effect.",
       "test_refs": [
         "content_factory.tests_founder_article_contract",
         "content_factory.tests_founder_article_controls",
@@ -6077,11 +6399,12 @@
     {
       "path": "content_factory/first_article_commands.py",
       "function": "claim",
-      "function_sha256": "7b3747300183e1711a0f3c76e60e6a654f95dca15c15f75cc6698f029a1afcfd",
-      "reason": "Bind actual current owner/company/header/body to immutable approved data and one server key under Org/config lock before effects; terminal/outbox replay cannot allocate a new debit. Reload the active user from SQL inside the authority lock so a stale authenticated object cannot replay or admit work after revocation.",
+      "function_sha256": "1cae679a0b4bf319d0f74bce75295d1667cda7655f72c9ca85f917b249e16441",
+      "reason": "Bind actual current owner/company/header/body to immutable approved data and one server key under Org/config lock before effects; terminal/outbox replay cannot allocate a new debit. Reload the active user from SQL inside the authority lock so a stale authenticated object cannot replay or admit work after revocation. Reviewed service capability guard refuses read-only/unavailable mutation before the existing claim, charge or dispatch. remote_review retains saved GET reads and guards only non-null write payloads. No original authority/lifecycle rules are relaxed.",
       "test_refs": [
         "content_factory.tests_first_article_commands",
-        "content_factory.tests_first_article_switch_commands"
+        "content_factory.tests_first_article_switch_commands",
+        "tests/test_content_factory_writer_read_only_contract.py"
       ]
     },
     {
@@ -6097,22 +6420,24 @@
     {
       "path": "content_factory/content_first_article.py",
       "function": "start_first_article",
-      "function_sha256": "3f6a0418d0e46babde51391feb6667d620ca5bbc3cb0f292f11027af7f2493ec",
-      "reason": "Optional stable HTTP header selects the durable scoped command; unkeyed legacy path remains unchanged and replay never dispatches a second article. require_connected_website runs right after require_owner and refuses with 409 before any run, entitlement or command is created.",
+      "function_sha256": "d27cb2d645a71612a5a9ea7c5ec7da110572bdd7b07f7d9f579e683e8d9ca450",
+      "reason": "Optional stable HTTP header selects the durable scoped command; unkeyed legacy path remains unchanged and replay never dispatches a second article. require_connected_website runs right after require_owner and refuses with 409 before any run, entitlement or command is created. Reviewed service capability guard refuses read-only/unavailable mutation before the existing claim, charge or dispatch. remote_review retains saved GET reads and guards only non-null write payloads. No original authority/lifecycle rules are relaxed.",
       "test_refs": [
         "content_factory.tests_first_article_commands",
-        "content_factory.tests_content_first_article"
+        "content_factory.tests_content_first_article",
+        "tests/test_content_factory_writer_read_only_contract.py"
       ]
     },
     {
       "path": "content_factory/vibe_marketing_views.py",
       "function": "_charge_roo_points_for_article",
-      "function_sha256": "d8e68ae9ab031575b879150262972c33ed769fbe10e5a30ea7a55dc5db05a207",
-      "reason": "Normalize owned portable scope before first immutable admission and recheck trusted internal command consent inside its real debit transaction; legacy inputs remain exact. Paid HTTP original-body/key/company/principal receipt and created-only outbox binding prevent new replay effects. Fresh active actor, write/spend and active opted-in founder payer are checked under the debit lock. The member fallback additionally requires original raw exact-true cost confirmation, positive quote and a source-free confirmed portable scope inside the trusted paid HTTP claim; all other activation contexts retain owner authority.",
+      "function_sha256": "889ccd6d48e21196a0a38bee03ff6b532770f7fc1e27640a54ff08cca495e5b3",
+      "reason": "Normalize owned portable scope before first immutable admission and recheck trusted internal command consent inside its real debit transaction; legacy inputs remain exact. Paid HTTP original-body/key/company/principal receipt and created-only outbox binding prevent new replay effects. Fresh active actor, write/spend and active opted-in founder payer are checked under the debit lock. The member fallback additionally requires original raw exact-true cost confirmation, positive quote and a source-free confirmed portable scope inside the trusted paid HTTP claim; all other activation contexts retain owner authority. Reviewed service capability guard refuses read-only/unavailable mutation before the existing claim, charge or dispatch. remote_review retains saved GET reads and guards only non-null write payloads. No original authority/lifecycle rules are relaxed.",
       "test_refs": [
         "content_factory.tests_first_article_commands",
         "content_factory.tests_editorial_dispatch_unit",
-        "content_factory/tests_paid_article_http_replay.py"
+        "content_factory/tests_paid_article_http_replay.py",
+        "tests/test_content_factory_writer_read_only_contract.py"
       ]
     },
     {
@@ -6245,10 +6570,11 @@
     {
       "path": "content_factory/paid_article_commands.py",
       "function": "execute",
-      "function_sha256": "499f3921cf4d62a9cfd1296ef48ddf37ad36ea2928d08946c55114977576dbd5",
-      "reason": "Paid HTTP original-body/key/company/principal receipt and created-only outbox binding prevent new replay effects. Fresh active actor, write/spend and active opted-in founder payer are checked under the debit lock. The member fallback additionally requires original raw exact-true cost confirmation, positive quote and a source-free confirmed portable scope inside the trusted paid HTTP claim; all other activation contexts retain owner authority. Once the protected namespace exists, disabling new admissions refuses unseen or no-outbox keys instead of entering the legacy dispatcher; exact retained outbox replay still revalidates current authority. A retained v2 header remains bound to its original raw body even when the body caller key is removed, emptied or changed. Only protected local receipt membership, malformed retained namespace or a backend-only outbox marker refuses legacy fallthrough; genuinely unseen no-key/v1 header-only paths keep their legacy delegation. These reads grant no new authority or effects.",
+      "function_sha256": "58fe539011d339a50973f83b93f7e4897fc01fdc55919af9a6c56436c18e33b5",
+      "reason": "Paid HTTP original-body/key/company/principal receipt and created-only outbox binding prevent new replay effects. Fresh active actor, write/spend and active opted-in founder payer are checked under the debit lock. The member fallback additionally requires original raw exact-true cost confirmation, positive quote and a source-free confirmed portable scope inside the trusted paid HTTP claim; all other activation contexts retain owner authority. Once the protected namespace exists, disabling new admissions refuses unseen or no-outbox keys instead of entering the legacy dispatcher; exact retained outbox replay still revalidates current authority. A retained v2 header remains bound to its original raw body even when the body caller key is removed, emptied or changed. Only protected local receipt membership, malformed retained namespace or a backend-only outbox marker refuses legacy fallthrough; genuinely unseen no-key/v1 header-only paths keep their legacy delegation. These reads grant no new authority or effects. Reviewed service capability guard refuses read-only/unavailable mutation before the existing claim, charge or dispatch. remote_review retains saved GET reads and guards only non-null write payloads. No original authority/lifecycle rules are relaxed.",
       "test_refs": [
-        "content_factory/tests_paid_article_http_replay.py"
+        "content_factory/tests_paid_article_http_replay.py",
+        "tests/test_content_factory_writer_read_only_contract.py"
       ]
     },
     {
@@ -6272,10 +6598,11 @@
     {
       "path": "content_factory/dispatch_outbox.py",
       "function": "reserve_dispatch",
-      "function_sha256": "8ca4c498fc1956353de002f5d243c2159ad0ec783d541f1a9e909370eaa3aaba",
-      "reason": "Paid HTTP original-body/key/company/principal receipt and created-only outbox binding prevent new replay effects. Fresh active actor, write/spend and active opted-in founder payer are checked under the debit lock. The member fallback additionally requires original raw exact-true cost confirmation, positive quote and a source-free confirmed portable scope inside the trusted paid HTTP claim; all other activation contexts retain owner authority.",
+      "function_sha256": "c995b9b20cb588475e238d4729410503cd2f339c7c9b65a4a623355345daa0d8",
+      "reason": "Paid HTTP original-body/key/company/principal receipt and created-only outbox binding prevent new replay effects. Fresh active actor, write/spend and active opted-in founder payer are checked under the debit lock. The member fallback additionally requires original raw exact-true cost confirmation, positive quote and a source-free confirmed portable scope inside the trusted paid HTTP claim; all other activation contexts retain owner authority. Reviewed service capability guard refuses read-only/unavailable mutation before the existing claim, charge or dispatch. remote_review retains saved GET reads and guards only non-null write payloads. No original authority/lifecycle rules are relaxed.",
       "test_refs": [
-        "content_factory/tests_paid_article_http_replay.py"
+        "content_factory/tests_paid_article_http_replay.py",
+        "tests/test_content_factory_writer_read_only_contract.py"
       ]
     },
     {
@@ -6323,12 +6650,14 @@
     {
       "path": "content_factory/vibe_marketing_views.py",
       "function": "_call_content_factory_run_action",
-      "function_sha256": "1509d94dddfb17e6e5b8324c4455624203c3648caaaa6920c7bc41ff28ab58ae",
-      "reason": "Exact original control receipt, current active principal and outgoing admission/ticket are rechecked under SQL lock immediately before marking the external POST permanently uncertain; no transport occurs under that lock. Group operations retain the original member set and use the same before-transport identity gate; unknown effects remain held. The staff-only actions (record-staff-safety-verification, staff-safety-state) are refused with a 404 before any lock or transport unless the process-local staff console capability is passed; this only narrows the forwarded action set.",
+      "function_sha256": "d27691089f4fc18862e9ef3ee677c2d9272671bfa191749d996f80bdb351e227",
+      "reason": "Exact original control receipt, current active principal and outgoing admission/ticket are rechecked under SQL lock immediately before marking the external POST permanently uncertain; no transport occurs under that lock. Group operations retain the original member set and use the same before-transport identity gate; unknown effects remain held. The staff-only actions (record-staff-safety-verification, staff-safety-state) are refused with a 404 before any lock or transport unless the process-local staff console capability is passed; this only narrows the forwarded action set. Only the trusted in-process staff capability plus a scoped Dispatch value selects the guarded setup recovery endpoint. The original operation fence advances once, HTTP redirects are disabled, and the private marker is removed from ordinary input and public results. Reviewed service capability guard refuses read-only/unavailable mutation before the existing claim, charge or dispatch. remote_review retains saved GET reads and guards only non-null write payloads. No original authority/lifecycle rules are relaxed.",
       "test_refs": [
         "content_factory/tests_founder_library_commands.py",
         "content_factory/tests_founder_run_commands.py",
-        "content_factory/tests_staff_safety_verification_unit.py"
+        "content_factory/tests_staff_safety_verification_unit.py",
+        "content_factory/tests_staff_setup_recovery.py",
+        "tests/test_content_factory_writer_read_only_contract.py"
       ]
     },
     {
@@ -6953,14 +7282,15 @@
     {
       "path": "content_factory/article_review_views.py",
       "function": "remote_review",
-      "function_sha256": "dd56e722e62083f932fc4cf067f079f93935d4e132a349b74540a5890b652070",
-      "reason": "Exact original HTTP body/key/company/principal/current ticket and active review permission fence durable command acceptance. Accepted direct review replays only authorized current data; comments commit local row and receipt atomically and never recreate a deleted row. Dispatching/unknown external effects never become retryable by age. The organization guard spans image debit and permission is rechecked before provider POST. The download negotiates an approved files manifest on scoped GET only. No new Run lifecycle, budgets, grants, or historical enrollment. Negotiated recovery GETs carry no execution credentials; actual edits fence superseded preview-only leases.",
+      "function_sha256": "ab4827b64e7acf11ddfc106333899acbeef20f9770562abf9c275ad250bee57e",
+      "reason": "Exact original HTTP body/key/company/principal/current ticket and active review permission fence durable command acceptance. Accepted direct review replays only authorized current data; comments commit local row and receipt atomically and never recreate a deleted row. Dispatching/unknown external effects never become retryable by age. The organization guard spans image debit and permission is rechecked before provider POST. The download negotiates an approved files manifest on scoped GET only. No new Run lifecycle, budgets, grants, or historical enrollment. Negotiated recovery GETs carry no execution credentials; actual edits fence superseded preview-only leases. Reviewed service capability guard refuses read-only/unavailable mutation before the existing claim, charge or dispatch. remote_review retains saved GET reads and guards only non-null write payloads. No original authority/lifecycle rules are relaxed.",
       "test_refs": [
         "content_factory/tests_founder_review_commands.py",
         "content_factory/tests_article_review_update_unit.py",
         "content_factory/tests_run_review_metadata_clocks.py",
         "content_factory/tests_founder_draft_tools.py",
-        "content_factory/tests_article_preview_recovery.py"
+        "content_factory/tests_article_preview_recovery.py",
+        "tests/test_content_factory_writer_read_only_contract.py"
       ]
     },
     {
@@ -6990,12 +7320,13 @@
     {
       "path": "content_factory/article_review_billing.py",
       "function": "reserve_image_charge",
-      "function_sha256": "63e765409f8c5ef21983aff8c6c340deee418dca4d5b5b8aa8fea5eb35c471a4",
-      "reason": "Exact original HTTP body/key/company/principal/current ticket and active review permission fence durable command acceptance. Accepted direct review replays only authorized current data; comments commit local row and receipt atomically and never recreate a deleted row. Dispatching/unknown external effects never become retryable by age. The organization guard spans image debit and permission is rechecked before provider POST. No new Run lifecycle, budgets, grants, or historical enrollment.",
+      "function_sha256": "926b1441a1e4f193f2d856a56465d16c425456f6fabea39952f2ae6237653554",
+      "reason": "Exact original HTTP body/key/company/principal/current ticket and active review permission fence durable command acceptance. Accepted direct review replays only authorized current data; comments commit local row and receipt atomically and never recreate a deleted row. Dispatching/unknown external effects never become retryable by age. The organization guard spans image debit and permission is rechecked before provider POST. No new Run lifecycle, budgets, grants, or historical enrollment. Reviewed service capability guard refuses read-only/unavailable mutation before the existing claim, charge or dispatch. remote_review retains saved GET reads and guards only non-null write payloads. No original authority/lifecycle rules are relaxed.",
       "test_refs": [
         "content_factory/tests_founder_review_commands.py",
         "content_factory/tests_article_review_update_unit.py",
-        "content_factory/tests_run_review_metadata_clocks.py"
+        "content_factory/tests_run_review_metadata_clocks.py",
+        "tests/test_content_factory_writer_read_only_contract.py"
       ]
     },
     {
@@ -7087,6 +7418,288 @@
       "reason": "Records a final setup merge refusal with the existing provider fact writer. The row lock and attempt comparison protect concurrent proof, approval and merge updates.",
       "test_refs": [
         "content_factory/tests_setup_merge_proof.py"
+      ]
+    },
+    {
+      "path": "content_factory/website_setup_preview.py",
+      "function": "retain_owned_preview",
+      "function_sha256": "f292c66b21f40e0e9a3e83468d78ecf8254035e780d1c2e8307b63be8cbb354f",
+      "reason": "Only the authenticated current execution for the connected startup can attach the bounded candidate branch, assets and manifest references without changing approval or lifecycle.",
+      "test_refs": [
+        "content_factory/tests_website_setup_preview_unit.py",
+        "content_factory/tests_website_setup_preview.py"
+      ]
+    },
+    {
+      "path": "content_factory/website_setup_preview.py",
+      "function": "remember_owned_approval",
+      "function_sha256": "49c0daafb9063ee02ae70e5b6a4e1c6607b2494858c0836f2360c0ba5a4d8a2b",
+      "reason": "Only an acknowledged command on the same current owned execution and exact retained visual can record its approved revision.",
+      "test_refs": [
+        "content_factory/tests_website_setup_preview_unit.py",
+        "content_factory/tests_website_setup_preview.py"
+      ]
+    },
+    {
+      "path": "content_factory/run_owned_observations.py",
+      "function": "maybe_receive_owned_observation",
+      "function_sha256": "41d388997bc3a85f9ac3a53fe6c442cdbe679f2e7c12c49770bfcfe63f1881b4",
+      "reason": "Typed observations keep lifecycle ownership and retain only the current execution-bound visual review evidence.",
+      "test_refs": [
+        "content_factory/tests_website_setup_preview_unit.py",
+        "content_factory/tests_website_setup_preview.py"
+      ]
+    },
+    {
+      "path": "content_factory/run_owned_controls.py",
+      "function": "owned_control_response",
+      "function_sha256": "01dfe98444c45f6435c1ab864e92232c1ff5fdda8ecd29e41b432c4a922d513a",
+      "reason": "An accepted current setup approval on the canonical owner endpoint records only its fenced visual revision.",
+      "test_refs": [
+        "content_factory/tests_website_setup_preview_unit.py",
+        "content_factory/tests_website_setup_preview.py"
+      ]
+    },
+    {
+      "path": "content_factory/setup_delivery_receiver.py",
+      "function": "_setup_proof_projection",
+      "function_sha256": "95f9eb05d15f511e1675425c7579fe7b013ffdfa9acd3b68ee0ba6398d102f74",
+      "reason": "Exact retained visual evidence may accompany a model-led candidate only when the independent setup recipe and bound source are already proven.",
+      "test_refs": [
+        "content_factory/tests_website_setup_preview_unit.py"
+      ]
+    },
+    {
+      "path": "content_factory/website_setup_preview_views.py",
+      "function": "_save_recovery",
+      "function_sha256": "8bf8adc66591c17a4adacc6ab904ed0bbc6654aec2b2a341c8c2bbbf1f3cb65c",
+      "reason": "Only a retained current visual from the authorized recovery response can update Run metadata under the organization and original Run locks. Workflow, approval, and billing state are never written here.",
+      "test_refs": [
+        "content_factory/tests_website_setup_preview_unit.py",
+        "content_factory/tests_website_setup_preview.py"
+      ]
+    },
+    {
+      "path": "content_factory/website_setup_preview_views.py",
+      "function": "WebsiteSetupPreviewRecoveryView.post",
+      "function_sha256": "8fcb81fbffa1f48c43a7e8b2b86f06f084dce01d914461778be719938d50dff4",
+      "reason": "Only an authorized founder with the original pending run, matching connection and pinned live source can upgrade its retained exact candidate. Recovery can attach evidence without granting approval.",
+      "test_refs": [
+        "content_factory/tests_website_setup_preview_unit.py",
+        "content_factory/tests_website_setup_preview.py"
+      ]
+    },
+    {
+      "path": "content_factory/website_setup_preview.py",
+      "function": "require_reviewed_revision",
+      "function_sha256": "7c05e3cc4f23fd8f7b7b25cbfa87efc37b37add0425a5b2b3253c320dd54dedf",
+      "reason": "Approval qualification requires the revision displayed to the founder, still-current connection and candidate, independent integration evidence, and current source identity.",
+      "test_refs": [
+        "content_factory/tests_website_setup_preview_unit.py",
+        "content_factory/tests_website_setup_preview.py"
+      ]
+    },
+    {
+      "path": "content_factory/website_prepare.py",
+      "function": "approve_prepared_setup",
+      "function_sha256": "03c2ac32894edb5a5837aecf6dd812a1806a8f6a49bc8b60a92a6d79d4289590",
+      "reason": "Automatic preparation can expose the current visual for founder review. Enrolled setups cannot automatically consent to repository changes.",
+      "test_refs": [
+        "content_factory/tests_website_setup_preview_unit.py"
+      ]
+    },
+    {
+      "path": "content_factory/vibe_marketing_views.py",
+      "function": "_attempt_setup_publish_merge_authorized",
+      "function_sha256": "df763e4761d72ea3842358e30668b959bf8b791acb6877f9992754d2b5a4203a",
+      "reason": "New merges require the exact reviewed and approved preview. Nested publication additionally requires explicit founder intent, scoped pull request identities and changed-path verification. GitHub protections still apply. Hosted recovery also requires an explicit founder, verifies the same pull across draft-ready, and respects upstream checks and protection.",
+      "test_refs": [
+        "content_factory/tests_website_setup_preview_unit.py",
+        "content_factory/tests_website_nested_review_unit.py",
+        "content_factory/tests_setup_merge_policy_unit.py",
+        "content_factory/tests_website_verified_setup_publication_unit.py"
+      ]
+    },
+    {
+      "path": "content_factory/publish_merge_worker.py",
+      "function": "record_owner_approval",
+      "function_sha256": "fe197cc05c61cc9f466adb3152f7ba4b73c534d16551be49969f102e46f7c614",
+      "reason": "The current founder, owned PR, and current visual revision are checked again under the organization and Run locks before recording merge consent.",
+      "test_refs": [
+        "content_factory/tests_website_setup_preview_unit.py"
+      ]
+    },
+    {
+      "path": "content_factory/publish_merge_worker.py",
+      "function": "_consent",
+      "function_sha256": "827784182aa81e0893af50cd92b2df20dc5fdca28d8094261e2210fe3ae4725b",
+      "reason": "The worker requires the current setup preview and exact head-bound owner receipt before an enrolled setup can become a merge candidate.",
+      "test_refs": [
+        "content_factory/tests_website_setup_preview_unit.py"
+      ]
+    },
+    {
+      "path": "content_factory/staff_verified_setup_recovery.py",
+      "function": "_snapshot",
+      "function_sha256": "34ffd8930ba0214def35844ab0b0b211a142ee96b374eebbe3602d3d12c5b484",
+      "reason": "Bind the immutable original failure, active founder and selected website to the exact terminal operation, source and deletion watermark. Requires a failed or blocked original, with the typed session-expiry code or the legacy authority code and an exact timeout message. Other authority changes, running/cancelled sessions and prior owner stops fail closed.",
+      "test_refs": [
+        "content_factory/tests_staff_verified_setup_recovery_unit.py"
+      ]
+    },
+    {
+      "path": "content_factory/staff_verified_setup_recovery.py",
+      "function": "_verified",
+      "function_sha256": "a81421f428380eec8c1199952d84a791b682e44cd8086f516129e59e86de9064",
+      "reason": "Recognize only the full independently verified private capture proof for the retained source and previous run version.",
+      "test_refs": [
+        "content_factory/tests_staff_verified_setup_recovery_unit.py"
+      ]
+    },
+    {
+      "path": "content_factory/staff_verified_setup_recovery.py",
+      "function": "authorized_child",
+      "function_sha256": "c9183bd25335ebdb283311e4e183d3f867d18ec98e2d9cfbe8d27b2613677cbf",
+      "reason": "Echo the backend-reserved fresh child only to the authenticated producer for the current verified operation and capture proof.",
+      "test_refs": [
+        "content_factory/tests_staff_verified_setup_recovery_unit.py"
+      ]
+    },
+    {
+      "path": "content_factory/staff_verified_setup_recovery.py",
+      "function": "_link",
+      "function_sha256": "22055f682e93bc1f05688c1b5558bf9dfa42dcdb4e7e2b9f9afb180148ad164f",
+      "reason": "Expose a review child after the producer acknowledges its exact fresh operation, without altering the historical setup run or minting another attempt.",
+      "test_refs": [
+        "content_factory/tests_staff_verified_setup_recovery_unit.py"
+      ]
+    },
+    {
+      "path": "content_factory/staff_verified_setup_recovery.py",
+      "function": "follow",
+      "function_sha256": "2382e6313b9838e23988adad410284783549e6e4776bb120fff85c1b3400f038",
+      "reason": "Follow the reserved child through private exact founder review without authorizing a model dispatch or first article.",
+      "test_refs": [
+        "content_factory/tests_staff_verified_setup_recovery_unit.py",
+        "content_factory/tests_website_verified_setup_publication_unit.py"
+      ]
+    },
+    {
+      "path": "content_factory/reconciliation.py",
+      "function": "_adopt_setup_review_child",
+      "function_sha256": "899eb88b4a52280d00ab9737799f97ff595bd1869d18a4408e6698bd84f28168",
+      "reason": "Adopt the exact deterministic legacy child under the current website operation and locked parent. An admitted or differently scoped child keeps its ownership. Preserve callback-first state and newer feedback.",
+      "test_refs": [
+        "content_factory/tests_setup_review_receipt_reconciliation.py"
+      ]
+    },
+    {
+      "path": "content_factory/reconciliation.py",
+      "function": "_settle_setup_review_no_work",
+      "function_sha256": "04e7b2430b9befc03279105122239123c8af5c1f235364f06682a201fea3028b",
+      "reason": "After a proven absent child and non-started receipt, recheck current website scope, exact operation and locked submitted parent batch. Return only that batch to draft while retaining newer feedback.",
+      "test_refs": [
+        "content_factory/tests_setup_review_receipt_reconciliation.py"
+      ]
+    },
+    {
+      "path": "content_factory/website_verified_setup_publication.py",
+      "function": "descendant_markers",
+      "function_sha256": "36ea12984adc021e4d8024f09b30a2152031ddd9133f3f792a28443718fe5669",
+      "reason": "A worker's verified descendant proof can be retained only after exact review operation and parent identities are reconstructed and checked.",
+      "test_refs": [
+        "content_factory/tests_website_verified_setup_publication_unit.py"
+      ]
+    },
+    {
+      "path": "content_factory/website_verified_setup_publication.py",
+      "function": "receipt",
+      "function_sha256": "15f39fe331bf3e3390e34ee5c87aa3206594548323b19916eb361f774a33e621",
+      "reason": "Exact child-local hosted proof must bind accepted same-generation lineage back to its retained recovery before the proof enables publication.",
+      "test_refs": [
+        "content_factory/tests_website_verified_setup_publication_unit.py"
+      ]
+    },
+    {
+      "path": "content_factory/website_verified_setup_publication.py",
+      "function": "verify_provider_intent",
+      "function_sha256": "7bc8318de7debe9fc8f147a6325788a54a399efa7d0c70727da4cfeb57276469",
+      "reason": "Check the approved founder, exact revision, operation and allowed mutation inside the immediately preceding website authority guard.",
+      "test_refs": [
+        "content_factory/tests_website_verified_setup_publication_unit.py"
+      ]
+    },
+    {
+      "path": "content_factory/website_verified_setup_publication.py",
+      "function": "mark_ready",
+      "function_sha256": "78e5e2271cc9dca83f422a33a53e0d8d11e386a3c372c69eef0bb161496ac0cf",
+      "reason": "Only the exact admitted pull-request node can be marked ready for the current founder through the fenced provider action.",
+      "test_refs": [
+        "content_factory/tests_website_verified_setup_publication_unit.py"
+      ]
+    },
+    {
+      "path": "content_factory/website_verified_setup_publication.py",
+      "function": "protection_decision",
+      "function_sha256": "32e37c1b0d689201cb2cf71cde43d5cbc7a3ce524f3f1be36650aab31936af1b",
+      "reason": "The current GitHub protection for the exact head and base must say the pull is clean before Chat can request merge.",
+      "test_refs": [
+        "content_factory/tests_website_verified_setup_publication_unit.py"
+      ]
+    },
+    {
+      "path": "content_factory/website_verified_setup_publication.py",
+      "function": "_initial_receipt",
+      "function_sha256": "70c92dd7564e333d1698ae34b87564d7c6dad4593fef92141c1248c93c4bd7b4",
+      "reason": "Bind the current backend-reserved child to the original authenticated verifier receipt, and distinguish the canonical verified overlay digest from the enclosing hosted job identity.",
+      "test_refs": [
+        "content_factory/tests_website_verified_setup_publication_unit.py"
+      ]
+    },
+    {
+      "path": "content_factory/service_views.py",
+      "function": "ContentFactoryRunView.patch",
+      "function_sha256": "2e2599fcddd10cf272186519aa317ac8867a426fc1e18fccc1058c9467bcb0d9",
+      "reason": "Authenticated service requests delegate Pulse progress to a workflow-specific receiver.",
+      "test_refs": [
+        "content_factory/tests_pulse_sync.py"
+      ]
+    },
+    {
+      "path": "content_factory/service_views.py",
+      "function": "_step_fields",
+      "function_sha256": "4228a194264a785bcca56d23404f2ca838c51fb1739c8a51bba232ed22b4f52a",
+      "reason": "Only the backend's existing scoped Pulse progress marker survives a legacy worker snapshot. Other workflow artifacts retain the existing mapping.",
+      "test_refs": [
+        "content_factory/tests_pulse_sync.py"
+      ]
+    },
+    {
+      "path": "startup_updates/worker_progress.py",
+      "function": "apply_pulse_progress",
+      "function_sha256": "20fe834350d9af3108ce6161747449d6b2a51f2bfea4603fabdcef61c300fa73",
+      "reason": "A heartbeat checks the current execution token and an open run, then stamps only _valley_meta.last_heartbeat_at with one jsonb_set; it changes no status, step or updated_at. The compact request is validated before mutation. Draft handoff checks the current execution, source authority and exact saved revision. Size-failure reporting checks the current execution and requires a legacy active Pulse run before changing state.",
+      "test_refs": [
+        "content_factory/tests_pulse_sync.py",
+        "startup_updates/tests_pulse_run_queue_unit.py"
+      ]
+    },
+    {
+      "path": "startup_updates/worker_progress.py",
+      "function": "_require_active",
+      "function_sha256": "fd97b202d514fb3cb8497a72e3410941dcdafc7054704b0788c8bb931fdbbee7",
+      "reason": "Backend-admitted owner metadata and terminal statuses prevent compact transitions from writing to the run.",
+      "test_refs": [
+        "content_factory/tests_pulse_sync.py"
+      ]
+    },
+    {
+      "path": "startup_updates/stage_progress.py",
+      "function": "save_stage_progress",
+      "function_sha256": "50cdc3c98fd04a570bb5cf91fbf81522099c4f688a5f9334720f428383b669c3",
+      "reason": "A locked Pulse-only row, backend-owner exclusion, current execution token and current step fence the bounded observation. Stale or conflicting sequences cannot change the accepted step counter.",
+      "test_refs": [
+        "content_factory/tests_pulse_sync.py"
       ]
     }
   ],
@@ -7259,6 +7872,87 @@
         "content_factory/tests_hosted_articles.py",
         "content_factory/tests_hosting_retirement_unit.py"
       ]
+    }
+  ],
+  "review_updates": [
+    {
+      "scope": "Content service read-only mutation admission, no lifecycle writer identity/statement changes",
+      "source_commit": "c825b117d0d2a860e31d16010e516497c25b6c72",
+      "writer_contexts": [
+        "content_factory/article_review_billing.py:reserve_image_charge:2a97725a6061bf50d6bbe7d0c66843df0fc89a75f165c6024ddc08d1911b5f6c:1",
+        "content_factory/vibe_marketing_views.py:_queue_content_factory_run_authorized:6a7c9391187a262de03d7c2cb786c5c72bbdf212a8f9913b0b15ea15ce44683d:1",
+        "content_factory/vibe_marketing_views.py:_queue_content_factory_run_authorized:359df41f8947d95120db2d04df6fef4134183028112abfcb58bdac6bb37fb2b6:1",
+        "content_factory/vibe_marketing_views.py:_queue_content_factory_run_authorized:f40fe594d02b001537d58480ad7cc8611166a2e9c9572bc73dbde6978a15712e:1",
+        "content_factory/vibe_marketing_views.py:_queue_content_factory_run_authorized:669eb9f79164a269775fb125857f46dd8931706566e619e175a0bbd750be355e:1"
+      ],
+      "control_contexts": [
+        "content_factory/first_article_commands.py:claim",
+        "content_factory/content_first_article.py:start_first_article",
+        "content_factory/vibe_marketing_views.py:_charge_roo_points_for_article",
+        "content_factory/paid_article_commands.py:execute",
+        "content_factory/dispatch_outbox.py:reserve_dispatch",
+        "content_factory/vibe_marketing_views.py:_call_content_factory_run_action",
+        "content_factory/article_review_views.py:remote_review",
+        "content_factory/article_review_billing.py:reserve_image_charge"
+      ],
+      "test_refs": [
+        "tests/test_content_factory_writer_read_only_contract.py"
+      ],
+      "review": "Manual diff confirms only early require_writable guards in these enclosing functions; debit transaction, scoped immutable command/replay, current actor/ticket and event-owned update_fields fences retained. remote_review GET remains readable.",
+      "reviewed_at": "2026-11-30T10:01:31.565610+00:00"
+    },
+    {
+      "scope": "Founder incident receipts, approved setup PR outcomes, scoped setup recovery and nested inventory",
+      "source_commit": "4503a96ef0247fe06f7afa99262dee7ed7eab8a4",
+      "writer_contexts": [
+        "content_factory/founder_journey_alerts.py:queue_founder_journey_alerts_batch:5adbb928cf9ff656c8d707d2d99bb4b0f42e21b84fa7ad4138037ebea720ca8f:1",
+        "content_factory/service_views.py:_sync_article_system_setup_callback_to_run:91feb04c191afad8612115a8f56d703b6a5d7cc3327a83b7ccd27cccdf279b4d:1",
+        "content_factory/service_views.py:_sync_article_system_setup_callback_to_run:aba9a36ca1206d32883a8bbda90958ef77086aab2e310cfb01b97232b0ca8a1f:1",
+        "content_factory/service_views.py:_sync_article_system_setup_callback_to_run:a12b28ea4e82e5b824dba7439ee88721ed008fca94b4c79651b16e7722fb7f49:1",
+        "content_factory/service_views.py:_sync_article_system_setup_callback_to_run:5cbf3035e50159cbbe69aa51dfe2e6d985479b71e927898da81cde760e293827:1",
+        "content_factory/service_views.py:_sync_article_system_setup_callback_to_run:c0b66ea6cc1e5a38c5e574d62f9d3e4e89d7e85463d6262fffcd3e68adad75f5:1",
+        "content_factory/staff_verified_setup_recovery.py:_reserve:ec1c092a4f0db2970ab6535d0efe0953f9a718371f52158d35260bd54c347242:1",
+        "content_factory/website_operations.py:reserve_workflow_operation:cacb577350e738e7433fae7c535b1c7d25dbcc19f338a87739ad562d0825aa45:1"
+      ],
+      "control_contexts": [
+        "content_factory/failure_policy_engine.py:_decide",
+        "content_factory/staff_verified_setup_recovery.py:_snapshot"
+      ],
+      "test_refs": [
+        "content_factory/tests_founder_incident_delivery_unit.py",
+        "content_factory/tests_setup_pr_failure_unit.py",
+        "content_factory/tests_staff_verified_setup_recovery_unit.py",
+        "content_factory/tests_website_nested_review_unit.py",
+        "content_factory/tests_run_policy_retirement.py",
+        "content_factory/tests_prepare_observability_unit.py"
+      ],
+      "review": "The two newly detected calls update dictionaries before the existing legacy Run upsert. Reviewed the six remaining statements and two policy/authority contexts individually. The worker persists approval before emitting either PR-failure event. The SDK recovery requires an independent hosted verification and active operation before creating a new child.",
+      "reviewed_at": "2026-12-02T10:57:35.287663+00:00"
+    },
+    {
+      "scope": "Pulse legacy step observations and compact worker transitions",
+      "source_commit": "d7ab7ad2ddf9db7592920e9e0f2dd282fe78b1eb",
+      "writer_contexts": [
+        "content_factory/service_views.py:_sync_content_factory_run_snapshot:ac89f7bd3a2285e6edde28c30c70017042f938eb77e3d4aa9e781b14b934eeb0:1",
+        "content_factory/service_views.py:_sync_content_factory_run_snapshot:9658931d6d53055eee98af491523a9fdefd04dfbcab343675a7105cb3d5ebd7e:1",
+        "content_factory/service_views.py:_sync_content_factory_run_snapshot:eb8e3160ac24440e1adcedc82dc3d63ab1d882e4828e51493f88dce3eccb93dc:1",
+        "content_factory/service_views.py:_sync_content_factory_run_snapshot:af11c36f9a6d10b772242707fadaad759efadf45fe07524f7b03c35a26e84460:1",
+        "content_factory/service_views.py:_sync_content_factory_run_snapshot:da0d7c616ae6a1c5835d56850ae0983c99bad7f33731172fc294909113dd3b9a:1",
+        "content_factory/service_views.py:_sync_content_factory_run_snapshot:9c242e937382cdb29a1d60bc83cef8504e97c62ffa1b377bd3fe3ac902833b01:1"
+      ],
+      "control_contexts": [
+        "content_factory/service_views.py:ContentFactoryRunView.patch",
+        "content_factory/service_views.py:_step_fields",
+        "startup_updates/worker_progress.py:apply_pulse_progress",
+        "startup_updates/worker_progress.py:_require_active",
+        "startup_updates/stage_progress.py:save_stage_progress"
+      ],
+      "test_refs": [
+        "content_factory/tests_pulse_sync.py",
+        "content_factory/tests_run_sync_authority_unit.py"
+      ],
+      "review": "The six lifecycle writer statements and the authoritative-run early return are unchanged. The legacy step mapper accepts only the server-owned marker. Each compact worker write refuses backend-owned authority.",
+      "reviewed_at": "2026-12-02T12:33:43.776415+00:00"
     }
   ]
 }

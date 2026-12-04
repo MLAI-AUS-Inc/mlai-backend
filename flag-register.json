@@ -2,7 +2,7 @@
   "schema_version": 1,
   "description": "Feature-flag register (plan step F15), checked in CI by scripts/check_flag_register.py. One row per flag-shaped setting the code reads (see scan.pattern): the default as the code declares it ((unset) when the read has no literal default, (varies) when read sites disagree), an owning team or role (\"platform\" when unknown), and an expiry: an ISO date by which the owner removes the flag or moves the date with a reason, or \"permanent\" with a reason for operational settings. Remove a flag and its row together. not_flags lists flag-shaped names that are not settings.",
   "scan": {
-    "pattern": "^(?:(?:ARTICLES|CONTENT_FACTORY|MY_STARTUP|FOUNDER|FLEET|WEBSITE)_[A-Z0-9_]*[A-Z0-9]|[A-Z][A-Z0-9_]*_(?:ENABLED|ENFORCED|DISABLED|KILL_SWITCH))$",
+    "pattern": "^(?:(?:ARTICLES|CONTENT_FACTORY|MY_STARTUP|FOUNDER|FLEET|WEBSITE)_[A-Z0-9_]*[A-Z0-9]|[A-Z][A-Z0-9_]*_(?:ENABLED|ENFORCED|DISABLED|KILL_SWITCH|AUTO_JOIN))$",
     "roots": [
       ""
     ],
@@ -501,10 +501,34 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "ARTICLES_HOSTED_VERIFIER_MEMORY_LARGE_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-03-31"
+    },
+    {
       "name": "ARTICLES_LIVE_URL_VERIFICATION_ENABLED",
       "default": "false",
       "owner": "platform",
       "expiry": "2027-02-28"
+    },
+    {
+      "name": "ARTICLES_MODEL_LED_READY_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
+      "name": "ARTICLES_TTHUYNH_SETUP_PUBLISH_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-03-31"
+    },
+    {
+      "name": "ARTICLES_TTHUYNH_FIXTURE_NESTED_REVIEW_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-03-31"
     },
     {
       "name": "ARTICLES_MERGE_WORKER_ENABLED",
@@ -574,6 +598,42 @@
       "default": "true",
       "owner": "platform",
       "expiry": "2027-02-28"
+    },
+    {
+      "name": "ARTICLES_READINESS_DOMAINS",
+      "default": "talathrive.com,la-vie.com.au,mlai.au",
+      "owner": "platform",
+      "expiry": "2027-04-30"
+    },
+    {
+      "name": "ARTICLES_READINESS_NIGHTLY_COMPARE_ENABLED",
+      "default": "true",
+      "owner": "platform",
+      "expiry": "2027-04-30"
+    },
+    {
+      "name": "ARTICLES_READINESS_PIN_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-04-30"
+    },
+    {
+      "name": "ARTICLES_READINESS_READS_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-04-30"
+    },
+    {
+      "name": "ARTICLES_READINESS_RECHECK_RULES_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-04-30"
+    },
+    {
+      "name": "ARTICLES_READINESS_SHADOW_ENABLED",
+      "default": "true",
+      "owner": "platform",
+      "expiry": "2027-04-30"
     },
     {
       "name": "ARTICLES_PUBLISHING_INPUTS_V3_ENABLED",
@@ -736,6 +796,18 @@
     },
     {
       "name": "ARTICLES_SETUP_LADDER_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
+      "name": "ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS",
+      "default": "",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
+      "name": "ARTICLES_SETUP_VISUAL_PREVIEW_REQUIRED",
       "default": "false",
       "owner": "platform",
       "expiry": "2027-02-28"
@@ -953,6 +1025,12 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "COMMUNITY_CHAT_NATIVE_BOOST_ADMISSIONS_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-05-31"
+    },
+    {
       "name": "COMMUNITY_CHAT_ONE_STEP_JOIN_ENABLED",
       "default": "false",
       "owner": "platform",
@@ -989,6 +1067,13 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "COMMUNITY_CHAT_TRAINING_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "permanent",
+      "reason": "Disables shared training access until the schema and programme content are available."
+    },
+    {
       "name": "COMMUNITY_CHAT_VOLUNTEER_ADVICE_REWARDS_ENABLED",
       "default": "false",
       "owner": "platform",
@@ -1007,12 +1092,6 @@
       "expiry": "2027-02-28"
     },
     {
-      "name": "COMMUNITY_CHAT_VOLUNTEER_BONUSES_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
       "name": "COMMUNITY_CHAT_VOLUNTEER_BOOST_REWARDS_ENABLED",
       "default": "false",
       "owner": "platform",
@@ -1023,6 +1102,18 @@
       "default": "true",
       "owner": "platform",
       "expiry": "2027-02-28"
+    },
+    {
+      "name": "COMMUNITY_CHAT_VOLUNTEER_GATES_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-05-31"
+    },
+    {
+      "name": "COMMUNITY_CHAT_VOLUNTEER_GATES_PREVIEW_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-05-31"
     },
     {
       "name": "COMMUNITY_CHAT_VOLUNTEER_INTRO_REWARDS_ENABLED",
@@ -1047,6 +1138,19 @@
       "default": "false",
       "owner": "platform",
       "expiry": "2027-02-28"
+    },
+    {
+      "name": "COMMUNITY_CHAT_VOLUNTEER_RELAY_PROGRESS_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-05-31"
+    },
+    {
+      "name": "COMMUNITY_CHAT_VOLUNTEER_TRAINING_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-05-31",
+      "reason": "Review after the Volunteer programme pilot."
     },
     {
       "name": "CONTENT_ANALYTICS_FIRST_PARTY_PROXY_ENABLED",
@@ -1159,6 +1263,13 @@
       "owner": "platform",
       "expiry": "permanent",
       "reason": "Operational setting (endpoint, credential, limit, timing or identity), not a rollout switch."
+    },
+    {
+      "name": "CONTENT_FACTORY_READ_ONLY",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "permanent",
+      "reason": "Selects saved-content access for a backend connected to a read-only Content Factory instance."
     },
     {
       "name": "CONTENT_FACTORY_PORTABLE_PREVIEW_REARM",
@@ -1552,6 +1663,12 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "MENTOR_INTRODUCTIONS_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
       "name": "MENTOR_INVITE_EMAIL_ENABLED",
       "default": "false",
       "owner": "platform",
@@ -1586,6 +1703,20 @@
       "default": "false",
       "owner": "platform",
       "expiry": "2027-02-28"
+    },
+    {
+      "name": "MLAI_ARCADE_SPONSOR_VERIFICATION_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "permanent",
+      "reason": "Separately pauses the sponsored prize eligibility rule during an Arcade incident."
+    },
+    {
+      "name": "MLAI_ARCADE_WELCOME_TRACKING_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "permanent",
+      "reason": "Preserves lifetime play accounting while sponsored prizes or welcome odds are paused."
     },
     {
       "name": "MLAI_MCP_AGENT_GRANT_EXTENSION_ENABLED",
@@ -1857,6 +1988,12 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "PULSE_RUN_NOTIFICATIONS_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
       "name": "RECONCILIATION_SCHEDULER_ENABLED",
       "default": "true",
       "owner": "platform",
@@ -1913,6 +2050,20 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "STARTUP_PORTFOLIO_REMINDERS_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "permanent",
+      "reason": "Operational kill switch for staff-confirmed Pulse email dispatch."
+    },
+    {
+      "name": "STARTUP_PORTFOLIO_SNAPSHOTS_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "permanent",
+      "reason": "Operational switch for recurring portfolio evidence snapshots."
+    },
+    {
       "name": "STARTUP_PROGRESS_ENABLED",
       "default": "0",
       "owner": "platform",
@@ -1930,6 +2081,20 @@
       "default": "false",
       "owner": "platform",
       "expiry": "2027-02-28"
+    },
+    {
+      "name": "STUDIO_SALES_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "permanent",
+      "reason": "Controls operator access to the Studio sales CRM."
+    },
+    {
+      "name": "STUDIO_SALES_SENDING_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "permanent",
+      "reason": "Controls outbound Studio sales email separately from CRM access."
     },
     {
       "name": "STUDIO_TREASURY_ENABLED",
@@ -1980,6 +2145,78 @@
       "default": "false",
       "owner": "platform",
       "expiry": "2027-02-28"
+    },
+    {
+      "name": "COMMUNITY_CHAT_BADGE_SLACK_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-05-31"
+    },
+    {
+      "name": "COMMUNITY_CHAT_BADGE_SLACK_AUTO_JOIN",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-05-31"
+    },
+    {
+      "name": "COMMUNITY_CHAT_BADGES_DAILY_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-05-31"
+    },
+    {
+      "name": "COMMUNITY_CHAT_BADGES_AUTO_GRANT_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-05-31"
+    },
+    {
+      "name": "COMMUNITY_CHAT_BADGES_APPROVAL_GRANTS_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-05-31"
+    },
+    {
+      "name": "COMMUNITY_CHAT_BADGES_AUTO_PLUS_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-05-31"
+    },
+    {
+      "name": "COMMUNITY_CHAT_BADGES_MEMBER_API_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-05-31"
+    },
+    {
+      "name": "COMMUNITY_CHAT_BADGE_REVEAL_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-05-31"
+    },
+    {
+      "name": "COMMUNITY_CHAT_BADGE_REVEAL_POINTS_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-05-31"
+    },
+    {
+      "name": "COMMUNITY_CHAT_BADGES_NOMINATIONS_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-05-31"
+    },
+    {
+      "name": "COMMUNITY_CHAT_BADGES_SLACK_DECISIONS_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-05-31"
+    },
+    {
+      "name": "COMMUNITY_CHAT_VOLUNTEER_ATTENDANCE_AUTO_SYNC_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-05-31"
     }
   ]
 }

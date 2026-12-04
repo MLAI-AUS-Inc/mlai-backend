@@ -41,6 +41,10 @@ class PointsAdmin(models.Model):
         ('tech', 'Tech'),
         ('ops', 'Ops'),
         ('sales', 'Sales'),
+        ('community', 'Community'),
+        ('partnerships', 'Partnerships'),
+        ('governance', 'Governance'),
+        ('finance', 'Finance'),
     )
 
     slack_user_id = models.CharField(max_length=50, unique=True, help_text="Slack User ID (e.g. U123ABC)")
@@ -66,6 +70,117 @@ class PointsAdmin(models.Model):
 
 # Keep Minter as an alias for backwards compatibility
 Minter = PointsAdmin
+
+
+class CommitteePortfolioMembership(models.Model):
+    """One committee member's membership of one portfolio (team).
+
+    A person may hold several. ``PointsAdmin.portfolio`` stays the primary
+    portfolio and must always be one of the active memberships, or null.
+    Memberships are ended, never deleted, so the history stays auditable.
+    """
+
+    points_admin = models.ForeignKey(PointsAdmin, on_delete=models.PROTECT, related_name='portfolio_memberships')
+    portfolio = models.CharField(max_length=50, choices=PointsAdmin.PORTFOLIO_CHOICES)
+    is_lead = models.BooleanField(default=False)
+    added_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='committee_portfolio_memberships_added',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    ended_at = models.DateTimeField(null=True, blank=True)
+    ended_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='committee_portfolio_memberships_ended',
+    )
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=('points_admin', 'portfolio'), condition=Q(ended_at__isnull=True),
+                name='roo_portfolio_active_once',
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.points_admin_id}:{self.portfolio}"
+
+
+class StaffNotificationSubscription(models.Model):
+    """A staff member's own choice for one notification: an opt-in or a mute.
+
+    A row exists only when someone opts in or mutes. Owner and portfolio
+    coverage are derived, never stored here.
+    """
+
+    NOTIFICATION_CHOICES = (('badge_digest', 'Daily badge report'),)
+    SOURCE_CHOICES = (('owner', 'Owner'), ('portfolio', 'Portfolio'), ('opt_in', 'Opted in'))
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='staff_notification_subscriptions',
+    )
+    notification = models.CharField(max_length=40, choices=NOTIFICATION_CHOICES)
+    enabled = models.BooleanField(default=False)
+    source = models.CharField(max_length=20, choices=SOURCE_CHOICES)
+    muted_at = models.DateTimeField(null=True, blank=True)
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='staff_notification_subscriptions_updated',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=('user', 'notification'), name='roo_staff_notification_once'),
+        ]
+
+
+class StaffDigestDelivery(models.Model):
+    """Send ledger for one staff Slack DM per recipient per day (idempotent by key).
+
+    ``idempotency_key`` is ``staff-digest:badges:{user_id}:{local_date}``.
+    Terminal states are sent, sending, unknown, suppressed, skipped and
+    failed_exhausted; an ``unknown`` send is never repeated.
+    """
+
+    NOTIFICATION_CHOICES = (
+        ('badge_digest', 'Daily badge report'),
+        ('badge_backfill_review', 'Badge backfill review'),
+    )
+    STATE_CHOICES = (
+        ('pending', 'Pending'),
+        ('preparing', 'Preparing'),
+        ('retry', 'Retry'),
+        ('sending', 'Sending'),
+        ('sent', 'Sent'),
+        ('unknown', 'Unknown'),
+        ('suppressed', 'Suppressed'),
+        ('skipped', 'Skipped'),
+        ('failed_exhausted', 'Failed after retries'),
+    )
+
+    recipient = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='staff_digest_deliveries',
+    )
+    notification = models.CharField(max_length=40, choices=NOTIFICATION_CHOICES)
+    local_date = models.DateField()
+    idempotency_key = models.CharField(max_length=128, unique=True)
+    payload_sha256 = models.CharField(max_length=64, blank=True)
+    state = models.CharField(max_length=20, choices=STATE_CHOICES, default='pending')
+    claim = models.UUIDField(null=True, blank=True)
+    attempt_count = models.PositiveIntegerField(default=0)
+    retry_at = models.DateTimeField(null=True, blank=True)
+    channel_id = models.CharField(max_length=32, blank=True)
+    message_ts = models.CharField(max_length=32, blank=True)
+    reason = models.CharField(max_length=64, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=('notification', 'local_date', 'state'), name='roo_staff_digest_due_idx'),
+        ]
 
 
 class PointsAccount(models.Model):

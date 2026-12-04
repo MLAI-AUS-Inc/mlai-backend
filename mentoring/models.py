@@ -18,6 +18,7 @@ from django.utils import timezone
 # changing a field default needs a migration. New mentors get the values below instead,
 # applied in the application flow and the admin add form.
 DEFAULT_PRICE_ROO = 40
+MENTOR_PRICE_OPTIONS = (10, 20, 30, 50, 80, 130)
 NEW_MENTOR_PRICE_ROO = 30
 NEW_MENTOR_SESSION_MINUTES = 30
 MIN_SESSION_MINUTES = 30
@@ -519,3 +520,7 @@ class MentorFeedbackOptOut(models.Model):
 
     def __str__(self):
         return f'Feedback email opt-out for user {self.user_id}'
+
+
+# Register the video lifecycle models under the owning app.
+from .introduction_models import MentorIntroCleanup, MentorIntroState, MentorIntroVersion  # noqa: F401, E402

@@ -338,7 +338,7 @@ def _serialize_attachment(attachment) -> dict:
     }
 
 
-def _serialize_draft(draft) -> dict:
+def _serialize_draft(draft, *, include_revision=True) -> dict:
     from startup_updates.revisions import revision_payload
     from startup_updates.update_identity import identity_payload
     audience_visibility = monthly_update_visibility(draft)
@@ -346,7 +346,7 @@ def _serialize_draft(draft) -> dict:
     return {
         "id": draft.id,
         **identity_payload(draft, draft.current_revision.structured_memo if draft.current_revision_id else None),
-        **(revision_payload(draft.current_revision) if draft.current_revision_id else {}),
+        **(revision_payload(draft.current_revision) if include_revision and draft.current_revision_id else {}),
         "organization_id": draft.organization_id,
         "month": draft.month.isoformat(),
         "status": draft.status,
@@ -532,15 +532,11 @@ def _get_email_draft_display_stage(current_step: Optional[str]) -> str:
     return EMAIL_DRAFT_DISPLAY_STAGES.get(step_key, "Preparing company context")
 
 
-def _count_completed_run_steps(run: ContentFactoryRun) -> Tuple[int, int]:
+def _count_completed_run_steps(run: ContentFactoryRun, step_statuses) -> Tuple[int, int]:
     ordered_steps = list(run.step_order or RUN_STEP_ORDER)
     if not ordered_steps:
         return 0, 0
 
-    step_statuses = {
-        step.step_key: step.status
-        for step in run.steps.all()
-    }
     completed_count = 0
     for step_key in ordered_steps:
         if step_statuses.get(step_key) in {
@@ -556,23 +552,36 @@ def _count_completed_run_steps(run: ContentFactoryRun) -> Tuple[int, int]:
 
 
 def _serialize_run_progress(run: ContentFactoryRun) -> dict:
-    completed_steps, total_steps = _count_completed_run_steps(run)
+    from startup_updates.execution import blocked_by_checkpoint_size
+    from startup_updates.stage_progress import stage_progress_marker
+
+    steps = {step.step_key: step for step in run.steps.all()}
+    completed_steps, total_steps = _count_completed_run_steps(run, {key: step.status for key, step in steps.items()})
+    current = steps.get(run.current_step)
+    marker = stage_progress_marker(current.artifacts) if current else None
+    token = _get_run_result_payload(run).get("_pulse_execution", {}).get("token")
+    stage_progress = {}
+    if marker and token and marker.get("execution") == str(token):
+        stage_progress = {"stage_progress": {key: marker.get(key) for key in ("completed", "total", "unit", "observed_at")}}
     target_month = get_startup_update_run_target_month(run)
+    size_stopped = blocked_by_checkpoint_size(run)
+    visible_status = ContentFactoryRunStatus.FAILED if size_stopped else run.status
     return {
+        **stage_progress,
         "run_id": run.run_id,
-        "status": run.status,
+        "status": visible_status,
         "current_step": run.current_step,
         "completed_steps": completed_steps,
         "total_steps": total_steps,
         "display_stage": _get_email_draft_display_stage(run.current_step),
         "last_heartbeat_at": _get_run_meta(run).get("last_heartbeat_at"),
-        "can_retry": run.status in {
+        "can_retry": run.resume_available if size_stopped else run.status in {
             ContentFactoryRunStatus.FAILED,
             ContentFactoryRunStatus.DENIED,
         },
         "terminal_state": (
-            run.status
-            if run.status in {
+            visible_status
+            if visible_status in {
                 ContentFactoryRunStatus.COMPLETED,
                 ContentFactoryRunStatus.FAILED,
                 ContentFactoryRunStatus.DENIED,
@@ -4115,6 +4124,8 @@ class StartupUpdateCurationResultsView(APIView):
         _update_run_step(run, step_key="candidate_curation")
         candidates = list(serializer.validated_data["candidates"])
         _save_run_result_candidates(run, candidates)
+        if request.headers.get("X-Pulse-Result-Response") == "ack":
+            return Response({"candidate_count": len(candidates)})
         return Response(
             {
                 "run": _serialize_run(run, request),
@@ -4189,13 +4200,13 @@ class StartupUpdateFounderReviewAutoApproveView(APIView):
                 counts["excluded"] += 1
             reviewed.append(item)
         _save_run_result_candidates(run, reviewed)
+        outcome = {f"{key}_count": value for key, value in counts.items()}
+        if request.headers.get("X-Pulse-Result-Response") == "ack":
+            return Response(outcome)
         return Response(
             {
                 "run": _serialize_run(run, request),
-                "approved_count": counts["approved"],
-                "maybe_count": counts["maybe"],
-                "background_count": counts["background"],
-                "excluded_count": counts["excluded"],
+                **outcome,
                 "candidates": reviewed,
             },
             status=status.HTTP_200_OK,
@@ -4287,7 +4298,7 @@ class StartupUpdateDraftResultsView(APIView):
     @transaction.atomic
     def get(self, request, run_id: str):
         try:
-            run, _organization, _binding, _google_connection, _profile = (
+            run, organization, _binding, _google_connection, _profile = (
                 _locked_pipeline_run_context(run_id, request=request)
             )
         except ConnectorOAuthError as exc:
@@ -4296,6 +4307,8 @@ class StartupUpdateDraftResultsView(APIView):
         if cancelled_response is not None:
             return cancelled_response
         require_month_source_contract(run.run_request or {})
+        if request.query_params.get("receipt_version") == "3":
+            return self._read_committed_receipts(request, run, organization)
         drafts = list(run.monthly_update_drafts.order_by("-month", "-updated_at"))
         payload = _serialize_draft_results_bundle(drafts)
         if payload is None:
@@ -4312,6 +4325,31 @@ class StartupUpdateDraftResultsView(APIView):
             status=status.HTTP_200_OK,
         )
 
+    def _read_committed_receipts(self, request, run, organization):
+        from rest_framework.fields import IntegerField
+        from startup_updates.execution import validate_execution
+        from startup_updates.revisions import saved_revision_reference, worker_revision_payload
+        from startup_updates.worker_receipts import committed_draft_revisions
+
+        validate_execution(run, request.headers.get("X-Pulse-Execution-Token"), required=True)
+        raw_revision_id = request.query_params.get("revision_id")
+        revision_id = (
+            IntegerField(min_value=1, max_value=2**63 - 1).run_validation(raw_revision_id)
+            if raw_revision_id is not None else None
+        )
+        pairs = committed_draft_revisions(run, organization, revision_id=revision_id)
+        if revision_id is None:
+            return Response({"drafts": [saved_revision_reference(revision) for _, revision in pairs]})
+
+        [(draft, revision)] = pairs
+        require_month_source_contract(run.run_request or {}, snapshot=revision.snapshot)
+        return Response({"drafts": [{
+            **_serialize_draft(draft, include_revision=False),
+            "structured_memo": revision.structured_memo,
+            "rendered_markdown": revision.rendered_markdown,
+            **worker_revision_payload(revision, version=2),
+        }]})
+
     @transaction.atomic
     def post(self, request, run_id: str):
         try:
@@ -4327,13 +4365,26 @@ class StartupUpdateDraftResultsView(APIView):
         serializer = DraftResultsSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         from rest_framework.exceptions import ValidationError
+        from startup_updates.revisions import RevisionConflict
         months = [item["month"].isoformat() for item in serializer.validated_data["drafts"]]
         if not months or len(set(months)) != len(months) or set(months) != set((run.run_request or {}).get("draft_months", [])):
             raise ValidationError({"drafts": "Provide exactly one draft for every requested reporting period."})
         receipt_version = request.headers.get("X-Pulse-Receipt-Version", "1")
-        if receipt_version not in {"1", "2"}:
+        if receipt_version not in {"1", "2", "3"}:
             raise ValidationError({"receiptVersion": "Unsupported worker receipt version."})
-        _update_run_step(run, step_key="draft_generation")
+        if receipt_version == "3":
+            from startup_updates.execution import validate_execution
+
+            validate_execution(run, request.headers.get("X-Pulse-Execution-Token"), required=True)
+            if run.status not in {ContentFactoryRunStatus.QUEUED, ContentFactoryRunStatus.RUNNING}:
+                raise RevisionConflict("This run is no longer accepting draft results.")
+            review_write = any(
+                item.get("revision_id") or item.get("repair_revision_id") for item in serializer.validated_data["drafts"]
+            )
+            if review_write and run.current_step != "groundedness_review":
+                raise RevisionConflict("Acknowledge the saved draft before submitting its review.")
+        if receipt_version != "3" or run.current_step != "groundedness_review":
+            _update_run_step(run, step_key="draft_generation")
 
         replace_existing = bool((run.run_request or {}).get("force_regenerate"))
         backups = get_startup_update_run_cancel_backups(run)
@@ -4345,7 +4396,7 @@ class StartupUpdateDraftResultsView(APIView):
                 existing_draft = run_update(run, item["month"])
                 if existing_draft is not None:
                     backups_changed = _backup_draft_if_needed(run, existing_draft, backups) or backups_changed
-                from startup_updates.revisions import save_revision, RevisionConflict
+                from startup_updates.revisions import save_revision
                 from startup_updates.models import MonthlyEvidenceSnapshot, MonthlyUpdateRevision
                 pin = (run.run_request or {}).get("evidence_snapshots", {}).get(item["month"].isoformat())
                 if not pin or pin["snapshot_id"] != item["snapshot_id"]:
@@ -4359,6 +4410,11 @@ class StartupUpdateDraftResultsView(APIView):
                     revision = draft.current_revision
                     if not revision or revision.pk != item["revision_id"] or revision.content_hash != item.get("revision_hash") or revision.snapshot_id != snapshot.pk or revision.audience != item["audience"]:
                         raise RevisionConflict()
+                    if receipt_version == "3" and (
+                        (run.run_request or {}).get("saved_revisions", {}).get(item["month"].isoformat(), {}).get("revision_id") != revision.pk
+                        or draft.run_id != run.pk
+                    ):
+                        raise RevisionConflict("Review must match the revision committed by this run.")
                     validation = {"groundedness_status": item["groundedness_status"], "notes": item.get("groundedness_notes", ""), "run_id": run.run_id}
                     # Validation metadata can be attached; the reviewed content stays immutable.
                     MonthlyUpdateRevision.objects.filter(pk=revision.pk).update(validation=validation)
@@ -4398,6 +4454,7 @@ class StartupUpdateDraftResultsView(APIView):
                     elif prior:
                         if draft.current_revision_id != prior["revision_id"] or prior["input_hash"] != content_hash(memo):
                             raise RevisionConflict()
+                        revision = draft.current_revision
                     else:
                         requested_audience = (run.run_request or {}).get("audience_visibility", ["just_me"])
                         audience = "public" if requested_audience == ["public"] else "community" if requested_audience == ["community"] else "private"
@@ -4411,11 +4468,15 @@ class StartupUpdateDraftResultsView(APIView):
                     draft.run = run
                     draft.model_name = item.get("model_name", "")
                     draft.save(update_fields=["run", "model_name", "updated_at"])
-                draft.refresh_from_db()
-                from startup_updates.revisions import worker_revision_payload
-                value = _serialize_draft(draft)
-                value.update(worker_revision_payload(draft.current_revision, version=int(receipt_version)))
-                saved.append(value)
+                if receipt_version == "3":
+                    from startup_updates.revisions import saved_revision_reference
+                    saved.append(saved_revision_reference(revision))
+                else:
+                    draft.refresh_from_db()
+                    from startup_updates.revisions import worker_revision_payload
+                    value = _serialize_draft(draft)
+                    value.update(worker_revision_payload(draft.current_revision, version=int(receipt_version)))
+                    saved.append(value)
 
             if backups_changed:
                 set_startup_update_run_cancel_backups(run, backups)
@@ -4434,6 +4495,9 @@ class StartupUpdateDraftResultsView(APIView):
                 },
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
+
+        if receipt_version == "3":
+            return Response({"drafts": saved})
 
         return Response(
             {
@@ -4457,6 +4521,21 @@ class StartupUpdateDraftListView(APIView):
             )
 
         organization = get_object_or_404(Organization, domain=domain)
+        if "dispatch_month" in request.query_params:
+            from startup_updates.ops_recovery import recoverable_runs
+
+            raw_month = request.query_params["dispatch_month"]
+            try:
+                month = date.fromisoformat(raw_month)
+                if month.day != 1 or month.isoformat() != raw_month:
+                    raise ValueError
+            except ValueError:
+                return Response({"detail": "dispatch_month must be YYYY-MM-01."}, status=400)
+            return Response({
+                "domain": organization.domain,
+                "has_draft": organization.monthly_update_drafts.filter(month=month).exists(),
+                "has_open_run": recoverable_runs().filter(domain=organization.domain).exists(),
+            })
         drafts = organization.monthly_update_drafts.order_by("-month", "-updated_at")
         return Response(
             {
@@ -4511,12 +4590,70 @@ class StartupUpdateOpenRunsView(APIView):
             after = max(0, int(request.query_params.get("after_id", 0)))
         except (TypeError, ValueError):
             return Response({"detail": "Invalid recovery cursor."}, status=400)
-        rows = list(ContentFactoryRun.objects.filter(workflow=STARTUP_UPDATE_WORKFLOW, id__gt=after)
-            .filter(Q(status__in=list(OPEN_RUN_STATUSES)) | Q(status="failed", resume_available=True))
-            .order_by("id")[:limit+1])
+        # Held runs wait behind another month and are released by the backend,
+        # never by Valley's recovery. The marker is removed on release.
+        rows = (ContentFactoryRun.objects.filter(workflow=STARTUP_UPDATE_WORKFLOW, id__gt=after)
+                .exclude(run_request__has_key="pulse_queue").order_by("id"))
+        if request.query_params.get("view") == "heartbeat":
+            return self._heartbeat_page(rows, min(limit, 50))
+
+        if request.query_params.get("view") == "dead_letters":
+            from startup_updates.ops_recovery import dead_letter_page, recoverable_runs
+
+            return Response(dead_letter_page(recoverable_runs().filter(id__gt=after).order_by("id"), min(limit, 50)))
+
+        rows = list(rows.filter(
+            Q(status__in=list(OPEN_RUN_STATUSES)) | Q(status="failed", resume_available=True),
+        )[:limit + 1])
         runs = rows[:limit]
         return Response({"count": len(runs), "runs": [_serialize_open_run(run) for run in runs],
-            "next_cursor": runs[-1].pk if len(rows)>limit else None})
+            "next_cursor": runs[-1].pk if len(rows) > limit else None})
+
+    @staticmethod
+    def _heartbeat_page(rows, limit):
+        from django.db.models.fields.json import KeyTextTransform, KeyTransform
+        from django.db.models.functions import Substr
+
+        # Extract just the recovery deadlines in SQL. A stale-run scan should
+        # never deserialize or return the entire evidence-bearing result.
+        rows = list(rows.filter(status__in=["running", "queued"]).values(
+            "id", "run_id", "workflow", "status", "current_step", "updated_at",
+            heartbeat_at=Substr(KeyTextTransform("last_heartbeat_at", KeyTransform("_valley_meta", "result")), 1, 64),
+            retry_at=Substr(KeyTextTransform("preflight_retry_at", "result"), 1, 64),
+        )[:limit + 1])
+        runs = []
+        for row in rows[:limit]:
+            run = {key: row[key] for key in ("run_id", "workflow", "status", "current_step", "updated_at")}
+            run["result"] = {
+                "_valley_meta": {"last_heartbeat_at": row["heartbeat_at"]},
+                "preflight_retry_at": row["retry_at"],
+            }
+            runs.append(run)
+        return Response({
+            "count": len(runs),
+            "runs": runs,
+            "next_cursor": rows[limit - 1]["id"] if len(rows) > limit else None,
+        })
+
+
+class StartupUpdateDeadLetterRecoveryView(APIView):
+    authentication_classes = []
+    permission_classes = [HasRooApiKey]
+
+    @transaction.atomic
+    def post(self, request, run_id):
+        from startup_updates.ops_recovery import admit_dead_letter
+
+        if isinstance(request.data, dict) and set(request.data) == {"delivery_token"}:
+            token = request.data["delivery_token"]
+            if not isinstance(token, str) or len(token) != 32 or any(c not in "0123456789abcdef" for c in token):
+                return Response({"detail": "Invalid delivery token."}, status=400)
+            return Response(admit_dead_letter(run_id, None, _get_org_and_binding_for_run, delivered=token))
+
+        limit = request.data.get("max_replays") if isinstance(request.data, dict) else None
+        if type(limit) is not int or not 1 <= limit <= 2**31 - 1:
+            return Response({"detail": "A positive max_replays integer is required."}, status=400)
+        return Response(admit_dead_letter(run_id, limit, _get_org_and_binding_for_run))
 
 
 class MonthlyDispatchTargetsView(APIView):
@@ -4941,7 +5078,18 @@ class StartupUpdateExecutionView(APIView):
     @transaction.atomic
     def post(self, request, run_id):
         from startup_updates.execution import claim_execution
+        from startup_updates.revisions import DRAFT_RECEIPT_VERSION
+        from startup_updates.stage_progress import STAGE_PROGRESS_PROTOCOL
+        from startup_updates.worker_progress import HEARTBEAT_PROTOCOL, PROGRESS_PROTOCOL
+
         run = get_object_or_404(ContentFactoryRun.objects.select_for_update(), run_id=run_id, workflow=STARTUP_UPDATE_WORKFLOW)
         organization, binding, _google, _profile = _get_org_and_binding_for_run(run)
         result = claim_execution(run, owner=request.data.get("owner"), resume=request.data.get("resume") is True)
-        return Response(result)
+        return Response({
+            **result,
+            "draft_receipt_version": DRAFT_RECEIPT_VERSION,
+            "progress_protocol": PROGRESS_PROTOCOL,
+            "stage_progress_protocol": STAGE_PROGRESS_PROTOCOL,
+            "heartbeat_protocol": HEARTBEAT_PROTOCOL,
+            "max_checkpoint_bytes": settings.DATA_UPLOAD_MAX_MEMORY_SIZE,
+        })

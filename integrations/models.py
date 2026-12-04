@@ -79,6 +79,28 @@ class CommunityBridgeIdentityVerificationMethod(models.TextChoices):
     ACCOUNT_CHALLENGE = "account_challenge", "Account and key challenge"
 
 
+class BadgeConnectionInterval(models.Model):
+    """One uninterrupted connection to an external source used by badge rules."""
+
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    source = models.CharField(max_length=16)
+    source_id = models.BigIntegerField()
+    provider = models.CharField(max_length=32)
+    started_at = models.DateTimeField()
+    ended_at = models.DateTimeField(null=True)
+    observed_start = models.BooleanField(default=False)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("source", "source_id"), condition=models.Q(ended_at__isnull=True),
+                                    name="badge_conn_open_once"),
+        ]
+        indexes = [
+            models.Index(fields=("started_at", "id"), name="badge_conn_page"),
+            models.Index(fields=("user", "provider", "started_at"), name="badge_conn_member"),
+        ]
+
+
 class SlackDmMirrorGrantStatus(models.TextChoices):
     ACTIVE = "active", "Active"
     PAUSED = "paused", "Paused"

@@ -445,7 +445,7 @@ def ask_blocks(row):
             'text': f"{hello}How was your session with *{_escape(info['mentor_name'])}*?"}},
         _context_block(detail),
         {'type': 'actions', 'block_id': 'mentor_feedback_faces', 'elements': buttons},
-        _context_block(f'Only the MLAI team sees your answer · <{no_show}|Session didn’t happen?>'),
+        _context_block(f'Only MLAI staff see individual answers. The mentor directory shows an average after three founders rate completed sessions · <{no_show}|Session didn’t happen?>'),
     ]
     return text, blocks
 
