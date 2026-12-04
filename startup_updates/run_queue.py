@@ -109,26 +109,31 @@ def promote_next_held_run(organization):
     release two runs: the held row is locked and the open-run check is
     repeated under that lock.
     """
+    from types import SimpleNamespace
+    from startup_updates.run_projection import RunJSONProjection
     from startup_updates.services import OPEN_RUN_STATUSES
 
     if organization is None:
         return None
     with transaction.atomic():
-        candidates = (ContentFactoryRun.objects.select_for_update(skip_locked=True)
-                      .filter(workflow=STARTUP_UPDATE_WORKFLOW, domain=organization.domain,
-                              status=ContentFactoryRunStatus.QUEUED, run_request__has_key=HOLD_KEY)
-                      .order_by("created_at", "id"))
-        candidate = next((run for run in candidates if is_held(run)), None)
+        scope = ContentFactoryRun.objects.filter(workflow=STARTUP_UPDATE_WORKFLOW, domain=organization.domain)
+        # Concurrent promoters wait for the same oldest row. Skipping its
+        # lock would let a second promoter release a different month.
+        candidate = scope.select_for_update().filter(
+            status=ContentFactoryRunStatus.QUEUED, run_request__pulse_queue__held=True,
+        ).defer("result").order_by("created_at", "id").first()
         if candidate is None:
             return None
-        # A stopped run that Valley will retry by itself still holds the slot.
-        busy = [run for run in ContentFactoryRun.objects.filter(
-            workflow=STARTUP_UPDATE_WORKFLOW, domain=organization.domain,
-            status__in=[*OPEN_RUN_STATUSES, ContentFactoryRunStatus.FAILED],
-        ).exclude(pk=candidate.pk) if not is_held(run)
-            and (run.status != ContentFactoryRunStatus.FAILED or automatic_retry(run) is not None)]
-        if busy:
+        busy = scope.exclude(run_request__has_key=HOLD_KEY)
+        if busy.filter(status__in=OPEN_RUN_STATUSES).exists():
             return None
+        # A stopped run with a scheduled retry holds the slot. Read only its
+        # retry metadata even when previous failed drafts had large evidence.
+        metadata = RunJSONProjection("result", {"_valley_meta": ("_valley_meta",)})
+        failed = busy.filter(status=ContentFactoryRunStatus.FAILED, resume_available=True)
+        for run in metadata.annotate(failed.only("status", "resume_available")).iterator(chunk_size=32):
+            if automatic_retry(SimpleNamespace(status=run.status, resume_available=True, result=metadata.read(run))):
+                return None
         request = dict(candidate.run_request or {})
         request.pop(HOLD_KEY, None)
         candidate.run_request = request
@@ -227,7 +232,9 @@ def liveness_payload(run, *, now=None) -> dict:
 
 def needs_redispatch(run, *, now=None) -> bool:
     """A stalled run, or a waiting run whose dispatch failed or was never picked up."""
-    if run is None or is_held(run):
+    from content_factory.run_ownership import OWNER_RESULT_KEY
+
+    if run is None or is_held(run) or OWNER_RESULT_KEY in (run.result or {}):
         return False
     now = now or timezone.now()
     if is_stalled(run, now=now):

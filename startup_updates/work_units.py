@@ -30,6 +30,7 @@ _AUTHORITY_FIELDS = (
     "organization_id", "binding_id", "input_sources", "google_connection_id",
     "source_connection_pins", "source_preflight_version", "source_preflight_complete",
     "data_deleted",
+    "pulse_queue",
 )
 _MONTH_SCOPE_FIELDS = ("target_month", "current_month", "draft_months", "narrative_period",
                        "reporting_timezone", "backfill_window_end", "source_period_contract", "evidence_snapshots", "saved_revisions", "update_id")
@@ -37,6 +38,8 @@ _MONTH_SCOPE_FIELDS = ("target_month", "current_month", "draft_months", "narrati
 
 
 def projected_run_authority(model_or_queryset, *, monthly=False, **lookup):
+    from startup_updates.run_queue import is_held
+
     queryset = ContentFactoryRun.objects if model_or_queryset is ContentFactoryRun else model_or_queryset
     selected = _AUTHORITY_FIELDS + (_MONTH_SCOPE_FIELDS if monthly else ())
     fields = {f"authority_{key}": KeyTransform(key, "run_request") for key in selected}
@@ -58,7 +61,7 @@ def projected_run_authority(model_or_queryset, *, monthly=False, **lookup):
     if run.has_slack_pin:
         run.run_request["external_context"] = {"slack": {SLACK_RUN_AUTHORITY_KEY: run.slack_pin}}
     run.result = {"_pulse_execution": {"token": run.work_token}}
-    if run.backend_owned or run.run_request.get("data_deleted") or run.status not in {"running", "queued"}:
+    if run.backend_owned or is_held(run) or run.run_request.get("data_deleted") or run.status not in {"running", "queued"}:
         raise RevisionConflict("This run is no longer accepting worker requests.")
     if run.organization_id is None or str(run.run_request.get("organization_id") or run.organization_id) != str(run.organization_id):
         raise RevisionConflict("The run's startup does not match its source authority.")

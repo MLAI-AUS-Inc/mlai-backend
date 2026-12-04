@@ -7679,8 +7679,8 @@
     {
       "path": "startup_updates/worker_progress.py",
       "function": "apply_pulse_progress",
-      "function_sha256": "aad2b3e03ddf9e08b7f1e7a9987b48b47e6eab6eb929114e3e21a43523a17543",
-      "reason": "The heartbeat and progress receivers require an active Valley execution, reject backend ownership and validate the current token. Draft handoff additionally requires source authority and the exact locked revision. Heartbeat updates the liveness marker without affecting progress or the checkpoint timestamp.",
+      "function_sha256": "b8f67cc114ecea268bf948c12f638590d1ba85a2f1b96366bf21e83307fccb97",
+      "reason": "The progress gate routes heartbeat through an owner-, hold- and token-fenced update. Draft handoff requires connector authority and the exact saved revision. Checkpoint rejection preserves bounded replay semantics.",
       "test_refs": [
         "content_factory/tests_pulse_sync.py",
         "startup_updates/tests_pulse_run_queue_unit.py"
@@ -7698,8 +7698,8 @@
     {
       "path": "startup_updates/stage_progress.py",
       "function": "save_stage_progress",
-      "function_sha256": "50cdc3c98fd04a570bb5cf91fbf81522099c4f688a5f9334720f428383b669c3",
-      "reason": "A locked Pulse-only row, backend-owner exclusion, current execution token and current step fence the bounded observation. Stale or conflicting sequences cannot change the accepted step counter.",
+      "function_sha256": "8788f2303acca07714193ef1a3afcc6e56e17255e0a71bed966fce16ce367742",
+      "reason": "The locked run enforces Pulse scope, an active unheld Valley run, current token and current step. Stale or conflicting sequences cannot update the counter.",
       "test_refs": [
         "content_factory/tests_pulse_sync.py"
       ]
@@ -7716,8 +7716,8 @@
     {
       "path": "startup_updates/execution.py",
       "function": "validate_execution",
-      "function_sha256": "fca08ab085447f8a540ead7d83afa69292a88f10c22781205c847258191960ea",
-      "reason": "Check retained ownership before comparing a worker token. Legacy tokenless requests are accepted only on runs without a claimed token and only when the caller allows them.",
+      "function_sha256": "d336de8097f8c98149fe6d27768e0972180fb348595499ee69a301d597afbb22",
+      "reason": "Reject backend-owned or held work before comparing the incoming worker token. Tokenless legacy calls require an unclaimed run and explicit allowance by the caller.",
       "test_refs": [
         "startup_updates/tests_curation_upload.py",
         "startup_updates/tests_work_units.py"
@@ -7726,8 +7726,8 @@
     {
       "path": "startup_updates/execution.py",
       "function": "claim_execution",
-      "function_sha256": "2dfc2b85f6f3a1d9f057c6e03ac6ea7fb2340670bc60c791a210fc5acaf031eb",
-      "reason": "The caller holds the Pulse run lock. A retained backend owner cannot be reclaimed or resumed by Valley; terminal status, founder revision and retry eligibility remain independently fenced.",
+      "function_sha256": "e6c5a8720755383cd77b13a1bc08654cd6267c490ad5d10644f48780af1f8d2e",
+      "reason": "The caller locks the Pulse run. Pending month holds, retained ownership, terminal status and pinned draft revision checks prevent invalid worker claims or resumes.",
       "test_refs": [
         "startup_updates/tests_curation_upload.py",
         "startup_updates/tests_work_units.py",
@@ -7759,8 +7759,8 @@
     {
       "path": "startup_updates/work_units.py",
       "function": "projected_run_authority",
-      "function_sha256": "b7767ebae8c47f051b0a18682e140f4e8bbbb015e81f428c5f978fb9bc5776f1",
-      "reason": "Projected requests check ownership-marker presence, active status and tenant identity while preserving the worker token and selected connector pins. A projection alone authorizes no lifecycle transition.",
+      "function_sha256": "b7b3a1c4d82829ed23fbc8096a548fdaa58e671deb6de3e5128a37f8ccfad53b",
+      "reason": "The database projects active status, tenant, hold, backend owner, worker token and connector pins without transferring the worker state. Held or backend-owned runs cannot read or write checkpoints.",
       "test_refs": [
         "startup_updates/tests_work_units.py",
         "startup_updates/tests_curation_upload.py"
@@ -7807,8 +7807,8 @@
     {
       "path": "startup_updates/snapshot_queue.py",
       "function": "_authorized_job_run",
-      "function_sha256": "cac7cbabcbb2ac8670862706cdb2b33308d7ab8847782475dfbd9fafc1afaa78",
-      "reason": "The separate capture worker binds the job to its run and startup, rechecks the selected sources, and rejects a retained backend owner, terminal/deleted run or already pinned capture.",
+      "function_sha256": "ef17b7f307b640e1d84648358bc9d940ff191445e73ae0ffb45aa926d8c44ea0",
+      "reason": "Capture matches the run and startup, rechecks selected source authority, and rejects held, deleted, backend-owned or resolved work before freezing evidence.",
       "test_refs": [
         "startup_updates/tests_snapshot_queue.py"
       ]
@@ -7827,6 +7827,15 @@
       "function": "_require_progress_ownership",
       "function_sha256": "55af70bef75d34f1d73d6143bbef925af0f2e10f4d98b86f4a810debb281ca4e",
       "reason": "The existing progress conflict applies whenever the durable marker is present, independently of a worker token, current admission flags, or a prior checkpoint failure.",
+      "test_refs": [
+        "content_factory/tests_pulse_sync.py"
+      ]
+    },
+    {
+      "path": "startup_updates/worker_progress.py",
+      "function": "record_heartbeat",
+      "function_sha256": "ec79deb57d6ccff812f62962a83259aedefaa146c19ab77d519bf7568ac4ae9a",
+      "reason": "The locked Pulse row checks ownership, month hold, active status and exact execution token. PostgreSQL updates only the heartbeat path and preserves evidence, progress and the checkpoint timestamp.",
       "test_refs": [
         "content_factory/tests_pulse_sync.py"
       ]

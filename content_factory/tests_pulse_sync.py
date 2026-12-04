@@ -187,6 +187,30 @@ class PulseDraftHandoffTests(TestCase):
         self.progress_url = f"/api/content-factory/runs/{self.run.run_id}/"
         self.token = self.claim()
 
+    def test_heartbeat_only_touches_liveness_and_rejects_held_or_journal_owned_runs(self):
+        from content_factory.run_ownership import OWNER_RESULT_KEY
+
+        self.run.refresh_from_db()
+        self.run.result["source_evidence"] = {"fixture": "original evidence"}
+        self.run.save(update_fields=["result"])
+        updated_at = self.run.updated_at
+        headers = self.token
+        response = self.api.patch(self.progress_url, {"transition": "heartbeat"}, format="json", **headers)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.run.refresh_from_db()
+        self.assertEqual(self.run.updated_at, updated_at)
+        self.assertEqual(self.run.result["source_evidence"], {"fixture": "original evidence"})
+        self.assertEqual(self.run.result["_valley_meta"]["last_heartbeat_at"], response.data["last_heartbeat_at"])
+        self.run.run_request["pulse_queue"] = {"held": True, "behind": "another-month"}
+        self.run.save(update_fields=["run_request"])
+        held = self.api.patch(self.progress_url, {"transition": "heartbeat"}, format="json", **headers)
+        self.assertEqual(held.status_code, 409, held.data)
+        self.run.run_request.pop("pulse_queue")
+        self.run.result[OWNER_RESULT_KEY] = {"owner": "backend"}
+        self.run.save(update_fields=["run_request", "result"])
+        owned = self.api.patch(self.progress_url, {"transition": "heartbeat"}, format="json", **headers)
+        self.assertEqual(owned.status_code, 409, owned.data)
+
     def claim(self):
         response = self.api.post(self.claim_url, {"owner": "synthetic-worker"}, format="json")
         self.assertEqual(response.status_code, 200, response.data)

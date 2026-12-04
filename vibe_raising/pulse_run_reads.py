@@ -27,13 +27,26 @@ _RESULT = RunJSONProjection("result", {
 })
 
 
+_FIELDS = ("run_id", "workflow", "domain", "organization_id", "status", "current_step", "step_order",
+           "resume_available", "error", "created_at", "updated_at")
+
+
+def _status_rows(queryset):
+    return _RESULT.annotate(_REQUEST.annotate(queryset.only(*_FIELDS)))
+
+
 def read_run_status(queryset):
     """Return a display object so projected JSON can never overwrite a worker's checkpoint."""
-    fields = ("run_id", "workflow", "domain", "organization_id", "status", "current_step", "step_order",
-              "resume_available", "error", "created_at", "updated_at")
-    row = _RESULT.annotate(_REQUEST.annotate(queryset.only(*fields))).first()
-    if row is None:
-        return None
+    row = _status_rows(queryset).first()
+    return _status(row) if row is not None else None
+
+
+def read_run_statuses(queryset, *, limit):
+    """Project a bounded history without sending each run's sources to the app."""
+    return [_status(row) for row in _status_rows(queryset)[:limit]]
+
+
+def _status(row):
     request = _REQUEST.read(row)
     request["external_context"] = {
         source: {"warnings": warnings} for source in _SOURCES if (warnings := request.pop(f"warnings_{source}", None))
@@ -45,7 +58,7 @@ def read_run_status(queryset):
     result["failure"] = {"code": result.pop("failure_code", None)}
     result["event_source_progress"] = {"bank_feed": {"skipped_rows": result.pop("skipped_rows", None)}}
     return SimpleNamespace(
-        **{field: getattr(row, field) for field in fields},
+        **{field: getattr(row, field) for field in _FIELDS},
         pk=row.pk, run_request=request, result=result, steps=row.steps, monthly_update_drafts=row.monthly_update_drafts,
         organization=SimpleNamespace(pk=row.organization_id, domain=row.domain) if row.organization_id else None,
     )

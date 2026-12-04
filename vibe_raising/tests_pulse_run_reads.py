@@ -1,7 +1,13 @@
 """A Pulse status poll may read run metadata, even when its evidence is large."""
-from datetime import date
+from datetime import date, timedelta
 
-from django.test import TestCase
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+from unittest import skipUnless
+from unittest.mock import patch
+
+from django.db import close_old_connections, connection
+from django.test import TestCase, TransactionTestCase
 
 from organizations.models import Organization
 from startup_updates import services
@@ -41,12 +47,35 @@ class PulseRunReadTests(TestCase):
         self.assertEqual(projected.run_request["external_context"], {"slack": {"warnings": ["partial"]}})
         with self.assertNumQueries(1):
             summary = _serialize_run_summary(projected)
-            progress = _serialize_run_progress(projected, summary["stepStates"])
+            progress = _serialize_run_progress(projected, step_states=summary["stepStates"])
             warnings = _top_level_source_warnings(projected)
         self.assertEqual(summary["status"], "failed")
         self.assertEqual(summary, _serialize_run_summary(run))
-        self.assertEqual(progress, _serialize_run_progress(run, summary["stepStates"]))
+        self.assertEqual(progress, _serialize_run_progress(run, step_states=summary["stepStates"]))
         self.assertEqual(warnings, _top_level_source_warnings(run))
+
+    def test_month_list_projects_held_queue_state_and_does_not_redispatch(self):
+        from django.utils import timezone
+        from community_chat.startups.runs import _light_runs, run_summary
+        from startup_updates.run_queue import hold_payload, self_heal
+        from unittest.mock import Mock
+
+        self.create("active", {"target_month": "2026-11-01"}, {}, "running")
+        self.create("held", {
+            "target_month": "2026-10-01",
+            "pulse_queue": hold_payload("active"),
+            "manual_summary": "private text " * 10000,
+        }, {}, "queued")
+        projected, _ = _light_runs(self.org, timezone.now() - timedelta(days=1))
+        self.assertNotIn("manual_summary", projected.run_request)
+        summary = run_summary(projected, None)
+        self.assertEqual(summary["phase"], "queued")
+        self.assertEqual(summary["queuePosition"], 1)
+        self.assertEqual(summary["targetMonth"], "2026-10-01")
+        load_run = Mock()
+        self.assertFalse(self_heal(projected, load_run=load_run))
+        load_run.assert_not_called()
+        self.assertIsNone(services.get_open_startup_update_run(organization=self.org, target_month=date(2026, 10, 1)))
 
     def test_history_prefers_exact_pin_then_legacy_and_preserves_month_and_review(self):
         base = {"target_month": "2026-11-01", "input_sources": ["gmail"]}
@@ -64,3 +93,38 @@ class PulseRunReadTests(TestCase):
         self.assertEqual(review.status, "completed")
         self.assertEqual(services.get_open_startup_update_run(organization=self.org, google_connection_id=99).pk, legacy.pk)
         self.assertEqual(services.get_latest_startup_update_run(organization=self.org, google_connection_id=99).pk, review.pk)
+
+
+
+@skipUnless(connection.vendor == "postgresql", "Concurrent promotion requires PostgreSQL row locks")
+class PulseRunPromotionTests(TransactionTestCase):
+    def test_concurrent_promoters_release_only_the_oldest_held_month(self):
+        from startup_updates.run_queue import HOLD_KEY, hold_payload, promote_next_held_run
+
+        organization = Organization.objects.create(domain="pulse-queue.example", name="Pulse queue")
+        held = [
+            ContentFactoryRun.objects.create(
+                organization=organization, workflow=services.STARTUP_UPDATE_WORKFLOW, domain=organization.domain,
+                run_id=name, status="queued", run_request={HOLD_KEY: hold_payload("previous")},
+            )
+            for name in ("earlier-month", "later-month")
+        ]
+        start = Barrier(2)
+
+        def promote():
+            close_old_connections()
+            try:
+                start.wait(5)
+                result = promote_next_held_run(organization)
+                return result.pk if result else None
+            finally:
+                connection.close()
+
+        with patch("startup_updates.run_queue._dispatch") as dispatch, ThreadPoolExecutor(2) as pool:
+            outcomes = list(pool.map(lambda _: promote(), held))
+        self.assertCountEqual(outcomes, [held[0].pk, None])
+        dispatch.assert_called_once_with(held[0])
+        held[0].refresh_from_db()
+        held[1].refresh_from_db()
+        self.assertNotIn(HOLD_KEY, held[0].run_request)
+        self.assertIn(HOLD_KEY, held[1].run_request)

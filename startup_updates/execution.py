@@ -26,7 +26,11 @@ def require_worker_ownership(run):
 
 def validate_execution(run, token, *, required=False):
     """Reject expired workers, including legacy writes once a run is fenced."""
+    from startup_updates.run_queue import is_held
+
     require_worker_ownership(run)
+    if is_held(run):
+        raise RevisionConflict("This draft is waiting for another month to finish.")
     current = (run.result or {}).get("_pulse_execution", {}).get("token")
     if required and current is None:
         raise RevisionConflict("Claim worker execution before using this Pulse endpoint.")

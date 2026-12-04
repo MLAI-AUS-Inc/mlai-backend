@@ -4630,6 +4630,8 @@ class StartupUpdateOpenRunsView(APIView):
             limit = 100
 
         from django.db.models import Q
+        from content_factory.run_ownership import OWNER_RESULT_KEY
+        from startup_updates.run_queue import HOLD_KEY
         try:
             after = max(0, int(request.query_params.get("after_id", 0)))
         except (TypeError, ValueError):
@@ -4637,7 +4639,8 @@ class StartupUpdateOpenRunsView(APIView):
         # Held runs wait behind another month and are released by the backend,
         # never by Valley's recovery. The marker is removed on release.
         rows = (ContentFactoryRun.objects.filter(workflow=STARTUP_UPDATE_WORKFLOW, id__gt=after)
-                .exclude(run_request__has_key="pulse_queue").order_by("id"))
+                .exclude(run_request__has_key=HOLD_KEY)
+                .exclude(result__has_key=OWNER_RESULT_KEY).order_by("id"))
         if request.query_params.get("view") == "heartbeat":
             return self._heartbeat_page(rows, min(limit, 50))
 

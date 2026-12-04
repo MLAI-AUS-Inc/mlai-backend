@@ -1883,12 +1883,14 @@ def _founder_can_resume(run, user) -> bool:
     return UserStartupBinding.objects.filter(pk=binding_id, user=user, organization_id=run.organization_id).exists()
 
 
-def _serialize_run_progress(run, step_states, user=None):
+def _serialize_run_progress(run, user=None, *, step_states=None):
     if not run:
         return None
     from startup_updates.execution import blocked_by_checkpoint_size
     from startup_updates.run_queue import acknowledged, liveness_payload, needs_redispatch
 
+    if step_states is None:
+        step_states = {key: {"status": status} for key, status in run.steps.values_list("step_key", "status")}
     completed_steps, total_steps = _count_completed_run_steps(run, step_states)
     meta = _get_run_meta(run)
     target_month = get_startup_update_run_target_month(run)
@@ -2188,7 +2190,7 @@ def _build_email_draft_payload(
         # checkpoint state only if the poll is going to redispatch this run.
         from startup_updates.run_queue import self_heal
         self_heal(latest_run, load_run=lambda: run_queryset.get(pk=latest_run.pk))
-    progress_payload = _serialize_run_progress(latest_run, (run_payload or {}).get("stepStates", {}), user)
+    progress_payload = _serialize_run_progress(latest_run, user, step_states=(run_payload or {}).get("stepStates", {}))
     active_target_month = get_startup_update_run_target_month(latest_run) if latest_run is not None else None
     resolved_target_month = requested_target_month or active_target_month
     latest_run_requires_gmail = (
