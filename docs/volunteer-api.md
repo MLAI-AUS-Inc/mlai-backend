@@ -959,3 +959,62 @@ the report can verify the preceding day.
 3. For Slack, configure the approved workspace service app with `MESSAGE_SYNC_SLACK_APP_ID`, `MESSAGE_SYNC_SLACK_BOT_WORKSPACE_ID`, the linked bot token and, where set, the pinned `SLACK_BRIDGE_BOT_USER_ID`. Enable `COMMUNITY_CHAT_BADGE_SLACK_ENABLED` for the scheduler and verified Slack callback process. Enable `COMMUNITY_CHAT_BADGE_SLACK_AUTO_JOIN` for the approved public-channel join policy. Check the app manifest allows listing and joining public channels and reading the intended public message history. The bot verifies its actual workspace and account before scanning. Capture covers active internal public Slack channels. The importer excludes private, archived, externally shared, DM and multi-party DM sources. Existing rooms start at the first trustworthy observation. Slack timestamps date member joins and messages. At ingestion and replay, the verified workspace identity and any verified Roo-to-Founder association identify the member. A conflicting prior binding at the event time, an unrelated claimant of a stored event or an unresolved identity withholds the fact. Native signing keys are verified against their binding at the event time.
 4. Run `python manage.py badge_room_coverage` or select `--provider native` or `--provider slack`. It returns JSON with aggregate counts only. Inspect the last complete directory time, earliest and latest public scope dates, and oldest and newest completed scans. `known_open` counts the most recently established open scopes. Its `readable`, `pending` and `stale` counts partition those scopes at the current Melbourne midnight cutoff. A confirmed current scan counts as readable. An initial scan or missing read access is pending. Expired authority or a lagging completed scan is stale. Withdrawals and unconfirmed explicit native configuration are reported separately. A Slack thread-history gap is an additional claim-specific shortfall. A disabled provider can still retain an earlier measurement.
 5. Use `python manage.py badge_shadow_status --rules all` to review actual completed Melbourne dates and coverage at the current rule versions. Verify a quiet-day result and the next real interaction on the relevant public surface. Keep the capture, shadow, reviewed backfill and live award controls separate during rollout.
+
+## Admin MLAI Wrapped stats
+
+`GET /api/v1/community-chat/admin/wrapped-stats/?year=2026` and
+`python manage.py export_wrapped_stats --year 2026` build one calendar year
+(Australia/Melbourne) of MLAI Wrapped stats as media-intel's stat-sheet CSV:
+comma-separated, `Name` first, then stat columns (at most 30). Both are
+read-only. The endpoint uses Member progress's gate (`member_progress`), so it
+needs an account-linked admin or superuser on a verified installation, and
+answers with `Cache-Control: no-store`.
+
+| Query / option | Values |
+| --- | --- |
+| `year` / `--year` | Required. 2025 up to the current Melbourne year. A running year stops at the request time. |
+| `scope` / `--scope` | `committee` (default: active `PointsAdmin` rows with role `committee`), `members`, or `all` (the whole Member progress roster) |
+| `member` / `--member` | An MLAI Chat public profile ID, repeatable (the endpoint takes up to 100). Selects `members`. |
+| `--name PROFILE_ID=NAME` | Command only. A confirmed name for one member, overriding the lookup below. |
+
+People, ranks, badges, volunteer check-ins and co-working days come from
+the Member progress roster and loader, so the two reports agree on who a
+member is. Each member's name is, in order: an override, their own MLAI Chat
+profile name, then the account's first and last name. media-intel matches `Name` exactly (ignoring case and spacing), so
+names are reviewed before upload. Members with the same name stay as separate
+rows and are listed under `review.name_collisions` for one-by-one handling;
+`review.needs_name` lists members with no usable name, and
+`review.pending_ranks` lists members whose rank name is pending a committee
+decision. The response's
+`review` and `selection` and the command's stderr name profile IDs. The CSV
+itself never carries emails, account IDs or profile IDs.
+
+Roo points are split as `community_chat/wrapped_stats.py` defines:
+
+- **Roo points earned**: wallet credits for contributions, rewards and prizes.
+  This is the only Roo total on the sheet.
+- Paid points (committee weekly remuneration and mentor session payouts) and
+  purchased top-ups are excluded and never appear on the sheet.
+
+**Volunteer hours (est.)** counts only earned credits that count toward a
+member's volunteer level. It uses logged manual-time minutes where they exist
+(from 2026-11-21) and otherwise 10 minutes per Roo point. Events attended are
+distinct Luma events with a CRM check-in, joined by account or account email.
+**Monthly updates shipped** counts approved monthly startup updates, so a
+founder can ship several in one month. Mentoring counts completed sessions
+given and received. Badges earned and Latest badge use only badges other
+members can see, for members who published their profile: private badges the
+member hasn't chosen to show and badges the member hid are left out. The
+publication requirement is stricter than the members-only profile view, which
+shows badges whether or not the profile is published, because a Wrapped sheet
+feeds a shareable video that leaves the member community. They
+count badges awarded (or, when undated, recorded) in the year. Busiest month
+counts days with earned Roo credits, volunteer check-ins, co-working bookings,
+visible badges and event check-ins; paid points and purchases don't count. Rank names
+come from the volunteer ladder. The three names still awaiting a committee
+decision (`PENDING_RANK_NAMES` in `community_chat/volunteer/ladder.py`) are
+kept, and each member holding one is listed in the review as "rank name
+pending committee decision". A zero leaves the cell empty, so media-intel shows no card
+for it. The `… standing` columns give "Top N%" within the exported group only.
+media-intel accepts at most 5,000 rows; a larger selection returns a 400 (the
+command exits with an error) asking for a narrower scope.

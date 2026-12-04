@@ -11,6 +11,7 @@ from .account_ban_views import AccountBanView
 from .member_entry_view import member_entry_status
 from .client_events import ClientEventsView
 from .admin_member_progress_views import AdminMemberProgressView
+from .admin_wrapped_stats_views import AdminWrappedStatsView
 from .admin_views import (
     AdminAccessView,
     AdminBadgeProposalsView,
@@ -206,6 +207,7 @@ urlpatterns = [
     # MLAI Chat's Admin area; not Django's /admin/ site or the relay's /api/admin/v1.
     path("admin/access/", AdminAccessView.as_view(), name="community_chat_admin_access"),
     path("admin/member-progress/", AdminMemberProgressView.as_view(), name="community_chat_admin_member_progress"),
+    path("admin/wrapped-stats/", AdminWrappedStatsView.as_view(), name="community_chat_admin_wrapped_stats"),
     path("admin/team/", AdminTeamView.as_view(), name="community_chat_admin_team"),
     path("admin/team/search/", AdminTeamSearchView.as_view(), name="community_chat_admin_team_search"),
     path("admin/team/<int:member_id>/", AdminTeamMemberView.as_view(), name="community_chat_admin_team_member"),
