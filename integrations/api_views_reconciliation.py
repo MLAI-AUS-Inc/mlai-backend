@@ -986,7 +986,12 @@ class ReconciliationEnrichmentContextView(APIView):
                 {"error": "suggestions and statement_suggestions must be lists"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        request_payload = run.run_request if isinstance(run.run_request, dict) else {}
+        bounded = run.workflow == "startup_monthly_update" and request.data.get("pulse_view") == "bounded-monthly-v1"
+        if bounded:
+            dry_run = ContentFactoryRun.objects.filter(pk=run.pk).values_list("run_request__dry_run", flat=True).get()
+            request_payload = {"dry_run": dry_run}
+        else:
+            request_payload = run.run_request if isinstance(run.run_request, dict) else {}
         external_agent_run = bool(
             run.workflow == RECONCILIATION_AGENT_WORKFLOW
             and request_payload.get("analysis_mode") == "external_agent"
@@ -1027,7 +1032,6 @@ class ReconciliationEnrichmentContextView(APIView):
                 )
         from contextlib import nullcontext
         from integrations.services.monthly_reconciliation_budget import MonthlyReconciliationLimit, catalog_snapshot, check_catalogs
-        bounded = run.workflow == "startup_monthly_update" and request.data.get("pulse_view") == "bounded-monthly-v1"
         try:
             with catalog_snapshot() if bounded else nullcontext():
                 if bounded:
@@ -1054,7 +1058,7 @@ class ReconciliationEnrichmentContextView(APIView):
         automatic_posting_allowed = bool(
             getattr(settings, "XERO_STATEMENT_AUTO_POST_ENABLED", False)
             and run.workflow != RECONCILIATION_AGENT_WORKFLOW
-            and not bool((run.run_request or {}).get("dry_run", False))
+            and not bool(request_payload.get("dry_run", False))
         )
         if automatic_posting_allowed:
             capture_selection = select_current_statement_capture(organization)

@@ -37,6 +37,29 @@ class MonthlyReconciliationAdmissionTests(TestCase):
         with patch.object(views,"build_reconciliation_enrichment_context",side_effect=AssertionError("unbounded context build")):
             self.assertEqual(self.get_context()["monthly_budget"], "deferred")
 
+    def test_deferred_submission_leaves_unrelated_founder_inputs_unloaded(self):
+        self.run.run_request = {"manual_summary": "x" * (2 * MAX_BYTES)}
+        self.run.save(update_fields=["run_request"])
+        scoped = ContentFactoryRun.objects.defer("run_request", "result").get(pk=self.run.pk)
+        self.payouts(MAX_ROWS + 1)
+        request = APIRequestFactory().post("/", {
+            "run_id": self.run.run_id,
+            "domain": self.org.domain,
+            "pulse_view": "bounded-monthly-v1",
+            "suggestions": [],
+        }, format="json")
+        with (
+            patch.object(views, "_organization_or_response", return_value=(self.org, None)),
+            patch.object(views, "_reconciliation_run_or_response", return_value=(scoped, None)),
+            patch.object(views, "save_reconciliation_suggestions") as save,
+            patch.object(views, "save_statement_suggestions") as save_statements,
+        ):
+            response = views.ReconciliationEnrichmentContextView.as_view(authentication_classes=[], permission_classes=[])(request)
+        self.assertEqual(response.data["monthly_budget"], "deferred")
+        self.assertIn("run_request", scoped.get_deferred_fields())
+        save.assert_not_called()
+        save_statements.assert_not_called()
+
     def test_small_complete_context_has_the_same_accounting_data(self):
         payout = self.payouts()[0]
         payout.report_payload = {"revenue_groups": [{"source_type": "luma_event", "source_id":"luma-small", "name":"Small"}]}

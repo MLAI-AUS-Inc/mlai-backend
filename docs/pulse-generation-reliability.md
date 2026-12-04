@@ -176,6 +176,12 @@ polls and starts model work after the frozen snapshot is available. PostgreSQL
 serializes duplicate capture workers. Cancellation, erasure and changes to
 the selected inputs or draft revision are checked before the snapshot is pinned.
 
+Optional Stripe and Xero reconciliation suggestions use the complete frozen
+timeline and accounting catalog when they fit in a single bounded request.
+If they exceed that budget, the run records the deferral and continues to
+drafting. The standalone reconciliation workflow remains available. This
+budget applies only to the accounting suggestions.
+
 ### Paged factual review
 
 Workers negotiating `review_evidence_pages_protocol: 1` request

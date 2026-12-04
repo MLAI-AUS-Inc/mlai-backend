@@ -4812,7 +4812,7 @@
       "identity": "integrations/api_views_reconciliation.py:ReconciliationEnrichmentContextView.post:1621052efddb36c21bf6926405691a954f1350c19d95f936d362f348565ac3ca:1",
       "path": "integrations/api_views_reconciliation.py",
       "function": "ReconciliationEnrichmentContextView.post",
-      "line": 1064,
+      "line": 1106,
       "kind": "run_named_save",
       "fields": [
         "status",
@@ -4826,20 +4826,21 @@
       "direct_model_chain": false,
       "inferred_receivers": [],
       "local_guard_mentioned": false,
-      "function_sha256": "76ce9bb1f9e10949d11a2e99df73e3e120258625d2d8553bb8a5c0370f908118",
+      "function_sha256": "ecbf0ed031603684f5ce9cf1a90b687360283c9d95883f32ec7792e30011da55",
       "classification": "current_backend_native_nonadmitted",
       "test_refs": [
-        "integrations/tests_reconciliation.py"
+        "integrations/tests_xero_reconciliation.py",
+        "integrations/tests_monthly_reconciliation_budget.py"
       ],
-      "reason": "Actual CFRun reconciliation_agent/startup_monthly_update rows remain native backend reconciliation domain, selected by exact immutable workflow in these endpoints. Current R3 producer call graph does not admit them.",
-      "guard": "Exact workflow=RECONCILIATION_AGENT_WORKFLOW (or startup_monthly_update evidence reader) before writes; no R3 admission in this module.",
+      "reason": "Monthly Pulse can defer optional suggestions before persistence. Its bounded admission path never enters the external-agent completion branch. Both lifecycle writes are native reconciliation operations.",
+      "guard": "The organization-scoped run lookup checks the workflow. Only xero_reconciliation_agent in external_agent mode can complete the run and step after its unresolved statement-line IDs match the submitted set.",
       "pending_owner": null
     },
     {
       "identity": "integrations/api_views_reconciliation.py:ReconciliationEnrichmentContextView.post:c283a9385de06bb914d27994b5b623d026528188e52bdbe6a2816913b4cf62bb:1",
       "path": "integrations/api_views_reconciliation.py",
       "function": "ReconciliationEnrichmentContextView.post",
-      "line": 1072,
+      "line": 1114,
       "kind": "model_update",
       "fields": [
         "status"
@@ -4849,13 +4850,14 @@
       "direct_model_chain": true,
       "inferred_receivers": [],
       "local_guard_mentioned": false,
-      "function_sha256": "76ce9bb1f9e10949d11a2e99df73e3e120258625d2d8553bb8a5c0370f908118",
+      "function_sha256": "ecbf0ed031603684f5ce9cf1a90b687360283c9d95883f32ec7792e30011da55",
       "classification": "current_backend_native_nonadmitted",
       "test_refs": [
-        "integrations/tests_reconciliation.py"
+        "integrations/tests_xero_reconciliation.py",
+        "integrations/tests_monthly_reconciliation_budget.py"
       ],
-      "reason": "Actual CFRun reconciliation_agent/startup_monthly_update rows remain native backend reconciliation domain, selected by exact immutable workflow in these endpoints. Current R3 producer call graph does not admit them.",
-      "guard": "Exact workflow=RECONCILIATION_AGENT_WORKFLOW (or startup_monthly_update evidence reader) before writes; no R3 admission in this module.",
+      "reason": "Monthly Pulse can defer optional suggestions before persistence. Its bounded admission path never enters the external-agent completion branch. Both lifecycle writes are native reconciliation operations.",
+      "guard": "The organization-scoped run lookup checks the workflow. Only xero_reconciliation_agent in external_agent mode can complete the run and step after its unresolved statement-line IDs match the submitted set.",
       "pending_owner": null
     },
     {
