@@ -5168,6 +5168,7 @@ class StartupUpdateExecutionView(APIView):
             "work_units_protocol": WORK_UNITS_PROTOCOL,
             "curation_upload_protocol": 1,
             "timeline_pages_protocol": int(supports_timeline_pages(run)),
+            "monthly_reconciliation_budget_protocol": 1,
             "snapshot_queue_protocol": 1,
             "review_evidence_pages_protocol": 1,
             "generation_documents_protocol": 1,

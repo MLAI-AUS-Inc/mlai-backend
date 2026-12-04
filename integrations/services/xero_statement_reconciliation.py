@@ -2362,7 +2362,7 @@ def build_statement_reconciliation_context(
     }
 
 
-def _catalogs(organization):
+def _catalogs(organization, *, monthly_budget=False):
     events = {
         ("luma", item.event_id): item
         for item in LumaEventSelection.objects.filter(organization=organization)
@@ -2384,8 +2384,11 @@ def _catalogs(organization):
             "tracking_option_id": "",
         })
     try:
-        xero_projects = active_xero_project_options(organization=organization)
+        from integrations.services.monthly_reconciliation_budget import MAX_BYTES, MonthlyReconciliationLimit
+        xero_projects = active_xero_project_options(organization=organization, **({"max_response_bytes": MAX_BYTES} if monthly_budget else {}))
     except Exception:
+        if monthly_budget:
+            raise MonthlyReconciliationLimit("Complete Xero tracking options are unavailable.")
         xero_projects = []
     xero_by_name = {item["name"].strip().casefold(): item for item in xero_projects}
     for key, project in projects.items():
@@ -2473,6 +2476,7 @@ def save_statement_suggestions(
     suggestions: list[dict[str, Any]],
     model_name: str = "",
     decision_actor_type: str = ReconciliationDecision.ACTOR_AGENT,
+    monthly_budget: bool = False,
 ) -> list[XeroStatementSuggestion]:
     if not isinstance(suggestions, list):
         raise ValueError("statement_suggestions must be a list")
@@ -2484,7 +2488,7 @@ def save_statement_suggestions(
             active=True,
         )
     }
-    events, projects = _catalogs(organization)
+    events, projects = _catalogs(organization, monthly_budget=True) if monthly_budget else _catalogs(organization)
     profile = ReconciliationProfile.objects.filter(organization=organization).first()
     context = build_statement_reconciliation_context(organization=organization, include_external_evidence=False)
     context_by_id = {item["statement_line_id"]: item for item in context["statement_candidates"]}

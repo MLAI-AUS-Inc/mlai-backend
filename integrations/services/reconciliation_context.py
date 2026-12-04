@@ -71,7 +71,7 @@ def serialize_suggestion(suggestion: ReconciliationSuggestion) -> dict[str, Any]
     }
 
 
-def _linear_projects(organization) -> list[dict[str, Any]]:
+def _linear_projects(organization, *, monthly_budget=False) -> list[dict[str, Any]]:
     projects: dict[str, dict[str, Any]] = {}
     for project in LinearProjectArtifact.objects.filter(organization=organization).prefetch_related(
         "members"
@@ -115,8 +115,11 @@ def _linear_projects(organization) -> list[dict[str, Any]]:
             },
         )
     try:
-        xero_options = active_xero_project_options(organization=organization)
+        from integrations.services.monthly_reconciliation_budget import MAX_BYTES, MonthlyReconciliationLimit
+        xero_options = active_xero_project_options(organization=organization, **({"max_response_bytes": MAX_BYTES} if monthly_budget else {}))
     except Exception:
+        if monthly_budget:
+            raise MonthlyReconciliationLimit("Complete Xero tracking options are unavailable.")
         xero_options = []
     by_name = {_normalized_name(item["name"]): item for item in projects.values()}
     for option in xero_options:
@@ -245,6 +248,7 @@ def build_reconciliation_enrichment_context(
     run_id: str = "",
     statement_line_ids: list[str] | set[str] | None = None,
     include_statement_external_evidence: bool = True,
+    monthly_budget: bool = False,
 ) -> dict[str, Any]:
     """Return immutable Stripe candidates plus Luma events and Linear projects.
 
@@ -253,7 +257,7 @@ def build_reconciliation_enrichment_context(
     """
     luma_events = _luma_events(organization)
     humanitix_events = _humanitix_events(organization)
-    linear_projects = _linear_projects(organization)
+    linear_projects = _linear_projects(organization, monthly_budget=True) if monthly_budget else _linear_projects(organization)
     profile = ReconciliationProfile.objects.filter(organization=organization).first()
     linear_by_name: dict[str, list[dict[str, Any]]] = {}
     for project in linear_projects:
@@ -369,7 +373,7 @@ def build_reconciliation_enrichment_context(
 
 
 def save_reconciliation_suggestions(
-    *, organization, run_id: str, suggestions: list[dict[str, Any]], model_name: str = ""
+    *, organization, run_id: str, suggestions: list[dict[str, Any]], model_name: str = "", monthly_budget=False
 ) -> list[ReconciliationSuggestion]:
     event_by_key = {
         (event["source_type"], event["source_id"]): event
@@ -377,7 +381,7 @@ def save_reconciliation_suggestions(
     }
     project_by_id = {
         (str(project.get("source_type") or "linear"), project["source_id"]): project
-        for project in _linear_projects(organization)
+        for project in (_linear_projects(organization, monthly_budget=True) if monthly_budget else _linear_projects(organization))
     }
     profile = ReconciliationProfile.objects.filter(organization=organization).first()
     payout_by_id = {

@@ -870,6 +870,7 @@ jobs:
           vibe_raising.tests.VibeRaisingApiTests.test_email_draft_start_redispatches_without_replacing_frozen_authority \
           vibe_raising.tests.VibeRaisingApiTests.test_email_draft_start_keeps_active_authority_frozen \
           integrations.tests_humanitix \
+          integrations.tests_monthly_reconciliation_budget \
           integrations.tests_xero_reconciliation \
           integrations.tests_smart_scan \
           integrations.tests_http_client \
