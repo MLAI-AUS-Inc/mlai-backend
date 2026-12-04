@@ -84,6 +84,30 @@ class EvidenceContractTests(unittest.TestCase):
         validate_generated_metric_claims({'summary': 'We welcomed {{metric:activeUsers}} active users and {{metric:pilotCount}} pilots.'})
         validate_generated_metric_claims({'summary': 'Revenue improved.', 'kpi_snapshot': [{'value': 'AUD 100'}]})
 
+    def test_legal_status_and_calendar_dates_are_not_financial_amounts(self):
+        from startup_updates.disclosure import shared_narrative
+        from startup_updates.overview import founder_overview
+
+        intro = "We are a not-for-profit community. We started in 2021."
+        bullet = "Prepare for the 14 September Cost & Quality workshop by September 21."
+        memo = founder_overview({"next_30_days": [bullet]}, {"startup_overview": intro})
+        validate_generated_metric_claims(memo)
+        self.assertEqual(shared_narrative(intro), intro)
+        self.assertEqual(shared_narrative(bullet), bullet)
+        for value in ("Our not-for-profit earned $940.", "The 14 September event cost 500.",
+                      "On September 21 our budget was {{metric:revenue}}."):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                validate_generated_metric_claims({"highlights": [value]})
+
+    def test_financial_error_identifies_fields_without_returning_their_contents(self):
+        from startup_updates.evidence_contract import FinancialNarrativeError
+
+        with self.assertRaises(FinancialNarrativeError) as caught:
+            validate_generated_metric_claims({"highlights": [{"text": "The total was $456."}],
+                                              "source_notes": ["Invoice was $789."]})
+        self.assertEqual(caught.exception.paths, [["highlights", 0, "text"]])
+        self.assertNotIn("456", str(caught.exception))
+
     def test_founder_assertion_is_available_and_needs_confirmation(self):
         health = health_assessment({"metrics": [{"key": "revenue", "display_value": "100", "value": None, "quality": "founder_asserted"}]})
         self.assertNotIn("not enough", health["summary"])

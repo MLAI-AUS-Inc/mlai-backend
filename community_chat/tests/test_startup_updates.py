@@ -334,11 +334,11 @@ class FrozenManualEvidenceTests(SimpleTestCase):
             profiles = stack.enter_context(patch.object(revisions.StartupProfile, 'objects'))
             profiles.get_or_create.return_value = (profile, False)
             observations = stack.enter_context(patch.object(revisions.StartupMetricObservation, 'objects'))
-            observations.filter.return_value.values_list.return_value = []
-            observations.filter.return_value.order_by.return_value.filter.return_value = []
+            observations.filter.return_value.order_by.return_value.values_list.return_value.distinct.return_value = []
+            observations.filter.return_value.order_by.return_value.filter.return_value.iterator.return_value = iter(())
             events = stack.enter_context(patch.object(revisions.StartupEvent, 'objects'))
-            events.filter.return_value.filter.return_value.filter.return_value.order_by.return_value.values.return_value = []
-            stack.enter_context(patch('startup_updates.api_views._run_result_candidates', return_value=[]))
+            events.filter.return_value.filter.return_value.filter.return_value.order_by.return_value.values.return_value.iterator.return_value = iter(())
+            stack.enter_context(patch('startup_updates.api_views._iter_run_result_candidates', return_value=[]))
             stack.enter_context(patch.object(services, 'build_monthly_financial_snapshot', return_value={}))
             context = stack.enter_context(patch('startup_updates.source_evidence.frozen_manual_sources', return_value={
                 'summary': 'Founder notes', 'documents': [{'id': 'doc', 'filename': 'Notes.txt', 'text': 'Launch evidence', 'status': 'processed', 'parse_notes': '', 'content_hash': revisions.content_hash('Launch evidence')}],
@@ -347,7 +347,11 @@ class FrozenManualEvidenceTests(SimpleTestCase):
             drafts.filter.return_value.order_by.return_value.select_related.return_value = []
             snapshots = stack.enter_context(patch.object(revisions.MonthlyEvidenceSnapshot, 'objects'))
             snapshots.get_or_create.return_value = (Obj(), True)
-            revisions.capture_snapshot(org, date(2026, 3, 1), run=run, manual_metrics=metrics, base_snapshot=base)
+            # This fixture supplies every query in memory. Transaction behavior
+            # is exercised against PostgreSQL by the snapshot queue tests.
+            revisions.capture_snapshot.__wrapped__(
+                org, date(2026, 3, 1), run=run, manual_metrics=metrics, base_snapshot=base,
+            )
         return snapshots.get_or_create.call_args.kwargs['defaults']['payload'], context, org
 
     def test_notes_and_extracted_text_are_frozen_and_hashed(self):
@@ -473,10 +477,12 @@ class CoverImageTests(SimpleTestCase):
             create = stack.enter_context(patch.object(founder_views, 'create_startup_update_run', return_value=run))
             runs = stack.enter_context(patch.object(founder_views.ContentFactoryRun, 'objects'))
             history = runs.filter.return_value.order_by.return_value
-            history.filter.return_value.first.return_value = run
+            status_read = stack.enter_context(patch.object(founder_views, "read_run_status", return_value=run))
             history.__iter__.side_effect = AssertionError('Generation loaded the entire run history')
             dispatch = stack.enter_context(patch.object(founder_views, '_dispatch_run_to_valley', return_value=True))
             response = views.GenerateView.as_view(throttle_classes=())(request)
+        history.filter.assert_called_once_with(run_id="new")
+        status_read.assert_called_once_with(history.filter.return_value)
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.data['runId'], 'new')
         self.assertEqual(response.data['state'], 'queued')

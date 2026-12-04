@@ -134,6 +134,66 @@ class ReportingCohortCanaries(TestCase):
         self.assertIsNone(snapshot.payload["charts"]["performance"][-1]["income"])
         self.assertEqual(snapshot.payload["charts"]["performance"][-1]["expenses"], 0)
 
+    def test_chart_uses_latest_verified_scoped_amount_and_xero_preference(self):
+        from datetime import timedelta
+        from startup_updates.services import build_monthly_financial_snapshot
+        from startup_updates.tests_financial_basis_unit import bank_summary
+        from startup_updates.evidence_contract import content_hash
+
+        org, _, _ = self.startup("chart-choices", ["xero", "stripe"])
+        august = date(2026, 8, 1)
+        july = date(2026, 7, 1)
+        def observe(provider, amount, pin, age, **kwargs):
+            metric = self.metric(org, provider, amount, **kwargs)
+            metric.source_metadata["connection_id"] = pin
+            metric.observed_at = self.now - timedelta(days=age)
+            metric.save(update_fields=["source_metadata", "observed_at"])
+            return metric
+
+        # A tie prefers the newer row ID; a newer sibling account, bad report,
+        # other currency or Stripe observation cannot displace the winner.
+        observe("xero", 75, 5, 4)
+        winner = observe("xero", 100, 5, 4)
+        winner.value_number = 1
+        winner.save(update_fields=["value_number"])
+        observe("xero", 999, 6, 1)
+        broken = observe("xero", 450, 5, 2)
+        broken.source_metadata["report_hash"] = "mismatch"
+        broken.save(update_fields=["source_metadata"])
+        observe("xero", 320, 5, 0, currency="USD")
+        observe("financial", 500, 8, 0)
+        stripe = observe("financial", 0, 8, 1, month=july)
+        observe("financial", 300, 9, 0, month=july)
+        cash = observe("xero", 0, 5, 1, key="cashIn")
+        report = bank_summary(("Checking", 10, 45, 5, 50))
+        cash.source_metadata.update(report_payload=report, report_hash=content_hash(report), accounting_basis="cash",
+                                    source_metric="xero_bank_summary_cash_in")
+        cash.save(update_fields=["source_metadata"])
+        chart = build_monthly_financial_snapshot(organization=org, target_month=august,
+            connection_pins={"xero":5, "stripe":8})
+        self.assertEqual(chart["performance"][-1]["income"], 100.0)
+        self.assertEqual(chart["performance"][-1]["metric_evidence"]["income"]["observation_id"], winner.pk)
+        self.assertEqual(chart["performance"][-2]["income"], 0.0)
+        self.assertEqual(chart["performance"][-2]["metric_evidence"]["income"]["observation_id"], stripe.pk)
+        self.assertEqual(Decimal(chart["cash"][-1]["cash_in"]), Decimal(45))
+        self.assertEqual(set(chart["source_reports"]), {winner.source_metadata["report_hash"], cash.source_metadata["report_hash"]})
+        self.assertIsNone(chart["performance"][-1]["expenses"])
+
+    def test_superseded_chart_reports_are_not_loaded_into_worker_memory(self):
+        from startup_updates.services import build_monthly_financial_snapshot
+        org, _, _ = self.startup("chart-history-scale", ["xero"])
+        seed = self.metric(org, "xero", 50)
+        StartupMetricObservation.objects.bulk_create([
+            StartupMetricObservation(organization=org, metric_key=seed.metric_key, metric_name=seed.metric_name,
+                unit=seed.unit, value_number=seed.value_number, value_text=seed.value_text, period_month=seed.period_month,
+                source_provider=seed.source_provider, source_metadata=seed.source_metadata) for _ in range(250)
+        ])
+        winner = StartupMetricObservation.objects.filter(organization=org).order_by("-pk").first()
+        with patch.object(StartupMetricObservation, "from_db", wraps=StartupMetricObservation.from_db) as loaded:
+            chart = build_monthly_financial_snapshot(organization=org, target_month=seed.period_month)
+        self.assertEqual(chart["performance"][-1]["metric_evidence"]["income"]["observation_id"], winner.pk)
+        self.assertLessEqual(loaded.call_count, 4)
+
     def test_chart_history_omits_legacy_costs_and_freezes_report_evidence(self):
         from startup_updates.services import build_monthly_financial_snapshot
         from startup_updates.evidence_contract import content_hash
@@ -256,12 +316,29 @@ class GmailWindowCanaries(StartupUpdateApiTestCase):
             run_request={"organization_id": self.organization.pk, "binding_id": self.binding.pk, "google_connection_id": self.google_connection.pk,
                 "input_sources": ["gmail"], "draft_months": ["2026-02-01"], "backfill_window_start": "2026-02-01T00:00:00+00:00", "backfill_window_end": "2026-02-28T23:59:59+00:00"})
 
+    def test_hydration_page_groups_replies_and_keeps_scans_in_the_reporting_window(self):
+        from startup_updates.api_views import _gmail_threads_to_hydrate
+
+        for thread, day, identifier in [("one", 5, "old"), ("one", 8, "new"), ("two", 7, "second"),
+                                        ("three", 2, "third"), ("ready", 9, "already-hydrated")]:
+            GmailMessageArtifact.objects.create(
+                organization=self.organization, google_connection=self.google_connection,
+                gmail_message_id=identifier, gmail_thread_id=thread, cleaned_text="x" * 4096,
+                internal_date=datetime(2026, 2, day, tzinfo=timezone.utc),
+                relevance_label="relevant", needs_thread_context=True,
+            )
+        GmailThreadArtifact.objects.create(organization=self.organization, google_connection=self.google_connection,
+                                           gmail_thread_id="ready", hydration_status="hydrated")
+        page = _gmail_threads_to_hydrate(self.run, self.organization, self.google_connection, 2)
+        self.assertEqual([item["gmail_message_id"] for item in page], ["new", "second"])
+        self.assertNotIn("cleaned_text", str(page.query))
+
     def test_all_forty_five_threads_remain_eligible_after_later_reply(self):
-        from startup_updates.api_views import _get_prioritized_run_thread_ids
+        from startup_updates.api_views import _gmail_threads_to_hydrate
         for index in range(45):
             GmailMessageArtifact.objects.create(organization=self.organization, google_connection=self.google_connection,
                 gmail_message_id=f"feb-{index}", gmail_thread_id=f"thread-{index}", internal_date=datetime(2026, 2, 12, tzinfo=timezone.utc), relevance_label="relevant", needs_thread_context=True)
-        ids = _get_prioritized_run_thread_ids(run=self.run, organization=self.organization, google_connection=self.google_connection)
+        ids = _gmail_threads_to_hydrate(self.run, self.organization, self.google_connection, 100)
         self.assertEqual(len(ids), 45)
         GmailThreadArtifact.objects.create(organization=self.organization, google_connection=self.google_connection,
             gmail_thread_id="thread-44", hydration_status="hydrated", extraction_status="processed", latest_message_internal_date=datetime(2026, 9, 5, tzinfo=timezone.utc),

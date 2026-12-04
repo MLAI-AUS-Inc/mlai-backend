@@ -140,18 +140,38 @@ def stripe_paid_invoice_sales_minor(payload: dict):
     return excluding_tax
 
 
+class FinancialNarrativeError(ValueError):
+    """Locations of generated prose that needs revision before a draft can be saved."""
+
+    def __init__(self, paths):
+        self.paths = paths
+        super().__init__(
+            "Financial information belongs in the revenue-versus-costs chart. "
+            "Remove monetary amounts and metric placeholders from narrative."
+        )
+
+
 def validate_generated_metric_claims(memo: dict, metrics: list[dict] | None = None):
     """Financial amounts belong only in charts, never generated narrative."""
     from startup_updates.disclosure import financial_metric_keys, has_financial_amount
+
     metric_keys = financial_metric_keys(metrics)
-    def visit(value):
+    paths = []
+    evidence_fields = {"kpi_snapshot", "source_notes", "metric_suggestions", "financial_snapshot", "financialSnapshot"}
+
+    def visit(value, path):
+        if len(paths) == 16:
+            return
         if isinstance(value, str) and has_financial_amount(value, metric_keys=metric_keys):
-            raise ValueError("Financial information belongs in the revenue-versus-costs chart. Remove monetary amounts and metric placeholders from narrative.")
-        if isinstance(value, list):
-            for item in value:
-                visit(item)
-        if isinstance(value, dict):
+            paths.append(path)
+        elif isinstance(value, list):
+            for i, item in enumerate(value):
+                visit(item, [*path, i])
+        elif isinstance(value, dict):
             for key, item in value.items():
-                if key not in {"kpi_snapshot", "source_notes", "metric_suggestions", "financial_snapshot", "financialSnapshot"}:
-                    visit(item)
-    visit(memo)
+                if key not in evidence_fields:
+                    visit(item, [*path, key])
+
+    visit(memo, [])
+    if paths:
+        raise FinancialNarrativeError(paths)

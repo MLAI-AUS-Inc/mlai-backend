@@ -1141,6 +1141,27 @@ class MonthlyEvidenceSnapshot(models.Model):
         return super().save(*args, **kwargs)
 
 
+class MonthlyEvidenceFragment(models.Model):
+    """A slice of one canonical JSON source receipt in an immutable snapshot."""
+    snapshot = models.ForeignKey(MonthlyEvidenceSnapshot, on_delete=models.CASCADE, related_name="evidence_fragments")
+    section = models.CharField(max_length=32, default="source_evidence")
+    ordinal = models.PositiveBigIntegerField()
+    offset = models.PositiveBigIntegerField()
+    entry_key = models.TextField()
+    entry_bytes = models.PositiveBigIntegerField()
+    data = models.BinaryField()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(
+            fields=("snapshot", "section", "ordinal", "offset"), name="monthly_evidence_fragment_pos",
+        )]
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValueError("Frozen evidence fragments are immutable.")
+        return super().save(*args, **kwargs)
+
+
 class MonthlyUpdateRevision(models.Model):
     draft = models.ForeignKey(MonthlyUpdateDraft, on_delete=models.CASCADE, related_name="revisions")
     snapshot = models.ForeignKey(MonthlyEvidenceSnapshot, on_delete=models.PROTECT)

@@ -7,15 +7,15 @@ on another device. It reads only the small parts of each run's result.
 """
 from datetime import timedelta
 
-from django.db.models.fields.json import KeyTransform
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from startup_updates.run_queue import ACK_KEY, acknowledge
+from startup_updates.run_queue import acknowledge
 from vibe_raising import views as founder
+from vibe_raising.pulse_run_reads import read_run_statuses
 from workflow_runs.models import ContentFactoryRun, ContentFactoryRunStatus
 
 from .views import ChatStartupAccess
@@ -28,23 +28,10 @@ ENDED = {ContentFactoryRunStatus.COMPLETED, ContentFactoryRunStatus.FAILED,
 
 
 def _light_runs(organization, since):
-    """Runs with ``result`` replaced by the few keys the summary needs."""
-    rows = (ContentFactoryRun.objects
-            .filter(workflow=founder.STARTUP_UPDATE_WORKFLOW, domain=organization.domain, created_at__gte=since)
-            .defer("result")
-            .annotate(pulse_meta=KeyTransform("_valley_meta", "result"),
-                      pulse_ack=KeyTransform(ACK_KEY, "result"),
-                      pulse_review=KeyTransform("review_required", "result"),
-                      pulse_failure=KeyTransform("failure", "result"))
-            .select_related("organization")
-            .order_by("-created_at", "-id")[:MAX_RUNS])
-    runs = list(rows)
-    for run in runs:
-        run.result = {key: value for key, value in (
-            ("_valley_meta", run.pulse_meta), (ACK_KEY, run.pulse_ack),
-            ("review_required", run.pulse_review), ("failure", run.pulse_failure),
-        ) if value is not None}
-    return runs
+    rows = ContentFactoryRun.objects.filter(
+        workflow=founder.STARTUP_UPDATE_WORKFLOW, domain=organization.domain, created_at__gte=since,
+    ).order_by("-created_at", "-id")
+    return read_run_statuses(rows, limit=MAX_RUNS)
 
 
 def phase(run, progress) -> str:
@@ -107,7 +94,8 @@ class RunsView(ChatStartupAccess, APIView):
         from startup_updates.run_queue import self_heal
         # The newest run is the one a founder is waiting on.
         if runs:
-            self_heal(runs[0])
+            newest = runs[0]
+            self_heal(newest, load_run=lambda: ContentFactoryRun.objects.get(pk=newest.pk))
         return Response({"runs": [run_summary(run, request.user) for run in runs]})
 
 
