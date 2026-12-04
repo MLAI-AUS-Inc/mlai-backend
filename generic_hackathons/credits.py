@@ -2,6 +2,8 @@
 
 No offer copy, coupon, redemption URL or vendor credentials belong in this module.
 """
+import base64
+import binascii
 import json
 from urllib.parse import urlsplit
 
@@ -99,7 +101,23 @@ def validate_credits(raw):
         return None, ["content: Invalid JSON or unsupported structure."]
 
 
+def configured_raw():
+    """The configured JSON text: the raw setting, else the base64 one deploys install."""
+    raw = getattr(settings, "KINDNESS_CREDITS_JSON", "") or ""
+    if raw:
+        return raw
+    encoded = (getattr(settings, "KINDNESS_CREDITS_ENCODED", "") or "").strip()
+    if not encoded:
+        return ""
+    try:
+        # URL-safe base64 (- and _), padding optional: safe in a Compose .env file.
+        standard = encoded.replace("-", "+").replace("_", "/")
+        return base64.b64decode(standard + "=" * (-len(standard) % 4), validate=True).decode("utf-8")
+    except (binascii.Error, ValueError, UnicodeDecodeError):
+        return ""
+
+
 def configured_credits():
     """Participant API stays silent and fails closed on invalid configuration."""
-    content, _ = validate_credits(getattr(settings, "KINDNESS_CREDITS_JSON", ""))
+    content, _ = validate_credits(configured_raw())
     return content
