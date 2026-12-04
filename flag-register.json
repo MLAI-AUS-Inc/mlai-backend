@@ -1055,6 +1055,12 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "COMMUNITY_CHAT_ROO_PRIVATE_COMMANDS_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
       "name": "COMMUNITY_CHAT_SIGNUP_ENABLED",
       "default": "false",
       "owner": "platform",

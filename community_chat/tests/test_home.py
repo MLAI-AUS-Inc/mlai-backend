@@ -96,6 +96,11 @@ class CommunityHomeTests(APITestCase):
     def test_home_exposes_the_configured_public_roo_slack_target(self):
         response = self.client.get(self.url)
         self.assertEqual(response.data["roo_slack_user_id"], "UROO")
+        with override_settings(ROO_SERVICE_URL="https://roo.test", ROO_PRIVATE_COMMAND_API_KEY="fixture"):
+            with override_settings(COMMUNITY_CHAT_ROO_PRIVATE_COMMANDS_ENABLED=False):
+                self.assertFalse(self.client.get(self.url).data["roo_private_commands"])
+            with override_settings(COMMUNITY_CHAT_ROO_PRIVATE_COMMANDS_ENABLED=True):
+                self.assertTrue(self.client.get(self.url).data["roo_private_commands"])
         with override_settings(COMMUNITY_CHAT_RELAY_URL="wss://other.example.test"):
             self.assertIsNone(self.client.get(self.url).data["roo_slack_user_id"])
 
@@ -174,7 +179,7 @@ class CommunityHomeTests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(
             set(response.data),
-            {"points", "earn_actions", "rewards", "feature_flags", "roo_public_key", "roo_slack_user_id", "roo_requests"},
+            {"points", "earn_actions", "rewards", "feature_flags", "roo_public_key", "roo_slack_user_id", "roo_requests", "roo_private_commands"},
         )
         self.assertEqual(
             response.data["points"],
