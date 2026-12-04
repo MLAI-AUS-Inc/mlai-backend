@@ -25,6 +25,7 @@ case "$key" in
   POSTMASTER_OAUTH_CLIENT_ID|POSTMASTER_OAUTH_CLIENT_SECRET|POSTMASTER_OAUTH_REFRESH_TOKEN|SPAMHAUS_DQS_KEY|SAFE_BROWSING_API_KEY|WEB_RISK_API_KEY|RESEND_READ_API_KEY|CRM_NOTIFY_API_KEY|\
   SYSTEM_EMAIL_RESEND_API_KEY|\
   SYSTEM_EMAIL_RESEND_WEBHOOK_SECRET|\
+  KINDNESS_CREDITS_ENCODED|\
   LISTMONK_API_TOKEN) ;;
   *)
     echo "Unsupported production secret key" >&2
@@ -43,6 +44,10 @@ if [[ "$key" == "SPAMHAUS_DQS_KEY" ]]; then
     echo "Invalid secret payload for ${key}" >&2
     exit 1
   fi
+fi
+if [[ "$key" == "KINDNESS_CREDITS_ENCODED" ]] && ! [[ "$secret" =~ ^[A-Za-z0-9_-]+={0,2}$ ]]; then
+  echo "Invalid secret payload for ${key}" >&2
+  exit 1
 fi
 if [[ ${#secret} -lt "$minimum_length" ]]; then
   echo "Invalid secret payload for ${key}" >&2

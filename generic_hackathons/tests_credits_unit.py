@@ -187,3 +187,30 @@ class DeadlineIntegrationUnitTests(SimpleTestCase):
         self.assertEqual(response.status_code, 403)
         team.assert_not_called()
         self.assertEqual(response.data["submission_deadline"], event.submission_deadline)
+
+
+class CreditsBase64ConfigTests(SimpleTestCase):
+    """Deploys carry the content as URL-safe base64, since raw JSON isn't safe in a Compose .env."""
+
+    def test_base64_setting_is_used_when_raw_is_empty(self):
+        import base64
+
+        encoded = base64.urlsafe_b64encode(json.dumps(fixture()).encode("utf-8")).decode("ascii").rstrip("=")
+        with override_settings(KINDNESS_CREDITS_JSON="", KINDNESS_CREDITS_ENCODED=encoded):
+            content = configured_credits()
+        self.assertIsNotNone(content)
+        self.assertEqual([offer["id"] for offer in content["offers"]], ["autohand", "exa", "prune"])
+
+    def test_raw_setting_wins_over_base64(self):
+        import base64
+
+        other = fixture()
+        other["title"] = "From base64"
+        encoded = base64.urlsafe_b64encode(json.dumps(other).encode("utf-8")).decode("ascii")
+        with override_settings(KINDNESS_CREDITS_JSON=json.dumps(fixture()), KINDNESS_CREDITS_ENCODED=encoded):
+            self.assertNotEqual(configured_credits()["title"], "From base64")
+
+    def test_bad_base64_fails_closed(self):
+        for encoded in ("not base64!!", "////", "e30="):  # e30= is "{}": valid base64, invalid content
+            with self.subTest(encoded=encoded), override_settings(KINDNESS_CREDITS_JSON="", KINDNESS_CREDITS_ENCODED=encoded):
+                self.assertIsNone(configured_credits())

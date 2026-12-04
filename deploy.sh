@@ -491,6 +491,10 @@ for crm_delivery_secret in POSTMASTER_OAUTH_CLIENT_ID POSTMASTER_OAUTH_CLIENT_SE
         install_remote_env_secret "$crm_delivery_secret" "${!crm_delivery_secret}"
     fi
 done
+if [ -n "${KINDNESS_CREDITS_ENCODED:-}" ]; then
+    echo "🔐 Updating Kindness participant credits (value redacted)..."
+    install_remote_env_secret KINDNESS_CREDITS_ENCODED "$KINDNESS_CREDITS_ENCODED"
+fi
 if [ -n "$SYSTEM_EMAIL_RESEND_API_KEY" ]; then
     install_remote_env_secret SYSTEM_EMAIL_RESEND_API_KEY "$SYSTEM_EMAIL_RESEND_API_KEY"
 fi

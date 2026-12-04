@@ -3158,3 +3158,6 @@ MANAGED_CHANNEL_SLACK_SECTIONS = json.loads(os.environ.get("MANAGED_CHANNEL_SLAC
 # Private participant offer copy/codes/links: supplied only to the backend runtime.
 # Never set this in source, image build args, frontend VITE_* vars, or public previews.
 KINDNESS_CREDITS_JSON = os.environ.get("KINDNESS_CREDITS_JSON", "")
+# The same content as URL-safe base64, which is how deploys carry it: raw JSON isn't safe
+# in a Docker Compose .env file ($ and " #" are interpreted). Used when the raw value is empty.
+KINDNESS_CREDITS_ENCODED = os.environ.get("KINDNESS_CREDITS_ENCODED", "")

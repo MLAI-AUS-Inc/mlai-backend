@@ -77,10 +77,12 @@ work is approved/completed. Do not change the migration or event deadline here.
    including the example; help emails and prizes. Preserve the open questions
    listed above explicitly. Schema validation does not verify these semantics.
 4. For staging, use synthetic values only. For separately approved production,
-   the secrets custodian updates **only** `KINDNESS_CREDITS_JSON` in the backend's
-   protected `.env` / deployment secret source using the approved secret editor.
-   Encode a single JSON string with newlines escaped and use the editor's dotenv
-   escaping for quotes/dollar signs; never hand-paste the value into a command.
+   the secrets custodian sets the GitHub Actions secret `KINDNESS_CREDITS_ENCODED`:
+   the validated JSON file as URL-safe base64 (`-` and `_`, padding optional), read
+   from the file, never pasted into a command, e.g.
+   `python3 -c "import base64,sys;print(base64.urlsafe_b64encode(open(sys.argv[1],'rb').read()).decode().rstrip('='),end='')" kindness-credits.json | gh secret set KINDNESS_CREDITS_ENCODED`.
+   Each deploy installs it into the host `.env` (raw JSON isn't safe there: Compose
+   interprets `$` and ` #`). A non-empty `KINDNESS_CREDITS_JSON` still takes priority.
    Retain an encrypted/access-controlled prior version for rollback. `.env` is
    runtime input through Compose `env_file`; never use a Docker build argument.
 5. On the authorized target console with the candidate image available, validate
