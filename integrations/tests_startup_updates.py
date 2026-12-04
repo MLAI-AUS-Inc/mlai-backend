@@ -2199,6 +2199,8 @@ class StartupUpdateSlackLineagePostgresTests(TransactionTestCase):
         self.assertNotIn("Private Slack", str(self.run.result))
 
     def test_gmail_result_first_holds_authority_until_delete_scrubs_lineage(self):
+        import base64
+
         from startup_updates import api_views as startup_api_views
 
         authority = slack_run_authority_for_connection(self.slack_connection)
@@ -2221,6 +2223,39 @@ class StartupUpdateSlackLineagePostgresTests(TransactionTestCase):
             hydration_status=ArtifactProcessingStatus.HYDRATED,
             extraction_status=ArtifactProcessingStatus.PENDING,
         )
+        message_id = gmail_thread.source_message_ids[0]
+        start, _ = startup_api_views._get_run_window_bounds(self.run)
+        stamp = str(int((start + timedelta(hours=1)).timestamp() * 1000))
+        client = APIClient()
+        with (
+            patch("integrations.services.gmail.get_thread_message_index", return_value={
+                "id": gmail_thread.gmail_thread_id,
+                "messages": [{"id": message_id, "internalDate": stamp}],
+            }),
+            patch("integrations.services.gmail.get_message_full", return_value={
+                "id": message_id,
+                "threadId": gmail_thread.gmail_thread_id,
+                "internalDate": stamp,
+                "payload": {"mimeType": "text/plain", "body": {
+                    "data": base64.urlsafe_b64encode(gmail_thread.cleaned_text.encode()).decode(),
+                }},
+            }),
+        ):
+            hydrated = client.post(
+                reverse("startup_updates_hydrate_threads", args=[self.run.run_id]),
+                {"thread_ids": [gmail_thread.gmail_thread_id]},
+                format="json",
+                HTTP_X_API_KEY=self.api_key,
+            )
+        self.assertEqual(hydrated.status_code, status.HTTP_200_OK, hydrated.data)
+        batch = client.get(
+            reverse("startup_updates_extraction_batch", args=[self.run.run_id]),
+            HTTP_X_API_KEY=self.api_key,
+        )
+        self.assertEqual(batch.status_code, status.HTTP_200_OK, batch.data)
+        self.assertEqual(batch.data["count"], 1)
+        staged = batch.data["threads"][0]
+        self.assertEqual(staged["gmail_thread_id"], gmail_thread.gmail_thread_id)
         original_update_run_step = startup_api_views._update_run_step
         callback_holds_authority = threading.Event()
         release_callback = threading.Event()
@@ -2251,6 +2286,7 @@ class StartupUpdateSlackLineagePostgresTests(TransactionTestCase):
                         "results": [
                             {
                                 "gmail_thread_id": gmail_thread.gmail_thread_id,
+                                "source_fingerprint": staged["source_fingerprint"],
                                 "attachment_updates": [],
                                 "events": [
                                     {
@@ -2305,7 +2341,7 @@ class StartupUpdateSlackLineagePostgresTests(TransactionTestCase):
         self.assertTrue(delete_done.is_set())
         self.assertEqual(callback_errors, [])
         self.assertEqual(delete_errors, [])
-        self.assertEqual(callback_responses[0].status_code, status.HTTP_200_OK)
+        self.assertEqual(callback_responses[0].status_code, status.HTTP_200_OK, callback_responses[0].data)
         private_event.refresh_from_db()
         self.assertEqual(private_event.title, "Current Gmail replacement")
         self.assertEqual(private_event.source_thread_ids, ["gmail:api-first-thread"])
