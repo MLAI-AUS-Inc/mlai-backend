@@ -29,8 +29,8 @@ from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.db import transaction
-from django.db.models import CharField, Exists, F, OuterRef, Q, Value
-from django.db.models.functions import Cast, Coalesce, Concat, Lower, NullIf
+from django.db.models import CharField, Exists, F, OuterRef, Q, Subquery, Value
+from django.db.models.functions import Cast, Coalesce, Concat, Least, Lower, NullIf
 from django.utils import timezone
 from django.utils.dateparse import parse_date, parse_datetime
 
@@ -357,6 +357,58 @@ def _history_rows(user_ids, until):
             user_id = matches.get(row["pk"])
             if isinstance(user_id, int) and (user_ids is None or user_id in user_ids):
                 yield Checkin(user_id, str(row["event__luma_event_id"]), row["checked_in_at"], "crm", row["pk"])
+
+
+def recent_member_checkins(user, *, until, limit, event_ids=None):
+    """Read the newest verified events for one member, with the earliest check-in per event."""
+    from core.models import UserEmailAlias
+    from crm.models import EventRegistration
+
+    recorded = attendance_queryset().filter(user=user, checked_in_at__lt=until)
+    if event_ids is not None:
+        recorded = recorded.filter(event_id__in=event_ids)
+
+    history = EventRegistration.objects.none()
+    if user.pk in _linked_ids((user.pk,)):
+        emails = set(UserEmailAlias.objects.filter(user=user, verified_at__isnull=False)
+                     .annotate(email_key=Lower("email")).values_list("email_key", flat=True))
+        if user.email_verified_at and user.email:
+            emails.add(user.email.lower())
+        own_emails = [email for email, user_id in verified_users_by_email(emails).items()
+                      if user_id == user.pk]
+        identity = Q(contact__user__isnull=True, contact__email__in=own_emails)
+        if user.email_verified_at:
+            identity |= Q(contact__user=user)
+        cutoff = auto_sync_from()
+        history = EventRegistration.objects.filter(
+            identity, event__luma_event_id__gt="", checked_in_at__lt=min(cutoff, until) if cutoff else until,
+            removed_at__isnull=True,
+        )
+        if event_ids is not None:
+            history = history.filter(event__luma_event_id__in=event_ids)
+
+    crm_date = history.filter(event__luma_event_id=OuterRef("event_id")).order_by(
+        "checked_in_at", "pk",
+    ).values("checked_in_at")[:1]
+    recorded_rows = recorded.annotate(
+        effective_at=Coalesce(Least("checked_in_at", Subquery(crm_date)), "checked_in_at"),
+    ).order_by("-effective_at", "-event_id").values_list("pk", "event_id", "effective_at")[:limit]
+    results = [Checkin(user.pk, event, at, "attendance", pk) for pk, event, at in recorded_rows]
+
+    # A CRM registration only contributes a separate event when there is no
+    # attendance record. Multiple contact aliases for one event share its first
+    # verified registration.
+    earlier = history.filter(event_id=OuterRef("event_id")).filter(
+        Q(checked_in_at__lt=OuterRef("checked_in_at"))
+        | Q(checked_in_at=OuterRef("checked_in_at"), pk__lt=OuterRef("pk")),
+    )
+    history_rows = history.exclude(Exists(earlier)).exclude(
+        Exists(recorded.filter(event_id=OuterRef("event__luma_event_id"))),
+    ).order_by("-checked_in_at", "-event__luma_event_id").values_list(
+        "pk", "event__luma_event_id", "checked_in_at",
+    )[:limit]
+    results.extend(Checkin(user.pk, event, at, "crm", pk) for pk, event, at in history_rows)
+    return sorted(results, key=lambda row: (row.checked_in_at, row.event_id), reverse=True)[:limit]
 
 
 def _attendance_rows(user_ids, until):

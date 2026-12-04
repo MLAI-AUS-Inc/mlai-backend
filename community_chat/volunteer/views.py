@@ -41,6 +41,7 @@ from .models import (
 )
 from .policy import microroo, roo
 from .point_history import contribution_rows, wallet_page
+from .profile_milestones import profile_milestones
 from .serializers import (
     AttendanceInput,
     BatchInput,
@@ -227,6 +228,16 @@ class PointHistoryView(VolunteerView):
                 results=rows[:limit],
                 next_offset=offset + limit if len(rows) > limit else None,
             ),
+            headers={"Cache-Control": "private, no-store"},
+        )
+
+
+class ProfileMilestonesView(VolunteerView):
+    """Read the signed-in member's newest milestones within the selected filter."""
+
+    def get(self, request):
+        return Response(
+            profile_milestones(request.user, request.query_params.get("filter", "all")),
             headers={"Cache-Control": "private, no-store"},
         )
 
