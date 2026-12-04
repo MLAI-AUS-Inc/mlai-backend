@@ -826,7 +826,7 @@ class KindnessCreditsView(APIView):
 
 # Live pitches ---------------------------------------------------------------
 
-MAX_PITCH_ROOMS = 12
+MAX_PITCH_ROOMS = 20
 
 
 def _staff_pitch(team):
@@ -1007,6 +1007,7 @@ class GenericHackathonStaffPitchScheduleView(APIView):
             minutes = 0
         if not 1 <= minutes <= 60:
             return Response({'error': 'Minutes per team must be 1 to 60.'}, status=status.HTTP_400_BAD_REQUEST)
+        any_room = request.data.get('any_room') is True
         rooms = list(GenericHackathonPitchRoom.objects.filter(hackathon=hackathon))
         if not rooms:
             return Response({'error': 'Add at least one room first.'}, status=status.HTTP_400_BAD_REQUEST)
@@ -1025,11 +1026,15 @@ class GenericHackathonStaffPitchScheduleView(APIView):
             teams = list(GenericHackathonTeam.objects.select_for_update().filter(id__in=list(team_ids)))
             locations = _team_locations(hackathon, teams)
             try:
-                schedule = build_schedule(
-                    teams, rooms, start_at, minutes,
-                    location_of_team=lambda team: locations[team.id],
-                    location_of_room=lambda room: room.location,
-                )
+                if any_room:
+                    # Rooms open to everyone: deal every team across every room.
+                    schedule = build_schedule(teams, rooms, start_at, minutes)
+                else:
+                    schedule = build_schedule(
+                        teams, rooms, start_at, minutes,
+                        location_of_team=lambda team: locations[team.id],
+                        location_of_room=lambda room: room.location,
+                    )
             except ValueError as error:
                 transaction.set_rollback(True)
                 return Response({'error': str(error)}, status=status.HTTP_400_BAD_REQUEST)

@@ -104,11 +104,11 @@ class KindnessPitchApiTests(TestCase):
             format="json",
         )
 
-    def shuffle(self, minutes=8):
+    def shuffle(self, minutes=8, **extra):
         self.as_staff()
         return self.client.post(
             f"{BASE}/staff/pitches/schedule/",
-            {"start_at": "2026-12-05T13:00:00+11:00", "minutes_per_team": minutes},
+            {"start_at": "2026-12-05T13:00:00+11:00", "minutes_per_team": minutes, **extra},
             format="json",
         )
 
@@ -183,7 +183,7 @@ class KindnessPitchApiTests(TestCase):
             [{"name": "Room 1", "url": "http://zoom.us/j/1", "location": "virtual"}],
             [{"name": "", "url": "https://zoom.us/j/1", "location": "virtual"}],
             [{"name": "Room 1", "url": "javascript:alert(1)", "location": "virtual"}],
-            [{"name": f"R{i}", "url": "https://zoom.us/j/1", "location": "virtual"} for i in range(13)],
+            [{"name": f"R{i}", "url": "https://zoom.us/j/1", "location": "virtual"} for i in range(21)],
             [{"name": "Room 1", "url": "https://zoom.us/j/1"}],
         ]:
             self.assertEqual(self.save_rooms(rooms).status_code, 400)
@@ -291,6 +291,20 @@ class KindnessPitchApiTests(TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertIn("Melbourne and Virtual", response.data["error"])
         self.assertFalse(GenericHackathonTeam.objects.filter(pitch_room__isnull=False).exists())
+
+    def test_shuffle_any_room_ignores_locations(self):
+        GenericHackathonParticipant.objects.create(hackathon=self.hackathon, user=self.alice, location="melbourne")
+        GenericHackathonParticipant.objects.create(hackathon=self.hackathon, user=self.bob, location="sydney")
+        self.save_rooms([
+            {"name": "Room A", "url": "https://zoom.us/j/1", "location": "virtual"},
+            {"name": "Room B", "url": "https://zoom.us/j/2", "location": "virtual"},
+        ])
+        response = self.shuffle(any_room=True)
+        self.assertEqual(response.status_code, 200)
+        rooms = [team["pitch"]["room_name"] for team in response.data["teams"]]
+        self.assertEqual(len(rooms), 5)
+        self.assertEqual(sorted(set(rooms)), ["Room A", "Room B"])
+        self.assertEqual(sorted(rooms.count(name) for name in ["Room A", "Room B"]), [2, 3])
 
     def test_room_location_must_be_known(self):
         response = self.save_rooms([{"name": "R", "url": "https://zoom.us/j/1", "location": "perth"}])
