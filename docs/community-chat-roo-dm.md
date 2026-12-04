@@ -127,7 +127,10 @@ are checked before dispatch. Existing Roo skill permissions apply.
 
 Deploy Public Roo's internal `/api/chat-command` first. Configure the existing
 `ROO_SERVICE_URL` and matching `ROO_INTERNAL_MENTION_API_KEY` over the private
-service route. Community Home advertises `roo_private_commands` when configured.
+service route. Once the downstream command endpoint has been verified, set
+`COMMUNITY_CHAT_ROO_PRIVATE_COMMANDS_ENABLED=true` in the backend repository
+variables and deploy. This enables the member endpoint and advertises
+`roo_private_commands` in Community Home. Its default is false.
 The same flow works in native and mirrored DMs. A retry from the same draft
 uses its original request ID. After an uncertain result, check the action's
 outcome before creating a new command.

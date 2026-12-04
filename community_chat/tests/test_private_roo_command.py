@@ -8,7 +8,12 @@ from django.test import SimpleTestCase, override_settings
 from community_chat import roo_command as cmd
 
 
-@override_settings(COMMUNITY_CHAT_AI_CONSENT_REQUIRED=True)
+@override_settings(
+    COMMUNITY_CHAT_AI_CONSENT_REQUIRED=True,
+    COMMUNITY_CHAT_ROO_PRIVATE_COMMANDS_ENABLED=True,
+    ROO_SERVICE_URL="https://roo.test",
+    ROO_INTERNAL_MENTION_API_KEY="fixture",
+)
 class PrivateCommandTests(SimpleTestCase):
     def setUp(self):
         self.profile = str(uuid4())
@@ -29,7 +34,6 @@ class PrivateCommandTests(SimpleTestCase):
         )
         for name, value in (
             ("public_roo_target", ("TTEAM", "UROO")),
-            ("public_roo_endpoint", ("https://roo.test/api/chat-command", "test")),
             ("verified_identity_for_buzz", self.actor),
             ("has_ai_consent", True),
         ):
@@ -41,6 +45,11 @@ class PrivateCommandTests(SimpleTestCase):
                 return_value=Mock(status_code=200, json=lambda: {"message": "Your result"}),
             )
         )
+
+    @override_settings(COMMUNITY_CHAT_ROO_PRIVATE_COMMANDS_ENABLED=False)
+    def test_disabled_route_stops_before_contacting_roo(self):
+        self.assertEqual(cmd.RooCommandView().post(self.request).status_code, 503)
+        self.post.assert_not_called()
 
     def test_dispatch_discloses_only_submitted_command_and_verified_identity(self):
         self.assertEqual(cmd.RooCommandView().post(self.request).data, {"message": "Your result"})

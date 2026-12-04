@@ -18,7 +18,7 @@ from integrations.services.community_bridge.native_mentions import (
     native_recipient_targets,
 )
 from integrations.services.slack_channel_mentions import render_slack_mentions
-from integrations.services.slack_roo import public_roo_endpoint, public_roo_target
+from integrations.services.slack_roo import public_roo_command_endpoint, public_roo_target
 
 from .authentication import CommunityChatAccountAuthentication
 from .privacy import has_ai_consent
@@ -124,7 +124,7 @@ class RooCommandView(APIView):
     community_chat_throttle_scope = "community_chat_home"
 
     def post(self, request):
-        target, service = public_roo_target(), public_roo_endpoint("/api/chat-command")
+        target, service = public_roo_target(), public_roo_command_endpoint()
         if not target or not service:
             return Response({"detail": "Public Roo is unavailable."}, status=503)
         workspace, roo_id = target

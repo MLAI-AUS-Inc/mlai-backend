@@ -22,6 +22,13 @@ def public_roo_endpoint(path):
     return base + path, key
 
 
+def public_roo_command_endpoint():
+    """Expose the member command route only after its downstream release."""
+    if settings.COMMUNITY_CHAT_ROO_PRIVATE_COMMANDS_ENABLED:
+        return public_roo_endpoint("/api/chat-command")
+    return None
+
+
 def public_roo_target():
     """Return the operator-configured MLAI Slack identity, never a name match."""
     workspace = str(
