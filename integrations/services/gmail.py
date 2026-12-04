@@ -325,6 +325,15 @@ def get_message_full(connection: GoogleConnection, message_id: str, *, service=N
     )
 
 
+def get_thread_message_index(connection: GoogleConnection, thread_id: str) -> dict:
+    """Read the conversation's message IDs with no bodies or attachment data."""
+    service = build_gmail_service(connection, cache_discovery=False)
+    return _execute_gmail_request(
+        lambda: service.users().threads().get(userId="me", id=thread_id, format="metadata",
+            fields="id,messages(id,internalDate)"), description=f"threads.get.index:{thread_id}",
+    )
+
+
 def get_thread_full(connection: GoogleConnection, thread_id: str) -> dict:
     service = build_gmail_service(connection, cache_discovery=False)
     return _execute_gmail_request(
@@ -603,9 +612,18 @@ def _extract_message_summary(message_data: dict) -> dict:
     }
 
 
-def upsert_message_artifact_from_message_data(*, organization, connection: GoogleConnection, message_data: dict, profile=None) -> GmailMessageArtifact:
+def upsert_message_artifact_from_message_data(*, organization, connection: GoogleConnection, message_data: dict, profile=None,
+                                      preserve_classifier=False) -> GmailMessageArtifact:
     summary = _extract_message_summary(message_data)
     message_id = str(message_data.get("id") or "").strip()
+    # The classifier version is internal metadata, never a provider header.
+    summary["header_values"].pop("reporting_classifier_version", None)
+    if preserve_classifier:
+        retained = GmailMessageArtifact.objects.filter(organization=organization, google_connection=connection,
+            gmail_message_id=message_id, history_id=summary["history_id"], classified_at__isnull=False,
+        ).values_list("header_values__reporting_classifier_version", flat=True).first()
+        if retained:
+            summary["header_values"]["reporting_classifier_version"] = retained
     artifact, _ = GmailMessageArtifact.objects.update_or_create(
         organization=organization,
         google_connection=connection,
@@ -936,6 +954,7 @@ def hydrate_thread_artifact(
             connection=connection,
             message_data=message_data,
             profile=profile,
+            preserve_classifier=True,
         )
         source_message_ids.append(artifact.gmail_message_id)
         payloads.append(

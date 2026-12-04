@@ -517,6 +517,30 @@ class ConnectorEndpointTests(TestCase):
         mock_revoke.return_value.text = ""
         organization, google_connection, run = self._create_gmail_startup_data()
 
+        from startup_updates import gmail_collection, receipt_rows, snapshot_queue
+        from startup_updates.models import SourceExtractionReceipt
+
+        run.organization = organization
+        run.run_request.update(source_receipt_storage_version=2, gmail_message_storage_version=1)
+        run.save(update_fields=["organization", "run_request"])
+        selected = gmail_collection.GmailCollection(run, google_connection)
+        plan = selected.create(gmail_collection.PLAN, "thread", {"buffer": [{"cleaned_text": "uncaptured draft"}]}, status="collect")
+        roster = selected.create(gmail_collection.MESSAGE, "message", None, "thread")
+        part = selected.create(gmail_collection.PART, "source", {"messages": ["private body"]}, "ready")
+        seen = selected.create(gmail_collection.EVENT, "same-meeting", None, "thread")
+        dispatch = selected.create(gmail_collection.DISPATCH, "fingerprint", {"source": "source"}, "fingerprint")
+        pending = receipt_rows._rows(run, "gmail").create(**receipt_rows._identity(run, "gmail"), source_id="staged",
+            extraction_version=receipt_rows.PENDING + "staged", output={"bundle": {"cleaned_text": "pending original"}})
+        retained = receipt_rows._rows(run, "gmail").create(**receipt_rows._identity(run, "gmail"), source_id="complete",
+            extraction_version=receipt_rows.COMPLETE + "done", output={"bundle": {"cleaned_text": "frozen reference"}, "output": {}})
+        other = ContentFactoryRun.objects.create(organization=organization, domain=organization.domain, workflow=run.workflow,
+            run_id="different-mailbox", run_request={**run.run_request, "google_connection_id": google_connection.pk + 1000})
+        unaffected = SourceExtractionReceipt.objects.create(organization=organization, run=other, provider=gmail_collection.PART,
+            fingerprint="unrelated", source_id="other", extraction_version="", output={"messages": ["other mailbox"]})
+        snapshot_queue.enqueue_response(run)
+        queued = snapshot_queue._jobs().get(run=run)
+        generation = queued.output["generation"]
+
         response = self.api_client.delete(
             "/api/v1/integrations/gmail/connection",
             {"deleteDerivedData": False, "reason": "user_request"},
@@ -531,6 +555,12 @@ class ConnectorEndpointTests(TestCase):
         self.assertFalse(GmailMessageArtifact.objects.filter(organization=organization).exists())
         self.assertFalse(GmailThreadArtifact.objects.filter(organization=organization).exists())
         self.assertFalse(GmailAttachmentArtifact.objects.filter(organization=organization).exists())
+        self.assertFalse(SourceExtractionReceipt.objects.filter(pk__in=[
+            plan.pk, roster.pk, part.pk, dispatch.pk, seen.pk, pending.pk]).exists())
+        self.assertTrue(SourceExtractionReceipt.objects.filter(pk=retained.pk).exists())
+        self.assertTrue(SourceExtractionReceipt.objects.filter(pk=unaffected.pk).exists())
+        queued.refresh_from_db()
+        self.assertNotEqual(queued.output["generation"], generation)
         self.assertTrue(MonthlyUpdateDraft.objects.filter(run=run).exists())
         self.assertTrue(StartupEvent.objects.filter(run=run).exists())
         self.assertTrue(StartupMetricObservation.objects.filter(run=run).exists())

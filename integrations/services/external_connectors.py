@@ -6865,7 +6865,7 @@ def mark_sources_sync_requested(
 
 
 def disconnect_external_connection(user, connection_id: int) -> bool:
-    connection = ExternalServiceConnection.objects.filter(user=user, id=connection_id).first()
+    connection = ExternalServiceConnection.objects.defer("sync_cursor").filter(user=user, id=connection_id).first()
     if not connection:
         return False
     if connection.provider == ExternalServiceProvider.SLACK:
@@ -6873,6 +6873,18 @@ def disconnect_external_connection(user, connection_id: int) -> bool:
 
         revoke_connection_grant(user, connection.pk)
         return True
+    if connection.provider == ExternalServiceProvider.NOTION:
+        from startup_updates.notion_index import forget_connection
+        with transaction.atomic():
+            connection = ExternalServiceConnection.objects.select_for_update().defer("sync_cursor").get(pk=connection.pk)
+            forget_connection(connection)
+            _mark_external_disconnected(connection)
+        return True
+    _mark_external_disconnected(connection)
+    return True
+
+
+def _mark_external_disconnected(connection):
     connection.status = ExternalServiceConnectionStatus.DISCONNECTED
     connection.access_token = ""
     connection.refresh_token = ""
@@ -6880,4 +6892,3 @@ def disconnect_external_connection(user, connection_id: int) -> bool:
     connection.provider_metadata = {}
     connection.sync_cursor = {}
     connection.save(update_fields=["status", "access_token", "refresh_token", "last_error", "provider_metadata", "sync_cursor", "updated_at"])
-    return True

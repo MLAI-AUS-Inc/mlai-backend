@@ -40,6 +40,12 @@ All paths are under `/api/v1/community-chat/startups/`. Except the signed browse
 
 The facade delegates domain behavior to the existing services rather than duplicating startup state. Generation uses the existing active-run deduplication; clients disable duplicate submission. It does not introduce a new durable idempotency-key protocol. Polling backs off from 2.5 to 15 seconds, stops on terminal status, and pauses in background. Completed drafts refresh the archive. Failed status reads offer retry.
 
+GET requests to `runs/active/` and `runs/<id>/` accept `view=progress`.
+This form returns stage states, warnings, the update ID and the terminal state.
+It skips step artifacts and draft contents, including private evidence snapshots.
+Clients fetch the saved update separately when the founder opens it. Requests
+without the option retain the full response.
+
 Owner archive/detail responses include the selected revision's private
 `evidenceSnapshot`, including when `version=published` selects an older approved
 revision. Dashboard financial reporting uses that frozen snapshot independently

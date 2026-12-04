@@ -3,8 +3,9 @@ from __future__ import annotations
 
 import copy
 from datetime import timedelta
+from itertools import chain
 from django.db import transaction
-from django.db.models import Max
+from django.db.models import Case, F, JSONField, Max, When
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from rest_framework.exceptions import APIException, ValidationError
@@ -45,6 +46,69 @@ class EmptyUpdate(APIException):
     default_detail = "Write at least one section of your update before publishing."
 
 
+def _prior_history_inputs(organization, month):
+    """Stream only the KPI inputs for the months that can appear on the chart."""
+    from vibe_raising.metric_history import DEFAULT_METRIC_HISTORY_MONTHS
+
+    def revision_value(field):
+        return Case(
+            When(published_revision__isnull=False, then=F(f"published_revision__{field}")),
+            default=F(f"current_revision__{field}"), output_field=JSONField(),
+        )
+
+    rows = MonthlyUpdateDraft.objects.filter(organization=organization, month__lt=month).exclude(
+        published_revision__isnull=True, current_revision__isnull=True,
+    ).annotate(
+        legacy=revision_value("snapshot__payload__legacy_unverified"),
+        kpis=revision_value("structured_memo__kpi_snapshot"),
+        cutoff=revision_value("structured_memo__reporting_period__cutoff"),
+    ).order_by("-month", "-first_published_at", "-id").values_list("month", "legacy", "kpis", "cutoff")
+    last_month = None
+    count = 1  # The month being captured supplies the last chart point.
+    for prior_month, legacy, kpis, cutoff in rows.iterator(chunk_size=32):
+        if legacy:
+            continue
+        if prior_month != last_month:
+            if count == DEFAULT_METRIC_HISTORY_MONTHS:
+                break
+            last_month = prior_month
+            count += 1
+        yield prior_month, {"kpi_snapshot": kpis, "reporting_period": {"cutoff": cutoff}}
+
+
+def _select_metric_observations(observations, currency, pins, run_id):
+    """Keep one usable, newest observation per KPI as rows stream in date order."""
+    from startup_updates.connection_scope import metric_in_scope
+
+    selected = {}
+    xero_revenue_seen = False
+    money = {"revenue", "monthlyCosts", "netProfitLoss", "operatingExpenses", "costOfSales"}
+    for item in observations:
+        key = item.metric_key
+        if key in selected and (key != "revenue" or xero_revenue_seen):
+            continue
+        if not metric_in_scope(item, pins, run_id=run_id):
+            continue
+        if key == "revenue":
+            metadata = item.source_metadata or {}
+            if item.source_provider == "xero" and metadata.get("source_metric") == "xero_profit_and_loss_revenue":
+                # Existing precedence prefers an authoritative Xero observation
+                # even when a Stripe receipt is newer. A currency mismatch is a gap.
+                if not xero_revenue_seen:
+                    selected.pop(key, None)
+                    xero_revenue_seen = True
+            elif (xero_revenue_seen or key in selected or item.source_provider != "financial"
+                  or metadata.get("definition_version") != 2 or metadata.get("basis") != "paid_stripe_invoice_sales_excluding_tax"):
+                continue
+        if key in money and item.unit != currency:
+            continue
+        if key not in money and item.unit and item.unit not in {currency, "count", "ratio", "months", "%"}:
+            continue
+        selected[key] = item
+    return selected
+
+
+@transaction.atomic
 def capture_snapshot(organization, month, *, run=None, manual_metrics=None, base_snapshot=None):
     profile, _ = StartupProfile.objects.get_or_create(organization=organization)
     try:
@@ -73,7 +137,7 @@ def capture_snapshot(organization, month, *, run=None, manual_metrics=None, base
         raise ValidationError(str(exc)) from exc
     definitions = [REVENUE_DEFINITION, *[item for item in profile.kpi_definitions if isinstance(item, dict) and item.get("key") != "revenue"]]
     keys = {"revenue", "monthlyCosts"}
-    keys.update(StartupMetricObservation.objects.filter(organization=organization, period_month=month).values_list("metric_key", flat=True))
+    keys.update(StartupMetricObservation.objects.filter(organization=organization, period_month=month).order_by().values_list("metric_key", flat=True).distinct())
     keys.difference_update({"mrr", "arr", "burnRate", "runway", "invoiceRevenue", "cashCollected", "cashIn", "cashOut"})
     keys.update(str(item.get("key") or item.get("metric_key")) for item in definitions)
     observations = StartupMetricObservation.objects.filter(
@@ -87,26 +151,14 @@ def capture_snapshot(organization, month, *, run=None, manual_metrics=None, base
         if (run.run_request or {}).get("input_sources"):
             providers = sources | ({"financial"} if "stripe" in sources else set())
             observations = observations.filter(source_provider__in=providers)
-    by_key = {}
-    for observation in observations:
-        by_key.setdefault(observation.metric_key, []).append(observation)
+    selected = _select_metric_observations(
+        observations.iterator(chunk_size=32), profile.default_currency,
+        request.get("source_connection_pins"), run.pk if run else None,
+    ) if base_snapshot is None else {}
     definitions_by_key = {item.get("key"): item for item in definitions}
     metrics = []
     for key in sorted(keys):
-        from startup_updates.connection_scope import metric_in_scope
-        candidates = [item for item in by_key.get(key, []) if metric_in_scope(item, request.get("source_connection_pins"), run_id=run.pk if run else None)]
-        # Revenue is only from deterministic financial publishers.
-        if key == "revenue":
-            candidates = [item for item in candidates if (
-                item.source_provider == "xero" and (item.source_metadata or {}).get("source_metric") == "xero_profit_and_loss_revenue"
-            ) or (
-                item.source_provider == "financial" and (item.source_metadata or {}).get("definition_version") == 2
-                and (item.source_metadata or {}).get("basis") == "paid_stripe_invoice_sales_excluding_tax"
-            )]
-            xero = [item for item in candidates if item.source_provider == "xero"]
-            candidates = xero or candidates
-        candidates = [item for item in candidates if (item.unit == profile.default_currency if key in {"revenue", "monthlyCosts", "netProfitLoss", "operatingExpenses", "costOfSales"} else not item.unit or item.unit in {"count", "ratio", "months", "%"} or item.unit == profile.default_currency)]
-        observation = candidates[0] if candidates else None
+        observation = selected.get(key)
         metrics.append({
             "key": key, "label": "Revenue" if key == "revenue" else (observation.metric_name if observation else definitions_by_key.get(key, {}).get("label", key)),
             "value": str(observation.value_number) if observation and observation.value_number is not None else None,
@@ -193,40 +245,78 @@ def capture_snapshot(organization, month, *, run=None, manual_metrics=None, base
     else:
         events = events.filter(month_bucket=month)
     if run is not None:
-        from startup_updates.api_views import _run_result_candidates
-        approved = {int(item["event_id"]) for item in _run_result_candidates(run)
+        from startup_updates.api_views import _iter_run_result_candidates
+        approved = {int(item["event_id"]) for item in _iter_run_result_candidates(run)
             if item.get("event_id") and item.get("founder_status") in {"approved", "auto_approved"}}
         events = events.filter(run=run)
         payload["editorial_event_ids"] = sorted(approved)
-    payload["events"] = list(events.order_by("id").values(
-        "id", "title", "summary", "event_date", "status", "evidence_message_ids", "evidence_attachment_ids", "quantitative_facts", "source_thread_ids", "needs_review", "confidence",
-    ))
-    for event in payload["events"]:
-        if event["event_date"]:
-            event["event_date"] = event["event_date"].isoformat()
+    def frozen_events():
+        fields = ("id", "title", "summary", "event_date", "status", "evidence_message_ids", "evidence_attachment_ids",
+                  "quantitative_facts", "source_thread_ids", "needs_review", "confidence")
+        for event in events.order_by("id").values(*fields).iterator(chunk_size=8):
+            if event["event_date"]:
+                event["event_date"] = event["event_date"].isoformat()
+            yield event
+
+    paged_capture = base_snapshot is None and request.get("source_receipt_storage_version") == 2
+    payload["events"] = [] if paged_capture or base_snapshot is not None else list(frozen_events())
     from startup_updates.source_evidence import frozen_manual_sources, hoist_startup_context, EXTRACTION_VERSION
     payload["extraction_version"] = EXTRACTION_VERSION
-    receipts = copy.deepcopy((run.result or {}).get("source_evidence", {})) if run else {}
-    payload["source_evidence"], payload["startup_context"] = hoist_startup_context(
-        receipts, fallback=(run.run_request or {}).get("startup_context") if run else None,
-    )
-    payload["manual_sources"] = copy.deepcopy(base_snapshot.payload.get("manual_sources") or {}) if base_snapshot else (frozen_manual_sources(organization, run) if run else {"summary": "", "documents": []})
+    from startup_updates import monthly_snapshot_archive as archive
+    inline = (run.result or {}).get("source_evidence", {}) if run else {}
+    fallback = request.get("startup_context")
+    archive_receipts = None
+    if paged_capture:
+        def all_receipts():
+            return archive.run_receipts(run, inline)
+        hoist, payload["startup_context"] = archive.receipt_context(all_receipts(), fallback)
+        payload["source_evidence"] = {}
+        archive_receipts = archive.normalize_receipts(all_receipts(), hoist)
+        warning_receipts = (value for _, value in all_receipts())
+    else:
+        payload["source_evidence"], payload["startup_context"] = hoist_startup_context(inline, fallback=fallback)
+        warning_receipts = payload["source_evidence"].values()
+    documents = None
+    document_warnings = ()
+    if archive_receipts is not None:
+        from startup_updates.source_evidence import frozen_document_inputs
+        payload["manual_sources"], documents, document_warnings = frozen_document_inputs(organization, run)
+    else:
+        payload["manual_sources"] = copy.deepcopy(base_snapshot.payload.get("manual_sources") or {}) if base_snapshot else (frozen_manual_sources(organization, run) if run else {"summary": "", "documents": []})
     external = (run.run_request or {}).get("external_context", {}) if run else {}
     payload["source_coverage"] = {key: {field: copy.deepcopy(value[field]) for field in ("warnings", "index_partial", "needs_review", "pages_indexed") if field in value}
         for key, value in external.items() if isinstance(value, dict)}
-    evidence_warnings = []
-    for receipt in payload["source_evidence"].values():
+    evidence_warnings = set()
+    omitted_warnings = False
+    def remember_warning(message):
+        nonlocal omitted_warnings
+        if archive_receipts is not None and len(evidence_warnings) >= 64 and message not in evidence_warnings:
+            omitted_warnings = True
+        else:
+            evidence_warnings.add(message)
+
+    for receipt in warning_receipts:
         bundle = receipt.get("bundle", {})
         if bundle.get("temporal_warning"):
-            evidence_warnings.append(bundle["temporal_warning"])
+            remember_warning(bundle["temporal_warning"])
         for attachment in bundle.get("attachments", []):
             if attachment.get("extraction_status") != "processed":
-                evidence_warnings.append(f"Attachment {attachment.get('filename', '')}: text is unavailable; review the original source.")
+                remember_warning(f"Attachment {attachment.get('filename', '')}: text is unavailable; review the original source.")
+    for message in sorted(document_warnings):
+        remember_warning(message)
     for document in payload["manual_sources"].get("documents", []):
         if document.get("status") != "processed" or "OCR" in document.get("parse_notes", ""):
-            evidence_warnings.append(f"{document['filename']}: {document.get('parse_notes') or 'text unavailable'}")
-    payload["source_coverage"]["evidence"] = {"warnings": sorted(set(evidence_warnings))}
+            remember_warning(f"{document['filename']}: {document.get('parse_notes') or 'text unavailable'}")
+    if omitted_warnings:
+        evidence_warnings.add("Additional source warnings are recorded with the original evidence.")
+    payload["source_coverage"]["evidence"] = {"warnings": sorted(evidence_warnings)}
     warnings = [warning for coverage in payload["source_coverage"].values() for warning in coverage.get("warnings", [])]
+    # A founder amendment can refer to an earlier observation. Fetch just
+    # those IDs when checking provenance, never all observations in the month.
+    source_run_ids = {item.pk: item.run_id for item in selected.values()}
+    if base_snapshot is not None and run:
+        observation_ids = [item["observation_id"] for item in metrics if item.get("observation_id")]
+        source_run_ids = dict(observations.filter(pk__in=observation_ids).values_list("pk", "run_id"))
     for metric in metrics:
         metadata = metric.get("metadata") or {}
         if metric.get("source_provider") == "financial" and run and not (run.run_request or {}).get("source_evidence_refreshed", {}).get("stripe_complete"):
@@ -238,36 +328,27 @@ def capture_snapshot(organization, month, *, run=None, manual_metrics=None, base
                 metric["quality"] = "stale"
                 metric["reason"] = "Xero evidence was not refreshed for this reporting period."
         if metric.get("source_provider") in {"gmail", "notion", "slack", "linear"} and run:
-            current = next((item for item in by_key.get(metric["key"], []) if item.pk == metric.get("observation_id")), None)
-            if current and current.run_id != run.pk:
+            observation_id = metric.get("observation_id")
+            if observation_id in source_run_ids and source_run_ids[observation_id] != run.pk:
                 metric["quality"] = "stale"
                 metric["reason"] = "This metric predates the current extraction contract; confirm its definition and period."
     payload["metrics"] = metrics
     if payload.get("charts"):
         payload["charts"]["data_quality"]["warnings"].extend(warnings)
     from vibe_raising.metric_history import build_metric_history
-    prior = MonthlyUpdateDraft.objects.filter(organization=organization, month__lt=month).order_by("-month", "-first_published_at", "-id").select_related("published_revision__snapshot", "current_revision__snapshot")
-    pairs = []
-    for item in prior:
-        revision = item.published_revision or item.current_revision
-        if revision and not revision.snapshot.payload.get("legacy_unverified"):
-            pairs.append((item.month, copy.deepcopy(revision.structured_memo)))
     current_memo = {"kpi_snapshot": [{"metric_key": item["key"], "value": item.get("display_value"), "value_number": item.get("value"), "unit": item.get("unit"), "label": item["label"], "snapshot_id": "captured"} for item in metrics]}
-    payload["metric_history"] = build_metric_history([*pairs, (month, current_memo)])
+    payload["metric_history"] = build_metric_history(chain(_prior_history_inputs(organization, month), [(month, current_memo)]))
     if base_snapshot is not None:
         payload["amended_at"] = timezone.now().isoformat()
         for field in ("events", "startup", "period", "definitions", "config_version", "source_providers", "manual_sources", "source_evidence", "startup_context", "source_coverage", "extraction_version", "editorial_event_ids", "narrative_period"):
             payload[field] = copy.deepcopy(base_snapshot.payload.get(field))
-    payload["hash"] = content_hash(payload)
-    snapshot, _ = MonthlyEvidenceSnapshot.objects.get_or_create(
-        organization=organization, content_hash=payload["hash"],
-        defaults={"month": month, "payload": payload},
-    )
-    return snapshot
+    return archive.freeze(organization, month, payload, receipts=archive_receipts, documents=documents,
+                          events=frozen_events() if paged_capture else None, base_snapshot=base_snapshot)
 
 
 def revision_payload(revision, *, include_evidence=True):
-    evidence = copy.deepcopy(revision.snapshot.payload) if include_evidence else None
+    from startup_updates.monthly_snapshot_archive import logical_payload
+    evidence = copy.deepcopy(logical_payload(revision.snapshot)) if include_evidence else None
     if evidence is not None and isinstance((revision.structured_memo or {}).get("financial_history"), dict):
         from startup_updates.financial_history import history_review_evidence
         # This server-resolved input is private review context. Missing legacy or
@@ -307,7 +388,8 @@ def worker_revision_payload(revision, *, version=1):
     if version != 2:
         raise ValueError("Unsupported worker receipt version.")
     from startup_updates.financial_history import history_review_evidence
-    evidence = revision.snapshot.payload
+    from startup_updates.monthly_snapshot_archive import logical_payload
+    evidence = logical_payload(revision.snapshot)
     proof = evidence.get("financial_history_evidence")
     if isinstance((revision.structured_memo or {}).get("financial_history"), dict):
         proof = history_review_evidence(revision)
@@ -440,7 +522,8 @@ def save_revision(draft, memo, *, snapshot, audience="private", expected_revisio
     draft.current_revision = revision
     draft.structured_memo = memo
     draft.rendered_markdown = rendered
-    draft.evidence_event_ids = [item["id"] for item in snapshot.payload.get("events", [])]
+    from startup_updates.monthly_snapshot_archive import event_ids
+    draft.evidence_event_ids = event_ids(snapshot)
     draft.evidence_metric_ids = [item["observation_id"] for item in snapshot.payload["metrics"] if item.get("observation_id")]
     draft.carry_forward_event_ids = []
     draft.groundedness_status = "pending"

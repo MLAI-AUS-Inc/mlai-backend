@@ -105,6 +105,7 @@ recognition history remains available.
 | --- | --- |
 | GET `journey/` | `account_id`, `community_id`, `relay_url`, `policy_version` (`mlai-volunteer-v6`), `contribution_roo`, `wallet_balance`, `profile_rank`, `attendance`, `suggestions`, `actions`, `capabilities`, `feature_flags`, `history_reconciled`, `updated_at`. Deprecated, for shipped apps only: `current_level`, `next_level` (Level shape, v6 values; `next_level` is null at Level 200), `points_to_next`, `progress` (the same values as `profile_rank`) and `levels` (always `[]`). |
 | GET `point-history/` | Private, paginated `{total_roo, results, next_offset}` for the signed-in member. `scope=contribution` includes reviewed historical credits and changes that count toward level. `scope=wallet` lists earned wallet credits, including any retired level bonuses already paid. |
+| GET `milestones/` | Private, newest ten activities for the signed-in member. The optional `filter` is `all`, `earned`, `spent`, `levels`, `badges`, or `events`. The server applies the filter before taking ten. An unknown filter returns `400 invalid_filter`. |
 | GET `policy/` | `{version, ladder, actions}`, sent with `Cache-Control: private, max-age=3600`. `version` is `mlai-volunteer-v6`; `ladder` is the whole catalogue `{policy, max_level, first_step_roo, ranks, frames}` (50 ranks, 8 frames), so clients fetch it once per policy version instead of reading a level list on every journey. |
 | GET `unlocks/` | The signed-in member's own "what's unlocked" card, sent with `Cache-Control: private, no-store`: `{policy, ladder, level, history_reconciled, gates}`. 404 `gates_disabled` unless `COMMUNITY_CHAT_VOLUNTEER_GATES_ENABLED`. See [Level and badge gates](#level-and-badge-gates-november-2026). |
 | GET `opportunities/`, `opportunities/:id/` | Public opportunity list/detail; optional kind/project filter |
@@ -120,6 +121,24 @@ Lists return `{results, next}`. `next` is a same-path query containing
 use Contribution shape with `status=conversation`, no earned points or writable
 capabilities, and a verified source/opportunity. They link to that thread or
 opportunity; their IDs are source-receipt IDs, not recognition receipt IDs.
+
+Milestones returns `{items, unavailable_sources}` with `Cache-Control: private, no-store`.
+Each item has a stable `id`, `categories`, `title`, `occurred_on` (calendar date),
+`occurred_at` (ISO timestamp or null), and `precision` (`instant` or `day`).
+Group instants by the device's local day and preserve day-only badge awards as
+written. `amount` is an optional signed decimal string with a `roo` or `contribution`
+`unit`. Optional `detail` adds context without changing the amount. A
+`destination` may be a `contribution` with an owned receipt `id`, or `wallet_spend`
+with the original spend's `title`, `amount`, `occurred_at`, and `occurred_on`.
+The refund link appears only for a verifiable debit owned by this member.
+
+Purchases, refunds, and balance adjustments appear under All activity. Spending
+and refunds have no effect on the contribution rank. The timeline uses dated
+ceremony records for visible levels and verified check-ins for attendance.
+Revealed badge awards use their award dates. Untimed opening balances stay out
+of the activity list. A source read failure returns the available items and the
+affected source keys (`wallet`, `contribution`, `levels`, `badges`, or `events`)
+so clients can offer a retry.
 
 `profile_rank.progress` has exact `earned_roo`, `required_roo`, and a
 presentation `fraction`, measured inside the current level.

@@ -94,16 +94,20 @@ def contribution_rows(user):
 def earned_wallet_credits(queryset):
     """Filter positive earned wallet credits across both ledger formats."""
     return (
-        queryset.filter(Q(kind="EARN") | Q(kind__isnull=True))
+        with_wallet_amount(queryset.filter(Q(kind="EARN") | Q(kind__isnull=True)))
         .exclude(source="purchased_topup")
         .exclude(reference_type__in=("POINTS_PURCHASE", "APPLE_IAP", "ACCOUNT_MERGE"))
-        .annotate(amount=Coalesce(
-            "delta_microroo", "points_delta_microroo",
-            Cast(Coalesce("delta", "points_delta", Value(0)), BigIntegerField()) * MICROROO,
-            output_field=BigIntegerField(),
-        ))
         .filter(amount__gt=0)
     )
+
+
+def with_wallet_amount(queryset):
+    """Annotate signed microroo, preserving the exact amount of legacy rows."""
+    return queryset.annotate(amount=Coalesce(
+        "delta_microroo", "points_delta_microroo",
+        Cast(Coalesce("delta", "points_delta", Value(0)), BigIntegerField()) * MICROROO,
+        output_field=BigIntegerField(),
+    ))
 
 
 def wallet_page(user, offset, limit):

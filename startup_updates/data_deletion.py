@@ -494,14 +494,23 @@ def _delete_gmail_derived_outputs(
     counts = _zero_deleted_counts()
     run_ids = [run.id for run in gmail_runs]
     if gmail_only:
+        from startup_updates import cancel_backup_rows
+        from startup_updates.models import SourceExtractionReceipt
+        SourceExtractionReceipt.objects.filter(organization_id__in=organization_ids,
+            provider=cancel_backup_rows.METRIC, output__source_provider="gmail").delete()
         # Founder edits may no longer reference the generating run, but copied evidence still does.
-        snapshot_ids = []
-        for snapshot in MonthlyEvidenceSnapshot.objects.filter(organization_id__in=organization_ids):
-            if "gmail" in (snapshot.payload or {}).get("source_providers", []):
-                snapshot_ids.append(snapshot.pk)
-        if snapshot_ids:
-            counts["monthlyDrafts"] += _delete_count(MonthlyUpdateDraft.objects.filter(revisions__snapshot_id__in=snapshot_ids))
-            counts["evidenceSnapshots"] += _delete_count(MonthlyEvidenceSnapshot.objects.filter(pk__in=snapshot_ids))
+        # Only read provenance. Frozen source records and private founder
+        # uploads can be large even when this deletion targets a different mailbox.
+        snapshots = MonthlyEvidenceSnapshot.objects.filter(organization_id__in=organization_ids)
+        after_id = 0
+        while rows := list(snapshots.filter(pk__gt=after_id).order_by("pk")
+                           .values_list("pk", "payload__source_providers")[:200]):
+            after_id = rows[-1][0]
+            selected = [pk for pk, providers in rows if isinstance(providers, list) and "gmail" in providers]
+            if selected:
+                counts["monthlyDrafts"] += _delete_count(MonthlyUpdateDraft.objects.filter(
+                    revisions__snapshot_id__in=selected).distinct())
+                counts["evidenceSnapshots"] += _delete_count(snapshots.filter(pk__in=selected))
         counts["monthlyDrafts"] += _delete_count(
             MonthlyUpdateDraft.objects.filter(organization_id__in=organization_ids, run_id__in=run_ids)
         )
@@ -564,6 +573,9 @@ def _scrub_runs(runs: Iterable[ContentFactoryRun], *, request_id: str, reason: s
         # Saving first acquires the same run row lock as extraction writers.
         # Delete indexed copies only after any earlier completion has committed.
         from startup_updates.models import SourceExtractionReceipt
+        from startup_updates import cancel_backup_rows
+        SourceExtractionReceipt.objects.filter(organization_id=run.organization_id,
+            provider__in=cancel_backup_rows.PROVIDERS, source_id=run.run_id).delete()
         SourceExtractionReceipt.objects.filter(run=run).delete()
         scrubbed += 1
     return scrubbed
@@ -707,6 +719,12 @@ def disconnect_gmail_for_user(
 
     try:
         with transaction.atomic():
+            # Collection locks the run before the mailbox. Scrub the selected
+            # run rows first when a full deletion was requested. The mailbox
+            # lock then drains any active collector before raw data is erased.
+            if delete_derived_data and organization_ids:
+                _scrub_runs(gmail_runs, request_id=request_id, reason=reason)
+            GoogleConnection.objects.select_for_update().filter(pk=google_connection_id, user=user).only("pk").first()
             _add_counts(
                 deleted,
                 _tombstone_gmail_memory(
@@ -732,8 +750,9 @@ def disconnect_gmail_for_user(
                         gmail_only=True,
                     ),
                 )
-                _scrub_runs(gmail_runs, request_id=request_id, reason=reason)
             GoogleConnection.objects.filter(id=google_connection_id, user=user).delete()
+            from startup_updates.gmail_collection import erase_mailbox_staging
+            erase_mailbox_staging(organization_ids, google_connection_id)
     except Exception:
         _complete_deletion_requests(
             deletion_requests,

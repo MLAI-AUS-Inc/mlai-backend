@@ -226,10 +226,14 @@ def adopt_google_external_identity(user, organization, provider, userinfo):
         matches[0].save(update_fields=["external_account_id"])
 
 
-def connection_for_run(run, user, organization, provider):
+def connection_for_run(run, user, organization, provider, *, lock_for_index=False):
     """Resolve immutable run pins; changing defaults never selects a sibling."""
     queryset = ExternalServiceConnection.objects.filter(user=user, organization=organization,
         provider=provider).exclude(status="disconnected")
+    if lock_for_index:
+        # Serialize row-based collection against a connector disconnect without
+        # loading historical workspace bodies from its legacy cursor.
+        queryset = queryset.select_for_update().defer("sync_cursor")
     request = run.run_request or {}
     pins = request.get("source_connection_pins")
     if pins is not None:

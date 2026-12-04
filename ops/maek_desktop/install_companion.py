@@ -43,7 +43,8 @@ def main():
     if registration.exists() and json.loads(registration.read_bytes()) != config:
         raise ValueError("This native host name is already registered with different settings")
     install(RELAY / "companion.py", host, 0o700)
-    install(EXTENSION / "worker.js", (SOURCE / "extension/worker.js").read_bytes(), 0o600)
+    for filename in ("worker.js", "popup.html", "popup.js"):
+        install(EXTENSION / filename, (SOURCE / "extension" / filename).read_bytes(), 0o600)
     install(EXTENSION / "manifest.json", manifest, 0o600)
     install(registration, json.dumps(config, indent=2).encode(), 0o600)
     print(EXTENSION)
