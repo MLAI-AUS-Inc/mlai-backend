@@ -236,6 +236,18 @@ def needs_redispatch(run, *, now=None) -> bool:
     return attempted is not None and attempted < now - WAITING_REDISPATCH_AFTER
 
 
+def note_dispatched(run) -> None:
+    """Record that this request just sent the run to Valley.
+
+    Status reads in the same request (and for the next minute) then leave the
+    run alone instead of dispatching it a second time.
+    """
+    try:
+        cache.add(f"pulse-self-heal:{run.run_id}", "1", timeout=SELF_HEAL_INTERVAL_SECONDS)
+    except Exception:  # noqa: BLE001 - a cache outage only costs one extra dispatch
+        logger.warning("pulse_run_note_dispatched_failed run=%s", getattr(run, "run_id", ""), exc_info=True)
+
+
 def self_heal(run, *, now=None) -> bool:
     """Send a stalled or never-started run to Valley again, at most once a minute.
 

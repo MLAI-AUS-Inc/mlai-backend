@@ -3354,7 +3354,7 @@ class VibeRaisingEmailDraftStartView(APIView):
             parse_generation_date, resolve_update,
         )
         from startup_updates.revisions import PulseConflict, RevisionConflict
-        from startup_updates.run_queue import MAX_HELD_RUNS, hold_payload, held_run_for_update, held_runs
+        from startup_updates.run_queue import MAX_HELD_RUNS, hold_payload, held_run_for_update, held_runs, note_dispatched
         from rest_framework.exceptions import ValidationError
         # Queue this month behind the one drafting now instead of refusing it.
         queue_requested = request.data.get("queue") is True
@@ -3450,6 +3450,7 @@ class VibeRaisingEmailDraftStartView(APIView):
         start_delayed = False
         if (not existing_run and not held) or redispatch_existing:
             dispatch_result = _dispatch_run_to_valley(run)
+            note_dispatched(run)
             # The run and update are saved. Report the delay instead of an
             # error: the run self-heals on the next status poll, and Valley's
             # watchdog picks it up within a few minutes.
