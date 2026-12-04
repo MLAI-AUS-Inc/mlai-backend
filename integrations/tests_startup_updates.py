@@ -3108,10 +3108,14 @@ class StartupUpdateWorkflowViewsTest(StartupUpdateApiTestCase):
 
     def test_versioned_gmail_full_flow_retains_every_message_and_exact_retries(self):
         import base64
-        from startup_updates import receipt_rows
+        from startup_updates import monthly_snapshot_archive, receipt_rows, snapshot_queue
+        from startup_updates.revisions import capture_snapshot
         from startup_updates.api_views import _get_run_window_bounds
         self.assertEqual(self.run.run_request["source_receipt_storage_version"], 2)
         self.assertEqual(self.run.run_request["gmail_message_storage_version"], 1)
+        snapshot_queue.enqueue_response(self.run)
+        queued = snapshot_queue._jobs().get(run=self.run)
+        generation = queued.output["generation"]
         start, _ = _get_run_window_bounds(self.run)
         stamp = str(int((start + timedelta(hours=2)).timestamp() * 1000))
         self.message.internal_date = start + timedelta(hours=2)
@@ -3162,7 +3166,15 @@ class StartupUpdateWorkflowViewsTest(StartupUpdateApiTestCase):
                 self.assertEqual(response.status_code, 200, response.data)
             self.assertEqual(get("extraction_batch")["count"], 0)
             self.assertFalse(receipt_rows.has_pending_receipts(self.run))
-            self.assertEqual(len(list(receipt_rows.iter_completed_receipts(self.run))), 1)
+            raw = dict(receipt_rows.iter_completed_receipts(self.run))
+            self.assertEqual(len(raw), 1)
+            queued.refresh_from_db()
+            self.assertNotEqual(queued.output["generation"], generation)
+            self.run.refresh_from_db()
+            month = date.fromisoformat(self.run.run_request["draft_months"][0])
+            snapshot = capture_snapshot(self.organization, month, run=self.run)
+            self.assertEqual(monthly_snapshot_archive.logical_payload(snapshot)["source_evidence"], raw)
+            self.assertEqual(monthly_snapshot_archive.logical_hash(snapshot), snapshot.content_hash)
 
     def test_versioned_gmail_many_messages_and_giant_body_use_bounded_provider_units(self):
         import base64

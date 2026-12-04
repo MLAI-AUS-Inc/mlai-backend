@@ -719,6 +719,12 @@ def disconnect_gmail_for_user(
 
     try:
         with transaction.atomic():
+            # Collection locks the run before the mailbox. Scrub the selected
+            # run rows first when a full deletion was requested. The mailbox
+            # lock then drains any active collector before raw data is erased.
+            if delete_derived_data and organization_ids:
+                _scrub_runs(gmail_runs, request_id=request_id, reason=reason)
+            GoogleConnection.objects.select_for_update().filter(pk=google_connection_id, user=user).only("pk").first()
             _add_counts(
                 deleted,
                 _tombstone_gmail_memory(
@@ -744,8 +750,9 @@ def disconnect_gmail_for_user(
                         gmail_only=True,
                     ),
                 )
-                _scrub_runs(gmail_runs, request_id=request_id, reason=reason)
             GoogleConnection.objects.filter(id=google_connection_id, user=user).delete()
+            from startup_updates.gmail_collection import erase_mailbox_staging
+            erase_mailbox_staging(organization_ids, google_connection_id)
     except Exception:
         _complete_deletion_requests(
             deletion_requests,

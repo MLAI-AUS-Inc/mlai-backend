@@ -4,7 +4,9 @@ from datetime import datetime, timezone
 from hashlib import sha256
 import json
 
-from django.db.models import Exists, F, OuterRef, Window
+from django.db import connection as db_connection
+from django.db.models import Exists, F, OuterRef, Q, Window
+from django.shortcuts import get_object_or_404
 from django.db.models.functions import RowNumber
 from rest_framework.exceptions import ValidationError
 
@@ -28,9 +30,38 @@ def enabled(run):
     return request.get("source_receipt_storage_version") == 2 and request.get("gmail_message_storage_version") == 1
 
 
+def erase_mailbox_staging(organization_ids, connection_id):
+    """Discard transport inputs while keeping completed evidence for retained drafts."""
+    from startup_updates import receipt_rows, snapshot_queue
+
+    scoped = SourceExtractionReceipt.objects.filter(
+        organization_id__in=organization_ids, run__organization_id=F("organization_id"),
+        run__workflow="startup_monthly_update",
+        run__run_request__google_connection_id__in=[connection_id, str(connection_id)],
+    )
+    inputs = scoped.filter(
+        Q(provider__in=[PLAN, MESSAGE, PART, DISPATCH, EVENT])
+        | Q(provider=receipt_rows._PROVIDERS["gmail"], extraction_version__startswith=receipt_rows.PENDING)
+    )
+    for run_pk in inputs.order_by().values_list("run_id", flat=True).distinct().iterator(chunk_size=100):
+        snapshot_queue.source_changed(run_pk)
+    inputs.delete()
+
+
 class GmailCollection:
     def __init__(self, run, connection):
         self.run = run
+        # A run row is already locked by every worker entry point. PostgreSQL's
+        # shared key lock lets concurrent runs read the mailbox and makes
+        # disconnect wait for this worker before erasing its transport receipts.
+        if db_connection.vendor == "postgresql":
+            table = db_connection.ops.quote_name(connection._meta.db_table)
+            with db_connection.cursor() as cursor:
+                cursor.execute(f"SELECT id FROM {table} WHERE id = %s FOR KEY SHARE", [connection.pk])
+                if cursor.fetchone() is None:
+                    raise ValidationError("The selected Gmail account was disconnected.")
+        else:
+            get_object_or_404(type(connection).objects.only("pk"), pk=connection.pk)
         self.connection = connection
         self.rows = SourceExtractionReceipt.objects.filter(run=run, organization_id=run.organization_id)
         from startup_updates.api_views import _get_run_window_bounds
