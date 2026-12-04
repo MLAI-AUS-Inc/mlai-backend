@@ -97,6 +97,10 @@ points at another caller.
   heartbeats, and performs a durable transition before enqueueing a failed run.
   Automatic dead-letter recovery is capped at five attempts. Cancellation and
   changed draft revisions cannot be overwritten by recovery.
+- A fresh claim of a stopped run gives the failed source step a new bounded
+  retry allowance while retaining completed evidence and the recovery history.
+  A structured model output failure is reported as `LLM_INVALID_STRUCTURED_OUTPUT`.
+  The founder journey alert reports the failed step and its attempt count.
 - Generation checkpoints paid synthesis units and adaptively splits oversized
   context without dropping evidence. Shared production Redis leases bound
   concurrent calls per model (`SHARED_LLM_CONCURRENCY`, default 8). Capacity waits
@@ -106,6 +110,39 @@ points at another caller.
   replay the saved revision. Remaining review problems produce a saved draft
   requiring founder review, not a false ready result. Publication still requires
   the founder's explicit exact-revision approval.
+
+## Recover a saved draft with a compact receipt
+
+The worker execution claim advertises `draft_receipt_version: 3`,
+`progress_protocol: 1` and the configured `max_checkpoint_bytes`. For workers
+that negotiate v3, a draft-results POST with `X-Pulse-Receipt-Version: 3`
+returns only revision and snapshot references. After a lost save response or a
+worker restart, a fenced GET on that same resource with `receipt_version=3`
+resolves the references from the original save transaction. A dated founder
+edit, a cancelled run or stale execution token prevents recovery against
+the newer draft.
+
+The worker sends `{"transition":"draft_saved","revision_ids":[...]}` to
+`PATCH /api/content-factory/runs/<run_id>/`. The 64 KiB route checks the
+current worker token and exact committed revision IDs under lock. It marks
+generation complete and sets factual review as the next durable step. The
+stale-run sweeper can pick up that step if the worker loses the transition
+acknowledgment or its queue delivery.
+
+Factual review fetches one exact saved revision by adding `revision_id` to
+the draft-results GET. The response uses the v2 review shape with the original
+evidence and proof. Legacy progress and collection retain their current
+transport. If a legacy checkpoint exceeds the limit, the worker can send
+`{"transition":"checkpoint_rejected"}` to the small route, which records
+`PULSE_CHECKPOINT_TOO_LARGE` without sending the rejected snapshot.
+
+Workers with the negotiated `stage_progress_protocol: 1` can send numeric
+progress observations on the same route. The observation contains the current
+step, a sequence within the execution, completed and total counts, and a unit.
+It updates one step row, leaving the run snapshot and execution lease alone.
+Stale sequences cannot rewind the counter. Older snapshot clients still use the
+full run protocol. The Pulse run-status response exposes the current observation
+when one has been recorded for this execution.
 
 ## Validation and reproduction
 
@@ -238,3 +275,22 @@ subsets. All 11,612 current canonical CI selectors collect; model checks find no
 drift. Hosted validation and production acceptance remain required before
 declaring the release complete. Preserve the CRM release's adoption/deployment
 order and require a fresh production migration plan before promotion.
+
+## Scheduled maintenance
+
+Valley reads heartbeat metadata and pages the service-key authenticated
+`open-runs?view=dead_letters` by stable ID. Each recovery page returns at most
+50 run IDs. For each candidate, `POST runs/{run_id}/dead-letter-recovery`
+takes a positive `max_replays` and returns `enqueue` and `step_key`. Active retries
+include a `delivery_token` which Valley posts to the same endpoint after
+the broker accepts the job. Only that acknowledgement spends a replay. A lost
+delivery becomes eligible again after its 30-minute reservation. The backend
+checks the current deadline under a row lock. Stopped runs pass through the
+existing membership, revision and execution guards. A retry of a decision
+cannot replay the same letter until its next deadline. Stale queued runs
+remain visible to heartbeat recovery if delivery to the broker fails.
+
+Monthly dispatch checks `drafts?domain=...&dispatch_month=YYYY-MM-01`. The
+response contains the domain and two existence flags, `has_draft` and
+`has_open_run`. Existing clients can still request full draft and run lists.
+Deploy the backend projections before switching Valley's scheduled job.

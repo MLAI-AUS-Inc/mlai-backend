@@ -61,6 +61,7 @@ def main(fixture_path):
     )
     from core.models import AccountBan, UserEmailAlias
     from roo.models import Ledger, PointsAccount, Task
+    from roo.services import PointsService
 
     User = get_user_model()
     # Only materialize the current models needed by the fixture in a throwaway
@@ -77,9 +78,13 @@ def main(fixture_path):
 
     member = User.objects.create_user(email="arcade-handoff@example.test")
     VolunteerMemberState.objects.create(
-        community=community_id(), user=member, historical_microroo=106_000_000,
+        community=community_id(), user=member, historical_microroo=103_000_000,
     )
-    arcade.earn_level_rounds(member, 106_000_000, 2_000_000, action="helpful_answer")
+    PointsService.award(
+        user=member, delta=3, source="MANUAL", description="Synthetic award",
+        created_by_slack_id="fixture", idempotency_key="arcade-handoff:award",
+        reference_type="MANUAL_ADJUSTMENT",
+    )
     round_id = str(arcade.rounds_for(member).get().pk)
 
     def credentials(device):

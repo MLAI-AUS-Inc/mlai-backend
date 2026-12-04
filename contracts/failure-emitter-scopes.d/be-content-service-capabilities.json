@@ -1,0 +1,56 @@
+{
+  "nonfailure_sites": [
+    {
+      "path": "content_factory/service_capabilities.py",
+      "function": "refusal_payload",
+      "field": "code",
+      "expression": "code",
+      "site_sha256": "cf4d344dc1776a8afd0bf2a78eb29f48270aeab48e3a55f8fb9f940adf154d8f",
+      "adapter": "nonfailure_category",
+      "owner": "backend.content_service_capabilities",
+      "allowed_codes_ref": "contracts/failure-codes.json#/codes",
+      "source": "Local deployment service availability and admission projection: only content_service_read_only or content_service_unavailable selected by trusted settings. Refuses new mutation before any command, debit or dispatch and disables advertised actions; never a Content Factory producer failure envelope, Run lifecycle failure, retry policy or refund decision. Saved reads retain their existing transport and authority checks.",
+      "test": "tests.test_content_factory_writer_read_only_contract.ContentServiceAdmissionProjectionTests.test_closed_availability_categories_refuse_before_effects",
+      "category": "Backend service admission availability, not causal Articles execution failure"
+    },
+    {
+      "path": "content_factory/service_capabilities.py",
+      "function": "refusal_payload",
+      "field": "reasonCode",
+      "expression": "code",
+      "site_sha256": "5089bf2584d649da0efd749d50a4b09ecda9cbff8dab858b1e04c41a6a4a89ac",
+      "adapter": "nonfailure_category",
+      "owner": "backend.content_service_capabilities",
+      "allowed_codes_ref": "contracts/failure-codes.json#/codes",
+      "source": "Local deployment service availability and admission projection: only content_service_read_only or content_service_unavailable selected by trusted settings. Refuses new mutation before any command, debit or dispatch and disables advertised actions; never a Content Factory producer failure envelope, Run lifecycle failure, retry policy or refund decision. Saved reads retain their existing transport and authority checks.",
+      "test": "tests.test_content_factory_writer_read_only_contract.ContentServiceAdmissionProjectionTests.test_closed_availability_categories_refuse_before_effects",
+      "category": "Backend service admission availability, not causal Articles execution failure"
+    },
+    {
+      "path": "content_factory/service_capabilities.py",
+      "function": "project_capabilities",
+      "field": "reasonCode",
+      "expression": "refusal_payload()['code']",
+      "site_sha256": "145be3fb96e72a5819ab17355a42bbfd28b61f86f3da952271797c893848c055",
+      "adapter": "nonfailure_category",
+      "owner": "backend.content_service_capabilities",
+      "allowed_codes_ref": "contracts/failure-codes.json#/codes",
+      "source": "Local deployment service availability and admission projection: only content_service_read_only or content_service_unavailable selected by trusted settings. Refuses new mutation before any command, debit or dispatch and disables advertised actions; never a Content Factory producer failure envelope, Run lifecycle failure, retry policy or refund decision. Saved reads retain their existing transport and authority checks.",
+      "test": "tests.test_content_factory_writer_read_only_contract.ContentServiceAdmissionProjectionTests.test_closed_availability_categories_refuse_before_effects",
+      "category": "Backend service admission availability, not causal Articles execution failure"
+    },
+    {
+      "path": "content_factory/service_capabilities.py",
+      "function": "project_first_article",
+      "field": "reasonCode",
+      "expression": "refusal_payload()['code']",
+      "site_sha256": "a229aba9defd52d547acf9b5d322db8a2da09cdb016bc41a75ee8604b33cd8bb",
+      "adapter": "nonfailure_category",
+      "owner": "backend.content_service_capabilities",
+      "allowed_codes_ref": "contracts/failure-codes.json#/codes",
+      "source": "Local deployment service availability and admission projection: only content_service_read_only or content_service_unavailable selected by trusted settings. Refuses new mutation before any command, debit or dispatch and disables advertised actions; never a Content Factory producer failure envelope, Run lifecycle failure, retry policy or refund decision. Saved reads retain their existing transport and authority checks.",
+      "test": "tests.test_content_factory_writer_read_only_contract.ContentServiceAdmissionProjectionTests.test_closed_availability_categories_refuse_before_effects",
+      "category": "Backend service admission availability, not causal Articles execution failure"
+    }
+  ]
+}

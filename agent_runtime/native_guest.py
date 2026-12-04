@@ -35,9 +35,12 @@ def enabled():
 
 
 def reply_text(installation):
-    name = " ".join(str(installation.name or "").split())[:80] or "This assistant"
-    return (f"Hi, I'm {name}, a personal assistant. I only take requests from the person I work for, "
-            "so I haven't read or passed on your message. Please contact them directly.")
+    from community_chat.serializers import display_name_for_user
+
+    owner_name = " ".join(display_name_for_user(installation.owner).split())[:80]
+    if not owner_name or owner_name == "MLAI member":
+        owner_name = "this agent’s owner"
+    return f"Sorry, only {owner_name} can chat with this agent."
 
 
 def answer_guest_mentions(*, limit=50, now=None):
@@ -94,11 +97,11 @@ def _answer_installation(installation_id, *, now):
         events, cursor, more = page.get("events"), page.get("cursor"), page.get("has_more")
         if not isinstance(events, list) or not isinstance(cursor, dict) or type(more) is not bool:
             raise native_sources.SourceUnavailable("Guest mention page is invalid.")
-        for mention in events:
+        for mention in _guest_candidates(installation.owner, events, community, device.public_key):
             if used + sent >= DAILY_REPLY_CAP:
                 return sent
             try:
-                sent += _reply(installation, grant, base, config, _mention(mention, community, device.public_key), now=now)
+                sent += _reply(installation, grant, base, config, mention)
             except (PermissionDenied, ValidationError):
                 # This mention is no longer answerable (guest left, edited
                 # away, already answered); keep answering the rest.
@@ -109,6 +112,23 @@ def _answer_installation(installation_id, *, now):
             raise native_sources.SourceUnavailable("Guest mention cursor is invalid.")
         since, after = cursor["since"], cursor["after_event_id"]
     return sent
+
+
+def _guest_candidates(owner, events, community, anchor_key):
+    # The relay's anchor is one key. An owner can sign from any of their
+    # verified devices, including devices enrolled after this agent.
+    candidates = []
+    for event in events:
+        try:
+            candidates.append(_mention(event, community, anchor_key))
+        except ValidationError:
+            continue
+    if not candidates:
+        return []
+    keys = [candidate["author_pubkey"] for candidate in candidates]
+    owner_keys = set(native_sources.verified_devices(owner).filter(public_key__in=keys)
+        .values_list("public_key", flat=True))
+    return [candidate for candidate in candidates if candidate["author_pubkey"] not in owner_keys]
 
 
 def _mention(value, community, owner_key):
@@ -125,7 +145,7 @@ def _mention(value, community, owner_key):
     return value
 
 
-def _reply(installation, grant, base, config, mention, *, now):
+def _reply(installation, grant, base, config, mention):
     created = int(timezone.now().timestamp())
     context = {**base, "operation": "guest_reply", "channel_id": mention["channel_id"],
         "trigger_event_id": mention["event_id"], "root_event_id": mention["root_event_id"],

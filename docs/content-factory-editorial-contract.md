@@ -102,6 +102,18 @@ Only that source batch's comment IDs receive saved outcome context. Source and
 child batch metadata records completion while the original setup's approved,
 completed and merged state stays intact. The existing explicit acceptance flow
 continues to own the APPLIED comment status.
+
+Exact model-led setup previews may carry a `review_manifest` beside each saved
+PNG. The same company- and run-scoped asset endpoint serves these bounded JSON
+documents, checks their digest and rechecks the current revision before
+returning them. An eligible exact preview offers `editor_available`. Sending
+`{"editor": true}` to its recovery endpoint requests an editor capture of the
+same candidate. Existing PNGs remain available until the new revision is ready.
+The setup update pins the current default and candidate commits separately.
+After the upgrade, approval carries both `setup_preview_revision` and
+`reviewed_revision`. The app-folder pilot publishes a draft PR when approved
+and exposes the separate publish action only for a connection enabled for it.
+
 The `article-review/preview-lease` route issues a run/company-bound, 15-minute
 GET-only preview grant. Its proxy rejects path traversal, strips response
 cookies and redirects, uses `no-referrer`, and sandboxes generated scripts.
@@ -190,6 +202,8 @@ Background merge observations without an authenticated owner retain the merge
 receipt and require owner review before blocked-parent continuation.
 
 ## Startup profile drafts (3 October 2026)
+
+Autofill on an existing shared startup accepts the selected company's own website for active, authorised founders. The company ID and normalised domain must match. Selecting another startup, changing the domain or starting a new company retains domain-claim checks.
 
 `POST /api/v1/vibe-marketing/autofill` accepts `draftMode: true` (or
 `draft_mode: true`) for the startup-details form. This mode requires company

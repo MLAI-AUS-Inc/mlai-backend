@@ -40,6 +40,15 @@ class ArcadeSpinView(ArcadeView):
         return Response(arcade.spin(request.user, round_id))
 
 
+class ArcadeVerificationView(ArcadeView):
+    community_chat_throttle_scope = "mlai_arcade_verification"
+
+    def post(self, request, round_id):
+        from .arcade_welcome import request_verification
+
+        return Response({"status": request_verification(request.user, round_id)})
+
+
 class ArcadeAcknowledgeView(ArcadeView):
     def post(self, request, round_id):
         rows = arcade.rounds_for(request.user).filter(pk=round_id)
@@ -70,3 +79,15 @@ class LevelUpAcknowledgeView(ArcadeView):
         data.is_valid(raise_exception=True)
         level_up.acknowledge(request.user, data.validated_data["round_ids"])
         return Response(status=204)
+
+
+class LevelUpClaimView(ArcadeView):
+    """Confirm the displayed levels without consuming the linked play."""
+
+    def post(self, request):
+        data = CelebrationInput(data=request.data)
+        data.is_valid(raise_exception=True)
+        result = level_up.claim(request.user, data.validated_data["round_ids"])
+        if result is None:
+            return Response({"detail": "Your level changed. Refresh your Profile."}, status=409)
+        return Response(result)

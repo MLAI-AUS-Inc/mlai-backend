@@ -43,6 +43,7 @@ from startup_updates.models import (
     MonthlyUpdateDraftStatus,
     StartupManualDocument,
     StartupProfile,
+    UserStartupBinding,
 )
 from startup_updates.manual_documents import parse_manual_document
 from startup_updates.metric_catalog import (
@@ -480,6 +481,8 @@ def _skipped_source_warning_texts(run):
 def _serialize_run_summary(run):
     if not run:
         return None
+    from startup_updates.execution import blocked_by_checkpoint_size
+
     target_month = get_startup_update_run_target_month(run)
 
     step_states = {}
@@ -500,7 +503,7 @@ def _serialize_run_summary(run):
         "runId": run.run_id,
         "workflow": run.workflow,
         "domain": run.domain,
-        "status": run.status,
+        "status": ContentFactoryRunStatus.FAILED if blocked_by_checkpoint_size(run) else run.status,
         "currentStep": run.current_step,
         "stepOrder": run.step_order or [],
         "stepStates": step_states,
@@ -1863,28 +1866,56 @@ def _count_completed_run_steps(run) -> tuple[int, int]:
     return completed_count, len(ordered_steps)
 
 
-def _serialize_run_progress(run):
+def _founder_can_resume(run, user) -> bool:
+    """True only when the resume endpoint will accept this founder's "Try again"."""
+    from startup_updates.execution import resume_refusal
+    if run is None or run.status not in {ContentFactoryRunStatus.FAILED, ContentFactoryRunStatus.BLOCKED}:
+        return False
+    if resume_refusal(run, resume=True) is not None:
+        return False
+    if user is None:
+        return True
+    binding_id = (run.run_request or {}).get("binding_id")
+    if not binding_id or run.organization_id is None:
+        return False
+    return UserStartupBinding.objects.filter(pk=binding_id, user=user, organization_id=run.organization_id).exists()
+
+
+def _serialize_run_progress(run, user=None):
     if not run:
         return None
+    from startup_updates.execution import blocked_by_checkpoint_size
+    from startup_updates.run_queue import acknowledged, liveness_payload, needs_redispatch
 
     completed_steps, total_steps = _count_completed_run_steps(run)
     meta = _get_run_meta(run)
     target_month = get_startup_update_run_target_month(run)
+    size_stopped = blocked_by_checkpoint_size(run)
+    visible_status = ContentFactoryRunStatus.FAILED if size_stopped else run.status
     return {
         "runId": run.run_id,
-        "status": run.status,
+        "status": visible_status,
         "currentStep": run.current_step,
         "completedSteps": completed_steps,
         "totalSteps": total_steps,
         "displayStage": _get_email_draft_display_stage(run.current_step),
         "lastHeartbeatAt": meta.get("last_heartbeat_at"),
-        "canRetry": run.status in {
+        # Offered only when the resume endpoint will accept it (R5).
+        "canRetry": _founder_can_resume(run, user) if (size_stopped or run.status in {
             ContentFactoryRunStatus.FAILED,
             ContentFactoryRunStatus.DENIED,
+        }) else False,
+        # A fresh run for the same update always works once this one ended.
+        "canStartAgain": visible_status in {
+            ContentFactoryRunStatus.FAILED, ContentFactoryRunStatus.DENIED, ContentFactoryRunStatus.CANCELLED,
         },
+        # "Restart now" for a run nobody is working on.
+        "canRestart": needs_redispatch(run),
+        "acknowledged": acknowledged(run),
+        **liveness_payload(run),
         "terminalState": (
-            run.status
-            if run.status in {
+            visible_status
+            if visible_status in {
                 ContentFactoryRunStatus.COMPLETED,
                 ContentFactoryRunStatus.FAILED,
                 ContentFactoryRunStatus.DENIED,
@@ -2055,6 +2086,8 @@ def _build_email_draft_payload(
     run_id: Optional[str] = None,
     target_month: Optional[date] = None,
 ):
+    from startup_updates.execution import blocked_by_checkpoint_size
+
     company_payload = _serialize_company_summary(company)
     auth_url = _build_google_oauth_url(request)
     requested_target_month = target_month
@@ -2098,19 +2131,20 @@ def _build_email_draft_payload(
             domain=organization.domain,
         ).order_by("-updated_at")
         selected_run = run_queryset.filter(run_id=run_id).first() if run_id else None
-        latest_matching_run = None
-        if requested_target_month is not None:
-            for candidate in run_queryset:
-                if startup_update_run_matches_target_month(candidate, requested_target_month):
-                    latest_matching_run = candidate
-                    break
         latest_run = selected_run or get_open_startup_update_run(
             organization=organization,
             google_connection_id=google_connection_id,
             target_month=requested_target_month,
         )
-        if latest_run is None:
-            latest_run = latest_matching_run if requested_target_month is not None else get_latest_startup_update_run(
+        if latest_run is None and requested_target_month is not None:
+            # Historical results can contain large evidence snapshots. Month
+            # matching needs only request metadata, and is a last resort.
+            for candidate in run_queryset.defer("result").iterator(chunk_size=1):
+                if startup_update_run_matches_target_month(candidate, requested_target_month):
+                    latest_run = candidate
+                    break
+        elif latest_run is None:
+            latest_run = get_latest_startup_update_run(
                 organization=organization,
                 google_connection_id=google_connection_id,
             )
@@ -2127,7 +2161,11 @@ def _build_email_draft_payload(
     draft_payload = _serialize_draft_bundle(drafts)
     email_draft_payload = _serialize_email_draft_bundle(drafts)
     run_payload = _serialize_run_summary(latest_run)
-    progress_payload = _serialize_run_progress(latest_run)
+    if latest_run is not None:
+        # A founder looking at a stalled run is the fastest signal we have.
+        from startup_updates.run_queue import self_heal
+        self_heal(latest_run)
+    progress_payload = _serialize_run_progress(latest_run, user)
     active_target_month = get_startup_update_run_target_month(latest_run) if latest_run is not None else None
     resolved_target_month = requested_target_month or active_target_month
     latest_run_requires_gmail = (
@@ -2137,7 +2175,10 @@ def _build_email_draft_payload(
     )
 
     error = None
-    if (
+    if latest_run is not None and blocked_by_checkpoint_size(latest_run):
+        state = "failed"
+        error = _run_failure_message(latest_run)
+    elif (
         latest_run_requires_gmail
         and not google_scope_status["hasGmailScope"]
         and not (latest_run and (latest_run.run_request or {}).get("source_preflight_version"))
@@ -2204,6 +2245,16 @@ def _build_email_draft_payload(
         "displayStage": progress_payload["displayStage"] if progress_payload else _get_email_draft_display_stage(None),
         "lastHeartbeatAt": progress_payload["lastHeartbeatAt"] if progress_payload else None,
         "canRetry": bool(progress_payload and progress_payload["canRetry"] and not (latest_run.result or {}).get("review_required")),
+        "canStartAgain": bool(progress_payload and progress_payload["canStartAgain"]),
+        "canRestart": bool(progress_payload and progress_payload["canRestart"]),
+        "lastActivityAt": progress_payload["lastActivityAt"] if progress_payload else None,
+        "stalled": bool(progress_payload and progress_payload["stalled"]),
+        "waitingToStart": bool(progress_payload and progress_payload["waitingToStart"]),
+        "held": bool(progress_payload and progress_payload["held"]),
+        "queuePosition": progress_payload["queuePosition"] if progress_payload else None,
+        "nextRetryAt": progress_payload["nextRetryAt"] if progress_payload else None,
+        "automaticRetriesLeft": progress_payload["automaticRetriesLeft"] if progress_payload else 0,
+        "acknowledged": bool(progress_payload and progress_payload["acknowledged"]),
         "terminalState": progress_payload["terminalState"] if progress_payload else None,
         "generatedDraftMonths": progress_payload["generatedDraftMonths"] if progress_payload else [],
         "targetMonth": resolved_target_month.isoformat() if resolved_target_month else None,
@@ -2910,6 +2961,11 @@ class VibeRaisingMonthlyUpdateView(APIView):
                     manual_metrics=changed_metrics, base_snapshot=snapshot)
         memo = _build_manual_structured_memo(structured_payload)
         if draft.current_revision_id:
+            from .update_media import preserve_omitted_update_media
+            memo = preserve_omitted_update_media(
+                memo, draft.current_revision.structured_memo, serializer.validated_data,
+            )
+        if draft.current_revision_id:
             # Agent origin, citations and retry receipts are server-owned history.
             # Presentation-only founder saves must retain them for review/retries.
             import copy
@@ -3297,8 +3353,11 @@ class VibeRaisingEmailDraftStartView(APIView):
             default_generation_date, identity_payload, narrative_window,
             parse_generation_date, resolve_update,
         )
-        from startup_updates.revisions import RevisionConflict
+        from startup_updates.revisions import PulseConflict, RevisionConflict
+        from startup_updates.run_queue import MAX_HELD_RUNS, hold_payload, held_run_for_update, held_runs, note_dispatched
         from rest_framework.exceptions import ValidationError
+        # Queue this month behind the one drafting now instead of refusing it.
+        queue_requested = request.data.get("queue") is True
         try:
             requested_id = int(request.data["updateId"]) if request.data.get("updateId") else None
         except (ValueError, TypeError):
@@ -3314,7 +3373,8 @@ class VibeRaisingEmailDraftStartView(APIView):
             draft, _ = resolve_update(organization, month=requested_month, update_id=requested_id,
                 creation_key=request.data.get("creationKey"), update_date=requested_date)
             if str(request.data.get("expectedRevision") or "") != str(draft.current_revision_id or ""):
-                raise RevisionConflict()
+                raise PulseConflict(
+                    "This update was saved somewhere else. Reload it, then draft again.", "pulse_draft_changed")
             update_date = requested_date
             if update_date is None:
                 from zoneinfo import ZoneInfo
@@ -3332,8 +3392,16 @@ class VibeRaisingEmailDraftStartView(APIView):
             if requested_audience not in (["just_me"], ["community"], ["public"]):
                 raise ValidationError({"audienceVisibility": "Choose private, community, or public visibility."})
             existing_run = get_open_startup_update_run(organization=organization)
+            hold_behind = None
             if existing_run and str((existing_run.run_request or {}).get("update_id")) != str(draft.pk):
-                raise RevisionConflict("Another update is being drafted. Finish or cancel that run first.")
+                if not queue_requested:
+                    raise PulseConflict(
+                        "Another update is being drafted. Finish or cancel that run first.", "pulse_run_in_progress")
+                hold_behind = existing_run.run_id
+                existing_run = held_run_for_update(organization, draft.pk)
+                if existing_run is None and len(held_runs(organization)) >= MAX_HELD_RUNS:
+                    raise PulseConflict(
+                        "You have queued as many months as MLAI can hold. Wait for one to finish.", "pulse_queue_full")
             force = str(request.data.get("forceRegenerate") or request.data.get("force_regenerate") or "").strip().lower() in {"1", "true", "yes"}
             if existing_run and force:
                 cancel_startup_update_run(run_id=existing_run.run_id, organization=organization,
@@ -3344,12 +3412,12 @@ class VibeRaisingEmailDraftStartView(APIView):
             redispatch_existing = False
             if existing_run:
                 if history_selection is not None and (existing_run.run_request or {}).get("financial_history_selection") != history_selection:
-                    raise RevisionConflict("Financial sharing choices changed. Finish or cancel the current generation before starting again.")
+                    raise PulseConflict("Financial sharing choices changed. Finish or cancel the current generation before starting again.", "pulse_inputs_changed")
                 if startup_overview is not None and (existing_run.run_request or {}).get("startup_overview") != startup_overview:
-                    raise RevisionConflict("This run uses a different startup overview. Finish or cancel it before generating again.")
+                    raise PulseConflict("This run uses a different startup overview. Finish or cancel it before generating again.", "pulse_inputs_changed")
                 from startup_updates.activity_scope import run_uses_month_scope
                 if not run_uses_month_scope(existing_run.run_request or {}):
-                    raise RevisionConflict("This draft was started with an older source period. Cancel it and generate the monthly update again.")
+                    raise PulseConflict("This draft was started with an older source period. Cancel it and generate the monthly update again.", "pulse_inputs_changed")
                 # Refreshing source context advances updated_at; retain the
                 # stale-queue decision from before that write on this attempt.
                 redispatch_existing = _should_dispatch_existing_run(existing_run)
@@ -3358,7 +3426,7 @@ class VibeRaisingEmailDraftStartView(APIView):
                     or sorted(original.get("manual_document_ids", [])) != sorted(manual_document_ids)
                     or original.get("manual_summary", "") != manual_summary
                     or original.get("audience_visibility", ["just_me"]) != requested_audience):
-                    raise RevisionConflict("The selected sources or input changed. Finish or cancel this generation first.")
+                    raise PulseConflict("The selected sources or input changed. Finish or cancel this generation first.", "pulse_inputs_changed")
             if not existing_run:
                 draft.update_date = update_date
                 draft.save(update_fields=["update_date"])
@@ -3370,20 +3438,33 @@ class VibeRaisingEmailDraftStartView(APIView):
                 audience_visibility=requested_audience,
                 cover_image=(display_config or {}).get("cover_image"),
                 financial_history_selection=history_selection, startup_overview=startup_overview)
-            return draft, run, existing_run, run_month, redispatch_existing
+            if hold_behind and not existing_run:
+                run.run_request = {**(run.run_request or {}), "pulse_queue": hold_payload(hold_behind)}
+                run.save(update_fields=["run_request", "updated_at"])
+            held = bool(hold_behind)
+            return draft, run, existing_run, run_month, redispatch_existing and not held, held
 
-        draft, run, existing_run, target_month, redispatch_existing = run_in_retryable_transaction(
+        draft, run, existing_run, target_month, redispatch_existing, held = run_in_retryable_transaction(
             resolve_and_queue_run, label="startup_update_draft_start",
         )
-        if not existing_run or redispatch_existing:
+        start_delayed = False
+        if (not existing_run and not held) or redispatch_existing:
             dispatch_result = _dispatch_run_to_valley(run)
-            if not dispatch_result:
-                return Response(_valley_dispatch_failure_payload(run, dispatch_result), status=503)
+            note_dispatched(run)
+            # The run and update are saved. Report the delay instead of an
+            # error: the run self-heals on the next status poll, and Valley's
+            # watchdog picks it up within a few minutes.
+            start_delayed = not dispatch_result
         payload = _build_email_draft_payload(request=request, user=request.user, company=company,
             domain=domain, run_id=run.run_id, target_month=target_month)
         payload.update(identity_payload(draft))
         payload["narrativePeriod"] = (run.run_request or {}).get("narrative_period")
         payload["sourceChecks"] = source_checks
+        payload["queued"] = held
+        if start_delayed:
+            payload["code"] = "pulse_start_delayed"
+            payload["startDelayed"] = True
+            return Response(payload, status=status.HTTP_202_ACCEPTED)
         return Response(payload, status=200 if existing_run else 201)
 
 
@@ -3417,18 +3498,15 @@ class VibeRaisingEmailDraftActiveRunView(APIView):
         if error_response:
             return error_response
 
-        google_connection = google_connection_for_org(request.user, context["company"].organization)
-        google_connection_id = getattr(google_connection, "id", None)
         domain = context["domain"]
         if not domain:
             return Response(None, status=status.HTTP_200_OK)
 
         organization = _resolve_owned_organization(user=request.user, domain=domain)
+        # Same rule as the start check: any open run for the startup counts,
+        # whichever Gmail connection it was started with.
         open_run = (
-            get_open_startup_update_run(
-                organization=organization,
-                google_connection_id=google_connection_id,
-            )
+            get_open_startup_update_run(organization=organization)
             if organization is not None
             else None
         )
@@ -3493,6 +3571,8 @@ class VibeRaisingEmailDraftCancelView(APIView):
         }
         if cancel_result["cancel_applied"]:
             revoke_payload = cancel_valley_run(run.run_id)
+            from startup_updates.run_queue import promote_after_run_ended
+            promote_after_run_ended(run)
 
         return Response(
             {

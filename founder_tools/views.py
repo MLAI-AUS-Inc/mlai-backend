@@ -207,7 +207,7 @@ class FounderToolsCompanyView(APIView):
                     from content_factory import startup_onboarding
                     if startup_onboarding.enabled() and not body.get("domain") and body.get("shortDescription"):
                         # Nothing to read: what the founder typed is already confirmed.
-                        startup_onboarding.confirm(company.organization)
+                        startup_onboarding.confirm(company.organization, user=request.user)
                 if key_sha and (read_marker(company.organization) or {}).get("createKeySha256") != key_sha:
                     # No marker holds this key (the create bound to an older,
                     # legacy organisation), so remember it for the replay. A
@@ -356,7 +356,7 @@ class FounderToolsCompanyView(APIView):
             if len(_one_liner(company.organization)) < 3:
                 transaction.set_rollback(True)
                 return Response(CONFIRM_DESCRIPTION_REQUIRED, status=status.HTTP_400_BAD_REQUEST)
-            startup_onboarding.confirm(company.organization)
+            startup_onboarding.confirm(company.organization, user=request.user)
         company.refresh_from_db()
 
         return Response(FounderCompanySerializer(company).data, status=status.HTTP_200_OK)

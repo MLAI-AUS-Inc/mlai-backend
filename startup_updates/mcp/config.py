@@ -17,7 +17,7 @@ CAPABILITIES = (
     {"id": "articles-publish", "title": "Publish reviewed articles", "description": "Publish the exact reviewed article through your verified repository integration.", "scopes": ["article:publish"]},
     {"id": "community-read", "title": "Read community messages", "description": "List, read and search only the channels you select and can currently access.", "scopes": ["community:read"]},
     {"id": "community-write", "title": "Send community messages", "description": "Post and reply in your selected channels with visible agent attribution.", "scopes": ["community:write"]},
-    {"id": "personal-agent", "title": "Personal Dot in chat", "description": "Listen for your mentions in one approved public channel, read those threads and automatically answer there. Select an existing agent you enrolled in Apps & agents. Thread messages may be sent to your AI provider.", "scopes": sorted(DOT_SCOPES)},
+    {"id": "personal-agent", "title": "Personal Dot in chat", "description": "Select the Dot you connected in Apps & agents. When you mention your Dot, context from that conversation may be sent to OpenAI, and people in that conversation can see its reply.", "scopes": sorted(DOT_SCOPES)},
     {"id": "personal-agent-messages", "title": "Let your Dot message people", "description": "Your Dot can post in channels and DMs you belong to, open DMs that always include you, and list your conversations. Up to 100 messages and 20 new DMs a day. Members who mute your Dot can't be messaged by it.", "scopes": [DOT_MESSAGES_SCOPE]},
 )
 ALL_SCOPES = frozenset(scope for item in CAPABILITIES for scope in item["scopes"])

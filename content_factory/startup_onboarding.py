@@ -27,6 +27,7 @@ from django.utils.dateparse import parse_datetime
 logger = logging.getLogger(__name__)
 
 CONFIRMED_KEY = "confirmedAt"
+CONFIRMED_BY_KEY = "confirmedBy"
 SEED_SOURCE_KEY = "seedKeywordsSource"
 SEARCH_TERM_LIMIT = 4
 IDEA_LIMIT = 3
@@ -84,18 +85,25 @@ def is_unconfirmed(organization, *, config, run, setup_run, connection, one_line
     return bool(launch is not None and created is not None and created >= launch)
 
 
-def confirm(organization) -> dict | None:
+def confirm(organization, user=None) -> dict | None:
     """Mark the profile confirmed and stop a late website read changing the name or one-liner.
 
     Clearing ``derivedName`` and ``fallbackValues`` makes the read's fill-empty
-    rule treat the confirmed values as the founder's own.
+    rule treat the confirmed values as the founder's own. While Auto+ badge
+    capture is on (``COMMUNITY_CHAT_BADGES_AUTO_PLUS_ENABLED``) the confirming
+    account's id is saved as ``confirmedBy`` (the ``startup.details`` badge).
     """
     from .startup_first_profile import _update_state
     if organization is None or not getattr(organization, "pk", None):
         return None
+    confirmed_by = getattr(user, "pk", None)
+    if not getattr(settings, "COMMUNITY_CHAT_BADGES_AUTO_PLUS_ENABLED", False) or type(confirmed_by) is not int:
+        confirmed_by = None
 
     def mutate(state):
         state[CONFIRMED_KEY] = timezone.now().isoformat()
+        if confirmed_by is not None:
+            state[CONFIRMED_BY_KEY] = confirmed_by
         state["derivedName"] = None
         state["fallbackValues"] = {}
         return state

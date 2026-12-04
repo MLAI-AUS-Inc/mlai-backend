@@ -109,6 +109,8 @@ APP_CONTEXT_ALIASES = {
     "community_chat": "community-chat",
     "chat": "community-chat",
     "admin": "admin",
+    "kindness": "kindness",
+    "hacks-of-kindness": "kindness",
 }
 
 
@@ -278,6 +280,9 @@ def _frontend_base_url(app_context):
         return _origin_from_url(getattr(settings, 'CONTENT_FACTORY_FRONTEND_URL', None), default_origin)
     if app_context == 'community-chat':
         return _origin_from_url(getattr(settings, 'COMMUNITY_CHAT_FRONTEND_URL', None), default_origin)
+    if app_context == 'kindness':
+        # Hacks of Kindness signs in on the public website (mlai.au/kindness/app).
+        return default_origin
     if app_context == 'admin':
         # ``admin`` is the stable legacy app-context identifier. Its browser
         # destination is deliberately not configurable from request data or an
@@ -565,6 +570,8 @@ class MagicLinkVerifyView(APIView):
                     redirect_path = "/"
                 elif app_param == 'community-chat':
                     redirect_path = "/"
+                elif app_param == 'kindness':
+                    redirect_path = "/kindness/app"
                 else:
                     redirect_path = "/hospital/app"
 
@@ -694,6 +701,7 @@ class CurrentUserView(APIView):
             'about': user.about,
             'role': get_compat_user_role(user),
             'is_superuser': user.is_superuser,
+            'is_staff': user.is_staff,
             'is_vibe_raising_admin': is_points_admin_user(user),
             'has_team': team_profile["has_team"],
             'team': team_profile["team"],  # Backward compatibility

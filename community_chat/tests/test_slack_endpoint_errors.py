@@ -7,6 +7,7 @@ from rest_framework.test import APIRequestFactory
 from slack_sdk.errors import SlackApiError, SlackRequestError
 
 from community_chat.slack_views import SlackDmStartView, SlackUserDirectoryView
+from integrations.services.community_bridge.buzz import BuzzBridgeError, BuzzBridgePermanentError
 from integrations.services.message_sync.scheduler import BudgetDeferred
 from integrations.services.slack_dm_mirror import (
     SlackDmMirrorError,
@@ -57,7 +58,25 @@ class SlackEndpointErrorMappingTests(SimpleTestCase):
                     format="json",
                 )
                 request.community_chat_public_key = "1" * 64
+                request.request_id = "mlai-test-request"
                 return SlackDmStartView.as_view(**view_options)(request)
+
+    def test_dm_relay_timeout_is_retryable_and_correlates_with_request_logs(self):
+        with self.assertLogs("community_chat.slack_views", level="WARNING") as logged:
+            response = self._request_with_service_error(
+                "dm_start", BuzzBridgeError("private transport details")
+            )
+        self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertEqual(response["Retry-After"], "2")
+        self.assertEqual(response.data["error"], "slack_dm_relay_unavailable")
+        self.assertEqual(response.data["request_id"], "mlai-test-request")
+        self.assertIn("request_id=mlai-test-request retryable=True", logged.output[0])
+        self.assertNotIn("private transport details", str(response.data) + str(logged.output))
+
+    def test_dm_permanent_relay_failure_does_not_offer_a_retry_after(self):
+        response = self._request_with_service_error("dm_start", BuzzBridgePermanentError())
+        self.assertEqual(response.status_code, status.HTTP_502_BAD_GATEWAY)
+        self.assertNotIn("Retry-After", response)
 
     def _assert_both_endpoints(self, exception_factory, expected_status, payload):
         for endpoint in ("directory", "dm_start"):

@@ -44,6 +44,24 @@ class VibeMarketingTopicSelectionTest(TestCase):
             },
         )
 
+    def test_only_current_unconsumed_founder_discovery_projects_a_saved_selection(self):
+        from .discovery_handoff import pending_discovery, selection_request_id
+        source = ContentFactoryRun.objects.create(organization=self.organization, domain=self.organization.domain,
+            run_id="manual-discovery", workflow="auto_discovery", status="awaiting_confirmation",
+            result={"selection": {"options": [{"keyword": "a selectable topic", "title": "A selectable topic", "opportunityScore": 900}]}})
+        expected = selection_request_id(source.organization_id, source.run_id)
+        pending = pending_discovery(self.config)
+        self.assertEqual(selection_request_id(pending.organization_id, pending.run_id), expected)
+        for workflow in ("confirmed_topic", "article_generation"):
+            with self.subTest(workflow=workflow):
+                child = ContentFactoryRun.objects.create(organization=self.organization, workflow=workflow,
+                    run_id="child-" + workflow, status="queued", run_request={"source_run_id": source.run_id})
+                self.assertIsNone(pending_discovery(self.config))
+                child.delete()
+        ContentFactoryRun.objects.create(organization=self.organization, domain=self.organization.domain,
+            run_id="later-discovery", workflow="auto_discovery", status="awaiting_confirmation", result={})
+        self.assertIsNone(pending_discovery(self.config))
+
     def test_canonical_candidate_id_resolves_clicked_ai_detectors_topic(self):
         candidates = _topic_selection_candidate_pool(self.organization, self.config)
         ai_candidate = next(candidate for candidate in candidates if candidate["keyword"] == "how do ai detectors work")

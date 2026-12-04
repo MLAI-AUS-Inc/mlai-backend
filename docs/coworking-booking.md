@@ -63,9 +63,48 @@ rejected (for example, because the account has insufficient points), a later
 retry reuses the link. The booking service's existing per-user/date idempotency
 key ensures a response-loss retry does not charge the account twice.
 
-The Office Manager variant of coworking booking has a separate authenticated
-claim contract, points-refund lifecycle, and Slack delivery runbook. See
-[`office-manager.md`](office-manager.md).
+## Cancellation
+
+Roo calls `POST /api/v1/points/coworking/cancel/` with `slack_user_id` and the
+immutable `booking_id`. The owner or an active Points Admin can cancel. A
+points booking cancelled before the refund cutoff is refunded once, and a
+repeat call on a cancelled booking returns it unchanged with
+`already_cancelled: true`.
+
+Bookings from the retired free-day pilot (`booking_source` other than
+`points`) cost nothing and stay as attendance history. Cancelling an active one
+returns HTTP 409 with `code: "historical_booking"` and a plain `error` message,
+and changes nothing. An already-cancelled one still returns unchanged. These
+bookings keep counting as coworking days in reports and Member Progress.
+
+## Paid booking provenance
+
+Every booking now records its purchased/earned split
+(`purchased_points_cost_microroo`) when it is made. Older future bookings may
+not have one. The read-only audit finds them, together with Roo migration
+identity problems:
+
+```bash
+python manage.py audit_roo_migrations
+```
+
+It reads migration records, schema markers, and `roo_coworkingbooking`; it
+never repairs data or applies migrations. Historical colliding identities need
+`--attestation-file` tied to the report fingerprint. An unsafe result needs an
+operator review, not an edit to an applied migration.
+
+For each reported booking, an operator records the audited split. Without
+`--commit` the command only validates and reports. Running it against a
+persistent environment needs its own explicit operational approval.
+
+```bash
+python manage.py reconcile_coworking_provenance \
+  --booking-id <uuid> \
+  --purchased-microroo <exact-value> \
+  --reviewed-by <operator-identity>
+```
+
+It handles paid points bookings only and never infers an allocation.
 
 ## Roo-Founder Tools account-link API
 

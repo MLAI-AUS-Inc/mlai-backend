@@ -48,7 +48,8 @@ class SourceReverifyTargetTests(SimpleTestCase):
         from . import website_reconciliation as reconciliation
         from . import website_verification as verification
         op = SimpleNamespace(pk=uuid.uuid4(), connection=self.website, generation=3, attempts=0, next_attempt_at=None,
-            payload={"source_sha": SOURCE, "owned_merge_run_id": "", **payload}, receipt=dict(receipt), save=Mock())
+            created_at=timezone.now(), payload={"source_sha": SOURCE, "owned_merge_run_id": "", **payload},
+            receipt=dict(receipt), save=Mock())
         proof = {"source_sha": SOURCE, "provider_verified": True}
         with patch.object(reconciliation.transaction, "atomic", side_effect=lambda: nullcontext()), \
                 patch.object(reconciliation.WebsiteConnectionOperation.objects, "select_for_update") as claimed, \
@@ -93,6 +94,39 @@ class SourceReverifyTargetTests(SimpleTestCase):
         self.assertEqual(state, "completed")
         discover.assert_called_once_with(self.website, pinned, SOURCE)
         self.assertEqual(written["receipt"]["target_id"], PINNED)
+
+    def test_recipe_publication_waits_for_the_new_source_instead_of_using_generic_ci(self):
+        pinned = self._row(PINNED)
+        pinned.adapter = "site_recipe_v2"
+        pinned.source_sha = "d" * 40
+
+        state, written, discover, _, deployment = self._process(
+            payload={"target_id": PINNED, "scan_required": False},
+            receipt={"scan_run_id": "managed-publication-scan"})
+
+        self.assertEqual(state, "pending")
+        self.assertEqual(written["receipt"]["code"], "verified_target_required")
+        discover.assert_not_called()
+        deployment.assert_not_called()
+
+    def test_recipe_publication_completes_with_the_current_deployment_receipt(self):
+        from . import website_model_led_setup as model_led
+
+        pinned = self._row(PINNED)
+        pinned.adapter = model_led.ADAPTER
+        pinned.source_sha = SOURCE
+        deployment = SimpleNamespace(pk=uuid.uuid4())
+        with patch.object(model_led, "verified_target", return_value=True) as verified, \
+             patch.object(model_led, "deployment_operation", return_value=deployment):
+            state, written, discover, _, generic_deployment = self._process(
+                payload={"target_id": PINNED, "scan_required": False},
+                receipt={"scan_run_id": "managed-publication-scan"})
+
+        verified.assert_called_once()
+        self.assertEqual(state, "completed")
+        self.assertEqual(written["receipt"]["deployment_operation_id"], str(deployment.pk))
+        discover.assert_not_called()
+        generic_deployment.assert_not_called()
 
     def test_without_any_selected_target_row_it_waits_while_the_rescan_runs(self):
         # The config default is the pinned fallback and no row exists yet.

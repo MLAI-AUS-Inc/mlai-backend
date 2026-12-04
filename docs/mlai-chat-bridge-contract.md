@@ -151,6 +151,16 @@ provider replies and restrict a native award to this verified target set. An
 empty target set requires an explicit selection, never fuzzy name resolution.
 Existing messages without these tags cannot retroactively authorize a target.
 
+For a new message in a public Community mirror, the bridge converts a signed
+selection of the configured Roo Points worker key with the label `Roo` to the
+configured Public Roo Slack mention. The worker's key does not name a recipient
+and does not confer native agent authority. The directory exposes that same
+public key as `mention_alias_pubkey` on the official Roo Slack row so clients
+can offer a single choice. The `#roo-points` picker keeps the native worker
+available for its existing native points-request syntax. This applies to new deliveries only and leaves
+other names, keys, Slack workspaces and private rooms subject to their existing
+routing rules.
+
 At authenticated ingress the server replaces any supplied
 `mlai_mention_bindings` metadata with bounded key/profile bindings from the
 device enrollment valid at signed `raw_payload.created_at`. Enrollment and
@@ -987,6 +997,17 @@ JSON. Slack timeline images use an uncropped `thumb_1024` (or the next available
 `?slack_file=F…&original=1` retrieves full resolution for the viewer. Authorization
 is checked before either cache; account/workspace scopes and rendition keys remain
 separate. No Slack credential or private download URL is returned to clients.
+
+### Public link preview fetch budget (November 2026)
+
+Public (non-Slack) page and image previews are cached server-side by normalised
+URL for six hours. Each fetch has a whole-request deadline across redirects and
+the body (8 s for a page, 10 s for an image) on top of the 3 s connect and 5 s
+read timeouts per hop. A page read stops once `</head>` has arrived, so
+metadata in the document body is not used. A failure that a retry cannot fix
+(not an HTML page, over the size cap, or an unsupported image type) is cached
+for 30 minutes; other failures stay at 60 seconds. DNS and public-network
+validation still run before every cache read.
 
 ### Slack file previews, playback and downloads (November 2026)
 

@@ -1254,6 +1254,12 @@ class SystemAwardViewTests(APITestCase):
 
 class PointsAdminManagementViewSetTests(APITestCase):
     def setUp(self):
+        config = override_settings(
+            POINTS_SUPER_ADMIN_SLACK_ID='U05QPB483K9',
+            POINTS_SUPER_ADMIN_SLACK_TEAM_ID='TTEST',
+        )
+        config.enable()
+        self.addCleanup(config.disable)
         self.super_admin_slack_id = 'U05QPB483K9'
         self.other_slack_id = 'UNOTSUPER'
         self.target_slack_id = 'UTARGET456'
@@ -1267,12 +1273,12 @@ class PointsAdminManagementViewSetTests(APITestCase):
             slack_id=self.target_slack_id,
         )
 
-    @patch('core.permissions.HasRooApiKey.has_permission', return_value=True)
+    @patch('core.permissions.HasIsolatedRooApiKey.has_permission', return_value=True)
     def test_promote_points_admin_creates_admin(self, mock_permission):
         response = self.client.post(
             self.list_url,
             {
-                'requester_slack_id': self.super_admin_slack_id,
+                'slack_team_id': 'TTEST', 'requester_slack_id': self.super_admin_slack_id,
                 'target_slack_id': self.target_slack_id,
             },
         )
@@ -1286,7 +1292,7 @@ class PointsAdminManagementViewSetTests(APITestCase):
         self.assertEqual(response.data['target_slack_id'], self.target_slack_id)
         self.assertFalse(response.data['already_admin'])
 
-    @patch('core.permissions.HasRooApiKey.has_permission', return_value=True)
+    @patch('core.permissions.HasIsolatedRooApiKey.has_permission', return_value=True)
     def test_promote_points_admin_is_idempotent_when_already_active(self, mock_permission):
         PointsAdmin.objects.create(
             slack_user_id=self.target_slack_id,
@@ -1299,7 +1305,7 @@ class PointsAdminManagementViewSetTests(APITestCase):
         response = self.client.post(
             self.list_url,
             {
-                'requester_slack_id': self.super_admin_slack_id,
+                'slack_team_id': 'TTEST', 'requester_slack_id': self.super_admin_slack_id,
                 'target_slack_id': self.target_slack_id,
             },
         )
@@ -1309,7 +1315,7 @@ class PointsAdminManagementViewSetTests(APITestCase):
         self.assertTrue(response.data['already_admin'])
         self.assertFalse(response.data['created'])
 
-    @patch('core.permissions.HasRooApiKey.has_permission', return_value=True)
+    @patch('core.permissions.HasIsolatedRooApiKey.has_permission', return_value=True)
     def test_promote_points_admin_reactivates_inactive_admin_and_preserves_allowance(self, mock_permission):
         PointsAdmin.objects.create(
             slack_user_id=self.target_slack_id,
@@ -1323,7 +1329,7 @@ class PointsAdminManagementViewSetTests(APITestCase):
         response = self.client.post(
             self.list_url,
             {
-                'requester_slack_id': self.super_admin_slack_id,
+                'slack_team_id': 'TTEST', 'requester_slack_id': self.super_admin_slack_id,
                 'target_slack_id': self.target_slack_id,
             },
         )
@@ -1336,12 +1342,12 @@ class PointsAdminManagementViewSetTests(APITestCase):
         self.assertFalse(response.data['already_admin'])
         self.assertFalse(response.data['created'])
 
-    @patch('core.permissions.HasRooApiKey.has_permission', return_value=True)
+    @patch('core.permissions.HasIsolatedRooApiKey.has_permission', return_value=True)
     def test_promote_points_admin_requires_super_admin_requester(self, mock_permission):
         response = self.client.post(
             self.list_url,
             {
-                'requester_slack_id': self.other_slack_id,
+                'slack_team_id': 'TTEST', 'requester_slack_id': self.other_slack_id,
                 'target_slack_id': self.target_slack_id,
             },
         )
@@ -1350,7 +1356,7 @@ class PointsAdminManagementViewSetTests(APITestCase):
         self.assertFalse(PointsAdmin.objects.filter(slack_user_id=self.target_slack_id).exists())
         self.assertIn('super admin', response.data['error'])
 
-    @patch('core.permissions.HasRooApiKey.has_permission', return_value=True)
+    @patch('core.permissions.HasIsolatedRooApiKey.has_permission', return_value=True)
     def test_patch_points_admin_weekly_allowance(self, mock_permission):
         PointsAdmin.objects.create(
             slack_user_id=self.target_slack_id,
@@ -1363,7 +1369,7 @@ class PointsAdminManagementViewSetTests(APITestCase):
         response = self.client.patch(
             self.detail_url,
             {
-                'requester_slack_id': self.super_admin_slack_id,
+                'slack_team_id': 'TTEST', 'requester_slack_id': self.super_admin_slack_id,
                 'weekly_allowance': 150,
             },
         )
@@ -1374,7 +1380,7 @@ class PointsAdminManagementViewSetTests(APITestCase):
         self.assertEqual(response.data['target_slack_id'], self.target_slack_id)
         self.assertEqual(response.data['weekly_allowance'], 150)
 
-    @patch('core.permissions.HasRooApiKey.has_permission', return_value=True)
+    @patch('core.permissions.HasIsolatedRooApiKey.has_permission', return_value=True)
     def test_patch_points_admin_weekly_allowance_rejects_non_positive_values(self, mock_permission):
         PointsAdmin.objects.create(
             slack_user_id=self.target_slack_id,
@@ -1386,7 +1392,7 @@ class PointsAdminManagementViewSetTests(APITestCase):
         response = self.client.patch(
             self.detail_url,
             {
-                'requester_slack_id': self.super_admin_slack_id,
+                'slack_team_id': 'TTEST', 'requester_slack_id': self.super_admin_slack_id,
                 'weekly_allowance': 0,
             },
         )
@@ -1394,12 +1400,12 @@ class PointsAdminManagementViewSetTests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(response.data['error'], 'weekly_allowance must be positive')
 
-    @patch('core.permissions.HasRooApiKey.has_permission', return_value=True)
+    @patch('core.permissions.HasIsolatedRooApiKey.has_permission', return_value=True)
     def test_patch_points_admin_weekly_allowance_requires_existing_admin(self, mock_permission):
         response = self.client.patch(
             self.detail_url,
             {
-                'requester_slack_id': self.super_admin_slack_id,
+                'slack_team_id': 'TTEST', 'requester_slack_id': self.super_admin_slack_id,
                 'weekly_allowance': 150,
             },
         )
@@ -1407,7 +1413,7 @@ class PointsAdminManagementViewSetTests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
         self.assertEqual(response.data['error'], 'Not a points admin')
 
-    @patch('core.permissions.HasRooApiKey.has_permission', return_value=True)
+    @patch('core.permissions.HasIsolatedRooApiKey.has_permission', return_value=True)
     def test_delete_points_admin_revokes_active_admin(self, mock_permission):
         PointsAdmin.objects.create(
             slack_user_id=self.target_slack_id,
@@ -1418,7 +1424,7 @@ class PointsAdminManagementViewSetTests(APITestCase):
 
         response = self.client.delete(
             self.detail_url,
-            {'requester_slack_id': self.super_admin_slack_id},
+            {'slack_team_id': 'TTEST', 'requester_slack_id': self.super_admin_slack_id},
             format='json',
         )
 
@@ -1428,7 +1434,7 @@ class PointsAdminManagementViewSetTests(APITestCase):
         self.assertEqual(response.data['target_slack_id'], self.target_slack_id)
         self.assertTrue(response.data['revoked'])
 
-    @patch('core.permissions.HasRooApiKey.has_permission', return_value=True)
+    @patch('core.permissions.HasIsolatedRooApiKey.has_permission', return_value=True)
     def test_delete_points_admin_is_idempotent_when_already_inactive(self, mock_permission):
         PointsAdmin.objects.create(
             slack_user_id=self.target_slack_id,
@@ -1439,7 +1445,7 @@ class PointsAdminManagementViewSetTests(APITestCase):
 
         response = self.client.delete(
             self.detail_url,
-            {'requester_slack_id': self.super_admin_slack_id},
+            {'slack_team_id': 'TTEST', 'requester_slack_id': self.super_admin_slack_id},
             format='json',
         )
 
@@ -1448,18 +1454,18 @@ class PointsAdminManagementViewSetTests(APITestCase):
         self.assertTrue(response.data['already_revoked'])
         self.assertFalse(response.data['revoked'])
 
-    @patch('core.permissions.HasRooApiKey.has_permission', return_value=True)
+    @patch('core.permissions.HasIsolatedRooApiKey.has_permission', return_value=True)
     def test_delete_points_admin_requires_existing_admin(self, mock_permission):
         response = self.client.delete(
             self.detail_url,
-            {'requester_slack_id': self.super_admin_slack_id},
+            {'slack_team_id': 'TTEST', 'requester_slack_id': self.super_admin_slack_id},
             format='json',
         )
 
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
         self.assertEqual(response.data['error'], 'Not a points admin')
 
-    @patch('core.permissions.HasRooApiKey.has_permission', return_value=True)
+    @patch('core.permissions.HasIsolatedRooApiKey.has_permission', return_value=True)
     def test_delete_points_admin_requires_super_admin_requester(self, mock_permission):
         PointsAdmin.objects.create(
             slack_user_id=self.target_slack_id,
@@ -1470,7 +1476,7 @@ class PointsAdminManagementViewSetTests(APITestCase):
 
         response = self.client.delete(
             self.detail_url,
-            {'requester_slack_id': self.other_slack_id},
+            {'slack_team_id': 'TTEST', 'requester_slack_id': self.other_slack_id},
             format='json',
         )
 
@@ -2612,6 +2618,98 @@ class CoworkingViewSetTests(APITestCase):
         self.assertTrue(response.data['already_booked'])
         self.assertFalse(response.data['monthly_update_discount_applied'])
 
+    @patch('core.permissions.HasAPIKey.has_permission', return_value=True)
+    def test_cancelling_historical_free_day_booking_is_refused(self, mock_permission):
+        booking = CoworkingBooking.objects.create(
+            user=self.user,
+            date=date.today() + timedelta(days=3),
+            status='booked',
+            points_cost=0,
+            original_points_cost=8,
+            booking_source='office_manager',
+        )
+        balance_before = PointsAccount.objects.get(user=self.user).balance
+        ledger_count_before = Ledger.objects.count()
+
+        for slack_user_id in (self.user.slack_id, self.admin_slack_id):
+            with self.subTest(slack_user_id=slack_user_id):
+                response = self.client.post(
+                    reverse('coworking-cancel'),
+                    {'slack_user_id': slack_user_id, 'booking_id': str(booking.id)},
+                    format='json',
+                )
+                self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
+                self.assertEqual(
+                    response.json(),
+                    {
+                        'error': (
+                            "This is a historical Office Manager booking and "
+                            "can't be cancelled."
+                        ),
+                        'code': 'historical_booking',
+                    },
+                )
+
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, 'booked')
+        self.assertEqual(booking.booking_source, 'office_manager')
+        self.assertIsNone(booking.cancelled_at)
+        self.assertEqual(Ledger.objects.count(), ledger_count_before)
+        self.assertEqual(
+            PointsAccount.objects.get(user=self.user).balance, balance_before
+        )
+
+    @patch('core.permissions.HasAPIKey.has_permission', return_value=True)
+    def test_cancelled_historical_free_day_booking_returns_unchanged(
+        self,
+        mock_permission,
+    ):
+        cancelled_at = timezone.now() - timedelta(days=30)
+        booking = CoworkingBooking.objects.create(
+            user=self.user,
+            date=date.today() - timedelta(days=20),
+            status='cancelled',
+            cancelled_at=cancelled_at,
+            points_cost=0,
+            booking_source='office_manager',
+        )
+
+        response = self.client.post(
+            reverse('coworking-cancel'),
+            {'slack_user_id': self.user.slack_id, 'booking_id': str(booking.id)},
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertTrue(response.data['already_cancelled'])
+        self.assertFalse(response.data['refunded'])
+        self.assertEqual(response.data['refund_amount'], 0)
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, 'cancelled')
+        self.assertEqual(booking.cancelled_at, cancelled_at)
+
+    @patch('core.permissions.HasAPIKey.has_permission', return_value=True)
+    def test_points_booking_cancel_still_refunds(self, mock_permission):
+        booking_date = date.today() + timedelta(days=5)
+        booked = self.client.post(
+            self.url,
+            {'slack_user_id': self.user.slack_id, 'date': booking_date.isoformat()},
+            format='json',
+        )
+        self.assertEqual(booked.status_code, status.HTTP_201_CREATED)
+        booking = CoworkingBooking.objects.get(user=self.user, date=booking_date)
+
+        response = self.client.post(
+            reverse('coworking-cancel'),
+            {'slack_user_id': self.user.slack_id, 'booking_id': str(booking.id)},
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertTrue(response.data['refunded'])
+        self.assertFalse(response.data['already_cancelled'])
+        self.assertEqual(PointsAccount.objects.get(user=self.user).balance, 10)
+
     @override_settings(ROO_API_KEY='roo-key', INTERNAL_API_KEY='internal-key')
     def test_batch_book_requires_dedicated_roo_api_key(self):
         target = self._create_member_with_points('UCOSTRICTKEY', balance=10)
@@ -3544,3 +3642,34 @@ class FirstChannelPostAwardConcurrencyTests(TransactionTestCase):
         self.assertEqual(sum(1 for result in results if result.get('awarded') is False), 1)
         awarded_results = [result for result in results if result.get('awarded') is True]
         self.assertEqual(awarded_results[0].get('points_awarded'), 4)
+
+
+class CreditVolunteerTests(APITestCase):
+    def setUp(self):
+        self.user = get_user_model().objects.create_user(email="volunteer-credit@example.test")
+
+    def test_credit_volunteer_refuses_level_bonus(self):
+        with self.assertRaisesMessage(ValueError, "level_bonus_retired"):
+            PointsService.credit_volunteer(
+                self.user,
+                2_000_000,
+                idempotency_key="retired-level-bonus",
+                reference_id="milestone",
+                description="Retired level bonus",
+                actor_id="volunteer:milestone",
+                reference_type="VOLUNTEER_LEVEL_BONUS",
+            )
+        self.assertFalse(Ledger.objects.filter(idempotency_key="retired-level-bonus").exists())
+
+    def test_credit_volunteer_counts_toward_lifetime_earned(self):
+        ledger, created = PointsService.credit_volunteer(
+            self.user,
+            3_000_000,
+            idempotency_key="volunteer-contribution",
+            reference_id="recognition",
+            description="Contribution",
+            actor_id="volunteer:test",
+        )
+        self.assertTrue(created)
+        self.assertEqual(ledger.reference_type, "VOLUNTEER_CONTRIBUTION")
+        self.assertEqual(PointsService.get_balance(self.user)["lifetime_earned"], 3)

@@ -12,6 +12,7 @@ from community_chat.authentication import CommunityChatAccountAuthentication
 from . import cybertest_checkout as checkout
 from .cybertest_policy import CheckoutError, token_digest
 from .cybertest_paths import base_path
+from .cybertest_native_session import NativeSecurityAuthentication
 from .permissions import InsufficientBalanceError, IdempotencyConflictError
 
 COOKIE='cybertest_checkout'
@@ -142,14 +143,15 @@ class CaptureView(PrivateView):
 
 
 class AccountView(PrivateView):
-    authentication_classes=[CommunityChatAccountAuthentication]
+    authentication_classes=[NativeSecurityAuthentication, CommunityChatAccountAuthentication]
     permission_classes=[IsAuthenticated]
 
 
 class PreviewView(AccountView):
     def get(self,request):
         quote_id,token=_handoff(request.COOKIES.get(COOKIE))
-        return Response(checkout.preview(quote_id,token,request.user))
+        return Response(checkout.preview(quote_id, token, request.user,
+                                         native_scope=getattr(request, 'native_security_scope', None)))
 
 
 class ConfirmView(AccountView):
@@ -165,7 +167,8 @@ class ConfirmView(AccountView):
             prefix=base_path(getattr(settings,'CYBERTEST_BASE_PATH',''))
         except ValueError as exc:
             raise CheckoutError('BILLING_UNAVAILABLE','The checkout destination is not configured.',503) from exc
-        result=checkout.confirm(quote_id,token,request.user,expected_points=data.get('expected_points'))
+        result=checkout.confirm(quote_id,token,request.user,expected_points=data.get('expected_points'),
+                                native_scope=getattr(request, 'native_security_scope', None))
         return Response({**result,'return_url':f'{destination}{prefix}/?billing_return={quote_id}'})
 
 class FailedSettlementView(ServiceView):

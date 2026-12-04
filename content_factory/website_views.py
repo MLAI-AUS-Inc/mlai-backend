@@ -5,6 +5,7 @@ import importlib
 import re
 import uuid
 
+from django.db import OperationalError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -36,7 +37,8 @@ def _context(request, *, portable=False, run_id=None):
     return context, _get_config(context.organization), error
 
 
-def guarded_owner_operation(action, *, bind_selected=False, run_operation=False, local_only=False):
+def guarded_owner_operation(action, *, bind_selected=False, run_operation=False, local_only=False,
+                            nested_review_dispatch=False):
     """Check browser-provided generation before entering legacy mutation paths."""
     def decorate(method):
         @wraps(method)
@@ -126,6 +128,8 @@ def guarded_owner_operation(action, *, bind_selected=False, run_operation=False,
                 # The owner's preview retry may follow a moved site commit;
                 # Content Factory re-pins the run before it builds.
                 follow = {"follow_moved_preview": True} if run_operation and effective_action == "preview" else {}
+                if nested_review_dispatch:
+                    follow["nested_review_dispatch"] = True
                 with authority_guard(payload, action=effective_action, **follow):
                     if local_only:
                         return invoke()
@@ -189,11 +193,16 @@ class WebsiteConnectionActionView(APIView):
             if action != "prepare" and not (action == "github-revoke" and request.data.get("phase", "plan") == "plan"):
                 observe_owner_http(request, context, config, action="connection:" + action)
             if action == "prepare":
-                from .website_prepare import start_prepare, advance_prepare
-                operation = start_prepare(config, expected=dict(request.data), company_id=context.company.pk,
-                    user=request.user, retry=True, target=request.data.get("goal_target", "ready"), consent=request.data.get("setup_consent"))
-                advance_prepare(operation.pk)
-                operation.refresh_from_db()
+                if "refresh_setup" in request.data:
+                    from .website_setup_refresh import refresh
+                    operation = refresh(config, expected=dict(request.data), company_id=context.company.pk,
+                        user=request.user, submitted=request.data["refresh_setup"])
+                else:
+                    from .website_prepare import advance_prepare, start_prepare
+                    operation = start_prepare(config, expected=dict(request.data), company_id=context.company.pk,
+                        user=request.user, retry=True, target=request.data.get("goal_target", "ready"), consent=request.data.get("setup_consent"))
+                    advance_prepare(operation.pk)
+                    operation.refresh_from_db()
                 observe_owner_http(request, context, config, action="connection:prepare", initial_setup=True, operation=operation)
             elif action == "disconnect":
                 from .website_disconnect import start_disconnect
@@ -400,21 +409,46 @@ class WebsiteConnectionAuthorizeView(APIView):
             if action not in {"worker_cleanup", "restoration", "restoration_read", "cancel_operation", "cancel_receipt"}:
                 from .website_connections import require_run_not_stopped
                 require_run_not_stopped(dict(request.query_params.items()))
-            with authority_guard(dict(request.query_params.items()), action="read" if action == "ci_attestation" else action) as connection:
+            binding = dict(request.query_params.items())
+            guard_action = "read" if action in {"ci_attestation", "verified_setup_recovery"} else action
+            with authority_guard(binding, action=guard_action) as connection:
                 if action not in {"worker_cleanup", "restoration", "restoration_read", "cancel_operation", "cancel_receipt"}:
                     require_run_not_stopped(dict(request.query_params.items()), lock=True)
                 if action == "ci_attestation":
                     from .website_verification import ci_attestation_for
-                    return Response(ci_attestation_for(connection, dict(request.query_params.items()), query=True))
+                    return Response(ci_attestation_for(connection, binding, query=True))
+                if action == "verified_setup_recovery":
+                    from .staff_verified_setup_recovery import CHILD, authorized_child
+                    marker = authorized_child(connection, binding)
+                    return Response({"allowed": True, **contract_for(connection), "authorized_action": action,
+                        "permission_mode": "read", "expected_source_sha": binding["expected_source_sha"],
+                        **{field: marker[field] for field in ("operation_id", "operation_attempt", "deletion_epoch")},
+                        CHILD: marker})
                 portable = request.query_params.get("action") == "portable"
                 from .website_operations import deletion_epoch
+                from .website_connections import current_nested_review_scope
+
+                from .website_nested_review import setup_public_origin
+
+                nested = current_nested_review_scope()
+                render_scope = setup_public_origin(connection) if action in {"setup", "preview"} else {}
                 return Response({"allowed": True, **contract_for(connection), "state": connection.state,
+                    **({"default_branch": nested["branch"], "nested_model_led_review": nested} if nested else {}),
+                    **({"setup_public_origin": render_scope} if render_scope else {}),
                     "operation_id": request.query_params.get("operation_id"), "operation_attempt": request.query_params.get("operation_attempt", 1),
                     "deletion_epoch": deletion_epoch(connection), "authorized_action": action,
                     "permission_mode": "none" if portable else "read", "capabilities": {} if portable else connection.capabilities,
                     "expected_source_sha": str(request.query_params.get("expected_source_sha") or request.query_params.get("source_sha") or request.query_params.get("repo_head_sha") or "").lower()})
         except WebsiteAuthorityError as exc:
             return Response(exc.as_dict(), status=exc.status)
+        except OperationalError as exc:
+            # PostgreSQL aborted the transaction. A new request must check consent again.
+            if getattr(exc.__cause__, "sqlstate", None) not in {"40P01", "40001"}:
+                raise
+            return Response({
+                "allowed": False, "code": "CONNECTION_SERVICE_TRANSIENT", "retryable": True,
+                "message": "Website authorization was interrupted. Retry the authorization check.",
+            }, status=503)
 
 
 class WebsiteMutationView(APIView):

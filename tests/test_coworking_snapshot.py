@@ -90,7 +90,7 @@ class BookingSnapshotTests(TestCase):
         self.assertEqual(self.client.get(self.url, {'slack_user_id':'UADMIN'}).status_code, 400)
         self.assertEqual(self.client.get(self.url, {'date':'2026-09-21'}).status_code, 400)
 
-    def test_projection_is_read_only_and_includes_office_manager(self):
+    def test_projection_is_read_only_and_counts_historical_free_day(self):
         self.booking(self.alice, booking_source='office_manager')
         before = list(CoworkingBooking.objects.values())
         self.assertEqual(self.get().json()['count'], 1)

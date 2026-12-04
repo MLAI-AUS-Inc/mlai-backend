@@ -220,6 +220,10 @@ def mint_website_token(data, *, permission_mode="read", action="read"):
     if preflight and profile != "workflow_files":
         raise WebsiteAuthorityError("invalid_permission_preflight", "Permission preflight requires the workflow-files profile.", status=400)
     with authority_guard(data, action=action) as connection:
+        from .website_connections import current_nested_review_scope
+
+        if current_nested_review_scope() and (profile != "repository" or (action == "preview" and permission_mode == "write")):
+            raise WebsiteAuthorityError("invalid_permission_profile", "App-folder review only uses the setup repository credential.", status=400)
         if not connection.repository_id or not connection.installation_id:
             raise WebsiteAuthorityError("github_verification_required", "Reconnect GitHub to verify repository identity.")
         if profile == "workflow_files" and action in {"setup", "restoration"}:

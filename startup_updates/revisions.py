@@ -25,6 +25,19 @@ class RevisionConflict(APIException):
     default_detail = "This update changed. Reload and review the latest revision."
 
 
+class PulseConflict(RevisionConflict):
+    """A 409 with a stable ``code`` beside the founder sentence.
+
+    Apps map the code to one sentence and one action instead of showing a
+    generic "this changed" for every conflict. Codes: ``pulse_run_in_progress``,
+    ``pulse_inputs_changed``, ``pulse_draft_changed``, ``pulse_queue_full``,
+    ``pulse_resume_unavailable``.
+    """
+
+    def __init__(self, detail=None, code="pulse_conflict"):
+        super().__init__({"detail": detail or self.default_detail, "code": code})
+
+
 class EmptyUpdate(APIException):
     """A string detail, unlike ValidationError's list, reaches the founder verbatim."""
     status_code = 400
@@ -268,20 +281,41 @@ def revision_payload(revision, *, include_evidence=True):
     }
 
 
+DRAFT_RECEIPT_VERSION = 3
+
+
+def saved_revision_reference(revision):
+    """Return immutable identity fields without serializing the evidence."""
+    return {
+        "receiptVersion": DRAFT_RECEIPT_VERSION,
+        "organizationId": revision.snapshot.organization_id,
+        "updateId": revision.draft_id,
+        "month": revision.snapshot.month.isoformat(),
+        "revisionId": revision.pk,
+        "revision": revision.number,
+        "revisionHash": revision.content_hash,
+        "snapshotId": revision.snapshot_id,
+        "snapshotHash": revision.snapshot.content_hash,
+        "audience": revision.audience,
+    }
+
+
 def worker_revision_payload(revision, *, version=1):
     """Return negotiated worker evidence without changing the immutable snapshot."""
     if version == 1:
         return revision_payload(revision)
     if version != 2:
         raise ValueError("Unsupported worker receipt version.")
-    legacy = revision_payload(revision)
-    proof = legacy["evidenceSnapshot"].get("financial_history_evidence")
-    return {**legacy, "receiptVersion": 2,
-        "organizationId": revision.snapshot.organization_id,
-        "updateId": revision.draft_id, "month": revision.snapshot.month.isoformat(),
-        "snapshotHash": revision.snapshot.content_hash,
-        "evidenceSnapshot": copy.deepcopy(revision.snapshot.payload),
-        "reviewContext": {"financialHistoryEvidence": proof}}
+    from startup_updates.financial_history import history_review_evidence
+    evidence = revision.snapshot.payload
+    proof = evidence.get("financial_history_evidence")
+    if isinstance((revision.structured_memo or {}).get("financial_history"), dict):
+        proof = history_review_evidence(revision)
+    return {
+        **saved_revision_reference(revision), "receiptVersion": version,
+        "evidenceSnapshot": copy.deepcopy(evidence),
+        "reviewContext": {"financialHistoryEvidence": proof},
+    }
 
 
 def frozen_memo(draft, *, published=False):

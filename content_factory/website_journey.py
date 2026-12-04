@@ -4,6 +4,7 @@ from .activation import mapping
 from .website_contract import evidence_digest
 from .website_discovery import discovery_snapshot
 from .website_operations import deletion_epoch, operation_summary
+from .website_prepare_setup_cap import held_for_staff
 from .activation import VERIFICATION_MAX_AGE
 from .article_publication_policy import can_publish_article
 from django.utils import timezone
@@ -151,8 +152,10 @@ def project_journey(*, company_id, domain, website=None, capabilities=None, disc
     if account_access:
         allowed.append("github-revoke")
     if website:
+        prepare_held = bool(operation and operation.get("action") == "prepare"
+            and held_for_staff(operation.get("state"), mapping(operation.get("receipt"))))
         allowed += ["disconnect", "reset", "purge", "reconcile", "github-revoke"]
-        if connected and write_access and write_allowed:
+        if connected and write_access and write_allowed and (not prepare_held or operation.get("state") == "cancelled"):
             allowed.append("prepare")
         if access:
             if not permissions_ready:
@@ -167,7 +170,7 @@ def project_journey(*, company_id, domain, website=None, capabilities=None, disc
             allowed.append("cleanup")
         if proof.get("cleanupAwaitingDeployment") or operation and operation.get("action") == "cleanup" and operation.get("state") == "awaiting_deployment":
             allowed.append("verify-cleanup")
-        if operation and ((running and operation.get("action") == "workflow") or (operation.get("action") == "prepare" and operation.get("state") in {"pending", "running", "needs_user", "needs_attention"})):
+        if operation and not prepare_held and ((running and operation.get("action") == "workflow") or (operation.get("action") == "prepare" and operation.get("state") in {"pending", "running", "needs_user", "needs_attention"})):
             allowed.append("cancel-operation")
     actions = [{"id": action, "label": action.replace("-", " ").capitalize(), "method": "POST",
         "path": "/api/v1/my-startup/vibe-marketing/" + ("scan" if action == "scan" else "article-system-setup" if action == "setup" else "website-connection/" + action),
@@ -302,11 +305,13 @@ def deployment_receipt_current(receipt, *, now=None):
 def current_operation(connection):
     """The owner's current website operation in this generation, if any.
 
-    A live preparation or disconnect always wins. A stopped preparation stays
-    the operation until newer owner work starts; its queued cleanup follow-up
-    never stands in for it.
+    A live preparation or the disconnect of a disconnected site always wins.
+    Cleanup left over from a disconnect remains historical once the site is
+    connected again. A stopped preparation stays until newer owner work starts.
     """
     current = connection.operations.filter(generation=connection.generation)
+    if connection.state != "disconnected":
+        current = current.exclude(action="disconnect")
     latest = current.filter(action__in=["prepare", "disconnect"]).order_by("-created_at").first()
     if latest is None or latest.state == "cancelled":
         newer = current.exclude(action__in=BACKGROUND_OPERATION_ACTIONS)
@@ -441,10 +446,12 @@ def journey_for_context(context, config, *, capabilities=None, owner_view=False)
         # A target that needs sealed execution proof keeps asking for it.
         from .website_live_status import enabled as ready_on_merge_enabled
         from .website_sealed_workflow import required as sealed_required
-        ready_on_merge = ready_on_merge_enabled() and not (selected is not None and sealed_required(connection, selected))
+        from . import website_model_led_setup as model_led
+        recipe = selected is not None and selected.adapter == model_led.ADAPTER
+        ready_on_merge = not recipe and ready_on_merge_enabled() and not (selected is not None and sealed_required(connection, selected))
         proof = {"integrationVerified": prepared, "buildVerified": fresh, "verificationStale": prepared and not fresh,
             "verifiedAdapter": preview_target.adapter if fresh else None,
-            "ciAttestationRequired": bool(not live_selected and not ready_on_merge and fresh
+            "ciAttestationRequired": bool(not recipe and not live_selected and not ready_on_merge and fresh
                 and current_ci_attestation(connection, selected, capabilities=capabilities) is None)}
         if ready_on_merge:
             proof["readyOnMerge"] = True
@@ -469,6 +476,13 @@ def journey_for_context(context, config, *, capabilities=None, owner_view=False)
             build_progress = prepare_build_progress(latest, connection)
             if build_progress is not None and operation is not None:
                 operation["receipt"] = {**operation["receipt"], "preview_build": build_progress}
+            user = getattr(getattr(context, "profile", None), "user", None)
+            if (user is not None and user.pk == connection.authorized_by_id and operation is not None
+                    and mapping(website.get("writePolicy")).get("allowed") is True):
+                from .website_setup_refresh import offer
+                refresh_setup = offer(latest, connection)
+                if refresh_setup:
+                    operation["receipt"] = {**operation["receipt"], "refresh_setup": refresh_setup}
             source_check = source_check_in_flight(connection, latest, capabilities)
         epoch = deletion_epoch(connection)
         from workflow_runs.models import ContentFactoryRun

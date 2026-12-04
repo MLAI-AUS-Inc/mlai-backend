@@ -197,3 +197,5 @@ for B3 review and execution in disposable CI tests. Production application requi
 specific approval for the exact pending migration plan and its matching deployment
 SHA256 gate. The migration creates only the receipt table, fingerprint index,
 foreign keys and unique organization/provider/source/fingerprint constraint.
+
+An authenticated monthly-update cancellation retains its actor and time in the run audit and records the shared owner-cancellation reason. Founder and staff alerts recognise earlier monthly-update cancellation records with that audit. An interrupted worker or disconnected source remains eligible for operational review.

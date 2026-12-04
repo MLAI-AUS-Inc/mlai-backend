@@ -88,6 +88,31 @@ class Team(models.Model):
     def __str__(self):
         return f"{self.team_name} (ID: {self.team_id}, round: {self.round.slug})"
 
+class TeamJoin(models.Model):
+    """When a member first joined a Health Hack team (``Team.members`` has no join date).
+
+    Written by the ``members`` change signal while Auto+ badge capture is on
+    (``COMMUNITY_CHAT_BADGES_AUTO_PLUS_ENABLED``). One row per (team, member).
+    Read by the ``hack.team`` badge rule.
+    """
+    team = models.ForeignKey(Team, on_delete=models.CASCADE, related_name='join_events')
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='hospital_team_joins',
+    )
+    joined_at = models.DateTimeField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['team', 'user'], name='unique_hospital_team_join'),
+        ]
+        indexes = [models.Index(fields=['joined_at', 'id'], name='hospital_team_join_time_idx')]
+
+    def __str__(self):
+        return f"{self.user_id} joined {self.team_id}"
+
+
 class Announcement(models.Model):
     round = models.ForeignKey(
         HospitalCompetitionRound,
@@ -318,6 +343,16 @@ class SimDiagnosisGuess(models.Model):
     )
     created_at = models.DateTimeField(auto_now_add=True)
     claimed_at = models.DateTimeField(null=True, blank=True)
+    # Set only by the signed-in "this guess is mine" step (``SimGuessLinkView``),
+    # from the request's account, never from the typed prize email.
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        related_name='sim_diagnosis_guesses',
+        null=True,
+        blank=True,
+    )
+    user_claimed_at = models.DateTimeField(null=True, blank=True)
     redemption_delivered_at = models.DateTimeField(
         null=True,
         blank=True,

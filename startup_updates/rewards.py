@@ -147,5 +147,5 @@ def award_completion(user, company, draft, *, newly_approved=False):
             idempotency_key=key, reference_type="MONTHLY_UPDATE_DRAFT", reference_id=str(draft.pk),
         )
     from community_chat.arcade import earn_pulse_round
-    earn_pulse_round(user, draft.pk)
+    earn_pulse_round(user, draft.pk, organization_id=draft.organization_id)
     return reward_receipt(ledger, user=user, awarded=created)

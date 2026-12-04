@@ -4,12 +4,13 @@ Provides authorization checks for points system operations.
 """
 from typing import Optional
 from functools import wraps
+import hmac
 import re
 from django.conf import settings
+from rest_framework.permissions import BasePermission
 from .models import PointsAdmin
 
 
-POINTS_SUPER_ADMIN_SLACK_ID = "U05QPB483K9"
 FULL_POINTS_ADMIN_ROLES = ("admin", "committee", "portfolio_lead")
 COWORKING_REPORT_ROLES = (*FULL_POINTS_ADMIN_ROLES, "partner")
 LUMA_EXPORT_ROLES = ("admin", "committee", "partner")
@@ -84,7 +85,7 @@ def is_points_admin_user(user) -> bool:
 def mlai_admin_role(user) -> Optional[str]:
     """'superuser', 'admin' or 'committee' for an active account, else None.
 
-    Keyed on ``PointsAdmin.user`` (``sync_committee_points_admins`` links it).
+    Keyed on ``PointsAdmin.user`` (Admin → Users and teams links it).
     Portfolio leads and partners are excluded: the admin area holds contact PII.
     Slack-ID-only bootstrap admins don't count either; there is no account to
     key on.
@@ -168,9 +169,18 @@ def can_list_committee_candidate_emails(slack_id: str) -> bool:
     return _active_admin_with_role_exists(slack_id, COMMITTEE_CANDIDATE_EMAIL_ROLES)
 
 
-def is_points_super_admin(slack_id: str) -> bool:
-    """Return True only for the Roo points super-admin requester."""
-    return bool(slack_id and slack_id.strip() == POINTS_SUPER_ADMIN_SLACK_ID)
+def is_points_super_admin(slack_id: str, slack_team_id: str = "") -> bool:
+    """Match the configured Slack manager and workspace, independently of Django roles."""
+    user = getattr(settings, 'POINTS_SUPER_ADMIN_SLACK_ID', '')
+    team = getattr(settings, 'POINTS_SUPER_ADMIN_SLACK_TEAM_ID', '')
+    return bool(
+        isinstance(user, str)
+        and isinstance(team, str)
+        and re.fullmatch(r'[UW][A-Z0-9]+', user)
+        and re.fullmatch(r'T[A-Z0-9]+', team)
+        and slack_id == user
+        and slack_team_id == team
+    )
 
 
 def get_admin_role(slack_id: str) -> Optional[str]:
@@ -232,3 +242,20 @@ class InsufficientBalanceError(Exception):
 class IdempotencyConflictError(Exception):
     """Raised when a transaction key is reused for a different operation."""
     pass
+
+
+class HasChatBoostServiceToken(BasePermission):
+    """The Chat relay's dedicated, debit-capable boost charge credential.
+
+    It is never an account token. A token shorter than 32 bytes, or one equal
+    to the read-only relay role token, is refused, so the role credential can
+    never charge a member.
+    """
+
+    def has_permission(self, request, view):
+        expected = getattr(settings, "COMMUNITY_CHAT_BOOST_SERVICE_TOKEN", "")
+        role = getattr(settings, "COMMUNITY_CHAT_ROLE_SERVICE_TOKEN", "")
+        if len(expected.encode()) < 32 or hmac.compare_digest(expected.encode(), role.encode()):
+            return False
+        actual = request.headers.get("Authorization", "")
+        return hmac.compare_digest(actual.encode(), f"Bearer {expected}".encode())

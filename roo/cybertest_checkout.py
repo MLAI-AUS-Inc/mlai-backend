@@ -7,6 +7,8 @@ from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.db.models import Sum, Q
 from django.utils import timezone
+from startup_updates.benefits import has_monthly_update_discount
+from .cybertest_personal_scope import personal_binding, workspace_id as personal_workspace_id
 from .cybertest_models import CybertestCheckout as Receipt
 from .cybertest_policy import CheckoutError, binding, binding_digest, price_points, token_digest, failure_settlement
 from .services import PointsService
@@ -54,6 +56,8 @@ def _payer(row,user):
     expected = row.binding.get('mlai_user_id')
     if expected is not None and expected != str(user.pk):
         raise CheckoutError('WRONG_ACCOUNT','Return to the MLAI account that selected this audit.',403)
+    if personal_binding(row.binding) and row.binding["workspace_id"] != personal_workspace_id(user.community_chat_profile_id):
+        raise CheckoutError("WRONG_ACCOUNT", "This personal review belongs to another member.", 403)
     if not user.is_active or (row.user_id is not None and row.user_id!=user.pk):
         raise CheckoutError('WRONG_ACCOUNT','This checkout belongs to another account.',403)
 
@@ -67,16 +71,40 @@ def free_repository_ids():
 
 def _sponsored(normalized):
     """MLAI's own repositories are checked for free; everything else is paid."""
-    return bool(normalized.get('purchase')) and normalized.get('repository_id') in free_repository_ids()
+    return not personal_binding(normalized) and bool(normalized.get('purchase')) and normalized.get('repository_id') in free_repository_ids()
 
 
 def is_sponsored(row):
     return (row.pricing_snapshot or {}).get('sponsored') is True
 
 
+def _quote_price(contract, payer, *, sponsored):
+    if not contract:
+        return price_points(getattr(settings, 'CYBERTEST_AUDIT_POINTS', 10)), {}
+    # The versioned plan price stays stable for consent and delivery digests.
+    standard_points = price_points(2 * phase_price(contract)['duePoints'])
+    if sponsored:
+        return standard_points, {'sponsored': True}
+    discounted = payer is not None and has_monthly_update_discount(payer)
+    return (standard_points // 2 if discounted else standard_points), {
+        'standard_points': standard_points,
+        'monthly_update_discount_applied': discounted,
+    }
+
+
 def _unexpired(row):
     if row.expires_at<=timezone.now():
         raise CheckoutError('QUOTE_EXPIRED','The price confirmation expired. Request a new quote.')
+
+
+def receipt_price(row):
+    """What this receipt costs: its own saved points, plus the basic check it
+    builds on for an upgrade, so a price change never rewrites a receipt."""
+    if row.phase_contract and row.phase_contract.get('phase') == 'upgrade':
+        parent = row.parent_checkout
+        base = parent.points if parent is not None else phase_price(row.phase_contract)['totalPoints'] - row.points
+        return {'totalPoints': base + row.points, 'duePoints': row.points}
+    return {'totalPoints': row.points, 'duePoints': row.points}
 
 
 def receipt_status(row, *, include_plan=False):
@@ -85,10 +113,10 @@ def receipt_status(row, *, include_plan=False):
         'test_mode':row.test_mode,'sponsored':is_sponsored(row),'due_points':0 if is_sponsored(row) else row.points,'pricing_snapshot':row.pricing_snapshot,'settlement':row.settlement,'binding':row.binding,'binding_sha256':row.binding_sha256,
         'expires_at':row.expires_at.isoformat(),'audit_id':str(row.audit_id) if row.audit_id else None,
         'phase_contract':purchase_contract(row.phase_contract) if row.phase_contract else {},
-        'purchase_scope':public_purchase_scope(row.phase_contract),
+        'purchase_scope':public_purchase_scope(row.phase_contract, price=receipt_price(row)) if row.phase_contract else None,
         **({'execution_plan':row.phase_contract.get('executionPlan')} if include_plan and row.phase_contract else {}),
         'parent_checkout_id':str(row.parent_checkout_id) if row.parent_checkout_id else None,
-        'total_points':phase_price(row.phase_contract)['totalPoints'] if row.phase_contract else row.points}
+        'total_points':receipt_price(row)['totalPoints']}
 
 
 def status(checkout_id):
@@ -129,6 +157,10 @@ def _pending_basic(selection, *, test_mode):
 def create_quote(checkout_id, token, intent, *, execution_plan=None):
     test_mode=configured_mode()=='test'
     normalized=binding(intent);digest=binding_digest(normalized);secret_hash=token_digest(token)
+    if personal_binding(normalized) and (
+        (normalized.get("purchase") or {}).get("phase") != "basic" or execution_plan is None
+    ):
+        raise CheckoutError("BASIC_REQUIRED", "Personal workspaces support Basic source reviews.", 403)
     stored_plan=None
     if execution_plan is not None:
         from .cybertest_plan import execution_plan as normalize_plan
@@ -147,6 +179,7 @@ def create_quote(checkout_id, token, intent, *, execution_plan=None):
         return receipt_status(existing,include_plan=True)
     contract = normalized.get('purchase') or {}
     parent = None
+    payer = None
     if contract:
         if not getattr(settings, 'CYBERTEST_PHASED_SCANS_ENABLED', False):
             raise CheckoutError('BILLING_UNAVAILABLE', 'Phased scans are not enabled.', 503)
@@ -167,12 +200,16 @@ def create_quote(checkout_id, token, intent, *, execution_plan=None):
                 raise CheckoutError('WRONG_ACCOUNT','An active MLAI payer is required.',403)
             if _pending_basic(normalized,test_mode=test_mode).exclude(pk=_uuid(checkout_id)).exists():
                 raise CheckoutError('BASIC_PURCHASE_PENDING','Recover the existing basic purchase before creating another.')
+    sponsored = _sponsored(normalized)
+    if contract and not sponsored and payer is None:
+        payer = get_user_model().objects.filter(pk=normalized['mlai_user_id'], is_active=True).first()
+    points, price_snapshot = _quote_price(contract, payer, sponsored=sponsored)
     row,_=Receipt.objects.get_or_create(pk=_uuid(checkout_id),defaults={
         'binding':normalized,'binding_sha256':digest,'handoff_hash':secret_hash,
-        'points':phase_price(contract)['duePoints'] if contract else price_points(getattr(settings,'CYBERTEST_AUDIT_POINTS',10)),
+        'points':points,
         'phase_contract':{**contract,**({'executionPlan':stored_plan} if stored_plan else {})},'parent_checkout':parent,
         'pricing_snapshot':{'usd_per_aud':str(getattr(settings,'CYBERTEST_USD_PER_AUD','0.697')), 'aud_per_point':str(getattr(settings,'CYBERTEST_AUD_PER_POINT','1.2798')),
-            **({'sponsored':True} if _sponsored(normalized) else {})},
+            **price_snapshot},
         'test_mode':test_mode,'expires_at':timezone.now()+timedelta(minutes=30)})
     if not hmac.compare_digest(row.binding_sha256,digest) or not hmac.compare_digest(row.handoff_hash,secret_hash) or row.test_mode!=test_mode:
         raise CheckoutError('CHECKOUT_CONFLICT','This checkout ID is already bound to another request.')
@@ -181,15 +218,19 @@ def create_quote(checkout_id, token, intent, *, execution_plan=None):
     return receipt_status(row,include_plan=True)
 
 
-def preview(checkout_id, token, user):
+def preview(checkout_id, token, user, *, native_scope=None):
+    from .cybertest_native_session import require_native_receipt
     row=_get(checkout_id);_handoff(row,token);_current_mode(row);_payer(row,user)
+    require_native_receipt(native_scope, row.binding)
     if row.status in ('quoted','authorized'):_unexpired(row)
     return {**receipt_status(row),'available_points':balance(user,test_mode=row.test_mode)}
 
 
 @transaction.atomic
-def confirm(checkout_id, token, user, *, expected_points):
+def confirm(checkout_id, token, user, *, expected_points, native_scope=None):
+    from .cybertest_native_session import require_native_receipt
     row=_get(checkout_id,lock=True);_current_mode(row);_handoff(row,token);_payer(row,user)
+    require_native_receipt(native_scope, row.binding)
     if price_points(expected_points)!=row.points:
         raise CheckoutError('PRICE_CHANGED','Confirm the displayed quote before continuing.')
     if row.status in ('charged','started'):return receipt_status(row)
@@ -320,6 +361,8 @@ def settle_delivery(checkout_id, audit_id, evidence, costs):
 def recover_quote(intent, token, *, parent_checkout_id=None, backend_answer=None):
     """Recover this payer's purchase; never authorize, debit or restart it."""
     normalized=binding(intent)
+    if personal_binding(normalized) and parent_checkout_id is not None:
+        raise CheckoutError("BASIC_REQUIRED", "Personal workspaces support Basic source reviews.", 403)
     if not normalized.get('mlai_user_id') or 'purchase' in normalized:
         raise CheckoutError('INVALID_QUOTE','An authenticated MLAI selection is required.',400)
     if not getattr(settings,'CYBERTEST_PHASED_SCANS_ENABLED',False):

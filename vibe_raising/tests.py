@@ -29,6 +29,8 @@ from startup_updates.services import (
     DEFAULT_BACKFILL_MONTHS,
     SUPERSEDED_GMAIL_CONNECTION_ERROR,
     create_startup_update_run,
+    default_startup_update_target_month,
+    founder_timezone_name,
     resolve_or_create_profile,
     upsert_monthly_update_draft,
 )
@@ -128,7 +130,7 @@ class VibeRaisingApiTests(TestCase):
     def _create_active_gmail_run_with_slack_selection(self):
         _profile, company = self._create_founder_company()
         google_connection = self._create_google_connection()
-        organization, _profile = resolve_or_create_profile(domain="acme.com")
+        organization, startup_profile = resolve_or_create_profile(domain="acme.com")
         # Establish the tenant owner as real onboarding does. A pre-existing
         # organisation with no company owner is intentionally not claimable.
         company.organization = organization
@@ -157,13 +159,14 @@ class VibeRaisingApiTests(TestCase):
         )
         draft = MonthlyUpdateDraft.objects.create(
             organization=organization,
-            month=timezone.localdate().replace(day=1),
+            month=default_startup_update_target_month(timezone_name=founder_timezone_name(startup_profile)),
         )
         run = create_startup_update_run(
             organization=organization,
             binding=binding,
             input_sources=["gmail"],
             update_draft=draft,
+            target_month=draft.month,
         )
         run.steps.update(
             status=ContentFactoryStepStatus.COMPLETED,
@@ -1925,7 +1928,7 @@ class VibeRaisingApiTests(TestCase):
         original = dict(run.run_request)
         with patch("vibe_raising.views.notify_valley_run_created") as notify:
             response = self.client.post("/api/v1/vibe-raising/startup-update/run/",
-                {"inputSources": ["gmail", "xero", "slack"]}, format="json")
+                {"targetMonth": run.run_request["target_month"], "inputSources": ["gmail", "xero", "slack"]}, format="json")
         self.assertEqual(response.status_code, 409, response.data)
         run.refresh_from_db()
         self.assertEqual(run.run_request, original)
@@ -2305,9 +2308,11 @@ class VibeRaisingApiTests(TestCase):
                 format="json",
             )
 
-        self.assertEqual(response.status_code, 503)
-        self.assertEqual(response.data["error"], "valley_dispatch_failed")
-        self.assertTrue(response.data["retryable"])
+        # The run and update are saved, so a dispatch failure is a delayed
+        # start, not an error: the run self-heals on the next status poll.
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(response.data["code"], "pulse_start_delayed")
+        self.assertTrue(response.data["startDelayed"])
         run = ContentFactoryRun.objects.get(run_id=response.data["runId"])
         valley_meta = run.result["_valley_meta"]
         self.assertEqual(valley_meta["dispatch_status"], "failed")
@@ -2417,7 +2422,7 @@ class VibeRaisingApiTests(TestCase):
                 side_effect=ConnectorOAuthError("Synthetic revoked authority")) as refresh, patch(
                 "vibe_raising.views.notify_valley_run_created") as notify:
             response = self.client.post("/api/v1/vibe-raising/email-draft/start/",
-                {"inputSources": ["gmail"]}, format="json")
+                {"targetMonth": run.run_request["target_month"], "inputSources": ["gmail"]}, format="json")
         self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual(response.data["runId"], run.run_id)
         refresh.assert_not_called()
@@ -2431,7 +2436,7 @@ class VibeRaisingApiTests(TestCase):
                 side_effect=ConnectorOAuthError("Synthetic revoked authority")) as refresh, patch(
                 "vibe_raising.views.notify_valley_run_created") as notify:
             response = self.client.post("/api/v1/vibe-raising/email-draft/start/",
-                {"inputSources": ["gmail"]}, format="json")
+                {"targetMonth": run.run_request["target_month"], "inputSources": ["gmail"]}, format="json")
         self.assertEqual(response.status_code, 200, response.data)
         refresh.assert_not_called()
         notify.assert_not_called()
@@ -2558,6 +2563,46 @@ class VibeRaisingApiTests(TestCase):
         self.assertEqual(running_response.data["runId"], run.run_id)
         self.assertEqual(running_response.data["status"], ContentFactoryRunStatus.RUNNING)
         self.assertEqual(running_response.data["currentStep"], "event_extraction")
+
+    def test_email_draft_status_surfaces_a_processing_limit_without_hiding_the_saved_draft(self):
+        from startup_updates.execution import PULSE_CHECKPOINT_SIZE_ERROR
+
+        self.client.force_authenticate(user=self.user)
+        _, company = self._create_founder_company()
+        draft = MonthlyUpdateDraft.objects.create(organization=company.organization, month=date(2026, 8, 1))
+        # "Try again" is offered only to the founder who started the run,
+        # because that is who the resume endpoint accepts.
+        binding = UserStartupBinding.objects.create(
+            user=self.user, organization=company.organization, role="founder", is_default_for_gmail=True,
+        )
+        run = ContentFactoryRun.objects.create(
+            workflow="startup_monthly_update", run_id="pulse-size-stop", domain=company.domain,
+            organization=company.organization, status=ContentFactoryRunStatus.BLOCKED,
+            current_step="groundedness_review", resume_available=True,
+            error="Your draft is saved. MLAI paused while recording its factual review progress.",
+            result={"failure": {"code": PULSE_CHECKPOINT_SIZE_ERROR, "step": "groundedness_review"}},
+            run_request={"update_id": draft.pk, "input_sources": [], "target_month": "2026-08-01",
+                "binding_id": binding.pk},
+        )
+        draft.run = run
+        draft.rendered_markdown = "A synthetic draft."
+        draft.save(update_fields=["run", "rendered_markdown"])
+        path = f"/api/v1/vibe-raising/email-draft/runs/{run.run_id}/status/"
+        response = self.client.get(path)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["state"], "failed")
+        self.assertEqual(response.data["status"], "failed")
+        self.assertEqual(response.data["terminalState"], "failed")
+        self.assertTrue(response.data["canRetry"])
+        self.assertEqual(response.data["error"], run.error)
+        self.assertIsNotNone(response.data["draft"])
+
+        run.result = {"failure": {"code": "OTHER_BLOCKED_REASON"}}
+        run.save(update_fields=["result"])
+        legacy = self.client.get(path)
+        self.assertEqual(legacy.data["state"], "running")
+        self.assertEqual(legacy.data["status"], "blocked")
+        self.assertFalse(legacy.data["canRetry"])
 
     def test_email_draft_status_ignores_open_run_for_other_connection(self):
         self.client.force_authenticate(user=self.user)

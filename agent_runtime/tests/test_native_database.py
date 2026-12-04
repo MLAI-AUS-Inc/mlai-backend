@@ -389,6 +389,71 @@ class NativeDatabaseTests(unittest.TestCase):
         self.assertEqual(original.installation.sealed_signing_key, "")
         self.assertNotEqual(replacement.installation_id, original.installation_id)
 
+    @override_settings(AGENT_RUNTIME_PERSONAL_CONTEXT_ENABLED=True)
+    def test_automatic_reservation_replays_before_reselecting_and_rejects_identity_changes(self):
+        data = {"community_id": COMMUNITY, "app_id": "openai-dot", "name": "My Dot",
+                "consent_version": "dot-personal-mentions-v2", "idempotency_key": uuid4().hex,
+                "owner_public_key": self.device.public_key}
+        initial = native_installations.enroll(self.owner, data)
+        self.assertEqual(initial.resource, RESOURCE)
+        second = CommunityChatDevice.objects.create(user=self.owner, public_key=native_crypto.public_key(PrivateKey()),
+            status="verified", verified_at=timezone.now())
+        # A retry remains the original reservation, even if a fresh selection
+        # would fail. Confirmation still performs its own current access check.
+        with patch.object(native_sources, "eligible_channels", side_effect=AssertionError("reselected on retry")):
+            self.assertEqual(native_installations.enroll(self.owner, data).pk, initial.pk)
+            for changes in ({"name": "Different"}, {"owner_public_key": second.public_key},
+                            {"consent_version": native_installations.CONSENT_VERSION, "resource": RESOURCE}):
+                with self.subTest(changes=changes), self.assertRaises(ValidationError):
+                    native_installations.enroll(self.owner, {**data, **changes})
+        self.assertEqual(AgentInstallation.objects.filter(owner=self.owner).count(), 1)
+        self.assertEqual(AgentEnrollment.objects.filter(installation__owner=self.owner).count(), 1)
+        self.membership = False
+        event, tag = self.proof(initial)
+        with self.assertRaises(PermissionDenied):
+            native_installations.confirm(self.owner, initial.pk, event=event, auth_tag=tag)
+        self.assertFalse(AgentGrant.objects.filter(installation=initial.installation).exists())
+
+    @override_settings(AGENT_RUNTIME_PERSONAL_CONTEXT_ENABLED=True)
+    def test_automatic_enrollment_with_no_eligible_channel_does_not_reserve_a_slot(self):
+        self.membership = False
+        with self.assertRaises((PermissionDenied, ValidationError)):
+            native_installations.enroll(self.owner, {"community_id": COMMUNITY, "app_id": "openai-dot", "name": "My Dot",
+                "idempotency_key": uuid4().hex, "owner_public_key": self.device.public_key,
+                "consent_version": "dot-personal-mentions-v2"})
+        self.assertFalse(AgentInstallation.objects.filter(owner=self.owner).exists())
+        self.assertFalse(AgentEnrollment.objects.filter(installation__owner=self.owner).exists())
+
+    @override_settings(AGENT_RUNTIME_PERSONAL_CONTEXT_ENABLED=True, AGENT_RUNTIME_NATIVE_RENEWAL_ENABLED=True)
+    def test_original_consent_and_channel_survive_signing_activation_and_renewal(self):
+        for consent in (native_installations.CONSENT_VERSION, "dot-personal-mentions-v2"):
+            with self.subTest(consent=consent):
+                data = {"community_id": COMMUNITY, "app_id": "openai-dot", "name": "My Dot",
+                        "idempotency_key": uuid4().hex, "owner_public_key": self.device.public_key,
+                        "consent_version": consent}
+                if consent == native_installations.CONSENT_VERSION:
+                    data["resource"] = RESOURCE
+                original = native_installations.enroll(self.owner, data)
+                offered = native_installations.enrollment_payload(original)
+                signed_content = json.loads(offered["challenge"]["content"])
+                self.assertEqual((offered["resource"], offered["consent_version"]), (RESOURCE, consent))
+                self.assertEqual((signed_content["resource"], signed_content["consent_version"]), (RESOURCE, consent))
+                self.assertIn(["consent", consent], offered["challenge"]["tags"])
+                pending = native_installations.installation_payload(original.installation)
+                self.assertEqual((pending["resource"], pending["consent_version"]), (RESOURCE, consent))
+                event, tag = self.proof(original)
+                installation = native_installations.confirm(self.owner, original.pk, event=event, auth_tag=tag)
+                self.assertEqual(native_installations.provision_native_installations(), 1)
+                installation.refresh_from_db()
+                active = native_installations.installation_payload(installation)
+                self.assertEqual((active["resources"], active["consent_version"]), ([RESOURCE], consent))
+                grant = installation.grants.get()
+                renewal = native_installations.start_renewal(self.owner, installation.pk,
+                                                            now=grant.expires_at - timedelta(days=1))
+                self.assertEqual((renewal.installation_id, renewal.resource, renewal.consent_version),
+                                 (original.installation_id, RESOURCE, consent))
+                runtime.revoke_installation(installation.pk, owner=self.owner)
+
     def test_signed_proof_commits_profiles_and_retry_preserves_them(self):
         enrollment = self.reservation()
         event, tag = self.proof(enrollment)

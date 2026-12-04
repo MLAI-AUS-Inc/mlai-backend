@@ -4,6 +4,7 @@ import re
 from uuid import UUID
 
 from integrations.services.slack_channel_mentions import _mask_code
+from integrations.services.slack_roo import public_roo_points_alias, public_roo_target
 
 
 def native_mention_tags(text, tags):
@@ -51,6 +52,43 @@ def native_mention_bindings(*, workspace_id, text, tags, source_created_at):
     return list(bindings.values())
 
 
+def route_public_roo_mention(channel, event, raw_tags):
+    """Convert a validated signed Roo Points selection into a Slack bot mention."""
+    if (channel.audience != "community" or channel.slack_visibility != "public"
+            or channel.slack_archived or channel.slack_deleted or channel.hold_reason
+            or channel.mirror_decision != "mirror"):
+        return event
+    workspace = channel.slack_workspace_id
+    alias = public_roo_points_alias(workspace)
+    if alias is None:
+        return event
+    metadata = event["metadata"]
+    native = metadata.get("mlai_mention_tags") or []
+    points_mentions = [tag for tag in native if tag[1] == alias and tag[2].casefold() == "roo"]
+    if not points_mentions:
+        return event
+    from roo.points_request_workflow import ROO_POINTS_CHANNEL_ID
+
+    if channel.destination_channel_id == str(ROO_POINTS_CHANNEL_ID):
+        from roo.native_points_requests import REQUEST
+
+        if (REQUEST.fullmatch(event["text"].strip())
+                and any(isinstance(tag, list) and tag[:2] == ["p", alias] for tag in raw_tags)):
+            return event
+    _, bot = public_roo_target()
+    slack = metadata.get("slack_mention_tags") or []
+    matching = [tag for tag in slack if (
+        len(tag) == 3 and isinstance(tag[2], str) and tag[2].casefold() == "roo"
+    )]
+    if any(tag[1] != bot for tag in matching) or (not matching and len(slack) >= 20):
+        return event
+    return {**event, "metadata": {
+        **metadata,
+        "mlai_mention_tags": [tag for tag in native if tag not in points_mentions],
+        "slack_mention_tags": slack if matching else [["slack-mention", bot, "Roo"], *slack],
+    }}
+
+
 def _binding_profiles(bindings):
     if bindings is None:
         return {}
@@ -75,9 +113,9 @@ def _binding_profiles(bindings):
     return result
 
 
-def native_recipient_targets(*, workspace_id, text, tags, bindings=None):
+def native_recipient_targets(*, workspace_id, text, tags, bindings=None, slack_mentions=()):
     """Revalidate current devices against server-pinned original recipients."""
-    from .identity import community_account_for_key
+    from .identity import community_account_for_key, verified_identity_for_buzz
 
     profiles = _binding_profiles(bindings)
     selections, labels = [], {}
@@ -95,6 +133,12 @@ def native_recipient_targets(*, workspace_id, text, tags, bindings=None):
                 "display_name": " ".join(str(account["display_name"]).split())[:160],
             }
             slack_id = account.get("slack_user_id")
+            if slack_mentions and slack_id not in slack_mentions:
+                identity = verified_identity_for_buzz(slack_workspace_id=workspace_id, buzz_pubkey=public_key)
+                if (identity and identity.get("identity_source") == "mlai_account"
+                        and identity.get("user_profile_id") == profile_id
+                        and identity.get("slack_user_id") in slack_mentions):
+                    slack_id = identity["slack_user_id"]
             if isinstance(slack_id, str) and re.fullmatch(r"[UW][A-Z0-9]+", slack_id):
                 target["slack_user_id"] = slack_id
             selections.append((label, profile_id, target))

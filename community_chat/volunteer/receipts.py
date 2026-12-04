@@ -25,10 +25,10 @@ from .access import (
 )
 from .evidence import source_is_invalidated
 from .models import VolunteerAttendance, VolunteerRecognition, VolunteerSourceReceipt
-from .policy import MELBOURNE, VERSION, microroo, roo
+from .policy import ACTIONS_VERSION, MELBOURNE, microroo, roo
 from .services import (
     active_policy,
-    award_milestones,
+    after_contribution,
     decision,
     enforce_cap,
     enforce_source_classification,
@@ -270,6 +270,22 @@ def process_receipt(receipt):
         return receipt
 
 
+def attend_reward_active(checked_in_at):
+    """Whether a check-in at ``checked_in_at`` may pay the first-event reward.
+
+    ``COMMUNITY_CHAT_VOLUNTEER_ATTEND_REWARD_ACTIVE_FROM`` is an aware ISO
+    timestamp. Empty or invalid means never, and so does a check-in before it.
+    """
+    start = getattr(settings, "COMMUNITY_CHAT_VOLUNTEER_ATTEND_REWARD_ACTIVE_FROM", "")
+    try:
+        boundary = parse_datetime(start) if isinstance(start, str) else start
+        when = occurrence(checked_in_at)
+    except (TypeError, ValueError):
+        return False
+    return (isinstance(boundary, datetime) and not timezone.is_naive(boundary)
+            and when >= boundary)
+
+
 @transaction.atomic
 def _process_receipt(receipt_id):
     # Lock member before receipt consistently with source persistence/reviews.
@@ -381,6 +397,18 @@ def _process_receipt(receipt_id):
         if (not isinstance(boundary, datetime) or timezone.is_naive(boundary)
                 or receipt.occurred_at < boundary):
             raise VolunteerError("action_inactive", 409)
+    if (action_key == "attend_first_event" and receipt.origin == "luma"
+            and flag("attendance_auto_sync_enabled")
+            and not attend_reward_active(metadata["checked_in_at"])):
+        # While automatic check-in sync is on, Luma check-ins (the CRM bridge
+        # and the manual sync command) pay only from the boundary. Attendance
+        # is kept; the retry command skips ``recorded`` receipts, so history
+        # never pays later either. With auto sync off (the default) nothing
+        # changes: the manual command pays as before. An organiser's
+        # accountable correction is not history and is not gated.
+        receipt.status, receipt.error = "recorded", "reward_inactive"
+        receipt.save(update_fields=("status", "error", "updated_at"))
+        return receipt
     if not awards_enabled(action_key):
         receipt.status, receipt.error = "pending", "awards_disabled"
         receipt.save(update_fields=("status", "error", "updated_at"))
@@ -443,7 +471,7 @@ def _mirror_monthly_receipt(receipt, user):
             source=receipt.source,
             policy_snapshot={
                 **action,
-                "version": VERSION,
+                "version": ACTIONS_VERSION,
                 "reward_roo": roo(ledger.delta_microroo),
                 "reward_max_roo": roo(ledger.delta_microroo),
             },
@@ -474,7 +502,7 @@ def _mirror_monthly_receipt(receipt, user):
         record.source = receipt.source
         record.policy_snapshot = {
             **action,
-            "version": VERSION,
+            "version": ACTIONS_VERSION,
             "reward_roo": roo(ledger.delta_microroo),
             "reward_max_roo": roo(ledger.delta_microroo),
         }
@@ -495,7 +523,7 @@ def _mirror_monthly_receipt(receipt, user):
         record.save()
     receipt.recognition, receipt.status, receipt.error = record, "processed", ""
     receipt.save(update_fields=("recognition", "status", "error", "updated_at"))
-    award_milestones(user, record, new_contribution=new_contribution)
+    after_contribution(user, record, new_contribution=new_contribution)
     return receipt
 
 
@@ -631,7 +659,7 @@ def award_legacy_intro(user, slack_user_id, channel_id):
             outcome_key=outcome_key(action, source, ledger.created_at),
             source=source,
             occurred_at=ledger.created_at,
-            policy_snapshot={**action, "version": VERSION},
+            policy_snapshot={**action, "version": ACTIONS_VERSION},
             status="approved",
             reward_microroo=ledger.delta_microroo,
             ledger=ledger,
@@ -639,7 +667,7 @@ def award_legacy_intro(user, slack_user_id, channel_id):
             review_history=[review],
         )
     from .credits import one_record_enabled
-    award_milestones(user, record, new_contribution=not one_record_enabled())
+    after_contribution(user, record, new_contribution=not one_record_enabled())
     return awarded, PointsService.get_balance(user)["balance"]
 
 

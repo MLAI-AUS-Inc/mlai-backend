@@ -17,7 +17,7 @@ from django.contrib.auth.models import update_last_login
 from django.core import signing
 from django.core.cache import cache
 from django.db import IntegrityError, connection, transaction
-from django.db.models import Exists, OuterRef, Q
+from django.db.models import Q
 from django.http import HttpResponse
 from django.urls import reverse
 from django.utils import timezone
@@ -60,11 +60,10 @@ from .account_sessions import (
     revoke_account_session,
     rotate_account_session,
 )
-from .account_profiles import ProfileVersionConflict, update_account_profile
+from .account_profiles import ProfileVersionConflict, public_profile_devices, update_account_profile
 from . import device_auth_v2
 from .inbox_accounts import bind_verified_device
 from .models import (
-    AccountDeletionRequest,
     CommunityChatAccountSession,
     CommunityChatBootstrapToken,
     CommunityChatChallenge,
@@ -1029,6 +1028,7 @@ class AccountView(APIView):
             {
                 "authenticated": True,
                 "onboarding": onboarding_payload(user),
+                "relay_url": settings.COMMUNITY_CHAT_RELAY_URL,
                 "profile": own_chat_profile(user),
                 "email_change_available": email_change_available(user),
                 "public_profile": public_chat_profile(user),
@@ -1132,23 +1132,9 @@ class PublicProfileBatchView(APIView):
         serializer = CommunityChatPublicProfileBatchSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         public_keys = serializer.validated_data["public_keys"]
-        deletion = AccountDeletionRequest.objects.filter(user_id=OuterRef("user_id")).filter(
-            ~Q(status=AccountDeletionRequest.Status.COMPLETED)
-            | Q(completed_at__gte=OuterRef("verified_at")),
-        )
-
         devices = (
-            CommunityChatDevice.objects.select_related("user")
-            .filter(
-                public_key__in=public_keys,
-                status__in=(
-                    DeviceBindingStatus.VERIFIED,
-                    DeviceBindingStatus.REVOKED,
-                ),
-                verified_at__isnull=False,
-                user__is_active=True,
-            )
-            .filter(~Exists(deletion))
+            public_profile_devices().filter(public_key__in=public_keys)
+            .select_related("user")
             .order_by("public_key", "-verified_at", "-created_at")
         )
         devices_by_key = {}
@@ -1157,7 +1143,9 @@ class PublicProfileBatchView(APIView):
         if serializer.validated_data["include_contributions"]:
             from .volunteer.profile_progression import profile_progressions
 
-            progression = profile_progressions({device.user_id: device.user for device in devices_by_key.values()})
+            progression = profile_progressions(
+                {device.user_id: device.user for device in devices_by_key.values()}, viewer=request.user,
+            )
         else:
             progression = {}
         profiles = {
@@ -2327,6 +2315,13 @@ class ConfirmView(APIView):
             key_limit=20,
             ip_limit=40,
         )
+        parent_id = getattr(request, "request_id", "")
+        try:
+            request_id = uuid.UUID(parent_id.removeprefix("mlai-"))
+        except ValueError:
+            request_id = uuid.uuid4()
+            parent_id = ""
+        lock_started = time.monotonic()
         try:
             with transaction.atomic():
                 # Device DELETE takes the same user-first boundary. Keep the
@@ -2363,7 +2358,18 @@ class ConfirmView(APIView):
                         status=status.HTTP_404_NOT_FOUND,
                     )
 
-                membership = get_relay_membership(public_key)
+                membership_started = time.monotonic()
+                try:
+                    membership = get_relay_membership(public_key, request_id=request_id)
+                finally:
+                    logger.info(
+                        "community_chat_confirm_membership request_id=%s api_request_id=%s "
+                        "before_membership_ms=%.2f membership_ms=%.2f",
+                        request_id,
+                        parent_id,
+                        (membership_started - lock_started) * 1000,
+                        (time.monotonic() - membership_started) * 1000,
+                    )
                 if not membership.is_member:
                     return Response(
                         {"error": "membership_not_found"},

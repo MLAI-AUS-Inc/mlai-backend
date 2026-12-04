@@ -86,3 +86,28 @@ class ScheduledDiscoveryHeartbeatTests(SimpleTestCase):
                 else:
                     self.assertIn("last_succeeded_at", update)
                     self.assertEqual(update["last_error"], "")
+
+    @override_settings(COMMUNITY_CHAT_VOLUNTEER_ATTENDANCE_AUTO_SYNC_ENABLED=False)
+    def test_crm_checkin_bridge_runs_after_other_runners_and_is_off_by_default(self):
+        from core.management.commands import run_scheduled_discovery as scheduler
+        from core.scheduling import run_runners, runner_failed
+
+        def run_bridge_only(runners):
+            bridge_name = "volunteer_attendance_from_crm"
+            names = [name for name, _ in runners]
+            # Import checked-in guests before the daily badge pass reads them.
+            self.assertEqual(names.count(bridge_name), 1)
+            self.assertLess(names.index("crm_luma_guest_sync"), names.index(bridge_name))
+            self.assertLess(names.index(bridge_name), names.index("volunteer_badges_daily"))
+            results, failures = run_runners([pair for pair in runners if pair[0] == bridge_name])
+            self.assertEqual(failures, [])
+            self.assertFalse(runner_failed(results[bridge_name]))
+            self.assertEqual(results[bridge_name], {"status": "disabled", "reason": "flag_off"})
+            return results, failures
+
+        with (
+            patch.object(scheduler, "run_runners", side_effect=run_bridge_only),
+            patch.object(scheduler.ScheduledDiscoveryHeartbeat, "objects") as heartbeats,
+        ):
+            heartbeats.get_or_create.return_value = (Mock(), False)
+            scheduler.Command(stdout=StringIO()).handle()

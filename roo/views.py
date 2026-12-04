@@ -34,8 +34,14 @@ from .models import (
 from .purchase_tax import inclusive_gst_snapshot, validate_gst_payment
 from .services import (
     PointsService, PointsPurchaseService, CoworkingService, CoworkingBatchBookingError,
+    HistoricalCoworkingBookingError,
     BoostPostAdmissionService, BoostPostPayloadConflictError, InvalidBoostPostError,
     TaskService, RewardsService, record_volunteer_credit,
+)
+from .native_boost import (
+    NATIVE_MIRROR_RETRY_AFTER_SECONDS,
+    NATIVE_MIRROR_RETRY_WINDOW,
+    NativeMirrorPendingError,
 )
 from .coworking_snapshot import build_booking_snapshot
 from .coding import roo_decimal_string
@@ -593,6 +599,12 @@ class PointsAdminViewSet(mixins.CreateModelMixin, mixins.UpdateModelMixin, views
             return ""
         return str(value).strip()
 
+    def get_permissions(self):
+        # Only Roo may assert a Slack actor for mutations. Preserve read access.
+        if self.action in {'create', 'update', 'partial_update', 'destroy'}:
+            return [HasIsolatedRooApiKey()]
+        return super().get_permissions()
+
     def _require_super_admin_requester(self, request):
         requester_slack_id = self._clean_slack_id(
             request.data.get('requester_slack_id') or request.query_params.get('requester_slack_id')
@@ -603,7 +615,10 @@ class PointsAdminViewSet(mixins.CreateModelMixin, mixins.UpdateModelMixin, views
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        if not is_points_super_admin(requester_slack_id):
+        # Roo supplies this from verified Slack ingress, over its authenticated
+        # service boundary. Query parameters and Django roles cannot grant it.
+        slack_team_id = request.data.get('slack_team_id', '')
+        if not is_points_super_admin(requester_slack_id, slack_team_id):
             return None, Response(
                 {'error': 'Only the Roo points super admin can manage points admins'},
                 status=status.HTTP_403_FORBIDDEN,
@@ -1572,6 +1587,14 @@ class BoostPostAdmissionView(APIView):
             'new_balance': admission.new_balance,
             'ledger_entry_id': admission.ledger_entry_id,
             'message': admission.rejection_message,
+            # Charged when it was posted natively in MLAI Chat, not on Slack.
+            'native_origin': bool(
+                getattr(admission, 'native_origin', False)
+                or (
+                    admission.ledger_entry_id
+                    and (admission.ledger_entry.reference_id or '').startswith('native:')
+                )
+            ),
         }
 
     def post(self, request):
@@ -1606,12 +1629,23 @@ class BoostPostAdmissionView(APIView):
                 },
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        retrying_native_mirror = request.data.get('retrying_native_mirror', False)
+        if not isinstance(retrying_native_mirror, bool):
+            return Response(
+                {
+                    'status': 'invalid_post',
+                    'code': 'invalid_post',
+                    'message': 'retrying_native_mirror must be a boolean',
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         try:
             admission, created = BoostPostAdmissionService.admit(
                 **values,
                 root_text=root_text,
                 recheck_insufficient_points=recheck_insufficient_points,
+                retrying_native_mirror=retrying_native_mirror,
             )
         except InvalidBoostPostError as exc:
             return Response(
@@ -1631,6 +1665,19 @@ class BoostPostAdmissionView(APIView):
                 },
                 status=status.HTTP_409_CONFLICT,
             )
+        except NativeMirrorPendingError:
+            response = Response(
+                {
+                    'status': 'processing',
+                    'code': 'native_mirror_pending',
+                    'message': 'Native MLAI Chat mirror is still being linked',
+                    'retry_after_seconds': NATIVE_MIRROR_RETRY_AFTER_SECONDS,
+                    'retry_window_seconds': int(NATIVE_MIRROR_RETRY_WINDOW.total_seconds()),
+                },
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+            response['Retry-After'] = str(NATIVE_MIRROR_RETRY_AFTER_SECONDS)
+            return response
 
         data = self._response(admission)
         data['idempotent_replay'] = not created
@@ -2315,26 +2362,11 @@ class CoworkingViewSet(viewsets.ViewSet):
             )
 
         user = PointsService.get_user_by_slack_id(slack_user_id)
-        office_manager_authorized = (
-            HasIsolatedRooApiKey().has_permission(request, self)
-        )
 
         try:
             booking = CoworkingBooking.objects.get(id=booking_id)
         except CoworkingBooking.DoesNotExist:
             return Response({'error': 'Booking not found'}, status=status.HTTP_404_NOT_FOUND)
-
-        # Standard coworking cancellation retains its existing service
-        # contract. Cancelling a historical Office Manager booking still requires
-        # Roo's isolated credential to preserve its financial trust boundary.
-        if (
-            booking.booking_source == 'office_manager'
-            and not office_manager_authorized
-        ):
-            return Response(
-                {'error': 'Office Manager cancellation requires Roo authorization'},
-                status=status.HTTP_403_FORBIDDEN,
-            )
 
         # Check ownership (unless admin)
         if booking.user != user and not is_points_admin(slack_user_id):
@@ -2344,7 +2376,6 @@ class CoworkingViewSet(viewsets.ViewSet):
             booking, refunded = CoworkingService.cancel(
                 str(booking.id),
                 slack_user_id,
-                office_manager_authorized=office_manager_authorized,
             )
             return Response({
                 'booking': CoworkingBookingSerializer(booking).data,
@@ -2354,6 +2385,11 @@ class CoworkingViewSet(viewsets.ViewSet):
                     getattr(booking, '_already_cancelled', False)
                 ),
             })
+        except HistoricalCoworkingBookingError as e:
+            return Response(
+                {'error': e.message, 'code': e.code},
+                status=status.HTTP_409_CONFLICT,
+            )
         except PermissionDeniedError as e:
             return Response({'error': str(e)}, status=status.HTTP_403_FORBIDDEN)
         except ValueError as e:
@@ -2750,6 +2786,22 @@ class PointsPurchaseViewSet(viewsets.ViewSet):
     """Create pending Top-up Roo Points purchases for Roo."""
     permission_classes = [HasRooApiKey]
 
+    def get_authenticators(self):
+        # ViewSet.action is assigned after initialize_request constructs the
+        # authenticators. The bound method map is already available here.
+        action_name = getattr(self, "action_map", {}).get(self.request.method.lower())
+        if action_name in ('retrieve', 'checkout'):
+            from .purchase_authentication import purchase_link_authenticators
+            return purchase_link_authenticators(self.request)
+        return super().get_authenticators()
+
+    @staticmethod
+    def _purchase_for_request(request, pk):
+        lookup = {'pk': pk}
+        if getattr(request, 'community_chat_account_session', None) is not None:
+            lookup['user'] = request.user
+        return PointsPurchase.objects.get(**lookup)
+
     def get_permissions(self):
         if self.action in ('retrieve', 'checkout'):
             return [AllowAny()]
@@ -2911,7 +2963,7 @@ class PointsPurchaseViewSet(viewsets.ViewSet):
 
     def retrieve(self, request, pk=None):
         try:
-            purchase = PointsPurchase.objects.get(pk=pk)
+            purchase = self._purchase_for_request(request, pk)
         except (PointsPurchase.DoesNotExist, ValueError, ValidationError):
             return Response({'error': 'Points purchase not found'}, status=status.HTTP_404_NOT_FOUND)
 
@@ -2920,7 +2972,7 @@ class PointsPurchaseViewSet(viewsets.ViewSet):
     @action(detail=True, methods=['post'], url_path='checkout')
     def checkout(self, request, pk=None):
         try:
-            purchase = PointsPurchase.objects.get(pk=pk)
+            purchase = self._purchase_for_request(request, pk)
         except (PointsPurchase.DoesNotExist, ValueError, ValidationError):
             return Response({'error': 'Points purchase not found'}, status=status.HTTP_404_NOT_FOUND)
 

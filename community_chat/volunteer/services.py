@@ -29,27 +29,25 @@ from .credits import (
     ledger_amount,
     one_record_enabled,
     one_record_total,
-    opening_microroo,
     store_level,
 )
 from .models import (
     VolunteerAttendance,
     VolunteerMemberState,
-    VolunteerMilestone,
     VolunteerOpportunity,
     VolunteerRecognition,
     VolunteerSourceReceipt,
 )
 from .evidence import source_is_invalidated
-from .profile_progression import public_position
+from .display_level import display_cap
+from . import ladder
+from .profile_progression import journey_position
 from .policy import (
-    VERSION,
+    ACTIONS_VERSION,
     catalogue,
-    levels,
     microroo,
     next_actions,
     period_bounds,
-    progress,
     roo,
 )
 
@@ -162,7 +160,7 @@ def contribution_total(user, state=None):
     unknown = (
         Ledger.objects.filter(user=user, pk__gt=state.historical_ledger_cutoff)
         .exclude(source="purchased_topup")
-        .exclude(reference_type__in=("VOLUNTEER_LEVEL_BONUS", "VOLUNTEER_CORRECTION", "MLAI_ARCADE"))
+        .exclude(reference_type__in=("VOLUNTEER_LEVEL_BONUS", "VOLUNTEER_CORRECTION", "MLAI_ARCADE", "BADGE_REVEAL"))
         .exclude(pk__in=known_ledger)
         .exclude(pk__in=legacy_boost.values("pk"))
         .exclude(pk__in=capped_monthly_ledger_ids, source="STARTUP_UPDATE", kind="EARN")
@@ -340,39 +338,10 @@ def journey(user):
     member_state = state_for(user)
     if one_record_enabled():
         alert_unlabelled_credits(user, member_state)
-        opening = opening_microroo(user, member_state)
-    else:
-        opening = member_state.historical_microroo
     total = contribution_total(user, member_state)
     store_level(member_state, total)
     actions = action_catalogue(user)
-    state = (
-        progress(total)
-        if total is not None
-        else dict(
-            current_level=None, next_level=None, points_to_next=None, progress=None
-        )
-    )
-    paid_levels = set(
-        VolunteerMilestone.objects.filter(
-            community=community_id(),
-            user=user,
-            ledger__isnull=False,
-        ).values_list("level_key", flat=True)
-    )
-    public_levels = [
-        dict(
-            level,
-            bonus_awarded=level["key"] in paid_levels,
-            bonus_eligible=(
-                opening is not None and microroo(level["threshold_roo"]) > opening
-            ),
-        )
-        for level in levels()
-    ]
-    for key in ("current_level", "next_level"):
-        if state[key] is not None:
-            state[key] = public_levels[state[key]["level"]]
+    position = journey_position(total, display_cap=display_cap(user, total))
     suggestions = next_actions(actions)
     # A requested update is a next action, never an earned tick.
     update = (
@@ -409,11 +378,10 @@ def journey(user):
         account_id=str(user.pk),
         community_id=community_id(),
         relay_url=settings.COMMUNITY_CHAT_RELAY_URL,
-        policy_version=VERSION,
+        policy_version=ladder.VERSION,
         contribution_roo=roo(total) if total is not None else None,
         wallet_balance=roo(PointsService.get_available_microroo(user)),
-        profile_rank=public_position(total),
-        levels=public_levels,
+        profile_rank=position,
         attendance={"verified": attendance_verified(user)},
         suggestions=suggestions,
         actions=actions,
@@ -421,11 +389,35 @@ def journey(user):
         feature_flags={
             "enabled": flag("enabled"),
             "awards_enabled": flag("awards_enabled"),
-            "bonuses_enabled": flag("bonuses_enabled"),
+            # Deprecated: level bonuses are retired; always false.
+            "bonuses_enabled": False,
         },
         history_reconciled=total is not None,
         updated_at=timezone.now().isoformat(),
-        **state,
+        # Deprecated: v6 values in the retired seven-level wire shape so
+        # shipped apps keep parsing. Read ``profile_rank`` instead.
+        levels=[],
+        current_level=_legacy_level(position["level"]) if position else None,
+        next_level=_legacy_level(position["next_level"]) if position else None,
+        points_to_next=position["points_to_next_level"] if position else None,
+        progress=position["progress"] if position else None,
+    )
+
+
+def _legacy_level(level):
+    """Deprecated: a v6 level in the retired seven-level wire shape for shipped apps."""
+    if level is None:
+        return None
+    rank = ladder.rank_for(level)
+    return dict(
+        key=f"ladder_level_{level}",
+        level=level,
+        name=rank["name"],
+        threshold_roo=str(ladder.threshold(level)),
+        bonus_roo="0",
+        pathway=rank["flavour"],
+        bonus_awarded=False,
+        bonus_eligible=False,
     )
 
 
@@ -630,7 +622,7 @@ def request_recognition(user, payload, *, actor=None, trusted_receipt=None):
     enforce_cap(user, action, when)
     if action["requires_attendance"] and not attendance_verified(user, when):
         raise VolunteerError("attendance_required", 409)
-    snapshot = {**action, "version": VERSION}
+    snapshot = {**action, "version": ACTIONS_VERSION}
     if opportunity:
         snapshot.update(
             title=(
@@ -704,59 +696,35 @@ def request_recognition(user, payload, *, actor=None, trusted_receipt=None):
     return record, "created"
 
 
-def award_milestones(user, recognition=None, *, new_contribution=True):
-    """Issue missing stable bonuses once inside the member's award transaction."""
-    bonuses_enabled = flag("awards_enabled") and flag("bonuses_enabled")
-    gained = 0
-    if recognition is not None and new_contribution:
-        from .credits import recognition_level_microroo
-        gained = (recognition_level_microroo(recognition) if one_record_enabled()
-                  else recognition.reward_microroo)
-    if not bonuses_enabled and not gained:
+def after_contribution(user, recognition=None, *, new_contribution=True):
+    """Grant ladder arcade rounds and store the v6 level after a new contribution.
+
+    Level-ups never pay Roo: the retired seven-level wallet bonuses are not
+    issued any more, and their old milestones stay as read-only history.
+    """
+    if recognition is None or not new_contribution:
+        return
+    from .credits import recognition_level_microroo
+
+    gained = (
+        recognition_level_microroo(recognition)
+        if one_record_enabled()
+        else recognition.reward_microroo
+    )
+    if not gained:
         return
     state = state_for(user)
     total = contribution_total(user, state)
     if total is None:
         return
     # Only a newly recorded contribution can cross a ladder threshold.
-    # Reconciled openings and wallet-only bonuses never create arcade pulls.
-    if gained and (recognition.ledger_id is None or recognition.ledger_id > state.historical_ledger_cutoff):
+    # Reconciled openings never create arcade pulls.
+    if recognition.ledger_id is None or recognition.ledger_id > state.historical_ledger_cutoff:
         from community_chat.arcade import earn_level_rounds
-        earn_level_rounds(user, total, gained, action=recognition.action_key)
-    if not bonuses_enabled:
-        return
+
+        earn_level_rounds(user, total, gained, action=recognition.action_key,
+                          recognition=recognition, ledger=recognition.ledger)
     store_level(state, total)
-    historical = (
-        opening_microroo(user, state)
-        if one_record_enabled()
-        else state.historical_microroo
-    ) or 0
-    for level in levels()[1:]:
-        if total < microroo(level["threshold_roo"]):
-            break
-        if microroo(level["threshold_roo"]) <= historical:
-            # Historical reconciliation never authorises retroactive bonuses,
-            # including indirectly during the member's next new contribution.
-            continue
-        milestone, created = VolunteerMilestone.objects.get_or_create(
-            community=community_id(),
-            user=user,
-            level_key=level["key"],
-            defaults={"reached_at": timezone.now(), "recognition": recognition},
-        )
-        if milestone.ledger_id is not None:
-            continue
-        ledger, _ = PointsService.credit_volunteer(
-            user,
-            microroo(level["bonus_roo"]),
-            idempotency_key=f"volunteer:bonus:{community_id()}:{user.pk}:{level['key']}",
-            reference_id=str(milestone.pk),
-            description=f"{level['name']} — wallet-only level bonus",
-            actor_id="volunteer:milestone",
-            level_bonus=True,
-        )
-        milestone.ledger = ledger
-        milestone.save(update_fields=("ledger", "updated_at"))
 
 
 @transaction.atomic
@@ -811,6 +779,12 @@ def decision(record, actor, payload, *, automatic=False, existing_ledger=None):
                 reason=note,
             )
         record.status = "reversed"
+        from .badges.approval_links import unlink_grant
+
+        # Whatever the approval-grants flag says: grants linked while it was
+        # on, and backfilled approval_history grants, must follow a reversal.
+        # It acts only on an engine grant linked to this record.
+        unlink_grant(user, record)
     else:
         if record.status not in ("pending", "needs_update"):
             raise VolunteerError("conflict", 409)
@@ -887,6 +861,12 @@ def decision(record, actor, payload, *, automatic=False, existing_ledger=None):
             record.status = (
                 "needs_update" if requested == "needs_update" else "not_approved"
             )
+    # The reviewer's "website fix, merged" tick, kept only for fix_bug approvals.
+    website_fix = (
+        dict(website_fix_merged=payload.get("website_fix_merged") is True)
+        if requested == "approve" and record.action_key == "fix_bug"
+        else {}
+    )
     record.review_history = [
         *record.review_history,
         dict(
@@ -897,12 +877,18 @@ def decision(record, actor, payload, *, automatic=False, existing_ledger=None):
             automatic=automatic,
             idempotency_key=key,
             reward_roo=roo(record.reward_microroo),
+            **website_fix,
         ),
     ]
     record.version += 1
     record.save()
     if record.status == "approved":
-        award_milestones(user, record)
+        after_contribution(user, record)
+    if record.status == "approved" and not automatic:
+        from .badges.approval_links import approval_grants_enabled, link_grant
+
+        if approval_grants_enabled():
+            link_grant(user, record, website_fix_merged=website_fix.get("website_fix_merged", False))
     return record, "approved" if record.status == "approved" else record.status
 
 

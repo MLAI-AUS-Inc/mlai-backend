@@ -301,6 +301,7 @@ def stuck_alert_id(condition: StuckCondition) -> str:
 OPERATION_FIELDS = ("id", "connection__organization_id", "action", "state", "attempts", "created_at", "updated_at",
                     "receipt__reason_code", "receipt__error_code", "receipt__failure__code", "receipt__code",
                     "receipt__last_error", "receipt__user_action__id", "receipt__status",
+                    "receipt__setup_dispatch_run_ids", "receipt__scan_dispatches", "receipt__deployment_attempts",
                     "receipt__staff_fixing__since", "receipt__staff_fixing__owner__user_id")
 # Prepare records its code as reason_code (sometimes error_code or failure.code);
 # other operations use code or last_error. The first safe code wins.
@@ -330,6 +331,14 @@ def _operation_code(row) -> str:
 
 def _operation_condition(row, *, kind, stuck_since) -> StuckCondition:
     details = {"website_operation_id": str(row["id"]), "operation_state": row["state"], "attempts": row["attempts"]}
+    if row["action"] in POLLING_OPERATION_ACTIONS:
+        setup_ids = row.get("receipt__setup_dispatch_run_ids")
+        if isinstance(setup_ids, list):
+            details["setup_dispatches"] = sum(bool(run_id) for run_id in setup_ids)
+        for counter in ("scan_dispatches", "deployment_attempts"):
+            value = row.get(f"receipt__{counter}")
+            if type(value) is int:
+                details[counter] = value
     action = row.get("receipt__user_action__id")
     if kind == "retired_ask" and isinstance(action, str) and alerts.SAFE_CODE.fullmatch(action):
         details["action"] = action
@@ -500,7 +509,9 @@ def queue_operation_stopped_alert(op, *, code, now=None) -> int:
     now = now or timezone.now()
     organization_id = op.connection.organization_id
     condition = _operation_condition({"id": op.pk, "connection__organization_id": organization_id, "action": op.action,
-                                      "state": op.state, "attempts": op.attempts, "receipt__reason_code": code},
+                                      "state": op.state, "attempts": op.attempts, "receipt__reason_code": code,
+                                      **{f"receipt__{key}": (op.receipt or {}).get(key) for key in
+                                         ("setup_dispatch_run_ids", "scan_dispatches", "deployment_attempts")}},
                                      kind="stopped", stuck_since=now)
     return _queue([condition], organization_ids={organization_id})
 
@@ -610,8 +621,13 @@ def stuck_alert_text(receipt, context) -> str:
         parts.append(f"Waiting on the retired ask {alerts._safe(details['action'])}.")
     if details.get("live_check"):
         parts.append(f"Live check: {alerts._safe(details['live_check'])}.")
-    if details.get("attempts"):
-        parts.append(f"Attempts {details['attempts']}.")
+    if details.get("attempts") is not None:
+        counter = "Worker claims" if details.get("step") in POLLING_OPERATION_ACTIONS else "Attempts"
+        parts.append(f"{counter} {details['attempts']}.")
+    for key, label in (("scan_dispatches", "Scan dispatches"), ("setup_dispatches", "Setup dispatches"),
+                       ("deployment_attempts", "Deployment attempts")):
+        if details.get(key) is not None:
+            parts.append(f"{label} {details[key]}.")
     if details.get("run_id"):
         parts.append(f"Run {alerts._safe(details['run_id'])}.")
     if details.get("website_operation_id"):

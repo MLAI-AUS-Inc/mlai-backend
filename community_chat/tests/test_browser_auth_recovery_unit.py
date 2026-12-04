@@ -1,5 +1,6 @@
 """Browser session and handoff regressions without database setup or migrations."""
 
+import json
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -9,7 +10,8 @@ from django.test import SimpleTestCase, override_settings
 from rest_framework.test import APIRequestFactory
 
 from community_chat import account_sessions, views
-from community_chat.account_cookies import set_account_session_cookies
+from community_chat.account_cookies import REFRESH_COOKIE, set_account_session_cookies
+from community_chat.member_entry_view import member_entry_status
 
 
 @override_settings(
@@ -19,6 +21,66 @@ from community_chat.account_cookies import set_account_session_cookies
     COMMUNITY_CHAT_SESSION_REFRESH_TTL_DAYS=30,
 )
 class BrowserAuthRecoveryTests(SimpleTestCase):
+    @override_settings(DEFAULT_FRONTEND_URL="https://mlai.au", COMMUNITY_CHAT_FRONTEND_URL="https://chat.mlai.au")
+    def test_homepage_can_recognize_a_restorable_session_without_touching_credentials(self):
+        now = datetime.now(timezone.utc)
+        session = SimpleNamespace(
+            revoked_at=None, expires_at=now + timedelta(days=1), access_expires_at=now - timedelta(minutes=1),
+            user=SimpleNamespace(first_name=" Casey", is_active=True, auth_version=1),
+            auth_version=1, user_id=123, save=Mock(),
+        )
+        request = APIRequestFactory().get("/", HTTP_ORIGIN="https://mlai.au")
+        token = account_sessions.REFRESH_TOKEN_PREFIX + "test"
+        request.COOKIES[REFRESH_COOKIE] = token
+        with (
+            patch.object(account_sessions.CommunityChatAccountSession, "objects") as sessions,
+            patch.object(account_sessions, "_validate_device_owner") as validate_owner,
+            patch("community_chat.deletion_tasks.deletion_pending", return_value=False) as deleting,
+        ):
+            lookup = sessions.select_related.return_value.filter
+            lookup.return_value.first.return_value = session
+            response = member_entry_status(request)
+            self.assertEqual(json.loads(response.content), {"signedIn": True, "initial": "C"})
+            self.assertIn("no-store", response["Cache-Control"])
+            self.assertFalse(response.cookies)
+            lookup.assert_called_once_with(refresh_token_hash=account_sessions._hash_token(token), origin="https://chat.mlai.au")
+            validate_owner.assert_called_once_with(session)
+            session.save.assert_not_called()
+
+            session.user.first_name = ""
+            self.assertEqual(json.loads(member_entry_status(request).content), {"signedIn": True, "initial": ""})
+            deleting.return_value = True
+            self.assertEqual(json.loads(member_entry_status(request).content), {"signedIn": False})
+            deleting.return_value = False
+            session.revoked_at = now
+            self.assertEqual(json.loads(member_entry_status(request).content), {"signedIn": False})
+            session.revoked_at = None
+            session.expires_at = now - timedelta(seconds=1)
+            self.assertEqual(json.loads(member_entry_status(request).content), {"signedIn": False})
+
+    @override_settings(DEFAULT_FRONTEND_URL="https://mlai.au")
+    def test_homepage_entry_blocks_untrusted_origins_and_skips_anonymous_lookups(self):
+        with patch.object(account_sessions.CommunityChatAccountSession, "objects") as manager:
+            for origin, status in [("https://www.mlai.au", 200), ("https://mlai.au.example", 403)]:
+                request = APIRequestFactory().get("/", HTTP_ORIGIN=origin)
+                if status == 403:
+                    request.COOKIES[REFRESH_COOKIE] = account_sessions.REFRESH_TOKEN_PREFIX + "test"
+                response = member_entry_status(request)
+                self.assertEqual(response.status_code, status)
+                self.assertEqual(json.loads(response.content), {"signedIn": False})
+            manager.select_related.assert_not_called()
+
+    @override_settings(DEFAULT_FRONTEND_URL="https://mlai.au", CORS_ALLOWED_ORIGINS=["https://mlai.au"])
+    def test_public_entry_route_supports_a_credentialed_homepage_request(self):
+        response = self.client.get("/api/v1/community-chat/auth/session/entry/", HTTP_ORIGIN="https://mlai.au")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"signedIn": False})
+        self.assertEqual(response["Access-Control-Allow-Origin"], "https://mlai.au")
+        self.assertEqual(response["Access-Control-Allow-Credentials"], "true")
+        self.assertIn("private", response["Cache-Control"])
+        self.assertIn("Cookie", response["Vary"])
+        self.assertIn("Origin", response["Vary"])
+
     def test_status_rejects_used_and_expired_links_without_account_disclosure(self):
         now = datetime(2026, 9, 29, tzinfo=timezone.utc)
         for record in (

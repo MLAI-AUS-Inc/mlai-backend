@@ -29,6 +29,7 @@ class MemberProgressParameters(serializers.Serializer):
     metric = serializers.ChoiceField(
         choices=("movement", "points", "attendance", "newBadge", "recent", "bookings"), default=None,
     )
+    engagement = serializers.ChoiceField(choices=("went_quiet", "no_recent_history"), default=None)
     q = serializers.CharField(max_length=80, allow_blank=True, default="")
     page = serializers.IntegerField(min_value=1, max_value=1000, default=1)
     id = serializers.UUIDField(default=None)

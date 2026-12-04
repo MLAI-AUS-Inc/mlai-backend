@@ -22,11 +22,11 @@ def _valid(pattern, value):
     return isinstance(value, str) and pattern.fullmatch(value) is not None
 
 
-# A basic check costs BASIC_BLOCK_POINTS for each started block of
-# BASIC_BLOCK_BATCHES source batches in its contract, so a larger repository
-# costs more. The scanner applies the same rule; no client price is accepted.
+# Version 1 assigns these values to each started block of source batches.
+# Keep them stable for binding and delivery digests. The checkout service
+# computes the payable price separately and saves it on the receipt.
 BASIC_BLOCK_BATCHES = 64
-BASIC_BLOCK_POINTS = 24
+BASIC_BLOCK_POINTS = 10
 
 
 def basic_points(checks):
@@ -123,9 +123,12 @@ def assess_delivery(contract, evidence, expected_audit_id):
             'incompleteCheckIds': incomplete, 'evidenceSha256': digest}
 
 
-def delivery_settlement(contract, evidence, expected_audit_id, pricing, costs, *, existing=None):
+def delivery_settlement(contract, evidence, expected_audit_id, pricing, costs, *, existing=None, points=None):
+    """Settle one phase. `points` is the price on the receipt, so a check bought
+    before a price change settles at the price the founder agreed to."""
     delivery = assess_delivery(contract, evidence, expected_audit_id)
-    points = phase_price(contract)['duePoints']
+    if points is None:
+        points = phase_price(contract)['duePoints']
     if delivery['minimumMet']:
         amounts = {'basis': 'phase_delivered', 'charge_microroo': points*1_000_000, 'refund_microroo': 0}
     elif contract['phase'] == 'upgrade':

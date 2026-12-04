@@ -8,9 +8,19 @@ from .email_change_views import EmailChangeView
 from .device_management_views import AccountDevicesView, AccountDeviceView
 from .onboarding_views import InviteResolveView, MemberOnboardingView
 from .account_ban_views import AccountBanView
+from .member_entry_view import member_entry_status
 from .client_events import ClientEventsView
 from .admin_member_progress_views import AdminMemberProgressView
-from .admin_views import AdminAccessView, AdminTeamMemberView, AdminTeamSearchView, AdminTeamView
+from .admin_views import (
+    AdminAccessView,
+    AdminBadgeProposalsView,
+    AdminBadgeProposalView,
+    AdminRecentBadgesView,
+    AdminTeamDigestView,
+    AdminTeamMemberView,
+    AdminTeamSearchView,
+    AdminTeamView,
+)
 from .permission_views import ChatPermissionsView, RelayChatRoleView, ChatModeratorView, ChatMemberRolesView, ChatAdminView
 
 from .views import (
@@ -90,8 +100,8 @@ from .mentoring_calendar_views import (
     MentorSettingsView,
 )
 from .arcade_views import (
-    ArcadeAcknowledgeView, ArcadeRoundsView, ArcadeSpinView,
-    LevelUpAcknowledgeView, LevelUpView,
+    ArcadeAcknowledgeView, ArcadeRoundsView, ArcadeSpinView, ArcadeVerificationView,
+    LevelUpAcknowledgeView, LevelUpClaimView, LevelUpView,
 )
 from .home_views import CommunityHomeView
 from .event_discount_views import MyEventDiscountsView
@@ -117,11 +127,13 @@ from .usage_views import (
 
 
 urlpatterns = [
+    path("", include("community_chat.mentoring_introduction_urls")),
     *[
         path(f"account/email-change/{action}/", EmailChangeView.as_view(action=action),
              name=f"community_chat_email_change_{action.replace('-', '_')}")
         for action in ("status", "start", "verify-current", "confirm", "resend", "cancel")
     ],
+    path("training/", include("training.urls")),
     path("mentor/calendar-connections/", MentorCalendarConnectionsView.as_view(), name="community_chat_mentor_calendar_connections"),
     path("mentor/calendar-connections/google/authorize/", MentorCalendarAuthorizeView.as_view(), name="community_chat_mentor_calendar_authorize"),
     path("mentor/calendar-connections/google/callback/", MentorCalendarCallbackView.as_view(), name="community_chat_mentor_calendar_callback"),
@@ -184,8 +196,10 @@ urlpatterns = [
     path("relay-roles/<str:public_key>/", RelayChatRoleView.as_view(), name="community_chat_relay_role"),
     path("arcade/level-up/", LevelUpView.as_view()),
     path("arcade/level-up/acknowledge/", LevelUpAcknowledgeView.as_view()),
+    path("arcade/level-up/claim/", LevelUpClaimView.as_view()),
     path("arcade/rounds/", ArcadeRoundsView.as_view()),
     path("arcade/rounds/<uuid:round_id>/spin/", ArcadeSpinView.as_view()),
+    path("arcade/rounds/<uuid:round_id>/verification/", ArcadeVerificationView.as_view()),
     path("arcade/rounds/<uuid:round_id>/acknowledge/", ArcadeAcknowledgeView.as_view()),
     path("volunteer/", include("community_chat.volunteer.urls")),
     path("crm/", include("community_chat.crm.urls")),
@@ -195,6 +209,10 @@ urlpatterns = [
     path("admin/team/", AdminTeamView.as_view(), name="community_chat_admin_team"),
     path("admin/team/search/", AdminTeamSearchView.as_view(), name="community_chat_admin_team_search"),
     path("admin/team/<int:member_id>/", AdminTeamMemberView.as_view(), name="community_chat_admin_team_member"),
+    path("admin/team/digests/<uuid:account_id>/", AdminTeamDigestView.as_view(), name="community_chat_admin_team_digest"),
+    path("admin/badges/proposals/", AdminBadgeProposalsView.as_view(), name="community_chat_admin_badge_proposals"),
+    path("admin/badges/proposals/<uuid:proposal_id>/", AdminBadgeProposalView.as_view(), name="community_chat_admin_badge_proposal"),
+    path("admin/badges/recent/", AdminRecentBadgesView.as_view(), name="community_chat_admin_badges_recent"),
     path("home/", CommunityHomeView.as_view(), name="community_chat_home"),
     path("coworking/today/", CoworkingTodayView.as_view(), name="community_chat_coworking_today"),
     path("meeting-rooms/rooms/", MeetingRoomListView.as_view(), name="community_chat_meeting_room_list"),
@@ -239,6 +257,7 @@ urlpatterns = [
         CodingTurnFinalizeView.as_view(),
         name="community_chat_coding_turn_finalize",
     ),
+    path("auth/session/entry/", member_entry_status, name="community_chat_member_entry_status"),
     path("account/", AccountView.as_view(), name="community_chat_account"),
     path("account/roo-points-mute/", RooPointsMuteView.as_view(), name="community_chat_roo_points_mute"),
     path("account/devices/", AccountDevicesView.as_view(), name="community_chat_account_devices"),
@@ -330,5 +349,20 @@ urlpatterns[_admin_access + 1:_admin_access + 1] = [
         ("admin/startups/<int:organization_id>/runs/<str:run_id>/safety/", "StartupSafetyStateView"),
         ("admin/alerts/", "AlertListView"),
         ("admin/alerts/<str:alert_id>/ack/", "AlertAckView"),
+    )
+]
+
+
+urlpatterns[_admin_access + 1:_admin_access + 1] = [
+    path(route, lazy_view("community_chat.startup_portfolio_views", view)) for route, view in (
+        ("admin/startups/portfolio/", "ListView"),
+        ("admin/startups/portfolio/trends/", "TrendsView"),
+        ("admin/startups/portfolio/reminders/preview/", "ReminderPreviewView"),
+        ("admin/startups/portfolio/reminders/confirm/", "ReminderConfirmView"),
+        ("admin/startups/portfolio/reminders/<uuid:batch>/", "ReminderStatusView"),
+        ("admin/startups/<int:organization_id>/portfolio/", "DetailView"),
+        ("admin/startups/<int:organization_id>/timeline/", "TimelineView"),
+        ("admin/startups/<int:organization_id>/follow-up/", "FollowUpView"),
+        ("admin/startups/<int:organization_id>/interactions/", "InteractionView"),
     )
 ]

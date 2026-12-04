@@ -4,6 +4,9 @@ from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.utils import timezone
 
+from mentoring.introduction_models import MentorIntroState, MentorIntroVersion
+from mentoring.introduction_worker import prepare_profile_erasure
+
 from . import deletion_tasks
 from .models import (
     AccountDeletionRequest,
@@ -35,12 +38,17 @@ def _cleanup(task):
     ):
         return False
 
+    if not prepare_profile_erasure(user.pk):
+        return False
+
     usage = TokenUsageAccount.objects.filter(user_id=user.pk)
     usage_ids = tuple(usage.select_for_update().values_list("pk", flat=True))
     targets = [
         CommunityMemberProfile.objects.filter(user_id=user.pk),
         AiConsentRecord.objects.filter(user_id=user.pk),
         usage,
+        MentorIntroState.objects.filter(mentor__user=user),
+        MentorIntroVersion.objects.filter(mentor__user=user),
     ]
     removed = sum(query.delete()[0] for query in targets)
     # A previously worn item can be an owned purchase on older builds.

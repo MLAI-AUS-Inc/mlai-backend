@@ -3,6 +3,7 @@
 from django.db.models import Q
 from rest_framework import serializers
 
+from . import ladder
 from .access import capabilities, channels, community_id, public_source
 from .events import public_event
 from .evidence import source_is_invalidated
@@ -351,6 +352,7 @@ class DirectInput(RequestInput):
     member_id = serializers.IntegerField(min_value=1)
     reward_roo = ExactRooField(max_length=32, required=False)
     feedback = serializers.CharField(max_length=4000)
+    website_fix_merged = serializers.BooleanField(required=False)
 
 
 class DecisionInput(StrictSerializer):
@@ -361,6 +363,8 @@ class DecisionInput(StrictSerializer):
     reward_roo = ExactRooField(max_length=32, required=False)
     version = serializers.IntegerField(min_value=1)
     idempotency_key = serializers.CharField(max_length=128)
+    # The reviewer's "website fix, merged" tick. Read only for fix_bug approvals.
+    website_fix_merged = serializers.BooleanField(required=False)
 
 
 class RevisionInput(StrictSerializer):
@@ -389,7 +393,9 @@ class OpportunityInput(StrictSerializer):
     ends_at = serializers.DateTimeField(required=False, allow_null=True)
     reward_roo = ExactRooField(max_length=32)
     reward_max_roo = ExactRooField(max_length=32)
-    recommended_level = serializers.IntegerField(min_value=0, max_value=6, default=0)
+    recommended_level = serializers.IntegerField(
+        min_value=0, max_value=ladder.MAX_LEVEL, default=0
+    )
     status = serializers.ChoiceField(
         choices=("open", "closed", "archived"), default="open"
     )

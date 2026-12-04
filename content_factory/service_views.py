@@ -4,7 +4,7 @@ import os
 import time
 from datetime import date as calendar_date, datetime, timedelta, timezone as datetime_timezone
 from typing import Any, Optional
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -595,13 +595,24 @@ class ContentFactoryOrgConfigView(APIView):
             response_data["publish_targets"] = worker_publish_targets(config)
             response_data["website_connection"] = {**contract_for(website), "state": website.state, "capabilities": website.capabilities}
             response_data.update(contract_for(website))
-            merge_sha = request.query_params.get("static_setup_source_sha")
-            if (merge_sha and domain and github_repo and self._normalize_domain(domain) == org.domain
+            if (domain and github_repo and self._normalize_domain(domain) == org.domain
                     and github_repo.casefold() == website.github_repo.casefold()):
                 from .website_static_setup_review import current_review
-                review = current_review(website, merge_sha)
-                if review:
-                    response_data["static_setup_review"] = review
+                for prefix, tier in (("static_setup", "static_dropin"), ("model_led_setup", "agentic")):
+                    merge_sha = request.query_params.get(f"{prefix}_source_sha")
+                    if merge_sha and (review := current_review(website, merge_sha, tier=tier)):
+                        response_data[f"{prefix}_review"] = review
+                recipe_sha = request.query_params.get("model_led_setup_source_sha")
+                if recipe_sha and "model_led_setup_review" not in response_data:
+                    from .website_model_led_publication import publication_review
+                    if publication := publication_review(website, recipe_sha):
+                        prior = website.targets.filter(generation=website.generation, adapter="site_recipe_v2",
+                            target_key=config.default_publish_target_id, source_sha=publication["prior_verified_sha"]).first()
+                        if prior:
+                            response_data["model_led_publication_review"] = publication
+                            response_data["publish_targets"] = [prior.contract, *[
+                                item for item in response_data["publish_targets"] or []
+                                if isinstance(item, dict) and item.get("target_id") != prior.target_key]]
             latest_inventory = website.scan_snapshots.filter(generation=website.generation, evidence__has_key="repository_inventory").order_by("-created_at").first()
             response_data["repository_inventory"] = (latest_inventory.evidence or {}).get("repository_inventory") if latest_inventory else None
         return Response(response_data, status=status.HTTP_200_OK)
@@ -2616,7 +2627,7 @@ def _clear_pending_article_system_setup_for_domain(domain: str) -> None:
         logger.warning("Failed to clear pending article system setup for %s: %s", domain, exc)
 
 
-def _update_pending_article_system_setup_for_domain(domain: str, **updates) -> None:
+def _update_pending_article_system_setup_for_domain(domain: str, *, expected_setup_run_id=None, **updates) -> None:
     domain = str(domain or "").strip()
     if not domain:
         return
@@ -2625,9 +2636,15 @@ def _update_pending_article_system_setup_for_domain(domain: str, **updates) -> N
         org = Organization.objects.filter(domain=domain).first()
         if not org:
             return
-        config = org.content_config
+        config = (
+            OrganizationContentConfig.objects.select_for_update().get(organization=org)
+            if expected_setup_run_id else org.content_config
+        )
         article_system = sanitize_json_for_postgres(dict(config.article_system or {}))
         pending = sanitize_json_for_postgres(dict(article_system.get("pending_article_system_setup") or {}))
+        selected = pending.get("setup_run_id") or pending.get("setupRunId")
+        if expected_setup_run_id and selected and selected != expected_setup_run_id:
+            return
         clearable_empty_keys = {
             "error",
             "errorCode",
@@ -2754,6 +2771,35 @@ def _mark_article_system_setup_generation_ready_for_domain(domain: str, *, pr_ur
         logger.warning("Failed to mark article system setup ready for %s: %s", domain, exc)
 
 
+def _setup_review_action(run_id) -> str:
+    frontend = str(getattr(settings, "FOUNDER_TOOLS_URL", "") or "").rstrip("/")
+    if not frontend or not run_id:
+        return "Open website setup in My Startup"
+    url = marketing_delivery_url(f"{frontend}/founder-tools/marketing/runs/{quote(str(run_id), safe='')}")
+    return f"<{url}|Open website setup>"
+
+
+def _scaffold_callback_is_superseded(*, pending, data, job_id, parent_run_id, organization_id) -> bool:
+    selected = pending.get("setup_run_id") or pending.get("setupRunId")
+    source = pending.get("source_scan_run_id") or pending.get("sourceScanRunId")
+    if selected == job_id or not (selected or source):
+        return False
+    if not selected and parent_run_id:
+        return source != parent_run_id
+    if selected:
+        runs = dict(ContentFactoryRun.objects.filter(
+            organization_id=organization_id, run_id__in=(selected, job_id),
+        ).values_list("run_id", "created_at"))
+        if selected in runs and job_id in runs:
+            return runs[job_id] < runs[selected]
+    boundary = _callback_event_emitted_at({
+        "emitted_at": pending.get("updated_at") or pending.get("updatedAt")
+        or pending.get("saved_at") or pending.get("savedAt"),
+    })
+    emitted = _callback_event_emitted_at(data)
+    return not (emitted and boundary and emitted > boundary)
+
+
 def _article_system_setup_common_callback_fields(*, data: dict, setup_payload: dict, result: dict) -> dict:
     resume_generation = _article_system_setup_resume_generation(data, setup_payload, result)
     fields = {
@@ -2800,6 +2846,8 @@ def _article_system_setup_common_callback_fields(*, data: dict, setup_payload: d
         "previewRuntimeUnsupported",
         "preview_unsupported_reason",
         "previewUnsupportedReason",
+        "verifier_receipt_sha256",
+        "hosted_setup_verified_candidate_sha256",
         "output_excerpt",
     ):
         value = data.get(key)
@@ -2813,6 +2861,8 @@ def _article_system_setup_common_callback_fields(*, data: dict, setup_payload: d
 
 
 def _sync_article_system_setup_callback_to_run(*, data: dict, event_type: str) -> Optional[ContentFactoryRun]:
+    from . import website_setup_preview as setup_visual
+
     data = sanitize_json_for_postgres(data if isinstance(data, dict) else {})
     event_type = str(sanitize_json_for_postgres(event_type) or "")
     run_id = str(data.get("run_id") or data.get("job_id") or "").strip()
@@ -3164,6 +3214,56 @@ def _sync_article_system_setup_callback_to_run(*, data: dict, event_type: str) -
         approval_state = ContentFactoryApprovalState.APPROVED
         current_step = "create_pull_request"
         error = ""
+    elif event_type == "article_system_setup_pr_create_failed":
+        previous = existing_run.result if existing_run and isinstance(existing_run.result, dict) else {}
+        if not existing_run or existing_run.workflow != "article_system_setup":
+            return existing_run
+        previous_setup = previous.get("article_system_setup")
+        previous_setup = previous_setup if isinstance(previous_setup, dict) else {}
+        if (existing_run.status in {ContentFactoryRunStatus.CANCELLED, ContentFactoryRunStatus.COMPLETED,
+                                    ContentFactoryRunStatus.DENIED}
+                or existing_run.approval_state == ContentFactoryApprovalState.DENIED
+                or any(row.get(key) for row in (previous, previous_setup)
+                       for key in ("pr_url", "prUrl", "pr_number", "prNumber"))):
+            return existing_run
+        setup_payload = {**previous_setup, **setup_payload}
+        reason = data.get("reason")
+        if reason not in ("github_context_missing", "github_pr_verification_pending"):
+            reason = "github_pr_create_failed"
+        error = {
+            "github_context_missing": "The setup repository, branch or GitHub authorisation is missing.",
+            "github_pr_verification_pending": "Verify the setup pull request's current revision in GitHub before continuing.",
+            "github_pr_create_failed": "GitHub could not create the setup pull request after approval.",
+        }[reason]
+        failure = {
+            "code": "setup_verification_required",
+            "reason": reason,
+            "provider_status": data.get("provider_status") if type(data.get("provider_status")) is int else None,
+            "candidate_pr_number": data.get("candidate_pr_number") if type(data.get("candidate_pr_number")) is int else None,
+            "branch_name": data.get("branch_name") or setup_payload.get("branch_name"),
+            "base_branch": data.get("base_branch") or setup_payload.get("base_branch"),
+            "reviewed_head_sha": data.get("reviewed_head_sha") or setup_payload.get("head_sha"),
+            "reviewed_base_sha": data.get("reviewed_base_sha") or setup_payload.get("source_sha"),
+        }
+        setup_payload.update(
+            status="setup_pr_create_failed", setup_status="setup_pr_create_failed",
+            setupStatus="setup_pr_create_failed", current_step="create_pull_request",
+            error_code="setup_verification_required", pr_creation_failure=failure,
+        )
+        for key in ("parent_run_id", "scan_run_id", "preview_url", "fallback_preview_url",
+                    "live_preview_url", "livePreview", "live_preview"):
+            if not result.get(key) and key in previous:
+                result[key] = previous[key]
+        result.update(
+            status="setup_pr_create_failed", error_code="setup_verification_required",
+            current_step="create_pull_request", currentStep="create_pull_request",
+            article_system_setup=setup_payload, pr_creation_failure=failure,
+            retry_available=data.get("retry_available") is True, retryable=data.get("retry_available") is True,
+        )
+        data = {**data, "resume_available": result["retry_available"]}
+        run_status = ContentFactoryRunStatus.BLOCKED
+        approval_state = ContentFactoryApprovalState.APPROVED
+        current_step = "create_pull_request"
     elif event_type in {"article_system_setup_preview_failed", "article_system_setup_failed"}:
         setup_payload = dict(setup_payload)
         setup_payload.update(common_fields)
@@ -3278,6 +3378,25 @@ def _sync_article_system_setup_callback_to_run(*, data: dict, event_type: str) -
             setup_payload["status"] = result["status"] = "failed"
             run_status = ContentFactoryRunStatus.FAILED
             current_step = "failed"
+    elif (event_type == "article_system_setup_preview_ready"
+            and (record := setup_visual.retained(data)) and record["run_id"] == run_id
+            and (data.get("status") in ("preview_ready", "design_preview_ready")
+                 or setup_payload.get("status") in ("preview_ready", "design_preview_ready"))
+            and (record["candidate_sha"] is None or record["candidate_sha"] == setup_visual.candidate_head({**result, **data}))):
+        # A retained capture can be reviewed when its sandbox has closed and
+        # there is no interactive URL. The exact action still verifies scope.
+        review_status = "preview_ready" if record["kind"] == "exact" else "design_preview_ready"
+        setup_payload = {**setup_payload, **common_fields, "status": review_status,
+            "setup_run_id": run_id, "source_sha": record["source_sha"], "code_review_only": False}
+        result.update(status=review_status, article_system_setup=setup_payload,
+                      source_sha=record["source_sha"], code_review_only=False)
+        for key in ARTICLE_SYSTEM_SETUP_FAILURE_METADATA_KEYS:
+            result.pop(key, None)
+            setup_payload.pop(key, None)
+        run_status = ContentFactoryRunStatus.AWAITING_APPROVAL
+        approval_state = ContentFactoryApprovalState.APPROVAL_REQUIRED
+        current_step = "await_review"
+        error = ""
     elif event_type == "article_system_setup_code_review_ready":
         # Server-rendered stacks (FastAPI/Django/Rails/...) have no hosted preview
         # shape, so Content Factory hands review to the setup branch diff instead.
@@ -3436,6 +3555,7 @@ def _sync_article_system_setup_callback_to_run(*, data: dict, event_type: str) -
         current_step = "await_review"
         error = ""
 
+    result = setup_visual.merge_preview(existing_run.result if existing_run else {}, result, observation=data, incoming=data)
     result = sanitize_json_for_postgres(result)
     setup_payload = sanitize_json_for_postgres(setup_payload)
     live_preview = sanitize_json_for_postgres(live_preview)
@@ -3468,6 +3588,11 @@ def _sync_article_system_setup_callback_to_run(*, data: dict, event_type: str) -
             "last_event_emitted_at": emitted_at or (existing_run.last_event_emitted_at if existing_run else None),
         }
     )
+    setup_request = _legacy_setup_review_worker_request(run_id, data)
+    if setup_request:
+        saved_request = run_defaults["run_request"]
+        if all(key not in saved_request or saved_request[key] == value for key, value in setup_request.items()):
+            run_defaults["run_request"] = {**saved_request, **setup_request}
 
     run, _created = ContentFactoryRun.objects.update_or_create(
         run_id=run_id,
@@ -3559,6 +3684,7 @@ def _sync_article_system_setup_callback_to_run(*, data: dict, event_type: str) -
 
     _update_pending_article_system_setup_for_domain(
         result["domain"],
+        **({"expected_setup_run_id": run_id} if event_type == "article_system_setup_pr_create_failed" else {}),
         setupRunId=run_id,
         setup_run_id=run_id,
         status=setup_payload.get("status") or result.get("status"),
@@ -4005,12 +4131,12 @@ class ContentFactoryCallbackView(APIView):
             'article_system_setup_code_review_ready',
             'article_system_setup_preview_fallback_ready',
             'article_system_setup_revision_ready',
-            'article_system_setup_progress',
             'article_system_setup_preview_failed',
             'article_system_setup_failed',
             'article_system_setup_cancelled',
             'article_system_setup_completed',
             'article_system_setup_pr_created',
+            'article_system_setup_pr_create_failed',
             'article_system_setup_manual_merge_required',
         }:
             synced_run = _sync_article_system_setup_callback_to_run(data=data, event_type=event_type)
@@ -6392,11 +6518,13 @@ class ContentFactoryCallbackView(APIView):
                         f"{error_message}\n\n"
                         f"If this keeps happening, please contact support."
                     )
-                elif workflow == 'scaffold':
+                elif workflow in {'scaffold', 'article_system_setup'} or error_code == "sandbox_session_expired":
+                    action = _setup_review_action(run_id or job_id)
                     message = (
-                        f"❌ *Articles directory setup failed for {domain}*\n\n"
+                        f"❌ Articles directory setup paused for {domain}\n\n"
                         f"{error_message}\n\n"
-                        f"If this keeps happening, please contact support."
+                        f"{action} to see the recovery options. If the setup asks for staff help, share this run: "
+                        f"`{run_id or job_id}`."
                     )
                 else:
                     message = (
@@ -6645,9 +6773,14 @@ class ContentFactoryCallbackView(APIView):
                 job.error_message = error
             else:
                 job.status = 'completed'
-                job.pr_url = pr_url
-            save_job_facts(job, update_fields=["status", "error_message" if error else "pr_url", "updated_at"],
-                           legacy_full_save=True)
+                if pr_url:
+                    job.pr_url = pr_url
+            fields = ["status", "updated_at"]
+            if error:
+                fields.append("error_message")
+            elif pr_url:
+                fields.append("pr_url")
+            save_job_facts(job, update_fields=fields, legacy_full_save=True)
 
         parent_job = ContentFactoryJob.objects.filter(job_id=parent_run_id).first() if parent_run_id else None
 
@@ -6695,8 +6828,13 @@ class ContentFactoryCallbackView(APIView):
         try:
             normalized_domain = normalize_domain(domain)
             org = Organization.objects.get(domain=normalized_domain)
-            config = org.content_config
+            config = OrganizationContentConfig.objects.select_for_update().get(organization=org)
             article_system_payload = dict(config.article_system or {})
+            pending = dict(article_system_payload.get('pending_article_system_setup') or {})
+            if _scaffold_callback_is_superseded(
+                pending=pending, data=data, job_id=job_id, parent_run_id=parent_run_id, organization_id=org.pk,
+            ):
+                return Response({'status': 'ignored_stale_setup', 'job_id': job_id}, status=status.HTTP_200_OK)
             if already_exists:
                 existing_system = resolve_article_system(config)
                 existing_system.update(
@@ -6711,9 +6849,16 @@ class ContentFactoryCallbackView(APIView):
                 next_article_system.pop('pending_article_system_setup', None)
                 config.article_system = next_article_system
             else:
-                pending = dict(article_system_payload.get('pending_article_system_setup') or {})
-                pending.update(
-                    {
+                same_setup = job_id and job_id == (pending.get("setup_run_id") or pending.get("setupRunId"))
+                later_status = pending.get("status") in {
+                    "preview_ready", "code_review_ready", "fallback_ready", "preview_failed",
+                    "setup_pr_create_failed", "pr_created", "merged_verifying",
+                }
+                if same_setup and not pr_url and later_status:
+                    # The detailed setup callback may have arrived first.
+                    setup_status = pending["status"]
+                else:
+                    pending.update({
                         'status': setup_status,
                         'setupStatus': setup_status,
                         'setup_status': setup_status,
@@ -6731,8 +6876,7 @@ class ContentFactoryCallbackView(APIView):
                         'build_verified': bool(build_verified),
                         'updatedAt': timezone.now().isoformat(),
                         'updated_at': timezone.now().isoformat(),
-                    }
-                )
+                    })
                 article_system_payload['pending_article_system_setup'] = pending
                 config.article_system = article_system_payload
             if pr_url:
@@ -6828,11 +6972,14 @@ class ContentFactoryCallbackView(APIView):
                     ],
                 )
             else:
-                _send(
-                    f"📁 Articles directory scaffolded for *{domain}*, but "
-                    f"the PR could not be created. Check the repo for a "
-                    f"`feature/articles-scaffolding` branch."
-                )
+                action = _setup_review_action(job_id)
+                if setup_status in {"pr_created", "merged_verifying", "setup_pr_create_failed"}:
+                    # The detailed callback has already advanced past this notice.
+                    pass
+                elif setup_status in {"preview_ready", "code_review_ready", "fallback_ready"}:
+                    _send(f"📁 Your articles directory is ready for review for *{domain}*. {action} to review it.")
+                else:
+                    _send(f"📁 The articles directory is prepared for *{domain}*. {action} to check its review status.")
         except Exception as e:
             logger.warning(f"Failed to send scaffold_complete notification: {e}")
 
@@ -9004,12 +9151,13 @@ def _merge_django_owned_run_result(existing_result, incoming_result):
     from content_factory.article_publication_evidence import SETTLEMENT_RESULT_KEYS
     from .p2_foundation import P2_BACKEND_RESULT_KEYS
     from .run_ownership import R3_BACKEND_RESULT_KEYS
+    from .website_setup_preview import APPROVED, merge_preview
     existing = existing_result if isinstance(existing_result, dict) else {}
     incoming = incoming_result if isinstance(incoming_result, dict) else {}
     backend_merge_keys = {"publish_merge_intent", "merge_response", "merge_status", "merged_at", "article_review_updates", "delivery_v1",
         "article_cancellation_v1", *SETTLEMENT_RESULT_KEYS, *P2_BACKEND_RESULT_KEYS, *R3_BACKEND_RESULT_KEYS,
         # R7 backend records (snapshot drift counter, run event log).
-        "snapshot_drift_v1", "run_events_v1"}
+        "snapshot_drift_v1", "run_events_v1", "sweep_redrive_attempted", "sweep_redrive_version", APPROVED}
     if getattr(settings, "ARTICLES_NO_CODELESS_TERMINAL_ENABLED", False):
         backend_merge_keys.update({"cancellation_reason", "cancelled_by"})
     # Backend-authored receipts a worker snapshot never replaces: a non-empty local
@@ -9062,7 +9210,44 @@ def _merge_django_owned_run_result(existing_result, incoming_result):
             merged["article_system_setup"] = {**incoming_setup,
                 "merge_status": "merged", "mergeStatus": "merged",
                 "merged_at": existing["merged_at"]}
-    return merged
+    return merge_preview(existing, merged, observation=incoming)
+
+
+_SETUP_REVIEW_OWNED_REQUEST_FIELDS = frozenset({"setup_review_candidate_v1", "source_run_id", "source_setup_run_id",
+    "feedback_batch_id", "review_update_operation_id", "configuration_revision"})
+
+
+def _legacy_setup_review_worker_request(run_id, data):
+    """Recover first-callback review lineage from the exact reserved website operation."""
+    if not run_id.startswith("setup-review-"):
+        return {}
+    from uuid import UUID
+    from .reconciliation import _setup_review_dispatch
+    from .website_models import WebsiteConnectionOperation
+
+    request = data.get("run_request")
+    provided = {**data, **(request if isinstance(request, dict) else {})}
+    if provided.get("workflow") != "article_system_setup" or not provided.get("operation_id"):
+        return {}
+    try:
+        operation_id = UUID(str(provided["operation_id"]))
+    except ValueError:
+        return {}
+    operation = WebsiteConnectionOperation.objects.select_related("connection__organization").filter(
+        pk=operation_id, action="workflow", payload__workflow="article_system_setup",
+        payload__review_update_operation_id__isnull=False, state__in=("pending", "running", "completed"),
+    ).first()
+    dispatch = _setup_review_dispatch(operation) if operation is not None else None
+    if dispatch is None:
+        return {}
+    source, _, child_id, fields = dispatch
+    transport = ("website_connection_id", "connection_generation", "repository_id", "operation_id",
+                 "operation_attempt", "deletion_epoch", "client_request_id")
+    if (run_id != child_id or data.get("domain") != source.domain or data.get("github_repo") != source.github_repo
+            or any(provided.get(key) != fields[key] for key in transport)):
+        return {}
+    from .website_verified_setup_publication import descendant_markers
+    return {**fields, **descendant_markers(source, child_id, fields, data)}
 
 
 def _merge_django_owned_run_request(existing_request, incoming_request, *, drift=None, backend_result=None):
@@ -9084,6 +9269,10 @@ def _merge_django_owned_run_request(existing_request, incoming_request, *, drift
     existing = existing_request if isinstance(existing_request, dict) else {}
     incoming = incoming_request if isinstance(incoming_request, dict) else {}
     incoming = {key: value for key, value in incoming.items() if key not in P2_BACKEND_REQUEST_KEYS | R3_BACKEND_REQUEST_KEYS}
+    if isinstance(existing.get("setup_review_candidate_v1"), dict):
+        immutable.update(key for key in _SETUP_REVIEW_OWNED_REQUEST_FIELDS if key in existing)
+    else:
+        incoming.pop("setup_review_candidate_v1", None)
     existing = deepcopy(existing)
     saved_result = backend_result if isinstance(backend_result, dict) else {}
     publish_approval = saved_result.get("article_approval_v1")
@@ -9166,8 +9355,14 @@ def _run_fields(data):
     }
 
 
-def _step_fields(index, state_payload):
+def _step_fields(index, state_payload, *, pulse=False, existing_step=None):
     """Map step fields identically for comparison and persistence."""
+    artifacts = state_payload.get("artifacts") or []
+    if pulse:
+        from startup_updates.stage_progress import merge_stage_progress_artifact, stage_progress_marker
+
+        marker = stage_progress_marker(existing_step.artifacts) if existing_step else None
+        artifacts = merge_stage_progress_artifact(artifacts, marker)
     return {
         "display_order": index,
         "required": bool(state_payload.get("required", True)),
@@ -9178,7 +9373,7 @@ def _step_fields(index, state_payload):
         "completed_at": _parse_optional_datetime(state_payload.get("completed_at")),
         "error": state_payload.get("error") or "",
         "latest_attempt_path": state_payload.get("latest_attempt_path") or "",
-        "artifacts": state_payload.get("artifacts") or [],
+        "artifacts": artifacts,
     }
 
 
@@ -9223,7 +9418,9 @@ def _content_factory_run_snapshot_unchanged(run: ContentFactoryRun, *, data: dic
         if step is None:
             return False
         state_payload = dict(step_states.get(step_key) or {"name": step_key})
-        expected_step = _step_fields(index, state_payload)
+        expected_step = _step_fields(
+            index, state_payload, pulse=run.workflow == "startup_monthly_update", existing_step=step,
+        )
         for field, expected in expected_step.items():
             if getattr(step, field) != expected:
                 return False
@@ -9250,6 +9447,7 @@ def _sync_content_factory_run_snapshot(*, run_id: str, data: dict, step_states: 
     from django.conf import settings
     data = sanitize_json_for_postgres(data if isinstance(data, dict) else {})
     data["run_id"] = run_id
+    setup_request = _legacy_setup_review_worker_request(run_id, data)
     step_states = sanitize_json_for_postgres(step_states if isinstance(step_states, dict) else {})
     with transaction.atomic():
         locked_runs = (
@@ -9272,7 +9470,7 @@ def _sync_content_factory_run_snapshot(*, run_id: str, data: dict, step_states: 
                 run_id=run_id,
                 defaults={
                     "workflow": data["workflow"], "domain": data.get("domain") or "",
-                    "status": data["status"], "run_request": data.get("run_request") or {},
+                    "status": data["status"], "run_request": {**data["run_request"], **setup_request},
                 },
             )
         if existing_run.workflow == "startup_monthly_update":
@@ -9287,6 +9485,8 @@ def _sync_content_factory_run_snapshot(*, run_id: str, data: dict, step_states: 
             if isinstance(data.get("result"), dict) and "_pulse_execution" in (existing_run.result or {}):
                 data["result"]["_pulse_execution"] = existing_run.result["_pulse_execution"]
         original_request = existing_run.run_request if isinstance(existing_run.run_request, dict) else {}
+        if setup_request and all(key not in original_request or original_request[key] == value for key, value in setup_request.items()):
+            original_request = {**original_request, **setup_request}
         previous_pr_url = (existing_run.result if isinstance(existing_run.result, dict) else {}).get("pr_url")
         from .portable_drafts import portable_run_update_allowed
         from .website_contract import connection_contract
@@ -9319,10 +9519,15 @@ def _sync_content_factory_run_snapshot(*, run_id: str, data: dict, step_states: 
         active_snapshot = str(data.get("status") or "").strip().lower() in DURABLE_ACTIVE_RUN_STATUSES
         if active_snapshot:
             data["error"] = ""
+        incoming_result = data.get("result")
         data["result"] = _merge_django_owned_run_result(
             existing_run.result if existing_run is not None else {},
-            data.get("result"),
+            incoming_result,
         )
+        if data["workflow"] in {"article_system_setup", "scaffold_articles"}:
+            from .website_setup_preview import merge_snapshot_preview
+            data["result"] = merge_snapshot_preview(existing_run.result, data["result"],
+                                                    envelope=data, incoming_result=incoming_result)
         if existing_run is not None and existing_run.workflow == "startup_monthly_update":
             # Worker checkpoints cannot replace source receipts, approval inputs,
             # connector authority or founder choices with a stale local copy.
@@ -9331,6 +9536,8 @@ def _sync_content_factory_run_snapshot(*, run_id: str, data: dict, step_states: 
             for key in ("source_evidence", "update_candidates", "_cancel_backups"):
                 if key in (existing_run.result or {}):
                     result[key] = existing_run.result[key]
+            from startup_updates.ops_recovery import preserve_scheduler_decisions
+            preserve_scheduler_decisions(existing_run.result, result)
             data["result"] = result
             if data.get("status") == "blocked" and result.get("review_required"):
                 # A saved draft waiting for the founder's factual review is
@@ -9376,8 +9583,10 @@ def _sync_content_factory_run_snapshot(*, run_id: str, data: dict, step_states: 
         ordered_steps = data.get("step_order") or list(step_states.keys())
         for index, step_key in enumerate(ordered_steps):
             state_payload = dict(step_states.get(step_key) or {"name": step_key})
-            fields = _step_fields(index, state_payload)
             step = existing_steps.get(step_key)
+            fields = _step_fields(
+                index, state_payload, pulse=run.workflow == "startup_monthly_update", existing_step=step,
+            )
             if step is None:
                 step = ContentFactoryRunStep.objects.create(run=run, step_key=step_key, **fields)
                 attempts = {}
@@ -9440,6 +9649,13 @@ def _guard_p2_terminal_snapshot(data):
             and result.get("cancellation_reason") in {"owner_cancelled", "draft_deleted", "article_discarded"}):
         return
     cause = _mapping(result.get("failure")).get("code") or result.get("error_code")
+    if data.get("workflow") == "startup_monthly_update":
+        from startup_updates.execution import PULSE_STRUCTURED_OUTPUT_ERROR
+
+        # Valley owns this Pulse failure code. The Articles registry is vendored
+        # from a different worker and has no entry for it.
+        if cause == PULSE_STRUCTURED_OUTPUT_ERROR:
+            return
     if registry_policy.is_registered(cause):
         return
     from .website_failure_contract import classify_failure
@@ -9467,6 +9683,11 @@ class ContentFactoryRunView(APIView):
             return Response({"error": "Run not found"}, status=status.HTTP_404_NOT_FOUND)
         return Response(_serialize_content_factory_run(run, include_admission=True), status=status.HTTP_200_OK)
 
+    def patch(self, request, run_id: str):
+        from startup_updates.worker_progress import apply_pulse_progress
+
+        return apply_pulse_progress(request, run_id)
+
     def put(self, request, run_id: str):
         from .run_owned_observations import maybe_receive_owned_observation
         observation = maybe_receive_owned_observation(request.data, run_id=run_id, expected_kind="run_snapshot")
@@ -9480,7 +9701,13 @@ class ContentFactoryRunView(APIView):
             prepare_owned_callback(request.data, run_id)
         except RunOwnershipConflict:
             return Response({"error": "run_admission_mismatch", "retryable": True}, status=409)
-        return self._put_legacy(request, run_id=run_id)
+        response = self._put_legacy(request, run_id=run_id)
+        if (isinstance(request.data, dict) and request.data.get("workflow") == "startup_monthly_update"
+                and str(request.data.get("status") or "") in {"completed", "failed", "cancelled", "denied"}):
+            # A finished Pulse run releases the next month the founder queued.
+            from startup_updates.run_queue import promote_after_run_ended
+            promote_after_run_ended(ContentFactoryRun.objects.select_related("organization").filter(run_id=run_id).first())
+        return response
 
     @guarded_service_write("config_write", only_repository=True, portable=True, cancellation_receipts=True, observation_fallback=True)
     def _put_legacy(self, request, run_id: str):

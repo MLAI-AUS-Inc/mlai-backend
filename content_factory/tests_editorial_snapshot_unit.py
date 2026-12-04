@@ -284,10 +284,11 @@ class EditorialSnapshotPersistenceSeamTests(unittest.TestCase):
         owner_atomic = patch("content_factory.run_ownership.transaction", SimpleNamespace(atomic=self.atomic))
         owner_atomic.start()
         self.addCleanup(owner_atomic.stop)
-        names = {"_apply_run_snapshot", "_sync_content_factory_run_snapshot", "_content_factory_run_snapshot_unchanged", "_merge_django_owned_run_result", "_merge_django_owned_run_request", "_run_fields", "_step_fields", "_attempt_fields", "_assign_changed_fields", "_parse_optional_datetime"}
+        names = {"_apply_run_snapshot", "_sync_content_factory_run_snapshot", "_content_factory_run_snapshot_unchanged", "_merge_django_owned_run_result", "_merge_django_owned_run_request", "_legacy_setup_review_worker_request", "_run_fields", "_step_fields", "_attempt_fields", "_assign_changed_fields", "_parse_optional_datetime"}
         tree = ast.parse((root / "service_views.py").read_text())
         nodes = [n for n in tree.body if (isinstance(n, ast.FunctionDef) and n.name in names) or
-                 (isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id.startswith("_DJANGO_OWNED_RUN_RESULT_") for t in n.targets))]
+                 (isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and (t.id.startswith("_DJANGO_OWNED_RUN_RESULT_") or
+                     t.id == "_SETUP_REVIEW_OWNED_REQUEST_FIELDS") for t in n.targets))]
         view = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "ContentFactoryRunView")
         put = next(n for n in view.body if isinstance(n, ast.FunctionDef) and n.name == "put")
         put.name = "_snapshot_put_under_test"
@@ -438,6 +439,13 @@ class EditorialSnapshotPersistenceSeamTests(unittest.TestCase):
         self.assertEqual(response.status_code, 409)
         self.assertNotIn("new-invalid", self.rows)
         self.model.objects.select_for_update.return_value.prefetch_related.return_value.get_or_create.assert_not_called()
+
+    def test_first_unowned_snapshot_cannot_establish_setup_review_candidate(self):
+        run_id = "unsolicited-review"
+        response = self.put({"workflow": "article_system_setup", "status": "running", "run_request": {
+            "setup_review_candidate_v1": {"candidate_sha": "b" * 40}}}, run_id)
+        self.assertEqual(response.status_code, 201)
+        self.assertNotIn("setup_review_candidate_v1", self.rows[run_id].run_request)
 
     def test_creation_race_rechecks_the_winning_rows_brief(self):
         def another_callback_wins(*, run_id, defaults):

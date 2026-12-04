@@ -115,7 +115,7 @@ def startup_row(org, company, run, *, now, stuck=()):
     if entry and status in {"failed", "blocked", "denied", "stopped"} and not ask and not (heal.get("mode") == "policy" and heal.get("next_at") and not heal.get("capped")):
         copy_id = "stopped"
     alerts = [r for r in _alerts(org) if open_alert(r)]
-    owner = company.profile.user if company else org.billing_user
+    owner = company.profile.user if company and company.profile_id else org.billing_user
     transitions = result.get("last_transitions", heal.get("history", []))
     transitions = transitions if isinstance(transitions, list) else []
     return {"organizationId": org.pk, "companyId": str(company.pk) if company else None, "startupName": org.name,
@@ -136,8 +136,10 @@ def startup_row(org, company, run, *, now, stuck=()):
 def startup_list(params, *, now=None):
     """50 results and a signed cursor using three queries, including overdue filtering."""
     now = now or timezone.now()
-    since = date.fromisoformat(params.get("since") or "2026-09-29")
-    query = _orgs().filter(created_at__gte=datetime.combine(since, time.min, tzinfo=utc.utc)).order_by("pk")
+    since = params.get("since")
+    query = _orgs().order_by("pk")
+    if since:
+        query = query.filter(created_at__gte=datetime.combine(date.fromisoformat(since), time.min, tzinfo=utc.utc))
     search = str(params.get("q") or "").strip()[:200]
     if search:
         query = query.filter(Q(name__icontains=search) | Q(domain__icontains=search) | Q(billing_user__email__icontains=search))
@@ -213,7 +215,7 @@ def startup_detail(organization_id, *, now=None):
             generation=website.generation, action="prepare").order_by("-created_at", "-pk").first()
         row["website"]["operation"] = operation_summary(current, now=now) if current else None
     row["owner"] = {"userId": company.profile.user_id, "email": company.profile.user.email,
-                    "name": company.profile.user.full_name} if company else None
+                    "name": company.profile.user.full_name} if company and company.profile_id else None
     # Explicit allow-list: credentials and provider tokens never leave the config object.
     strategy = mapping(getattr(config, "pillar_strategy", None))
     row["support"] = {key: strategy.get(key) for key in ("website_support", "website_goal", "website_doctor", "self_heal")}

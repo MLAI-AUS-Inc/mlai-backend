@@ -38,6 +38,7 @@ ROUTES = (
     ("vibe-marketing/lookups/abns", views.AbnsView),
     ("vibe-marketing/runs/<str:run_id>", views.RunView),
     ("vibe-marketing/runs/<str:run_id>/article-review", views.ArticleReviewView),
+    ("runs/<str:run_id>/article/download", views.ArticleDownloadView),
     ("vibe-marketing/runs/<str:run_id>/article-review/preview-lease", views.ArticlePreviewView),
     ("vibe-marketing/runs/<str:run_id>/comments", views.ArticleCommentsView),
     ("vibe-marketing/runs/<str:run_id>/comments/<uuid:comment_id>", views.ArticleCommentView),

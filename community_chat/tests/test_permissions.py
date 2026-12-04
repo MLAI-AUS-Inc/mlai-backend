@@ -22,6 +22,9 @@ from community_chat.permission_views import (
     RelayChatRoleView,
 )
 from community_chat.permissions import chat_role, device_chat_role, role_capabilities
+from community_chat.volunteer import ladder
+from community_chat.volunteer.models import VolunteerMemberState, VolunteerSourceReceipt
+from community_chat.volunteer.policy import MICROROO
 from roo.models import PointsAdmin
 from roo.permissions import is_points_admin_user
 
@@ -153,6 +156,45 @@ class ChatPermissionsTests(TestCase):
         )
         self.assertEqual(response.data["role"], "admin")
         self.assertEqual(response["Cache-Control"], "no-store")
+
+    def relay_progress(self, public_key):
+        request = self.factory.get(
+            "/relay-roles/", {"include": "progress"},
+            HTTP_AUTHORIZATION="Bearer test-role-service-" + "x" * 32,
+        )
+        return RelayChatRoleView.as_view()(request, public_key=public_key)
+
+    @override_settings(
+        COMMUNITY_CHAT_VOLUNTEER_ENABLED=True,
+        COMMUNITY_CHAT_VOLUNTEER_ONE_RECORD_ENABLED=True,
+        COMMUNITY_CHAT_VOLUNTEER_COMMUNITY="relay-progress-tests",
+    )
+    def test_relay_progress_is_sent_only_when_asked_and_enabled(self):
+        VolunteerMemberState.objects.create(
+            community="relay-progress-tests", user=self.user,
+            historical_microroo=ladder.threshold(4) * MICROROO,
+        )
+        VolunteerSourceReceipt.objects.create(
+            community="relay-progress-tests", actor=self.user, origin="volunteer_badges",
+            kind="badge_grant", source_key=f"volunteer-badge:{self.user.pk}:hello.deliver",
+            status="awarded", occurred_at=timezone.now(), metadata={"badge_id": "hello.deliver"},
+        )
+        response = self.relay_progress(self.key)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual((response.data["level"], response.data["badges"]), (None, []))
+        with override_settings(COMMUNITY_CHAT_VOLUNTEER_RELAY_PROGRESS_ENABLED=True):
+            response = self.relay_progress(self.key)
+            self.assertEqual(response.data["role"], "member")
+            self.assertEqual(response.data["level"], 4)
+            self.assertEqual(response.data["badges"], ["hello.deliver"])
+            self.assertEqual(response["Cache-Control"], "no-store")
+            unknown = self.relay_progress("c" * 64)
+            self.assertEqual(unknown.status_code, 200)
+            self.assertEqual((unknown.data["level"], unknown.data["badges"]), (None, []))
+            self.device.revoked_at = timezone.now()
+            self.device.save(update_fields=["revoked_at"])
+            revoked = self.relay_progress(self.key)
+            self.assertEqual((revoked.data["level"], revoked.data["badges"]), (None, []))
 
     def account_client(self, user, key):
         device = CommunityChatDevice.objects.get(public_key=key)

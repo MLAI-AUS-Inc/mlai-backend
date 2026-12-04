@@ -3,13 +3,12 @@
 import unittest
 from datetime import datetime, timezone
 
+from community_chat.volunteer import policy
 from community_chat.volunteer.policy import (
     catalogue,
-    levels,
     microroo,
     next_actions,
     period_bounds,
-    progress,
     roo,
 )
 
@@ -47,32 +46,10 @@ class VolunteerPolicyTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 microroo(amount)
 
-    def test_boundaries_and_level_local_progress(self):
-        for level in levels():
-            self.assertEqual(
-                progress(microroo(level["threshold_roo"]))["current_level"]["level"],
-                level["level"],
-            )
-            if level["level"]:
-                self.assertEqual(
-                    progress(microroo(level["threshold_roo"]) - 1)["current_level"][
-                        "level"
-                    ],
-                    level["level"] - 1,
-                )
-        result = progress(microroo("7"))
-        self.assertEqual(
-            result["progress"],
-            {"earned_roo": "3", "required_roo": "6", "fraction": 0.5},
-        )
-        self.assertEqual(result["points_to_next"], "3")
-        self.assertIsNone(progress(microroo("250"))["next_level"])
-
-    def test_bonus_is_separate_and_total_liability(self):
-        result = progress(microroo("4"))
-        self.assertEqual(result["current_level"]["level"], 1)
-        self.assertEqual(sum(int(row["bonus_roo"]) for row in levels()[:6]), 29)
-        self.assertEqual(sum(int(row["bonus_roo"]) for row in levels()), 49)
+    def test_seven_level_api_is_gone(self):
+        for name in ("LEVELS", "levels", "progress", "VERSION"):
+            self.assertFalse(hasattr(policy, name), name)
+        self.assertEqual(policy.ACTIONS_VERSION, "mlai-volunteer-v5")
 
     def test_calendar_period_uses_melbourne_and_monday(self):
         when = datetime(2026, 9, 6, 14, 30, tzinfo=timezone.utc)

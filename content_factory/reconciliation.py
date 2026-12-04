@@ -37,6 +37,7 @@ indexed query per tick and nothing else.
 """
 
 import logging
+import re
 from copy import deepcopy
 from datetime import timedelta
 from typing import Optional
@@ -45,13 +46,13 @@ import requests
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import F, Q
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
 from workflow_runs.models import ContentFactoryRun, ContentFactoryRunStatus
 
-from .run_status_contract import ACTIVE
+from .run_status_contract import ACTIVE, EXTERNAL_LABELS, PLATFORM_EXTENSIONS, RUN_STATUSES
 from .nightly_refresh_reconciliation import admitted_nightly_refresh, nightly_refresh_candidates
 from .run_reconciliation import authoritative_run, legacy_event_rows
 
@@ -1043,17 +1044,23 @@ def _reconcile_orphan_operations(*, limit, now):
             _refund_orphan_operation(op)
         except Exception:
             logger.warning("content_factory_orphan_refund_pending operation_id=%s", op.pk)
+    setup_reviews = Q(action="workflow", payload__workflow="article_system_setup", payload__review_update_operation_id__isnull=False)
     operations = WebsiteConnectionOperation.objects.filter(action__in=["workflow", "restart"], state__in=["pending", "running"],
-        created_at__lt=now - timedelta(minutes=10)).filter(_legacy_delivery_rows("payload")).filter(Q(payload__run_id__isnull=True) | Q(payload__run_id="")).select_related("connection__organization")[:limit]
+        created_at__lt=now - timedelta(minutes=10)).filter(_legacy_delivery_rows("payload") | setup_reviews).filter(
+            Q(payload__run_id__isnull=True) | Q(payload__run_id="")).select_related("connection__organization")[:limit]
     for op in operations:
         key = op.payload.get("client_request_id")
         if key and ContentFactoryDispatchOutbox.objects.filter(client_request_id=key,
                 state__in=["pending", "delivering", "refund_pending", "awaiting_resolution"]).exists():
             continue
         run = ContentFactoryRun.objects.filter(organization_id=op.connection.organization_id, run_request__client_request_id=key).first() if key else None
-        if run:
+        setup_review = _is_legacy_setup_review(op)
+        if run and not setup_review:
             continue
-        outcome, remote_payload = _lookup_orphan_child(op)
+        if setup_review:
+            outcome, remote_payload = _lookup_setup_review_child(op, run)
+        else:
+            outcome, remote_payload = _lookup_orphan_child(op)
         if outcome == "started":
             try:
                 _adopt_orphan_child(op, remote_payload)
@@ -1066,9 +1073,13 @@ def _reconcile_orphan_operations(*, limit, now):
                     "dispatch_outcome": "unknown"}, updated_at=now)
             continue
         code, message = dispatch_failure_details(outcome, remote_payload)
-        changed = WebsiteConnectionOperation.objects.filter(pk=op.pk, state=op.state, updated_at=op.updated_at).update(
-            state="failed", receipt={**op.receipt, "status": "failed", "reason_code": code,
-                "dispatch_outcome": outcome, "message": message, "refund_pending": True}, updated_at=now)
+        receipt = {**op.receipt, "status": "failed", "reason_code": code, "dispatch_outcome": outcome,
+                   "message": message, "refund_pending": True}
+        if setup_review:
+            changed = _settle_setup_review_no_work(op, receipt, now)
+        else:
+            changed = WebsiteConnectionOperation.objects.filter(pk=op.pk, state=op.state, updated_at=op.updated_at).update(
+                state="failed", receipt=receipt, updated_at=now)
         if changed:
             count += 1
             try:
@@ -1090,6 +1101,100 @@ def _lookup_orphan_child(op):
     if not remote["enabled"]:
         return "unknown", {}
     return _lookup_content_factory_dispatch_by_key(remote, key)
+
+
+def _is_legacy_setup_review(operation):
+    return (operation.action == "workflow" and operation.payload.get("workflow") == "article_system_setup"
+            and "review_update_operation_id" in operation.payload)
+
+
+def _setup_review_dispatch(operation, *, lock_parent=False, observe_setup_merge=False):
+    """Derive a child only from a saved website operation and its parent's dispatch contract."""
+    from .run_revision_child_admission import reviewed_update_child_id
+    from .run_ownership import owner_receipt
+    from .website_connections import contract_for, scoped_run_contract
+    from .website_contract import SHA_PATTERN, connection_contract
+
+    if not _is_legacy_setup_review(operation):
+        return None
+    website = operation.connection
+    saved = operation.payload
+    batch, source_id = saved.get("review_update_operation_id"), saved.get("source_run_id")
+    candidate = saved.get("setup_review_candidate_v1")
+    if (not isinstance(batch, str) or not re.fullmatch(r"[\w-]{8,100}", batch)
+            or not isinstance(source_id, str) or not source_id
+            or saved.get("client_request_id") != "review-" + batch
+            or operation.generation != website.generation
+            or saved.get("branch") != website.branch or saved.get("app_root") != website.app_root
+            or (not observe_setup_merge and saved.get("configuration_revision") != website.configuration_version)
+            or saved.get("repository_id") != website.repository_id or not isinstance(candidate, dict)
+            or candidate.get("default_sha") != saved.get("expected_source_sha")
+            or any(not SHA_PATTERN.fullmatch(str(candidate.get(key) or "")) for key in ("default_sha", "candidate_sha"))):
+        return None
+    runs = ContentFactoryRun.objects.select_for_update() if lock_parent else ContentFactoryRun.objects
+    source = runs.filter(run_id=source_id, organization_id=website.organization_id, workflow="article_system_setup",
+                         domain=website.organization.domain, github_repo__iexact=website.github_repo).first()
+    if source is None or owner_receipt(source) is not None:
+        return None
+    binding = connection_contract(scoped_run_contract(source))
+    expected = contract_for(website)
+    if any(binding.get(key) != expected[key] for key in ("website_connection_id", "connection_generation", "repository_id")):
+        return None
+    fields = {**binding, "operation_id": str(operation.pk), "operation_attempt": saved.get("attempt", 1),
+              "deletion_epoch": saved.get("deletion_epoch", 0), "client_request_id": saved["client_request_id"],
+              **{key: saved[key] for key in ("branch", "app_root", "configuration_revision", "expected_source_sha", "setup_review_candidate_v1")}}
+    entry = ((source.result or {}).get("article_review_updates") or {}).get(batch) or {}
+    child_id = reviewed_update_child_id(source_id, batch, setup=True)
+    dispatch = entry.get("dispatchContract")
+    if (not isinstance(dispatch, dict) or any(dispatch.get(key) != value for key, value in fields.items())
+            or entry.get("status") not in {"submitted", "accepted"}
+            or entry.get("revisionRunId") not in (None, "", child_id)
+            or saved.get("run_id") not in (None, "", child_id)):
+        return None
+    return source, entry, child_id, {**fields, "source_run_id": source_id, "source_setup_run_id": source_id,
+                                   "feedback_batch_id": batch, "review_update_operation_id": batch}
+
+
+def _lookup_setup_review_child(operation, existing):
+    """A legacy review POST may exist without an entry in CF's dispatch key index."""
+    from .article_review_views import remote_review
+    from .vibe_marketing_views import _content_factory_remote_config, _lookup_content_factory_dispatch_by_key
+
+    dispatch = _setup_review_dispatch(operation)
+    if dispatch is None or _operation_has_event_owner(operation):
+        return "unknown", {}
+    source, _, child_id, fields = dispatch
+    if existing:
+        return ("started", {"run_id": child_id}) if existing.run_id == child_id else ("unknown", {})
+    remote = _content_factory_remote_config()
+    if not remote["enabled"]:
+        return "unknown", {}
+    try:
+        response = requests.get(f"{remote['base_url']}/api/runs/{child_id}", headers=_remote_headers(), timeout=(3, 5))
+        result = response.json() if response.status_code == 200 else None
+        if response.status_code not in (200, 404):
+            return "unknown", {}
+        outcome, keyed = _lookup_content_factory_dispatch_by_key(remote, fields["client_request_id"])
+        if outcome == "started" and keyed.get("run_id") != child_id:
+            return "unknown", {}
+        if (isinstance(result, dict) and result.get("run_id") == child_id
+                and result.get("workflow") == "article_system_setup" and outcome == "started"):
+            return "started", {"run_id": child_id}
+        snapshot = remote_review(source)
+    except (requests.RequestException, ValueError):
+        return "unknown", {}
+    candidate = fields["setup_review_candidate_v1"]
+    checks = {"revision": "draft_revision", "setupPreviewRevision": "visual_revision", "baseCommit": "default_sha",
+              "candidateCommit": "candidate_sha", "sourceRef": "candidate_branch"}
+    if not isinstance(snapshot, dict) or any(snapshot.get(key) != candidate.get(value) for key, value in checks.items()):
+        return "unknown", {}
+    if (isinstance(result, dict) and result.get("run_id") == child_id and result.get("workflow") == "article_system_setup"
+            and snapshot.get("revisionRunId") == snapshot.get("latestRunId") == child_id):
+        return "started", {"run_id": child_id}
+    if (response.status_code == 404 and outcome in {"not_received", "received_not_started", "rejected"}
+            and not any(snapshot.get(key) for key in ("revisionRunId", "previewPending", "pendingUpdate", "latestRunId"))):
+        return outcome, keyed
+    return "unknown", {}
 
 
 def restart_receipt_resolution(outcome):
@@ -1177,6 +1282,8 @@ def _reconcile_restart_receipts(*, limit, now):
 def _adopt_orphan_child(op, remote_payload):
     if _operation_has_event_owner(op):
         raise ValueError("The admitted event owner retains this dispatch identity.")
+    if _is_legacy_setup_review(op):
+        return _adopt_setup_review_child(op, remote_payload)
     from .vibe_marketing_views import _create_local_run
     from .website_connections import contract_for
     from .website_operations import bind_operation_run
@@ -1191,6 +1298,95 @@ def _adopt_orphan_child(op, remote_payload):
         payload=payload, remote_data={**remote_payload, "dispatch_recovered_by_key": True})
     bind_operation_run(op, run)
     return run
+
+
+def _setup_review_operation_scope(operation):
+    from .website_connections import contract_for
+
+    return {**contract_for(operation.connection), "connection_generation": operation.generation,
+            "operation_id": str(operation.pk), "operation_attempt": operation.payload.get("attempt", 1),
+            "deletion_epoch": operation.payload.get("deletion_epoch", 0)}
+
+
+def _lock_setup_review_operation(operation):
+    from .website_models import WebsiteConnectionOperation
+
+    return WebsiteConnectionOperation.objects.select_for_update(of=("self",)).select_related("connection__organization").filter(
+        pk=operation.pk, updated_at=operation.updated_at, state__in=("pending", "running"),
+    ).first()
+
+
+def _update_setup_review_batch(source, batch, entry, *, status, child_id=None):
+    result = dict(source.result or {})
+    updates = dict(result["article_review_updates"])
+    updates[batch] = {**entry, "status": "accepted" if child_id else "failed", "revisionRunId": child_id}
+    result["article_review_updates"] = updates
+    current = result.get("component_feedback_latest_batch") or {}
+    if current.get("id") == batch and current.get("status") == "submitted" and not current.get("revisionRunId"):
+        result["component_feedback_latest_batch"] = {**current, "status": status, "revisionRunId": child_id}
+    ContentFactoryRun.objects.filter(pk=source.pk).update(result=result)
+
+
+def _settle_setup_review_no_work(operation, receipt, now):
+    from .models import VibeMarketingComponentComment, VibeMarketingComponentCommentStatus
+    from .website_connections import authority_guard
+    from .website_contract import WebsiteAuthorityError
+
+    try:
+        with authority_guard(_setup_review_operation_scope(operation), action="read"):
+            current = _lock_setup_review_operation(operation)
+            dispatch = _setup_review_dispatch(current, lock_parent=True) if current else None
+            if dispatch is None:
+                return False
+            source, entry, child_id, fields = dispatch
+            if (entry.get("status") != "submitted" or entry.get("revisionRunId")
+                    or ContentFactoryRun.objects.filter(Q(run_id=child_id) | Q(
+                        organization_id=source.organization_id, run_request__client_request_id=fields["client_request_id"])).exists()):
+                return False
+            batch = fields["review_update_operation_id"]
+            _update_setup_review_batch(source, batch, entry, status="failed")
+            VibeMarketingComponentComment.objects.filter(
+                run=source, id__in=entry.get("commentIds") or [], batch_id=batch,
+                status=VibeMarketingComponentCommentStatus.SUBMITTED,
+            ).update(status=VibeMarketingComponentCommentStatus.DRAFT, batch_id="", updated_at=now)
+            current.state, current.receipt = "failed", receipt
+            current.save(update_fields=["state", "receipt", "updated_at"])
+            return True
+    except WebsiteAuthorityError:
+        return False
+
+
+def _adopt_setup_review_child(operation, remote_payload):
+    from .run_ownership import owner_receipt
+    from .vibe_marketing_views import _create_local_run_authorized
+    from .website_connections import authority_guard
+    from .website_operations import bind_operation_run
+
+    with authority_guard(_setup_review_operation_scope(operation), action="read"):
+        current = _lock_setup_review_operation(operation)
+        dispatch = _setup_review_dispatch(current, lock_parent=True) if current else None
+        if dispatch is None:
+            raise ValueError("The saved website review changed before child reconciliation.")
+        source, entry, child_id, fields = dispatch
+        if remote_payload.get("run_id") != child_id:
+            raise ValueError("The lookup did not identify the expected setup review child.")
+        existing = ContentFactoryRun.objects.select_for_update().filter(run_id=child_id).first()
+        if existing and (owner_receipt(existing) is not None or existing.organization_id != source.organization_id
+                or existing.workflow != "article_system_setup" or existing.domain != source.domain
+                or existing.github_repo != source.github_repo or any(key in (existing.run_request or {})
+                    and existing.run_request[key] != value for key, value in fields.items())):
+            raise ValueError("The local child has different website review authority.")
+        payload = {**fields, "domain": source.domain, "github_repo": source.github_repo}
+        child = _create_local_run_authorized(workflow="article_system_setup", domain=source.domain,
+            github_repo=source.github_repo, payload=payload, remote_data={"run_id": child_id, "dispatch_recovered_by_key": True},
+            preserve_existing=True)
+        if existing is not None and any(key not in (child.run_request or {}) for key in fields):
+            child.run_request = {**payload, **(child.run_request or {})}
+            child.save(update_fields=["run_request"])
+        bind_operation_run(current, child)
+        if entry.get("status") == "submitted":
+            _update_setup_review_batch(source, fields["review_update_operation_id"], entry, status="running", child_id=child_id)
+        return child
 
 
 def _refund_orphan_operation(op):
@@ -1225,18 +1421,80 @@ def _operation_has_event_owner(op):
         result__run_owner_v1__identity__dispatch_key=key).exists()
 
 
+def _read_fixed_redrive_state(run, *, url, headers):
+    from .run_state import stale_execution_event
+    from .website_connections import scoped_run_contract
+    from workflow_runs.status import normalize_run_status
+
+    response = requests.get(url, headers=headers, timeout=(3, 10))
+    payload = response.json() if response.status_code == 200 else None
+    if not isinstance(payload, dict) or payload.get("run_id") != run.run_id:
+        return None
+    workflow = payload.get("workflow")
+    if workflow != run.workflow and (run.workflow, workflow) != ("article_generation", "direct_generate"):
+        return None
+    if not isinstance(payload.get("status"), str) or payload["status"] not in (
+        RUN_STATUSES | PLATFORM_EXTENSIONS | set(EXTERNAL_LABELS.values())
+    ):
+        return None
+    binding = scoped_run_contract(run)
+    request = payload.get("run_request") or {}
+    if not isinstance(request, dict):
+        return None
+    for field in ("website_connection_id", "connection_generation", "repository_id",
+                  "operation_id", "operation_attempt", "deletion_epoch", "expected_source_sha"):
+        if any(field in info and info[field] != binding.get(field) for info in (payload, request)):
+            return None
+    for field in ("domain", "github_repo"):
+        saved = str(binding.get(field) or "").casefold()
+        if any(info.get(field) and str(info[field]).casefold() != saved for info in (payload, request)):
+            return None
+    snapshot = {**payload, "status": normalize_run_status(payload["status"]), "workflow": run.workflow}
+    return None if stale_execution_event(run.result, snapshot, saved_status=run.status) else snapshot
+
+
+def _observe_fixed_redrive(run, *, url, headers):
+    """Resolve a response race using the worker snapshot without a second resume."""
+    from .run_state import execution_version
+
+    snapshot = _read_fixed_redrive_state(run, url=url, headers=headers)
+    if snapshot is not None and (
+        snapshot["status"] != "blocked" or execution_version(snapshot) != execution_version(run.result)
+    ):
+        _adopt_remote_payload(run, snapshot)
+
+
 def _redrive_fixed_runs(*, limit, now):
     base_url = _remote_base_url()
     if not base_url:
         return 0
-    candidates = list(ContentFactoryRun.objects.filter(status="blocked", updated_at__lt=now - timedelta(minutes=10),
-        workflow__in=DURABLY_READABLE_WORKFLOWS).filter(_legacy_delivery_rows("run_request")).filter(Q(result__sweep_redrive_attempted__isnull=True) | Q(result__sweep_redrive_attempted=False))[:limit])
     from .failure_policy_engine import owns_recovery
+    from .run_state import execution_version
+    from .website_contract import WebsiteAuthorityError
+    from .website_operations import advance_workflow_attempt
+
+    probe_before = now - _probe_interval()
+    due_probe = Q(reconciled_at__isnull=True) | Q(reconciled_at__lt=probe_before)
+    codes = list({**REDRIVE_AFTER, **getattr(settings, "CONTENT_FACTORY_REDRIVE_AFTER", {})})
+    known_failure = (Q(result__error_code__in=codes) | (
+        (Q(result__error_code__isnull=True) | Q(result__error_code="")) &
+        Q(result__authority_denied__code__in=codes)))
+    first_attempt = (
+        Q(updated_at__lt=now - _stale_after()) & known_failure
+        & (Q(result__sweep_redrive_attempted__isnull=True) | Q(result__sweep_redrive_attempted=False))
+    )
+    # Watch a recent ambiguous submission read-only. A delayed acknowledgement
+    # must not grant another resume, even once this observation window closes.
+    recent_submission = Q(result__sweep_redrive_attempted=True, updated_at__gte=now - timedelta(minutes=15))
+    candidates = list(ContentFactoryRun.objects.filter(status="blocked", workflow__in=DURABLY_READABLE_WORKFLOWS)
+        .filter(_legacy_delivery_rows("run_request"), due_probe, first_attempt | recent_submission)
+        .order_by(F("reconciled_at").asc(nulls_first=True), "pk")[:limit])
     candidates = [run for run in candidates if not owns_recovery(run, now=now)]
     if not candidates:
         return 0
+    headers = _remote_headers()
     try:
-        response = requests.get(f"{base_url}/health", headers=_remote_headers(), timeout=(3, 10))
+        response = requests.get(f"{base_url}/health", headers=headers, timeout=(3, 10))
         if response.status_code != 200:
             return 0
         version = (response.json().get("runtime") or {}).get("version")
@@ -1246,18 +1504,42 @@ def _redrive_fixed_runs(*, limit, now):
     for run in candidates:
         result = run.result or {}
         code = result.get("error_code") or (result.get("authority_denied") or {}).get("code")
-        if not fixed_failure_can_redrive(code, version):
+        if not result.get("sweep_redrive_attempted") and not fixed_failure_can_redrive(code, version):
             continue
+        url = f"{base_url}/api/runs/{run.run_id}"
         try:
-            from .website_connections import authority_guard, scoped_run_contract
-            from .website_operations import advance_workflow_attempt
-            with authority_guard(scoped_run_contract(run), action="read"):
-                advance_workflow_attempt(run)
-                ContentFactoryRun.objects.filter(pk=run.pk, status="blocked").update(
-                    result={**result, "sweep_redrive_attempted": True, "sweep_redrive_version": version})
-            response = requests.post(f"{base_url}/api/runs/{run.run_id}/resume", headers=_remote_headers(), timeout=(3, 30))
-            if response.status_code in {200, 202}:
-                count += 1
+            claimed_probe = ContentFactoryRun.objects.filter(
+                pk=run.pk, status="blocked", updated_at=run.updated_at,
+            ).filter(_legacy_delivery_rows("run_request"), due_probe).update(reconciled_at=now)
+            if not claimed_probe:
+                continue
+            if result.get("sweep_redrive_attempted"):
+                _observe_fixed_redrive(run, url=url, headers=headers)
+                continue
+            snapshot = _read_fixed_redrive_state(run, url=url, headers=headers)
+            if snapshot is None:
+                continue
+            if snapshot["status"] not in {"blocked", "failed"} or execution_version(snapshot) != execution_version(result):
+                _adopt_remote_payload(run, snapshot)
+                continue
+            if snapshot.get("resume_available") is not True:
+                if snapshot["status"] != "blocked":
+                    _adopt_remote_payload(run, snapshot)
+                continue
+
+            advance_workflow_attempt(run, sweep_redrive_version=version)
+            try:
+                response = requests.post(f"{url}/resume", headers=headers, timeout=(3, 30))
+                if response.status_code in {200, 202}:
+                    reply = response.json()
+                    if (isinstance(reply, dict) and reply.get("run_id") == run.run_id
+                            and reply.get("status") == "queued" and not reply.get("already_queued")):
+                        count += 1
+            except (requests.RequestException, ValueError):
+                pass  # The worker may have accepted the request before the reply was lost.
+            _observe_fixed_redrive(run, url=url, headers=headers)
+        except (WebsiteAuthorityError, requests.RequestException, ValueError):
+            continue
         except Exception:
             logger.warning("content_factory_sweep_redrive_unavailable run_id=%s", run.run_id)
     return count

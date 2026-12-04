@@ -7,6 +7,8 @@ MAX_RESTARTS="${WATCHDOG_MAX_RESTARTS:-3}"
 RESTART_WINDOW_SECONDS="${WATCHDOG_RESTART_WINDOW_SECONDS:-600}"
 COMPOSE_CMD="${DOCKER_COMPOSE_CMD:-docker compose}"
 WRITER_PAUSE_SENTINEL="${WATCHDOG_WRITER_PAUSE_SENTINEL:-/run/mlai-backend-writers-paused}"
+CUTOVER_HOLD="${WATCHDOG_CUTOVER_HOLD:-/etc/mlai/postgres/cutover-in-progress}"
+writers_paused() { [[ -e "$WRITER_PAUSE_SENTINEL" || -e "$CUTOVER_HOLD" ]]; }
 restart_times=()
 
 prune_restart_times() {
@@ -22,7 +24,7 @@ prune_restart_times() {
 }
 
 while true; do
-  if [[ -e "${WRITER_PAUSE_SENTINEL}" ]]; then
+  if writers_paused; then
     echo "[watchdog] service=${SERVICE_NAME} action=paused_for_migration"
     sleep "${CHECK_INTERVAL_SECONDS}"
     continue
@@ -30,7 +32,7 @@ while true; do
   container_id="$(${COMPOSE_CMD} ps -q "${SERVICE_NAME}" 2>/dev/null | head -n 1 || true)"
 
   if [[ -z "${container_id}" ]]; then
-    if [[ ! -e "${WRITER_PAUSE_SENTINEL}" ]]; then
+    if ! writers_paused; then
       echo "[watchdog] service=${SERVICE_NAME} container=missing action=up"
       ${COMPOSE_CMD} up -d "${SERVICE_NAME}" || true
     fi
@@ -50,7 +52,7 @@ while true; do
       continue
     fi
 
-    if [[ ! -e "${WRITER_PAUSE_SENTINEL}" ]]; then
+    if ! writers_paused; then
       echo "[watchdog] service=${SERVICE_NAME} action=restart"
       ${COMPOSE_CMD} restart "${SERVICE_NAME}" || true
       restart_times+=("${now}")

@@ -3,6 +3,7 @@
 from django.conf import settings
 
 from .models import AgentAuditEvent, AgentInvocation, AgentSubscription
+from .native_invocations import APPROVAL_REQUIRED
 
 
 def delivery_payload(installation, grant, *, now, authorized=None):
@@ -26,11 +27,14 @@ def delivery_payload(installation, grant, *, now, authorized=None):
     identifiers = [str(row.pk) for row in rows]
     # The grant FK is indexed; never scan the global audit stream for an owner.
     audits = AgentAuditEvent.objects.filter(grant_id__in={row.grant_id for row in rows},
-        event_type__in=("native.invocation.sent_to_dot", "native.invocation.fetched"),
+        event_type__in=("native.invocation.sent_to_dot", "native.invocation.fetched", APPROVAL_REQUIRED),
         metadata__invocation_id__in=identifiers).order_by("created_at", "pk") if rows else []
-    evidence = {}
+    evidence, approvals = {}, {}
     for audit in audits:
         identifier = audit.metadata.get("invocation_id")
+        if audit.event_type == APPROVAL_REQUIRED:
+            approvals[identifier] = audit.created_at
+            continue
         state = "delivered" if audit.event_type == "native.invocation.fetched" else "sent_to_dot"
         previous = evidence.get(identifier)
         if previous is None or state == "delivered" or previous[0] != "delivered":
@@ -47,6 +51,10 @@ def delivery_payload(installation, grant, *, now, authorized=None):
             state, reason = "failed", "invocation_cancelled"
         elif row.expires_at <= now or row.status == "expired":
             state, updated, reason = "expired", row.expires_at, "invocation_expired"
+        elif (reply is None and str(row.pk) in approvals and grant is not None
+              and row.grant_id == grant.pk and row.generation == grant.generation
+              and installation.state == "active" and authorized is not False):
+            state, updated = "awaiting_approval", approvals[str(row.pk)]
         elif str(row.pk) in evidence:
             state, updated = evidence[str(row.pk)]
         recent.append({"source_event_id": row.source_event_id, "state": state,

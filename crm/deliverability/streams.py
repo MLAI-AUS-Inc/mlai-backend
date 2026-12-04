@@ -94,6 +94,7 @@ def monitored_sender(sender):
         return False
     return (protected_domain(domain)
             or domain in {item["domain"] for item in stream_definitions()}
+            or sender == getattr(settings, "STUDIO_SALES_FROM_EMAIL", "").strip().lower()
             or sender in getattr(settings, "CRM_RESEND_MONITORED_SENDERS", ()))
 
 

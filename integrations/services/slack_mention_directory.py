@@ -14,7 +14,9 @@ from integrations.models import (
 from integrations.services import slack_dm_mirror as mirror
 from integrations.services import slack_directory_authority as directory
 from integrations.services.slack_mentions import _search_directory, search_mentions
+from integrations.services.slack_roo import public_roo_points_alias, public_roo_target
 from integrations.services.slack_workspace_users import cache_key, cached_workspace_snapshot
+from roo.points_request_workflow import ROO_POINTS_CHANNEL_ID
 
 
 def search_workspace_mentions(user, *, channel_id, query="", cursor="", limit=50):
@@ -117,4 +119,12 @@ def search_workspace_mentions(user, *, channel_id, query="", cursor="", limit=50
             for entry in result["users"]:
                 entry["is_member"] = None
                 entry["native_only"] = False
+        if public and not member_room and str(channel_id) != str(ROO_POINTS_CHANNEL_ID):
+            alias = public_roo_points_alias(workspace)
+            target = public_roo_target()
+            if alias and target:
+                for entry in result["users"]:
+                    if entry["slack_user_id"] == target[1]:
+                        entry["is_bot"] = True
+                        entry["mention_alias_pubkey"] = alias
         return result

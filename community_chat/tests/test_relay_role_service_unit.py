@@ -43,3 +43,47 @@ class RelayRoleServiceUnitTests(SimpleTestCase):
             response = self.view(self.factory.get("/relay-roles/", HTTP_AUTHORIZATION="Bearer " + TOKEN), public_key="invalid")
         self.assertEqual(response.status_code, 400)
         role.assert_not_called()
+
+    def test_unknown_include_is_rejected_before_any_lookup(self):
+        with patch("community_chat.permission_views.device_chat_role") as role, patch(
+                "community_chat.volunteer.gates.relay_progress") as progress:
+            response = self.view(
+                self.factory.get("/relay-roles/", {"include": "bogus"}, HTTP_AUTHORIZATION="Bearer " + TOKEN),
+                public_key=KEY,
+            )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.data, {"error": "invalid_include"})
+        role.assert_not_called()
+        progress.assert_not_called()
+
+    def test_include_progress_adds_level_and_badges(self):
+        user = object()
+        with patch("community_chat.permission_views.device_chat_role", return_value="member"), patch(
+                "community_chat.permission_views.device_protection_role", return_value="member"), patch(
+                "community_chat.permission_views.verified_device_user", return_value=user) as device, patch(
+                "community_chat.volunteer.gates.relay_progress",
+                return_value={"level": 4, "badges": ["hello.deliver"]}) as progress:
+            response = self.view(
+                self.factory.get("/relay-roles/", {"include": "progress"}, HTTP_AUTHORIZATION="Bearer " + TOKEN),
+                public_key=KEY,
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            set(response.data), {"role", "public_key", "relay_url", "protection_role", "level", "badges"}
+        )
+        self.assertEqual(response.data["level"], 4)
+        self.assertEqual(response.data["badges"], ["hello.deliver"])
+        self.assertEqual(response["Cache-Control"], "no-store")
+        device.assert_called_once_with(KEY)
+        progress.assert_called_once_with(user)
+
+    def test_default_response_never_computes_progress(self):
+        with patch("community_chat.permission_views.device_chat_role", return_value="member"), patch(
+                "community_chat.permission_views.device_protection_role", return_value="member"), patch(
+                "community_chat.permission_views.verified_device_user") as device, patch(
+                "community_chat.volunteer.gates.relay_progress") as progress:
+            response = self.view(self.factory.get("/relay-roles/", HTTP_AUTHORIZATION="Bearer " + TOKEN), public_key=KEY)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(set(response.data), {"role", "public_key", "relay_url", "protection_role"})
+        device.assert_not_called()
+        progress.assert_not_called()

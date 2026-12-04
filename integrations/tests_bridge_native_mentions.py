@@ -6,7 +6,10 @@ from django.test import SimpleTestCase, override_settings
 from rest_framework.test import APIRequestFactory
 
 from integrations.api_views_bridge import BuzzCommunityBridgeEventView
-from integrations.services.community_bridge.native_mentions import native_mention_bindings, native_mention_tags, native_recipient_targets
+from integrations.services.community_bridge.native_mentions import (
+    native_mention_bindings, native_mention_tags, native_recipient_targets, route_public_roo_mention,
+)
+from integrations.services.slack_channel_mentions import render_slack_mentions
 from integrations.services.community_bridge.identity import community_account_for_key, community_account_for_key_at
 from types import SimpleNamespace
 
@@ -15,6 +18,69 @@ class NativeMentionTests(SimpleTestCase):
     tag = ["mlai-mention", "aa" * 32, "Member Name"]
     profile = "00000000-0000-4000-8000-000000000001"
     other_profile = "00000000-0000-4000-8000-000000000002"
+
+    @override_settings(
+        COMMUNITY_CHAT_RELAY_URL="wss://chat.mlai.au",
+        COMMUNITY_CHAT_ROO_SLACK_WORKSPACE_ID="TMLAI",
+        COMMUNITY_CHAT_ROO_SLACK_USER_ID="UROO",
+        COMMUNITY_CHAT_ROO_POINTS_PUBLIC_KEY="cc" * 32,
+    )
+    def test_signed_roo_points_selection_routes_once_in_public_mirror(self):
+        channel = SimpleNamespace(
+            slack_workspace_id="TMLAI", audience="community", slack_visibility="public",
+            slack_archived=False, slack_deleted=False, hold_reason="", mirror_decision="mirror",
+            destination_channel_id="11111111-1111-4111-8111-111111111111",
+        )
+        text = "@Roo give @Member Name 24 points to check out coworking"
+        alias = ["mlai-mention", "cc" * 32, "Roo"]
+        member = ["slack-mention", "UMEMBER", "Member Name"]
+        event = {"text": text, "metadata": {
+            "mlai_mention_tags": native_mention_tags(text, [alias, self.tag]),
+            "slack_mention_tags": [member],
+        }}
+        routed = route_public_roo_mention(channel, event, [alias])
+        self.assertEqual(routed["metadata"]["mlai_mention_tags"], [self.tag])
+        tags = routed["metadata"]["slack_mention_tags"]
+        self.assertEqual(tags, [["slack-mention", "UROO", "Roo"], member])
+        self.assertEqual(render_slack_mentions(text, tags), (
+            "<@UROO> give <@UMEMBER> 24 points to check out coworking", ["UMEMBER", "UROO"],
+        ))
+        self.assertIs(route_public_roo_mention(channel, routed, [alias]), routed)
+        for tags in ([], [["p", alias[1]]], [["mlai-mention", self.tag[1], "Roo"]]):
+            other_event = {"text": text, "metadata": {
+                "mlai_mention_tags": native_mention_tags(text, tags),
+                "slack_mention_tags": [member],
+            }}
+            self.assertIs(route_public_roo_mention(channel, other_event, tags), other_event)
+        from roo.points_request_workflow import ROO_POINTS_CHANNEL_ID
+
+        request = {**event, "text": "@Roo request 4 points for helping"}
+        channel.destination_channel_id = str(ROO_POINTS_CHANNEL_ID)
+        self.assertIs(route_public_roo_mention(channel, request, [alias, ["p", alias[1]]]), request)
+        self.assertEqual(route_public_roo_mention(channel, event, [alias])["metadata"], routed["metadata"])
+        channel.slack_visibility = "private"
+        self.assertIs(route_public_roo_mention(channel, event, [alias]), event)
+        channel.slack_visibility = "public"
+        channel.slack_workspace_id = "TOTHER"
+        self.assertIs(route_public_roo_mention(channel, event, [alias]), event)
+
+    def test_verified_slack_alias_of_a_separate_linked_wallet_is_one_recipient(self):
+        account = {"user_profile_id": self.profile, "display_name": "Member Name", "slack_user_id": ""}
+        with (
+            patch("integrations.services.community_bridge.identity.community_account_for_key", return_value=account),
+            patch("integrations.services.community_bridge.identity.verified_identity_for_buzz", return_value={
+                "identity_source": "mlai_account", "user_profile_id": self.profile,
+                "slack_user_id": "UMEMBER",
+            }),
+        ):
+            recipients = native_recipient_targets(
+                workspace_id="TMLAI", text="Give @Member Name 24 points", tags=[self.tag],
+                bindings=self.bindings([self.tag]), slack_mentions={"UMEMBER"},
+            )
+        self.assertEqual(recipients, [{
+            "kind": "mlai_profile", "profile_id": self.profile, "display_name": "Member Name",
+            "source_labels": ["Member Name"], "slack_user_id": "UMEMBER",
+        }])
 
     def bindings(self, tags, profiles=None):
         return [{"public_key": tag[1], "profile_id": profile} for tag, profile in

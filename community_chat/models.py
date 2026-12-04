@@ -4,6 +4,13 @@ from django.conf import settings
 from django.db import models
 from django.db.models import Q
 
+from .arcade_models import (  # noqa: F401 -- Django model discovery
+    ArcadeAccount,
+    ArcadeBusiness,
+    ArcadeParticipant,
+    ArcadeVerification,
+    ArcadeWorkspace,
+)
 from .roo_avatar.models import CommunityRooAvatar  # noqa: F401 -- Django model discovery
 
 from .onboarding_models import (  # noqa: F401 -- Django model discovery
@@ -12,7 +19,10 @@ from .onboarding_models import (  # noqa: F401 -- Django model discovery
     CommunityMemberReviewRule,
 )
 
+from .volunteer.badges.public_room_scope import BadgePublicRoomScope  # noqa: F401 -- model discovery
 from .volunteer.models import (  # noqa: F401 -- Django model discovery
+    BadgeDigestRun,
+    BadgeRuleState,
     ChatIntroWelcome,
     VolunteerAttendance,
     VolunteerMemberState,
@@ -23,6 +33,14 @@ from .volunteer.models import (  # noqa: F401 -- Django model discovery
     VolunteerRecognition,
     VolunteerSourceReceipt,
 )
+
+
+if getattr(settings, "COMMUNITY_CHAT_TRAINING_ENABLED", False):
+    from .volunteer.training.models import (  # noqa: F401 -- Django model discovery
+        VolunteerAvailability, VolunteerTrainingRestriction,
+        EventVolunteerBriefing, EventVolunteerBriefingAccess,
+    )
+
 
 
 class AccountDeletionRequest(models.Model):

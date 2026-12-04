@@ -16,7 +16,7 @@ from crm import blasts, contact_import
 from crm.models import Blast, BlastDelivery, Contact, CrmAuditEvent, Segment
 from roo.models import PointsAdmin
 
-from .api_fixtures import PREFIX, CrmApiMixin, crm_enabled, make_contact
+from .api_fixtures import PREFIX, CrmApiMixin, crm_enabled, crm_view_routes, make_contact
 
 ADMIN_ACCESS = "/api/v1/community-chat/admin/access/"
 METHODS = ("get", "post", "put", "patch", "delete")
@@ -26,11 +26,12 @@ OPEN_VIEWS = {views.AccessView, AdminAccessView}
 def crm_routes():
     """(path, view) for every CRM route, with each URL parameter filled by a fresh UUID."""
 
-    for pattern in crm_urls.urlpatterns:
-        path = re.sub(r"<uuid:\w+>", lambda _match: str(uuid.uuid4()), str(pattern.pattern)).replace("<slug:key>", "news")
+    for pattern, view in crm_view_routes(crm_urls.urlpatterns):
+        assert view is not None, f"CRM route {pattern} must use a class-based view"
+        path = re.sub(r"<uuid:\w+>", lambda _match: str(uuid.uuid4()), pattern).replace("<slug:key>", "news")
         unfilled = re.search(r"<[^>]+>", path)
-        assert unfilled is None, f"fill the {unfilled.group()} parameter in {pattern.pattern}"
-        yield path, pattern.callback.view_class
+        assert unfilled is None, f"fill the {unfilled.group()} parameter in {pattern}"
+        yield path, view
 
 
 @crm_enabled
@@ -137,10 +138,12 @@ class RouteAuditDatabaseTests(CrmApiMixin, TestCase):
     """Every method of every CRM route refuses a signed-in member, flag on or off."""
 
     def test_members_get_403_from_every_route_and_method(self):
+        routes = list(crm_routes())
+        self.assertIn("studio/deals/", {path for path, _ in routes})
         checked = 0
         for enabled in (True, False):
-            with override_settings(COMMUNITY_CHAT_CRM_ENABLED=enabled):
-                for path, view in crm_routes():
+            with override_settings(COMMUNITY_CHAT_CRM_ENABLED=enabled, STUDIO_SALES_ENABLED=enabled):
+                for path, view in routes:
                     if view in OPEN_VIEWS:
                         continue
                     for method in METHODS:

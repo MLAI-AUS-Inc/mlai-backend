@@ -302,13 +302,13 @@ def configure_storage_cors(origins=None):
         {
             "origin": allowed_origins,
             "method": ["PUT", "OPTIONS"],
-            "responseHeader": ["Content-Type", "x-goog-resumable"],
+            "responseHeader": ["Content-Type", "x-goog-resumable", "x-goog-if-generation-match", "x-goog-content-length-range"],
             "maxAgeSeconds": 3600,
         },
         {
             "origin": allowed_origins,
             "method": ["GET", "HEAD", "OPTIONS"],
-            "responseHeader": ["Content-Type"],
+            "responseHeader": ["Content-Type", "Range", "Accept-Ranges", "Content-Range", "Content-Length"],
             "maxAgeSeconds": 3600,
         },
     ]

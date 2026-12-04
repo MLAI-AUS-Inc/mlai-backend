@@ -1,5 +1,6 @@
 """Consent, tenant isolation and retention guarantees for website integrations."""
 
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from datetime import timedelta
 import hashlib
@@ -946,6 +947,64 @@ class WebsiteConcurrentDisconnectTests(WebsiteDatabaseFixture, TransactionTestCa
                 OrganizationContentConfig.objects.filter(pk=self.config.pk).update(scan_summary='late write')
         self.config.refresh_from_db()
         self.assertEqual(self.config.scan_summary, 'before disconnect')
+
+
+@override_settings(CONTENT_FACTORY_URL="https://worker.example.test")
+class WebsiteConcurrentRedriveTests(WebsiteDatabaseFixture, TransactionTestCase):
+    def test_two_sweeps_reserve_once_and_adopt_lost_worker_acknowledgement(self):
+        if connection.vendor != "postgresql":
+            self.skipTest("Real row locks require PostgreSQL")
+        from . import reconciliation
+
+        now = timezone.now()
+        op = WebsiteConnectionOperation.objects.create(connection=self.website, generation=self.website.generation,
+            action="workflow", state="blocked", idempotency_key="fixed-redrive-fixture",
+            payload={"run_id": "fixed-redrive-fixture", "attempt": 1, "deletion_epoch": 0})
+        run = ContentFactoryRun.objects.create(organization=self.org, domain=self.org.domain,
+            github_repo=self.website.github_repo, run_id=op.payload["run_id"], workflow="article_system_setup",
+            status="blocked", run_request={**self.binding, "operation_id": str(op.pk), "operation_attempt": 1,
+                "deletion_epoch": 0, "roo_points_cost": 0, "roo_points_authorized": True},
+            result={"error_code": "website_configuration_changed", "generation": 0, "state_version": 2})
+        ContentFactoryRun.objects.filter(pk=run.pk).update(updated_at=now - timedelta(minutes=20))
+        both_selected = threading.Barrier(2)
+        accepted = threading.Event()
+
+        def worker_status(url, **_):
+            if url.endswith("/health"):
+                both_selected.wait(8)
+                body = {"runtime": {"version": "2.1.0"}}
+            else:
+                queued = accepted.is_set()
+                body = {"run_id": run.run_id, "workflow": run.workflow, "status": "queued" if queued else "blocked",
+                    "resume_available": not queued, "generation": 1 if queued else 0, "state_version": 3 if queued else 2}
+            return MagicMock(status_code=200, json=lambda: body)
+
+        def submit(*_args, **_kwargs):
+            accepted.set()
+            raise reconciliation.requests.Timeout()
+
+        def sweep():
+            try:
+                return reconciliation._redrive_fixed_runs(limit=5, now=now)
+            finally:
+                connections.close_all()
+
+        with patch.object(reconciliation.requests, "get", side_effect=worker_status), \
+                patch.object(reconciliation.requests, "post", side_effect=submit) as post, \
+                ThreadPoolExecutor(max_workers=2) as pool:
+            jobs = [pool.submit(sweep) for _ in range(2)]
+            self.assertEqual([job.result(timeout=12) for job in jobs], [0, 0])
+
+        post.assert_called_once()
+        run.refresh_from_db()
+        op.refresh_from_db()
+        self.assertEqual(run.status, "queued")
+        self.assertEqual(run.run_request["operation_attempt"], 2)
+        self.assertEqual(op.payload["attempt"], 2)
+        self.assertFalse(op.payload["resume_pending"])
+        self.assertTrue(run.result["sweep_redrive_attempted"])
+        self.assertEqual(run.run_request["roo_points_cost"], 0)
+        self.assertTrue(run.run_request["roo_points_authorized"])
 
 
 @override_settings(ROO_API_KEY='synthetic-test-key', INTERNAL_API_KEY='synthetic-test-key')

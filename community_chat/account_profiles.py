@@ -5,11 +5,32 @@ from datetime import timedelta
 
 from django.contrib.auth import get_user_model
 from django.db import transaction
+from django.db.models import Exists, OuterRef, Q
 from django.utils import timezone
 from rest_framework.exceptions import AuthenticationFailed, ValidationError
 
-from .models import CommunityChatAccountSession
+from .models import AccountDeletionRequest, CommunityChatAccountSession, CommunityChatDevice, DeviceBindingStatus
 from .serializers import profile_version_for_user
+
+
+def public_profile_devices():
+    """Verified profile identities that are still visible after account or Chat deletion."""
+    deletion = AccountDeletionRequest.objects.filter(user_id=OuterRef("user_id")).filter(
+        ~Q(status=AccountDeletionRequest.Status.COMPLETED)
+        | Q(completed_at__gte=OuterRef("verified_at")),
+    )
+    return CommunityChatDevice.objects.filter(
+        status__in=(DeviceBindingStatus.VERIFIED, DeviceBindingStatus.REVOKED),
+        verified_at__isnull=False,
+        user__is_active=True,
+    ).filter(~Exists(deletion))
+
+
+def auto_plus_enabled():
+    """Whether Auto+ badge capture is on (``COMMUNITY_CHAT_BADGES_AUTO_PLUS_ENABLED``, default off)."""
+    from django.conf import settings
+
+    return bool(getattr(settings, "COMMUNITY_CHAT_BADGES_AUTO_PLUS_ENABLED", False))
 
 
 class ProfileVersionConflict(ValueError):
@@ -60,6 +81,11 @@ def update_account_profile(*, authenticated_session, values):
         for field in ("about", "avatar_url"):
             if field in values:
                 changes[field] = values[field]
+        photo_chosen = (
+            "avatar_url" in values
+            and auto_plus_enabled()
+            and (values["avatar_url"] or None) != (user.avatar_url or None)
+        )
 
         previous_timestamp = user.updated_at or user.date_joined
         changes["updated_at"] = (
@@ -73,6 +99,14 @@ def update_account_profile(*, authenticated_session, values):
         # Updating explicit fields also keeps the version monotonic when the
         # wall clock moves backwards. Model.save(auto_now) would replace it.
         user_model.objects.filter(pk=user.pk).update(**changes)
+        if photo_chosen:
+            # The member chose this photo themself (Slack copies never pass here).
+            from .volunteer.models import MemberPhotoChoice
+
+            if values["avatar_url"]:
+                MemberPhotoChoice.objects.update_or_create(user=user, defaults={"chosen_at": now})
+            else:
+                MemberPhotoChoice.objects.filter(user=user).delete()
         for field, value in changes.items():
             setattr(user, field, value)
         return user

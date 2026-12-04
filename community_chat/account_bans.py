@@ -90,6 +90,8 @@ def ban_account(*, actor, user_id, reason=""):
         PasswordResetChallenge.objects.filter(
             user=user, consumed_at__isnull=True
         ).update(consumed_at=now)
+        from crm.community_optins import schedule_community_optin_sync
+        schedule_community_optin_sync(user.pk)
         for grant in (
             SlackDmMirrorGrant.objects.select_for_update()
             .filter(user=user, status="active")
@@ -131,7 +133,7 @@ def finish_ban_revocations(ban_id):
 
 
 def process_account_ban_revocations(limit=20):
-    """Bounded maintenance turn run by the existing bridge worker."""
+    """Bounded maintenance shared by the bridge and dedicated account worker."""
     ids = list(
         AccountBan.objects.filter(
             revoked_at__isnull=True,
@@ -142,6 +144,7 @@ def process_account_ban_revocations(limit=20):
     )
     for ban_id in ids:
         finish_ban_revocations(ban_id)
+    return {"attempted": len(ids)}
 
 
 def lift_account_ban(*, actor, ban_id):

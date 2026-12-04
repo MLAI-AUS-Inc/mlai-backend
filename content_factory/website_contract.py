@@ -60,6 +60,16 @@ class WebsiteAuthorityError(ValueError):
         return result
 
 
+class SetupSourceScanRequired(WebsiteAuthorityError):
+    """A new enrolled setup has no complete scan of its observed branch head."""
+
+    def __init__(self):
+        super().__init__("scan_required", "Scan the current website repository before preparing its articles page.")
+
+    def as_dict(self):
+        return {**super().as_dict(), "next_action": "scan"}
+
+
 # These are local command refusals, not producer failure classifications.
 RUN_COMMAND_CONFLICT_CODES = frozenset({
     "run_execution_closed", "run_stop_requested", "run_execution_owned",

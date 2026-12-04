@@ -281,16 +281,25 @@ def _setup_proof_projection(run, website, envelope):
                     nested[key] = deepcopy(old_setup[key])
             projection["result"]["article_system_setup"] = nested
         return projection, True
-    from .website_connections import _verified_setup_run_base
+    from .website_connections import _verified_setup_run_base, contract_for
+    from .website_model_led_setup import ladder_for, reviewed_base
+    from . import website_setup_preview as setup_visual
     candidate = copy(run)
     candidate.status, candidate.approval_state = projection["status"], projection["approval_state"]
     if candidate.approval_state in {"approved", "denied"}:
         candidate.approval_state = run.approval_state
     candidate.result = result
-    head = result.get("branch_commit_sha") or result.get("preview_commit_sha") or ""
-    if (envelope["workflow"] == "article_system_setup"
-            and _verified_setup_run_base(candidate, head, website, automatic_approval=True)):
-        return projection, True
+    head = result.get("branch_commit_sha") or result.get("preview_commit_sha") or ladder_for(result).get("head_sha") or ""
+    if envelope["workflow"] == "article_system_setup":
+        if _verified_setup_run_base(candidate, head, website, automatic_approval=True):
+            return projection, True
+        visual = setup_visual.retained(result)
+        if website is not None and visual and visual["kind"] == "exact":
+            scope = contract_for(website)
+            if (visual["run_id"] == candidate.run_id and visual["candidate_sha"] == head
+                    and all(visual[key] == scope[key] for key in setup_visual.SCOPED_FIELDS if key != "run_id")
+                    and reviewed_base(candidate, head, website, review_pending=True) == visual["source_sha"]):
+                return projection, True
     from .run_observations import _observations
     safe = _observations(result)
     if isinstance(result.get("article_system_setup"), dict):
@@ -350,7 +359,12 @@ def _project_state(run, operation, envelope, *, website, proof_connection=None):
     incoming = projection["result"]
     incoming.update(generation=projection["generation"], state_version=projection["state_version"],
                     failure=projection["failure"], failure_occurrence_id=projection["failure_occurrence_id"])
-    run.result = _merge_django_owned_run_result(run.result, incoming)
+    merged = _merge_django_owned_run_result(run.result, incoming)
+    if envelope["workflow"] == "article_system_setup":
+        from .website_setup_preview import merge_preview
+        source = envelope["body"]["state_projection"]["result"]
+        merged = merge_preview(run.result, merged, observation=incoming, incoming=source)
+    run.result = merged
     failure = projection["failure"]
     run.error = failure.get("user_message", "") if failure else ""
     run.last_event_emitted_at = parse_datetime(envelope["emitted_at"])

@@ -99,7 +99,11 @@ def send(payload: dict[str, Any], *, idempotency_key: str) -> str:
     Raises ``SystemEmailRetryable`` for 408, 429, 5xx, timeouts and concurrent
     idempotent requests, and ``SystemEmailRejected`` for everything else.
     """
-    key = api_key()
+    return send_with_api_key(payload, idempotency_key=idempotency_key, key=api_key())
+
+
+def send_with_api_key(payload: dict[str, Any], *, idempotency_key: str, key: str) -> str:
+    """Use the caller's explicitly scoped Resend credential and stable key."""
     if not key or not payload.get("from"):
         raise SystemEmailRejected("system_email_unconfigured")
     if not idempotency_key or len(idempotency_key) > 256:

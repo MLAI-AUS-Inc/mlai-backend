@@ -90,6 +90,8 @@ def claim(context, user, header, data, prepare):
     ``prepare`` performs only the existing local profile/catalogue writes. The
     short database lock ends before the charged dispatch and provider transport.
     """
+    from content_factory.service_capabilities import require_writable
+    require_writable()
     from founder_tools import startup_team
     from .content_first_article import FirstArticleRefusal, require_owner
     digest, body_hash = identity(header, data)

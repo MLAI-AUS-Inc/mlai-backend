@@ -31,6 +31,16 @@ class ArticleReviewTests(SimpleTestCase):
         self.run.result = {'component_feedback_latest_batch': {'status': 'running'}}
         self.assertEqual(check_approval_comments(self.run, {}).status_code, 409)
 
+    @patch('content_factory.article_review_views.views.VibeMarketingComponentComment')
+    def test_terminal_child_keeps_setup_approval_fenced_until_both_services_recover(self, model):
+        model.objects.filter.return_value.order_by.return_value = []
+        self.run.workflow = 'article_system_setup'
+        batch = {'status': 'failed', 'sourceRunId': self.run.run_id, 'revisionRunId': 'failed-child'}
+        self.run.result = {'component_feedback_latest_batch': batch}
+        self.assertEqual(check_approval_comments(self.run, {}).status_code, 409)
+        batch['revisionRunId'] = None
+        self.assertIsNone(check_approval_comments(self.run, {}))
+
     @patch('content_factory.article_review_views.remote_review')
     def test_failed_ownership_never_calls_remote(self, remote):
         view = VibeMarketingArticleReviewView()
@@ -253,6 +263,26 @@ class FeedbackOutcomeTests(SimpleTestCase):
         values = dict(id='one', component_id='paragraph', component_type='text', component_label='Paragraph', source_section_id='', selector='', anchor={}, context={}, body='Change it', status='submitted', batch_id='batch', created_at=None, updated_at=None, actor=None)
         values.update(overrides)
         return SimpleNamespace(**values)
+
+    @patch('content_factory.article_review_feedback.views.VibeMarketingComponentComment')
+    @patch('content_factory.article_review_feedback.views.ContentFactoryRun')
+    def test_setup_editor_child_projects_only_same_startup_feedback(self, runs, comments):
+        from .article_review_feedback import inherited_feedback
+
+        run = SimpleNamespace(run_id="child", workflow="article_system_setup",
+            status="awaiting_approval", organization_id=7, domain="company.test",
+            run_request={"source_run_id": "source", "setup_review_candidate_v1": {"candidate_sha": "a" * 40}},
+            result={"component_feedback_latest_batch": {"id": "batch", "sourceRunId": "source",
+                "revisionRunId": "child", "status": "completed",
+                "outcomes": [{"commentId": "one", "status": "unaddressed", "summary": "Keep for review"}]}})
+        runs.objects.filter.return_value.first.return_value = SimpleNamespace(organization_id=7)
+        comments.objects.filter.return_value.order_by.return_value = [self.source_comment()]
+        carried = inherited_feedback(run, [])
+        self.assertEqual(carried[0][1]["status"], "draft")
+        self.assertEqual(carried[0][1]["outcome"], "Keep for review")
+        self.assertEqual(inherited_feedback(run, [self.source_comment(context={"sourceCommentId": "one"})]), [])
+        runs.objects.filter.return_value.first.return_value = SimpleNamespace(organization_id=8)
+        self.assertEqual(inherited_feedback(run, []), [])
 
     @patch('content_factory.article_review_feedback.views.VibeMarketingComponentComment')
     @patch('content_factory.article_review_feedback.views.ContentFactoryRun')

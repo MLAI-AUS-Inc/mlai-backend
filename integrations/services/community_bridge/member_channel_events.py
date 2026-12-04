@@ -283,12 +283,14 @@ def dispatch_authenticated_slack_callback(payload, *, app_id, received_at, inbox
     """The only callback authority context, outside all provider JSON fields."""
     from . import community_source, observability
     from integrations.services.message_sync.member_callback_authority import callback_user_fence
+    from community_chat.volunteer.badges.slack_public_sync import intake as record_badge_event
     from integrations.services.message_sync.read_activity import record_public_event
     from integrations.services.message_sync.read_priority import invalidate_event
 
     with transaction.atomic():
         with community_source.authenticated_callback(payload, app_id=app_id, received_at=received_at,
                 inbox_id=inbox_id, source_event_id=source_event_id):
+            record_badge_event(payload, observed=received_at)
             with callback_user_fence(payload):
                 with access.community_reader_policy(payload):
                     community_source.wake_source_revalidation(payload)
