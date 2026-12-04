@@ -229,6 +229,17 @@ class ContractFixtureTests(JourneyFixture, TestCase):
         self.assertEqual((body["holdingReason"], body["headline"], body["body"], body["pollAfterMs"]),
                          ("website_update", "Publishing…", "Waiting for your website to update.", 15000))
 
+    def test_files_only_setup_run_preserves_its_existing_journey(self):
+        from .website_content_files import STATE, TIER
+        run = self.setup_run("running", result={"pr_url": "https://github.com/example/site/pull/12"})
+        previous = self.journey(run_id=run.run_id)
+        run.result["setup_ladder"] = {"outcome": STATE, "tier": TIER, "counts_as_published": False}
+        run.save(update_fields=["result"])
+        body = self.journey(run_id=run.run_id)
+        for key in ("stage", "state", "action", "next"):
+            self.assertEqual(body[key], previous[key])
+        self.assertNotEqual((body["next"] or {}).get("kind"), "view_draft")
+
     def test_files_only_delivery_stays_a_handoff_until_the_same_run_is_live(self):
         from .website_content_files import STATE
         run = make_run(self.org, status="completed", step="deliver", approval_state="approved",

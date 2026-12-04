@@ -1276,8 +1276,9 @@ def _live_article(organization, run=None):
 
 
 def _files_only_delivery(organization, run):
+    from .run_state import ARTICLE_WORKFLOWS
     from .website_content_files import run_delivered_as_content_files
-    if run is None or not run_delivered_as_content_files(run):
+    if run is None or run.workflow not in ARTICLE_WORKFLOWS or not run_delivered_as_content_files(run):
         return None
     result = _result(run)
     receipt = _mapping(result.get("content_files_delivery"))
