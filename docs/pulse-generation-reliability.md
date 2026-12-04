@@ -182,6 +182,18 @@ If they exceed that budget, the run records the deferral and continues to
 drafting. The standalone reconciliation workflow remains available. This
 budget applies only to the accounting suggestions.
 
+### Compact worker run reads
+
+Valley workers use the existing service key to request
+`GET /api/content-factory/runs/<run_id>/?view=pulse-worker-v1`.
+For Pulse runs, PostgreSQL omits the four top-level result keys
+`source_evidence`, `update_candidates`, `_cancel_backups`, and legacy result
+`startup_memory` before transferring the row to Django. The response preserves
+the full run request, including legacy `run_request.startup_memory`, and the
+control, attempt, step and recovery fields. The server still stores the full
+result. Other workflows and callers using the default view receive the full
+representation.
+
 ### Paged factual review
 
 Workers negotiating `review_evidence_pages_protocol: 1` request
@@ -193,6 +205,15 @@ from `/api/v1/integrations/startup-updates/runs/{run_id}/evidence-pages`.
 Each page carries at most 24 KiB of UTF-8 bytes before base64 encoding.
 Requests carry the execution token, revision ID and revision hash. A cursor
 also binds the section and pinned snapshot identity.
+
+Choose one section per stream: `events`, `metrics`, `source_evidence`,
+`manual_documents`, or `metadata`. Carry the returned `nextCursor` unchanged
+until it is null. Each page carries up to 16 entries. Decode each base64
+fragment, join the bytes for its ordinal at the supplied offsets, then decode
+UTF-8 and parse the JSON pair `[key, value]`. Arrays use their original
+zero-based indices. Object keys follow deterministic order. Manual documents
+come from `manual_sources.documents`, with remaining manual-source fields in
+`metadata`.
 
 The worker verifies the canonical hash from temporary files before evaluating
 claims. It replays all record paths for each claim group and stores validated
