@@ -8,9 +8,12 @@ from django.contrib import admin, messages
 
 from .models import (
     GenericHackathonAnnouncement,
+    GenericHackathonJudge,
+    GenericHackathonJudgingCriterion,
     GenericHackathonParticipant,
     GenericHackathonPitchRoom,
     GenericHackathonResource,
+    GenericHackathonScore,
     GenericHackathonSubmission,
     GenericHackathonTeam,
     WattTheHackSettings,
@@ -175,6 +178,31 @@ class GenericHackathonParticipantAdmin(admin.ModelAdmin):
     list_filter = ('hackathon', 'location')
     search_fields = ('user__email', 'user__first_name', 'user__last_name')
     raw_id_fields = ('user',)
+
+
+@admin.register(GenericHackathonJudgingCriterion)
+class GenericHackathonJudgingCriterionAdmin(admin.ModelAdmin):
+    list_display = ('label', 'hackathon', 'points', 'order')
+    list_editable = ('points', 'order')
+    list_filter = ('hackathon',)
+
+
+@admin.register(GenericHackathonJudge)
+class GenericHackathonJudgeAdmin(admin.ModelAdmin):
+    list_display = ('__str__', 'hackathon', 'user', 'active', 'link_created_at', 'created_at')
+    list_filter = ('hackathon', 'active')
+    search_fields = ('name', 'user__email', 'user__first_name', 'user__last_name')
+    raw_id_fields = ('user',)
+    filter_horizontal = ('rooms',)
+    readonly_fields = ('link_created_at',)
+
+
+@admin.register(GenericHackathonScore)
+class GenericHackathonScoreAdmin(admin.ModelAdmin):
+    list_display = ('team', 'judge', 'recused', 'updated_at')
+    list_filter = ('team__hackathon',)
+    search_fields = ('team__team_name', 'judge__name', 'judge__user__email')
+    raw_id_fields = ('team', 'judge')
 
 
 @admin.register(GenericHackathonSubmission)

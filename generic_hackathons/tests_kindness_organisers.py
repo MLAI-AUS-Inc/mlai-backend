@@ -69,9 +69,9 @@ class KindnessOrganiserTests(TestCase):
 
     def test_location_starts_empty_and_can_be_set_and_changed(self):
         self.client.force_authenticate(self.member)
-        self.assertEqual(self.client.get(f"{BASE}/me/").data, {"location": None})
-        self.assertEqual(self.client.put(f"{BASE}/me/", {"location": "Sydney"}, format="json").data, {"location": "sydney"})
-        self.assertEqual(self.client.put(f"{BASE}/me/", {"location": "virtual"}, format="json").data, {"location": "virtual"})
+        self.assertEqual(self.client.get(f"{BASE}/me/").data, {"location": None, "is_judge": False})
+        self.assertEqual(self.client.put(f"{BASE}/me/", {"location": "Sydney"}, format="json").data, {"location": "sydney", "is_judge": False})
+        self.assertEqual(self.client.put(f"{BASE}/me/", {"location": "virtual"}, format="json").data, {"location": "virtual", "is_judge": False})
         self.assertEqual(GenericHackathonParticipant.objects.get(user=self.member).location, "virtual")
 
     def test_location_must_be_one_of_the_three(self):
