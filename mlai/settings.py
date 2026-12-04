@@ -2728,6 +2728,17 @@ AGENT_RUNTIME_DOT_LINK_INSTALLATIONS = frozenset(filter(None, (
 AGENT_RUNTIME_DOT_LINK_BROKER_URL = os.getenv("AGENT_RUNTIME_DOT_LINK_BROKER_URL", "")
 AGENT_RUNTIME_DOT_LINK_SERVICE_KEY = os.getenv("AGENT_RUNTIME_DOT_LINK_SERVICE_KEY", "")
 AGENT_RUNTIME_DOT_MATRIX_CA_FILE = os.getenv("AGENT_RUNTIME_DOT_MATRIX_CA_FILE", "")
+# One-click provider sign-in through the private agent bridge host (ops/agent_bridges/).
+# Off by default; when on, only the listed MLAI user ids can connect.
+AGENT_RUNTIME_BRIDGE_SIGNIN_ENABLED = _env_is_true("AGENT_RUNTIME_BRIDGE_SIGNIN_ENABLED", False)
+AGENT_RUNTIME_BRIDGE_SIGNIN_USERS = frozenset(filter(None, (
+    item.strip() for item in os.getenv("AGENT_RUNTIME_BRIDGE_SIGNIN_USERS", "").split(",")
+)))
+AGENT_RUNTIME_BRIDGE_PROVISION_URL = os.getenv("AGENT_RUNTIME_BRIDGE_PROVISION_URL", "")
+AGENT_RUNTIME_BRIDGE_PROVISION_SECRET = os.getenv("AGENT_RUNTIME_BRIDGE_PROVISION_SECRET", "")
+AGENT_RUNTIME_BRIDGE_MATRIX_TOKEN = os.getenv("AGENT_RUNTIME_BRIDGE_MATRIX_TOKEN", "")
+AGENT_RUNTIME_BRIDGE_MATRIX_SERVER = os.getenv("AGENT_RUNTIME_BRIDGE_MATRIX_SERVER", "")
+AGENT_RUNTIME_BRIDGE_GHOST_PREFIX = os.getenv("AGENT_RUNTIME_BRIDGE_GHOST_PREFIX", "@chatgpt-dots_")
 
 # Future Maek rollout controls: defaults preserve the current pilot.
 def _native_bounded_int(name, default, low, high):

@@ -119,7 +119,10 @@ class RevokeGrantView(OwnerView):
 
 class RevokeInstallationView(OwnerView):
     def post(self, request, installation_id):
-        get_object_or_404(AgentInstallation, pk=installation_id, owner=request.user)
+        installation = get_object_or_404(AgentInstallation, pk=installation_id, owner=request.user)
+        from . import bridge_signin
+        # Drop a one-click provider session first; the scheduler retries if the bridge is down.
+        bridge_signin.release(installation, reason="revoked")
         runtime.revoke_installation(installation_id, owner=request.user)
         return Response({"agent_id": str(installation_id), "is_active": False})
 

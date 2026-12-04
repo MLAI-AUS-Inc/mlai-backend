@@ -787,13 +787,22 @@ def installation_payload(installation, *, now=None):
         status = "lapsed"
     if renewal["renewable"]:
         diagnostics["delivery"]["needs"] = diagnostics["delivery"].get("needs") or "renew"
-    native_fields = ({"native_dm_channel_id": matrix_binding.channel} if matrix_binding
-                     else dot_link.link_fields(installation, grant, now=now))
+    from . import bridge_signin
+    bridge_fields = bridge_signin.payload_fields(installation)
+    if bridge_fields is not None:
+        # One-click sign-in for this owner. An older operator room stays usable until they connect.
+        native_fields = {**({"native_dm_channel_id": matrix_binding.channel} if matrix_binding else {}),
+                         **bridge_fields}
+    else:
+        native_fields = ({"native_dm_channel_id": matrix_binding.channel} if matrix_binding
+                         else dot_link.link_fields(installation, grant, now=now))
     setup = ({"setup_url": None, "instructions": ""} if native_fields else
              {"setup_url": setup_url(), "instructions": SETUP_INSTRUCTIONS, "setup_prompt": setup_prompt(),
               "wake_prompt": WAKE_PROMPT, "schedule_prompt": SCHEDULE_PROMPT})
     if matrix_binding and installation.state == "active":
         status = "ready"
+    if bridge_fields and bridge_fields["native_link_state"] == "reconnect_required" and installation.state == "active":
+        status = "reconnect_required"
     return {"installation_id": str(installation.pk), "app_id": installation.app_id, "name": installation.name,
         "consent_version": original.consent_version if original else None,
         "renewable": renewal["renewable"], "renew_by": renewal["renew_by"],
