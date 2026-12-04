@@ -731,6 +731,7 @@ jobs:
           crm.tests.test_arcade_prize_database \
           community_chat.tests.test_volunteer_one_record \
           community_chat.tests.test_volunteer_presentation \
+          community_chat.tests.test_profile_milestones \
           community_chat.tests.test_badge_grants \
           community_chat.tests.test_badge_readers \
           community_chat.tests.test_badge_reveal \
