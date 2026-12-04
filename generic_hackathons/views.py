@@ -992,7 +992,7 @@ class GenericHackathonStaffPitchScheduleView(APIView):
     permission_classes = [permissions.IsAdminUser]
 
     def post(self, request, slug):
-        from .pitches import build_schedule
+        from .pitches import build_preferred_schedule, build_schedule
 
         hackathon = _get_hackathon(slug)
         start_at = parse_datetime(str(request.data.get('start_at') or ''))
@@ -1008,6 +1008,7 @@ class GenericHackathonStaffPitchScheduleView(APIView):
         if not 1 <= minutes <= 60:
             return Response({'error': 'Minutes per team must be 1 to 60.'}, status=status.HTTP_400_BAD_REQUEST)
         any_room = request.data.get('any_room') is True
+        prefer_location = request.data.get('prefer_location') is True
         rooms = list(GenericHackathonPitchRoom.objects.filter(hackathon=hackathon))
         if not rooms:
             return Response({'error': 'Add at least one room first.'}, status=status.HTTP_400_BAD_REQUEST)
@@ -1026,7 +1027,14 @@ class GenericHackathonStaffPitchScheduleView(APIView):
             teams = list(GenericHackathonTeam.objects.select_for_update().filter(id__in=list(team_ids)))
             locations = _team_locations(hackathon, teams)
             try:
-                if any_room:
+                if prefer_location:
+                    # Best effort: same-city rooms first, rooms kept even.
+                    schedule = build_preferred_schedule(
+                        teams, rooms, start_at, minutes,
+                        location_of_team=lambda team: locations[team.id],
+                        location_of_room=lambda room: room.location,
+                    )
+                elif any_room:
                     # Rooms open to everyone: deal every team across every room.
                     schedule = build_schedule(teams, rooms, start_at, minutes)
                 else:

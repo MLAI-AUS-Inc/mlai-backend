@@ -18,6 +18,41 @@ def team_location(member_locations):
     return ranked[0][0]
 
 
+def build_preferred_schedule(teams, rooms, start_at, minutes, location_of_team, location_of_room, rng=None):
+    """Best effort: each team pitches in a room for its own location, rooms stay even.
+
+    No room takes more than ceil(teams / rooms) teams. A team whose location
+    has no room, or whose location's rooms are full, goes to the least-busy
+    room overall. Returns (team, room, pitch_at, order) like build_schedule.
+    """
+    if not rooms:
+        raise ValueError("Add at least one room first.")
+    shuffled = list(teams)
+    (rng or secrets.SystemRandom()).shuffle(shuffled)
+    cap = -(-len(shuffled) // len(rooms)) if shuffled else 0
+    load = {id(room): 0 for room in rooms}
+    position = {id(room): index for index, room in enumerate(rooms)}
+    slot_length = datetime.timedelta(minutes=minutes)
+    schedule = []
+
+    def place(team, room):
+        slot = load[id(room)]
+        load[id(room)] += 1
+        schedule.append((team, room, start_at + slot * slot_length, slot + 1))
+
+    overflow = []
+    for team in shuffled:
+        location = location_of_team(team)
+        own = [room for room in rooms if location_of_room(room) == location and load[id(room)] < cap]
+        if own:
+            place(team, min(own, key=lambda r: (load[id(r)], position[id(r)])))
+        else:
+            overflow.append(team)
+    for team in overflow:
+        place(team, min(rooms, key=lambda r: (load[id(r)], position[id(r)])))
+    return schedule
+
+
 def build_schedule(teams, rooms, start_at, minutes, rng=None, location_of_team=None, location_of_room=None):
     """Shuffle teams and deal each into the least-busy room for its location.
 
