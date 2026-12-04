@@ -11,10 +11,10 @@ _MLAI_ROO_SLACK = ("T05N9C1QSJC", "U090FV0GTT4")
 _MLAI_ROO_POINTS_PUBLIC_KEY = "63fe6522b0a34e8099f86b34758f8622fce0f126830f902582c2aa17202bce9f"
 
 
-def public_roo_endpoint(path):
+def public_roo_endpoint(path, key):
     """Return the configured internal Public Roo endpoint and service credential."""
     base = str(getattr(settings, "ROO_SERVICE_URL", "") or "").rstrip("/")
-    key = str(getattr(settings, "ROO_INTERNAL_MENTION_API_KEY", "") or "").strip()
+    key = str(key or "").strip()
     parsed = urlparse(base)
     if (not key or parsed.scheme not in {"https", "http"} or not parsed.hostname
             or parsed.username or parsed.password or parsed.query or parsed.fragment):
@@ -25,7 +25,7 @@ def public_roo_endpoint(path):
 def public_roo_command_endpoint():
     """Expose the member command route only after its downstream release."""
     if settings.COMMUNITY_CHAT_ROO_PRIVATE_COMMANDS_ENABLED:
-        return public_roo_endpoint("/api/chat-command")
+        return public_roo_endpoint("/api/chat-command", settings.ROO_PRIVATE_COMMAND_API_KEY)
     return None
 
 

@@ -475,6 +475,9 @@ echo "🔐 Updating MLAI Chat credentials (values redacted)..."
 install_remote_env_secret COMMUNITY_CHAT_EMAIL_CODE_PEPPER "$COMMUNITY_CHAT_EMAIL_CODE_PEPPER"
 install_remote_env_secret COMMUNITY_CHAT_EMAIL_CODE_DELIVERY_SECRET "$COMMUNITY_CHAT_EMAIL_CODE_DELIVERY_SECRET"
 install_remote_env_secret COMMUNITY_CHAT_ADAPTER_TOKEN "$COMMUNITY_CHAT_ADAPTER_TOKEN"
+if [ -n "${ROO_PRIVATE_COMMAND_API_KEY:-}" ]; then
+    install_remote_env_secret ROO_PRIVATE_COMMAND_API_KEY "$ROO_PRIVATE_COMMAND_API_KEY"
+fi
 if [ -n "${MLAI_CHAT_ACCOUNT_KEY_SECRET:-}" ]; then
     install_remote_env_secret MLAI_CHAT_ACCOUNT_KEY_SECRET "$MLAI_CHAT_ACCOUNT_KEY_SECRET"
 fi

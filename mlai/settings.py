@@ -1240,6 +1240,7 @@ CONTENT_FACTORY_URL = os.getenv('CONTENT_FACTORY_URL') or (
 # DigitalOcean VPC so Roo itself does not need a public hostname.
 ROO_SERVICE_URL = os.getenv('ROO_SERVICE_URL', '').rstrip('/')
 ROO_INTERNAL_MENTION_API_KEY = os.getenv('ROO_INTERNAL_MENTION_API_KEY', '').strip()
+ROO_PRIVATE_COMMAND_API_KEY = os.getenv('ROO_PRIVATE_COMMAND_API_KEY', '').strip()
 ROO_SIM_PATIENT_KEY = os.getenv('ROO_SIM_PATIENT_KEY', '').strip()
 HEALTH_HACK_API_KEY = os.getenv('HEALTH_HACK_API_KEY', '').strip()
 ROO_API_KEY = os.getenv('ROO_API_KEY', '').strip()

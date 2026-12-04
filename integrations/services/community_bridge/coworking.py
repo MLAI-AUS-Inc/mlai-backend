@@ -25,7 +25,7 @@ class CoworkingHandoffError(RuntimeError):
 
 
 def _configuration():
-    return public_roo_endpoint("/api/mention")
+    return public_roo_endpoint("/api/mention", settings.ROO_INTERNAL_MENTION_API_KEY)
 
 
 def coworking_booking_available(user):

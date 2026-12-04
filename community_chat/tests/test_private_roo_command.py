@@ -12,7 +12,8 @@ from community_chat import roo_command as cmd
     COMMUNITY_CHAT_AI_CONSENT_REQUIRED=True,
     COMMUNITY_CHAT_ROO_PRIVATE_COMMANDS_ENABLED=True,
     ROO_SERVICE_URL="https://roo.test",
-    ROO_INTERNAL_MENTION_API_KEY="fixture",
+    ROO_PRIVATE_COMMAND_API_KEY="command-fixture",
+    ROO_INTERNAL_MENTION_API_KEY="mention-fixture",
 )
 class PrivateCommandTests(SimpleTestCase):
     def setUp(self):
@@ -51,8 +52,14 @@ class PrivateCommandTests(SimpleTestCase):
         self.assertEqual(cmd.RooCommandView().post(self.request).status_code, 503)
         self.post.assert_not_called()
 
+    @override_settings(ROO_PRIVATE_COMMAND_API_KEY="")
+    def test_legacy_mention_key_cannot_enable_member_commands(self):
+        self.assertEqual(cmd.RooCommandView().post(self.request).status_code, 503)
+        self.post.assert_not_called()
+
     def test_dispatch_discloses_only_submitted_command_and_verified_identity(self):
         self.assertEqual(cmd.RooCommandView().post(self.request).data, {"message": "Your result"})
+        self.assertEqual(self.post.call_args.kwargs["headers"]["Authorization"], "Bearer command-fixture")
         sent = self.post.call_args.kwargs["json"]
         self.assertEqual(
             set(sent),

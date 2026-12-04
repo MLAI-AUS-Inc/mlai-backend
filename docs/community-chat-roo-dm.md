@@ -125,9 +125,11 @@ no room, history, parent, attachments or actor fields and performs no membership
 changes. The member's current device, linked Slack identity and AI consent
 are checked before dispatch. Existing Roo skill permissions apply.
 
-Deploy Public Roo's internal `/api/chat-command` first. Configure the existing
-`ROO_SERVICE_URL` and matching `ROO_INTERNAL_MENTION_API_KEY` over the private
-service route. Once the downstream command endpoint has been verified, set
+Deploy Public Roo's internal `/api/chat-command` first. The backend and Roo
+share a dedicated `ROO_PRIVATE_COMMAND_API_KEY` deployment secret for this
+route. Configure `ROO_SERVICE_URL` to reach Roo over the private network.
+The existing coworking endpoint retains its separate mention credential.
+Once the downstream command endpoint has been verified, set
 `COMMUNITY_CHAT_ROO_PRIVATE_COMMANDS_ENABLED=true` in the backend repository
 variables and deploy. This enables the member endpoint and advertises
 `roo_private_commands` in Community Home. Its default is false.
