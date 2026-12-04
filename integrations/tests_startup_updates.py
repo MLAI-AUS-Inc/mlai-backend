@@ -607,6 +607,52 @@ class StartupUpdateCancellationTest(StartupUpdateApiTestCase):
             ).exists()
         )
 
+    def test_origin_erasure_removes_rollback_copies_held_by_other_runs(self):
+        from startup_updates import cancel_backup_rows
+        from startup_updates.api_views import _backup_event_if_needed, _backup_metric_if_needed
+        from startup_updates.data_deletion import _scrub_runs
+
+        runs = [ContentFactoryRun.objects.create(run_id=key, workflow=STARTUP_UPDATE_WORKFLOW,
+                    domain=self.organization.domain) for key in ("erase-origin", "keep-origin", "holding-run")]
+        erase, keep, holding = runs
+        for owner in (erase, keep):
+            event = StartupEvent.objects.create(organization=self.organization, run=owner, canonical_key=owner.run_id,
+                event_type="customer_win", title=owner.run_id, month_bucket=date(2026, 3, 1))
+            metric = StartupMetricObservation.objects.create(organization=self.organization, run=owner,
+                metric_key=owner.run_id, metric_name="Count", value_text="2", period_month=date(2026, 3, 1))
+            _backup_event_if_needed(holding, event)
+            _backup_metric_if_needed(holding, metric)
+        _scrub_runs([erase], request_id="remove-source", reason="user_request")
+        for provider in cancel_backup_rows.PROVIDERS:
+            self.assertEqual(list(cancel_backup_rows.rows(holding, provider).values_list("source_id", flat=True)),
+                             [keep.run_id])
+
+    def test_cancelling_overlapping_replacements_preserves_original_ownership(self):
+        from startup_updates.api_views import _backup_event_if_needed
+
+        oldest, first, second = [ContentFactoryRun.objects.create(run_id=key, workflow=STARTUP_UPDATE_WORKFLOW,
+            status=ContentFactoryRunStatus.RUNNING, domain=self.organization.domain,
+            run_request={"binding_id": self.binding.pk, "google_connection_id": self.google_connection.pk})
+            for key in ("original-owner", "first-replacement", "second-replacement")]
+        original, new = [StartupEvent.objects.create(organization=self.organization, run=owner, canonical_key=key,
+            event_type="customer_win", title=key, month_bucket=date(2026, 3, 1))
+            for owner, key in ((oldest, "original"), (first, "new"))]
+        for writer in (first, second):
+            for event in (original, new):
+                _backup_event_if_needed(writer, event)
+                event.run = writer
+                event.title = writer.run_id
+                event.save(update_fields=["run", "title"])
+        for writer in (first, second):
+            result = cancel_startup_update_run(run_id=writer.run_id, organization=self.organization,
+                binding_id=self.binding.pk, google_connection_id=self.google_connection.pk, cancelled_by_user_id=self.user.pk)
+            self.assertTrue(result["cancel_applied"])
+            if writer == first:
+                self.assertEqual(StartupEvent.objects.filter(run=second).count(), 2)
+        original.refresh_from_db()
+        self.assertEqual((original.title, original.run_id), ("original", oldest.pk))
+        self.assertFalse(StartupEvent.objects.filter(pk=new.pk).exists())
+
     def test_cancelled_run_rejects_late_draft_result_writes(self):
         run = create_checked_startup_update_run(
             organization=self.organization,
@@ -1605,6 +1651,20 @@ class StartupUpdateSlackBackfillViewTest(StartupUpdateApiTestCase):
         )
         gmail_run.save(update_fields=["result", "updated_at"])
 
+        from startup_updates import cancel_backup_rows
+        from startup_updates.api_views import _backup_event_if_needed, _backup_metric_if_needed
+        for key, previous in [("revoked", self.run), ("retained", None)]:
+            hidden = StartupEvent.objects.create(organization=self.organization, run=previous, canonical_key=key,
+                event_type="customer_win", title=key, month_bucket=date(2026, 3, 1),
+                source_thread_ids=[public_id] if previous else ["gmail:prior"])
+            metric = StartupMetricObservation.objects.create(organization=self.organization, run=previous,
+                source_provider="slack" if previous else "gmail", metric_key=key, metric_name=key,
+                value_text="4", period_month=date(2026, 3, 1))
+            _backup_event_if_needed(gmail_run, hidden)
+            _backup_metric_if_needed(gmail_run, metric)
+            StartupEvent.objects.filter(pk=hidden.pk).update(run=gmail_run, source_thread_ids=["gmail:replacement"])
+            StartupMetricObservation.objects.filter(pk=metric.pk).update(run=gmail_run, source_provider="gmail")
+
         revoke_user_grant(self.user)
 
         gmail_run.refresh_from_db()
@@ -1615,6 +1675,11 @@ class StartupUpdateSlackBackfillViewTest(StartupUpdateApiTestCase):
             MonthlyUpdateDraft.objects.filter(pk=derived_draft.pk).exists()
         )
         self.assertNotIn("Private Slack", str(gmail_run.result))
+        for provider in cancel_backup_rows.PROVIDERS:
+            remaining = list(cancel_backup_rows.rows(gmail_run, provider).values_list("output", flat=True))
+            self.assertEqual(len(remaining), 1)
+            self.assertEqual(remaining[0].get("title") or remaining[0]["metric_name"], "retained")
+
 
     @patch("integrations.services.slack_dm_mirror._revoke_remote_token")
     def test_disconnect_erases_exact_slack_lineage_and_preserves_mixed_sources(
@@ -3849,6 +3914,51 @@ class StartupUpdateWorkflowViewsTest(StartupUpdateApiTestCase):
         self.assertEqual(batch.status_code, status.HTTP_200_OK, batch.data)
         self.assertEqual(batch.data["threads"][0]["gmail_thread_id"], self.thread.gmail_thread_id)
         return batch.data["threads"][0]["source_fingerprint"]
+
+    def test_repeated_extraction_keeps_original_event_and_metric_backups_out_of_run_json(self):
+        from startup_updates import cancel_backup_rows
+
+        self.use_legacy_gmail_thread_fixture()
+        old = ContentFactoryRun.objects.create(run_id="prior-extraction", domain=self.organization.domain,
+                                              workflow=STARTUP_UPDATE_WORKFLOW, status=ContentFactoryRunStatus.COMPLETED)
+        month = timezone.localdate().replace(day=1)
+        events = StartupEvent.objects.bulk_create([
+            StartupEvent(organization=self.organization, run=old, canonical_key=f"previous-{i}",
+                         event_type="customer_win", title=f"Previous {i}", summary="original-history" * 250,
+                         month_bucket=month) for i in range(80)
+        ])
+        metric = StartupMetricObservation.objects.create(
+            organization=self.organization, run=old, metric_key="count", metric_name="Original count",
+            value_text="4", period_month=month, source_thread=self.thread, source_metadata={"old": True})
+        with self._with_key():
+            fingerprint = self._read_extraction_fingerprint()
+            entry = {"gmail_thread_id": self.thread.gmail_thread_id, "source_fingerprint": fingerprint,
+                     "events": [{"canonical_key": f"previous-{i}", "event_type": "customer_win",
+                                 "title": f"Updated {i}", "month_bucket": month.isoformat()} for i in range(81)],
+                     "metrics": [{"metric_key": "count", "metric_name": "New count", "value_text": "4",
+                                  "period_month": month.isoformat()}]}
+            for _ in range(2):
+                response = self.client.post(reverse("startup_updates_extraction_results", args=[self.run.run_id]),
+                                            {"results": [entry]}, format="json", **self.headers)
+                self.assertEqual(response.status_code, 200, response.data)
+        self.run.refresh_from_db()
+        self.assertFalse((self.run.result.get("_cancel_backups") or {}).get("events"))
+        self.assertFalse((self.run.result.get("_cancel_backups") or {}).get("metrics"))
+        self.assertNotIn("original-history", str(self.run.result))
+        self.assertEqual(cancel_backup_rows.rows(self.run, cancel_backup_rows.EVENT).count(), 80)
+        self.assertEqual(cancel_backup_rows.rows(self.run, cancel_backup_rows.METRIC).count(), 1)
+        # Newer ownership and an explicitly deleted object survive cancellation.
+        StartupEvent.objects.filter(pk=events[0].pk).update(run=old, title="Subsequent update")
+        events[1].delete()
+        result = cancel_startup_update_run(run_id=self.run.run_id, organization=self.organization,
+            binding_id=self.binding.id, google_connection_id=self.google_connection.id, cancelled_by_user_id=self.user.id)
+        self.assertTrue(result["cancel_applied"])
+        self.assertEqual(StartupEvent.objects.get(pk=events[0].pk).title, "Subsequent update")
+        self.assertFalse(StartupEvent.objects.filter(canonical_key__in=["previous-1", "previous-80"]).exists())
+        self.assertEqual(StartupEvent.objects.filter(run=old, summary="original-history" * 250).count(), 78)
+        metric.refresh_from_db()
+        self.assertEqual((metric.run_id, metric.metric_name, metric.source_metadata), (old.pk, "Original count", {"old": True}))
+        self.assertFalse(self.run.source_extraction_receipts.filter(provider__in=cancel_backup_rows.PROVIDERS).exists())
 
     def test_extraction_results_round_over_precise_metric_value_number(self):
         self.use_legacy_gmail_thread_fixture()

@@ -4111,9 +4111,15 @@ def build_cancel_backup_for_draft(draft: MonthlyUpdateDraft) -> dict:
     }
 
 
+def _source_output_run_id(record):
+    if record.run_id is None:
+        return None
+    return ContentFactoryRun.objects.values_list("run_id", flat=True).get(pk=record.run_id)
+
+
 def build_cancel_backup_for_event(event: StartupEvent) -> dict:
     return {
-        "run_id": getattr(event.run, "run_id", None),
+        "run_id": _source_output_run_id(event),
         "canonical_key": event.canonical_key,
         "event_type": event.event_type,
         "title": event.title,
@@ -4136,7 +4142,7 @@ def build_cancel_backup_for_event(event: StartupEvent) -> dict:
 
 def build_cancel_backup_for_metric(metric: StartupMetricObservation) -> dict:
     return {
-        "run_id": getattr(metric.run, "run_id", None),
+        "run_id": _source_output_run_id(metric),
         "source_thread_id": metric.source_thread_id,
         "metric_key": metric.metric_key,
         "metric_name": metric.metric_name,
@@ -4210,14 +4216,19 @@ def _restore_cancelled_run_drafts(*, organization: Organization, backups: dict) 
     return restored
 
 
-def _restore_cancelled_run_events(*, organization: Organization, backups: dict) -> int:
+def _restore_cancelled_run_events(*, organization: Organization, backups: dict, target_pk=None, cancelled_run=None) -> int:
     restored = 0
     for snapshot in (backups or {}).values():
-        previous_run = ContentFactoryRun.objects.filter(run_id=snapshot.get("run_id") or "").first()
+        previous_run = ContentFactoryRun.objects.only("pk").filter(run_id=snapshot.get("run_id") or "").first()
+        if cancelled_run is not None and not StartupEvent.objects.select_for_update().filter(
+            organization=organization, canonical_key=snapshot["canonical_key"], run=cancelled_run
+        ).exists():
+            continue
         StartupEvent.objects.update_or_create(
             organization=organization,
-            canonical_key=snapshot["canonical_key"],
+            **({"pk": target_pk} if target_pk is not None else {"canonical_key": snapshot["canonical_key"]}),
             defaults={
+                "canonical_key": snapshot["canonical_key"],
                 "run": previous_run,
                 "event_type": snapshot["event_type"],
                 "title": snapshot["title"],
@@ -4299,18 +4310,26 @@ def _default_audience_visibility_for_monthly_update(
     return default_audience_visibility()
 
 
-def _restore_cancelled_run_metrics(*, organization: Organization, backups: dict) -> int:
+def _restore_cancelled_run_metrics(*, organization: Organization, backups: dict, target_pk=None, cancelled_run=None) -> int:
     restored = 0
     for snapshot in (backups or {}).values():
-        previous_run = ContentFactoryRun.objects.filter(run_id=snapshot.get("run_id") or "").first()
+        previous_run = ContentFactoryRun.objects.only("pk").filter(run_id=snapshot.get("run_id") or "").first()
+        identity = {
+            "source_thread_id": snapshot.get("source_thread_id"),
+            "source_provider": snapshot.get("source_provider") or "gmail",
+            "metric_key": snapshot["metric_key"],
+            "period_month": date.fromisoformat(str(snapshot["period_month"])),
+            "value_text": snapshot["value_text"],
+        }
+        if cancelled_run is not None and not StartupMetricObservation.objects.select_for_update().filter(
+            organization=organization, run=cancelled_run, **identity
+        ).exists():
+            continue
         StartupMetricObservation.objects.update_or_create(
             organization=organization,
-            source_thread_id=snapshot.get("source_thread_id"),
-            source_provider=snapshot.get("source_provider") or "gmail",
-            metric_key=snapshot["metric_key"],
-            period_month=date.fromisoformat(str(snapshot["period_month"])),
-            value_text=snapshot["value_text"],
+            **({"pk": target_pk} if target_pk is not None else identity),
             defaults={
+                **identity,
                 "run": previous_run,
                 "metric_name": snapshot["metric_name"],
                 "value_number": Decimal(snapshot["value_number"]) if snapshot.get("value_number") not in (None, "") else None,
@@ -4447,12 +4466,7 @@ def _backup_previous_run(snapshot: dict) -> Optional[ContentFactoryRun]:
     previous_run_id = str(snapshot.get("run_id") or "")
     if not previous_run_id:
         return None
-    return ContentFactoryRun.objects.filter(run_id=previous_run_id).first()
-
-
-def _backup_declares_missing_run(snapshot: dict) -> bool:
-    previous_run_id = str(snapshot.get("run_id") or "")
-    return bool(previous_run_id) and _backup_previous_run(snapshot) is None
+    return ContentFactoryRun.objects.only("run_request").filter(run_id=previous_run_id).first()
 
 
 def _normalized_identifier_set(values: Any) -> set[str]:
@@ -4469,7 +4483,7 @@ def _event_backup_is_safe_to_restore(
     source_message_ids: set[str],
 ) -> bool:
     previous_run = _backup_previous_run(snapshot)
-    if _backup_declares_missing_run(snapshot):
+    if snapshot.get("run_id") and previous_run is None:
         # A deleted prior run removes the only reliable legacy authority link.
         # Never restore opaque content whose provenance can no longer be proved.
         return False
@@ -4500,7 +4514,7 @@ def _metric_backup_is_safe_to_restore(
     source_message_ids: set[str],
 ) -> bool:
     previous_run = _backup_previous_run(snapshot)
-    if _backup_declares_missing_run(snapshot):
+    if snapshot.get("run_id") and previous_run is None:
         return False
     if previous_run is None and (
         snapshot.get("source_provider") or "gmail"
@@ -4540,7 +4554,7 @@ def _draft_backup_is_safe_to_restore(
     metric_ids: set[int],
 ) -> bool:
     previous_run = _backup_previous_run(snapshot)
-    if _backup_declares_missing_run(snapshot):
+    if snapshot.get("run_id") and previous_run is None:
         return False
     if previous_run is not None and _run_can_own_legacy_slack_lineage(
         previous_run,
@@ -4775,7 +4789,10 @@ def clear_slack_connection_startup_lineage_locked(
         ): metric
         for metric in candidate_metrics
     }
+    from startup_updates import cancel_backup_rows
     for run in runs:
+        cancel_backup_rows.scrub_slack(run, connection=connection, legacy_thread_ids=legacy_thread_ids,
+            source_message_ids=source_message_ids, event_ids=event_ids, metric_ids=metric_ids)
         hidden_backups = get_startup_update_run_cancel_backups(run)
         for canonical_key, snapshot in (hidden_backups.get("events") or {}).items():
             if not _event_backup_is_safe_to_restore(
@@ -4918,7 +4935,7 @@ def clear_slack_connection_startup_lineage_locked(
         )
         run_events = events_by_run.get(run.pk, [])
         for event in run_events:
-            snapshot = (backups.get("events") or {}).get(event.canonical_key)
+            snapshot = (backups.get("events") or {}).get(event.canonical_key) or cancel_backup_rows.snapshot_for(run, cancel_backup_rows.EVENT, event.pk)
             if snapshot and _event_backup_is_safe_to_restore(
                 snapshot,
                 connection=connection,
@@ -4927,7 +4944,7 @@ def clear_slack_connection_startup_lineage_locked(
             ):
                 _restore_cancelled_run_events(
                     organization=organization,
-                    backups={event.canonical_key: snapshot},
+                    backups={event.canonical_key: snapshot}, target_pk=event.pk,
                 )
             else:
                 event.delete()
@@ -4942,7 +4959,7 @@ def clear_slack_connection_startup_lineage_locked(
                     metric.value_text,
                 ]
             )
-            snapshot = (backups.get("metrics") or {}).get(backup_key)
+            snapshot = cancel_backup_rows.snapshot_for(run, cancel_backup_rows.METRIC, metric.pk) or (backups.get("metrics") or {}).get(backup_key)
             if (
                 snapshot
                 and snapshot.get("source_thread_id") == metric.source_thread_id
@@ -4957,7 +4974,7 @@ def clear_slack_connection_startup_lineage_locked(
             ):
                 _restore_cancelled_run_metrics(
                     organization=organization,
-                    backups={backup_key: snapshot},
+                    backups={backup_key: snapshot}, target_pk=metric.pk,
                 )
             else:
                 metric.delete()
@@ -5049,7 +5066,7 @@ def clear_slack_connection_startup_lineage_locked(
         result_has_lineage = used_revoked_snapshot or _payload_references_slack_lineage(inspect_payload, **lineage)
         from startup_updates import receipt_rows
         if not result_has_lineage:
-            scoped_receipts = run.source_extraction_receipts.all()
+            scoped_receipts = run.source_extraction_receipts.exclude(provider__in=cancel_backup_rows.PROVIDERS)
             if not receipt_rows.enabled(run):
                 scoped_receipts = scoped_receipts.filter(provider__in=("pulse_work_unit_v1", "pulse_curation_v1", "pulse_snapshot_queue_v1", "pulse_timeline_v1"))
             # Raw receipts used to be inside result and participated in the same
@@ -5066,7 +5083,7 @@ def clear_slack_connection_startup_lineage_locked(
                     break
         changed_fields = ["result", "updated_at"]
         if result_has_lineage:
-            run.source_extraction_receipts.all().delete()
+            run.source_extraction_receipts.exclude(provider__in=cancel_backup_rows.PROVIDERS).delete()
             operational_meta = result_payload.get(VALLEY_META_KEY)
             run.result = (
                 {VALLEY_META_KEY: operational_meta}
@@ -5159,10 +5176,13 @@ def cancel_startup_update_run(
                 "cleanup": {"drafts_deleted": 0, "events_deleted": 0, "metrics_deleted": 0},
             }
 
+        from startup_updates import cancel_backup_rows
+        cancel_backup_rows.lock_writers(organization)
         backups = get_startup_update_run_cancel_backups(run)
+        cancel_backup_rows.restore(run, organization, backups)
         _restore_cancelled_run_drafts(organization=organization, backups=backups.get("drafts") or {})
-        _restore_cancelled_run_events(organization=organization, backups=backups.get("events") or {})
-        _restore_cancelled_run_metrics(organization=organization, backups=backups.get("metrics") or {})
+        _restore_cancelled_run_events(organization=organization, backups=backups.get("events") or {}, cancelled_run=run)
+        _restore_cancelled_run_metrics(organization=organization, backups=backups.get("metrics") or {}, cancelled_run=run)
 
         drafts_deleted, _ = MonthlyUpdateDraft.objects.filter(run=run).delete()
         events_deleted, _ = StartupEvent.objects.filter(run=run).delete()

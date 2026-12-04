@@ -494,6 +494,10 @@ def _delete_gmail_derived_outputs(
     counts = _zero_deleted_counts()
     run_ids = [run.id for run in gmail_runs]
     if gmail_only:
+        from startup_updates import cancel_backup_rows
+        from startup_updates.models import SourceExtractionReceipt
+        SourceExtractionReceipt.objects.filter(organization_id__in=organization_ids,
+            provider=cancel_backup_rows.METRIC, output__source_provider="gmail").delete()
         # Founder edits may no longer reference the generating run, but copied evidence still does.
         # Only read provenance. Frozen source records and private founder
         # uploads can be large even when this deletion targets a different mailbox.
@@ -569,6 +573,9 @@ def _scrub_runs(runs: Iterable[ContentFactoryRun], *, request_id: str, reason: s
         # Saving first acquires the same run row lock as extraction writers.
         # Delete indexed copies only after any earlier completion has committed.
         from startup_updates.models import SourceExtractionReceipt
+        from startup_updates import cancel_backup_rows
+        SourceExtractionReceipt.objects.filter(organization_id=run.organization_id,
+            provider__in=cancel_backup_rows.PROVIDERS, source_id=run.run_id).delete()
         SourceExtractionReceipt.objects.filter(run=run).delete()
         scrubbed += 1
     return scrubbed

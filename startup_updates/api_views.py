@@ -27,6 +27,7 @@ from integrations import http_client as requests
 from organizations.models import Organization
 from workflow_runs.models import ContentFactoryRun, ContentFactoryRunStatus, ContentFactoryStepStatus
 from core.permissions import HasRooApiKey
+from startup_updates import cancel_backup_rows
 from startup_updates.serializers import (
     ClassificationResultsSerializer,
     CurationResultsSerializer,
@@ -122,6 +123,7 @@ from startup_updates.services import (
     DEFAULT_MAX_SOURCE_THREADS,
     get_default_binding_for_domain,
     get_open_startup_update_run,
+    RUN_CANCEL_BACKUPS_KEY,
     get_startup_update_run_cancel_backups,
     get_startup_update_run_google_connection_id,
     get_startup_update_run_target_month,
@@ -464,7 +466,7 @@ def _reject_if_run_cancelled(run: ContentFactoryRun) -> Optional[Response]:
 
 
 def _backup_draft_if_needed(run: ContentFactoryRun, draft: MonthlyUpdateDraft, backups: dict) -> bool:
-    if draft.run_id == run.run_id:
+    if draft.run_id == run.pk:
         return False
 
     draft_backups = dict((backups or {}).get("drafts") or {})
@@ -477,39 +479,20 @@ def _backup_draft_if_needed(run: ContentFactoryRun, draft: MonthlyUpdateDraft, b
     return True
 
 
-def _backup_event_if_needed(run: ContentFactoryRun, event: StartupEvent, backups: dict) -> bool:
-    if event.run_id == run.run_id:
-        return False
-
-    event_backups = dict((backups or {}).get("events") or {})
-    event_key = event.canonical_key
-    if event_key in event_backups:
-        return False
-
-    event_backups[event_key] = build_cancel_backup_for_event(event)
-    backups["events"] = event_backups
-    return True
+def _backup_event_if_needed(run: ContentFactoryRun, event: StartupEvent):
+    legacy = (_get_run_result_payload(run).get(RUN_CANCEL_BACKUPS_KEY) or {}).get("events") or {}
+    cancel_backup_rows.capture(run, event, cancel_backup_rows.EVENT,
+                              event.canonical_key in legacy, build_cancel_backup_for_event)
 
 
-def _backup_metric_if_needed(run: ContentFactoryRun, metric: StartupMetricObservation, backups: dict) -> bool:
-    if metric.run_id == run.run_id:
-        return False
-
-    metric_backups = dict((backups or {}).get("metrics") or {})
-    metric_key = "|".join(
-        [
-            str(metric.source_thread_id or ""),
-            metric.metric_key,
-            metric.period_month.isoformat(),
-            metric.value_text,
-        ]
-    )
-    if metric_key in metric_backups:
-        return False
-
-    metric_backups[metric_key] = build_cancel_backup_for_metric(metric)
-    backups["metrics"] = metric_backups
-    return True
+def _backup_metric_if_needed(run: ContentFactoryRun, metric: StartupMetricObservation):
+    legacy = (_get_run_result_payload(run).get(RUN_CANCEL_BACKUPS_KEY) or {}).get("metrics") or {}
+    key = "|".join([str(metric.source_thread_id or ""), metric.metric_key,
+                    metric.period_month.isoformat(), metric.value_text])
+    prior = legacy.get(key)
+    same_provider = prior and (prior.get("source_provider") or "gmail") == (metric.source_provider or "gmail")
+    cancel_backup_rows.capture(run, metric, cancel_backup_rows.METRIC,
+                              same_provider, build_cancel_backup_for_metric)
 
 
 def _get_run_generated_draft_months(run: ContentFactoryRun) -> list[str]:
@@ -1777,10 +1760,9 @@ class StartupUpdateExtractionResultsView(APIView):
             return cancelled_response
         if google_connection is None:
             return _gmail_connection_required_response()
+        cancel_backup_rows.lock_writers(organization)
         _update_run_step(run, step_key="event_extraction")
 
-        backups = get_startup_update_run_cancel_backups(run)
-        backups_changed = False
         event_count = 0
         metric_count = 0
         attachment_count = 0
@@ -1832,12 +1814,12 @@ class StartupUpdateExtractionResultsView(APIView):
                 attachment_count += 1
 
             for event_data in item.get("events", []):
-                existing_event = StartupEvent.objects.filter(
+                existing_event = StartupEvent.objects.select_for_update().filter(
                     organization=organization,
                     canonical_key=event_data["canonical_key"],
                 ).first()
                 if existing_event is not None:
-                    backups_changed = _backup_event_if_needed(run, existing_event, backups) or backups_changed
+                    _backup_event_if_needed(run, existing_event)
                 StartupEvent.objects.update_or_create(
                     organization=organization,
                     canonical_key=event_data["canonical_key"],
@@ -1864,7 +1846,7 @@ class StartupUpdateExtractionResultsView(APIView):
                 event_count += 1
 
             for metric_data in item.get("metrics", []):
-                existing_metric = StartupMetricObservation.objects.filter(
+                existing_metric = StartupMetricObservation.objects.select_for_update().filter(
                     organization=organization,
                     source_thread=thread_artifact,
                     metric_key=metric_data["metric_key"],
@@ -1872,7 +1854,7 @@ class StartupUpdateExtractionResultsView(APIView):
                     value_text=metric_data["value_text"],
                 ).first()
                 if existing_metric is not None:
-                    backups_changed = _backup_metric_if_needed(run, existing_metric, backups) or backups_changed
+                    _backup_metric_if_needed(run, existing_metric)
                 StartupMetricObservation.objects.update_or_create(
                     organization=organization,
                     source_thread=thread_artifact,
@@ -1896,8 +1878,6 @@ class StartupUpdateExtractionResultsView(APIView):
                 )
                 metric_count += 1
 
-        if backups_changed:
-            set_startup_update_run_cancel_backups(run, backups)
         run.save(update_fields=["result", "updated_at"])
 
         return Response(
@@ -2548,10 +2528,9 @@ class StartupUpdateSlackExtractionResultsView(APIView):
         cancelled_response = _reject_if_run_cancelled(run)
         if cancelled_response is not None:
             return cancelled_response
+        cancel_backup_rows.lock_writers(organization)
         _update_run_step(run, step_key="slack_event_extraction")
 
-        backups = get_startup_update_run_cancel_backups(run)
-        backups_changed = False
         event_count = 0
         metric_count = 0
         for item in serializer.validated_data["results"]:
@@ -2598,12 +2577,12 @@ class StartupUpdateSlackExtractionResultsView(APIView):
             }
 
             for event_data in item.get("events", []):
-                existing_event = StartupEvent.objects.filter(
+                existing_event = StartupEvent.objects.select_for_update().filter(
                     organization=organization,
                     canonical_key=event_data["canonical_key"],
                 ).first()
                 if existing_event is not None:
-                    backups_changed = _backup_event_if_needed(run, existing_event, backups) or backups_changed
+                    _backup_event_if_needed(run, existing_event)
                 StartupEvent.objects.update_or_create(
                     organization=organization,
                     canonical_key=event_data["canonical_key"],
@@ -2637,7 +2616,7 @@ class StartupUpdateSlackExtractionResultsView(APIView):
                 event_count += 1
 
             for metric_data in item.get("metrics", []):
-                existing_metric = StartupMetricObservation.objects.filter(
+                existing_metric = StartupMetricObservation.objects.select_for_update().filter(
                     organization=organization,
                     source_provider="slack",
                     metric_key=metric_data["metric_key"],
@@ -2645,7 +2624,7 @@ class StartupUpdateSlackExtractionResultsView(APIView):
                     value_text=metric_data["value_text"],
                 ).first()
                 if existing_metric is not None:
-                    backups_changed = _backup_metric_if_needed(run, existing_metric, backups) or backups_changed
+                    _backup_metric_if_needed(run, existing_metric)
                 StartupMetricObservation.objects.update_or_create(
                     organization=organization,
                     source_thread=None,
@@ -2669,9 +2648,6 @@ class StartupUpdateSlackExtractionResultsView(APIView):
                 )
                 metric_count += 1
 
-        if backups_changed:
-            set_startup_update_run_cancel_backups(run, backups)
-            run.save(update_fields=["result", "updated_at"])
 
         return Response(
             {
@@ -3056,10 +3032,9 @@ class StartupUpdateLinearExtractionResultsView(APIView):
         cancelled_response = _reject_if_run_cancelled(run)
         if cancelled_response is not None:
             return cancelled_response
+        cancel_backup_rows.lock_writers(organization)
         _update_run_step(run, step_key="linear_event_extraction")
 
-        backups = get_startup_update_run_cancel_backups(run)
-        backups_changed = False
         event_count = 0
         metric_count = 0
         for item in serializer.validated_data["results"]:
@@ -3087,12 +3062,12 @@ class StartupUpdateLinearExtractionResultsView(APIView):
             }
 
             for event_data in item.get("events", []):
-                existing_event = StartupEvent.objects.filter(
+                existing_event = StartupEvent.objects.select_for_update().filter(
                     organization=organization,
                     canonical_key=event_data["canonical_key"],
                 ).first()
                 if existing_event is not None:
-                    backups_changed = _backup_event_if_needed(run, existing_event, backups) or backups_changed
+                    _backup_event_if_needed(run, existing_event)
                 evidence_ids = event_data.get("evidence_message_ids", []) or source_record_ids
                 StartupEvent.objects.update_or_create(
                     organization=organization,
@@ -3120,7 +3095,7 @@ class StartupUpdateLinearExtractionResultsView(APIView):
                 event_count += 1
 
             for metric_data in item.get("metrics", []):
-                existing_metric = StartupMetricObservation.objects.filter(
+                existing_metric = StartupMetricObservation.objects.select_for_update().filter(
                     organization=organization,
                     source_provider=ExternalServiceProvider.LINEAR,
                     metric_key=metric_data["metric_key"],
@@ -3128,7 +3103,7 @@ class StartupUpdateLinearExtractionResultsView(APIView):
                     value_text=metric_data["value_text"],
                 ).first()
                 if existing_metric is not None:
-                    backups_changed = _backup_metric_if_needed(run, existing_metric, backups) or backups_changed
+                    _backup_metric_if_needed(run, existing_metric)
                 evidence_ids = metric_data.get("evidence_message_ids", []) or source_record_ids
                 StartupMetricObservation.objects.update_or_create(
                     organization=organization,
@@ -3153,9 +3128,6 @@ class StartupUpdateLinearExtractionResultsView(APIView):
                 )
                 metric_count += 1
 
-        if backups_changed:
-            set_startup_update_run_cancel_backups(run, backups)
-            run.save(update_fields=["result", "updated_at"])
 
         return Response(
             {
@@ -3701,6 +3673,7 @@ class StartupUpdateNotionExtractionResultsView(APIView):
         cancelled_response = _reject_if_run_cancelled(run)
         if cancelled_response is not None:
             return cancelled_response
+        cancel_backup_rows.lock_writers(organization)
         _update_run_step(run, step_key="notion_event_extraction")
         connection = _notion_pipeline_connection(run, binding.user, organization)
         pin = (run.run_request or {}).get("notion_connection_id")
@@ -3712,8 +3685,6 @@ class StartupUpdateNotionExtractionResultsView(APIView):
         index = NotionRunIndex.for_run(run, connection)
         store = {} if index else _get_notion_run_store(connection, run.run_id)
         extracted = set(store.get("extracted_chunk_ids") or [])
-        backups = get_startup_update_run_cancel_backups(run)
-        backups_changed = False
         event_count = 0
         metric_count = 0
         for item in serializer.validated_data["results"]:
@@ -3727,12 +3698,12 @@ class StartupUpdateNotionExtractionResultsView(APIView):
                 "notion_chunk_id": chunk_id,
             }
             for event_data in item.get("events", []):
-                existing_event = StartupEvent.objects.filter(
+                existing_event = StartupEvent.objects.select_for_update().filter(
                     organization=organization,
                     canonical_key=event_data["canonical_key"],
                 ).first()
                 if existing_event is not None:
-                    backups_changed = _backup_event_if_needed(run, existing_event, backups) or backups_changed
+                    _backup_event_if_needed(run, existing_event)
                 evidence_ids = event_data.get("evidence_message_ids", []) or source_record_ids
                 StartupEvent.objects.update_or_create(
                     organization=organization,
@@ -3759,7 +3730,7 @@ class StartupUpdateNotionExtractionResultsView(APIView):
                 )
                 event_count += 1
             for metric_data in item.get("metrics", []):
-                existing_metric = StartupMetricObservation.objects.filter(
+                existing_metric = StartupMetricObservation.objects.select_for_update().filter(
                     organization=organization,
                     source_provider=ExternalServiceProvider.NOTION,
                     metric_key=metric_data["metric_key"],
@@ -3767,7 +3738,7 @@ class StartupUpdateNotionExtractionResultsView(APIView):
                     value_text=metric_data["value_text"],
                 ).first()
                 if existing_metric is not None:
-                    backups_changed = _backup_metric_if_needed(run, existing_metric, backups) or backups_changed
+                    _backup_metric_if_needed(run, existing_metric)
                 evidence_ids = metric_data.get("evidence_message_ids", []) or source_record_ids
                 StartupMetricObservation.objects.update_or_create(
                     organization=organization,
@@ -3798,8 +3769,6 @@ class StartupUpdateNotionExtractionResultsView(APIView):
         if not index:
             store["extracted_chunk_ids"] = sorted(extracted)
             _save_notion_run_store(connection, run.run_id, store)
-        if backups_changed:
-            set_startup_update_run_cancel_backups(run, backups)
         run.save(update_fields=["result", "updated_at"])
         return Response(
             {
@@ -3978,6 +3947,7 @@ class StartupUpdateGoogleAnalyticsExtractionResultsView(APIView):
         cancelled_response = _reject_if_run_cancelled(run)
         if cancelled_response is not None:
             return cancelled_response
+        cancel_backup_rows.lock_writers(organization)
         _update_run_step(run, step_key="google_analytics_event_extraction")
         connection = resolve_google_analytics_connection_for_run(run)
         if connection is None:
@@ -3988,8 +3958,6 @@ class StartupUpdateGoogleAnalyticsExtractionResultsView(APIView):
         store = get_ga_run_store(connection, run.run_id)
         reports = store.get("reports") or {}
         extracted = set(store.get("extracted_report_ids") or [])
-        backups = get_startup_update_run_cancel_backups(run)
-        backups_changed = False
         event_count = 0
         metric_count = 0
         for item in serializer.validated_data["results"]:
@@ -4007,12 +3975,12 @@ class StartupUpdateGoogleAnalyticsExtractionResultsView(APIView):
                 "report_type": bundle.get("report_type", ""),
             }
             for event_data in item.get("events", []):
-                existing_event = StartupEvent.objects.filter(
+                existing_event = StartupEvent.objects.select_for_update().filter(
                     organization=organization,
                     canonical_key=event_data["canonical_key"],
                 ).first()
                 if existing_event is not None:
-                    backups_changed = _backup_event_if_needed(run, existing_event, backups) or backups_changed
+                    _backup_event_if_needed(run, existing_event)
                 evidence_ids = event_data.get("evidence_message_ids", []) or source_record_ids
                 StartupEvent.objects.update_or_create(
                     organization=organization,
@@ -4039,7 +4007,7 @@ class StartupUpdateGoogleAnalyticsExtractionResultsView(APIView):
                 )
                 event_count += 1
             for metric_data in item.get("metrics", []):
-                existing_metric = StartupMetricObservation.objects.filter(
+                existing_metric = StartupMetricObservation.objects.select_for_update().filter(
                     organization=organization,
                     source_provider=ExternalServiceProvider.GOOGLE_ANALYTICS,
                     metric_key=metric_data["metric_key"],
@@ -4047,7 +4015,7 @@ class StartupUpdateGoogleAnalyticsExtractionResultsView(APIView):
                     value_text=metric_data["value_text"],
                 ).first()
                 if existing_metric is not None:
-                    backups_changed = _backup_metric_if_needed(run, existing_metric, backups) or backups_changed
+                    _backup_metric_if_needed(run, existing_metric)
                 evidence_ids = metric_data.get("evidence_message_ids", []) or source_record_ids
                 StartupMetricObservation.objects.update_or_create(
                     organization=organization,
@@ -4074,9 +4042,6 @@ class StartupUpdateGoogleAnalyticsExtractionResultsView(APIView):
             extracted.add(ga_report_id)
         store["extracted_report_ids"] = sorted(extracted)
         save_ga_run_store(connection, run.run_id, store)
-        if backups_changed:
-            set_startup_update_run_cancel_backups(run, backups)
-            run.save(update_fields=["result", "updated_at"])
         return Response(
             {
                 "run": _serialize_run(run, request),

@@ -544,6 +544,8 @@ jobs:
           startup_updates.tests_generation_reliability.PreflightBarrierTests.test_automatic_recovery_is_bounded_and_clears_old_dead_letters \
           startup_updates.tests_generation_reliability.CatalogAndBankEvidenceTests \
           startup_updates.tests_generation_reliability.ConcurrentExecutionTests \
+          integrations.tests_startup_updates.StartupUpdateCancellationTest \
+          integrations.tests_startup_updates.StartupUpdateWorkflowViewsTest.test_repeated_extraction_keeps_original_event_and_metric_backups_out_of_run_json \
           startup_updates.tests_xero_preflight.XeroPreflightScopeTests \
           --noinput --verbosity 2
 
