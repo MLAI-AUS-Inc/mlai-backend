@@ -154,6 +154,14 @@ A saved revision keeps its evidence after deleting its generating run. Erasing t
 snapshot deletes the linked fragments. Older snapshots remain readable inline.
 The checksum covers the original logical JSON, including the full document text.
 
+For new Gmail runs, hydration reads a thread's message IDs and timestamps, then
+fetches one message body per worker turn. Small conversations retain their shared
+context. Larger conversations use overlapping text pieces and separate attachment
+receipts, all tied to the original thread and message IDs. When a classifier
+excerpt ends before the message does, an apparent discard still goes through
+full extraction. A missing provider message records partial coverage. The
+existing 10 MiB per-attachment parser limit is reported on the attachment.
+
 A worker negotiating `generation_documents_protocol` uses the `generation-v2`
 snapshot projection. It reads original documents in pages, verifies each document's
 content hash, and sends overlapping text slices for quote extraction. Events and
@@ -279,9 +287,13 @@ preview and an explicit verified port when reproducing native desktop journeys.
 
 ## Rollout requirements
 
-1. Deploy compatible Valley first: it handles both old and new receipt shapes.
-2. Deploy backend next, then the Chat clients. Old workers cannot bypass the
-   new backend's preflight and execution guards.
+1. Release Valley workers that understand both receipt shapes. Each new stage
+   uses the protocol advertised by the backend execution claim.
+2. Once the production migration has approval, apply
+   `startup_updates.0027_monthlyevidencefragment` and deploy the backend with
+   `pulse-snapshot-worker`. Confirm that the worker consumes a queued capture
+   before rolling out the Chat clients. Run the following checks in the
+   approved environment.
 3. In an approved environment, test real provider permissions, refresh-token
    expiry, rate limits, revoked connections, empty periods, large catalogs,
    worker restart, queue failure and two simultaneous users/startups.
