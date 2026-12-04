@@ -4812,7 +4812,7 @@
       "identity": "integrations/api_views_reconciliation.py:ReconciliationEnrichmentContextView.post:1621052efddb36c21bf6926405691a954f1350c19d95f936d362f348565ac3ca:1",
       "path": "integrations/api_views_reconciliation.py",
       "function": "ReconciliationEnrichmentContextView.post",
-      "line": 1064,
+      "line": 1106,
       "kind": "run_named_save",
       "fields": [
         "status",
@@ -4826,20 +4826,21 @@
       "direct_model_chain": false,
       "inferred_receivers": [],
       "local_guard_mentioned": false,
-      "function_sha256": "76ce9bb1f9e10949d11a2e99df73e3e120258625d2d8553bb8a5c0370f908118",
+      "function_sha256": "ecbf0ed031603684f5ce9cf1a90b687360283c9d95883f32ec7792e30011da55",
       "classification": "current_backend_native_nonadmitted",
       "test_refs": [
-        "integrations/tests_reconciliation.py"
+        "integrations/tests_xero_reconciliation.py",
+        "integrations/tests_monthly_reconciliation_budget.py"
       ],
-      "reason": "Actual CFRun reconciliation_agent/startup_monthly_update rows remain native backend reconciliation domain, selected by exact immutable workflow in these endpoints. Current R3 producer call graph does not admit them.",
-      "guard": "Exact workflow=RECONCILIATION_AGENT_WORKFLOW (or startup_monthly_update evidence reader) before writes; no R3 admission in this module.",
+      "reason": "Monthly Pulse can defer optional suggestions before persistence. Its bounded admission path never enters the external-agent completion branch. Both lifecycle writes are native reconciliation operations.",
+      "guard": "The organization-scoped run lookup checks the workflow. Only xero_reconciliation_agent in external_agent mode can complete the run and step after its unresolved statement-line IDs match the submitted set.",
       "pending_owner": null
     },
     {
       "identity": "integrations/api_views_reconciliation.py:ReconciliationEnrichmentContextView.post:c283a9385de06bb914d27994b5b623d026528188e52bdbe6a2816913b4cf62bb:1",
       "path": "integrations/api_views_reconciliation.py",
       "function": "ReconciliationEnrichmentContextView.post",
-      "line": 1072,
+      "line": 1114,
       "kind": "model_update",
       "fields": [
         "status"
@@ -4849,13 +4850,14 @@
       "direct_model_chain": true,
       "inferred_receivers": [],
       "local_guard_mentioned": false,
-      "function_sha256": "76ce9bb1f9e10949d11a2e99df73e3e120258625d2d8553bb8a5c0370f908118",
+      "function_sha256": "ecbf0ed031603684f5ce9cf1a90b687360283c9d95883f32ec7792e30011da55",
       "classification": "current_backend_native_nonadmitted",
       "test_refs": [
-        "integrations/tests_reconciliation.py"
+        "integrations/tests_xero_reconciliation.py",
+        "integrations/tests_monthly_reconciliation_budget.py"
       ],
-      "reason": "Actual CFRun reconciliation_agent/startup_monthly_update rows remain native backend reconciliation domain, selected by exact immutable workflow in these endpoints. Current R3 producer call graph does not admit them.",
-      "guard": "Exact workflow=RECONCILIATION_AGENT_WORKFLOW (or startup_monthly_update evidence reader) before writes; no R3 admission in this module.",
+      "reason": "Monthly Pulse can defer optional suggestions before persistence. Its bounded admission path never enters the external-agent completion branch. Both lifecycle writes are native reconciliation operations.",
+      "guard": "The organization-scoped run lookup checks the workflow. Only xero_reconciliation_agent in external_agent mode can complete the run and step after its unresolved statement-line IDs match the submitted set.",
       "pending_owner": null
     },
     {
@@ -7677,8 +7679,8 @@
     {
       "path": "startup_updates/worker_progress.py",
       "function": "apply_pulse_progress",
-      "function_sha256": "20fe834350d9af3108ce6161747449d6b2a51f2bfea4603fabdcef61c300fa73",
-      "reason": "A heartbeat checks the current execution token and an open run, then stamps only _valley_meta.last_heartbeat_at with one jsonb_set; it changes no status, step or updated_at. The compact request is validated before mutation. Draft handoff checks the current execution, source authority and exact saved revision. Size-failure reporting checks the current execution and requires a legacy active Pulse run before changing state.",
+      "function_sha256": "b8f67cc114ecea268bf948c12f638590d1ba85a2f1b96366bf21e83307fccb97",
+      "reason": "The progress gate routes heartbeat through an owner-, hold- and token-fenced update. Draft handoff requires connector authority and the exact saved revision. Checkpoint rejection preserves bounded replay semantics.",
       "test_refs": [
         "content_factory/tests_pulse_sync.py",
         "startup_updates/tests_pulse_run_queue_unit.py"
@@ -7687,8 +7689,8 @@
     {
       "path": "startup_updates/worker_progress.py",
       "function": "_require_active",
-      "function_sha256": "fd97b202d514fb3cb8497a72e3410941dcdafc7054704b0788c8bb931fdbbee7",
-      "reason": "Backend-admitted owner metadata and terminal statuses prevent compact transitions from writing to the run.",
+      "function_sha256": "76331b91b6b9ad93aaa5dc91939636b9846a1c7ed4b946ff90ed34d61056cfe7",
+      "reason": "Validate progress ownership and require a queued or running state before attaching a new worker transition.",
       "test_refs": [
         "content_factory/tests_pulse_sync.py"
       ]
@@ -7696,8 +7698,144 @@
     {
       "path": "startup_updates/stage_progress.py",
       "function": "save_stage_progress",
-      "function_sha256": "50cdc3c98fd04a570bb5cf91fbf81522099c4f688a5f9334720f428383b669c3",
-      "reason": "A locked Pulse-only row, backend-owner exclusion, current execution token and current step fence the bounded observation. Stale or conflicting sequences cannot change the accepted step counter.",
+      "function_sha256": "8788f2303acca07714193ef1a3afcc6e56e17255e0a71bed966fce16ce367742",
+      "reason": "The locked run enforces Pulse scope, an active unheld Valley run, current token and current step. Stale or conflicting sequences cannot update the counter.",
+      "test_refs": [
+        "content_factory/tests_pulse_sync.py"
+      ]
+    },
+    {
+      "path": "startup_updates/execution.py",
+      "function": "require_worker_ownership",
+      "function_sha256": "f6097bc4453e2b6a3fcc7a7f8f1a8940687a5b437c0e4b56490cb00159f5140e",
+      "reason": "A retained run_owner_v1 excludes every Valley token, including one issued before the ownership change.",
+      "test_refs": [
+        "startup_updates/tests_curation_upload.py"
+      ]
+    },
+    {
+      "path": "startup_updates/execution.py",
+      "function": "validate_execution",
+      "function_sha256": "d336de8097f8c98149fe6d27768e0972180fb348595499ee69a301d597afbb22",
+      "reason": "Reject backend-owned or held work before comparing the incoming worker token. Tokenless legacy calls require an unclaimed run and explicit allowance by the caller.",
+      "test_refs": [
+        "startup_updates/tests_curation_upload.py",
+        "startup_updates/tests_work_units.py"
+      ]
+    },
+    {
+      "path": "startup_updates/execution.py",
+      "function": "claim_execution",
+      "function_sha256": "e6c5a8720755383cd77b13a1bc08654cd6267c490ad5d10644f48780af1f8d2e",
+      "reason": "The caller locks the Pulse run. Pending month holds, retained ownership, terminal status and pinned draft revision checks prevent invalid worker claims or resumes.",
+      "test_refs": [
+        "startup_updates/tests_curation_upload.py",
+        "startup_updates/tests_work_units.py",
+        "startup_updates/tests_generation_reliability.py"
+      ]
+    },
+    {
+      "path": "startup_updates/api_views.py",
+      "function": "_locked_pipeline_run_context",
+      "function_sha256": "b2709e152d9f5cb753f281a33d9dcc6e53b1f643882cf6d6f160e0c1ad738886",
+      "reason": "Worker requests validate ownership and execution before and after the run lock. The private capture-job branch delegates to the queue's locked owner, job generation, tenant and source checks; it survives Valley lease turnover.",
+      "test_refs": [
+        "startup_updates/tests_curation_upload.py",
+        "startup_updates/tests_snapshot_queue.py",
+        "startup_updates/tests_work_units.py"
+      ]
+    },
+    {
+      "path": "startup_updates/api_views.py",
+      "function": "_locked_slack_run_context",
+      "function_sha256": "724fbadb9d74677db5f6adbdab441b1648b4ead571249ee0c35474bba5cc22ae",
+      "reason": "Slack-bearing requests take the connector and run locks in canonical order, validate source lineage and compare worker execution. A backfilled legacy pin reloads the complete request before saving.",
+      "test_refs": [
+        "startup_updates/tests_snapshot_queue.py",
+        "startup_updates/tests_work_units.py",
+        "content_factory/tests_pulse_sync.py"
+      ]
+    },
+    {
+      "path": "startup_updates/work_units.py",
+      "function": "projected_run_authority",
+      "function_sha256": "b7b3a1c4d82829ed23fbc8096a548fdaa58e671deb6de3e5128a37f8ccfad53b",
+      "reason": "The database projects active status, tenant, hold, backend owner, worker token and connector pins without transferring the worker state. Held or backend-owned runs cannot read or write checkpoints.",
+      "test_refs": [
+        "startup_updates/tests_work_units.py",
+        "startup_updates/tests_curation_upload.py"
+      ]
+    },
+    {
+      "path": "startup_updates/curation_upload.py",
+      "function": "upload",
+      "function_sha256": "8426c93535bab96b3889a2f349a0e806de1a95ce41954288ec8eec6fcd58e208",
+      "reason": "A matching tenant, active locked legacy Pulse run and current worker token admit immutable candidate pages. A verified complete page chain binds the final count and plan before any result or lifecycle clock update.",
+      "test_refs": [
+        "startup_updates/tests_curation_upload.py"
+      ]
+    },
+    {
+      "path": "startup_updates/api_views.py",
+      "function": "StartupUpdateFounderReviewAutoApproveView.post",
+      "function_sha256": "10a8a83fb68fa3c2c0921d8d93cc448ae44a4ba98c5a5febf9249c9c11c225d8",
+      "reason": "The review path locks and revalidates the Pulse run and source authority before applying deterministic candidate decisions or marking the validated candidate manifest reviewed.",
+      "test_refs": [
+        "startup_updates/tests_curation_upload.py"
+      ]
+    },
+    {
+      "path": "startup_updates/notion_collection.py",
+      "function": "NotionCollection.advance",
+      "function_sha256": "158f85da9875f826d9f02a35055a997bf4d129e3a5be43adcfa842af33d655fe",
+      "reason": "The fenced Notion backfill entry point holds the exact run and selected connection. A provider continuation stores its run-scoped cursor and pinned connection while retained backend ownership blocks the calling worker.",
+      "test_refs": [
+        "startup_updates/tests_notion_index.py",
+        "startup_updates/tests_work_units.py"
+      ]
+    },
+    {
+      "path": "startup_updates/api_views.py",
+      "function": "StartupUpdateNotionBackfillView.post",
+      "function_sha256": "0dd80367042a649706523a20144087fb2e470973e2918b2651ef79f652dfd60f",
+      "reason": "Validate the worker and connector under the transaction before advancing the Notion step or writing a bounded collection continuation. Legacy runs preserve their previous source selection.",
+      "test_refs": [
+        "startup_updates/tests_notion_index.py",
+        "startup_updates/tests_work_units.py"
+      ]
+    },
+    {
+      "path": "startup_updates/snapshot_queue.py",
+      "function": "_authorized_job_run",
+      "function_sha256": "ef17b7f307b640e1d84648358bc9d940ff191445e73ae0ffb45aa926d8c44ea0",
+      "reason": "Capture matches the run and startup, rechecks selected source authority, and rejects held, deleted, backend-owned or resolved work before freezing evidence.",
+      "test_refs": [
+        "startup_updates/tests_snapshot_queue.py"
+      ]
+    },
+    {
+      "path": "startup_updates/snapshot_queue.py",
+      "function": "_try_capture",
+      "function_sha256": "1d2f73b4805080a6fb93a9e4ce38a610ce05611814f66a0dbcc8279fb91fa82d",
+      "reason": "A connection-scoped transactional advisory lock excludes concurrent workers. Before setting the snapshot pin, recheck the locked run, queue generation, input digest, source scope and founder draft revision; losing authority rolls back all speculative snapshots.",
+      "test_refs": [
+        "startup_updates/tests_snapshot_queue.py"
+      ]
+    },
+    {
+      "path": "startup_updates/worker_progress.py",
+      "function": "_require_progress_ownership",
+      "function_sha256": "55af70bef75d34f1d73d6143bbef925af0f2e10f4d98b86f4a810debb281ca4e",
+      "reason": "The existing progress conflict applies whenever the durable marker is present, independently of a worker token, current admission flags, or a prior checkpoint failure.",
+      "test_refs": [
+        "content_factory/tests_pulse_sync.py"
+      ]
+    },
+    {
+      "path": "startup_updates/worker_progress.py",
+      "function": "record_heartbeat",
+      "function_sha256": "ec79deb57d6ccff812f62962a83259aedefaa146c19ab77d519bf7568ac4ae9a",
+      "reason": "The locked Pulse row checks ownership, month hold, active status and exact execution token. PostgreSQL updates only the heartbeat path and preserves evidence, progress and the checkpoint timestamp.",
       "test_refs": [
         "content_factory/tests_pulse_sync.py"
       ]
@@ -7953,6 +8091,39 @@
       ],
       "review": "The six lifecycle writer statements and the authoritative-run early return are unchanged. The legacy step mapper accepts only the server-owned marker. Each compact worker write refuses backend-owned authority.",
       "reviewed_at": "2026-12-02T12:33:43.776415+00:00"
+    },
+    {
+      "scope": "Frozen Pulse candidate capture, bounded source work and worker ownership",
+      "source_commit": "ae474317354ef788b3c3b5fdd723de7dd05c3ecb",
+      "writer_contexts": [],
+      "control_contexts": [
+        "startup_updates/execution.py:require_worker_ownership",
+        "startup_updates/execution.py:validate_execution",
+        "startup_updates/execution.py:claim_execution",
+        "startup_updates/api_views.py:_locked_pipeline_run_context",
+        "startup_updates/api_views.py:_locked_slack_run_context",
+        "startup_updates/work_units.py:projected_run_authority",
+        "startup_updates/curation_upload.py:upload",
+        "startup_updates/api_views.py:StartupUpdateFounderReviewAutoApproveView.post",
+        "startup_updates/notion_collection.py:NotionCollection.advance",
+        "startup_updates/api_views.py:StartupUpdateNotionBackfillView.post",
+        "startup_updates/snapshot_queue.py:_authorized_job_run",
+        "startup_updates/snapshot_queue.py:_try_capture",
+        "startup_updates/worker_progress.py:apply_pulse_progress",
+        "startup_updates/worker_progress.py:_require_active",
+        "startup_updates/worker_progress.py:_require_progress_ownership"
+      ],
+      "test_refs": [
+        "content_factory/tests_pulse_sync.py",
+        "startup_updates/tests_curation_upload.py",
+        "startup_updates/tests_generation_reliability.py",
+        "startup_updates/tests_notion_index.py",
+        "startup_updates/tests_snapshot_queue.py",
+        "startup_updates/tests_work_units.py",
+        "content_factory/tests_pulse_sync.py"
+      ],
+      "review": "The existing bounded writer scan retains its 236 witnesses. These separately reviewed Pulse callers include the new candidate finalizer and asynchronous snapshot pin. Matching worker tokens do not grant authority after journal ownership is retained; an in-flight capture rechecks ownership before commit. Existing progress conflict wording is preserved before generic token checks, including on checkpoint replay.",
+      "reviewed_at": "2026-12-03T23:30:06.254150+00:00"
     }
   ]
 }

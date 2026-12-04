@@ -16,6 +16,14 @@ class PulseHeartbeatPageTests(TestCase):
                 "preflight_retry_at": "2026-12-02T10:20:00Z",
             },
         )
+        ContentFactoryRun.objects.create(
+            run_id="held-pulse", workflow="startup_monthly_update", status="queued",
+            run_request={"pulse_queue": {"held": True, "behind": first.run_id}},
+        )
+        ContentFactoryRun.objects.create(
+            run_id="backend-owned-pulse", workflow="startup_monthly_update", status="running",
+            result={"run_owner_v1": {"owner": "backend"}},
+        )
         ContentFactoryRun.objects.create(run_id="completed-pulse", workflow="startup_monthly_update", status="completed")
         ContentFactoryRun.objects.create(
             run_id="due-pulse", workflow="startup_monthly_update", status="queued", current_step="groundedness_review",
@@ -88,6 +96,13 @@ class PulseOpsTests(TestCase):
         second = self.client.get(f"{self.base}/open-runs", {**params, "after_id": first.data["next_cursor"]})
         self.assertEqual(second.data["runs"], [{"run_id": "second"}])
         self.assertIsNone(second.data["next_cursor"])
+
+    def test_held_run_is_excluded_even_with_due_retry_metadata(self):
+        self.run.run_request["pulse_queue"] = {"held": True, "behind": "another-pulse"}
+        self.run.save(update_fields=["run_request"])
+        page = self.client.get(f"{self.base}/open-runs", {"view": "dead_letters"})
+        self.assertEqual(page.data["runs"], [])
+        self.assertEqual(self.decide().data, {"enqueue": False, "step_key": ""})
 
     def test_active_decision_patches_only_retry_metadata_and_rechecks_on_repeat(self):
         self.assertEqual(self.decide(max_replays=False).status_code, 400)

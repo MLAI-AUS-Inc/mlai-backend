@@ -22,6 +22,8 @@ from rest_framework.exceptions import APIException
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from vibe_raising.pulse_run_reads import read_run_status
+from startup_updates.run_projection import RunJSONProjection
 from core.firebase_utils import (
     create_signed_read_url,
     create_signed_upload_url,
@@ -97,6 +99,7 @@ from startup_updates.services import (
     set_startup_update_run_target_month,
     startup_update_run_input_sources,
     startup_update_run_matches_target_month,
+    startup_update_request_target_month,
     sync_startup_profile_from_company,
 )
 from founder_tools import membership
@@ -465,8 +468,8 @@ def _run_failure_message(run) -> str:
     error_text = str(run.error or "").strip()
     if error_text:
         return founder_failure_message(error_text)
-    for step in run.steps.order_by("display_order", "id"):
-        if step.status == ContentFactoryStepStatus.FAILED and str(step.error or "").strip():
+    for step in run.steps.filter(status=ContentFactoryStepStatus.FAILED).only("error").order_by("display_order", "id"):
+        if str(step.error or "").strip():
             return founder_failure_message(step.error)
     return fallback
 
@@ -478,7 +481,7 @@ def _skipped_source_warning_texts(run):
         run_skipped_sources(run.run_request, run.result).items() if entry.get("message")}
 
 
-def _serialize_run_summary(run):
+def _serialize_run_summary(run, *, progress_only=False):
     if not run:
         return None
     from startup_updates.execution import blocked_by_checkpoint_size
@@ -486,7 +489,10 @@ def _serialize_run_summary(run):
     target_month = get_startup_update_run_target_month(run)
 
     step_states = {}
-    for step in run.steps.order_by("display_order", "id"):
+    steps = run.steps.order_by("display_order", "id")
+    if progress_only:
+        steps = steps.defer("artifacts")
+    for step in steps:
         step_states[step.step_key] = {
             "name": step.step_key,
             "required": step.required,
@@ -496,7 +502,7 @@ def _serialize_run_summary(run):
             "startedAt": step.started_at.isoformat() if step.started_at else None,
             "completedAt": step.completed_at.isoformat() if step.completed_at else None,
             "error": step.error or None,
-            "artifacts": step.artifacts or [],
+            **({} if progress_only else {"artifacts": step.artifacts or []}),
         }
 
     return {
@@ -1096,7 +1102,7 @@ def _build_manual_structured_memo(payload):
     return memo
 
 
-def _serialize_monthly_update(draft, structured_memo=None, *, published=False, shared=None):
+def _serialize_monthly_update(draft, structured_memo=None, *, published=False, shared=None, include_evidence=True):
     from .progress import public_chart_payload
     from startup_updates.financial_history import history_payload, history_selection, history_owner_preview
     from startup_updates.revisions import frozen_memo, revision_payload
@@ -1113,7 +1119,7 @@ def _serialize_monthly_update(draft, structured_memo=None, *, published=False, s
     value = {
         **identity_payload(draft, structured_memo),
         "id": draft.id,
-        **(revision_payload(revision, include_evidence=not published) if revision else {}),
+        **(revision_payload(revision, include_evidence=include_evidence and not published and not shared) if revision else {}),
         "evidenceStatus": "snapshot" if revision and not revision.validation.get("legacy_unverified") else "legacy_unverified",
         "metricEvidence": {item.get("metric_key"): {key: item.get(key) for key in ("quality", "label", "unit", "source_provider", "basis", "limitations")} for item in structured_memo.get("kpi_snapshot", []) if isinstance(item, dict)},
         "isoMonth": draft.month.isoformat(),
@@ -1843,18 +1849,14 @@ def _get_email_draft_display_stage(current_step: Optional[str]) -> str:
     return EMAIL_DRAFT_DISPLAY_STAGES.get(step_key, "Preparing company context")
 
 
-def _count_completed_run_steps(run) -> tuple[int, int]:
+def _count_completed_run_steps(run, step_states) -> tuple[int, int]:
     ordered_steps = list(run.step_order or RUN_STEP_ORDER)
     if not ordered_steps:
         return 0, 0
 
-    step_statuses = {
-        step.step_key: step.status
-        for step in run.steps.all()
-    }
     completed_count = 0
     for step_key in ordered_steps:
-        if step_statuses.get(step_key) in {
+        if step_states.get(step_key, {}).get("status") in {
             ContentFactoryStepStatus.COMPLETED,
             ContentFactoryStepStatus.SKIPPED,
         }:
@@ -1881,13 +1883,15 @@ def _founder_can_resume(run, user) -> bool:
     return UserStartupBinding.objects.filter(pk=binding_id, user=user, organization_id=run.organization_id).exists()
 
 
-def _serialize_run_progress(run, user=None):
+def _serialize_run_progress(run, user=None, *, step_states=None):
     if not run:
         return None
     from startup_updates.execution import blocked_by_checkpoint_size
     from startup_updates.run_queue import acknowledged, liveness_payload, needs_redispatch
 
-    completed_steps, total_steps = _count_completed_run_steps(run)
+    if step_states is None:
+        step_states = {key: {"status": status} for key, status in run.steps.values_list("step_key", "status")}
+    completed_steps, total_steps = _count_completed_run_steps(run, step_states)
     meta = _get_run_meta(run)
     target_month = get_startup_update_run_target_month(run)
     size_stopped = blocked_by_checkpoint_size(run)
@@ -1981,6 +1985,15 @@ def _build_status_payload(*, user, company, domain):
         if organization
         else None
     )
+    if organization and (open_run or latest_run):
+        runs = ContentFactoryRun.objects.filter(workflow=STARTUP_UPDATE_WORKFLOW, domain=organization.domain)
+        open_id = open_run.pk if open_run else None
+        if open_run:
+            open_run = read_run_status(runs.filter(pk=open_id))
+        if latest_run and latest_run.pk == open_id:
+            latest_run = open_run
+        elif latest_run:
+            latest_run = read_run_status(runs.filter(pk=latest_run.pk))
     drafts = (
         list(organization.monthly_update_drafts.order_by("-month", "-updated_at")[:3])
         if organization
@@ -2085,6 +2098,7 @@ def _build_email_draft_payload(
     domain,
     run_id: Optional[str] = None,
     target_month: Optional[date] = None,
+    progress_only: bool = False,
 ):
     from startup_updates.execution import blocked_by_checkpoint_size
 
@@ -2125,12 +2139,13 @@ def _build_email_draft_payload(
     latest_run = None
     selected_run = None
     drafts = []
+    has_draft = False
     if organization is not None:
         run_queryset = ContentFactoryRun.objects.filter(
             workflow=STARTUP_UPDATE_WORKFLOW,
             domain=organization.domain,
         ).order_by("-updated_at")
-        selected_run = run_queryset.filter(run_id=run_id).first() if run_id else None
+        selected_run = read_run_status(run_queryset.filter(run_id=run_id)) if run_id else None
         latest_run = selected_run or get_open_startup_update_run(
             organization=organization,
             google_connection_id=google_connection_id,
@@ -2139,33 +2154,43 @@ def _build_email_draft_payload(
         if latest_run is None and requested_target_month is not None:
             # Historical results can contain large evidence snapshots. Month
             # matching needs only request metadata, and is a last resort.
-            for candidate in run_queryset.defer("result").iterator(chunk_size=1):
-                if startup_update_run_matches_target_month(candidate, requested_target_month):
-                    latest_run = candidate
+            months = RunJSONProjection("run_request", {key: (key,) for key in ("target_month", "current_month", "draft_months")})
+            for candidate in months.annotate(run_queryset.only("pk")).iterator(chunk_size=128):
+                if startup_update_request_target_month(months.read(candidate)) == requested_target_month:
+                    latest_run = read_run_status(run_queryset.filter(pk=candidate.pk))
                     break
         elif latest_run is None:
             latest_run = get_latest_startup_update_run(
                 organization=organization,
                 google_connection_id=google_connection_id,
             )
-        drafts = _get_drafts_for_run(latest_run)
-        if requested_target_month is not None and not (latest_run and (latest_run.run_request or {}).get("update_id")):
-            target_drafts = list(
-                organization.monthly_update_drafts.monthly_slots().filter(month=requested_target_month).order_by("-month", "-updated_at")
-            )
-            if target_drafts:
-                drafts = target_drafts
-        if not drafts and latest_run is None and selected_run is None and requested_target_month is None:
-            drafts = _get_recent_drafts_for_organization(organization)
+        if isinstance(latest_run, ContentFactoryRun):
+            latest_run = read_run_status(run_queryset.filter(pk=latest_run.pk))
+        if progress_only:
+            # A poll needs to distinguish a saved draft from an empty completion.
+            # The editor and the results endpoint fetch the frozen revision.
+            has_draft = (latest_run.monthly_update_drafts if latest_run else organization.monthly_update_drafts).exists()
+        else:
+            drafts = _get_drafts_for_run(latest_run)
+            if requested_target_month is not None and not (latest_run and (latest_run.run_request or {}).get("update_id")):
+                target_drafts = list(
+                    organization.monthly_update_drafts.monthly_slots().filter(month=requested_target_month).order_by("-month", "-updated_at")
+                )
+                if target_drafts:
+                    drafts = target_drafts
+            if not drafts and latest_run is None and selected_run is None and requested_target_month is None:
+                drafts = _get_recent_drafts_for_organization(organization)
 
     draft_payload = _serialize_draft_bundle(drafts)
     email_draft_payload = _serialize_email_draft_bundle(drafts)
-    run_payload = _serialize_run_summary(latest_run)
+    has_draft = has_draft or bool(email_draft_payload)
+    run_payload = _serialize_run_summary(latest_run, progress_only=progress_only)
     if latest_run is not None:
-        # A founder looking at a stalled run is the fastest signal we have.
+        # Reuse the status projection for the decision. Load authoritative
+        # checkpoint state only if the poll is going to redispatch this run.
         from startup_updates.run_queue import self_heal
-        self_heal(latest_run)
-    progress_payload = _serialize_run_progress(latest_run, user)
+        self_heal(latest_run, load_run=lambda: run_queryset.get(pk=latest_run.pk))
+    progress_payload = _serialize_run_progress(latest_run, user, step_states=(run_payload or {}).get("stepStates", {}))
     active_target_month = get_startup_update_run_target_month(latest_run) if latest_run is not None else None
     resolved_target_month = requested_target_month or active_target_month
     latest_run_requires_gmail = (
@@ -2198,7 +2223,7 @@ def _build_email_draft_payload(
         state = "running"
     elif latest_run is not None and latest_run.status == ContentFactoryRunStatus.CANCELLED:
         state = "cancelled"
-    elif latest_run is not None and latest_run.status == ContentFactoryRunStatus.COMPLETED and email_draft_payload:
+    elif latest_run is not None and latest_run.status == ContentFactoryRunStatus.COMPLETED and has_draft:
         state = "completed"
     elif latest_run and latest_run.status == ContentFactoryRunStatus.COMPLETED:
         state = "failed"
@@ -2209,7 +2234,7 @@ def _build_email_draft_payload(
     }:
         state = "failed"
         error = _run_failure_message(latest_run)
-    elif email_draft_payload:
+    elif has_draft:
         state = "completed"
     else:
         state = "failed"
@@ -2282,7 +2307,7 @@ def _build_email_draft_results_payload(*, request, user, company, domain, run_id
                 workflow=STARTUP_UPDATE_WORKFLOW,
                 domain=domain,
                 run_id=run_id,
-            ).first()
+            ).only("pk", "run_id").first()
         )
     ) if run_id else None
 
@@ -3485,6 +3510,7 @@ class VibeRaisingEmailDraftStatusView(APIView):
                 company=context["company"],
                 domain=context["domain"],
                 run_id=requested_run_id,
+                progress_only=request.query_params.get("view") == "progress",
             ),
             status=status.HTTP_200_OK,
         )
@@ -3520,6 +3546,7 @@ class VibeRaisingEmailDraftActiveRunView(APIView):
                 company=context["company"],
                 domain=domain,
                 run_id=open_run.run_id,
+                progress_only=request.query_params.get("view") == "progress",
             ),
             status=status.HTTP_200_OK,
         )

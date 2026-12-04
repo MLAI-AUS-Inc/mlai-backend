@@ -43,6 +43,9 @@ services:
   password-email-worker:
     <<: *external-database
     depends_on: !reset []
+  pulse-snapshot-worker:
+    <<: *external-database
+    depends_on: !reset []
   startup-invite-worker:
     <<: *external-database
     depends_on: !reset []

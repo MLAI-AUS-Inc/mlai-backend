@@ -18,12 +18,26 @@ function dotOperation(request) {
   if (!sameRoom || location.origin !== "https://chatgpt.com") {
     throw new Error("The paired conversation changed");
   }
-  const profile = [...document.querySelectorAll('[role="dialog"] button')].some(
-    (button) => button.checkVisibility() && button.innerText.trim() === request.handle,
+  // ChatGPT's current Home sidebar identifies the signed-in user's built-in Dot.
+  // Read only application navigation here. Conversation text cannot establish identity.
+  const homeButtons = document.querySelectorAll(
+    '#app-shell-sidebar nav[aria-label="Home"] button[data-sidebar-destination^="builtin:orbit:"]',
   );
-  if (!profile) {
+  const destination = "builtin:orbit:" + location.pathname.slice("/dots/".length);
+  const home = homeButtons[0];
+  const homeMatches = homeButtons.length === 1 && home.checkVisibility() &&
+    home.getAttribute("aria-current") === "page" &&
+    home.getAttribute("data-sidebar-destination") === destination &&
+    home.getAttribute("data-initial-home-action") === "destination:" + destination;
+  const handles = [...document.querySelectorAll('[role="dialog"] button')]
+    .filter((button) => button.checkVisibility() && /^@[A-Za-z0-9._-]+$/.test(button.innerText.trim()));
+  const handleMatches = handles.length === 1 && handles[0].innerText.trim() === request.handle;
+  // If both layouts expose an identity, both must agree.
+  const verified = (homeButtons.length > 0 || handles.length > 0) &&
+    (!homeButtons.length || homeMatches) && (!handles.length || handleMatches);
+  if (!verified) {
     if (request.operation === "pair") return false;
-    throw new Error("Open the paired Dot profile");
+    throw new Error("The enrolled Dot identity is unavailable");
   }
   if (request.operation === "pair") return true;
 
@@ -65,32 +79,28 @@ function dotOperation(request) {
   return { approval };
 }
 
-chrome.action.onClicked.addListener((tab) => {
-  if (pairing) {
-    if (pairing.tabId === tab.id) pairing.port.disconnect();
-    else badge(tab.id, "!", "Disconnect your currently paired Maek tab first");
-    if (pairing?.tabId === tab.id) {
-      pairing = null;
-      badge(tab.id, "", "Pair this Maek tab with MLAI");
-    }
-    return;
-  }
+function pairTab(tab) {
+  if (pairing) return;
   const url = enrolledAddress(tab.url);
-  if (!tab.id || !url) {
-    if (tab.id) badge(tab.id, "!", "Open your Maek conversation and click to pair");
-    return;
-  }
+  if (!tab.id || !url) throw new Error("Open your enrolled Maek conversation in ChatGPT.");
   const port = chrome.runtime.connectNative(host);
   const session = { port, tabId: tab.id, url, paired: false, failure: null };
   pairing = session;
   badge(tab.id, "…", "Checking your Maek profile");
+  session.timeout = setTimeout(() => {
+    if (pairing !== session || session.paired) return;
+    stopPairing(tab.id);
+    badge(tab.id, "!", "The Mac helper did not finish pairing. Check the helper, then try again.");
+  }, 15000);
   port.onDisconnect.addListener(() => {
+    clearTimeout(session.timeout);
     const disconnected = chrome.runtime.lastError;
     if (pairing !== session) return;
     pairing = null;
     badge(tab.id, session.failure?.badge || (disconnected || !session.paired ? "!" : ""),
-      session.paired ? "Disconnected. Click to pair Maek again" :
-      session.failure?.title || "Chrome could not connect to the MLAI Maek helper on this Mac");
+      session.failure?.title || (disconnected
+        ? "Chrome could not keep the Mac helper connected: " + disconnected.message
+        : "The Mac helper disconnected. Open the companion to pair again."));
   });
   port.onMessage.addListener(async (request) => {
     if (pairing !== session) return;
@@ -104,11 +114,12 @@ chrome.action.onClicked.addListener((tab) => {
       });
       if (pairing !== session) return;
       if (request.operation === "pair" && result?.result === true) {
+        clearTimeout(session.timeout);
         session.paired = true;
-        badge(tab.id, "ON", "Maek is paired. Click to disconnect");
+        badge(tab.id, "ON", "Maek is paired with this tab.");
       }
       if (request.operation === "pair" && result?.result !== true) {
-        session.failure = { badge: "ID", title: "Open Maek’s Dot profile so its enrolled @handle is visible, then click again" };
+        session.failure = { badge: "ID", title: "Open your enrolled Dot from ChatGPT Home with the sidebar visible, then click again" };
       }
       port.postMessage({ id: request.id, ok: true, value: result?.result ?? null });
     } catch {
@@ -118,14 +129,46 @@ chrome.action.onClicked.addListener((tab) => {
       }
     }
   });
-});
+}
 
 function stopPairing(tabId) {
   if (pairing?.tabId !== tabId) return;
-  pairing.port.disconnect();
+  const session = pairing;
   pairing = null;
+  clearTimeout(session.timeout);
+  session.port.disconnect();
   badge(tabId, "", "Pair this Maek tab with MLAI");
 }
+async function popupAction(message) {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (!tab?.id || tab.id !== message.tabId || !enrolledAddress(tab.url)) {
+    return { text: "Open your enrolled Maek conversation in ChatGPT, then open the companion again." };
+  }
+  if (pairing && pairing.tabId !== tab.id) {
+    return { text: "Maek is connected in a different tab. Disconnect it there first." };
+  }
+  if (message.action === "pair") pairTab(tab);
+  if (message.action === "disconnect") stopPairing(tab.id);
+  if (pairing?.tabId === tab.id) {
+    return pairing.paired
+      ? { text: "Paired with this Maek tab. Keep it open.", action: "disconnect" }
+      : { text: "Checking Maek’s identity with the Mac helper…", checking: true };
+  }
+  const [mark, title] = await Promise.all([
+    chrome.action.getBadgeText({ tabId: tab.id }), chrome.action.getTitle({ tabId: tab.id }),
+  ]);
+  return { text: ["!", "TAB", "ID"].includes(mark) ? title : "Ready to pair this Maek tab.", action: "pair" };
+}
+
+chrome.runtime.onMessage.addListener((message, sender, respond) => {
+  if (sender.id !== chrome.runtime.id || sender.url !== chrome.runtime.getURL("popup.html") ||
+      !["status", "pair", "disconnect"].includes(message?.action)) return false;
+  popupAction(message).then(respond, () => respond({
+    text: "Chrome could not start the pairing action. Check the Mac helper and reopen the companion.",
+    action: "pair",
+  }));
+  return true;
+});
 chrome.tabs.onRemoved.addListener(stopPairing);
 chrome.tabs.onUpdated.addListener((id, change) => {
   if (change.status === "loading" || (change.url && pairing?.url !== enrolledAddress(change.url))) stopPairing(id);

@@ -426,7 +426,7 @@ def _reconciliation_run_or_response(*, organization, run_id: str):
             run_id=run_id,
             workflow__in=["startup_monthly_update", RECONCILIATION_AGENT_WORKFLOW],
         )
-        .filter(Q(organization=organization) | Q(organization__isnull=True, domain__iexact=organization.domain))
+        .defer("result", "run_request").filter(Q(organization=organization) | Q(organization__isnull=True, domain__iexact=organization.domain))
         .first()
     )
     if run is None:
@@ -867,6 +867,16 @@ class ReconciliationEnrichmentContextView(APIView):
     permission_classes = [HasRooApiKey]
 
     def get(self, request):
+        from integrations.services.monthly_reconciliation_budget import MonthlyReconciliationLimit, catalog_snapshot
+        if request.query_params.get("pulse_view") != "bounded-monthly-v1":
+            return self._get_context(request, bounded=False)
+        try:
+            with catalog_snapshot():
+                return self._get_context(request, bounded=True)
+        except MonthlyReconciliationLimit as error:
+            return Response({"monthly_budget": "deferred", "reason": error.reason})
+
+    def _get_context(self, request, *, bounded):
         organization, error = _organization_or_response(request)
         if error:
             return error
@@ -884,7 +894,15 @@ class ReconciliationEnrichmentContextView(APIView):
                     {"error": stale_run_error},
                     status=status.HTTP_409_CONFLICT,
                 )
-        request_payload = run.run_request if isinstance(run.run_request, dict) else {}
+        bounded = bounded and run.workflow == "startup_monthly_update"
+        if bounded:
+            from integrations.services.monthly_reconciliation_budget import candidates_exist, check_catalogs, request_fields
+            if not candidates_exist(organization):
+                return Response({"monthly_budget": "complete", "candidates": [], "statement_candidates": []})
+            check_catalogs(organization)
+            request_payload = request_fields(run)
+        else:
+            request_payload = run.run_request if isinstance(run.run_request, dict) else {}
         selected_line_ids = {
             str(item or "").strip()
             for item in request_payload.get("statement_line_ids") or []
@@ -902,6 +920,7 @@ class ReconciliationEnrichmentContextView(APIView):
             # Gmail/Slack scan for every statement line is both duplicative and
             # can exceed the API worker timeout on a complete bank queue.
             include_statement_external_evidence=not external_agent_run,
+            **({"monthly_budget": True} if bounded else {}),
             statement_line_ids=(
                 selected_line_ids
                 if run.workflow == RECONCILIATION_AGENT_WORKFLOW
@@ -931,7 +950,7 @@ class ReconciliationEnrichmentContextView(APIView):
                     workflow="startup_monthly_update",
                     run_id=context["base_monthly_run_id"],
                 ).first() or run
-        memory_payload = (
+        memory_payload = request_payload if bounded else (
             memory_run.run_request if isinstance(memory_run.run_request, dict) else {}
         )
         startup_memory = memory_payload.get("startup_memory") or {}
@@ -941,6 +960,15 @@ class ReconciliationEnrichmentContextView(APIView):
             "source_run_id": memory_run.run_id,
             "present": bool(startup_memory),
         }
+        if bounded:
+            from django.core.serializers.json import DjangoJSONEncoder
+            from integrations.services.monthly_reconciliation_budget import MAX_BYTES, MonthlyReconciliationLimit
+            context["monthly_budget"] = "complete"
+            size = 0
+            for fragment in DjangoJSONEncoder(ensure_ascii=False, separators=(",", ":")).iterencode(context):
+                size += len(fragment.encode())
+                if size > MAX_BYTES:
+                    raise MonthlyReconciliationLimit
         return Response(context)
 
     def post(self, request):
@@ -958,7 +986,12 @@ class ReconciliationEnrichmentContextView(APIView):
                 {"error": "suggestions and statement_suggestions must be lists"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        request_payload = run.run_request if isinstance(run.run_request, dict) else {}
+        bounded = run.workflow == "startup_monthly_update" and request.data.get("pulse_view") == "bounded-monthly-v1"
+        if bounded:
+            dry_run = ContentFactoryRun.objects.filter(pk=run.pk).values_list("run_request__dry_run", flat=True).get()
+            request_payload = {"dry_run": dry_run}
+        else:
+            request_payload = run.run_request if isinstance(run.run_request, dict) else {}
         external_agent_run = bool(
             run.workflow == RECONCILIATION_AGENT_WORKFLOW
             and request_payload.get("analysis_mode") == "external_agent"
@@ -997,26 +1030,35 @@ class ReconciliationEnrichmentContextView(APIView):
                     },
                     status=status.HTTP_409_CONFLICT,
                 )
+        from contextlib import nullcontext
+        from integrations.services.monthly_reconciliation_budget import MonthlyReconciliationLimit, catalog_snapshot, check_catalogs
         try:
-            saved = save_reconciliation_suggestions(
-                organization=organization,
-                run_id=run_id,
-                suggestions=suggestions,
-                model_name=str(request.data.get("model_name") or ""),
-            )
-            saved_statements = save_statement_suggestions(
-                organization=organization,
-                run_id=run_id,
-                suggestions=statement_suggestions,
-                model_name=str(request.data.get("model_name") or ""),
-            )
+            with catalog_snapshot() if bounded else nullcontext():
+                if bounded:
+                    check_catalogs(organization)
+                saved = save_reconciliation_suggestions(
+                    organization=organization,
+                    run_id=run_id,
+                    suggestions=suggestions,
+                    model_name=str(request.data.get("model_name") or ""),
+                    **({"monthly_budget": True} if bounded else {}),
+                )
+                saved_statements = save_statement_suggestions(
+                    organization=organization,
+                    run_id=run_id,
+                    suggestions=statement_suggestions,
+                    model_name=str(request.data.get("model_name") or ""),
+                    **({"monthly_budget": True} if bounded else {}),
+                )
+        except MonthlyReconciliationLimit as error:
+            return Response({"monthly_budget": "deferred", "reason": error.reason})
         except (TypeError, ValueError) as exc:
             return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         automatic_postings = []
         automatic_posting_allowed = bool(
             getattr(settings, "XERO_STATEMENT_AUTO_POST_ENABLED", False)
             and run.workflow != RECONCILIATION_AGENT_WORKFLOW
-            and not bool((run.run_request or {}).get("dry_run", False))
+            and not bool(request_payload.get("dry_run", False))
         )
         if automatic_posting_allowed:
             capture_selection = select_current_statement_capture(organization)

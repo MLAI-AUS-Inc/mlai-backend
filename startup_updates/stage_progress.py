@@ -61,12 +61,15 @@ def save_stage_progress(run_id, data, token):
         ).annotate(
             progress_execution=KeyTextTransform("token", KeyTransform("_pulse_execution", "result")),
             admitted_owner=Case(When(result__has_key=OWNER_RESULT_KEY, then=Value(True)), default=Value(False)),
+            held=KeyTransform("held", KeyTransform("pulse_queue", "run_request")),
         ),
         run_id=run_id,
         workflow="startup_monthly_update",
     )
     if run.admitted_owner:
         raise RevisionConflict("The backend owns progress for this run.")
+    if run.held is True:
+        raise RevisionConflict("This draft is waiting for another month to finish.")
     if not token or run.progress_execution is None or token != str(run.progress_execution):
         raise RevisionConflict("This worker execution was superseded.")
     if run.status not in {ContentFactoryRunStatus.QUEUED, ContentFactoryRunStatus.RUNNING}:

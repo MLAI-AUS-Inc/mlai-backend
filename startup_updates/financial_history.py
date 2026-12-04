@@ -385,10 +385,19 @@ def history_review_evidence(revision):
         return None
     # Captured snapshots carry their own hash outside the hashed body; older
     # snapshots may instead hash the complete payload. Validate either encoding.
-    unhashed = {key: value for key, value in payload.items() if key != "hash"}
-    if content_hash(payload) != snapshot.content_hash and not (
-        payload.get("hash") == snapshot.content_hash and content_hash(unhashed) == snapshot.content_hash
-    ):
+    if "source_evidence_archive" in payload:
+        from startup_updates.monthly_snapshot_archive import logical_hash
+        # Verify the reports against their own immutable archive; a header's
+        # stored hash alone cannot attest that its external evidence is intact.
+        try:
+            valid = payload.get("hash") == snapshot.content_hash and logical_hash(snapshot) == snapshot.content_hash
+        except ValueError:
+            valid = False
+    else:
+        unhashed = {key: value for key, value in payload.items() if key != "hash"}
+        valid = content_hash(payload) == snapshot.content_hash or (
+            payload.get("hash") == snapshot.content_hash and content_hash(unhashed) == snapshot.content_hash)
+    if not valid:
         return None
     return {"snapshotId": snapshot.pk, "snapshotHash": snapshot.content_hash,
         **{key: copy.deepcopy(payload.get(key)) for key in ("period", "metrics", "charts")}}

@@ -2928,6 +2928,16 @@ class VibeRaisingApiTests(TestCase):
             f"/api/v1/vibe-raising/email-draft/runs/{older_run.run_id}/draft-results/",
         )
 
+        progress_response = self.client.get(
+            f"/api/v1/vibe-raising/email-draft/runs/{older_run.run_id}/status/", {"view": "progress"},
+        )
+        self.assertEqual(progress_response.status_code, 200)
+        self.assertEqual(progress_response.data["state"], "completed")
+        self.assertEqual(progress_response.data["progress"], status_response.data["progress"])
+        self.assertIsNone(progress_response.data["draft"])
+        self.assertIsNone(progress_response.data["currentMonth"])
+        self.assertFalse(any("artifacts" in step for step in progress_response.data["stepStates"].values()))
+
         self.assertEqual(status_response.status_code, 200)
         self.assertEqual(status_response.data["state"], "completed")
         self.assertEqual(status_response.data["runId"], older_run.run_id)

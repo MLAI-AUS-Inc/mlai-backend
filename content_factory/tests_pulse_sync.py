@@ -187,6 +187,30 @@ class PulseDraftHandoffTests(TestCase):
         self.progress_url = f"/api/content-factory/runs/{self.run.run_id}/"
         self.token = self.claim()
 
+    def test_heartbeat_only_touches_liveness_and_rejects_held_or_journal_owned_runs(self):
+        from content_factory.run_ownership import OWNER_RESULT_KEY
+
+        self.run.refresh_from_db()
+        self.run.result["source_evidence"] = {"fixture": "original evidence"}
+        self.run.save(update_fields=["result"])
+        updated_at = self.run.updated_at
+        headers = self.token
+        response = self.api.patch(self.progress_url, {"transition": "heartbeat"}, format="json", **headers)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.run.refresh_from_db()
+        self.assertEqual(self.run.updated_at, updated_at)
+        self.assertEqual(self.run.result["source_evidence"], {"fixture": "original evidence"})
+        self.assertEqual(self.run.result["_valley_meta"]["last_heartbeat_at"], response.data["last_heartbeat_at"])
+        self.run.run_request["pulse_queue"] = {"held": True, "behind": "another-month"}
+        self.run.save(update_fields=["run_request"])
+        held = self.api.patch(self.progress_url, {"transition": "heartbeat"}, format="json", **headers)
+        self.assertEqual(held.status_code, 409, held.data)
+        self.run.run_request.pop("pulse_queue")
+        self.run.result[OWNER_RESULT_KEY] = {"owner": "backend"}
+        self.run.save(update_fields=["run_request", "result"])
+        owned = self.api.patch(self.progress_url, {"transition": "heartbeat"}, format="json", **headers)
+        self.assertEqual(owned.status_code, 409, owned.data)
+
     def claim(self):
         response = self.api.post(self.claim_url, {"owner": "synthetic-worker"}, format="json")
         self.assertEqual(response.status_code, 200, response.data)
@@ -256,6 +280,95 @@ class PulseDraftHandoffTests(TestCase):
         self.assertEqual(self.draft.groundedness_status, "passed")
         self.run.refresh_from_db()
         self.assertEqual(self.run.current_step, "groundedness_review")
+
+    def test_fenced_review_header_and_pages_use_the_original_committed_snapshot(self):
+        payload = {**self.snapshot_payload, "manual_sources": {"documents": []},
+                   "source_evidence": {"large": {"text": "hé" * 40000}}}
+        snapshot = MonthlyEvidenceSnapshot.objects.create(organization_id=self.run.organization_id,
+            month=self.month, payload=payload, content_hash=content_hash(payload))
+        self.run.run_request["evidence_snapshots"][self.month.isoformat()]["snapshot_id"] = snapshot.pk
+        self.run.save(update_fields=["run_request"])
+        self.save_payload["drafts"][0]["snapshot_id"] = snapshot.pk
+        saved = self.save()
+        self.assertEqual(saved.status_code, 200, saved.data)
+        reference, = saved.data["drafts"]
+        params = {"receipt_version": 3, "revision_id": reference["revisionId"], "evidence_transport": "pages_v1"}
+        header = self.api.get(self.results_url, params, **self.token)
+        self.assertEqual(header.status_code, 200, header.data)
+        record, = header.data["drafts"]
+        self.assertEqual(record["evidencePagesVersion"], 1)
+        self.assertNotIn("evidenceSnapshot", record)
+        self.assertEqual(record["snapshotHash"], snapshot.content_hash)
+        self.assertLess(len(header.content), 32000)
+
+        import base64
+        import json
+        url = reverse("startup_updates_evidence_pages", args=[self.run.run_id])
+        params = {"section": "source_evidence", "revision_id": reference["revisionId"],
+                  "revision_hash": reference["revisionHash"]}
+        self.assertEqual(self.api.get(url, {**params, "revision_hash": "0" * 64}, **self.token).status_code, 409)
+        body = bytearray()
+        while True:
+            response = self.api.get(url, params, **self.token)
+            self.assertEqual(response.status_code, 200, response.data)
+            self.assertLess(len(response.content), 65536)
+            for item in response.data["entries"]:
+                self.assertEqual(item["offset"], len(body))
+                body.extend(base64.b64decode(item["data"]))
+            if not response.data["nextCursor"]:
+                break
+            params["cursor"] = response.data["nextCursor"]
+        self.assertEqual(json.loads(body), ["large", payload["source_evidence"]["large"]])
+        self.claim()
+        self.assertEqual(self.api.get(url, params, **self.token).status_code, 409)
+
+    def test_archived_evidence_pages_match_logical_snapshot_and_missing_chunks_fail_closed(self):
+        import base64
+        import json
+        from startup_updates.monthly_snapshot_archive import freeze, FRAGMENT_BYTES, MARKER
+
+        sources = {f"entry-{index:02}/~🍃": {"text": str(index) * (2 * FRAGMENT_BYTES + index)}
+                   for index in range(19)}
+        documents = [{"text": "日本語" * FRAGMENT_BYTES, "id": "one"}, {"text": "last document", "id": "two"}]
+        payload = {**self.snapshot_payload, "source_evidence": sources,
+                   "manual_sources": {"documents": documents, "summary": "test"}}
+        snapshot = freeze(self.run.organization, self.month, payload, receipts=iter(sorted(sources.items())),
+                          documents=iter(documents))
+        self.assertEqual(snapshot.content_hash, content_hash(payload))
+        self.run.run_request["evidence_snapshots"][self.month.isoformat()]["snapshot_id"] = snapshot.pk
+        self.run.save(update_fields=["run_request"])
+        self.save_payload["drafts"][0]["snapshot_id"] = snapshot.pk
+        saved = self.save()
+        self.assertEqual(saved.status_code, 200, saved.data)
+        ref, = saved.data["drafts"]
+        url = reverse("startup_updates_evidence_pages", args=[self.run.run_id])
+        pins = {"revision_id": ref["revisionId"], "revision_hash": ref["revisionHash"]}
+        def read(section):
+            params = {"section": section, **pins}
+            entries, body = [], bytearray()
+            while True:
+                response = self.api.get(url, params, **self.token)
+                self.assertEqual(response.status_code, 200, response.data)
+                self.assertLess(len(response.content), 65536)
+                self.assertEqual(response.data["snapshotHash"], ref["snapshotHash"])
+                for chunk in response.data["entries"]:
+                    self.assertEqual(chunk["offset"], len(body))
+                    body.extend(base64.b64decode(chunk["data"]))
+                    if len(body) == chunk["length"]:
+                        entries.append(json.loads(body))
+                        body.clear()
+                cursor = response.data["nextCursor"]
+                if cursor is None:
+                    self.assertFalse(body)
+                    return dict(entries)
+                params["cursor"] = cursor
+        self.assertEqual(read("source_evidence"), sources)
+        self.assertEqual(read("manual_documents"), dict(enumerate(documents)))
+        self.assertNotIn(MARKER, read("metadata"))
+        snapshot.evidence_fragments.filter(section="source_evidence", ordinal=0, offset=FRAGMENT_BYTES).delete()
+        first = self.api.get(url, {"section": "source_evidence", **pins}, **self.token)
+        response = self.api.get(url, {"section": "source_evidence", "cursor": first.data["nextCursor"], **pins}, **self.token)
+        self.assertEqual(response.status_code, 409)
 
     def test_stale_worker_cannot_advance_or_report_failure(self):
         saved = self.save()

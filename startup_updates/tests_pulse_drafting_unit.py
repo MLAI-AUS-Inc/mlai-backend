@@ -193,8 +193,8 @@ class ReviewRequiredRunTests(SimpleTestCase):
         self.assertFalse(services.settle_review_required_run(other))
         other.save.assert_not_called()
         with patch.object(services, "_iter_startup_update_runs", return_value=[
-                Obj(workflow="startup_monthly_update", status="blocked", result={"review_required": True},
-                    resume_available=True, error="", save=MagicMock(), run_request={})]):
+                (Obj(workflow="startup_monthly_update", status="blocked", resume_available=True,
+                     error="", save=MagicMock()), Obj(run_request={}), True)]):
             self.assertIsNone(services.get_open_startup_update_run(organization=Obj(domain="a.example")))
 
 

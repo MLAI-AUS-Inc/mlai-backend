@@ -41,3 +41,5 @@ class NativeHostTests(unittest.TestCase):
                 self.assertNotEqual(host.returncode, 0)
                 self.assertEqual(stdout, b"")
             self.assertFalse((directory / "queue.sqlite3").exists())
+            self.assertEqual((directory / "worker.lock").read_text().splitlines(),
+                             ["waiting_for_browser", "identity_not_verified"])

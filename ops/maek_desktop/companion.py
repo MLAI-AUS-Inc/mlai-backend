@@ -144,10 +144,23 @@ def main():
         raise SystemExit("Open the MLAI companion on your Maek tab.")
     os.umask(0o077)
     cfg = json.loads((STORE / "profile.json").read_text())
-    with (STORE / "worker.lock").open("a") as lock:
+    with (STORE / "worker.lock").open("a+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         browser = Conversation(cfg)
-        if browser.command("pair") is not True:
+        # Keep only the outcome of the last browser handshake in the existing lock file.
+        # The OS lock itself remains the indicator of a currently running worker.
+        lock.truncate(0)
+        lock.write("waiting_for_browser\n")
+        lock.flush()
+        try:
+            verified = browser.command("pair") is True
+        except (EOFError, BrokenPipeError, RuntimeError, ValueError):
+            lock.write("browser_handshake_failed\n")
+            lock.flush()
+            raise
+        lock.write("identity_verified\n" if verified else "identity_not_verified\n")
+        lock.flush()
+        if not verified:
             raise SystemExit("Pair the selected Maek profile first.")
         db = sqlite3.connect(STORE / "queue.sqlite3")
         db.row_factory = sqlite3.Row
