@@ -1168,7 +1168,23 @@ jobs:
           --verbosity 2
 
     - name: Install FFmpeg for mentor video integration
-      run: command -v ffmpeg && command -v ffprobe || (sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg)
+      timeout-minutes: 8
+      shell: bash
+      run: |
+        if command -v ffmpeg && command -v ffprobe; then
+          exit 0
+        fi
+        apt_options=(-o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o DPkg::Lock::Timeout=60)
+        # FFmpeg is an Ubuntu package. Avoid refreshing unrelated vendor repositories.
+        if [[ -s /etc/apt/sources.list.d/ubuntu.sources ]]; then
+          apt_options+=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+        fi
+        if ! sudo apt-get "${apt_options[@]}" install -y --no-install-recommends ffmpeg; then
+          sudo apt-get "${apt_options[@]}" update
+          sudo apt-get "${apt_options[@]}" install -y --no-install-recommends ffmpeg
+        fi
+        command -v ffmpeg
+        command -v ffprobe
 
     - name: Run mentoring PostgreSQL booking and ledger tests
       run: python manage.py test mentoring.tests.test_booking_database mentoring.tests.test_instant_booking_database mentoring.tests.test_calendar_sync_database mentoring.tests.test_introductions_database mentoring.tests.test_directory_stats_database --verbosity 2
