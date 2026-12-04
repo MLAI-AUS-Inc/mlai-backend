@@ -3090,8 +3090,8 @@ class StartupUpdateWorkflowViewsTest(StartupUpdateApiTestCase):
                    return_value={"data":base64.urlsafe_b64encode(raw).decode()}) as fetch:
             body = collector.batch()[0]
             self.assertFalse(body["attachments"])
-            self.assertFalse(collector.submit({"gmail_thread_id":thread_id, "source_fingerprint":body["source_fingerprint"],
-                                 "attachment_updates":[], "events":[], "metrics":[]}))
+            self.assertEqual(collector.submit({"gmail_thread_id":thread_id, "source_fingerprint":body["source_fingerprint"],
+                                 "attachment_updates":[], "events":[], "metrics":[]}), (True, False))
             piece = collector.batch()[0]
             self.assertEqual(piece["source_message_ids"], [message_id])
             self.assertEqual(base64.b64decode(piece["attachments"][0]["raw_content_base64"]), raw)
@@ -3099,8 +3099,8 @@ class StartupUpdateWorkflowViewsTest(StartupUpdateApiTestCase):
             self.assertEqual(fetch.call_count, 1)
             result = {"gmail_thread_id":thread_id, "source_fingerprint":piece["source_fingerprint"], "events":[], "metrics":[],
                 "attachment_updates":[{"id":piece["attachments"][0]["id"], "extraction_status":"processed", "extracted_text":raw.decode()}]}
-            self.assertTrue(collector.submit(result))
-            self.assertTrue(collector.submit(result))
+            self.assertEqual(collector.submit(result), (True, True))
+            self.assertEqual(collector.submit(result), (False, True))
         entries = dict(receipt_rows.iter_completed_receipts(self.run))
         receipt = next(value for value in entries.values() if value["bundle"]["attachments"])
         self.assertEqual(receipt["bundle"]["attachments"][0]["extracted_text"], raw.decode())
@@ -3197,6 +3197,7 @@ class StartupUpdateWorkflowViewsTest(StartupUpdateApiTestCase):
                                  int(idx == len(messages) - 1))
                 self.assertEqual(full.call_count, idx + 1)
         found = {}
+        events_created = 0
         self.assertEqual(request("hydration_candidates")["count"], 0)
         while batch := request("extraction_batch")["threads"]:
             item = batch[0]
@@ -3205,7 +3206,13 @@ class StartupUpdateWorkflowViewsTest(StartupUpdateApiTestCase):
             self.assertEqual(request("extraction_batch")["threads"][0]["source_fingerprint"], item["source_fingerprint"])
             source_id = item["source_message_ids"][0]
             found.setdefault(source_id, []).append(item["cleaned_text"])
-            request("extraction_results", {"results": [{"gmail_thread_id": thread_id, "source_fingerprint": item["source_fingerprint"], "events": [], "metrics": []}]})
+            event = {"canonical_key": "contract", "event_type": "customer_win", "month_bucket": start.date().replace(day=1).isoformat(),
+                     "title": "First signed contract" if not events_created else "Later mention", "evidence_message_ids": [source_id]}
+            submitted = {"results": [{"gmail_thread_id": thread_id, "source_fingerprint": item["source_fingerprint"], "events": [event], "metrics": []}]}
+            events_created += request("extraction_results", submitted)["event_count"]
+            self.assertEqual(request("extraction_results", submitted)["event_count"], 0)
+        self.assertEqual(events_created, 1)
+        self.assertEqual(StartupEvent.objects.get(organization=self.organization, canonical_key="contract").title, "First signed contract")
         self.assertEqual(set(found), set(messages))
         for source_id, parts in found.items():
             self.assertEqual(parts[0] + "".join(x[400:] for x in parts[1:]), messages[source_id])

@@ -1771,7 +1771,9 @@ class StartupUpdateExtractionResultsView(APIView):
         collector = gmail_collection.GmailCollection(run, google_connection) if gmail_collection.enabled(run) else None
         for item in serializer.validated_data["results"]:
             if collector:
-                completed_thread = collector.submit(item)
+                first_submission, completed_thread = collector.submit(item)
+                if not first_submission:
+                    continue
             else:
                 complete_source(run, "gmail", item["gmail_thread_id"], item)
                 completed_thread = True
@@ -1814,6 +1816,8 @@ class StartupUpdateExtractionResultsView(APIView):
                 attachment_count += 1
 
             for event_data in item.get("events", []):
+                if collector and not collector.first_thread_event(item["gmail_thread_id"], event_data["canonical_key"]):
+                    continue
                 existing_event = StartupEvent.objects.select_for_update().filter(
                     organization=organization,
                     canonical_key=event_data["canonical_key"],

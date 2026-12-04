@@ -16,6 +16,7 @@ PLAN = "pulse_gmail_thread_v2"
 MESSAGE = "pulse_gmail_message_v2"
 PART = "pulse_gmail_part_v2"
 DISPATCH = "pulse_gmail_dispatch_v2"
+EVENT = "pulse_gmail_event_seen_v2"
 TOGETHER_BYTES = 24000  # Matches Valley's conversational-context threshold.
 TEXT_CHARS = 16000
 OVERLAP = 400
@@ -70,7 +71,7 @@ class GmailCollection:
         """The worker skips Gmail on lost scope, retaining only completed inputs."""
         from startup_updates import receipt_rows
         self.warn(warning, unavailable=True)
-        self.rows_for(PART, "ready").delete()
+        self.rows.filter(provider=PART).delete()
         self.rows_for(PLAN).filter(extraction_version="collect").delete()
         receipt_rows._rows(self.run, "gmail").filter(extraction_version__startswith=receipt_rows.PENDING).delete()
 
@@ -94,6 +95,9 @@ class GmailCollection:
         if roster.get("id") != thread_id or not isinstance(roster.get("messages"), list) or not roster["messages"]:
             raise ValidationError("Gmail returned an incomplete conversation. Retry source collection.")
         plan = self.create(PLAN, thread_id, {"buffer": [], "split": False, "cursor": 0, "pending": 0, "excluded": 0}, status="collect")
+        # Preserve the whole-thread reducer's chronological message order.
+        # Gmail's response here contains only IDs and timestamps.
+        roster["messages"].sort(key=lambda item: int(item.get("internalDate") or 0) if isinstance(item, dict) else 0)
         entries = []
         for message in roster["messages"]:
             if not isinstance(message, dict) or not message.get("id"):
@@ -134,7 +138,7 @@ class GmailCollection:
         entries = []
         for suffix, messages, attachments in pieces():
             entries.append(SourceExtractionReceipt(organization_id=self.run.organization_id, run=self.run, provider=PART,
-                source_id=f"{plan.source_id}/{message_id}/{suffix}", fingerprint=self.key(PART, "ready"),
+                source_id=f"{plan.source_id}/{message_id}/{suffix}", fingerprint=self.key(PART, "attachments" if attachments else "ready"),
                 output={"thread": plan.source_id, "messages": messages, "attachments": attachments}, extraction_version=""))
             plan.output["pending"] += 1
             if len(entries) == 8:
@@ -226,7 +230,10 @@ class GmailCollection:
         return _serialize_attachment(attachment)
 
     def batch(self):
+        # Valley's thread reducer visits message text before attachment text.
         row = self.rows_for(PART, "ready").order_by("pk").first()
+        if row is None:
+            row = self.rows_for(PART, "attachments").order_by("pk").first()
         if not row:
             if self.candidates(1).exists():
                 raise ValidationError("Gmail collection is still in progress. Finish hydration before extraction.")
@@ -255,6 +262,16 @@ class GmailCollection:
             "attachments": [item["id"] for item in attachments]}, result["source_fingerprint"])
         return [result]
 
+    def first_thread_event(self, thread_id, canonical_key):
+        # Valley's whole-thread reducer keeps the first event per canonical
+        # key. Carry that same rule across independently completed pieces.
+        _, first = SourceExtractionReceipt.objects.get_or_create(
+            run=self.run, organization_id=self.run.organization_id, provider=EVENT,
+            fingerprint=self.key(EVENT, thread_id), source_id=canonical_key,
+            defaults={"output": None, "extraction_version": "applied"},
+        )
+        return first
+
     def submit(self, item):
         from startup_updates.source_evidence import complete_source
         fp = item.get("source_fingerprint") or ""
@@ -266,7 +283,8 @@ class GmailCollection:
         source_id = dispatch.output["source"]
         complete_source(self.run, "gmail", source_id, item)
         plan = self.rows_for(PLAN).get(source_id=item["gmail_thread_id"])
-        if self.rows_for(PART, "ready").filter(source_id=source_id).delete()[0]:
+        first_submission = bool(self.rows.filter(provider=PART, source_id=source_id).delete()[0])
+        if first_submission:
             plan.output["pending"] -= 1
             plan.save(update_fields=["output"])
-        return plan.output["pending"] == 0
+        return first_submission, plan.output["pending"] == 0
