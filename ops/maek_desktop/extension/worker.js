@@ -18,12 +18,26 @@ function dotOperation(request) {
   if (!sameRoom || location.origin !== "https://chatgpt.com") {
     throw new Error("The paired conversation changed");
   }
-  const profile = [...document.querySelectorAll('[role="dialog"] button')].some(
-    (button) => button.checkVisibility() && button.innerText.trim() === request.handle,
+  // ChatGPT's current Home sidebar identifies the signed-in user's built-in Dot.
+  // Read only application navigation here. Conversation text cannot establish identity.
+  const homeButtons = document.querySelectorAll(
+    '#app-shell-sidebar nav[aria-label="Home"] button[data-sidebar-destination^="builtin:orbit:"]',
   );
-  if (!profile) {
+  const destination = "builtin:orbit:" + location.pathname.slice("/dots/".length);
+  const home = homeButtons[0];
+  const homeMatches = homeButtons.length === 1 && home.checkVisibility() &&
+    home.getAttribute("aria-current") === "page" &&
+    home.getAttribute("data-sidebar-destination") === destination &&
+    home.getAttribute("data-initial-home-action") === "destination:" + destination;
+  const handles = [...document.querySelectorAll('[role="dialog"] button')]
+    .filter((button) => button.checkVisibility() && /^@[A-Za-z0-9._-]+$/.test(button.innerText.trim()));
+  const handleMatches = handles.length === 1 && handles[0].innerText.trim() === request.handle;
+  // If both layouts expose an identity, both must agree.
+  const verified = (homeButtons.length > 0 || handles.length > 0) &&
+    (!homeButtons.length || homeMatches) && (!handles.length || handleMatches);
+  if (!verified) {
     if (request.operation === "pair") return false;
-    throw new Error("Open the paired Dot profile");
+    throw new Error("The enrolled Dot identity is unavailable");
   }
   if (request.operation === "pair") return true;
 
@@ -108,7 +122,7 @@ chrome.action.onClicked.addListener((tab) => {
         badge(tab.id, "ON", "Maek is paired. Click to disconnect");
       }
       if (request.operation === "pair" && result?.result !== true) {
-        session.failure = { badge: "ID", title: "Open Maek’s Dot profile so its enrolled @handle is visible, then click again" };
+        session.failure = { badge: "ID", title: "Open your enrolled Dot from ChatGPT Home with the sidebar visible, then click again" };
       }
       port.postMessage({ id: request.id, ok: true, value: result?.result ?? null });
     } catch {

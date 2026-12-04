@@ -5,16 +5,21 @@ const path = require("node:path");
 const vm = require("node:vm");
 const src = fs.readFileSync(path.join(__dirname, "extension/worker.js"), "utf8");
 const url = "https://chatgpt.com/dots/1234567890123456";
-function fixture(rows = [], address = url) {
+function fixture(rows = [], address = url, { home = [], handle = "@pilot" } = {}) {
   const nop = { addListener() {} };
-  const button = { innerText: "@pilot", checkVisibility: () => true };
+  const button = { innerText: handle, checkVisibility: () => true };
   const editor = { innerText: "", focus() {}, checkVisibility: () => true };
   const send = { disabled: true, count: 0, checkVisibility: () => true, click() { this.count++; } };
   const context = vm.createContext({
     chrome: { action: { onClicked: nop }, tabs: { onRemoved: nop, onUpdated: nop } },
     location: new URL(address), TextEncoder,
     document: {
-      querySelectorAll: (query) => query.startsWith("article") ? rows : [button],
+      querySelectorAll(query) {
+        if (query.startsWith("article")) return rows;
+        if (query === '#app-shell-sidebar nav[aria-label="Home"] button[data-sidebar-destination^="builtin:orbit:"]') return home;
+        if (query === '[role="dialog"] button') return handle ? [button] : [];
+        throw new Error("Unexpected selector: " + query);
+      },
       querySelector: (query) => query.startsWith("button") ? send : editor,
       execCommand: (_, __, text) => { editor.innerText = text; send.disabled = false; return true; },
     },
@@ -61,4 +66,29 @@ test("the web-only link retains the exact enrolled conversation", () => {
     assert.equal(web.enrolledAddress(url + suffix), undefined);
     assert.throws(() => fixture([], url + suffix).run("pair"));
   }
+});
+
+test("the current Home entry must identify the enrolled conversation on every operation", () => {
+  const destination = "builtin:orbit:" + new URL(url).pathname.slice("/dots/".length);
+  const attrs = { "aria-current": "page", "data-sidebar-destination": destination,
+    "data-initial-home-action": "destination:" + destination };
+  const entry = { checkVisibility: () => true, getAttribute: (name) => attrs[name] };
+  const home = [entry];
+  const current = fixture([], url + "?no_universal_links=1", { home, handle: null });
+  assert.equal(current.run("pair"), true);
+  assert.equal(current.run("idle"), true);
+  assert.equal(fixture([], url, { home, handle: "@other" }).run("pair"), false);
+  home.push(entry);
+  assert.equal(current.run("pair"), false);
+  home.pop();
+  for (const name of Object.keys(attrs)) {
+    const saved = attrs[name];
+    attrs[name] = "different";
+    assert.equal(current.run("pair"), false);
+    assert.throws(() => current.run("draft"));
+    attrs[name] = saved;
+  }
+  entry.checkVisibility = () => false;
+  assert.equal(current.run("pair"), false);
+  assert.equal(fixture([], url, { handle: null }).run("pair"), false);
 });
