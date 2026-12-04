@@ -11,7 +11,7 @@ function fixture(rows = [], address = url, { home = [], handle = "@pilot" } = {}
   const editor = { innerText: "", focus() {}, checkVisibility: () => true };
   const send = { disabled: true, count: 0, checkVisibility: () => true, click() { this.count++; } };
   const context = vm.createContext({
-    chrome: { action: { onClicked: nop }, tabs: { onRemoved: nop, onUpdated: nop } },
+    chrome: { runtime: { onMessage: nop }, action: { onClicked: nop }, tabs: { onRemoved: nop, onUpdated: nop } },
     location: new URL(address), TextEncoder,
     document: {
       querySelectorAll(query) {
@@ -91,4 +91,52 @@ test("the current Home entry must identify the enrolled conversation on every op
   entry.checkVisibility = () => false;
   assert.equal(current.run("pair"), false);
   assert.equal(fixture([], url, { handle: null }).run("pair"), false);
+});
+
+test("opening the popup and repeating Pair preserve the connection until explicit Disconnect", async () => {
+  let listener, receive, closed, starts = 0, stops = 0;
+  let tab = { id: 7, url }, mark = "", title = "";
+  const extensionUrl = "chrome-extension://pilot/popup.html";
+  const port = {
+    onMessage: { addListener(fn) { receive = fn; } },
+    onDisconnect: { addListener(fn) { closed = fn; } },
+    postMessage() {},
+    disconnect() { stops++; closed(); },
+  };
+  const runtime = {
+    id: "pilot", getURL: () => extensionUrl,
+    connectNative() { starts++; return port; },
+    onMessage: { addListener(fn) { listener = fn; } },
+  };
+  const nop = { addListener() {} };
+  vm.runInNewContext(src, { setTimeout, clearTimeout, chrome: {
+    runtime, tabs: { query: async () => [tab], onRemoved: nop, onUpdated: nop },
+    action: {
+      setBadgeText: async (v) => { mark = v.text; }, getBadgeText: async () => mark,
+      setTitle: async (v) => { title = v.title; }, getTitle: async () => title,
+    },
+    scripting: { executeScript: async () => [{result: true}] },
+  } });
+  const sender = { id: "pilot", url: extensionUrl };
+  const call = (action) => new Promise((resolve) => {
+    assert.equal(listener({ action, tabId: tab.id }, sender, resolve), true);
+  });
+  assert.equal(listener({ action: "pair", tabId: 7 }, { ...sender, url }, () => {}), false);
+  assert.equal((await call("status")).action, "pair");
+  assert.ok((await call("pair")).checking);
+  assert.ok((await call("pair")).checking);
+  assert.equal(starts, 1);
+  await receive({ operation: "pair", url, id: "1" });
+  assert.equal((await call("status")).action, "disconnect");
+  assert.equal((await call("pair")).action, "disconnect");
+  tab = {id: 8, url};
+  assert.equal((await call("disconnect")).action, undefined);
+  assert.equal(stops, 0);
+  tab = {id: 7, url};
+  assert.equal((await call("disconnect")).action, "pair");
+  assert.equal(stops, 1);
+  await call("pair");
+  runtime.lastError = { message: "Native host not found" };
+  closed();
+  assert.match((await call("status")).text, /Native host not found/);
 });

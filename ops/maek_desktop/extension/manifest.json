@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "MLAI Maek Companion",
-  "version": "0.1.2",
-  "description": "Pair this visible Maek conversation with your private MLAI connection. Click again to disconnect.",
+  "version": "0.1.3",
+  "description": "Pair this visible Maek conversation with your private MLAI connection. Open the companion to see its connection status.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAyi+hecvvIyEK7Con15NUZ4yMvgveD4wyDGmJPTM23RHLvCOYag5JKOyPx+aaSj5dWW0SBjSmL307di/6ZRxC8Dg9Ht33XqBw9c9A/SnjxoBJP4q1NNYwOvMGXpTIQqteOTVCJ93J4/2TKL7gUVRP9e178pQgbr3EeB4S8n61mVr8zL5Nfwm6+s6ty4ZmP2q1dTd19tbUqeu7myskyckBECgDnnZ3Ou950Rtdy+Y1S38eHIUlmZTBp4xykE1feY8QgIqIsG4rF7NXCBPLMxdKBFD94wtHUAvMIoyyors6TcgPTVIy6A6TLdqEkBHgypw6qgOeUKoXXqxNoAnESKtDpQIDAQAB",
   "permissions": [
     "activeTab",
@@ -10,7 +10,8 @@
     "nativeMessaging"
   ],
   "action": {
-    "default_title": "Pair this Maek tab with MLAI"
+    "default_title": "MLAI Maek Companion",
+    "default_popup": "popup.html"
   },
   "background": {
     "service_worker": "worker.js"
