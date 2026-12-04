@@ -2375,14 +2375,39 @@ def build_monthly_financial_snapshot(
     profile, _ = StartupProfile.objects.get_or_create(organization=organization)
     currency = profile.default_currency
     months = iter_recent_month_starts(12, reference=target_month)
-    observations = list(StartupMetricObservation.objects.filter(
-        organization=organization, period_month__in=months, unit=currency,
-        source_provider__in=source_providers if source_providers is not None else ("xero", "financial"),
-        metric_key__in=("revenue", "monthlyCosts", "netProfitLoss", "cashIn", "cashOut"),
-    ).order_by("-observed_at", "-id"))
+    from django.db.models import Case, F, Value, When, Window
+    from django.db.models.functions import RowNumber
     from startup_updates.connection_scope import metric_in_scope
-    verified = {metric.pk: _verified_chart_amount(metric) for metric in observations}
-    observations = [metric for metric in observations if verified[metric.pk] is not None and metric_in_scope(metric, connection_pins)]
+
+    providers = {"xero", "financial"}
+    if source_providers is not None:
+        providers.intersection_update(source_providers)
+    # Rank the choices in one database snapshot. Across the two supported
+    # providers Xero outranks the Stripe fallback, then recency and row ID
+    # break ties, exactly as in the chart. Cash is verified from Xero only.
+    observations = StartupMetricObservation.objects.filter(
+        organization=organization, period_month__in=months, unit=currency,
+        source_provider__in=providers,
+        metric_key__in=("revenue", "monthlyCosts", "netProfitLoss", "cashIn", "cashOut"),
+    ).only("period_month", "metric_key", "source_provider", "source_metadata", "value_number", "observed_at", "unit").annotate(
+        candidate_rank=Window(RowNumber(), partition_by=[F("period_month"), F("metric_key")],
+            order_by=[Case(When(source_provider="xero", then=Value(0)), default=Value(1)).asc(),
+                      F("observed_at").desc(), F("pk").desc()]),
+    ).order_by("candidate_rank")
+    selected = {}
+    unresolved = set()
+    for metric in observations.iterator(chunk_size=4):
+        identity = metric.period_month, metric.metric_key
+        if metric.candidate_rank == 1:
+            unresolved.add(identity)
+        elif not unresolved:
+            break
+        if identity not in unresolved or not metric_in_scope(metric, connection_pins):
+            continue
+        amount = _verified_chart_amount(metric)
+        if amount is not None:
+            selected[identity] = metric, amount
+            unresolved.remove(identity)
     performance = []
     cash_rows = []
     source_reports = {}
@@ -2391,14 +2416,8 @@ def build_monthly_financial_snapshot(
         evidence = {}
         partial = False
         for key, output in (("revenue", "income"), ("monthlyCosts", "expenses"), ("netProfitLoss", "net")):
-            candidates = [m for m in observations if m.period_month == month and m.metric_key == key]
-            if key == "revenue":
-                candidates = [m for m in candidates if (
-                    m.source_provider == "xero" and (m.source_metadata or {}).get("source_metric") == "xero_profit_and_loss_revenue"
-                ) or (m.source_provider == "financial" and (m.source_metadata or {}).get("basis") == "paid_stripe_invoice_sales_excluding_tax")]
-            accounting = [m for m in candidates if m.source_provider == "xero"]
-            chosen = next(iter(accounting or candidates), None)
-            values[output] = float(verified[chosen.pk]) if chosen else None
+            chosen, amount = selected.get((month, key), (None, None))
+            values[output] = float(amount) if chosen else None
             if chosen:
                 metadata = chosen.source_metadata or {}
                 evidence[output] = {"observation_id": chosen.pk, "source_provider": chosen.source_provider,
@@ -2416,8 +2435,8 @@ def build_monthly_financial_snapshot(
         # one saved chart can show either basis without another provider call.
         cash_row = {"month": month.isoformat(), "metric_evidence": {}}
         for key, output in (("cashIn", "cash_in"), ("cashOut", "cash_out")):
-            chosen = next((m for m in observations if m.period_month == month and m.metric_key == key), None)
-            cash_row[output] = str(verified[chosen.pk]) if chosen else None
+            chosen, amount = selected.get((month, key), (None, None))
+            cash_row[output] = str(amount) if chosen else None
             if chosen:
                 metadata = chosen.source_metadata or {}
                 cash_row["metric_evidence"][output] = {"source_provider": chosen.source_provider, "unit": chosen.unit,
