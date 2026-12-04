@@ -306,6 +306,23 @@ class KindnessPitchApiTests(TestCase):
         self.assertEqual(sorted(set(rooms)), ["Room A", "Room B"])
         self.assertEqual(sorted(rooms.count(name) for name in ["Room A", "Room B"]), [2, 3])
 
+    def test_shuffle_prefers_same_city_rooms_and_keeps_rooms_even(self):
+        GenericHackathonParticipant.objects.create(hackathon=self.hackathon, user=self.alice, location="melbourne")
+        GenericHackathonParticipant.objects.create(hackathon=self.hackathon, user=self.bob, location="melbourne")
+        self.save_rooms([
+            {"name": "Room A", "url": "https://zoom.us/j/1", "location": "sydney"},
+            {"name": "Room B", "url": "https://zoom.us/j/2", "location": "melbourne"},
+            {"name": "Room C", "url": "https://zoom.us/j/3", "location": "virtual"},
+        ])
+        response = self.shuffle(prefer_location=True)
+        self.assertEqual(response.status_code, 200)
+        rows = {team["team_name"]: team for team in response.data["teams"]}
+        self.assertEqual(rows["Team 0"]["pitch"]["room_name"], "Room B")
+        self.assertEqual(rows["Team 1"]["pitch"]["room_name"], "Room B")
+        counts = sorted([team["pitch"]["room_name"] for team in response.data["teams"]].count(n) for n in ["Room A", "Room B", "Room C"])
+        self.assertEqual(counts, [1, 2, 2])
+        self.assertEqual(sum(1 for t in response.data["teams"] if t["pitch"]["room_name"] == "Room C"), 2)
+
     def test_room_location_must_be_known(self):
         response = self.save_rooms([{"name": "R", "url": "https://zoom.us/j/1", "location": "perth"}])
         self.assertEqual(response.status_code, 400)
