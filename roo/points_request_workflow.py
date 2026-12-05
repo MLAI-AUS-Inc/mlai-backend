@@ -55,8 +55,10 @@ def enqueue(request, stage, channel_id, parent_id, content, mention_keys, transi
 
 
 def slack_confirmation_text(request):
+    actor = request.approved_by_slack_id or ""
+    label = f"<@{actor}>" if re.fullmatch(r"[UW][A-Z0-9]+", actor) else "a Points Admin in MLAI Chat"
     return (
-        f"✅ Points request approved by <@{request.approved_by_slack_id}>.\n\n"
+        f"✅ Points request approved by {label}.\n\n"
         f"<@{request.target_slack_id}> received {request.points} points.\nReason: {request.reason}"
     )
 
@@ -83,9 +85,10 @@ def approve_locked_request(request, user, *, admin_slack_id=None, admin=None, re
         return ledger
     native = request.native_channel_id is not None
     bridge = None
-    if getattr(settings, "ROO_POINTS_LEVEL_UP_ENABLED", False) and not native:
+    level_ups = getattr(settings, "ROO_POINTS_LEVEL_UP_ENABLED", False)
+    if not native and (recover_slack or level_ups):
         bridge = bridge_channel(request.slack_channel_id)
-    capture = native or bridge is not None
+    capture = native or (level_ups and bridge is not None)
     state = state_for(user) if capture else None
     before = public_position(contribution_total(user, state)) if capture else None
     ledger, _ = PointsService.award(
@@ -95,16 +98,16 @@ def approve_locked_request(request, user, *, admin_slack_id=None, admin=None, re
         reference_type="POINTS_REQUEST", reference_id=str(request.pk),
     )
     finalize_request(request, ledger, admin_slack_id)
+    if recover_slack and bridge and request.slack_summary_message_ts:
+        enqueue(request, SLACK_CONFIRMATION, bridge.destination_channel_id, "",
+                slack_confirmation_text(request), [],
+                {"notify_recipient": True} if admin is not None else None)
     if not capture:
         return ledger
 
-    if recover_slack and bridge and request.slack_summary_message_ts:
-        enqueue(request, SLACK_CONFIRMATION, bridge.destination_channel_id, "",
-                slack_confirmation_text(request), [])
-
     label, keys = mention(user)
     if native:
-        approver_label, approver_keys = mention(admin)
+        approver_label, approver_keys = mention(admin) if admin else ("a Points Admin on Slack", [])
         enqueue(request, CONFIRMATION, request.native_channel_id, request.native_root_id,
                 f"✅ Points request approved by {approver_label}.\n\n"
                 f"{label} received {request.points} points.\nReason: {request.reason}",

@@ -161,3 +161,17 @@ with mode 0600 on the backend host. Set the repository variables
 `ROO_POINTS_NATIVE_ACTIVE_FROM` and `ROO_POINTS_LEVEL_UP_ENABLED` to enable
 the worker through the normal backend release. The first is a Unix timestamp
 that remains fixed between releases.
+
+### Approval reactions in mirrored rooms
+
+In a shared public room, an admin can add ✅ or ✔️ to either copy of Roo’s pending
+summary. The backend matches the exact message link and checks the original
+reactor. A Chat reaction uses the verified device owner even when the Slack
+bridge posts the tick as a bot. A Slack reaction on a mirrored native summary
+requires a live authenticated Slack event. Importing reaction history does
+not award points. Both paths lock the pending request before crediting it.
+
+Approval uses the current full Points Admin role (admin, committee or portfolio
+lead), including a Slack-keyed grant and an account granted the role before it
+connected Slack. A partner role remains report-only. Public Roo delivers the
+thread confirmation independently of level-up celebrations.

@@ -1,6 +1,6 @@
 from datetime import timedelta
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from django.contrib.auth import get_user_model
 from django.db import transaction
@@ -210,3 +210,146 @@ class NativePointsRequestTests(TestCase):
         self.assertIn(["e", "02" * 32, "", "reply"], reply["tags"])
         self.assertFalse(any(tag[0] == "e" for tag in repost["tags"]))
         self.assertEqual(Ledger.objects.filter(reference_type="POINTS_REQUEST").count(), 1)
+
+
+@override_settings(
+    COMMUNITY_CHAT_ROO_SLACK_WORKSPACE_ID="TLOCAL", COMMUNITY_CHAT_ROO_SLACK_USER_ID="UROO",
+    MESSAGE_SYNC_SLACK_BOT_WORKSPACE_ID="TLOCAL", SLACK_BRIDGE_BOT_USER_ID="UBRIDGE",
+    MESSAGE_SYNC_SLACK_APP_ID="ABOT", MESSAGE_SYNC_SLACK_USER_APP_ID="AMEMBER",
+    POINTS_BOOTSTRAP_ADMIN_SLACK_IDS=[], ROO_POINTS_LEVEL_UP_ENABLED=False,
+)
+class MirroredPointsReactionTests(TestCase):
+    def setUp(self):
+        from roo.models import PointsAdmin
+
+        self.channel = CommunityBridgeChannel.objects.create(
+            slack_workspace_id="TLOCAL", slack_channel_id="CLOCAL", destination_platform="buzz",
+            destination_channel_id=str(ROO_POINTS_CHANNEL_ID), audience="community", slack_seen_at=timezone.now(),
+        )
+        users = get_user_model().objects
+        self.recipient = users.create_user(email="member@example.test", slack_id="UMEMBER")
+        self.admin = users.create_user(email="admin@example.test", slack_id="UADMIN")
+        self.grant = PointsAdmin.objects.create(slack_user_id="UADMIN", role="portfolio_lead")
+        self.device = CommunityChatDevice.objects.create(
+            user=self.admin, public_key="ab" * 32, status="verified", verified_at=timezone.now() - timedelta(days=1),
+        )
+        self.summary = "ac" * 32
+        self.ts = "1234567890.000002"
+
+    def map_summary(self, origin, author):
+        slack = origin == "slack"
+        return CommunityBridgeMessageLink.objects.create(
+            channel=self.channel, source_author_id=author, source_platform=origin,
+            source_channel_id="CLOCAL" if slack else self.channel.destination_channel_id,
+            source_message_id=self.ts if slack else self.summary,
+            destination_platform="buzz" if slack else "slack",
+            destination_channel_id=self.channel.destination_channel_id if slack else "CLOCAL",
+            destination_message_id=self.summary if slack else self.ts,
+        )
+
+    def chat_tick(self, event_id, *, target=None, emoji="✅"):
+        from integrations.services.community_bridge.store import complete_create_delivery, ingest_inbound_event
+
+        room = self.channel.destination_channel_id
+        parent = target or self.summary
+        key = self.device.public_key
+        receipt = ingest_inbound_event(source_platform="buzz", receipt_key=f"reaction_add:{event_id}",
+            event_type="reaction_add", source_channel_id=room,
+            normalized_event={"delivery_type": "reaction_add", "source_message_id": event_id,
+                "source_author_id": key, "source_parent_message_id": parent, "text": emoji},
+            raw_payload={"kind": 7, "event_id": event_id, "created_at": int(timezone.now().timestamp()),
+                         "pubkey": key, "tags": [["e", parent]]})
+        if receipt["status"] != "duplicate":
+            complete_create_delivery(delivery_id=receipt["delivery_id"], destination_channel_id="CLOCAL",
+                                     destination_message_id=f"r:{event_id}", destination_parent_message_id=self.ts)
+
+    def test_slack_request_chat_approval_uses_original_signer_and_posts_one_confirmation(self):
+        self.channel.destination_channel_id = "22222222-1111-4111-8111-111111111111"
+        self.channel.save(update_fields=["destination_channel_id"])
+        row = PointsRequest.objects.create(requester_slack_id="UMEMBER", target_slack_id="UMEMBER",
+            slack_channel_id="CLOCAL", slack_thread_ts="1234567890.000001", slack_summary_message_ts=self.ts,
+            points=6, reason="Volunteering")
+        link = self.map_summary("slack", "UOTHER")
+        self.chat_tick("01" * 32)  # Non-Roo source.
+        link.source_author_id = "UROO"
+        link.save(update_fields=["source_author_id"])
+        self.chat_tick("02" * 32, emoji="🎉")
+        self.chat_tick("03" * 32, target="04" * 32)
+        self.grant.role = "partner"
+        self.grant.save()
+        self.chat_tick("05" * 32)
+        self.grant.role = "committee"
+        self.grant.is_active = False
+        self.grant.save()
+        self.chat_tick("06" * 32)
+        self.assertFalse(Ledger.objects.exists())
+
+        self.grant.is_active = True
+        self.grant.save()
+        self.chat_tick("07" * 32, emoji="✔")
+        self.chat_tick("07" * 32, emoji="✔")
+        self.chat_tick("08" * 32)
+        row.refresh_from_db()
+        self.assertEqual((row.status, row.approved_by_slack_id), ("approved", "UADMIN"))
+        self.assertEqual((row.ledger_entry.delta, row.ledger_entry.user_id), (6, self.recipient.pk))
+        self.assertEqual(Ledger.objects.count(), 1)
+        job = row.deliveries.get(stage="slack_confirmation")
+        self.assertIn("<@UADMIN>", job.content)
+        self.assertTrue(job.transition["notify_recipient"])
+
+    def slack_tick(self, event_id, *, signed):
+        from contextlib import nullcontext
+        from integrations.services.community_bridge import community_source
+        from integrations.services.community_bridge.store import complete_create_delivery, ingest_slack_event
+
+        payload = {"team_id": "TLOCAL", "api_app_id": "AMEMBER", "event_id": event_id, "event": {
+            "type": "reaction_added", "user": "UADMIN", "reaction": "heavy_check_mark",
+            "item": {"type": "message", "channel": "CLOCAL", "ts": self.ts},
+        }}
+        scope = community_source.authenticated_callback(payload, app_id="AMEMBER", received_at=timezone.now())
+        # The reader fence is a separate service. Exercise signature context,
+        # intake normalization, message mapping and real completion here.
+        with scope if signed else nullcontext(), patch.object(community_source, "retirement_policy", return_value=None):
+            result = ingest_slack_event(payload)
+        if result["status"] != "duplicate":
+            complete_create_delivery(delivery_id=result["delivery_id"], destination_message_id=event_id,
+                                     destination_channel_id=str(ROO_POINTS_CHANNEL_ID),
+                                     destination_parent_message_id=self.summary)
+
+    def test_native_request_slack_approval_requires_live_event_and_current_account_grant(self):
+        row = PointsRequest.objects.create(native_channel_id=ROO_POINTS_CHANNEL_ID, native_root_id="11" * 32,
+            native_summary_id=self.summary, native_recipient=self.recipient, points=8, reason="Mentoring")
+        self.map_summary("buzz", "cd" * 32)
+        # This admin joined from Chat before they connected their Slack account.
+        self.grant.user = self.admin
+        self.grant.slack_user_id = f"account:{self.admin.community_chat_profile_id}"
+        self.grant.save()
+        self.slack_tick("sync:reaction:one", signed=False)
+        self.assertFalse(Ledger.objects.exists())
+        self.slack_tick("EvFIRST", signed=True)
+        self.slack_tick("EvSECOND", signed=True)
+        row.refresh_from_db()
+        self.assertEqual((row.status, row.approved_by_slack_id), ("approved", "UADMIN"))
+        self.assertEqual((row.ledger_entry.delta, row.ledger_entry.user_id), (8, self.recipient.pk))
+        self.assertEqual(Ledger.objects.count(), 1)
+        self.assertEqual(row.deliveries.get(stage="confirmation").parent_id, row.native_root_id)
+
+    def test_account_only_points_admin_can_approve_and_revoked_device_cannot(self):
+        row = PointsRequest.objects.create(requester_slack_id="UMEMBER", target_slack_id="UMEMBER",
+            slack_channel_id="CLOCAL", slack_summary_message_ts=self.ts, points=3, reason="Helping")
+        self.map_summary("slack", "UROO")
+        self.admin.slack_id = None
+        self.admin.save(update_fields=["slack_id"])
+        self.grant.user = self.admin
+        self.grant.slack_user_id = f"account:{self.admin.community_chat_profile_id}"
+        self.grant.save()
+        self.device.revoked_at = timezone.now()
+        self.device.save(update_fields=["revoked_at"])
+        self.chat_tick("10" * 32)
+        self.assertFalse(Ledger.objects.exists())
+        self.device = CommunityChatDevice.objects.create(user=self.admin, public_key="bb" * 32, status="verified",
+            verified_at=timezone.now() - timedelta(minutes=10))
+        self.chat_tick("12" * 32)
+        row.refresh_from_db()
+        self.assertEqual(row.approved_by_slack_id, self.grant.slack_user_id)
+        self.assertIn("a Points Admin in MLAI Chat", row.deliveries.get(stage="slack_confirmation").content)

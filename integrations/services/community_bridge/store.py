@@ -461,6 +461,14 @@ def ingest_inbound_event(
     ):
         return _mark_receipt_ignored(receipt, reason="reaction_sync_unsupported")
 
+    if (source_platform == "slack" and normalized_event["delivery_type"] == CommunityBridgeDeliveryType.REACTION_ADD
+            and (normalized_event.get("metadata") or {}).get("slack_reaction") in {"white_check_mark", "heavy_check_mark"}):
+        from .community_source import authenticated_role
+
+        # A historical reaction snapshot can repair the display, but cannot
+        # authorize points. This flag is set after provider data is normalized.
+        normalized_event["signed_slack_reaction"] = authenticated_role(raw_payload) in {"members", "bot"}
+
     delivery = CommunityBridgeDelivery.objects.create(
         channel=channel,
         receipt=receipt,
@@ -701,6 +709,12 @@ def complete_create_delivery(
         )
         if not mark_completed:
             return
+        if (delivery.delivery_type == CommunityBridgeDeliveryType.REACTION_ADD
+                and delivery.status != CommunityBridgeDeliveryStatus.COMPLETED):
+            from roo.points_reactions import approval_tick, approve_mirrored_reaction
+
+            if approval_tick(payload.get("text")):
+                approve_mirrored_reaction(delivery, destination_parent_message_id)
         delivery.lease_token = None
         delivery.lease_expires_at = None
         delivery.status = CommunityBridgeDeliveryStatus.COMPLETED
