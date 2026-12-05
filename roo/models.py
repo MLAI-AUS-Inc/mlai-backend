@@ -103,7 +103,9 @@ class CommitteePortfolioMembership(models.Model):
         ]
 
     def __str__(self):
-        return f"{self.points_admin_id}:{self.portfolio}"
+        state = f"ended {self.ended_at:%Y-%m-%d}" if self.ended_at else "active"
+        lead = ", lead" if self.is_lead else ""
+        return f"{self.get_portfolio_display()} team{lead} ({state}) for points admin #{self.points_admin_id}"
 
 
 class StaffNotificationSubscription(models.Model):

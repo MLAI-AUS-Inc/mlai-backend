@@ -122,6 +122,16 @@ def _invalidate_source_configuration(configuration, *, user, event_type):
     )
 
 
+
+def _vector_summary(vector) -> str:
+    """Short text for a pgvector value (None, list or numpy array)."""
+
+    if vector is None:
+        return "-"
+    values = [float(value) for value in vector]
+    head = ", ".join(f"{value:.4f}" for value in values[:5])
+    return f"{len(values)} dimensions: [{head}{', ...' if len(values) > 5 else ''}]"
+
 @admin.register(MemoryProviderEnablement)
 class MemoryProviderEnablementAdmin(admin.ModelAdmin):
     list_display = ("provider", "organization", "is_enabled", "approved_by", "approved_at", "updated_at")
@@ -641,7 +651,16 @@ class MemoryChunkEmbeddingAdmin(ReadOnlyKernelAdmin):
         "organization__domain",
     )
     list_filter = ("model", "version", "is_current", "organization")
-    readonly_fields = tuple(field.name for field in MemoryChunkEmbedding._meta.fields)
+    # A vector is a numpy array; Django's read-only display can't compare it
+    # with its empty values and the change page 500s. Show a summary instead.
+    exclude = ("vector",)
+    readonly_fields = tuple(
+        field.name for field in MemoryChunkEmbedding._meta.fields if field.name != "vector"
+    ) + ("vector_summary",)
+
+    @admin.display(description="Vector")
+    def vector_summary(self, obj):
+        return _vector_summary(obj.vector)
 
 
 @admin.register(MemoryExtractionRun)
@@ -913,7 +932,14 @@ class PublicKnowledgeItemAdmin(ReadOnlyKernelAdmin):
         "organization__domain",
     )
     list_filter = ("status", "organization", "published_at")
-    readonly_fields = tuple(field.name for field in PublicKnowledgeItem._meta.fields)
+    exclude = ("embedding",)
+    readonly_fields = tuple(
+        field.name for field in PublicKnowledgeItem._meta.fields if field.name != "embedding"
+    ) + ("embedding_summary",)
+
+    @admin.display(description="Embedding")
+    def embedding_summary(self, obj):
+        return _vector_summary(obj.embedding)
 
 
 @admin.register(MemoryEntityResolutionEvent)
