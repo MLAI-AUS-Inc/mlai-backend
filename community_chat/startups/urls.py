@@ -5,6 +5,7 @@ from .agent_connections import AgentConnectionView, AgentAuthorizationView, Agen
 from .public_views import PublicUpdateView
 from .connections import ConnectView, DisconnectView, connect_browser
 from .runs import AcknowledgeRunView, RunsView
+from . import guest_views, viewer_views
 
 urlpatterns = [
     path("financial-refresh/", views.RefreshFinancialsView.as_view()),
@@ -26,6 +27,16 @@ urlpatterns = [
     path("updates/<int:update_id>/", views.UpdateView.as_view(), name="chat_startups_update"),
     path("updates/<int:update_id>/publish/", views.PublishView.as_view(), name="chat_startups_publish"),
     path("community/", views.CommunityView.as_view(), name="chat_startups_community"),
+    path("community/<int:update_id>/", views.CommunityUpdateView.as_view(), name="chat_startups_community_update"),
+    path("viewers/", viewer_views.ViewersView.as_view(), name="chat_startups_viewers"),
+    path("viewers/suggestions/", viewer_views.ViewerSuggestionsView.as_view(), name="chat_startups_viewer_suggestions"),
+    path("viewers/<uuid:viewer_id>/", viewer_views.ViewerView.as_view(), name="chat_startups_viewer"),
+    path("viewers/<uuid:viewer_id>/resend/", viewer_views.ViewerResendView.as_view(), name="chat_startups_viewer_resend"),
+    path("shared/updates/", guest_views.GuestHomeView.as_view(), name="chat_startups_shared_home"),
+    path("shared/updates/<int:update_id>/", guest_views.GuestUpdateView.as_view(), name="chat_startups_shared_update"),
+    path("shared/renew/<str:token>/", guest_views.GuestRenewView.as_view(), name="chat_startups_shared_renew"),
+    path("shared/stop/<str:token>/", guest_views.GuestStopView.as_view(), name="chat_startups_shared_stop"),
+    path("shared/<str:token>/", guest_views.GuestOpenView.as_view(), name="chat_startups_shared_open"),
     path("generate/", views.GenerateView.as_view()),
     path("runs/", RunsView.as_view(), name="chat_startups_runs"),
     path("runs/active/", views.ActiveRunView.as_view()),

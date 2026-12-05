@@ -100,6 +100,18 @@ _SPECS = (
         required_context=("startup_name", "inviter_name", "invite_email", "expires_on", "accept_url", "asset_base"),
     ),
     MessageSpec(
+        key="pulse_private_share",
+        category=NOTIFICATION,
+        subject=("{% autoescape off %}{% if update_title %}{{ inviter_name }} shared {{ startup_name }}’s "
+                 "{{ update_title }} with you{% elif renewal %}Your new link to {{ startup_name }}’s updates"
+                 "{% else %}{{ inviter_name }} shared {{ startup_name }}’s private updates with you"
+                 "{% endif %}{% endautoescape %}"),
+        html_template="system_email/pulse_private_share.html",
+        text_template="system_email/pulse_private_share.txt",
+        required_context=("startup_name", "inviter_name", "open_url", "stop_url", "asset_base"),
+        unsubscribe=True,
+    ),
+    MessageSpec(
         key="arcade_codex_prize",
         category=NOTIFICATION,
         subject="You won $50 in Codex credits at MLAI Arcade",
