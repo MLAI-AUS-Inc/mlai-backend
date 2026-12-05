@@ -2676,12 +2676,14 @@ class PointsRequestViewSet(viewsets.ViewSet):
         if not admin_slack_id:
             return Response({'error': 'admin_slack_id is required'}, status=status.HTTP_400_BAD_REQUEST)
 
-        if not is_points_admin(admin_slack_id):
+        from .points_reactions import slack_reaction_admin
+
+        if not slack_reaction_admin(admin_slack_id):
             return Response({'error': 'Not a points admin'}, status=status.HTTP_403_FORBIDDEN)
 
         try:
             with transaction.atomic():
-                points_request = PointsRequest.objects.select_for_update().get(pk=pk, manual_time_key__isnull=True)
+                points_request = PointsRequest.objects.select_for_update().get(pk=pk, manual_time_key__isnull=True, native_channel_id__isnull=True)
                 if points_request.status != 'pending':
                     return Response(
                         {'error': f'Points request is already {points_request.status}'},
@@ -2725,8 +2727,6 @@ class PointsRequestViewSet(viewsets.ViewSet):
 
         if not HasStrictRooApiKey().has_permission(request, self):
             return Response(status=status.HTTP_403_FORBIDDEN)
-        if not settings.ROO_POINTS_LEVEL_UP_ENABLED:
-            return Response(status=status.HTTP_204_NO_CONTENT)
         with transaction.atomic():
             now = timezone.now()
             delivery = (
@@ -2752,6 +2752,10 @@ class PointsRequestViewSet(viewsets.ViewSet):
                 "attempt": delivery.attempts,
                 "author_id": settings.COMMUNITY_CHAT_ROO_SLACK_USER_ID,
                 "existing_message_id": prior.source_message_id if prior else None,
+                **({"recipient_dm": {"user": source.target_slack_id, "text": (
+                    f"✅ Your points request was approved. You received {source.points} points.\n"
+                    f"Reason: {source.reason}"
+                )}} if delivery.transition.get("notify_recipient") else {}),
             })
 
     @action(detail=True, methods=["post"], url_path="slack-confirmation")
