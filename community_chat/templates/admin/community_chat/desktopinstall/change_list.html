@@ -1,0 +1,15 @@
+{% extends "admin/change_list.html" %}
+{% block result_list %}
+<h2>Active in the last {{ active_window_days }} days, by build</h2>
+<table style="margin-bottom: 1.5em">
+  <thead><tr><th>OS</th><th>Chip</th><th>App version</th><th>Active members</th><th>Installs</th></tr></thead>
+  <tbody>
+  {% for build in active_builds %}
+    <tr><td>{{ build.os }}</td><td>{{ build.arch }}</td><td>{{ build.app_version }}</td><td>{{ build.members }}</td><td>{{ build.installs }}</td></tr>
+  {% empty %}
+    <tr><td colspan="5">No desktop app has checked in yet.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{{ block.super }}
+{% endblock %}
