@@ -5,11 +5,43 @@ from django.shortcuts import redirect
 from django.utils import timezone
 from django.utils.html import format_html
 from .models import (
-    PointsAdmin, Minter, Task, Ledger, PointsAccount, PointsPurchase, BoostPostAdmission,
+    CommitteePortfolioMembership, PointsAdmin, Minter, Task, Ledger, PointsAccount, PointsPurchase, BoostPostAdmission,
     TaskSubmission, CoworkingBooking, CoworkingDayCapacity,
     MeetingRoom, MeetingRoomBlock, MeetingRoomBooking,
     RewardsCatalog, RewardRedemption, TaskTemplate, QuestProgress,
 )
+
+
+TEAM_ERROR_TEXT = {
+    "not_allowed": "Only a superuser or an MLAI admin can change points admins.",
+    "not_found": "it was already in that state",
+    "superuser_managed": "they are a superuser, managed in Django",
+    "self_change": "you can't change your own access",
+    "last_admin": "they are the last admin and no active superuser exists",
+    "already_active": "the same account already has another active row",
+}
+
+
+class CommitteePortfolioMembershipInline(admin.TabularInline):
+    """Team history, read-only. Memberships are ended, never deleted."""
+
+    model = CommitteePortfolioMembership
+    fk_name = 'points_admin'
+    extra = 0
+    can_delete = False
+    fields = ('portfolio', 'is_lead', 'created_at', 'added_by', 'ended_at', 'ended_by')
+    readonly_fields = fields
+    verbose_name = 'Team membership'
+    verbose_name_plural = "Team memberships (history; change teams in MLAI Chat: Admin, Users and teams)"
+
+    def get_queryset(self, request):
+        return super().get_queryset(request).select_related('added_by', 'ended_by').order_by('-ended_at', 'portfolio')
+
+    def has_add_permission(self, request, obj=None):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
 
 
 @admin.register(PointsAdmin)
@@ -22,6 +54,9 @@ class PointsAdminAdmin(admin.ModelAdmin):
     # The primary portfolio must stay one of the person's active portfolio
     # memberships, so it is edited in MLAI Chat's Users and teams, not here.
     readonly_fields = ('created_at', 'portfolio')
+    raw_id_fields = ('user',)
+    inlines = (CommitteePortfolioMembershipInline,)
+    actions = ('remove_points_admins', 'reactivate_points_admins')
 
     def admin_name(self, obj):
         if obj.user:
@@ -29,6 +64,67 @@ class PointsAdminAdmin(admin.ModelAdmin):
         return obj.slack_user_id
     admin_name.short_description = 'Admin Name'
     admin_name.admin_order_field = 'user__first_name'
+
+    # Rows are deactivated, never deleted: their team memberships are
+    # protected audit history (CommitteePortfolioMembership.points_admin is
+    # PROTECT). "Remove" does what MLAI Chat's Users and teams does.
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    def _run(self, request, queryset, call, verb):
+        from community_chat import admin_team
+
+        done, refused = [], []
+        for row in queryset.select_related('user'):
+            try:
+                call(request.user, row.pk, from_django_admin=True)
+            except admin_team.TeamError as error:
+                refused.append(f"{row}: {TEAM_ERROR_TEXT.get(error.code, error.code)}")
+            else:
+                done.append(str(row))
+        if done:
+            self.message_user(request, f"{verb} {len(done)}: " + "; ".join(done), messages.SUCCESS)
+        if refused:
+            self.message_user(request, "Not changed: " + "; ".join(refused), messages.WARNING)
+
+    @admin.action(description="Remove selected from admin (keeps history, ends their teams)",
+                  permissions=('change',))
+    def remove_points_admins(self, request, queryset):
+        from community_chat import admin_team
+
+        self._run(request, queryset.filter(is_active=True), admin_team.remove, "Removed")
+        skipped = queryset.filter(is_active=False).count()
+        if skipped:
+            self.message_user(request, f"{skipped} already inactive, left as they were.", messages.INFO)
+
+    @admin.action(description="Reactivate selected (old role, no teams)", permissions=('change',))
+    def reactivate_points_admins(self, request, queryset):
+        from community_chat import admin_team
+
+        self._run(request, queryset.filter(is_active=False), admin_team.reactivate, "Reactivated")
+        skipped = queryset.filter(is_active=True).count()
+        if skipped:
+            self.message_user(request, f"{skipped} already active, left as they were.", messages.INFO)
+
+    def save_model(self, request, obj, form, change):
+        """Unticking or ticking "Is active" goes through the same path as the actions."""
+
+        from community_chat import admin_team
+
+        if not (change and 'is_active' in form.changed_data):
+            return super().save_model(request, obj, form, change)
+        turning_on = obj.is_active
+        obj.is_active = not turning_on  # save the other edits first, unchanged activity
+        super().save_model(request, obj, form, change)
+        call = admin_team.reactivate if turning_on else admin_team.remove
+        try:
+            call(request.user, obj.pk, from_django_admin=True)
+        except admin_team.TeamError as error:
+            self.message_user(
+                request, f"Active status not changed: {TEAM_ERROR_TEXT.get(error.code, error.code)}.",
+                messages.WARNING,
+            )
+        obj.refresh_from_db()
 
 
 @admin.register(PointsAccount)
@@ -67,6 +163,8 @@ class PointsAccountAdmin(admin.ModelAdmin):
         'lifetime_spent_microroo',
         'expired_or_reversed_microroo',
         'microroo_initialized',
+        'digital_balance_microroo',
+        'digital_refund_debt_microroo',
         'created_at',
         'updated_at',
     )
