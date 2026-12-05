@@ -43,6 +43,14 @@ SAMPLE_CONTEXT = {
         "accept_url": "https://chat.mlai.au/my-startup/join?invitation=00000000-0000-4000-8000-000000000000",
         "asset_base": "https://api.mlai.au/static/crm/email", "shared_access": True,
     },
+    "pulse_private_share": {
+        "startup_name": "Acme Trees", "startup_logo": "", "inviter_name": "Alex",
+        "update_title": "October update", "renewal": False,
+        "note": "Would love your eyes on our pricing test.",
+        "open_url": "https://api.mlai.au/api/v1/community-chat/startups/shared/sample/",
+        "stop_url": "https://api.mlai.au/api/v1/community-chat/startups/shared/stop/sample/",
+        "asset_base": "https://api.mlai.au/static/crm/email",
+    },
     "mentor_invite": {
         "first_name": "Sam", "inviter_name": "Sam Donegan", "inviter_first_name": "Sam",
         "note": "You helped three founders at the last demo night. We'd love more people to get that.",

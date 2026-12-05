@@ -83,6 +83,10 @@ class BootstrapView(ChatStartupAccess, APIView):
                         "delete": True, "draftReadyPush": pulse_notices_enabled(),
                         # Apps may send "queue": true and read GET runs/.
                         "queueMonths": True, "runsList": True}
+        from founder_tools import update_viewers
+        if update_viewers.enabled():
+            capabilities["privateSharing"] = True
+            capabilities["inviteMinLevel"] = update_viewers.min_level()
         if getattr(settings, 'MY_STARTUP_TEAM_ENABLED', False):
             from founder_tools.startup_team import member_companies
             capabilities['hasStartupWorkspace'] = bool(companies_for_user(request.user).exists() or member_companies(request.user))
@@ -176,7 +180,23 @@ class PublishView(ChatStartupAccess, founder.VibeRaisingMonthlyUpdatePublishView
         draft = get_object_or_404(MonthlyUpdateDraft, pk=update_id, organization=self.company.organization)
         if not draft.current_revision or draft.current_revision.validation.get("legacy_unverified"):
             raise ValidationError("Save and review a new revision before approving this update.")
-        return super().post(request, update_id)
+        response = super().post(request, update_id)
+        if response.status_code == 200:
+            queue_private_share_emails(update_id)
+        return response
+
+
+def queue_private_share_emails(update_id):
+    """One email per invited person per Private update; groups are never emailed."""
+    from founder_tools import update_viewers
+    from .publication import approved_private
+
+    draft = MonthlyUpdateDraft.objects.select_related("organization").filter(pk=update_id).first()
+    if draft is None or not update_viewers.enabled():
+        return 0
+    if not approved_private(organization_ids=[draft.organization_id]).filter(pk=draft.pk).exists():
+        return 0
+    return update_viewers.queue_update_emails(draft)
 
 
 class CommunityView(ChatStartupAccess, APIView):
@@ -188,10 +208,45 @@ class CommunityView(ChatStartupAccess, APIView):
         except (TypeError, ValueError):
             raise ValidationError({"offset": "Use a nonnegative integer."})
         # Approval must still refer to the same hash and audience as the publication.
-        rows = community_feed_order(approved_updates("community", "public"))
-        page = list(rows[offset:offset + 51])
-        return Response({"updates": [update_payload(row, published=True, community=True) for row in page[:50]],
+        rows, shared_with_you = readable_updates(getattr(request, "user", None))
+        page = list(community_feed_order(rows)[offset:offset + 51])
+        return Response({"updates": [shared_row(row, shared_with_you) for row in page[:50]],
             "nextOffset": offset + 50 if len(page) > 50 else None})
+
+
+class CommunityUpdateView(ChatStartupAccess, APIView):
+    """One readable update by id, for links and notifications. Re-checks access."""
+    requires_company = False
+
+    def get(self, request, update_id):
+        rows, shared_with_you = readable_updates(request.user)
+        row = rows.filter(pk=update_id).first()
+        if row is None:
+            raise NotFound("Update not found.")
+        return Response({"update": shared_row(row, shared_with_you)})
+
+
+def readable_updates(user):
+    """Shared updates plus Private updates of startups that invited this person.
+
+    Kept here (not in readers) so the feed reads ``approved_updates`` through this
+    module, which the existing facade tests patch."""
+    from .publication import approved_private
+    from .readers import private_organizations
+    shared = approved_updates("community", "public")
+    organizations = private_organizations(user)
+    if not organizations:
+        return shared, set()
+    return shared | approved_private(organization_ids=organizations), organizations
+
+
+def shared_row(row, shared_with_you):
+    """The community payload; Private rows say they were shared with this reader."""
+    value = update_payload(row, published=True, community=True)
+    if row.organization_id in shared_with_you and row.published_revision and row.published_revision.audience == "private":
+        value["sharedWith"] = "you"
+        value["commentsEnabled"] = False
+    return value
 
 
 class SettingsView(ChatStartupAccess, founder.VibeRaisingBusinessHealthView):

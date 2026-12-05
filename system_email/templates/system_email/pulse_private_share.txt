@@ -1,0 +1,13 @@
+{% autoescape off %}{% if renewal %}Here is a fresh link to {{ startup_name }}'s private updates.{% elif update_title %}{{ inviter_name }} shared {{ startup_name }}'s {{ update_title }} with you.{% else %}{{ inviter_name }} invited you to read {{ startup_name }}'s private monthly updates.{% endif %}
+{% if note and not renewal %}
+"{{ note }}"
+{% endif %}
+{% if update_title %}Read the update{% else %}Read the updates{% endif %}:
+{{ open_url }}
+
+No account or password needed. This link is just for you, so please don't forward it.
+
+Stop emails about {{ startup_name }}: {{ stop_url }}
+
+MLAI · Suite 350, 585 Little Collins St, Melbourne VIC 3000 · hi@mlai.au
+{% endautoescape %}

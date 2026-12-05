@@ -39,6 +39,11 @@
     .financial-history th, .financial-history td { padding: .5rem .25rem; text-align: right; border-bottom: 1px solid #d9ddcf; }
     .financial-history th:first-child, .financial-history td:first-child { text-align: left; }
     .financial-history tr.current { background: #397d6318; }
+    .shared-banner { display: inline-block; background: #f6e7c8; color: #7a4d00; border-radius: 999px; padding: .25rem .75rem; font-size: .875rem; font-weight: 600; }
+    .panel { border: 1px solid #d9ddcf; border-radius: 1rem; padding: 1rem 1.25rem; margin: 2rem 0 0; }
+    .panel h2 { margin-top: 0; }
+    .panel a, footer a { color: inherit; }
+    .button { display: inline-block; background: #334a43; color: #fff9e8 !important; border-radius: .6rem; padding: .6rem 1rem; text-decoration: none; font-weight: 600; }
     footer { border-top: 1px solid #d9ddcf; margin-top: 3rem; padding-top: 1rem; line-height: 1.6; }
     @media (prefers-color-scheme: dark) { :root { background: #222922; color: #e7ecdf; } .eyebrow, footer { color: #b8c2b5; } }
   </style>
@@ -46,9 +51,9 @@
 <body>
   <main>
     <header>
-      <p class="eyebrow">MLAI · Build in public</p>
+      {% if shared %}<p class="shared-banner">Shared privately with {{ shared.recipient_masked }}</p>{% else %}<p class="eyebrow">MLAI · Build in public</p>{% endif %}
       <h1>{{ update.startup.name }}</h1>
-      <p>{{ update.month }} · Public startup update</p>
+      <p>{% if update.updateTitle %}{{ update.updateTitle }}{% else %}{{ update.month }} {{ update.year }}{% endif %} · {% if shared %}Private update{% if shared.inviter_name %} from {{ shared.inviter_name }}{% endif %}{% else %}Public startup update{% endif %}</p>
     </header>
     {% if metrics %}<dl>{% for metric in metrics %}<div><dt>{{ metric.label }}</dt><dd>{{ metric.value }}</dd></div>{% endfor %}</dl>{% endif %}
     {% if financial_history %}{% for section in sections %}{% if section.label == "Summary" %}<section><h2>{{ section.label }}</h2><ul>{% for point in section.points %}<li>{{ point }}</li>{% endfor %}</ul></section>{% endif %}{% endfor %}{% endif %}
@@ -85,7 +90,13 @@
       <section><h2>{{ section.label }}</h2><ul>{% for point in section.points %}<li>{{ point }}</li>{% endfor %}</ul></section>
       {% endif %}
     {% endfor %}
+    {% if shared %}
+    {% if shared.earlier %}<section class="panel"><h2>Other updates</h2><ul>{% for item in shared.earlier %}<li><a href="{{ item.url }}">{{ item.label }}</a></li>{% endfor %}</ul></section>{% endif %}
+    <section class="panel"><h2>Want to reply or comment?</h2><p>Join MLAI free with this email address, then open the update in MLAI Chat.</p><p><a class="button" href="{{ shared.join_url }}">Join MLAI</a></p></section>
+    <footer>Private to you. Please don't forward this page. <a href="{{ shared.stop_url }}">Stop these emails</a></footer>
+    {% else %}
     <footer>This is the founder's approved public update. Anyone with this link can view it. Comments are available to MLAI members in Community Startup Pulse.</footer>
+    {% endif %}
   </main>
 </body>
 </html>

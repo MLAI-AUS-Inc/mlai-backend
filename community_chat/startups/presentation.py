@@ -7,7 +7,7 @@ PUBLIC_FIELDS = (
     "id", "updateTitle", "monthSequence", "coverImage", "coverImageUrl", "revisionId", "revisionHash", "isoMonth", "month", "year", "publishedAt",
     "updateDate", "datePrecision", "firstPublishedAt",
     "startupOverview", "summary", "highlights", "challenges", "learnings", "next30Days", "asks",
-    "metrics", "metricEvidence", "displayConfig", "financialChart", "financialHistory", "audienceVisibility", "evidenceStatus",
+    "metrics", "metricEvidence", "displayConfig", "financialChart", "financialHistory", "audienceVisibility", "evidenceStatus", "sharedWith", "commentsEnabled",
 )
 
 

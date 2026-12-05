@@ -262,6 +262,7 @@ jobs:
           content_factory.tests_research_authority_contract \
           community_chat.tests.test_mlai_mcp_community \
           community_chat.tests.test_startup_publication \
+          community_chat.tests.test_startup_private_sharing_unit \
           startup_updates.tests_month_scope \
           startup_updates.tests_monthly_groups \
           startup_updates.tests_founder_overview_title_unit \
@@ -888,6 +889,7 @@ jobs:
           vibe_raising.tests_transaction_retry \
           community_chat.tests.test_startup_updates \
           community_chat.tests.test_startup_updates_database \
+          community_chat.tests.test_startup_private_sharing_database \
           community_chat.tests.test_startup_portfolio_database \
           community_chat.tests.test_startup_readability_database \
           startup_updates.tests_evidence_contract \
