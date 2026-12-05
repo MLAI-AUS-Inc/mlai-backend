@@ -7,7 +7,6 @@ invited (``founder_tools.update_viewers``). Unknown levels never admit.
 from founder_tools import update_viewers
 from founder_tools.membership import companies_for_user
 
-from .publication import approved_private, approved_updates
 
 
 def private_organizations(user):
@@ -19,12 +18,3 @@ def private_organizations(user):
         return set()
     own = set(companies_for_user(user).exclude(organization_id__isnull=True).values_list("organization_id", flat=True))
     return ids - own
-
-
-def readable_updates(user):
-    """Shared updates plus Private updates of startups that invited this person."""
-    shared = approved_updates("community", "public")
-    organizations = private_organizations(user)
-    if not organizations:
-        return shared, set()
-    return shared | approved_private(organization_ids=organizations), organizations

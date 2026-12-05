@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.core import signing
+from django.core.cache import cache
 from django.test import TestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
@@ -44,6 +45,11 @@ def member(email, first='Reader', **fields):
 @override_settings(**SETTINGS)
 class PrivateSharingTests(TestCase):
     def setUp(self):
+        # Rate limits are tested elsewhere; these tests make many requests as one user.
+        cache.clear()
+        throttles = patch('rest_framework.views.APIView.get_throttles', return_value=[])
+        throttles.start()
+        self.addCleanup(throttles.stop)
         self.founder = member('founder@example.invalid', first='Gisele')
         self.client = signed_in(self.founder)
         response = self.client.post(BASE + 'companies/', {'name': 'La Vie Test', 'createNew': True,

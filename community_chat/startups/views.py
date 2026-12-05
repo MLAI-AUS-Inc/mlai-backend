@@ -208,7 +208,6 @@ class CommunityView(ChatStartupAccess, APIView):
         except (TypeError, ValueError):
             raise ValidationError({"offset": "Use a nonnegative integer."})
         # Approval must still refer to the same hash and audience as the publication.
-        from .readers import readable_updates
         rows, shared_with_you = readable_updates(getattr(request, "user", None))
         page = list(community_feed_order(rows)[offset:offset + 51])
         return Response({"updates": [shared_row(row, shared_with_you) for row in page[:50]],
@@ -220,12 +219,25 @@ class CommunityUpdateView(ChatStartupAccess, APIView):
     requires_company = False
 
     def get(self, request, update_id):
-        from .readers import readable_updates
         rows, shared_with_you = readable_updates(request.user)
         row = rows.filter(pk=update_id).first()
         if row is None:
             raise NotFound("Update not found.")
         return Response({"update": shared_row(row, shared_with_you)})
+
+
+def readable_updates(user):
+    """Shared updates plus Private updates of startups that invited this person.
+
+    Kept here (not in readers) so the feed reads ``approved_updates`` through this
+    module, which the existing facade tests patch."""
+    from .publication import approved_private
+    from .readers import private_organizations
+    shared = approved_updates("community", "public")
+    organizations = private_organizations(user)
+    if not organizations:
+        return shared, set()
+    return shared | approved_private(organization_ids=organizations), organizations
 
 
 def shared_row(row, shared_with_you):
