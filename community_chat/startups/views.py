@@ -209,7 +209,7 @@ class CommunityView(ChatStartupAccess, APIView):
             raise ValidationError({"offset": "Use a nonnegative integer."})
         # Approval must still refer to the same hash and audience as the publication.
         from .readers import readable_updates
-        rows, shared_with_you = readable_updates(request.user)
+        rows, shared_with_you = readable_updates(getattr(request, "user", None))
         page = list(community_feed_order(rows)[offset:offset + 51])
         return Response({"updates": [shared_row(row, shared_with_you) for row in page[:50]],
             "nextOffset": offset + 50 if len(page) > 50 else None})
