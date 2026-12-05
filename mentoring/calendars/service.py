@@ -1,6 +1,7 @@
 """Owner-scoped personal-calendar OAuth, connection selection and booking adapter."""
 import base64
 import hashlib
+import logging
 import secrets
 from datetime import timedelta
 from urllib.parse import urlencode, urlparse
@@ -21,6 +22,8 @@ from mentoring.service import MentoringError
 
 from . import google
 from .errors import CalendarError
+
+logger = logging.getLogger(__name__)
 
 STATE_TTL = 600
 STATE_SALT = 'mentoring-personal-google-calendar-v1'
@@ -255,7 +258,8 @@ def public_connection(connection):
     return {key:getattr(connection,key) for key in ('id','provider','email','status','conflict_calendar_ids','booking_calendar_id','revision','last_error_code')} | {
         'calendars':connection.calendar_metadata,
         'checked_at':connection.checked_at.isoformat() if connection.checked_at else None,
-        'capture_ready':google.MEET_SETTINGS_SCOPE in connection.scopes}
+        'capture_ready':google.MEET_SETTINGS_SCOPE in connection.scopes,
+        'capture_support':capture_support(connection)}
 
 
 def refresh_calendars(user, connection_id):
@@ -331,11 +335,6 @@ def readiness(profile):
         if any(i not in metadata or not metadata[i].get('can_check_conflicts') for i in connection.conflict_calendar_ids):
             reasons.append({'code':'calendar_reconnect_required','detail':'Check permissions on your selected calendars.'})
         destination=metadata.get(connection.booking_calendar_id,{})
-        if (connection.booking_calendar_id and profile.location_type == 'video'
-                and getattr(profile, 'meeting_artifact_policy', {})
-                and google.MEET_SETTINGS_SCOPE not in connection.scopes):
-            reasons.append({'code': 'meet_reconnect_required',
-                'detail': 'Reconnect Google to enable automatic transcription and Gemini notes.'})
         if connection.booking_calendar_id and (not destination.get('can_write') or (profile.location_type=='video' and not destination.get('can_create_meet'))):
             reasons.append({'code':'calendar_permission_required','detail':'Choose a writable calendar with the required meeting capability.'})
         if connection.booking_calendar_id and connection.booking_calendar_id not in connection.conflict_calendar_ids:
@@ -459,16 +458,68 @@ def verify_booking(session,target=None):
     check_after_create(session,start,end,target)
 
 
+def attempt_capture(connection, client, link):
+    """Best-effort transcription and Gemini notes; never a reason to lose the meeting.
+
+    These Meet features need a qualifying Google Workspace plan, so personal
+    Google accounts cannot enable them. The booking goes ahead without notes
+    and the session records why, rather than failing for the member."""
+    try:
+        # Refresh first: the provider may have narrowed the stored permission grant.
+        _access_token(connection)
+        if google.MEET_SETTINGS_SCOPE not in connection.scopes:
+            raise CalendarError('meet_reconnect_required')
+        outcome = client.configure_capture(link)
+    except CalendarError as exc:
+        logger.info('Mentor meeting capture unavailable: connection=%s code=%s', connection.pk, exc.code)
+        return {'verified': False, 'capture_error': exc.code}
+    return {**outcome, 'verified_at': timezone.now().isoformat()}
+
+
+# Consumer Google accounts never include Meet transcription or Gemini notes.
+PERSONAL_GOOGLE_DOMAINS = frozenset({'gmail.com', 'googlemail.com'})
+# Failures that mean the account lacks the feature, not a passing outage.
+UNSUPPORTED_CAPTURE_CODES = frozenset({'permission', 'capture_not_verified', 'invalid_request'})
+
+
+def capture_support(connection):
+    """Whether this Google account can turn on transcription and Gemini notes.
+
+    Google offers no capability check, so this combines what is known up
+    front with the outcome of the latest attempt on this connection:
+    'available', 'unavailable' or 'unknown' (no attempt yet)."""
+    if connection is None:
+        return 'unknown'
+    if google.MEET_SETTINGS_SCOPE not in connection.scopes:
+        return 'unavailable'
+    if str(connection.email or '').rpartition('@')[2].casefold() in PERSONAL_GOOGLE_DOMAINS:
+        return 'unavailable'
+    from mentoring.models import MentorSession
+    attempts = (MentorSession.objects
+        .filter(mentor__user_id=connection.user_id, calendar_snapshot__connection_id=connection.pk,
+                meeting_provisioning__has_key='verified')
+        .order_by('-updated_at', '-pk').values_list('meeting_provisioning', flat=True)[:10])
+    for state in attempts:
+        if state.get('verified') is True:
+            return 'available'
+        if state.get('capture_error') in UNSUPPORTED_CAPTURE_CODES:
+            return 'unavailable'
+    return 'unknown'
+
+
+def profile_capture_support(profile):
+    """Capture support for the mentor's booking calendar, or None when not offered."""
+    if profile.location_type != 'video' or not getattr(profile, 'meeting_artifact_policy', {}):
+        return None
+    connection = (MentorCalendarConnection.objects
+        .filter(user_id=profile.user_id, status='connected').exclude(booking_calendar_id='').first())
+    return capture_support(connection)
+
+
 def configure_capture(session, result, target=None):
-    """Verify the frozen capture promise, returning safe durable provider state."""
+    """Try the frozen capture promise, returning safe durable provider state."""
     from mentoring.meeting_policy import required
     if not required(session):
         return {}
     c, identifier = _target(session, target)
-    client = _client(c)
-    # Refresh first: the provider may have narrowed the stored permission grant.
-    _access_token(c)
-    if google.MEET_SETTINGS_SCOPE not in c.scopes:
-        raise CalendarError('meet_reconnect_required')
-    outcome = client.configure_capture(result['meet_link'])
-    return {**outcome, 'verified_at': timezone.now().isoformat()}
+    return attempt_capture(c, _client(c), result['meet_link'])
