@@ -710,7 +710,8 @@ def complete_create_delivery(
         if not mark_completed:
             return
         if (delivery.delivery_type == CommunityBridgeDeliveryType.REACTION_ADD
-                and delivery.status != CommunityBridgeDeliveryStatus.COMPLETED):
+                and delivery.status != CommunityBridgeDeliveryStatus.COMPLETED
+                and destination_channel_id == delivery.target_channel_id):
             from roo.points_reactions import approval_tick, approve_mirrored_reaction
 
             if approval_tick(payload.get("text")):

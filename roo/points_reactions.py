@@ -82,7 +82,7 @@ def approve_mirrored_reaction(delivery, destination_parent):
     links = CommunityBridgeMessageLink.objects.filter(
         channel=channel, source_deleted_at__isnull=True, destination_deleted_at__isnull=True,
     )
-    requests = PointsRequest.objects.select_for_update().filter(status="pending", manual_time_key__isnull=True)
+    requests = PointsRequest.objects.select_for_update().filter(manual_time_key__isnull=True)
     if delivery.source_platform == "buzz" and delivery.target_platform == "slack":
         _approve_from_chat(delivery, destination_parent, links, requests)
     elif delivery.source_platform == "slack" and delivery.target_platform == "buzz":
@@ -110,7 +110,7 @@ def _approve_from_chat(delivery, destination_parent, links, requests):
         native_channel_id__isnull=True, slack_channel_id=channel.slack_channel_id,
         slack_summary_message_ts=destination_parent,
     )[:2])
-    if len(matches) != 1:
+    if len(matches) != 1 or matches[0].status != "pending":
         return
     row = matches[0]
     actor = verified_actor(raw)
@@ -138,7 +138,7 @@ def _approve_from_slack(delivery, destination_parent, links, requests):
             or (event.get("item") or {}).get("channel") != channel.slack_channel_id
             or (event.get("item") or {}).get("ts") != delivery.source_parent_message_id):
         return
-    row = requests.filter(native_channel_id=ROO_POINTS_CHANNEL_ID, native_summary_id=destination_parent,
+    row = requests.filter(status="pending", native_channel_id=ROO_POINTS_CHANNEL_ID, native_summary_id=destination_parent,
                           native_recipient__is_active=True).first()
     if row is None or not links.filter(
         source_platform="buzz", source_channel_id=channel.destination_channel_id,
