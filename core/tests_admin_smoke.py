@@ -6,7 +6,7 @@ new admin that can't render fails here instead of in production.
 """
 
 from django.contrib import admin
-from django.test import TestCase
+from django.test import RequestFactory, TestCase
 from django.urls import reverse
 
 from core.models import User
@@ -30,15 +30,19 @@ class AdminPagesRenderTests(TestCase):
             failures.append(f"{url}: HTTP {response.status_code}")
 
     def test_every_admin_list_search_and_add_page_renders(self):
+        self.maxDiff = None
+        request = RequestFactory().get("/admin/")
+        request.user = self.owner
         failures = []
         for model, model_admin in sorted(admin.site._registry.items(), key=lambda item: item[0]._meta.label):
             info = (model._meta.app_label, model._meta.model_name)
-            changelist = reverse("admin:%s_%s_changelist" % info)
-            self._get(changelist, failures)
-            self._get(f"{changelist}?q=zz", failures)
-            self._get(f"{changelist}?q=12", failures)
-            try:
+            # Some admins are hidden or read-only on purpose; a 403 there is correct.
+            if model_admin.has_view_or_change_permission(request):
+                changelist = reverse("admin:%s_%s_changelist" % info)
+                self._get(changelist, failures)
+                if model_admin.get_search_fields(request):
+                    self._get(f"{changelist}?q=zz", failures)
+                    self._get(f"{changelist}?q=12", failures)
+            if model_admin.has_add_permission(request):
                 self._get(reverse("admin:%s_%s_add" % info), failures)
-            except Exception as error:  # noqa: BLE001
-                failures.append(f"{model._meta.label} add url: {error}")
         self.assertEqual(failures, [])
