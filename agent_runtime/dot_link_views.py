@@ -45,9 +45,10 @@ class OwnerDotLinkView(NativeOwnerView):
         row = self.owner_installation(request, installation_id)
         if not isinstance(request.data, dict) or set(request.data) != {"authorize_bridge"} or request.data["authorize_bridge"] is not True:
             raise ValidationError("Approve connecting this Dot first.")
-        self.enrolling_device(request, row)
         if bridge_signin.enabled_for(row):
-            return Response(bridge_signin.start(row), status=201)
+            # The bridge holds the session for the owner's account, so any of their verified devices may start it.
+            return Response(bridge_signin.start(row, request.headers["X-MLAI-Public-Key"]), status=201)
+        self.enrolling_device(request, row)
         return Response(dot_link.start(row), status=201)
 
     def delete(self, request, installation_id):
@@ -69,10 +70,10 @@ class OwnerDotLinkStepView(OwnerDotLinkView):
 
     def post(self, request, installation_id):
         row = self.owner_installation(request, installation_id)
-        self.enrolling_device(request, row)
         if not bridge_signin.enabled_for(row):
             raise PermissionDenied(bridge_signin.NOT_AVAILABLE)
-        return Response(bridge_signin.submit(row, request.data))
+        # Only the device that started this sign-in can finish it.
+        return Response(bridge_signin.submit(row, request.data, request.headers["X-MLAI-Public-Key"]))
 
 
 class OwnerDotLinkCancelView(OwnerDotLinkStepView):

@@ -420,7 +420,7 @@ class BridgeSignInTests(SimpleTestCase):
         force_authenticate(request, user=self.owner)
         return resolve(path).func(request, installation_id=INSTALLATION)
 
-    def test_routes_need_the_owner_and_the_enrolling_device(self):
+    def test_routes_need_the_owner_and_the_device_that_started_sign_in(self):
         root = f"/api/v1/agent-runtime/installations/{INSTALLATION}/link/"
         with patch.object(views, "installation", return_value=self.row) as scoped, \
                 patch.object(views.native_sources, "require_native"), \
@@ -442,6 +442,16 @@ class BridgeSignInTests(SimpleTestCase):
             self.assertEqual(self.call("post", root + "cancel/").data["state"], "connected")
             self.assertEqual(self.call("delete", root).data, {"linked": False, "state": "none"})
             self.assertEqual(scoped.call_args.kwargs, {"owner": self.owner})
+            # The session belongs to the owner's account: another of their verified devices can start and finish it.
+            other = "b" * 64
+            with patch.object(views.native_sources, "current_device", return_value=SimpleNamespace(pk=3, public_key=other)):
+                started = self.call("post", root, {"authorize_bridge": True}, key=other)
+                self.assertEqual(started.status_code, 201)
+                step = started.data["step"]
+                fields = {"step_id": step["step_id"], "fields": {"access_token": ACCESS, "session_token": SESSION}}
+                # The enrolling device cannot finish a sign-in that another device started.
+                self.assertEqual(self.call("post", root + "step/", fields).status_code, 403)
+                self.assertEqual(self.call("post", root + "step/", fields, key=other).data["native_dm_channel_id"], CHANNEL)
             with override_settings(AGENT_RUNTIME_BRIDGE_SIGNIN_USERS=frozenset()):
                 self.assertEqual(self.call("delete", root).status_code, 403)
                 self.assertEqual(self.call("post", root + "step/", fields).status_code, 403)
