@@ -245,7 +245,7 @@ def mark_source_reduction(workspace_id, channel_id, *, reason,
         if reason not in {"archived", "deleted"} and row.mirror_decision == CommunityBridgeMirrorDecision.MIRROR:
             row.mirror_decision = CommunityBridgeMirrorDecision.HOLD
             row.hold_reason = reason
-        row.room_sync_pending = bool(row.destination_channel_id)
+        row.room_sync_pending = bool(row.destination_channel_id) or _create_attempted(row)
         if reason == "converted_to_private":
             row.slack_visibility = "private"
         elif reason == "deleted":
@@ -407,7 +407,12 @@ def _desired_room(row: CommunityBridgeChannel) -> dict | None:
     if not row.destination_channel_id and (
         row.mirror_decision != CommunityBridgeMirrorDecision.MIRROR or archived
     ):
-        return None
+        if not _create_attempted(row):
+            return None
+        # A failed create may still have left a registered relay room. Its id
+        # is derived from the Slack identity, so ask the adapter to archive it
+        # rather than forgetting a live room the deploy registry check rejects.
+        archived = True
     managed = _text_managed(row)
     return {
         "audience": row.audience,
@@ -416,6 +421,10 @@ def _desired_room(row: CommunityBridgeChannel) -> dict | None:
         "about": row.slack_purpose if managed else None,
         "topic": row.slack_topic if managed else None,
     }
+
+
+def _create_attempted(row: CommunityBridgeChannel) -> bool:
+    return bool((row.room_state or {}).get("create_attempted"))
 
 
 def _room_out_of_date(row: CommunityBridgeChannel) -> bool:
@@ -531,7 +540,11 @@ def sync_room(pk: int, *, reduction_only=False) -> str:
                 from .observability import room
                 room(row, "held")
             return "held" if recorded else "retry"
-        if not _record_sync_failure(pk, code, request_state=request_state):
+        changes = {}
+        if not destination:
+            # The adapter may have registered the room before failing.
+            changes["room_state"] = {**request_state["room_state"], "create_attempted": True}
+        if not _record_sync_failure(pk, code, request_state=request_state, **changes):
             return "retry"
         return "failed" if exc.permanent else "retry"
 
