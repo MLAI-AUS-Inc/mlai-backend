@@ -192,9 +192,9 @@ class BridgeSignInTests(SimpleTestCase):
         return row
 
     def sign_in(self):
-        step = signin.start(self.row)["step"]
+        step = signin.start(self.row, device=KEY)["step"]
         return signin.submit(self.row, {"step_id": step["step_id"],
-                                        "fields": {"access_token": ACCESS, "session_token": SESSION}})
+                                        "fields": {"access_token": ACCESS, "session_token": SESSION}}, device=KEY)
 
     # Switching on --------------------------------------------------------
 
@@ -218,7 +218,7 @@ class BridgeSignInTests(SimpleTestCase):
     # Sign-in -------------------------------------------------------------
 
     def test_start_returns_the_bridge_step_without_its_login_handle(self):
-        result = signin.start(self.row)
+        result = signin.start(self.row, device=KEY)
         self.assertEqual(result["method"], signin.METHOD)
         self.assertEqual(result["expires_in"], 900)
         step = result["step"]
@@ -231,7 +231,7 @@ class BridgeSignInTests(SimpleTestCase):
                          "native_link_method": signin.METHOD, "native_link_state": "none"})
         self.assertEqual(signin.status(self.row)["state"], "signing_in")
         # A second start cancels the first bridge login.
-        signin.start(self.row)
+        signin.start(self.row, device=KEY)
         self.assertIn(("POST", "/_matrix/provision/v3/login/cancel/proc1"), [call[:2] for call in self.bridge.calls])
 
     def test_sign_in_binds_one_room_and_never_keeps_or_logs_credentials(self):
@@ -284,7 +284,7 @@ class BridgeSignInTests(SimpleTestCase):
                 self.assertFalse(any(event.event_type == signin.LINKED for event in self.events))
 
     def test_stale_foreign_or_malformed_steps_are_refused(self):
-        step = signin.start(self.row)["step"]
+        step = signin.start(self.row, device=KEY)["step"]
         good = {"access_token": ACCESS, "session_token": SESSION}
         for data in ({"step_id": "other", "fields": good}, {"fields": good}, {"step_id": step["step_id"]},
                      {"step_id": step["step_id"], "fields": good, "login_id": "proc1"},
@@ -294,28 +294,31 @@ class BridgeSignInTests(SimpleTestCase):
                      {"step_id": step["step_id"], "fields": {"access_token": "x" * 16385}},
                      {"step_id": step["step_id"], "fields": {"access_token": "a\x00b"}}, []):
             with self.subTest(data=data):
-                self.assertRaises((PermissionDenied, ValidationError), signin.submit, self.row, data)
+                self.assertRaises((PermissionDenied, ValidationError), signin.submit, self.row, data, device=KEY)
+        # Another device of the owner cannot finish an attempt this device began.
+        self.assertRaises(PermissionDenied, signin.submit, self.row, {"step_id": step["step_id"], "fields": good},
+                          device="b" * 64)
         self.assertFalse(any("/login/step/" in call[1] for call in self.bridge.calls))
         # A different enrollment context (new device or grant) cannot finish this attempt.
         with patch.object(signin.dot_link, "current", return_value=(self.grant, "changed")):
-            self.assertRaises(PermissionDenied, signin.submit, self.row, {"step_id": step["step_id"], "fields": good})
+            self.assertRaises(PermissionDenied, signin.submit, self.row, {"step_id": step["step_id"], "fields": good}, device=KEY)
         caches["dot_link"].clear()
-        self.assertRaises(PermissionDenied, signin.submit, self.row, {"step_id": step["step_id"], "fields": good})
+        self.assertRaises(PermissionDenied, signin.submit, self.row, {"step_id": step["step_id"], "fields": good}, device=KEY)
 
     def test_bridge_refusals_are_shown_and_end_the_attempt(self):
-        step = signin.start(self.row)["step"]
+        step = signin.start(self.row, device=KEY)["step"]
         with self.assertRaisesMessage(signin.SignInFailed, "renewable session"):
-            signin.submit(self.row, {"step_id": step["step_id"], "fields": {"access_token": "x", "session_token": "y"}})
+            signin.submit(self.row, {"step_id": step["step_id"], "fields": {"access_token": "x", "session_token": "y"}}, device=KEY)
         self.assertIsNone(caches["dot_link"].get(signin._pending_key(self.row)))
-        step = signin.start(self.row)["step"]
+        step = signin.start(self.row, device=KEY)["step"]
         self.bridge.step_reply = (403, {"errcode": "M_FORBIDDEN",
                                         "error": "This ChatGPT account is already connected to another Beeper account."})
         with self.assertRaisesMessage(signin.SignInFailed, "another MLAI member"):
-            signin.submit(self.row, {"step_id": step["step_id"], "fields": {"access_token": "x", "session_token": "y"}})
-        step = signin.start(self.row)["step"]
+            signin.submit(self.row, {"step_id": step["step_id"], "fields": {"access_token": "x", "session_token": "y"}}, device=KEY)
+        step = signin.start(self.row, device=KEY)["step"]
         self.bridge.step_reply = (404, {"errcode": "M_NOT_FOUND"})
         with self.assertRaisesMessage(signin.SignInFailed, "expired"):
-            signin.submit(self.row, {"step_id": step["step_id"], "fields": {"access_token": "x", "session_token": "y"}})
+            signin.submit(self.row, {"step_id": step["step_id"], "fields": {"access_token": "x", "session_token": "y"}}, device=KEY)
         self.bridge.start_status = 502
         self.assertRaises(matrix.BridgeUnavailable, signin.start, self.row)
         self.bridge.start_status = 401
@@ -332,7 +335,7 @@ class BridgeSignInTests(SimpleTestCase):
         self.assertIsNone(signin.binding_for(self.row))
 
     def test_closing_the_window_cancels_the_bridge_login(self):
-        signin.start(self.row)
+        signin.start(self.row, device=KEY)
         self.assertEqual(signin.cancel(self.row), {"linked": False, "state": "none"})
         self.assertIn("/_matrix/provision/v3/login/cancel/proc1", [call[1] for call in self.bridge.calls])
         self.assertIsNone(caches["dot_link"].get(signin._pending_key(self.row)))
@@ -420,7 +423,7 @@ class BridgeSignInTests(SimpleTestCase):
         force_authenticate(request, user=self.owner)
         return resolve(path).func(request, installation_id=INSTALLATION)
 
-    def test_routes_need_the_owner_and_the_enrolling_device(self):
+    def test_routes_need_the_owner_and_one_of_their_devices(self):
         root = f"/api/v1/agent-runtime/installations/{INSTALLATION}/link/"
         with patch.object(views, "installation", return_value=self.row) as scoped, \
                 patch.object(views.native_sources, "require_native"), \
@@ -432,8 +435,9 @@ class BridgeSignInTests(SimpleTestCase):
             self.assertEqual(started["Cache-Control"], "no-store")
             step = started.data["step"]
             fields = {"step_id": step["step_id"], "fields": {"access_token": ACCESS, "session_token": SESSION}}
-            # Another verified device of the same owner cannot finish the enrolling device's sign-in.
-            with patch.object(views.native_sources, "current_device", return_value=SimpleNamespace(pk=3, public_key="b" * 64)):
+            # Another verified device of the same owner cannot finish a sign-in this device started.
+            other = SimpleNamespace(pk=3, public_key="b" * 64)
+            with patch.object(views.native_sources, "current_device", return_value=other):
                 self.assertEqual(self.call("post", root + "step/", fields, key="b" * 64).status_code, 403)
             self.assertEqual(self.call("get", root + "step/").status_code, 405)
             done = self.call("post", root + "step/", fields)
@@ -441,6 +445,13 @@ class BridgeSignInTests(SimpleTestCase):
             self.assertNotIn(ACCESS, json.dumps(done.data))
             self.assertEqual(self.call("post", root + "cancel/").data["state"], "connected")
             self.assertEqual(self.call("delete", root).data, {"linked": False, "state": "none"})
+            # Sign-in belongs to the account: another verified device of the owner can start and finish it.
+            with patch.object(views.native_sources, "current_device", return_value=other):
+                again = self.call("post", root, {"authorize_bridge": True}, key="b" * 64)
+                self.assertEqual(again.status_code, 201)
+                fields = {"step_id": again.data["step"]["step_id"],
+                          "fields": {"access_token": ACCESS, "session_token": SESSION}}
+                self.assertEqual(self.call("post", root + "step/", fields, key="b" * 64).data["native_dm_channel_id"], CHANNEL)
             self.assertEqual(scoped.call_args.kwargs, {"owner": self.owner})
             with override_settings(AGENT_RUNTIME_BRIDGE_SIGNIN_USERS=frozenset()):
                 self.assertEqual(self.call("delete", root).status_code, 403)
