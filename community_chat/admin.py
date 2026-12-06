@@ -189,3 +189,34 @@ class CommunityChatAccountSessionAdmin(admin.ModelAdmin):
     list_filter = ("client_id", "platform")
     search_fields = ("user__email", "installation_id", "name")
     readonly_fields = tuple(field.name for field in CommunityChatAccountSession._meta.fields)
+
+
+from .desktop_install_models import DesktopInstall  # noqa: E402
+from .desktop_installs import ACTIVE_WINDOW, active_build_summary  # noqa: E402
+
+
+@admin.register(DesktopInstall)
+class DesktopInstallAdmin(admin.ModelAdmin):
+    """Desktop builds in use; the summary counts members active in 30 days."""
+
+    change_list_template = "admin/community_chat/desktopinstall/change_list.html"
+    list_display = ("user", "os", "arch", "app_version", "last_seen_at", "first_seen_at")
+    list_filter = ("os", "arch", "app_version")
+    date_hierarchy = "last_seen_at"
+    ordering = ("-last_seen_at",)
+    search_fields = ("user__email",)
+    readonly_fields = tuple(field.name for field in DesktopInstall._meta.fields)
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def changelist_view(self, request, extra_context=None):
+        extra_context = {
+            **(extra_context or {}),
+            "active_builds": active_build_summary(),
+            "active_window_days": ACTIVE_WINDOW.days,
+        }
+        return super().changelist_view(request, extra_context=extra_context)

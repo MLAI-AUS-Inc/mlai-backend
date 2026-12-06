@@ -2915,10 +2915,7 @@ ARTICLES_COPY_READY_BEFORE_VERIFICATION_ENABLED = _env_is_true("ARTICLES_COPY_RE
 ARTICLES_DRAFT_READY_NOTIFICATIONS_ENABLED = _env_is_true("ARTICLES_DRAFT_READY_NOTIFICATIONS_ENABLED", False)
 # Pulse: Chat DM + email when a monthly update draft is ready or needs the founder.
 PULSE_RUN_NOTIFICATIONS_ENABLED = _env_is_true("PULSE_RUN_NOTIFICATIONS_ENABLED", False)
-# Pulse private sharing: founders invite mentors, level members and anyone by
-# email to read their Private updates. Off: Private stays team-only.
-PULSE_PRIVATE_SHARING_ENABLED = _env_is_true("PULSE_PRIVATE_SHARING_ENABLED", False)
-# Members at or above this volunteer level are offered as invite chips. 0 hides them.
+# Pulse private sharing: members at or above this volunteer level are offered as invite chips. 0 hides them.
 try:
     PULSE_INVITE_MIN_LEVEL = max(0, int(os.getenv("PULSE_INVITE_MIN_LEVEL", "10") or 10))
 except ValueError:

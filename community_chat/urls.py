@@ -10,6 +10,7 @@ from .onboarding_views import InviteResolveView, MemberOnboardingView
 from .account_ban_views import AccountBanView
 from .member_entry_view import member_entry_status
 from .client_events import ClientEventsView
+from .desktop_installs import DesktopHeartbeatView
 from .admin_member_progress_views import AdminMemberProgressView
 from .admin_views import (
     AdminAccessView,
@@ -311,6 +312,7 @@ urlpatterns = [
     ),
     path("session/", SessionView.as_view(), name="community_chat_session"),
     path("client-events/", ClientEventsView.as_view(), name="community_chat_client_events"),
+    path("desktop/heartbeat/", DesktopHeartbeatView.as_view(), name="community_chat_desktop_heartbeat"),
     path(
         "messages/delete-slack-origin/",
         SlackOriginMessageDeleteView.as_view(),

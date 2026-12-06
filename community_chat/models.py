@@ -12,6 +12,7 @@ from .arcade_models import (  # noqa: F401 -- Django model discovery
     ArcadeWorkspace,
 )
 from .roo_avatar.models import CommunityRooAvatar  # noqa: F401 -- Django model discovery
+from .desktop_install_models import DesktopInstall  # noqa: F401 -- Django model discovery
 
 from .onboarding_models import (  # noqa: F401 -- Django model discovery
     CommunityMemberConsent,

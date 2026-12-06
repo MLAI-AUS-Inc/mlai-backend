@@ -53,10 +53,6 @@ class ShareError(ValueError):
         self.code, self.message, self.status = code, message, status
 
 
-def enabled():
-    return bool(getattr(settings, "PULSE_PRIVATE_SHARING_ENABLED", False))
-
-
 def min_level():
     try:
         return max(0, int(getattr(settings, "PULSE_INVITE_MIN_LEVEL", 10) or 0))
@@ -174,7 +170,7 @@ def at_invite_level(user):
 
 def organizations_shared_with(user):
     """Organization ids whose Private updates this signed-in person may read."""
-    if not enabled() or not getattr(user, "is_authenticated", False) or not getattr(user, "is_active", False):
+    if not getattr(user, "is_authenticated", False) or not getattr(user, "is_active", False):
         return set()
     personal = Q(kind=Viewer.Kind.PERSON, user=user)
     email = normalise_email(getattr(user, "email", ""))
@@ -190,8 +186,8 @@ def organizations_shared_with(user):
 
 
 def guest_may_read(viewer):
-    """A link or cookie reader: only a live email or person row, on a live feature."""
-    return bool(enabled() and viewer is not None and viewer.revoked_at is None
+    """A link or cookie reader: only a live email or person row."""
+    return bool(viewer is not None and viewer.revoked_at is None
                 and viewer.kind in (Viewer.Kind.EMAIL, Viewer.Kind.PERSON))
 
 
@@ -515,8 +511,6 @@ def queue_update_emails(draft):
     Groups are never emailed. The key makes it one email per person per update,
     however often the founder re-saves.
     """
-    if not enabled():
-        return 0
     count = 0
     rows = live(draft.organization).filter(kind__in=(Viewer.Kind.PERSON, Viewer.Kind.EMAIL),
                                            emails_muted_at__isnull=True)
@@ -530,7 +524,7 @@ def sending_enabled():
     from system_email import transport_resend
     from .startup_invite_email import frontend_origin
 
-    return bool(enabled() and frontend_origin() and transport_resend.api_key() and transport_resend.from_address())
+    return bool(frontend_origin() and transport_resend.api_key() and transport_resend.from_address())
 
 
 @transaction.atomic
