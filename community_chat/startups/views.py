@@ -84,9 +84,8 @@ class BootstrapView(ChatStartupAccess, APIView):
                         # Apps may send "queue": true and read GET runs/.
                         "queueMonths": True, "runsList": True}
         from founder_tools import update_viewers
-        if update_viewers.enabled():
-            capabilities["privateSharing"] = True
-            capabilities["inviteMinLevel"] = update_viewers.min_level()
+        capabilities["privateSharing"] = True
+        capabilities["inviteMinLevel"] = update_viewers.min_level()
         if getattr(settings, 'MY_STARTUP_TEAM_ENABLED', False):
             from founder_tools.startup_team import member_companies
             capabilities['hasStartupWorkspace'] = bool(companies_for_user(request.user).exists() or member_companies(request.user))
@@ -192,7 +191,7 @@ def queue_private_share_emails(update_id):
     from .publication import approved_private
 
     draft = MonthlyUpdateDraft.objects.select_related("organization").filter(pk=update_id).first()
-    if draft is None or not update_viewers.enabled():
+    if draft is None:
         return 0
     if not approved_private(organization_ids=[draft.organization_id]).filter(pk=draft.pk).exists():
         return 0
