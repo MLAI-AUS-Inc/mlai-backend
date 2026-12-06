@@ -280,8 +280,13 @@ def _cancel_pending(installation, user):
             pass
 
 
-def start(installation):
-    """Begin a provider sign-in for the enrolled owner. A new start replaces any earlier attempt."""
+def start(installation, device_key=""):
+    """Begin a provider sign-in for the Dot's owner from any of their verified devices.
+
+    The ChatGPT session lives on the bridge, so it belongs to the owner's account, not to one device.
+    The attempt is bound to the device that started it, and only that device can finish it.
+    A new start replaces any earlier attempt.
+    """
     if not enabled_for(installation):
         raise PermissionDenied(NOT_AVAILABLE)
     _, context = dot_link.current(installation)
@@ -293,7 +298,7 @@ def start(installation):
     params = {"login_id": linked["login"]} if linked and isinstance(linked.get("login"), str) else None
     result = provision("POST", f"v3/login/start/{PROVIDERS[installation.app_id]}", user, params=params)
     private, public = _step(result)
-    cache.set(_pending_key(installation), {**private, "context": context}, TTL)
+    cache.set(_pending_key(installation), {**private, "context": context, "device": device_key}, TTL)
     return {"method": METHOD, "step": public, "expires_in": TTL}
 
 
@@ -305,8 +310,8 @@ def _fields(data):
     return data
 
 
-def submit(installation, data):
-    """Forward one completed step. Field values go to the bridge and nowhere else."""
+def submit(installation, data, device_key=""):
+    """Forward one completed step from the device that started it. Field values go to the bridge and nowhere else."""
     if not enabled_for(installation):
         raise PermissionDenied(NOT_AVAILABLE)
     if (not isinstance(data, dict) or not {"step_id"} <= set(data) <= {"step_id", "fields"}
@@ -315,6 +320,7 @@ def submit(installation, data):
     _, context = dot_link.current(installation)
     pending = cache.get(_pending_key(installation))
     if (not isinstance(pending, dict) or pending.get("context") != context
+            or pending.get("device", "") != device_key
             or not isinstance(pending.get("login"), str) or pending.get("step") != data["step_id"]):
         raise PermissionDenied(EXPIRED)
     waiting = pending["type"] == "display_and_wait"
@@ -332,7 +338,7 @@ def submit(installation, data):
         raise
     if result.get("type") != "complete":
         private, public = _step(result)
-        cache.set(_pending_key(installation), {**private, "context": context}, TTL)
+        cache.set(_pending_key(installation), {**private, "context": context, "device": device_key}, TTL)
         return {"linked": False, "state": "signing_in", "step": public}
     complete = result.get("complete")
     login = complete.get("user_login_id") if isinstance(complete, dict) else None
