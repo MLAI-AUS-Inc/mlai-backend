@@ -21,7 +21,7 @@ from founder_tools.models import PulseShareDelivery, StartupUpdateViewer
 BASE = '/api/v1/community-chat/startups/'
 ORIGIN = 'https://chat.example'
 SETTINGS = dict(COMMUNITY_CHAT_STARTUP_UPDATES_ENABLED=True, COMMUNITY_CHAT_ALLOWED_ORIGINS=[ORIGIN],
-                PULSE_PRIVATE_SHARING_ENABLED=True, PULSE_INVITE_MIN_LEVEL=10)
+                PULSE_INVITE_MIN_LEVEL=10)
 
 
 def signed_in(user):
@@ -201,13 +201,8 @@ class PrivateSharingTests(TestCase):
         APIClient().post(BASE + f'shared/stop/{token}/', {'scope': 'all'})
         self.assertTrue(update_viewers.suppressed('guest@else.invalid'))
 
-    def test_only_publishers_manage_the_list_and_the_feature_flag_hides_everything(self):
+    def test_only_publishers_manage_the_list(self):
         self.assertEqual(self.reader_client.get(BASE + 'viewers/', {'companyId': self.company}).status_code, 404)
-        self.client.post(BASE + 'viewers/', {'companyId': self.company, 'emails': 'reader@example.invalid'},
-                         format='json')
-        with self.settings(PULSE_PRIVATE_SHARING_ENABLED=False):
-            self.assertEqual(self.feed_ids(), [])
-            self.assertEqual(self.client.get(BASE + 'viewers/', {'companyId': self.company}).status_code, 404)
 
     def test_email_limits(self):
         emails = ', '.join(f'g{n}@else.invalid' for n in range(21))
