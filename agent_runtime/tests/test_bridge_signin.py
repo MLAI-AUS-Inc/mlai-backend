@@ -22,7 +22,9 @@ CHANNEL = "5f0d6f4e-7a65-4b8e-9d0b-1b2c3d4e5f60"
 KEY = "e" * 64
 OWNER = "@mlai-u7:bridge.invalid"
 BOT = "@chatgpt-dotsbot:bridge.invalid"
-GHOST = "@chatgpt-dots_abc:bridge.invalid"
+# Ghost names as the pinned bridge escapes them: "dot:<account>:<dot>" and "human:<account>:<user>".
+GHOST = "@chatgpt-dots_dot=3aacct1=3ag-abc:bridge.invalid"
+SELF = "@chatgpt-dots_human=3aacct1=3auser1:bridge.invalid"
 ROOM = "!dot:bridge.invalid"
 # Synthetic values shaped like provider credentials; they must never leave the forwarding call.
 ACCESS = "synthetic-access-" + "a" * 40
@@ -92,7 +94,7 @@ class FakeBridge:
     def __init__(self):
         self.calls = []
         self.room_ready = True
-        self.rooms = {ROOM: {OWNER: "invite", GHOST: "join", BOT: "join"}}
+        self.rooms = {ROOM: {OWNER: "invite", GHOST: "join", SELF: "join", BOT: "join"}}
         self.login_state = "CONNECTED"
         self.logged_in = []
         self.step_reply = None
@@ -248,7 +250,7 @@ class BridgeSignInTests(SimpleTestCase):
         self.assertEqual(len(linked), 1)
         self.assertEqual({key: linked[0].metadata[key] for key in ("room", "channel", "human", "dot", "login")},
                          {"room": ROOM, "channel": CHANNEL, "human": OWNER, "dot": GHOST, "login": "login-1"})
-        self.assertEqual(linked[0].metadata["service_users"], [BOT])
+        self.assertEqual(linked[0].metadata["service_users"], sorted([BOT, SELF]))
         everything = json.dumps([event.metadata for event in self.events]) + "\n".join(captured.output)
         everything += repr(caches["dot_link"].get(signin._pending_key(self.row)))
         for secret in (ACCESS, SESSION):
@@ -271,12 +273,20 @@ class BridgeSignInTests(SimpleTestCase):
         self.assertTrue(signin.status(self.row)["linked"])
         self.assertTrue(signin.status(self.row)["linked"])
         self.assertEqual(sum(event.event_type == signin.LINKED for event in self.events), 1)
+        # Every room check is a distinct sync, so Synapse cannot answer from its cache with a stale invite list.
+        filters = [call[2]["filter"] for call in self.bridge.calls if call[1].endswith("/sync")]
+        self.assertGreaterEqual(len(filters), 2)
+        self.assertEqual(len(set(filters)), len(filters))
 
     def test_ambiguous_or_shared_rooms_are_never_bound(self):
         for rooms in ({ROOM: {OWNER: "join", GHOST: "join", "@stranger:bridge.invalid": "join"}},
                       {ROOM: {OWNER: "join", GHOST: "join"}, "!two:bridge.invalid": {OWNER: "join", GHOST: "join"}},
                       {ROOM: {OWNER: "join", "@someone:bridge.invalid": "join"}},
-                      {ROOM: {OWNER: "join", GHOST: "join", "@chatgpt-dots_second:bridge.invalid": "join"}}):
+                      {ROOM: {OWNER: "join", GHOST: "join", "@chatgpt-dots_second:bridge.invalid": "join"}},
+                      {ROOM: {OWNER: "join", GHOST: "join", "@chatgpt-dots_dot=3aacct1=3ag-other:bridge.invalid": "join"}},
+                      {ROOM: {OWNER: "join", GHOST: "join", SELF: "join",
+                              "@chatgpt-dots_human=3aacct1=3auser2:bridge.invalid": "join"}},
+                      {ROOM: {OWNER: "join", SELF: "join"}}):
             with self.subTest(rooms=rooms):
                 caches["dot_link"].clear()
                 self.bridge.rooms, self.bridge.logged_in, self.events = rooms, [], []

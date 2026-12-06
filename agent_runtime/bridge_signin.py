@@ -16,6 +16,7 @@ homeserver are reachable only from this backend.
 import json
 import logging
 import re
+import secrets
 import uuid
 from math import ceil
 from urllib.parse import quote
@@ -365,11 +366,20 @@ def cancel(installation):
     return _public_state(installation)
 
 
+# The bridge names its ghosts from escaped network ids (":" becomes "=3a"): "dot:<account>:<dot>" is the Dot,
+# "human:<account>:<user>" stands for the owner's own ChatGPT account (their messages sent from ChatGPT).
+DOT_GHOST = "dot=3a"
+SELF_GHOST = "human=3a"
+
+
 def _find_room(user, bot):
-    """The one private room that holds the owner, one provider ghost and at most the bridge bot."""
+    """The one private room that holds the owner, one Dot ghost, and at most the bridge bot and the owner's own ghost."""
     prefix = str(getattr(settings, "AGENT_RUNTIME_BRIDGE_GHOST_PREFIX", "@chatgpt-dots_"))
+    # Synapse answers an identical sync from a cache for a while, which would hide a just-sent invite.
+    # A filter field that matches nothing makes every request distinct without changing the answer.
     _, synced = matrix("GET", "sync", user, params={"timeout": "0", "filter": json.dumps(
-        {"room": {"timeline": {"limit": 1}, "state": {"lazy_load_members": True}}, "presence": {"types": []}})})
+        {"room": {"timeline": {"limit": 1}, "state": {"lazy_load_members": True}}, "presence": {"types": []},
+         "account_data": {"not_types": [f"au.mlai.poll.{secrets.token_hex(8)}"]}})})
     rooms = synced.get("rooms") if isinstance(synced.get("rooms"), dict) else {}
     for room in list(rooms.get("invite") or {})[:20]:
         if isinstance(room, str) and ROOM.fullmatch(room):
@@ -384,10 +394,13 @@ def _find_room(user, bot):
         present = {event.get("state_key") for event in members.get("chunk") or []
                    if isinstance(event, dict) and isinstance(event.get("content"), dict)
                    and event["content"].get("membership") in {"join", "invite"}}
-        ghosts = [member for member in present if isinstance(member, str) and member.startswith(prefix)]
-        others = present - set(ghosts) - {user, bot}
-        if len(ghosts) == 1 and user in present and not others and MXID.fullmatch(ghosts[0]):
-            found.append((room, ghosts[0], [bot] if bot in present else []))
+        ghosts = {member for member in present if isinstance(member, str) and member.startswith(prefix)}
+        dots = [ghost for ghost in ghosts if ghost[len(prefix):].startswith(DOT_GHOST)]
+        selves = [ghost for ghost in ghosts if ghost[len(prefix):].startswith(SELF_GHOST)]
+        others = present - ghosts - {user, bot}
+        if (len(dots) == 1 and len(selves) <= 1 and ghosts == set(dots) | set(selves) and user in present
+                and not others and all(MXID.fullmatch(ghost) for ghost in ghosts)):
+            found.append((room, dots[0], [bot] * (bot in present) + selves))
     # Anything other than exactly one candidate is not bound: the owner can retry once it settles.
     return found[0] if len(found) == 1 else None
 
