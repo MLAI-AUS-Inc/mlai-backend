@@ -118,11 +118,14 @@ def admission(blast, now, *, continuing=False):
     block = canary_block(blast, now)
     if block:
         return block
-    unanswered = blast.deliveries.filter(wave__started_at__isnull=False,
-        status__in=('submitting', 'sent', 'unknown'), delivered_at__isnull=True).exists()
-    if unanswered and not EmailEvent.objects.filter(
-            stream=blast.stream, source='resend', received_at__gte=now - timedelta(minutes=policy.value('CRM_FEEDBACK_MAX_AGE_MINUTES')),
-            received_at__lte=now).exists():
+    # A few messages may never get a provider receipt. That must not stop the
+    # campaign forever: feedback is "alive" if any receipt arrived after the
+    # latest unanswered batch started, or within the recent window.
+    latest = blast.deliveries.filter(wave__started_at__isnull=False,
+        status__in=('submitting', 'sent', 'unknown'), delivered_at__isnull=True).aggregate(at=Max('wave__started_at'))['at']
+    if latest and not EmailEvent.objects.filter(stream=blast.stream, source='resend', received_at__lte=now).filter(
+            Q(received_at__gte=now - timedelta(minutes=policy.value('CRM_FEEDBACK_MAX_AGE_MINUTES')))
+            | Q(received_at__gte=latest)).exclude(recipient__iendswith='@resend.dev').exists():
         return 'waiting_for_feedback'
     return None
 
