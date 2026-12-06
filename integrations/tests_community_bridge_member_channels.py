@@ -9,7 +9,7 @@ from django.utils import timezone
 from integrations.models import CommunityBridgeChannel, CommunityBridgeChannelRefresh
 from integrations.message_sync_models import BridgeSyncState
 from integrations.services.community_bridge import member_channels as channels
-from integrations.services.community_bridge.buzz import BuzzBridgeClient, BuzzBridgePermanentError
+from integrations.services.community_bridge.buzz import BuzzBridgeClient, BuzzBridgeError, BuzzBridgePermanentError
 from integrations.services.community_bridge.slack import SlackBridgeClient
 
 
@@ -165,6 +165,23 @@ class MemberChannelRoomTests(TestCase):
         self.assertEqual(row.destination_channel_id, "")
         self.assertFalse(row.enabled)
         self.assertNotIn("applied", row.room_state)
+
+    def test_failed_create_is_remembered_and_archived_after_hold(self):
+        row = self.row()
+        with patch.object(BuzzBridgeClient, "upsert_public_channel", side_effect=BuzzBridgeError("timeout")):
+            self.assertEqual(channels.sync_room(row.pk), "retry")
+        row.refresh_from_db()
+        self.assertTrue(row.room_state["create_attempted"])
+        self.assertEqual(row.destination_channel_id, "")
+        CommunityBridgeChannel.objects.filter(pk=row.pk).update(
+            mirror_decision="hold", hold_reason="converted_to_private", slack_visibility="private",
+        )
+        with self.upsert(created=False, changed=["archived"]) as upsert:
+            self.assertEqual(channels.sync_room(row.pk), "synced")
+        self.assertTrue(upsert.call_args.kwargs["archived"])
+        row.refresh_from_db()
+        self.assertEqual(row.destination_channel_id, ROOM)
+        self.assertFalse(row.enabled)
 
     def test_name_collision_holds_new_room_without_changing_audience(self):
         row = self.row()

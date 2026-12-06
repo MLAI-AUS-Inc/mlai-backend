@@ -90,6 +90,11 @@ class MemberChannelStateTests(SimpleTestCase):
         row.slack_deleted = True
         self.assertTrue(channels._desired_room(row)["archived"])
 
+    def test_held_row_with_failed_create_archives_the_derived_room(self):
+        row = channel_row(mirror_decision="hold", room_state={"create_attempted": True})
+        self.assertTrue(channels._desired_room(row)["archived"])
+        self.assertTrue(channels._room_out_of_date(row))
+
     def test_operator_text_is_preserved_until_slack_changes_it(self):
         row = channel_row(room_state={"text_baseline": ["Planning", "Friday"]})
         self.assertIsNone(channels._desired_room(row)["topic"])
