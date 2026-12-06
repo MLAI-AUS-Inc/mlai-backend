@@ -209,7 +209,8 @@ class BridgeSignInTests(SimpleTestCase):
                 self.assertIsNone(signin.payload_fields(self.row))
                 self.assertIsNone(signin.binding_for(self.row))
                 self.assertIsNone(signin.connection(self.row))
-                for operation in (signin.start, signin.status, signin.disconnect, signin.cancel):
+                for operation in (lambda row: signin.start(row, device=KEY), signin.status, signin.disconnect,
+                                  signin.cancel):
                     self.assertRaises(PermissionDenied, operation, self.row)
         self.row.app_id = "grok-bot"
         self.assertFalse(signin.enabled_for(self.row))
