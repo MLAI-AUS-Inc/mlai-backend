@@ -11,8 +11,6 @@ from .views import ChatStartupAccess
 class ViewerAccess(ChatStartupAccess):
     def initial(self, request, *args, **kwargs):
         super().initial(request, *args, **kwargs)
-        if not update_viewers.enabled():
-            raise NotFound("Private sharing is not available yet.")
         self.organization = self.company.organization
         if self.organization is None:
             raise NotFound("Startup not found.")

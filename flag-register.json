@@ -2006,12 +2006,6 @@
       "expiry": "2027-02-28"
     },
     {
-      "name": "PULSE_PRIVATE_SHARING_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
       "name": "RECONCILIATION_SCHEDULER_ENABLED",
       "default": "true",
       "owner": "platform",
