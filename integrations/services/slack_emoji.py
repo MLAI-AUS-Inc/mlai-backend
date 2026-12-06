@@ -30,7 +30,7 @@ def _emoji_maps() -> tuple[dict[str, str], dict[str, str]]:
     to_native.update(extra["shortcodes"])
     to_slack = {native: name for name, native in reversed(list(to_native.items()))}
     # Preserve established spellings and tolerate text-style heart reactions.
-    to_slack.update({"👍": "thumbsup", "❤": "heart"})
+    to_slack.update({"👍": "thumbsup", "❤": "heart", "✔": "heavy_check_mark"})
     return to_native, to_slack
 
 

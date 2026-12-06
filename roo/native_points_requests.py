@@ -1,7 +1,7 @@
 """Consume verified native events and deliver Roo's queued messages."""
 
 import base64
-from datetime import datetime, timedelta, timezone as utc_timezone
+from datetime import timedelta
 import hashlib
 import logging
 import re
@@ -13,10 +13,9 @@ from django.utils import timezone
 import requests
 
 from agent_runtime import native_crypto
-from community_chat.models import CommunityChatDevice
 from integrations.models import CommunityBridgeMessageLink
 from roo.models import PointsRequest, PointsRequestDelivery, PointsRequestScan
-from roo.permissions import is_points_admin_user
+from roo.points_reactions import approval_tick, chat_approver_id, verified_actor
 from roo.points_request_workflow import (
     CELEBRATION, CONFIRMATION, EVENT_ID, REPOST, ROO_POINTS_CHANNEL_ID, SLACK_CONFIRMATION, SUMMARY,
     approve_locked_request, bridge_channel, enqueue, mention, slack_confirmation_text,
@@ -35,15 +34,6 @@ REQUEST = re.compile(
 
 def tags(event, name):
     return [tag for tag in event.get("tags", []) if len(tag) > 1 and tag[0] == name]
-
-
-def verified_actor(event):
-    since = datetime.fromtimestamp(event["created_at"], tz=utc_timezone.utc)
-    device = CommunityChatDevice.objects.select_related("user").filter(
-        public_key=event["pubkey"], status="verified", revoked_at__isnull=True,
-        verified_at__lte=since, user__is_active=True,
-    ).first()
-    return device.user if device else None
 
 
 class RooRelay:
@@ -163,10 +153,11 @@ def handle_event(relay, event):
                         f"📝 **Points request pending**\n\n{label} requested **{row.points} points** "
                         f"for: {row.reason}\n\nPoints Admins can approve this with ✅ or ✔️.", keys)
         return
-    if event["kind"] != REACTION or content.replace("\ufe0f", "") not in {"✅", "✔"}:
+    if event["kind"] != REACTION or not approval_tick(content):
         return
     actor = verified_actor(event)
-    if not actor or not is_points_admin_user(actor):
+    admin_id = chat_approver_id(actor) if actor else None
+    if not actor or not (admin_id or actor.is_superuser):
         return
     target = next((tag[1] for tag in reversed(tags(event, "e"))), "")
     if not EVENT_ID.fullmatch(target):
@@ -177,7 +168,7 @@ def handle_event(relay, event):
             native_recipient__is_active=True, status="pending",
         ).first()
         if row:
-            approve_locked_request(row, row.native_recipient, admin=actor)
+            approve_locked_request(row, row.native_recipient, admin=actor, admin_slack_id=admin_id)
 
 
 def scan_requests(relay, start):

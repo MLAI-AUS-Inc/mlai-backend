@@ -252,7 +252,7 @@ class ParentDependencyBackoffTests(SimpleTestCase):
 
     def test_parent_completion_wakes_children_before_their_timed_retry(self):
         parent = SimpleNamespace(
-            id=2, pk=2, channel="mapped-channel", source_platform="slack",
+            id=2, pk=2, channel="mapped-channel", source_platform="slack", delivery_type="create",
             source_channel_id="source", source_message_id="parent",
             source_parent_message_id="", target_platform="buzz", payload={},
             lease_token=None, save=Mock(),
