@@ -171,6 +171,20 @@ class CampaignWaveTests(CrmApiMixin, TestCase):
         self.feedback(wave)
         self.assertIsNone(waves.admission(blast, self.now + timedelta(hours=3)))
 
+    def test_feedback_gate_ignores_old_receipts_missing_after_feedback_resumed(self):
+        blast = self.queue(100)
+        waves.dispatch(blast.pk, now=self.now)
+        wave = blast.waves.get()
+        silent = list(wave.deliveries.order_by('pk').values_list('pk', flat=True)[:3])
+        self.feedback(wave)
+        wave.deliveries.filter(pk__in=silent).update(status='sent', delivered_at=None)
+        later = self.now + timedelta(days=1)
+        # Receipts arrived after this batch started, so the pipe works; the
+        # three silent messages must not hold the campaign on a quiet day.
+        self.assertIsNone(waves.admission(blast, later))
+        EmailEvent.objects.filter(stream=self.news).delete()
+        self.assertEqual(waves.admission(blast, later), 'waiting_for_feedback')
+
     def test_priority_reserves_for_an_upcoming_event_before_older_marketing(self):
         marketing = self.queue(100)
         event = make_event('priority-event', start=self.now + timedelta(hours=24))
