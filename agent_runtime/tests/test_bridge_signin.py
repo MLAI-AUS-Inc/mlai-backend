@@ -320,9 +320,9 @@ class BridgeSignInTests(SimpleTestCase):
         with self.assertRaisesMessage(signin.SignInFailed, "expired"):
             signin.submit(self.row, {"step_id": step["step_id"], "fields": {"access_token": "x", "session_token": "y"}}, device=KEY)
         self.bridge.start_status = 502
-        self.assertRaises(matrix.BridgeUnavailable, signin.start, self.row)
+        self.assertRaises(matrix.BridgeUnavailable, signin.start, self.row, device=KEY)
         self.bridge.start_status = 401
-        self.assertRaises(matrix.BridgeUnavailable, signin.start, self.row)
+        self.assertRaises(matrix.BridgeUnavailable, signin.start, self.row, device=KEY)
 
     def test_provider_account_already_linked_to_another_member_is_logged_out_again(self):
         other = self.installation(OTHER, owner_id=8)
