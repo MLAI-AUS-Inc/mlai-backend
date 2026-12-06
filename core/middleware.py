@@ -26,7 +26,19 @@ class DesktopAuthCorsMiddleware:
     """Allow exact Tauri origins to call Chat account APIs without cookies."""
 
     _ALLOWED_ORIGINS = {"http://tauri.localhost", "tauri://localhost"}
-    _ALLOWED_PATH_PREFIXES = ("/api/v1/community-chat/", "/api/v1/my-startup/")
+    _ALLOWED_PATH_PREFIXES = (
+        "/api/v1/community-chat/",
+        "/api/v1/my-startup/",
+        "/api/v1/agent-runtime/",
+    )
+    # Agent runtime routes that only services or agents call, never the app.
+    _AGENT_RUNTIME = "/api/v1/agent-runtime/"
+    _AGENT_RUNTIME_EXCLUDED = (
+        "/api/v1/agent-runtime/internal/",
+        "/api/v1/agent-runtime/model/",
+        "/api/v1/agent-runtime/oauth/",
+        "/api/v1/agent-runtime/mcp/",
+    )
     _ALLOWED_METHODS = {"DELETE", "GET", "HEAD", "PATCH", "POST", "PUT"}
     _ALLOWED_REQUEST_HEADERS = {"authorization", "content-type", "x-request-id"}
 
@@ -37,6 +49,7 @@ class DesktopAuthCorsMiddleware:
         origin = str(request.headers.get("Origin") or "").strip().rstrip("/")
         if (
             not request.path.startswith(self._ALLOWED_PATH_PREFIXES)
+            or request.path.startswith(self._AGENT_RUNTIME_EXCLUDED)
             or origin not in self._ALLOWED_ORIGINS
         ):
             return self.get_response(request)
@@ -46,6 +59,9 @@ class DesktopAuthCorsMiddleware:
             allowed_headers = allowed_headers | {"x-mlai-slack-catalog-kinds"}
         if request.path.startswith("/api/v1/my-startup/"):
             allowed_headers = allowed_headers | {"idempotency-key"}
+        if request.path.startswith(self._AGENT_RUNTIME):
+            # Device-bound agent calls name the signed-in desktop key.
+            allowed_headers = allowed_headers | {"x-mlai-public-key"}
 
         is_preflight = request.method == "OPTIONS" and bool(
             request.headers.get("Access-Control-Request-Method")
