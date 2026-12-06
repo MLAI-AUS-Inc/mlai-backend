@@ -1,5 +1,19 @@
+import secrets
+
 from django.conf import settings
 from django.db import models
+
+# Letters only, without I, L and O, so codes are easy to read out and type.
+JOIN_CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ"
+JOIN_CODE_LENGTH = 6
+
+
+def new_join_code():
+    return "".join(secrets.choice(JOIN_CODE_ALPHABET) for _ in range(JOIN_CODE_LENGTH))
+
+
+def normalise_join_code(value):
+    return "".join(ch for ch in str(value or "").upper() if ch.isalnum())
 
 
 class GenericHackathonTeam(models.Model):
@@ -10,6 +24,27 @@ class GenericHackathonTeam(models.Model):
     )
     team_id = models.PositiveIntegerField(blank=True, null=True)
     team_name = models.CharField(max_length=120)
+    join_code = models.CharField(
+        max_length=12,
+        unique=True,
+        null=True,
+        blank=True,
+        editable=False,
+        help_text="Random code teammates enter to ask to join.",
+    )
+    pitch_room = models.ForeignKey(
+        'GenericHackathonPitchRoom',
+        on_delete=models.SET_NULL,
+        related_name='teams',
+        null=True,
+        blank=True,
+    )
+    pitch_at = models.DateTimeField(null=True, blank=True)
+    pitch_order = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        help_text="Position in its room's running order, from 1.",
+    )
     avatar_url = models.URLField(blank=True, null=True)
     members = models.ManyToManyField(
         settings.AUTH_USER_MODEL,
@@ -64,14 +99,85 @@ class GenericHackathonTeam(models.Model):
                 .first()
             )
             self.team_id = (last_team.team_id + 1) if last_team and last_team.team_id else 1
+        if not self.join_code:
+            self.join_code = self._unused_join_code()
         super().save(*args, **kwargs)
+
+    @staticmethod
+    def _unused_join_code():
+        while True:
+            code = new_join_code()
+            if not GenericHackathonTeam.objects.filter(join_code=code).exists():
+                return code
 
     @property
     def code(self):
-        return f"TEAM{self.team_id}" if self.team_id is not None else None
+        return self.join_code
 
     def __str__(self):
         return f"{self.team_name} ({self.hackathon.slug})"
+
+
+class GenericHackathonPitchRoom(models.Model):
+    """A Zoom room where teams pitch live. Several run at the same time."""
+
+    hackathon = models.ForeignKey(
+        'core.Hackathon',
+        on_delete=models.CASCADE,
+        related_name='pitch_rooms',
+    )
+    name = models.CharField(max_length=80)
+    url = models.URLField(max_length=500, help_text="Zoom link teams join.")
+    location = models.CharField(
+        max_length=20,
+        choices=[('sydney', 'Sydney'), ('melbourne', 'Melbourne'), ('virtual', 'Virtual')],
+        help_text="Only teams from this location pitch in this room.",
+    )
+    order = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ['order', 'id']
+
+    def __str__(self):
+        return f"{self.name} ({self.hackathon.slug})"
+
+
+class GenericHackathonParticipant(models.Model):
+    """Per-person event details, such as where they're taking part from."""
+
+    LOCATION_MELBOURNE = 'melbourne'
+    LOCATION_SYDNEY = 'sydney'
+    LOCATION_VIRTUAL = 'virtual'
+    LOCATION_CHOICES = [
+        (LOCATION_MELBOURNE, 'Melbourne'),
+        (LOCATION_SYDNEY, 'Sydney'),
+        (LOCATION_VIRTUAL, 'Virtual'),
+    ]
+
+    hackathon = models.ForeignKey(
+        'core.Hackathon',
+        on_delete=models.CASCADE,
+        related_name='generic_participants',
+    )
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='generic_hackathon_participations',
+    )
+    location = models.CharField(max_length=20, choices=LOCATION_CHOICES)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=['hackathon', 'user'],
+                name='unique_generic_hackathon_participant',
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.user} at {self.hackathon.slug}: {self.location}"
 
 
 class GenericHackathonJoinRequest(models.Model):
@@ -203,9 +309,14 @@ class GenericHackathonResource(models.Model):
     title = models.CharField(max_length=180)
     summary = models.TextField()
     body = models.TextField(blank=True)
-    url = models.URLField(blank=True, null=True)
+    url = models.URLField(max_length=500, blank=True, null=True)
     category = models.CharField(max_length=80, blank=True)
     order = models.PositiveIntegerField(default=0)
+    release_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="Hidden from participants until this time. Leave blank to show it now.",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

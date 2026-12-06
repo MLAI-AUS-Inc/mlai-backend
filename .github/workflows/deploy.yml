@@ -70,20 +70,25 @@ jobs:
       with:
         python-version: "3.11"
 
-    - name: Install Nginx for isolated web handoff test
+    - name: Install Nginx and PostgreSQL for isolated deployment tests
       run: |
         sudo apt-get update -qq
-        sudo apt-get install -y -qq --no-install-recommends nginx
+        sudo apt-get install -y -qq --no-install-recommends nginx postgresql
 
     - name: Verify release freshness and live web route flip
-      run: python -m unittest tests.test_deploy_release_freshness tests.test_backend_web_handoff -v
+      run: python -m unittest tests.test_deploy_release_freshness tests.test_backend_web_handoff tests.test_database_deployment tests.test_database_cutover tests.test_postgres_backup -v
 
     - name: Install hash-pinned workflow test dependencies
       run: |
         python -m pip install --only-binary=:all: --require-hashes -r .github/requirements-ci.lock
 
     - name: Test deployment failure handling and live contract
-      run: python -m unittest tests.test_deploy_runtime_checks tests.test_system_email_deploy_config tests.test_message_sync_deploy_config tests.test_community_bridge_dependency_review_workflow tests.test_valley_mcp_deploy_config tests.test_crm_deploy_config tests.test_articles_deploy_config tests.test_content_factory_writer_read_only_contract tests.test_native_agent_deploy_config tests.test_slack_owner_inventory_deploy_config tests.test_member_room_provisioning_contract -v
+      run: python -m unittest tests.test_deploy_runtime_checks tests.test_system_email_deploy_config tests.test_message_sync_deploy_config tests.test_community_bridge_dependency_review_workflow tests.test_valley_mcp_deploy_config tests.test_crm_deploy_config tests.test_articles_deploy_config tests.test_content_factory_writer_read_only_contract tests.test_native_agent_deploy_config tests.test_beeper_agent_pilot tests.test_direct_agent_pilot tests.test_slack_owner_inventory_deploy_config tests.test_member_room_provisioning_contract -v
+
+    - name: Test Maek companion pairing and delivery
+      run: |
+        python -m unittest ops.maek_desktop.test_companion_port ops.maek_desktop.test_relay
+        node --test ops/maek_desktop/test_extension.cjs
 
     - name: Check jobs delivery contracts without database access
       run: python -m unittest tests.test_jobs_delivery_unit -v
@@ -118,8 +123,8 @@ jobs:
         python scripts/check_native_inventory_summary_contract.py --remote
         python -m unittest tests.test_native_inventory_summary_contract -q
 
-    - name: Test Pulse source selection and cached-account boundaries
-      run: python scripts/test_without_database.py startup_updates.tests_generation_reliability.SelectionMatrixTests startup_updates.tests_generation_reliability.CachedAccountScopeTests
+    - name: Test Pulse source selection, recovery and alert boundaries
+      run: python scripts/test_without_database.py startup_updates.tests_generation_reliability.SelectionMatrixTests startup_updates.tests_generation_reliability.CachedAccountScopeTests startup_updates.tests_generation_reliability.SourceRetryRecoveryTests content_factory.tests_founder_journey_alerts.PulseStructuredOutputAlertTests
 
     - name: Check Roo Linear meeting write safety without database access
       run: python scripts/test_without_database.py tests.test_linear_meeting_issue_guard integrations.tests_linear_project_update_receipts
@@ -156,7 +161,7 @@ jobs:
       run: python scripts/test_without_database.py integrations.test_studio_payment_rules integrations.test_studio_treasury_sources
 
     - name: Run isolated refactor checks without database access
-      run: python scripts/test_without_database.py content_factory.tests_hosting_retirement_unit content_factory.tests_staff_quality_recheck_unit content_factory.tests_staff_safety_verification_unit content_factory.tests_hosted_safety_presentation_unit content_factory.tests_quality_staff_fixing_unit content_factory.tests_ws5_final_check_unit content_factory.tests_run_sync_authority_unit content_factory.tests_snapshot_meaning_unit content_factory.tests_run_events_unit content_factory.tests_run_job_parity_unit content_factory.tests_pulse_sync_unit startup_updates.tests_source_throughput_unit startup_updates.tests_pulse_drafting_unit content_factory.tests_current_connection_unit content_factory.tests_journey_saved_access_unit tests.test_refactor_unit tests.test_refactor_django_unit tests.test_refactor_migration_inventory roo.test_event_ticket_price
+      run: python scripts/test_without_database.py content_factory.tests_hosting_retirement_unit content_factory.tests_staff_quality_recheck_unit content_factory.tests_staff_safety_verification_unit content_factory.tests_hosted_safety_presentation_unit content_factory.tests_quality_staff_fixing_unit content_factory.tests_ws5_final_check_unit content_factory.tests_run_sync_authority_unit content_factory.tests_snapshot_meaning_unit content_factory.tests_run_events_unit content_factory.tests_run_job_parity_unit content_factory.tests_pulse_sync_unit content_factory.tests_pulse_read_projection_unit startup_updates.tests_evidence_pages_unit startup_updates.tests_source_throughput_unit startup_updates.tests_pulse_drafting_unit content_factory.tests_current_connection_unit content_factory.tests_journey_saved_access_unit tests.test_refactor_unit tests.test_refactor_django_unit tests.test_refactor_migration_inventory roo.test_event_ticket_price
 
     - name: Check Roo Points GST and Xero capture contracts without database access
       run: python scripts/test_without_database.py roo.tests_purchase_tax_unit roo.tests_purchase_authentication_unit vibe_raising.tests_update_media_unit roo.tests_startup_update_benefits_unit tests.test_xero_capture_backoff_unit
@@ -171,7 +176,7 @@ jobs:
       run: python scripts/test_without_database.py crm.tests.test_source_accounts_unit crm.tests.test_luma_guests_unit crm.tests.test_luma_sync_unit crm.tests.test_contact_import_unit crm.tests.test_engagement_unit crm.tests.test_engagement_import_unit crm.tests.test_engagement_scoring_unit crm.tests.test_engagement_sources_unit crm.tests.test_engagement_refresh_unit crm.tests.test_newsletter_activity_import_unit crm.tests.test_phones_unit
 
     - name: Check CRM API, segment and admin gate rules without database access
-      run: python scripts/test_without_database.py crm.tests.test_api_unit crm.tests.test_segments_unit crm.tests.test_audience_contract_unit crm.tests.test_segment_trees_unit crm.tests.test_audience_profiles_unit crm.tests.test_audience_rules_unit crm.tests.test_admin_gate_unit community_chat.tests.test_admin_team_unit community_chat.tests.test_admin_member_progress_unit community_chat.tests.test_admin_rank_history
+      run: python scripts/test_without_database.py crm.tests.test_api_unit crm.tests.test_segments_unit crm.tests.test_audience_contract_unit crm.tests.test_segment_trees_unit crm.tests.test_audience_profiles_unit crm.tests.test_audience_rules_unit crm.tests.test_admin_gate_unit community_chat.tests.test_admin_team_unit community_chat.tests.test_admin_member_progress_unit community_chat.tests.test_admin_rank_history core.tests_admin_hygiene_unit
 
     - name: Check CRM blasts, sending domains and the listmonk client without database access
       run: python scripts/test_without_database.py crm.tests.test_blasts_unit crm.tests.test_sending_domains_unit crm.tests.test_listmonk_unit crm.tests.test_resend_warmup_unit crm.tests.test_community_optin_worker_unit crm.tests.test_deliverability_unit crm.tests.test_deliverability_monitors_unit crm.tests.test_transactional_unit crm.tests.test_deliverability_planner_unit crm.tests.test_preflight_content_unit crm.tests.test_preflight_seed_unit crm.tests.test_campaign_copy_unit crm.tests.test_org_streams_unit crm.tests.test_message_types_unit
@@ -183,11 +188,11 @@ jobs:
       run: python scripts/test_event_discounts.py roo.tests_event_discounts roo.tests_event_discount_api roo.tests_event_discount_concurrency
 
     - name: Check coworking report channel permissions without database access
-      run: python scripts/test_without_database.py roo.tests_coworking_report_access
+      run: python scripts/test_without_database.py roo.tests_coworking_report_access roo.tests_points_admin_authorization
 
     - name: Check personal agent gateway without database access
       # SQL suites skip here; they require the separately reviewed disposable runner.
-      run: python scripts/test_without_database.py agent_runtime.tests.test_personal_context agent_runtime.tests.test_native_guest agent_runtime.tests.test_community agent_runtime.tests.test_core agent_runtime.tests.test_interface agent_runtime.tests.test_event_webhooks agent_runtime.tests.test_dot_protocol agent_runtime.tests.test_native_pilot agent_runtime.tests.test_native_safety agent_runtime.tests.test_native_queue agent_runtime.tests.test_native_watch agent_runtime.tests.test_model_budget agent_runtime.tests.test_model_proxy agent_runtime.tests.test_model_transport agent_runtime.tests.test_native_database agent_runtime.tests.test_unified_bridge_database agent_runtime.tests.test_native_renewal agent_runtime.tests.test_dot_accounts agent_runtime.tests.test_native_messaging agent_runtime.tests.test_native_admin
+      run: python scripts/test_without_database.py agent_runtime.tests.test_dot_matrix agent_runtime.tests.test_dot_matrix_shared agent_runtime.tests.test_dot_link agent_runtime.tests.test_bridge_signin agent_runtime.tests.test_desktop_permit agent_runtime.tests.test_personal_context agent_runtime.tests.test_native_guest agent_runtime.tests.test_community agent_runtime.tests.test_core agent_runtime.tests.test_interface agent_runtime.tests.test_event_webhooks agent_runtime.tests.test_dot_protocol agent_runtime.tests.test_native_pilot agent_runtime.tests.test_native_safety agent_runtime.tests.test_native_queue agent_runtime.tests.test_native_watch agent_runtime.tests.test_model_budget agent_runtime.tests.test_model_proxy agent_runtime.tests.test_model_transport agent_runtime.tests.test_native_database agent_runtime.tests.test_unified_bridge_database agent_runtime.tests.test_native_renewal agent_runtime.tests.test_dot_accounts agent_runtime.tests.test_native_messaging agent_runtime.tests.test_native_admin
 
     - name: Check inbox account bindings without database access
       run: python scripts/test_without_database.py community_chat.tests.test_inbox_accounts community_chat.tests.test_inbox_erasure integrations.tests_inbox_activity integrations.tests_inbox_targeted_selection integrations.tests_inbox_own_hints integrations.tests_inbox_coverage integrations.tests_read_coverage integrations.tests_inbox_exports integrations.tests_inbox_observations integrations.tests_inbox_mentions integrations.tests_inbox_relay_counts community_chat.tests.test_adapter
@@ -230,6 +235,7 @@ jobs:
           content_factory.tests_author_photos_unit \
           content_factory.tests_copy_author_photos_unit \
           content_factory.tests_article_website_preview_unit \
+          content_factory.tests_founder_incident_delivery_unit \
           founder_tools.tests_profile_fields_unit
 
     - name: Check startup connections and reporting months without database access
@@ -241,6 +247,7 @@ jobs:
           content_factory.tests_research_automation_billing_unit \
           community_chat.tests.test_startup_activity_defaults \
           startup_updates.tests_linear_reconnect_unit \
+          startup_updates.tests_pulse_run_queue_unit \
           community_chat.tests.test_startup_lifecycle \
           community_chat.tests.test_startup_mcp \
           community_chat.tests.test_startup_mcp_readability \
@@ -255,6 +262,7 @@ jobs:
           content_factory.tests_research_authority_contract \
           community_chat.tests.test_mlai_mcp_community \
           community_chat.tests.test_startup_publication \
+          community_chat.tests.test_startup_private_sharing_unit \
           startup_updates.tests_month_scope \
           startup_updates.tests_monthly_groups \
           startup_updates.tests_founder_overview_title_unit \
@@ -332,7 +340,7 @@ jobs:
       run: python scripts/test_without_database.py content_factory.tests_island_regions_unit content_factory.tests_island_refresh_domain_unit content_factory.tests_island_research_unit content_factory.tests_island_research_cancel_unit content_factory.tests_island_removal_unit content_factory.tests_custom_islands_unit content_factory.tests_editorial_catalog_unit
 
     - name: Run formerly unassigned database-free suites
-      run: python scripts/test_without_database.py content_factory.tests_preserve_publish_targets content_factory.tests_connection_contract_schema content_factory.tests_repo_health_unit content_factory.tests_single_source_resolver content_factory.tests_scaffold_accept core.tests.test_observability core.tests.test_email_aliases_unit core.tests.test_profile_avatar_uploads generic_hackathons.tests_smart_home integrations.tests_valley_harness tests.test_article_system_registry tests.test_customerio_template_docs tests.test_github_app_credentials_command tests.test_jobs_public_pages tests.test_jobs_sources tests.test_jobs_startup_boards tests.test_scan_force_refresh vibe_raising.tests_acn_validators
+      run: python scripts/test_without_database.py content_factory.tests_preserve_publish_targets content_factory.tests_connection_contract_schema content_factory.tests_repo_health_unit content_factory.tests_single_source_resolver content_factory.tests_scaffold_accept core.tests.test_observability core.tests.test_email_aliases_unit core.tests.test_profile_avatar_uploads generic_hackathons.tests_smart_home generic_hackathons.tests_credits_unit integrations.tests_valley_harness tests.test_article_system_registry tests.test_customerio_template_docs tests.test_github_app_credentials_command tests.test_jobs_public_pages tests.test_jobs_sources tests.test_jobs_startup_boards tests.test_scan_force_refresh vibe_raising.tests_acn_validators
 
     - name: Scan tracked source for credentials
       run: python scripts/check_secrets.py
@@ -491,7 +499,7 @@ jobs:
       run: python scripts/test_article_review.py
 
     - name: Check setup review receipt reconciliation without database access
-      run: python scripts/test_without_database.py content_factory.tests_setup_review_receipt_reconciliation
+      run: python scripts/test_without_database.py content_factory.tests_setup_review_receipt_reconciliation content_factory.tests_website_moved_feedback
 
     - name: Run setup merge regression tests
       run: |
@@ -512,7 +520,7 @@ jobs:
       run: python manage.py test content_factory.tests_founder_journey_cohort content_factory.tests_founder_journey_cohort_command content_factory.tests_founder_journey_cors content_factory.tests_founder_journey_sweeps --noinput --verbosity 2
 
     - name: Run Pulse sync persistence and response tests
-      run: python manage.py test content_factory.tests_pulse_sync --verbosity 2
+      run: python manage.py test content_factory.tests_pulse_sync startup_updates.tests_pulse_heartbeat startup_updates.tests_work_units startup_updates.tests_monthly_snapshot_archive startup_updates.tests_receipt_rows startup_updates.tests_curation_upload startup_updates.tests_snapshot_queue startup_updates.tests_timeline_pages startup_updates.tests_notion_index vibe_raising.tests_pulse_run_reads --verbosity 2
 
     - name: Test account-authenticated event member perks
       run: python manage.py test community_chat.tests.test_member_perks --noinput --verbosity 2
@@ -537,6 +545,8 @@ jobs:
           startup_updates.tests_generation_reliability.PreflightBarrierTests.test_automatic_recovery_is_bounded_and_clears_old_dead_letters \
           startup_updates.tests_generation_reliability.CatalogAndBankEvidenceTests \
           startup_updates.tests_generation_reliability.ConcurrentExecutionTests \
+          integrations.tests_startup_updates.StartupUpdateCancellationTest \
+          integrations.tests_startup_updates.StartupUpdateWorkflowViewsTest.test_repeated_extraction_keeps_original_event_and_metric_backups_out_of_run_json \
           startup_updates.tests_xero_preflight.XeroPreflightScopeTests \
           --noinput --verbosity 2
 
@@ -700,6 +710,7 @@ jobs:
           community_chat.tests.test_home \
           community_chat.tests.test_roo_slack_dm \
           community_chat.tests.test_slack_agent_bots \
+          community_chat.tests.test_private_roo_command \
           community_chat.tests.test_roo_channel_mentions \
           community_chat.tests.test_slack_mentions \
           community_chat.tests.test_workspace_mentions_unit \
@@ -726,8 +737,10 @@ jobs:
           crm.tests.test_arcade_prize_database \
           community_chat.tests.test_volunteer_one_record \
           community_chat.tests.test_volunteer_presentation \
+          community_chat.tests.test_profile_milestones \
           community_chat.tests.test_badge_grants \
           community_chat.tests.test_badge_readers \
+          community_chat.tests.test_badge_reveal \
           community_chat.tests.test_badge_checkin_bridge \
           community_chat.tests.test_badge_approval_links \
           community_chat.tests.test_badge_daily \
@@ -861,6 +874,7 @@ jobs:
           vibe_raising.tests.VibeRaisingApiTests.test_email_draft_start_redispatches_without_replacing_frozen_authority \
           vibe_raising.tests.VibeRaisingApiTests.test_email_draft_start_keeps_active_authority_frozen \
           integrations.tests_humanitix \
+          integrations.tests_monthly_reconciliation_budget \
           integrations.tests_xero_reconciliation \
           integrations.tests_smart_scan \
           integrations.tests_http_client \
@@ -876,6 +890,7 @@ jobs:
           vibe_raising.tests_transaction_retry \
           community_chat.tests.test_startup_updates \
           community_chat.tests.test_startup_updates_database \
+          community_chat.tests.test_startup_private_sharing_database \
           community_chat.tests.test_startup_portfolio_database \
           community_chat.tests.test_startup_readability_database \
           startup_updates.tests_evidence_contract \
@@ -1156,7 +1171,23 @@ jobs:
           --verbosity 2
 
     - name: Install FFmpeg for mentor video integration
-      run: command -v ffmpeg && command -v ffprobe || (sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg)
+      timeout-minutes: 8
+      shell: bash
+      run: |
+        if command -v ffmpeg && command -v ffprobe; then
+          exit 0
+        fi
+        apt_options=(-o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o DPkg::Lock::Timeout=60)
+        # FFmpeg is an Ubuntu package. Avoid refreshing unrelated vendor repositories.
+        if [[ -s /etc/apt/sources.list.d/ubuntu.sources ]]; then
+          apt_options+=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+        fi
+        if ! sudo apt-get "${apt_options[@]}" install -y --no-install-recommends ffmpeg; then
+          sudo apt-get "${apt_options[@]}" update
+          sudo apt-get "${apt_options[@]}" install -y --no-install-recommends ffmpeg
+        fi
+        command -v ffmpeg
+        command -v ffprobe
 
     - name: Run mentoring PostgreSQL booking and ledger tests
       run: python manage.py test mentoring.tests.test_booking_database mentoring.tests.test_instant_booking_database mentoring.tests.test_calendar_sync_database mentoring.tests.test_introductions_database mentoring.tests.test_directory_stats_database --verbosity 2
@@ -1397,12 +1428,15 @@ jobs:
           content_factory.tests_website_baseline_serialization \
           content_factory.tests_website_content_files_fence \
           core.tests.test_admin_user_creation \
+          core.tests.test_hackathon_admin \
           core.tests.test_password_readiness \
           core.tests.test_permissions \
           core.tests.test_stale_content_type_purge \
           data_access.tests \
           generic_hackathons.tests \
           generic_hackathons.tests_join_requests \
+          generic_hackathons.tests_kindness_organisers \
+          generic_hackathons.tests_kindness_pitches \
           generic_hackathons.tests_team_leadership \
           generic_hackathons.tests_team_provisioning \
           generic_hackathons.tests_watt_unity_sessions \
@@ -1439,6 +1473,7 @@ jobs:
           mlai_studio.tests \
           roo.tests \
           roo.tests_admin \
+          core.tests_admin_smoke \
           roo.tests_api \
           roo.tests_manual_awards \
           roo.tests_boost_post_admission \
@@ -1617,6 +1652,8 @@ jobs:
         MENTOR_INTRO_OWNER_IDS: ${{ vars.MENTOR_INTRO_OWNER_IDS || '' }}
         MENTOR_INTRO_VIEWER_IDS: ${{ vars.MENTOR_INTRO_VIEWER_IDS || '' }}
         MENTOR_INTRO_WORKER_DRAIN: ${{ vars.MENTOR_INTRO_WORKER_DRAIN || 'false' }}
+        POINTS_SUPER_ADMIN_SLACK_ID: ${{ vars.POINTS_SUPER_ADMIN_SLACK_ID }}
+        POINTS_SUPER_ADMIN_SLACK_TEAM_ID: ${{ vars.POINTS_SUPER_ADMIN_SLACK_TEAM_ID }}
         ROO_POINTS_LEVEL_UP_ENABLED: ${{ vars.ROO_POINTS_LEVEL_UP_ENABLED || 'false' }}
         ROO_POINTS_NATIVE_ACTIVE_FROM: ${{ vars.ROO_POINTS_NATIVE_ACTIVE_FROM || '' }}
         ROO_MANUAL_TIME_ENABLED: ${{ vars.ROO_MANUAL_TIME_ENABLED || 'false' }}
@@ -1855,6 +1892,7 @@ jobs:
         LISTMONK_BASE_URL: ${{ vars.LISTMONK_BASE_URL || '' }}
         LISTMONK_API_USER: ${{ vars.LISTMONK_API_USER || '' }}
         LISTMONK_API_TOKEN: ${{ secrets.LISTMONK_API_TOKEN || '' }}
+        KINDNESS_CREDITS_ENCODED: ${{ secrets.KINDNESS_CREDITS_ENCODED || '' }}
         TWILIO_MESSAGING_SERVICE_SID: ${{ vars.TWILIO_MESSAGING_SERVICE_SID || '' }}
         ARTICLES_FREE_SETUP_RESEARCH_ENABLED: ${{ vars.ARTICLES_FREE_SETUP_RESEARCH_ENABLED || '' }}
         ARTICLES_FREE_FIRST_ARTICLE_ENABLED: ${{ vars.ARTICLES_FREE_FIRST_ARTICLE_ENABLED || '' }}
@@ -1951,6 +1989,7 @@ jobs:
         ARTICLES_SETUP_LADDER_ENABLED: ${{ vars.ARTICLES_SETUP_LADDER_ENABLED || '' }}
         ARTICLES_MODEL_LED_READY_ENABLED: ${{ vars.ARTICLES_MODEL_LED_READY_ENABLED || '' }}
         ARTICLES_TTHUYNH_SETUP_PUBLISH_ENABLED: ${{ vars.ARTICLES_TTHUYNH_SETUP_PUBLISH_ENABLED || '' }}
+        ARTICLES_TTHUYNH_FIXTURE_NESTED_REVIEW_ENABLED: ${{ vars.ARTICLES_TTHUYNH_FIXTURE_NESTED_REVIEW_ENABLED || '' }}
         ARTICLES_SETUP_VISUAL_PREVIEW_REQUIRED: ${{ vars.ARTICLES_SETUP_VISUAL_PREVIEW_REQUIRED || '' }}
         ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS: ${{ vars.ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS || '' }}
         ARTICLES_FOUNDER_HEALTH_REPORT_ENABLED: ${{ vars.ARTICLES_FOUNDER_HEALTH_REPORT_ENABLED || '' }}
@@ -1987,6 +2026,7 @@ jobs:
         ARTICLES_SAVED_PREVIEW_RECOVERY_ENABLED: ${{ vars.ARTICLES_SAVED_PREVIEW_RECOVERY_ENABLED || '' }}
         ARTICLES_ARTICLE_RECOVERY_ENABLED: ${{ vars.ARTICLES_ARTICLE_RECOVERY_ENABLED || '' }}
         ARTICLES_HOSTED_VERIFICATION_ENABLED: ${{ vars.ARTICLES_HOSTED_VERIFICATION_ENABLED || '' }}
+        ARTICLES_HOSTED_VERIFIER_MEMORY_LARGE_ENABLED: ${{ vars.ARTICLES_HOSTED_VERIFIER_MEMORY_LARGE_ENABLED || '' }}
         ARTICLES_HOSTED_ENVIRONMENT_RECOVERY_ENABLED: ${{ vars.ARTICLES_HOSTED_ENVIRONMENT_RECOVERY_ENABLED || '' }}
         ARTICLES_HOSTED_ATTESTATION_ENABLED: ${{ vars.ARTICLES_HOSTED_ATTESTATION_ENABLED || '' }}
         ARTICLES_PUBLISHING_INPUTS_V3_ENABLED: ${{ vars.ARTICLES_PUBLISHING_INPUTS_V3_ENABLED || '' }}
@@ -2067,6 +2107,8 @@ jobs:
         MESSAGE_SYNC_QUIET_HEAD_BACKOFF_ENABLED: ${{ vars.MESSAGE_SYNC_QUIET_HEAD_BACKOFF_ENABLED || 'false' }}
         COMMUNITY_CHAT_MEMBER_ACCOUNTS_ENABLED: ${{ vars.COMMUNITY_CHAT_MEMBER_ACCOUNTS_ENABLED || 'false' }}
         COMMUNITY_CHAT_INBOX_ERASURE_ENABLED: ${{ vars.COMMUNITY_CHAT_INBOX_ERASURE_ENABLED || 'false' }}
+        COMMUNITY_CHAT_ROO_PRIVATE_COMMANDS_ENABLED: ${{ vars.COMMUNITY_CHAT_ROO_PRIVATE_COMMANDS_ENABLED || 'false' }}
+        ROO_PRIVATE_COMMAND_API_KEY: ${{ secrets.ROO_PRIVATE_COMMAND_API_KEY }}
         MLAI_CHAT_ACCOUNT_KEY_SECRET: ${{ secrets.MLAI_CHAT_ACCOUNT_KEY_SECRET }}
         MESSAGE_SYNC_TARGETED_READ_POLLING: ${{ vars.MESSAGE_SYNC_TARGETED_READ_POLLING || 'false' }}
         MESSAGE_SYNC_OPEN_PRIORITY_ENABLED: ${{ vars.MESSAGE_SYNC_OPEN_PRIORITY_ENABLED || 'true' }}

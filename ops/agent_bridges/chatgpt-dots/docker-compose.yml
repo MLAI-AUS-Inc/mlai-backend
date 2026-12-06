@@ -1,0 +1,24 @@
+# Beeper's ChatGPT Dots bridge, built unmodified from a reviewed commit with its own Dockerfile.
+# To update: review the upstream diff, then change the commit here and in README.md in one pull request.
+services:
+  chatgpt-dots:
+    build:
+      context: https://github.com/beeper/chatgpt-dots.git#da9c02a59766a916130a96b79bfe76dbc5b344d4
+    image: mlai/chatgpt-dots:da9c02a59766
+    restart: unless-stopped
+    environment:
+      UID: "1337"
+      GID: "1337"
+    volumes:
+      # Encrypted volume, owner 1337, mode 0700. Holds members' ChatGPT sessions: never back it up.
+      - /srv/agent-bridges/chatgpt-dots:/data
+    ports:
+      # Appservice and provisioning API. Reached only through the host's private TLS proxy.
+      - "127.0.0.1:29349:29349"
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: local
+      options:
+        max-size: "20m"
+        max-file: "5"

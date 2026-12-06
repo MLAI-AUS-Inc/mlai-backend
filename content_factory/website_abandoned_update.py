@@ -8,11 +8,13 @@ from django.utils.dateparse import parse_datetime
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from founder_tools import membership
 from founder_tools.services import user_may_use_organization
 from integrations import http_client
 from workflow_runs.models import ContentFactoryRun
 
 from . import website_setup_preview as visual
+from . import website_unapplied_feedback
 from .activation import mapping
 from .dispatch_models import ContentFactoryDispatchOutbox
 from .models import OrganizationContentConfig, VibeMarketingComponentComment
@@ -52,6 +54,18 @@ def _uuid(value):
 def _require_owner(user, site):
     if not (user and user.is_active and site.authorized_by_id == user.pk and user_may_use_organization(user, site.organization)):
         raise WebsiteAuthorityError("website_owner_review_required", "Only the founder who connected this website can recover its update.", status=403)
+
+
+def require_feedback_reviewer(user, site):
+    """A connected founder or an active member of the site's shared startup may recover private feedback."""
+    if user and user.is_active:
+        if site.authorized_by_id == user.pk:
+            _require_owner(user, site)
+            return
+        workspace = membership.shared_workspace(site.organization)
+        if workspace is not None and membership.has_membership(user, workspace):
+            return
+    raise WebsiteAuthorityError("website_owner_review_required", "You need access to this startup to recover its saved feedback.", status=403)
 
 
 @dataclass(frozen=True)
@@ -249,12 +263,36 @@ class WebsiteAbandonedUpdateView(APIView):
         context, run, error = _resolve_run(request, run_id)
         if error is not None:
             return error
-        if not submit and not _has_reservation(run):
+        from . import website_moved_feedback as moved
+        terminal = (request.data.get("kind") in (website_unapplied_feedback.KIND, moved.KIND) if submit else
+                    bool(website_unapplied_feedback.latest(run).get("revisionRunId")))
+        if not submit and not terminal and not _has_reservation(run):
             return Response({"recovery": None})
         site, _ = visual.bound_site(run, context.organization)
         if site is None:
             return Response({"detail": "The selected website changed."}, status=409)
         try:
+            if terminal:
+                require_feedback_reviewer(request.user, site)
+                if submit and request.data.get("kind") == moved.KIND:
+                    return moved.handle(run, site, context, request, submit=True)
+                fields = PUBLIC_FIELDS | {"kind"}
+                if submit and set(request.data) - {"company_id", "companyId"} != fields:
+                    raise _changed()
+                data = {key: request.data[key] for key in fields} if submit else None
+                # Ordinary running and successful children are not recovery offers.
+                try:
+                    offer = website_unapplied_feedback.recover(run, site, request.user, submitted=data)
+                except WebsiteAuthorityError as exc:
+                    if not submit and exc.authority_code in {"website_operation_changed", "website_source_changed"}:
+                        try:
+                            return moved.handle(run, site, context, request, submit=False)
+                        except WebsiteAuthorityError as fallback:
+                            if fallback.authority_code == "website_operation_changed":
+                                return Response({"recovery": None})
+                            raise
+                    raise
+                return Response({"recovery": offer, **({"status": "cleared"} if submit else {})})
             _require_owner(request.user, site)
             if submit:
                 if set(request.data) - {"company_id", "companyId"} != PUBLIC_FIELDS:

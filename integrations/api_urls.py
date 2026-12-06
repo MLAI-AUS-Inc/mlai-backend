@@ -1,4 +1,4 @@
-from django.urls import path
+from django.urls import path, re_path
 from . import api_views
 from . import api_views_bridge
 from .api_views_bridge_actor import CommunityBridgeRooActorView, PrivateBridgeRooActorView
@@ -10,6 +10,9 @@ from . import api_views_reconciliation
 from .api_views_studio_reports import StudioReportPrepareView
 from .api_views_studio_treasury import StudioTreasuryView, StudioMeetingCalendarView
 from startup_updates import api_views as startup_update_api_views
+from startup_updates.work_units import PulseWorkUnitView
+from startup_updates.evidence_pages import StartupUpdateEvidencePagesView
+from startup_updates.timeline_pages import TimelinePagesView
 
 urlpatterns = [
     path("managed-channels/webhooks/<slug:installation>", managed_channel_webhook, name="managed_channel_webhook"),
@@ -374,6 +377,11 @@ urlpatterns = [
     path('startup-updates/runs/<str:run_id>/founder-review/auto-approve', startup_update_api_views.StartupUpdateFounderReviewAutoApproveView.as_view(), name='startup_updates_founder_review_auto_approve'),
     path('startup-updates/runs/<str:run_id>/curated-timeline', startup_update_api_views.StartupUpdateCuratedTimelineView.as_view(), name='startup_updates_curated_timeline'),
     path('startup-updates/runs/<str:run_id>/source-evidence-refresh', startup_update_api_views.StartupUpdateSourceEvidenceRefreshView.as_view(), name='startup_updates_source_evidence_refresh'),
+    path('startup-updates/runs/<str:run_id>/dead-letter-recovery', startup_update_api_views.StartupUpdateDeadLetterRecoveryView.as_view(), name='startup_updates_dead_letter_recovery'),
+    path('startup-updates/runs/<str:run_id>/timeline-pages', TimelinePagesView.as_view(), name='startup_updates_timeline_pages'),
+    path('startup-updates/runs/<str:run_id>/evidence-pages', StartupUpdateEvidencePagesView.as_view(), name='startup_updates_evidence_pages'),
+    re_path(r'^startup-updates/runs/(?P<run_id>[^/]+)/work-units/(?P<key>[0-9a-f]{64})\Z',
+            PulseWorkUnitView.as_view(), name='startup_updates_work_unit'),
     path('startup-updates/runs/<str:run_id>/execution', startup_update_api_views.StartupUpdateExecutionView.as_view(), name='startup_updates_execution'),
     path('startup-updates/runs/<str:run_id>/source-preflight', startup_update_api_views.StartupUpdateSourcePreflightView.as_view(), name='startup_updates_source_preflight'),
     path('startup-updates/runs/<str:run_id>/evidence-snapshot', startup_update_api_views.StartupUpdateEvidenceSnapshotView.as_view(), name='startup_updates_evidence_snapshot'),

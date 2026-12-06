@@ -160,7 +160,7 @@ def contribution_total(user, state=None):
     unknown = (
         Ledger.objects.filter(user=user, pk__gt=state.historical_ledger_cutoff)
         .exclude(source="purchased_topup")
-        .exclude(reference_type__in=("VOLUNTEER_LEVEL_BONUS", "VOLUNTEER_CORRECTION", "MLAI_ARCADE"))
+        .exclude(reference_type__in=("VOLUNTEER_LEVEL_BONUS", "VOLUNTEER_CORRECTION", "MLAI_ARCADE", "BADGE_REVEAL"))
         .exclude(pk__in=known_ledger)
         .exclude(pk__in=legacy_boost.values("pk"))
         .exclude(pk__in=capped_monthly_ledger_ids, source="STARTUP_UPDATE", kind="EARN")

@@ -34,9 +34,17 @@ All paths are under `/api/v1/community-chat/startups/`. Except the signed browse
 | `generate/` | POST | Explicit company, targetMonth, selected inputSources, optional notes/document IDs |
 | `runs/active/`, `runs/<id>/`, `runs/<id>/results/` | GET | Existing persisted run contract, restricted to this company's domain |
 | `runs/<id>/cancel/` | POST | Existing scoped cancellation and cleanup |
-| `runs/<id>/retry/` | POST | Recheck the same owned run and safely resume its pinned evidence/revisions |
+| `runs/<id>/retry/` | POST | Resume a stopped run from its checkpoint (the founder who started it), or resend a queued/running run nobody is working on (any founder of the startup) |
+| `runs/` | GET | Recent runs (30 days, newest 20) with `phase`, liveness and retry fields, for the month list and run card |
+| `runs/<id>/acknowledge/` | POST | Dismiss an ended run's card on every device |
 
 The facade delegates domain behavior to the existing services rather than duplicating startup state. Generation uses the existing active-run deduplication; clients disable duplicate submission. It does not introduce a new durable idempotency-key protocol. Polling backs off from 2.5 to 15 seconds, stops on terminal status, and pauses in background. Completed drafts refresh the archive. Failed status reads offer retry.
+
+GET requests to `runs/active/` and `runs/<id>/` accept `view=progress`.
+This form returns stage states, warnings, the update ID and the terminal state.
+It skips step artifacts and draft contents, including private evidence snapshots.
+Clients fetch the saved update separately when the founder opens it. Requests
+without the option retain the full response.
 
 Owner archive/detail responses include the selected revision's private
 `evidenceSnapshot`, including when `version=published` selects an older approved
@@ -44,6 +52,56 @@ revision. Dashboard financial reporting uses that frozen snapshot independently
 of the metrics selected for sharing. Community and public projections never
 include the snapshot. Refreshing historical reporting evidence creates a separate
 private approved update, preserving shared revisions and approval receipts.
+
+## Past months: queueing, liveness and honest retry — 4 December 2026
+
+From the Pulse past-month audit. No migration.
+
+- **Liveness.** Every run payload (`runs/active/`, `runs/<id>/`, `runs/`) adds
+  `lastActivityAt` (newest of Valley's heartbeat and the run's last write),
+  `stalled` (queued or running, quiet for three minutes), `waitingToStart`,
+  `held`, `queuePosition`, `nextRetryAt` and `automaticRetriesLeft` (Valley's
+  next automatic retry of a stopped run), `canRestart`, `canStartAgain` and
+  `acknowledged`. Valley sends `{"transition": "heartbeat"}` on the run PATCH
+  every 30 seconds while it holds a run (`heartbeat_protocol: 1` in the
+  execution claim); the backend stamps `_valley_meta.last_heartbeat_at` with a
+  single `jsonb_set` and leaves `updated_at` alone.
+- **Self-heal.** A founder status read of a stalled run, or of a waiting run
+  whose dispatch failed or was not picked up within a minute, resends it to
+  Valley (at most once a minute per process). Valley's per-run lease stops a
+  double run.
+- **Honest retry.** `canRetry` is true only when `runs/<id>/retry/` will accept
+  it (`startup_updates.execution.resume_refusal`, shared with
+  `claim_execution`, plus the founder who started it). Otherwise the app offers
+  `canStartAgain`, which drafts the same month from a fresh run. A refused
+  retry returns 409 `pulse_resume_unavailable`.
+- **Start never half-succeeds.** When Valley cannot be reached after the run
+  is saved, `generate/` and `retry/` return **202** with
+  `code: "pulse_start_delayed"` and the normal run payload instead of 503. The
+  run self-heals on the next poll.
+- **Error codes.** Start conflicts are 409 with `{"detail", "code"}`:
+  `pulse_run_in_progress`, `pulse_inputs_changed`, `pulse_draft_changed`,
+  `pulse_queue_full`. A queued month's retry is `pulse_queued`.
+- **Queue several months.** `generate/` with `"queue": true` while another
+  month is drafting creates that month's run held behind it
+  (`run_request.pulse_queue.held`), and returns `queued: true`. Up to 12 held
+  runs per startup. Held runs are never "the" open run, are hidden from
+  Valley's recovery and refuse a worker claim. When a run ends (worker sync,
+  cancel, a founder poll, or the minute `pulse_sweeps` scheduler entry) the
+  oldest held run is released and dispatched. A stopped run Valley will retry
+  by itself still holds the slot.
+- **Empty updates.** An update with no saved or published revision (left by a
+  waiting, failed or cancelled first draft) is hidden from `updates/` and
+  `previousUpdates`, and `resolve_update` drafts into it instead of creating
+  "#2", unless a run is drafting into it.
+- **Active run.** `runs/active/` uses the same open-run rule as the start check
+  (any open run for the startup, whichever Gmail connection started it).
+- **Notices.** With `PULSE_RUN_NOTIFICATIONS_ENABLED`, the `pulse_sweeps`
+  scheduler entry sends a Chat DM from MLAI (which raises a phone push) and an
+  email when a run is ready, or needs attention after Valley stops retrying.
+  One row per run, outcome and channel (`ContentFactoryCallbackEvent`, the
+  article draft-ready outbox pattern). Bootstrap's `draftReadyPush` follows the
+  flag; `queueMonths` and `runsList` advertise the new contract.
 
 ## Founder titles, kept introductions and feed order — 19 November 2026
 

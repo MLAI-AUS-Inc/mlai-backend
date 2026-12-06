@@ -80,6 +80,7 @@ subsystem-specific contracts and runbooks.
 
 - [Personal Dot on MLAI MCP](mlai-mcp-native-dot.md) — fresh installation-bound consent, mention events and native replies on the existing connection
 
+- [Native Dot sign-in pilot](native-dot-link.md) — owner handoff, broker capability and private-room verification
 - [Personal Maek and Maek · community](mlai-community-agent.md) — separate guest identity, tool-free inference and opt-in rollout
 
 - [Valley remote MCP](valley-mcp.md) — client installation, scoped OAuth consent, private narrative handoff and rollout
@@ -174,6 +175,7 @@ rollout sequence.
 
 - [`roo-points-gst.md`](roo-points-gst.md) — inclusive GST checkout, payment evidence and release configuration
 
+- [Points Admin management](roo-points-admin-management.md) — environment-specific Slack authority and workspace checks
 - [Roo rate-card reads](roo-rate-card.md) — authentication, active rates, and empty/error responses
 - [`meeting-room-booking.md`](meeting-room-booking.md)
 - [`coworking-booking.md`](coworking-booking.md) — booking, cancellation, and
@@ -225,3 +227,5 @@ identified as current by a maintained architecture document.
 - [Website connection lifecycle and repository consent](website-connections.md) — schema, API, revocation, reviewed cleanup, and local verification.
 
 - [Managed Chat channels](managed-channel-sections.md) covers scoped Linear, Plane and Luma sync, durable room identity and optional Slack event conversations.
+
+- [Kindness participant credits](kindness-participant-credits.md) — team eligibility, private runtime content and release verification.

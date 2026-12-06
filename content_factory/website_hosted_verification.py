@@ -2,6 +2,7 @@
 from django.conf import settings
 from django.utils import timezone
 from . import website_goal as goals
+from . import website_verifier_recovery as recovery
 from .website_contract import WebsiteAuthorityError
 from .website_connections import contract_for, authority_guard, require_unlocked_remote_call
 
@@ -70,6 +71,12 @@ def request_for(op,context,config,target,source):
         "client_request_id":f"goal:{op.pk}:hosted:{source}:{op.payload.get('attempt',1)}:{op.payload.get('retry_epoch','initial')}"}
     if candidate is not None:
         payload["publishing_inputs_digest"] = candidate["digest"]
+    retry = recovery.dispatch_retry(op, payload)
+    if retry is not None:
+        payload["client_request_id"] += f":retry:{retry.parent_run_id}"
+        if retry.resource_class:
+            payload["verifier_resource_class"] = retry.resource_class
+    if candidate is not None:
         # Bound identity length while preserving every original request input.
         payload["client_request_id"] = "hosted-v3:" + sealed.digest({"request": payload, "snapshot": snapshot})
     from .website_goal_budget import enabled as budget_enabled
@@ -159,6 +166,7 @@ def advance(op,context,config,target,source):
             from .website_sealed_verification import PROOF_FIELDS
             receipt = record_ci_attestation({**{key: proof[key] for key in PROOF_FIELDS},
                 "run_id": saved.get("run_id"), "source_run_id": saved.get("source_run_id")}, origin="authenticated_hosted")
+            recovery.clear_diagnostic(op)
             return {"status": "completed", "operation_id": str(receipt.pk)}
     child,payload=request_for(op,context,config,target,source)
     if "publishing_inputs_digest" in payload:
@@ -168,16 +176,27 @@ def advance(op,context,config,target,source):
         outcome=remote_request("post","/api/runs/hosted-native-verification",data=payload)
     from workflow_runs.models import ContentFactoryRun
     state=outcome.get("status")
-    if outcome.get("run_id") != payload["run_id"] or state not in {"pending","queued","running","completed","failed","cancelled","denied"}:
+    if (outcome.get("run_id") != payload["run_id"] or not isinstance(state, str)
+            or state not in {"pending","queued","running","completed","failed","cancelled","denied"}):
         raise WebsiteAuthorityError("worker_unavailable","Hosted verification has no valid saved status yet.",retryable=True)
+    failure = recovery.validated_failure(outcome, payload)
     with authority_guard(payload,action="read"):
         child.refresh_from_db()
         if child.state in {"cancelled","denied","deleted"}:raise WebsiteAuthorityError("website_operation_cancelled","The hosted verifier was cancelled.")
+        if child.state in {"completed", "failed"} and child.state != state:
+            raise WebsiteAuthorityError("worker_unavailable", "Waiting for the verifier's saved terminal result.", retryable=True)
+        previous_failure = child.receipt.get("verification_failure")
+        if previous_failure is not None and previous_failure != failure:
+            raise WebsiteAuthorityError("worker_unavailable", "Waiting for the verifier's saved failure evidence.", retryable=True)
         child.receipt={**child.receipt,"status":state,"repository_modified":False}
+        if failure:
+            child.receipt["verification_failure"] = failure
         child.state=state if state in {"completed","failed","cancelled","denied"} else "running"
         child.save(update_fields=["state","receipt","updated_at"])
         observed = {"verification":outcome.get("verification"),"usage":outcome.get("usage"),
             "generation":outcome.get("generation"),"state_version":outcome.get("state_version")}
+        if failure:
+            observed["verification_failure"] = failure
         from .run_ownership import (R3_BACKEND_RESULT_KEYS, RunOwnershipConflict, WIRE_REQUEST_KEY,
                                    require_admission_identity, require_event_execution)
         runs = ContentFactoryRun.objects.filter(run_id=payload["run_id"],organization=context.organization)
@@ -196,6 +215,8 @@ def advance(op,context,config,target,source):
                     **{key: count(outcome.get(key)) for key in ('generation', 'state_version')},
                     **{key+'_digest': goals.digest(sanitized_evidence(outcome[key])) if isinstance(outcome.get(key), dict) else None
                        for key in ('verification', 'usage')}}
+                if failure:
+                    observation["verification_failure_digest"] = goals.digest(failure)
                 runs.update(result={**goals.mapping(run.result), OWNED_OBSERVATION_KEY: observation})
             else:
                 runs.update(status=state, result={**observed,
@@ -203,12 +224,18 @@ def advance(op,context,config,target,source):
                     updated_at=timezone.now())
         else:
             runs.update(status=state, result=observed, updated_at=timezone.now())
-    if state=="failed":raise WebsiteAuthorityError("NATIVE_VERIFICATION_FAILED","The hosted build or article render needs repair.",retryable=False)
+    if state == "failed":
+        if failure:
+            pending = recovery.receive_failure(op, payload, failure)
+            if pending:
+                return pending
+        raise WebsiteAuthorityError("NATIVE_VERIFICATION_FAILED", "The hosted build or article render needs repair.")
     if state in {"cancelled","denied"}:raise WebsiteAuthorityError("website_operation_cancelled","Hosted verification was cancelled.")
     if state!="completed":return {"status":"pending"}
     proof=goals.mapping(outcome.get("verification"))
     from .website_verification import record_ci_attestation
     receipt=record_ci_attestation({**proof,"run_id":payload["run_id"],"source_run_id":payload["source_run_id"]},origin="authenticated_hosted")
+    recovery.clear_diagnostic(op)
     return {"status":"completed","operation_id":str(receipt.pk)}
 
 

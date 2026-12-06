@@ -305,11 +305,13 @@ def deployment_receipt_current(receipt, *, now=None):
 def current_operation(connection):
     """The owner's current website operation in this generation, if any.
 
-    A live preparation or disconnect always wins. A stopped preparation stays
-    the operation until newer owner work starts; its queued cleanup follow-up
-    never stands in for it.
+    A live preparation or the disconnect of a disconnected site always wins.
+    Cleanup left over from a disconnect remains historical once the site is
+    connected again. A stopped preparation stays until newer owner work starts.
     """
     current = connection.operations.filter(generation=connection.generation)
+    if connection.state != "disconnected":
+        current = current.exclude(action="disconnect")
     latest = current.filter(action__in=["prepare", "disconnect"]).order_by("-created_at").first()
     if latest is None or latest.state == "cancelled":
         newer = current.exclude(action__in=BACKGROUND_OPERATION_ACTIONS)
@@ -474,6 +476,13 @@ def journey_for_context(context, config, *, capabilities=None, owner_view=False)
             build_progress = prepare_build_progress(latest, connection)
             if build_progress is not None and operation is not None:
                 operation["receipt"] = {**operation["receipt"], "preview_build": build_progress}
+            user = getattr(getattr(context, "profile", None), "user", None)
+            if (user is not None and user.pk == connection.authorized_by_id and operation is not None
+                    and mapping(website.get("writePolicy")).get("allowed") is True):
+                from .website_setup_refresh import offer
+                refresh_setup = offer(latest, connection)
+                if refresh_setup:
+                    operation["receipt"] = {**operation["receipt"], "refresh_setup": refresh_setup}
             source_check = source_check_in_flight(connection, latest, capabilities)
         epoch = deletion_epoch(connection)
         from workflow_runs.models import ContentFactoryRun

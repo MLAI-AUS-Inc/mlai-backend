@@ -88,13 +88,16 @@ def owner_can_retry(state, receipt) -> bool:
         return True
     if state not in STOPPED_STATES:
         return False
+    if receipt.get("reason_code") == "sandbox_session_expired":
+        return False
     if receipt.get("status") in {"staff_fixing", "cant_be_done_yet", "delivered_not_live", "handoff_prepared"}:
         # B11/B25: staff hold the fix, or it closed with an honest answer.
         # C7: delivered as content files; a retry cannot make it live.
         return False
     from .website_prepare_sticky_stop import budget_hold_active
     from .website_prepare_setup_cap import held_for_staff
-    if held_for_staff(state, receipt) or budget_hold_active(receipt):
+    from .website_verifier_recovery import halted
+    if held_for_staff(state, receipt) or budget_hold_active(receipt) or halted(receipt):
         return False
     failure = _mapping(receipt.get("failure"))
     if receipt.get("failure_taxonomy_policy_applied") and failure.get("failure_class") == "unsupported":

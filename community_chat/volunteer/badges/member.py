@@ -67,8 +67,17 @@ def _award_day(value):
 
 
 def unseen(user):
-    """``{"badges": [...], "catch_up": {"count": n} | None}`` for the member's own unseen rows. Two queries."""
-    rows = list(_unseen(user).filter(metadata__source__in=list(LIVE_SOURCES)).order_by("occurred_at", "pk").values(
+    """``{"badges": [...], "catch_up": {"count": n} | None}`` for the member's own unseen rows. Two queries.
+
+    With badge reveal on, face-down rows are left out of ``badges`` (naming
+    them would spoil the flip) and counted instead: ``face_down`` is every card
+    waiting on the profile and ``face_down_new`` the ones not announced yet.
+    """
+    from .reveal import enabled as reveal_enabled, face_down_count, pending_ids
+
+    hidden = pending_ids(user) if reveal_enabled() else set()
+    live = _unseen(user).filter(metadata__source__in=list(LIVE_SOURCES)).exclude(pk__in=hidden)
+    rows = list(live.order_by("occurred_at", "pk").values(
         "source_key", "kind", "metadata__badge_id", "metadata__threshold", "metadata__public_reason",
         "metadata__awarded_on",
     )[:UNSEEN_LIMIT])
@@ -90,7 +99,13 @@ def unseen(user):
             "awarded_on": _award_day(row["metadata__awarded_on"]),
         })
     catch_up = _unseen(user).filter(kind=keys.GRANT_KIND, metadata__source=BACKFILL).count()
-    return {"badges": badges, "catch_up": {"count": catch_up} if catch_up else None}
+    result = {"badges": badges, "catch_up": {"count": catch_up} if catch_up else None}
+    if reveal_enabled():
+        # Present only while badge reveal is on: new badges then wait face down
+        # on the profile, and the apps show a nudge instead of the dialog.
+        result["face_down"] = face_down_count(user)
+        result["face_down_new"] = _unseen(user).filter(pk__in=hidden).count()
+    return result
 
 
 def _clean_keys(value):
@@ -119,7 +134,7 @@ def _mark(rows, field, value):
     return len(changed)
 
 
-def acknowledge(user, keys_value, catch_up=False):
+def acknowledge(user, keys_value, catch_up=False, face_down=False):
     """Set ``seen_at`` on the member's own named rows (and every backfill row with ``catch_up``).
 
     Keys that are not the caller's own awarded grant or tier rows are ignored.
@@ -129,7 +144,9 @@ def acknowledge(user, keys_value, catch_up=False):
     wanted = _clean_keys(keys_value)
     if not isinstance(catch_up, bool):
         raise VolunteerError("invalid_catch_up")
-    if not wanted and not catch_up:
+    if not isinstance(face_down, bool):
+        raise VolunteerError("invalid_face_down")
+    if not wanted and not catch_up and not face_down:
         return {"acknowledged": 0}
     now = timezone.now().isoformat()
     with transaction.atomic():
@@ -143,6 +160,12 @@ def acknowledge(user, keys_value, catch_up=False):
             rows = list(_unseen(user).filter(metadata__source=BACKFILL).select_for_update()
                         .order_by("pk")[:ACK_CATCH_UP_LIMIT])
             count += _mark(rows, "seen_at", now)
+        if face_down:
+            from .reveal import enabled as reveal_enabled, pending_ids
+
+            if reveal_enabled():
+                rows = list(_unseen(user).filter(pk__in=pending_ids(user)).select_for_update().order_by("pk"))
+                count += _mark(rows, "seen_at", now)
     return {"acknowledged": count}
 
 

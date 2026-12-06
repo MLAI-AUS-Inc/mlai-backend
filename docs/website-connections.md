@@ -146,6 +146,12 @@ current-generation inventory before dispatch. When the request selects a scan,
 that scan must supply the matching evidence. A retry uses the original pin.
 Setups without matching inventory keep their existing worker-side source check.
 
+An enrolled nested application also requires a completed inventory run for the selected
+organisation, connection generation, repository, branch, folder and observed commit.
+Preparation passes that run ID to the worker and retains it on the workflow operation for replay.
+If the inventory is missing or stale, preparation returns to the existing scan step before
+saving a new pending setup. The existing founder review and its comments remain available.
+
 Repository selection (plan E8). `GET /github/repos` ranks the founder's
 repositories (homepage equals the domain, the domain in `CNAME` or the wrangler,
 Vercel or Netlify config, a name that matches the brand, a web framework
@@ -671,6 +677,13 @@ In the startup staff console, **Resume this setup run** uses the authorizing fou
 
 The staff recovery action `recover_verified_setup` takes the current preparation ID, exact original setup run ID, an idempotency key and an audit note. Content Factory must already hold exact independent verification and private editor capture receipts for that original source. Backend rereads current founder consent, repository identity, source commit, and the retained original operation before reserving one separately fenced review child. The original remains historical. The child carries no inference budget or first-article permission. After capture and source checks, the founder reviews the exact preview in Chat. Approval opens a draft pull request for that reviewed candidate.
 
+An SDK session that reaches its lease limit stops with `sandbox_session_expired`.
+The private verifier can admit the exact export saved by that session before validation.
+It rechecks the current operation, source and candidate digest and reuses its existing
+dispatch if one exists. Staff can request verified recovery after the hosted result and
+editor capture are complete. Without an exact export, staff must prepare a fresh preview.
+Older session-expiry records use `sandbox_authority_changed` and the explicit SDK expiry message.
+
 ### Directory review updates
 
 The scoped review endpoint returns the latest directory update in `componentFeedback.latestBatch`, including text-only submissions. Chat follows `revisionRunId` for the child’s actual progress. A definite rejection before dispatch returns the selected comments to drafts and exposes a failed batch. An uncertain dispatch retains its identity for reconciliation. Existing verified previews use the saved source and candidate revisions when reserving an edit, including for connections created before run admission.
@@ -678,6 +691,16 @@ The scoped review endpoint returns the latest directory update in `componentFeed
 An independently recovered setup or an accepted hosted revision can also be published through Chat. **Approve setup** opens the reviewed candidate as a draft. **Publish directory** separately asks GitHub to mark that exact pull request ready and merge it when repository checks and reviews allow. Backend verifies the current founder, website connection, saved preview revision, repository, branch and exact pull request head. It verifies GitHub's head again after changing draft status and uses the same head in the merge request. The background setup workers cannot merge these drafts. Chat can show pending checks and review requirements while GitHub retains control of its protection rules. After a merge, Chat shows **Live** only after independent public verification.
 
 ## Source pin for a new directory setup
+
+The Tthuynh acceptance fixture uses `founder-fixture-tthuynh-staging.mlai.au`
+and the `huynh-site` folder on `main` in
+`mlai-adapter-fixtures/mlai-articles-fixture-cohort-tthuynh-20261201` (GitHub repository
+ID `1479907582`). Enable `ARTICLES_TTHUYNH_FIXTURE_NESTED_REVIEW_ENABLED` and
+include this exact domain in the required visual preview enrollment. The
+organization must select that connection and have the persisted test marker.
+The fixture uses the normal nested review, founder approval, GitHub merge and
+live deployment verification. Content Factory must enroll the same host in
+its model-led setup before the fixture can run.
 
 For websites named in the enabled visual setup canary, a new founder setup reservation must select a complete inventory from the current connection generation at the current GitHub branch head. The provider read occurs before SQL locks, and the selected scan is checked again while recording the operation. A later partial setup checkpoint can share the commit with an earlier complete inventory. In that case the backend can use a same-generation configuration snapshot whose content matches its recorded digest. A supplied scan ID restricts selection to that scan or its corroborated inventory. The backend stores the resulting SHA on the operation and initial setup request. A replay keeps the original operation’s source pin, including the historical absence of one.
 
@@ -687,4 +710,16 @@ If the current inventory is missing or belongs to an older head, the founder set
 
 The founder who connected the selected website can recover a comment update that failed before a worker started. Chat reads `GET /api/v1/my-startup/vibe-marketing/runs/{run_id}/setup-preview/abandoned-update?company_id={company_id}`. An authorized startup participant receives `recovery: null` when the setup has no active update reservation. A verified recoverable reservation returns an object with `operationId`, `batchId` and `previewRevision` to the connecting founder. An active reservation with conflicting or incomplete evidence returns 409 and blocks retry. To clear that reservation, send the exact object to the same URL with POST. Success returns `{"status":"cleared","recovery":null}`.
 
+When a worker has already returned a verified failed review update, an active member of the website’s shared startup may recover its saved feedback. This includes moving the original comment to a private preview after the source changes. Recovery records the acting member and preserves the original comment author. Publication and pre-dispatch cancellation retain their existing authorization checks.
+
 Recovery requires the original website generation, both GitHub branch commits, and the exact request digest reconstructed from the saved draft comments. The worker verifies and closes the specific abandoned claim before the backend records the founder’s cancellation. An exact repeat returns the same result. A changed draft or evidence returns 409 on POST. A temporarily unreachable verifier returns 503. The founder can then review the preserved comments and submit a fresh update.
+
+## Hosted native verification recovery
+
+An authenticated terminal v2 failure includes a registered cause, stage, bounded diagnostic digest and candidate digest. Backend checks the response against the reserved run and source. A sealed setup must also match the original publishing-input digest. Historical untyped failures keep the original terminal behavior.
+
+With `ARTICLES_HOSTED_VERIFIER_MEMORY_LARGE_ENABLED`, confirmed resource exhaustion reserves one larger verification of the same sealed candidate. Enable the flag once Content Factory's dedicated larger worker capacity has been verified. The successor keeps its original parent, current permission check and source pin. Lost responses reuse its saved dispatch identity. An exhausted successor stops with a support reference. Ordinary setup retry is held at that stop.
+
+For verified GitHub access failures, the same preparation waits for its founder to authorize the selected repository. The existing prepare recheck reserves one verification of the saved candidate. Revocation, a changed source or candidate, and late outcomes from earlier jobs cannot authorize a new candidate.
+
+Chat can project `receipt.verification_recovery` with its stage, state and support reference. Saved diagnostic evidence stays on the server. Valid post-merge verification clears the diagnostic from the founder's operation.

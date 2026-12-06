@@ -12,7 +12,7 @@ from rest_framework.views import APIView
 
 from .authentication import OwnerAuthentication, bearer_value
 from .models import AgentEnrollment, AgentInstallation
-from . import native_installations, native_sources, serializers as schema
+from . import bridge_signin, dot_matrix, native_installations, native_sources, serializers as schema
 from .views import RuntimeView
 
 
@@ -142,6 +142,53 @@ class NativePersonalMentionView(NativeOwnerView):
         data = schema.validated(schema.PersonalMentionSerializer, request.data)
         row = personal_context.submit(request.user, installation_id, data)
         return Response(native_invocations.payload(row), status=202)
+
+
+# Only a qualified transport can reach the native conversation route.
+# Catalog entries alone confer no access.
+NATIVE_CONVERSATION_TRANSPORTS = {"openai-dot": dot_matrix}
+
+
+class NativeConversationView(NativeOwnerView):
+    """Read and act in a native conversation belonging to the signed-in owner."""
+
+    def conversation(self, request, installation_id, channel_id):
+        native_sources.require_native()
+        installation = get_object_or_404(
+            AgentInstallation,
+            pk=installation_id,
+            owner=request.user,
+            app_id__in=tuple(NATIVE_CONVERSATION_TRANSPORTS),
+        )
+        # Bind the authenticated MLAI account to one of its verified devices.
+        key = request.headers.get("X-MLAI-Public-Key", "")
+        if not native_crypto_public_key(key):
+            raise PermissionDenied("Use a verified MLAI Chat device.")
+        native_sources.current_device(request.user, public_key=key)
+        transport = NATIVE_CONVERSATION_TRANSPORTS[installation.app_id]
+        self.installation = installation
+        return transport, transport.available_room(installation, channel_id)
+
+    def get(self, request, installation_id, channel_id):
+        transport, binding = self.conversation(request, installation_id, channel_id)
+        result = transport.recent_messages(binding)
+        state = bridge_signin.connection(self.installation)
+        if state is not None:
+            # Lets the DM show "disconnected" and Reconnect instead of silence.
+            result["connection"] = state
+        return Response(result)
+
+    def post(self, request, installation_id, channel_id):
+        data = request.data
+        if not isinstance(data, dict) or set(data) not in ({"text", "transaction_id"}, {"event_id", "choice"}):
+            raise ValidationError("Choose a message or an approval.")
+        transport, binding = self.conversation(request, installation_id, channel_id)
+        bridge_signin.require_connected(self.installation)
+        if "text" in data:
+            result = transport.send_text(binding, data["text"], data["transaction_id"])
+        else:
+            result = transport.vote(binding, data["event_id"], data["choice"])
+        return Response(result, status=202)
 
 
 class NativeRegistryView(APIView):

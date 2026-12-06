@@ -76,6 +76,34 @@ def allocate_monthly_titles(drafts, month):
     return max(numbers.values(), default=0)
 
 
+def empty_shell(drafts, month):
+    """The oldest update for ``month`` that a stopped MLAI draft left empty.
+
+    Only an update whose own draft run failed, was denied or was cancelled
+    before anything was saved counts, and only while no run is drafting into
+    it. An empty update made any other way keeps its own identity, so a
+    deliberate second update for the month still gets its own number.
+    """
+    candidates = list(drafts.filter(month=month, current_revision__isnull=True, published_revision__isnull=True)
+                      .order_by("id")[:5])
+    if not candidates:
+        return None
+    from startup_updates.services import OPEN_RUN_STATUSES
+    from workflow_runs.models import ContentFactoryRun, ContentFactoryRunStatus
+    runs = ContentFactoryRun.objects.filter(
+        workflow="startup_monthly_update", organization_id=candidates[0].organization_id,
+        run_request__update_id__in=[draft.pk for draft in candidates],
+    ).values_list("run_request__update_id", "status")
+    busy, stopped = set(), set()
+    ended = {ContentFactoryRunStatus.FAILED, ContentFactoryRunStatus.DENIED, ContentFactoryRunStatus.CANCELLED}
+    for update_id, status in runs:
+        if status in OPEN_RUN_STATUSES:
+            busy.add(str(update_id))
+        elif status in ended:
+            stopped.add(str(update_id))
+    return next((draft for draft in candidates if str(draft.pk) in stopped and str(draft.pk) not in busy), None)
+
+
 @transaction.atomic
 def resolve_update(organization, *, month, update_id=None, creation_key=None, update_date=None):
     """Edit an explicit ID or allocate an independent retry-safe monthly copy."""
@@ -102,6 +130,14 @@ def resolve_update(organization, *, month, update_id=None, creation_key=None, up
             allocate_monthly_titles(drafts, month)
             draft.refresh_from_db(fields=["title", "structured_memo"])
             return draft, False
+    # A failed or cancelled MLAI draft leaves an update with nothing saved in
+    # it. Draft into that one instead of adding "#2" beside an empty shell.
+    shell = empty_shell(drafts, month)
+    if shell is not None:
+        if key is not None and shell.creation_key is None:
+            shell.creation_key = key
+            shell.save(update_fields=["creation_key"])
+        return shell, False
     largest = allocate_monthly_titles(drafts, month)
     if key is None:
         draft = latest_monthly_draft(drafts, month)

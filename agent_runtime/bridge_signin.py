@@ -1,0 +1,513 @@
+"""One-click provider sign-in through an MLAI-hosted BridgeV2 bridge.
+
+The owner signs in to the provider in a private window inside MLAI Chat. The
+bridge supplies the page and the script that reads the session; the client
+posts what the script returned to this API, which forwards it once to the
+private bridge. Provider credentials are never stored, cached or logged here:
+they live only in the bridge's own database on the bridge host.
+
+The backend acts on the bridge homeserver through its appservice token as one
+passwordless account per owner (``@mlai-u<user id>:<server>``). MLAI keeps an
+append-only record of each link in ``AgentAuditEvent`` (Matrix room, members,
+starting point), so no schema change is needed. Both the bridge and its
+homeserver are reachable only from this backend.
+"""
+
+import json
+import logging
+import re
+import uuid
+from math import ceil
+from urllib.parse import quote
+
+import requests
+from django.conf import settings
+from django.core.cache import caches
+from django.utils import timezone
+from rest_framework.exceptions import PermissionDenied, ValidationError
+from urllib3.exceptions import HTTPError
+
+from . import dot_link, dot_matrix, runtime
+from .models import AgentAuditEvent
+
+logger = logging.getLogger(__name__)
+cache = caches["dot_link"]
+
+METHOD = "bridge-signin-v1"
+TTL = 900
+MAX_RESPONSE_BYTES = 512 * 1024
+# app_id -> the bridge's login flow. A provider is listed only once its bridge is qualified.
+PROVIDERS = {"openai-dot": "cookies"}
+LINKED = "native.bridge.linked"
+UNLINKED = "native.bridge.unlinked"
+STATE = "native.bridge.state"
+RECORDS = (LINKED, UNLINKED, STATE)
+STEP_TYPES = {"cookies", "user_input", "display_and_wait"}
+TOKEN = re.compile(r"^[A-Za-z0-9._:~-]{1,255}$")
+FIELD = re.compile(r"^[A-Za-z0-9_.-]{1,80}$")
+MXID = re.compile(r"^@[a-z0-9._=/+-]{1,200}:[A-Za-z0-9.:-]{1,200}$")
+ROOM = re.compile(r"^![^\s\x00-\x1f]{1,250}$")
+SERVER = re.compile(r"^[A-Za-z0-9.-]{1,200}(:[0-9]{1,5})?$")
+# Bridge states that only a new owner sign-in can repair.
+BROKEN = {"BAD_CREDENTIALS", "LOGGED_OUT"}
+EXPIRED = "This sign-in has expired or changed. Start again."
+NOT_AVAILABLE = "One-click sign-in is not available for this connection."
+
+
+class SignInFailed(ValidationError):
+    """The provider or bridge refused this sign-in. The message is safe to show the owner."""
+
+
+# Configuration ----------------------------------------------------------------
+
+def _provision_origin():
+    return dot_link.checked_url(str(getattr(settings, "AGENT_RUNTIME_BRIDGE_PROVISION_URL", "")), origin=True)
+
+
+def _matrix_origin():
+    return dot_link.checked_url(str(getattr(settings, "AGENT_RUNTIME_DOT_MATRIX_ORIGIN", "")), origin=True)
+
+
+def _server():
+    return str(getattr(settings, "AGENT_RUNTIME_BRIDGE_MATRIX_SERVER", ""))
+
+
+def configured():
+    return bool(_provision_origin() and _matrix_origin()
+                and len(str(getattr(settings, "AGENT_RUNTIME_BRIDGE_PROVISION_SECRET", ""))) >= 32
+                and len(str(getattr(settings, "AGENT_RUNTIME_BRIDGE_MATRIX_TOKEN", ""))) >= 32
+                and SERVER.fullmatch(_server()))
+
+
+def switched_on():
+    return bool(getattr(settings, "AGENT_RUNTIME_BRIDGE_SIGNIN_ENABLED", False)) and configured()
+
+
+def enabled_for(installation):
+    """Off unless the operator switched it on and listed this owner."""
+    return bool(switched_on() and installation.app_id in PROVIDERS
+                and str(installation.owner_id) in getattr(settings, "AGENT_RUNTIME_BRIDGE_SIGNIN_USERS", ()))
+
+
+def owner_account(installation):
+    """The owner's private, passwordless account on the bridge homeserver."""
+    return f"@mlai-u{int(installation.owner_id)}:{_server()}"
+
+
+# Bridge host calls -----------------------------------------------------------
+
+def _call(method, url, *, token, params=None, body=None):
+    """One bounded JSON call to the private bridge host. Returns (status, object)."""
+    try:
+        with requests.request(method, url, headers={"Authorization": "Bearer " + token}, params=params,
+                              json=body, timeout=(3, 30), allow_redirects=False, stream=True,
+                              verify=settings.AGENT_RUNTIME_DOT_MATRIX_CA_FILE or True) as response:
+            status = response.status_code
+            data = response.raw.read(MAX_RESPONSE_BYTES + 1, decode_content=True)
+        if len(data) > MAX_RESPONSE_BYTES:
+            raise dot_matrix.BridgeUnavailable()
+        result = json.loads(data) if data else {}
+        if not isinstance(result, dict):
+            raise dot_matrix.BridgeUnavailable()
+        return status, result
+    except (requests.RequestException, HTTPError, OSError, ValueError):
+        raise dot_matrix.BridgeUnavailable() from None
+
+
+def _refusal(result):
+    message = result.get("error")
+    if not isinstance(message, str) or not message.strip():
+        return "ChatGPT did not accept this sign-in. Please try again."
+    if "already connected to another" in message:
+        # The bridge words this for Beeper. One provider account serves one MLAI member.
+        return "That ChatGPT account is already connected to another MLAI member."
+    return message.strip()[:300]
+
+
+def provision(method, path, user, *, body=None, params=None):
+    """Call the bridge provisioning API (v3, plain-text instructions) as one homeserver user."""
+    status, result = _call(method, f"{_provision_origin()}/_matrix/provision/{path}",
+                           token=settings.AGENT_RUNTIME_BRIDGE_PROVISION_SECRET,
+                           params={**(params or {}), "user_id": user}, body=body)
+    if status == 200:
+        return result
+    if status == 404 and path.startswith("v3/login/"):
+        raise SignInFailed(EXPIRED)
+    if status in {400, 403, 409, 422}:
+        raise SignInFailed(_refusal(result))
+    raise dot_matrix.BridgeUnavailable()
+
+
+def matrix(method, path, user, *, body=None, params=None, allow=()):
+    """Call the bridge homeserver as ``user`` through the backend's appservice token."""
+    status, result = _call(method, f"{_matrix_origin()}/_matrix/client/v3/{path}",
+                           token=settings.AGENT_RUNTIME_BRIDGE_MATRIX_TOKEN,
+                           params={**(params or {}), "user_id": user}, body=body)
+    if status == 200 or status in allow:
+        return status, result
+    raise dot_matrix.BridgeUnavailable()
+
+
+def ensure_account(user):
+    status, result = matrix("POST", "register", user, allow=(400,), body={
+        "type": "m.login.application_service", "username": user[1:].split(":", 1)[0], "inhibit_login": True})
+    if status == 400 and result.get("errcode") != "M_USER_IN_USE":
+        raise dot_matrix.BridgeUnavailable()
+
+
+def _logout(user, login):
+    try:
+        provision("POST", f"v3/logout/{quote(login, safe='')}", user)
+    except SignInFailed:
+        # Already gone at the bridge.
+        pass
+
+
+# Link records ----------------------------------------------------------------
+
+def _records(installation):
+    return AgentAuditEvent.objects.filter(grant__installation_id=installation.pk, event_type__in=RECORDS)
+
+
+def record(installation):
+    """The live link record: (metadata or None, "connected" | "reconnect_required" | "none")."""
+    linked = state = None
+    for row in _records(installation).order_by("-pk")[:50]:
+        if row.event_type == UNLINKED:
+            break
+        if row.event_type == STATE and state is None:
+            state = row.metadata.get("state")
+        if row.event_type == LINKED:
+            linked = row.metadata
+            break
+    if linked is None:
+        return None, "none"
+    return linked, "reconnect_required" if state == "reconnect_required" else "connected"
+
+
+def _bound_elsewhere(installation, **match):
+    """Whether another installation's live link already uses this room, DM or provider login."""
+    query = AgentAuditEvent.objects.filter(event_type=LINKED).exclude(grant__installation_id=installation.pk)
+    for key, value in match.items():
+        for row in query.filter(**{f"metadata__{key}": value}).select_related("grant__installation")[:20]:
+            other, _ = record(row.grant.installation)
+            if other is not None and other.get(key) == value:
+                return True
+    return False
+
+
+def _valid(installation, linked):
+    try:
+        channel, room, human, dot = (linked[key] for key in ("channel", "room", "human", "dot"))
+        since, services, login = linked["since_ms"], linked.get("service_users", []), linked["login"]
+        return (all(isinstance(value, str) for value in (channel, room, human, dot, login))
+                and str(uuid.UUID(channel)) == channel and ROOM.fullmatch(room) is not None
+                and human == owner_account(installation) and dot != human and TOKEN.fullmatch(login) is not None
+                and isinstance(services, list) and len(services) <= 2
+                and all(isinstance(user, str) and MXID.fullmatch(user) for user in (dot, *services))
+                and type(since) is int and since > 0)
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def binding_for(installation):
+    """The owner's private bridge room, or None before sign-in and after disconnect."""
+    if not enabled_for(installation):
+        return None
+    linked, _ = record(installation)
+    if linked is None:
+        return None
+    if not _valid(installation, linked):
+        raise dot_matrix.BridgeUnavailable()
+    return dot_matrix.Binding(
+        _matrix_origin(), linked["channel"], linked["room"], linked["human"], linked["dot"], linked["since_ms"],
+        settings.AGENT_RUNTIME_BRIDGE_MATRIX_TOKEN, tuple(sorted(linked.get("service_users", []))),
+        bool(linked.get("retire_legacy_watch")), act_as=linked["human"])
+
+
+def connection(installation):
+    """"connected", "reconnect_required" or "none"; None when one-click sign-in is off for this owner."""
+    if not enabled_for(installation):
+        return None
+    return record(installation)[1]
+
+
+def payload_fields(installation):
+    """What Apps & agents needs to offer Connect, Reconnect or the DM."""
+    if not enabled_for(installation):
+        return None
+    linked, state = record(installation)
+    fields = {"native_link_available": True, "native_link_method": METHOD, "native_link_state": state}
+    if linked is not None and _valid(installation, linked):
+        fields["native_dm_channel_id"] = linked["channel"]
+    return fields
+
+
+def require_connected(installation):
+    """Refuse new messages while the provider session has ended, so they never vanish silently."""
+    if connection(installation) == "reconnect_required":
+        raise ValidationError("ChatGPT signed this connection out. Reconnect it in Apps & agents to send.",
+                              code="reconnect_required")
+
+
+# Sign-in ---------------------------------------------------------------------
+
+def _pending_key(installation):
+    return f"bridge-signin:{installation.pk}"
+
+
+def _step(result):
+    """Pass the bridge's step to the client, without the bridge's internal login handle."""
+    kind = result.get("type")
+    login, step, txn = result.get("login_id"), result.get("step_id"), result.get("txn_id")
+    if (kind not in STEP_TYPES or not isinstance(login, str) or not TOKEN.fullmatch(login)
+            or not isinstance(step, str) or not TOKEN.fullmatch(step) or not isinstance(result.get(kind), dict)
+            or (txn is not None and (not isinstance(txn, str) or not TOKEN.fullmatch(txn)))):
+        raise dot_matrix.BridgeUnavailable()
+    instructions = result.get("instructions")
+    public = {"type": kind, "step_id": step, kind: result[kind],
+              "instructions": instructions[:1000] if isinstance(instructions, str) else ""}
+    return {"login": login, "step": step, "type": kind, "txn": txn}, public
+
+
+def _cancel_pending(installation, user):
+    pending = cache.get(_pending_key(installation))
+    cache.delete(_pending_key(installation))
+    if isinstance(pending, dict) and isinstance(pending.get("login"), str):
+        try:
+            provision("POST", f"v3/login/cancel/{quote(pending['login'], safe='')}", user)
+        except (SignInFailed, dot_matrix.BridgeUnavailable):
+            pass
+
+
+def start(installation):
+    """Begin a provider sign-in for the enrolled owner. A new start replaces any earlier attempt."""
+    if not enabled_for(installation):
+        raise PermissionDenied(NOT_AVAILABLE)
+    _, context = dot_link.current(installation)
+    user = owner_account(installation)
+    ensure_account(user)
+    _cancel_pending(installation, user)
+    linked, _ = record(installation)
+    # Signing in again reuses the bridge login, which keeps the same room and DM.
+    params = {"login_id": linked["login"]} if linked and isinstance(linked.get("login"), str) else None
+    result = provision("POST", f"v3/login/start/{PROVIDERS[installation.app_id]}", user, params=params)
+    private, public = _step(result)
+    cache.set(_pending_key(installation), {**private, "context": context}, TTL)
+    return {"method": METHOD, "step": public, "expires_in": TTL}
+
+
+def _fields(data):
+    if (not isinstance(data, dict) or not 1 <= len(data) <= 16 or not all(
+            isinstance(key, str) and FIELD.fullmatch(key) and isinstance(value, str)
+            and 1 <= len(value) <= 16384 and "\x00" not in value for key, value in data.items())):
+        raise ValidationError("The sign-in did not finish. Please try again.")
+    return data
+
+
+def submit(installation, data):
+    """Forward one completed step. Field values go to the bridge and nowhere else."""
+    if not enabled_for(installation):
+        raise PermissionDenied(NOT_AVAILABLE)
+    if (not isinstance(data, dict) or not {"step_id"} <= set(data) <= {"step_id", "fields"}
+            or not isinstance(data["step_id"], str)):
+        raise ValidationError("The sign-in did not finish. Please try again.")
+    _, context = dot_link.current(installation)
+    pending = cache.get(_pending_key(installation))
+    if (not isinstance(pending, dict) or pending.get("context") != context
+            or not isinstance(pending.get("login"), str) or pending.get("step") != data["step_id"]):
+        raise PermissionDenied(EXPIRED)
+    waiting = pending["type"] == "display_and_wait"
+    if waiting == ("fields" in data):
+        raise ValidationError("The sign-in did not finish. Please try again.")
+    body = None if waiting else _fields(data["fields"])
+    user = owner_account(installation)
+    path = "v3/login/step/{}/{}/{}".format(*(quote(pending[key], safe="") for key in ("login", "step", "type")))
+    try:
+        # txn_id lets the bridge recognise a retried submit instead of applying it twice.
+        result = provision("POST", path, user, body=body,
+                           params={"txn_id": pending["txn"]} if pending.get("txn") else None)
+    except SignInFailed:
+        cache.delete(_pending_key(installation))
+        raise
+    if result.get("type") != "complete":
+        private, public = _step(result)
+        cache.set(_pending_key(installation), {**private, "context": context}, TTL)
+        return {"linked": False, "state": "signing_in", "step": public}
+    complete = result.get("complete")
+    login = complete.get("user_login_id") if isinstance(complete, dict) else None
+    if not isinstance(login, str) or not TOKEN.fullmatch(login):
+        raise dot_matrix.BridgeUnavailable()
+    if _bound_elsewhere(installation, login=login):
+        _logout(user, login)
+        cache.delete(_pending_key(installation))
+        raise SignInFailed("That ChatGPT account is already connected to another MLAI member.")
+    cache.set(_pending_key(installation), {"context": context, "signed_in": login}, TTL)
+    return status(installation)
+
+
+def cancel(installation):
+    """The owner closed the sign-in window: end the half-finished bridge login."""
+    if not enabled_for(installation):
+        raise PermissionDenied(NOT_AVAILABLE)
+    dot_link.current(installation)
+    pending = cache.get(_pending_key(installation))
+    if isinstance(pending, dict) and pending.get("signed_in"):
+        # Sign-in already succeeded; only the room is still being made.
+        return status(installation)
+    _cancel_pending(installation, owner_account(installation))
+    return _public_state(installation)
+
+
+def _find_room(user, bot):
+    """The one private room that holds the owner, one provider ghost and at most the bridge bot."""
+    prefix = str(getattr(settings, "AGENT_RUNTIME_BRIDGE_GHOST_PREFIX", "@chatgpt-dots_"))
+    _, synced = matrix("GET", "sync", user, params={"timeout": "0", "filter": json.dumps(
+        {"room": {"timeline": {"limit": 1}, "state": {"lazy_load_members": True}}, "presence": {"types": []}})})
+    rooms = synced.get("rooms") if isinstance(synced.get("rooms"), dict) else {}
+    for room in list(rooms.get("invite") or {})[:20]:
+        if isinstance(room, str) and ROOM.fullmatch(room):
+            # The bridge invites the owner into the Dot's room. Only bridge accounts exist on this homeserver.
+            matrix("POST", f"rooms/{quote(room, safe='')}/join", user, body={}, allow=(403, 404))
+    _, joined = matrix("GET", "joined_rooms", user)
+    found = []
+    for room in (joined.get("joined_rooms") or [])[:50]:
+        if not isinstance(room, str) or not ROOM.fullmatch(room):
+            continue
+        _, members = matrix("GET", f"rooms/{quote(room, safe='')}/members", user)
+        present = {event.get("state_key") for event in members.get("chunk") or []
+                   if isinstance(event, dict) and isinstance(event.get("content"), dict)
+                   and event["content"].get("membership") in {"join", "invite"}}
+        ghosts = [member for member in present if isinstance(member, str) and member.startswith(prefix)]
+        others = present - set(ghosts) - {user, bot}
+        if len(ghosts) == 1 and user in present and not others and MXID.fullmatch(ghosts[0]):
+            found.append((room, ghosts[0], [bot] if bot in present else []))
+    # Anything other than exactly one candidate is not bound: the owner can retry once it settles.
+    return found[0] if len(found) == 1 else None
+
+
+def _public_state(installation):
+    linked, state = record(installation)
+    if linked is None:
+        return {"linked": False, "state": "none"}
+    return {"linked": state == "connected", "state": state, "native_dm_channel_id": linked["channel"]}
+
+
+def _finish(installation, grant, login):
+    user = owner_account(installation)
+    bot = provision("GET", "v3/whoami", user).get("bridge_bot")
+    if not isinstance(bot, str) or not MXID.fullmatch(bot):
+        raise dot_matrix.BridgeUnavailable()
+    found = _find_room(user, bot)
+    if found is None:
+        return False
+    room, dot, services = found
+    previous, _ = record(installation)
+    keep = previous is not None and previous.get("room") == room and _valid(installation, previous)
+    from .native_messaging import owner_dm_channel
+    from .policy import AgentPermissionDenied
+    try:
+        channel = previous["channel"] if keep else owner_dm_channel(installation, grant)
+    except AgentPermissionDenied:
+        raise PermissionDenied("Dot conversations are not switched on for this community yet.") from None
+    if _bound_elsewhere(installation, room=room) or _bound_elsewhere(installation, channel=channel):
+        raise PermissionDenied("This conversation already belongs to another connection.")
+    # A first link starts the MLAI timeline now. Signing in again keeps the same starting point.
+    since = previous["since_ms"] if keep else ceil(timezone.now().timestamp() * 1000)
+    dot_matrix.Binding(_matrix_origin(), channel, room, user, dot, since, settings.AGENT_RUNTIME_BRIDGE_MATRIX_TOKEN,
+                       tuple(sorted(services)), act_as=user).verify_room()
+    runtime.audit(LINKED, grant=grant, room=room, channel=channel, human=user, dot=dot, login=login,
+                  service_users=sorted(services), since_ms=since, provider=installation.app_id)
+    return True
+
+
+def status(installation):
+    """Report the link, finishing a just-completed sign-in once the bridge has made the Dot's room."""
+    if not enabled_for(installation):
+        raise PermissionDenied(NOT_AVAILABLE)
+    grant, context = dot_link.current(installation)
+    pending = cache.get(_pending_key(installation))
+    if isinstance(pending, dict) and pending.get("context") == context:
+        if pending.get("signed_in"):
+            # Two polls must not both write the link record.
+            lock = f"{_pending_key(installation)}:finishing"
+            if not cache.add(lock, 1, 30):
+                return {"linked": False, "state": "finishing"}
+            try:
+                if not _finish(installation, grant, pending["signed_in"]):
+                    return {"linked": False, "state": "finishing"}
+                cache.delete(_pending_key(installation))
+            finally:
+                cache.delete(lock)
+        elif pending.get("login"):
+            return {**_public_state(installation), "linked": False, "state": "signing_in"}
+    return _public_state(installation)
+
+
+def disconnect(installation):
+    """Delete the provider session from the bridge and stop serving the room."""
+    if not enabled_for(installation):
+        raise PermissionDenied(NOT_AVAILABLE)
+    grant, _ = dot_link.current(installation)
+    user = owner_account(installation)
+    _cancel_pending(installation, user)
+    linked, _ = record(installation)
+    if linked is not None:
+        _logout(user, linked["login"])
+        runtime.audit(UNLINKED, grant=grant, login=linked["login"], reason="owner")
+    return {"linked": False, "state": "none"}
+
+
+def release(installation, *, reason):
+    """Best effort for revoke and account removal: drop the bridge session while a grant still exists."""
+    if not switched_on() or installation.app_id not in PROVIDERS:
+        return False
+    linked, _ = record(installation)
+    if linked is None:
+        return False
+    row = _records(installation).filter(event_type=LINKED).order_by("-pk").first()
+    try:
+        _logout(owner_account(installation), linked["login"])
+    except dot_matrix.BridgeUnavailable:
+        logger.warning("Bridge logout failed; the scheduler will retry.", extra={"installation_id": str(installation.pk)})
+        return False
+    runtime.audit(UNLINKED, grant=row.grant, login=linked["login"], reason=reason)
+    return True
+
+
+# Scheduler -------------------------------------------------------------------
+
+def check_connections(*, limit=50):
+    """Notice ended provider sessions so the owner sees Reconnect, and remove sessions of removed Dots."""
+    if not switched_on():
+        return 0
+    # The scheduler ticks every few seconds; provider sessions need a look every five minutes.
+    if not cache.add("bridge-signin:checked", 1, 300):
+        return 0
+    from .models import AgentInstallation
+    changed = 0
+    linked_ids = (AgentAuditEvent.objects.filter(event_type=LINKED, metadata__provider__in=tuple(PROVIDERS))
+                  .values_list("grant__installation_id", flat=True).distinct())
+    rows = AgentInstallation.objects.filter(pk__in=linked_ids).order_by("updated_at")[:limit]
+    allowed = set(map(str, getattr(settings, "AGENT_RUNTIME_BRIDGE_SIGNIN_USERS", ())))
+    for installation in rows:
+        try:
+            linked, known = record(installation)
+            if linked is None:
+                continue
+            if not installation.is_active or str(installation.owner_id) not in allowed:
+                # Revoked, removed or no longer allowed: the stored session must not outlive the Dot.
+                changed += int(release(installation, reason="inactive"))
+                continue
+            logins = provision("GET", "v3/whoami", owner_account(installation)).get("logins")
+            current = next((item for item in logins or [] if isinstance(item, dict)
+                            and item.get("id") == linked["login"]), None)
+            event = ((current.get("state") or {}).get("state_event") if current else "LOGGED_OUT")
+            state = "reconnect_required" if event in BROKEN else "connected"
+            if state != known:
+                row = _records(installation).filter(event_type=LINKED).order_by("-pk").first()
+                runtime.audit(STATE, grant=row.grant, state=state, bridge_state=str(event)[:40])
+                changed += 1
+        except (dot_matrix.BridgeUnavailable, SignInFailed, KeyError, TypeError, AttributeError):
+            logger.warning("Bridge connection check failed.", extra={"installation_id": str(installation.pk)})
+    return changed

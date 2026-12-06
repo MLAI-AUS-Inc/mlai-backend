@@ -122,6 +122,12 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "AGENT_RUNTIME_BRIDGE_SIGNIN_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-03-31"
+    },
+    {
       "name": "AGENT_RUNTIME_DOT_MESSAGING_ENABLED",
       "default": "false",
       "owner": "platform",
@@ -501,6 +507,12 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "ARTICLES_HOSTED_VERIFIER_MEMORY_LARGE_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-03-31"
+    },
+    {
       "name": "ARTICLES_LIVE_URL_VERIFICATION_ENABLED",
       "default": "false",
       "owner": "platform",
@@ -514,6 +526,12 @@
     },
     {
       "name": "ARTICLES_TTHUYNH_SETUP_PUBLISH_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-03-31"
+    },
+    {
+      "name": "ARTICLES_TTHUYNH_FIXTURE_NESTED_REVIEW_ENABLED",
       "default": "false",
       "owner": "platform",
       "expiry": "2027-03-31"
@@ -1039,6 +1057,12 @@
     {
       "name": "COMMUNITY_CHAT_ROO_GROUP_DMS_ENABLED",
       "default": "(unset)",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
+      "name": "COMMUNITY_CHAT_ROO_PRIVATE_COMMANDS_ENABLED",
+      "default": "false",
       "owner": "platform",
       "expiry": "2027-02-28"
     },
@@ -1976,6 +2000,18 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "PULSE_RUN_NOTIFICATIONS_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
+      "name": "PULSE_PRIVATE_SHARING_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
       "name": "RECONCILIATION_SCHEDULER_ENABLED",
       "default": "true",
       "owner": "platform",
@@ -2166,6 +2202,18 @@
     },
     {
       "name": "COMMUNITY_CHAT_BADGES_MEMBER_API_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-05-31"
+    },
+    {
+      "name": "COMMUNITY_CHAT_BADGE_REVEAL_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-05-31"
+    },
+    {
+      "name": "COMMUNITY_CHAT_BADGE_REVEAL_POINTS_ENABLED",
       "default": "false",
       "owner": "platform",
       "expiry": "2027-05-31"

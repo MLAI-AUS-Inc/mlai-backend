@@ -5,6 +5,7 @@ from integrations.services.source_accounts import google_connection_for_binding
 from integrations.services.slack_source_privacy import slack_source_queryset
 
 from startup_updates.evidence_contract import customer_receipt
+from startup_updates.run_projection import RunJSONProjection
 
 import logging
 import copy
@@ -13,9 +14,11 @@ import uuid
 from decimal import Decimal, InvalidOperation
 from datetime import date, datetime, time, timedelta, timezone as dt_timezone
 from typing import Any, Iterable, Optional, Union
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 from django.db import transaction
+from django.db.models import Case, F, JSONField, When
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
@@ -852,7 +855,10 @@ def startup_update_run_financial_window(run_request: dict) -> dict[str, date]:
 
 
 def get_startup_update_run_target_month(run: ContentFactoryRun) -> Optional[date]:
-    run_request = run.run_request or {}
+    return startup_update_request_target_month(run.run_request or {})
+
+
+def startup_update_request_target_month(run_request: dict) -> Optional[date]:
     raw_value = run_request.get("target_month") or run_request.get("current_month")
     if not raw_value:
         draft_months = run_request.get("draft_months") or []
@@ -2369,14 +2375,39 @@ def build_monthly_financial_snapshot(
     profile, _ = StartupProfile.objects.get_or_create(organization=organization)
     currency = profile.default_currency
     months = iter_recent_month_starts(12, reference=target_month)
-    observations = list(StartupMetricObservation.objects.filter(
-        organization=organization, period_month__in=months, unit=currency,
-        source_provider__in=source_providers if source_providers is not None else ("xero", "financial"),
-        metric_key__in=("revenue", "monthlyCosts", "netProfitLoss", "cashIn", "cashOut"),
-    ).order_by("-observed_at", "-id"))
+    from django.db.models import Case, F, Value, When, Window
+    from django.db.models.functions import RowNumber
     from startup_updates.connection_scope import metric_in_scope
-    verified = {metric.pk: _verified_chart_amount(metric) for metric in observations}
-    observations = [metric for metric in observations if verified[metric.pk] is not None and metric_in_scope(metric, connection_pins)]
+
+    providers = {"xero", "financial"}
+    if source_providers is not None:
+        providers.intersection_update(source_providers)
+    # Rank the choices in one database snapshot. Across the two supported
+    # providers Xero outranks the Stripe fallback, then recency and row ID
+    # break ties, exactly as in the chart. Cash is verified from Xero only.
+    observations = StartupMetricObservation.objects.filter(
+        organization=organization, period_month__in=months, unit=currency,
+        source_provider__in=providers,
+        metric_key__in=("revenue", "monthlyCosts", "netProfitLoss", "cashIn", "cashOut"),
+    ).only("period_month", "metric_key", "source_provider", "source_metadata", "value_number", "observed_at", "unit").annotate(
+        candidate_rank=Window(RowNumber(), partition_by=[F("period_month"), F("metric_key")],
+            order_by=[Case(When(source_provider="xero", then=Value(0)), default=Value(1)).asc(),
+                      F("observed_at").desc(), F("pk").desc()]),
+    ).order_by("candidate_rank")
+    selected = {}
+    unresolved = set()
+    for metric in observations.iterator(chunk_size=4):
+        identity = metric.period_month, metric.metric_key
+        if metric.candidate_rank == 1:
+            unresolved.add(identity)
+        elif not unresolved:
+            break
+        if identity not in unresolved or not metric_in_scope(metric, connection_pins):
+            continue
+        amount = _verified_chart_amount(metric)
+        if amount is not None:
+            selected[identity] = metric, amount
+            unresolved.remove(identity)
     performance = []
     cash_rows = []
     source_reports = {}
@@ -2385,14 +2416,8 @@ def build_monthly_financial_snapshot(
         evidence = {}
         partial = False
         for key, output in (("revenue", "income"), ("monthlyCosts", "expenses"), ("netProfitLoss", "net")):
-            candidates = [m for m in observations if m.period_month == month and m.metric_key == key]
-            if key == "revenue":
-                candidates = [m for m in candidates if (
-                    m.source_provider == "xero" and (m.source_metadata or {}).get("source_metric") == "xero_profit_and_loss_revenue"
-                ) or (m.source_provider == "financial" and (m.source_metadata or {}).get("basis") == "paid_stripe_invoice_sales_excluding_tax")]
-            accounting = [m for m in candidates if m.source_provider == "xero"]
-            chosen = next(iter(accounting or candidates), None)
-            values[output] = float(verified[chosen.pk]) if chosen else None
+            chosen, amount = selected.get((month, key), (None, None))
+            values[output] = float(amount) if chosen else None
             if chosen:
                 metadata = chosen.source_metadata or {}
                 evidence[output] = {"observation_id": chosen.pk, "source_provider": chosen.source_provider,
@@ -2410,8 +2435,8 @@ def build_monthly_financial_snapshot(
         # one saved chart can show either basis without another provider call.
         cash_row = {"month": month.isoformat(), "metric_evidence": {}}
         for key, output in (("cashIn", "cash_in"), ("cashOut", "cash_out")):
-            chosen = next((m for m in observations if m.period_month == month and m.metric_key == key), None)
-            cash_row[output] = str(verified[chosen.pk]) if chosen else None
+            chosen, amount = selected.get((month, key), (None, None))
+            cash_row[output] = str(amount) if chosen else None
             if chosen:
                 metadata = chosen.source_metadata or {}
                 cash_row["metric_evidence"][output] = {"source_provider": chosen.source_provider, "unit": chosen.unit,
@@ -2652,10 +2677,11 @@ def build_notion_run_context(*, organization: Organization, connection_id=None) 
         )
         .filter(**({"pk": connection_id} if connection_id is not None else {}))
         .exclude(status=ExternalServiceConnectionStatus.DISCONNECTED)
+        .only("id", "account_label", "last_synced_at")
+        .annotate(previous_partial=F("sync_cursor__startup_update_index_partial"))
         .order_by("-updated_at", "-id")
         .first()
     )
-    sync_cursor = connection.sync_cursor if connection is not None and isinstance(connection.sync_cursor, dict) else {}
     return {
         "source": "notion",
         "purpose": "founder_workspace_context",
@@ -2663,7 +2689,7 @@ def build_notion_run_context(*, organization: Organization, connection_id=None) 
         "connection_id": connection.id if connection else None,
         "workspace": connection.account_label if connection else "",
         "last_synced_at": connection.last_synced_at.isoformat() if connection and connection.last_synced_at else None,
-        "index_partial": bool(sync_cursor.get("startup_update_index_partial", True)) if connection else True,
+        "index_partial": bool(connection.previous_partial) if connection and connection.previous_partial is not None else True,
         "warnings": [] if connection else ["Notion was selected but no Notion connection is available."],
     }
 
@@ -2924,16 +2950,24 @@ def build_manual_documents_run_context(
             context["warnings"].append("Manual documents were selected but no uploaded documents or summary were provided.")
         return context
 
-    documents_by_id = {
-        str(document.id): document
-        for document in StartupManualDocument.objects.filter(
-            organization=organization,
-            id__in=normalized_ids,
-        ).order_by("-created_at")
-    }
+    from django.db.models import Case, When
+    def in_selection_order():
+        for offset in range(0, len(normalized_ids), 128):
+            group = normalized_ids[offset:offset + 128]
+            position = Case(*(When(pk=pk, then=index) for index, pk in enumerate(group)))
+            rows = StartupManualDocument.objects.filter(organization=organization, pk__in=group).annotate(
+                position=position,
+            ).order_by("position").iterator(chunk_size=1)
+            document = next(rows, None)
+            for index, pk in enumerate(group):
+                if document is not None and document.position == index:
+                    yield pk, document
+                    document = next(rows, None)
+                else:
+                    yield pk, None
+
     remaining_chars = MAX_MANUAL_DOCUMENT_CONTEXT_CHARS
-    for document_id in normalized_ids:
-        document = documents_by_id.get(document_id)
+    for document_id, document in in_selection_order():
         if document is None:
             context["warnings"].append(f"Manual document {document_id} was not found for this startup.")
             continue
@@ -3657,7 +3691,10 @@ def get_default_gmail_binding(*, user) -> Optional[UserStartupBinding]:
 
 
 def get_startup_update_run_google_connection_id(run: ContentFactoryRun) -> Optional[int]:
-    value = (run.run_request or {}).get("google_connection_id")
+    return _connection_id_value((run.run_request or {}).get("google_connection_id"))
+
+
+def _connection_id_value(value) -> Optional[int]:
     if value in ("", None):
         return None
     try:
@@ -3680,17 +3717,32 @@ def pin_startup_update_run_connection(run: ContentFactoryRun, google_connection_
     return int(google_connection_id)
 
 
-def _iter_startup_update_runs(*, organization: Organization, statuses: Optional[Iterable[str]] = None) -> list[ContentFactoryRun]:
-    queryset = ContentFactoryRun.objects.filter(
-        workflow=STARTUP_UPDATE_WORKFLOW,
-        domain=organization.domain,
+def _startup_update_runs(organization: Organization):
+    return ContentFactoryRun.objects.filter(
+        workflow=STARTUP_UPDATE_WORKFLOW, domain=organization.domain,
+    ).order_by("-updated_at", "-pk")
+
+
+def _iter_startup_update_runs(*, organization: Organization, statuses: Iterable[str]):
+    # Match legacy requests without transferring source data. The selected ORM
+    # instance can still load its full request when a writer actually needs it.
+    scope_fields = RunJSONProjection("run_request", {key: (key,) for key in (
+        "target_month", "current_month", "draft_months", "input_sources", "google_connection_id", "pulse_queue",
+    )})
+    runs = _startup_update_runs(organization).filter(status__in=statuses).only(
+        "run_id", "workflow", "domain", "organization_id", "status", "updated_at",
+    ).annotate(
+        needs_review=Case(
+            When(status=ContentFactoryRunStatus.BLOCKED, then=F("result__review_required")),
+            output_field=JSONField(),
+        ),
     )
-    if statuses is not None:
-        queryset = queryset.filter(status__in=list(statuses))
-    return list(queryset.order_by("-updated_at"))
+    for run in scope_fields.annotate(runs).iterator(chunk_size=128):
+        scope = SimpleNamespace(run_request=scope_fields.read(run))
+        yield run, scope, bool(run.needs_review)
 
 
-def settle_review_required_run(run: ContentFactoryRun) -> bool:
+def settle_review_required_run(run: ContentFactoryRun, *, review_required=None) -> bool:
     """Close a run whose saved draft only waits for the founder's factual review.
 
     Older workers left such runs "blocked", which counts as open and stopped
@@ -3698,7 +3750,7 @@ def settle_review_required_run(run: ContentFactoryRun) -> bool:
     marked for review; only the run is finished.
     """
     if (run.workflow == STARTUP_UPDATE_WORKFLOW and run.status == ContentFactoryRunStatus.BLOCKED
-            and (run.result or {}).get("review_required")):
+            and ((run.result or {}).get("review_required") if review_required is None else review_required)):
         run.status = ContentFactoryRunStatus.COMPLETED
         run.resume_available = False
         run.error = ""
@@ -3714,43 +3766,25 @@ def get_open_startup_update_run(
     target_month: Optional[date] = None,
     input_sources: Optional[list[str]] = None,
 ) -> Optional[ContentFactoryRun]:
-    runs = [run for run in _iter_startup_update_runs(
-        organization=organization,
-        statuses=OPEN_RUN_STATUSES,
-    ) if not settle_review_required_run(run)]
+    from startup_updates.run_queue import is_held
+
     target = _month_start(target_month) if target_month is not None else None
-
-    def matches_target(run: ContentFactoryRun) -> bool:
-        return target is None or startup_update_run_matches_target_month(run, target)
-
-    def matches_sources(run: ContentFactoryRun) -> bool:
-        return startup_update_run_matches_input_sources(
-            run,
-            input_sources,
-            google_connection_id=google_connection_id,
-        )
-
-    if google_connection_id is None:
-        for run in runs:
-            if matches_target(run) and matches_sources(run):
-                return run
-        return None
-
-    legacy_candidate = None
-    for run in runs:
-        run_google_connection_id = get_startup_update_run_google_connection_id(run)
-        if run_google_connection_id == google_connection_id:
-            if matches_target(run) and matches_sources(run):
-                return run
+    match = None
+    legacy = None
+    for run, scope, needs_review in _iter_startup_update_runs(organization=organization, statuses=OPEN_RUN_STATUSES):
+        # Settle all legacy review-only runs, even after finding an active match.
+        if is_held(scope) or settle_review_required_run(run, review_required=needs_review) or match is not None:
             continue
-        if (
-            run_google_connection_id is None
-            and legacy_candidate is None
-            and matches_target(run)
-            and matches_sources(run)
-        ):
-            legacy_candidate = run
-    return legacy_candidate
+        if target is not None and not startup_update_run_matches_target_month(scope, target):
+            continue
+        if not startup_update_run_matches_input_sources(scope, input_sources, google_connection_id=google_connection_id):
+            continue
+        connection = get_startup_update_run_google_connection_id(scope)
+        if google_connection_id is None or connection == google_connection_id:
+            match = run
+        elif connection is None and legacy is None:
+            legacy = run
+    return match or legacy
 
 
 def get_latest_startup_update_run(
@@ -3758,18 +3792,20 @@ def get_latest_startup_update_run(
     organization: Organization,
     google_connection_id: Optional[int] = None,
 ) -> Optional[ContentFactoryRun]:
-    runs = _iter_startup_update_runs(organization=organization)
+    runs = _startup_update_runs(organization)
     if google_connection_id is None:
-        return runs[0] if runs else None
+        return runs.only("pk").first()
 
-    legacy_candidate = None
-    for run in runs:
-        run_google_connection_id = get_startup_update_run_google_connection_id(run)
-        if run_google_connection_id == google_connection_id:
-            return run
-        if run_google_connection_id is None and legacy_candidate is None:
-            legacy_candidate = run
-    return legacy_candidate
+    # Older rows may store the ID as a string, or have no usable ID at all.
+    # Scan only the key and pin. Only the selected run should ever load evidence.
+    legacy = None
+    for pk, value in runs.values_list("pk", "run_request__google_connection_id").iterator(chunk_size=128):
+        connection = _connection_id_value(value)
+        if connection == google_connection_id:
+            return runs.only("pk").filter(pk=pk).first()
+        if connection is None and legacy is None:
+            legacy = pk
+    return runs.only("pk").filter(pk=legacy).first() if legacy is not None else None
 
 
 def supersede_conflicting_startup_update_runs(
@@ -3783,11 +3819,11 @@ def supersede_conflicting_startup_update_runs(
         return 0
 
     updated = 0
-    for run in _iter_startup_update_runs(organization=organization, statuses=OPEN_RUN_STATUSES):
+    for run, scope, _ in _iter_startup_update_runs(organization=organization, statuses=OPEN_RUN_STATUSES):
         if keep_run_id and run.run_id == keep_run_id:
             continue
 
-        run_google_connection_id = get_startup_update_run_google_connection_id(run)
+        run_google_connection_id = get_startup_update_run_google_connection_id(scope)
         if run_google_connection_id in (None, google_connection_id):
             continue
 
@@ -3900,6 +3936,7 @@ def create_startup_update_run(
             "timezone": reporting_timezone, "kpi_definitions": copy.deepcopy(profile.kpi_definitions) if profile else [],
             "config_version": profile.reporting_config_version if profile else 1},
         "source_preflight_version": 1,
+        "source_receipt_storage_version": 2,
         "audience_visibility": requested_audience,
         "cover_image": normalize_cover_image(cover_image),
         "startup_profile_id": profile.id if profile else None,
@@ -3916,6 +3953,7 @@ def create_startup_update_run(
         "backfill_window_end": (parse_datetime(narrative_period["end"]) - timedelta(microseconds=1)).isoformat(),
         "narrative_period": narrative_period,
         "source_period_contract": "calendar_month_v1",
+        "gmail_message_storage_version": 1,
         "startup_context": startup_context,
     }
     if financial_history_selection is not None:
@@ -4073,9 +4111,15 @@ def build_cancel_backup_for_draft(draft: MonthlyUpdateDraft) -> dict:
     }
 
 
+def _source_output_run_id(record):
+    if record.run_id is None:
+        return None
+    return ContentFactoryRun.objects.values_list("run_id", flat=True).get(pk=record.run_id)
+
+
 def build_cancel_backup_for_event(event: StartupEvent) -> dict:
     return {
-        "run_id": getattr(event.run, "run_id", None),
+        "run_id": _source_output_run_id(event),
         "canonical_key": event.canonical_key,
         "event_type": event.event_type,
         "title": event.title,
@@ -4098,7 +4142,7 @@ def build_cancel_backup_for_event(event: StartupEvent) -> dict:
 
 def build_cancel_backup_for_metric(metric: StartupMetricObservation) -> dict:
     return {
-        "run_id": getattr(metric.run, "run_id", None),
+        "run_id": _source_output_run_id(metric),
         "source_thread_id": metric.source_thread_id,
         "metric_key": metric.metric_key,
         "metric_name": metric.metric_name,
@@ -4172,14 +4216,19 @@ def _restore_cancelled_run_drafts(*, organization: Organization, backups: dict) 
     return restored
 
 
-def _restore_cancelled_run_events(*, organization: Organization, backups: dict) -> int:
+def _restore_cancelled_run_events(*, organization: Organization, backups: dict, target_pk=None, cancelled_run=None) -> int:
     restored = 0
     for snapshot in (backups or {}).values():
-        previous_run = ContentFactoryRun.objects.filter(run_id=snapshot.get("run_id") or "").first()
+        previous_run = ContentFactoryRun.objects.only("pk").filter(run_id=snapshot.get("run_id") or "").first()
+        if cancelled_run is not None and not StartupEvent.objects.select_for_update().filter(
+            organization=organization, canonical_key=snapshot["canonical_key"], run=cancelled_run
+        ).exists():
+            continue
         StartupEvent.objects.update_or_create(
             organization=organization,
-            canonical_key=snapshot["canonical_key"],
+            **({"pk": target_pk} if target_pk is not None else {"canonical_key": snapshot["canonical_key"]}),
             defaults={
+                "canonical_key": snapshot["canonical_key"],
                 "run": previous_run,
                 "event_type": snapshot["event_type"],
                 "title": snapshot["title"],
@@ -4261,18 +4310,26 @@ def _default_audience_visibility_for_monthly_update(
     return default_audience_visibility()
 
 
-def _restore_cancelled_run_metrics(*, organization: Organization, backups: dict) -> int:
+def _restore_cancelled_run_metrics(*, organization: Organization, backups: dict, target_pk=None, cancelled_run=None) -> int:
     restored = 0
     for snapshot in (backups or {}).values():
-        previous_run = ContentFactoryRun.objects.filter(run_id=snapshot.get("run_id") or "").first()
+        previous_run = ContentFactoryRun.objects.only("pk").filter(run_id=snapshot.get("run_id") or "").first()
+        identity = {
+            "source_thread_id": snapshot.get("source_thread_id"),
+            "source_provider": snapshot.get("source_provider") or "gmail",
+            "metric_key": snapshot["metric_key"],
+            "period_month": date.fromisoformat(str(snapshot["period_month"])),
+            "value_text": snapshot["value_text"],
+        }
+        if cancelled_run is not None and not StartupMetricObservation.objects.select_for_update().filter(
+            organization=organization, run=cancelled_run, **identity
+        ).exists():
+            continue
         StartupMetricObservation.objects.update_or_create(
             organization=organization,
-            source_thread_id=snapshot.get("source_thread_id"),
-            source_provider=snapshot.get("source_provider") or "gmail",
-            metric_key=snapshot["metric_key"],
-            period_month=date.fromisoformat(str(snapshot["period_month"])),
-            value_text=snapshot["value_text"],
+            **({"pk": target_pk} if target_pk is not None else identity),
             defaults={
+                **identity,
                 "run": previous_run,
                 "metric_name": snapshot["metric_name"],
                 "value_number": Decimal(snapshot["value_number"]) if snapshot.get("value_number") not in (None, "") else None,
@@ -4409,12 +4466,7 @@ def _backup_previous_run(snapshot: dict) -> Optional[ContentFactoryRun]:
     previous_run_id = str(snapshot.get("run_id") or "")
     if not previous_run_id:
         return None
-    return ContentFactoryRun.objects.filter(run_id=previous_run_id).first()
-
-
-def _backup_declares_missing_run(snapshot: dict) -> bool:
-    previous_run_id = str(snapshot.get("run_id") or "")
-    return bool(previous_run_id) and _backup_previous_run(snapshot) is None
+    return ContentFactoryRun.objects.only("run_request").filter(run_id=previous_run_id).first()
 
 
 def _normalized_identifier_set(values: Any) -> set[str]:
@@ -4431,7 +4483,7 @@ def _event_backup_is_safe_to_restore(
     source_message_ids: set[str],
 ) -> bool:
     previous_run = _backup_previous_run(snapshot)
-    if _backup_declares_missing_run(snapshot):
+    if snapshot.get("run_id") and previous_run is None:
         # A deleted prior run removes the only reliable legacy authority link.
         # Never restore opaque content whose provenance can no longer be proved.
         return False
@@ -4462,7 +4514,7 @@ def _metric_backup_is_safe_to_restore(
     source_message_ids: set[str],
 ) -> bool:
     previous_run = _backup_previous_run(snapshot)
-    if _backup_declares_missing_run(snapshot):
+    if snapshot.get("run_id") and previous_run is None:
         return False
     if previous_run is None and (
         snapshot.get("source_provider") or "gmail"
@@ -4502,7 +4554,7 @@ def _draft_backup_is_safe_to_restore(
     metric_ids: set[int],
 ) -> bool:
     previous_run = _backup_previous_run(snapshot)
-    if _backup_declares_missing_run(snapshot):
+    if snapshot.get("run_id") and previous_run is None:
         return False
     if previous_run is not None and _run_can_own_legacy_slack_lineage(
         previous_run,
@@ -4737,7 +4789,10 @@ def clear_slack_connection_startup_lineage_locked(
         ): metric
         for metric in candidate_metrics
     }
+    from startup_updates import cancel_backup_rows
     for run in runs:
+        cancel_backup_rows.scrub_slack(run, connection=connection, legacy_thread_ids=legacy_thread_ids,
+            source_message_ids=source_message_ids, event_ids=event_ids, metric_ids=metric_ids)
         hidden_backups = get_startup_update_run_cancel_backups(run)
         for canonical_key, snapshot in (hidden_backups.get("events") or {}).items():
             if not _event_backup_is_safe_to_restore(
@@ -4776,11 +4831,27 @@ def clear_slack_connection_startup_lineage_locked(
         for pin in (run.run_request or {}).get("evidence_snapshots", {}).values()
         if isinstance(pin, dict) and pin.get("snapshot_id")
     }
-    for frozen in MonthlyEvidenceSnapshot.objects.filter(organization=organization):
-        payload = frozen.payload or {}
-        if (event_id_values.intersection(str(item.get("id")) for item in payload.get("events", []))
-            or metric_id_values.intersection(str(item.get("observation_id")) for item in payload.get("metrics", []))):
-            revoked_snapshot_ids.add(frozen.pk)
+    from itertools import islice
+    from startup_updates.models import MonthlyEvidenceFragment
+    archived_ids = iter(event_id_values)
+    while batch := list(islice(archived_ids, 512)):
+        revoked_snapshot_ids.update(MonthlyEvidenceFragment.objects.filter(snapshot__organization=organization,
+            section="events", offset=0, entry_key__in=batch).values_list("snapshot_id", flat=True))
+    snapshots = MonthlyEvidenceSnapshot.objects.filter(organization=organization)
+    from django.db import connections
+    if connections[snapshots.db].vendor == "postgresql":
+        from django.db.models import JSONField
+        from django.db.models.expressions import RawSQL
+        ids = snapshots.annotate(
+            events=RawSQL("jsonb_path_query_array(payload, '$.events[*].id')", (), output_field=JSONField()),
+            observations=RawSQL("jsonb_path_query_array(payload, '$.metrics[*].observation_id')", (), output_field=JSONField()),
+        ).values_list("pk", "events", "observations").iterator(chunk_size=32)
+    else:
+        ids = ((pk, [item.get("id") for item in events or []], [item.get("observation_id") for item in metrics or []])
+            for pk, events, metrics in snapshots.values_list("pk", "payload__events", "payload__metrics").iterator(chunk_size=16))
+    for snapshot_id, events, observations in ids:
+        if event_id_values.intersection(map(str, events)) or metric_id_values.intersection(map(str, observations)):
+            revoked_snapshot_ids.add(snapshot_id)
     candidate_drafts = list(
         MonthlyUpdateDraft.objects.filter(organization=organization).only(
             "id",
@@ -4864,7 +4935,7 @@ def clear_slack_connection_startup_lineage_locked(
         )
         run_events = events_by_run.get(run.pk, [])
         for event in run_events:
-            snapshot = (backups.get("events") or {}).get(event.canonical_key)
+            snapshot = (backups.get("events") or {}).get(event.canonical_key) or cancel_backup_rows.snapshot_for(run, cancel_backup_rows.EVENT, event.pk)
             if snapshot and _event_backup_is_safe_to_restore(
                 snapshot,
                 connection=connection,
@@ -4873,7 +4944,7 @@ def clear_slack_connection_startup_lineage_locked(
             ):
                 _restore_cancelled_run_events(
                     organization=organization,
-                    backups={event.canonical_key: snapshot},
+                    backups={event.canonical_key: snapshot}, target_pk=event.pk,
                 )
             else:
                 event.delete()
@@ -4888,7 +4959,7 @@ def clear_slack_connection_startup_lineage_locked(
                     metric.value_text,
                 ]
             )
-            snapshot = (backups.get("metrics") or {}).get(backup_key)
+            snapshot = cancel_backup_rows.snapshot_for(run, cancel_backup_rows.METRIC, metric.pk) or (backups.get("metrics") or {}).get(backup_key)
             if (
                 snapshot
                 and snapshot.get("source_thread_id") == metric.source_thread_id
@@ -4903,7 +4974,7 @@ def clear_slack_connection_startup_lineage_locked(
             ):
                 _restore_cancelled_run_metrics(
                     organization=organization,
-                    backups={backup_key: snapshot},
+                    backups={backup_key: snapshot}, target_pk=metric.pk,
                 )
             else:
                 metric.delete()
@@ -4973,6 +5044,7 @@ def clear_slack_connection_startup_lineage_locked(
                     "updated_at",
                 )
             )
+            run.source_extraction_receipts.all().delete()
             run.steps.filter(status=ContentFactoryStepStatus.RUNNING).update(
                 status=ContentFactoryStepStatus.CANCELLED,
                 message="Slack source disconnected.",
@@ -4986,24 +5058,52 @@ def clear_slack_connection_startup_lineage_locked(
             for key, value in result_payload.items()
             if key not in {VALLEY_META_KEY, RUN_CANCEL_BACKUPS_KEY}
         }
-        result_has_lineage = _payload_references_slack_lineage(
-            inspect_payload,
-            connection_id=connection.pk,
-            legacy_thread_ids=legacy_thread_ids,
-            source_message_ids=source_message_ids,
-            event_ids=event_ids,
-            metric_ids=metric_ids,
-        )
+        lineage = dict(connection_id=connection.pk, legacy_thread_ids=legacy_thread_ids,
+                       source_message_ids=source_message_ids, event_ids=event_ids, metric_ids=metric_ids)
+        pins = (run.run_request or {}).get("evidence_snapshots") or {}
+        used_revoked_snapshot = any(isinstance(pin, dict) and pin.get("snapshot_id") in revoked_snapshot_ids
+                                    for pin in pins.values()) if isinstance(pins, dict) else False
+        result_has_lineage = used_revoked_snapshot or _payload_references_slack_lineage(inspect_payload, **lineage)
+        from startup_updates import receipt_rows
+        if not result_has_lineage:
+            scoped_receipts = run.source_extraction_receipts.exclude(provider__in=cancel_backup_rows.PROVIDERS)
+            if not receipt_rows.enabled(run):
+                scoped_receipts = scoped_receipts.filter(provider__in=("pulse_work_unit_v1", "pulse_curation_v1", "pulse_snapshot_queue_v1", "pulse_timeline_v1"))
+            # Raw receipts used to be inside result and participated in the same
+            # provenance check. Inspect them individually during source erasure.
+            for provider, source_id, payload in scoped_receipts.values_list("provider", "source_id", "output").iterator(chunk_size=1):
+                if provider == "pulse_timeline_v1" and isinstance(payload, dict):
+                    key = str(payload.get("id"))
+                    if ((source_id.endswith(":events") and key in event_id_values)
+                        or (source_id.endswith(":metrics") and key in metric_id_values)):
+                        result_has_lineage = True
+                        break
+                if _payload_references_slack_lineage(payload, **lineage):
+                    result_has_lineage = True
+                    break
+        changed_fields = ["result", "updated_at"]
         if result_has_lineage:
+            run.source_extraction_receipts.exclude(provider__in=cancel_backup_rows.PROVIDERS).delete()
             operational_meta = result_payload.get(VALLEY_META_KEY)
             run.result = (
                 {VALLEY_META_KEY: operational_meta}
                 if isinstance(operational_meta, dict)
                 else {}
             )
+            previous = (result_payload.get("_pulse_execution") or {}).get("token")
+            if previous is not None and run.workflow == STARTUP_UPDATE_WORKFLOW and run.status in (
+                    ContentFactoryRunStatus.RUNNING, ContentFactoryRunStatus.QUEUED):
+                # The existing non-Slack run can keep working from clean
+                # sources, but its old worker may still hold erased facts.
+                run.result["_pulse_execution"] = {"token": int(previous) + 1}
+                if used_revoked_snapshot:
+                    run.status = ContentFactoryRunStatus.BLOCKED
+                    run.resume_available = False
+                    run.error = "An input was disconnected. Start a new update using the remaining sources."
+                    changed_fields.extend(("status", "resume_available", "error"))
         if backups != original_backups or result_has_lineage:
             set_startup_update_run_cancel_backups(run, backups)
-            run.save(update_fields=("result", "updated_at"))
+            run.save(update_fields=changed_fields)
 
     # SET_NULL outputs have no run whose backup can be safely restored. Their
     # exact source provenance is enough to erase them directly.
@@ -5076,10 +5176,13 @@ def cancel_startup_update_run(
                 "cleanup": {"drafts_deleted": 0, "events_deleted": 0, "metrics_deleted": 0},
             }
 
+        from startup_updates import cancel_backup_rows
+        cancel_backup_rows.lock_writers(organization)
         backups = get_startup_update_run_cancel_backups(run)
+        cancel_backup_rows.restore(run, organization, backups)
         _restore_cancelled_run_drafts(organization=organization, backups=backups.get("drafts") or {})
-        _restore_cancelled_run_events(organization=organization, backups=backups.get("events") or {})
-        _restore_cancelled_run_metrics(organization=organization, backups=backups.get("metrics") or {})
+        _restore_cancelled_run_events(organization=organization, backups=backups.get("events") or {}, cancelled_run=run)
+        _restore_cancelled_run_metrics(organization=organization, backups=backups.get("metrics") or {}, cancelled_run=run)
 
         drafts_deleted, _ = MonthlyUpdateDraft.objects.filter(run=run).delete()
         events_deleted, _ = StartupEvent.objects.filter(run=run).delete()
@@ -5099,6 +5202,7 @@ def cancel_startup_update_run(
             "cancel_reason": "user_requested",
         }
         _set_run_meta(run, meta)
+        run.result.update(cancellation_reason="owner_cancelled", cancelled_by="owner")
 
         run.status = ContentFactoryRunStatus.CANCELLED
         run.error = "Cancelled by user."
@@ -5276,10 +5380,13 @@ def apply_profile_scoring(
     artifact.heuristic_reasons = reasons
     if artifact.classified_at is None:
         artifact.relevance_label = label
-    artifact.needs_thread_context = artifact.relevance_label in {
-        GmailRelevanceLabel.RELEVANT,
-        GmailRelevanceLabel.AMBIGUOUS,
-    }
+    if artifact.classified_at is None:
+        artifact.needs_thread_context = artifact.relevance_label in {
+            GmailRelevanceLabel.RELEVANT, GmailRelevanceLabel.UPDATE_WORTHY, GmailRelevanceLabel.AMBIGUOUS,
+        }
+    elif artifact.relevance_label == GmailRelevanceLabel.UPDATE_WORTHY:
+        # Old hydration workers could overwrite the classifier's decision.
+        artifact.needs_thread_context = True
 
     if persist:
         update_fields = [
@@ -5785,7 +5892,7 @@ def compact_linear_project_bundle(project: LinearProjectArtifact, *, activity_pe
     }
 
 
-def build_timeline_payload(*, organization: Organization, requested_months=None, run=None) -> dict:
+def build_timeline_payload(*, organization: Organization, requested_months=None, run=None, curation=False) -> dict:
     months = iter_recent_month_starts(6)
     event_queryset = organization.startup_events.order_by("month_bucket", "-investor_importance", "title")
     metric_queryset = organization.startup_metric_observations.order_by("period_month", "metric_key")
@@ -5803,14 +5910,34 @@ def build_timeline_payload(*, organization: Organization, requested_months=None,
         end = (parse_datetime(narrative["end"]) - timedelta(microseconds=1)).astimezone(zone).date()
         event_queryset = event_queryset.filter(run=run, event_date__gte=start, event_date__lte=end)
     grouped = {month.isoformat(): {"events": [], "metrics": []} for month in months}
-    for event in event_queryset:
-        bucket = str((run.run_request or {})["target_month"]) if narrative else event.month_bucket.isoformat()
-        grouped.setdefault(bucket, {"events": [], "metrics": []})
-        grouped[bucket]["events"].append(_serialize_event(event))
-    for metric in metric_queryset:
-        bucket = metric.period_month.isoformat()
-        grouped.setdefault(bucket, {"events": [], "metrics": []})
-        grouped[bucket]["metrics"].append(_serialize_metric(metric))
+    if curation:
+        # These are the worker's model-input fields. Keeping raw evidence IDs
+        # and provider reports in Django avoids shipping them just to discard them.
+        events = event_queryset.values("id", "canonical_key", "event_type", "title", "summary",
+            "event_date", "month_bucket", "sentiment", "investor_importance", "quantitative_facts",
+            "confidence", "status", "needs_review")
+        metrics = metric_queryset.values("id", "metric_key", "metric_name", "value_text", "value_number",
+            "unit", "observed_at", "period_month", "confidence", "summary", "source_provider")
+        for item in events.iterator(chunk_size=128):
+            item["month_bucket"] = item["month_bucket"].isoformat()
+            item["event_date"] = item["event_date"].isoformat() if item["event_date"] else None
+            item["quantitative_facts"] = item["quantitative_facts"] or []
+            bucket = str((run.run_request or {})["target_month"]) if narrative else item["month_bucket"]
+            grouped.setdefault(bucket, {"events": [], "metrics": []})["events"].append(item)
+        for item in metrics.iterator(chunk_size=128):
+            item["period_month"] = item["period_month"].isoformat()
+            item["observed_at"] = _serialize_datetime(item["observed_at"])
+            item["value_number"] = str(item["value_number"]) if item["value_number"] is not None else None
+            item["source_provider"] = item["source_provider"] or ""
+            item["summary"] = item["summary"] or ""
+            grouped.setdefault(item["period_month"], {"events": [], "metrics": []})["metrics"].append(item)
+    else:
+        for event in event_queryset.iterator(chunk_size=128):
+            bucket = str((run.run_request or {})["target_month"]) if narrative else event.month_bucket.isoformat()
+            grouped.setdefault(bucket, {"events": [], "metrics": []})["events"].append(_serialize_event(event))
+        for metric in metric_queryset.iterator(chunk_size=128):
+            bucket = metric.period_month.isoformat()
+            grouped.setdefault(bucket, {"events": [], "metrics": []})["metrics"].append(_serialize_metric(metric))
 
     return {
         "organization_id": organization.id,

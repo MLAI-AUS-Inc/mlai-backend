@@ -2308,9 +2308,11 @@ class VibeRaisingApiTests(TestCase):
                 format="json",
             )
 
-        self.assertEqual(response.status_code, 503)
-        self.assertEqual(response.data["error"], "valley_dispatch_failed")
-        self.assertTrue(response.data["retryable"])
+        # The run and update are saved, so a dispatch failure is a delayed
+        # start, not an error: the run self-heals on the next status poll.
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(response.data["code"], "pulse_start_delayed")
+        self.assertTrue(response.data["startDelayed"])
         run = ContentFactoryRun.objects.get(run_id=response.data["runId"])
         valley_meta = run.result["_valley_meta"]
         self.assertEqual(valley_meta["dispatch_status"], "failed")
@@ -2561,6 +2563,46 @@ class VibeRaisingApiTests(TestCase):
         self.assertEqual(running_response.data["runId"], run.run_id)
         self.assertEqual(running_response.data["status"], ContentFactoryRunStatus.RUNNING)
         self.assertEqual(running_response.data["currentStep"], "event_extraction")
+
+    def test_email_draft_status_surfaces_a_processing_limit_without_hiding_the_saved_draft(self):
+        from startup_updates.execution import PULSE_CHECKPOINT_SIZE_ERROR
+
+        self.client.force_authenticate(user=self.user)
+        _, company = self._create_founder_company()
+        draft = MonthlyUpdateDraft.objects.create(organization=company.organization, month=date(2026, 8, 1))
+        # "Try again" is offered only to the founder who started the run,
+        # because that is who the resume endpoint accepts.
+        binding = UserStartupBinding.objects.create(
+            user=self.user, organization=company.organization, role="founder", is_default_for_gmail=True,
+        )
+        run = ContentFactoryRun.objects.create(
+            workflow="startup_monthly_update", run_id="pulse-size-stop", domain=company.domain,
+            organization=company.organization, status=ContentFactoryRunStatus.BLOCKED,
+            current_step="groundedness_review", resume_available=True,
+            error="Your draft is saved. MLAI paused while recording its factual review progress.",
+            result={"failure": {"code": PULSE_CHECKPOINT_SIZE_ERROR, "step": "groundedness_review"}},
+            run_request={"update_id": draft.pk, "input_sources": [], "target_month": "2026-08-01",
+                "binding_id": binding.pk},
+        )
+        draft.run = run
+        draft.rendered_markdown = "A synthetic draft."
+        draft.save(update_fields=["run", "rendered_markdown"])
+        path = f"/api/v1/vibe-raising/email-draft/runs/{run.run_id}/status/"
+        response = self.client.get(path)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["state"], "failed")
+        self.assertEqual(response.data["status"], "failed")
+        self.assertEqual(response.data["terminalState"], "failed")
+        self.assertTrue(response.data["canRetry"])
+        self.assertEqual(response.data["error"], run.error)
+        self.assertIsNotNone(response.data["draft"])
+
+        run.result = {"failure": {"code": "OTHER_BLOCKED_REASON"}}
+        run.save(update_fields=["result"])
+        legacy = self.client.get(path)
+        self.assertEqual(legacy.data["state"], "running")
+        self.assertEqual(legacy.data["status"], "blocked")
+        self.assertFalse(legacy.data["canRetry"])
 
     def test_email_draft_status_ignores_open_run_for_other_connection(self):
         self.client.force_authenticate(user=self.user)
@@ -2885,6 +2927,16 @@ class VibeRaisingApiTests(TestCase):
         results_response = self.client.get(
             f"/api/v1/vibe-raising/email-draft/runs/{older_run.run_id}/draft-results/",
         )
+
+        progress_response = self.client.get(
+            f"/api/v1/vibe-raising/email-draft/runs/{older_run.run_id}/status/", {"view": "progress"},
+        )
+        self.assertEqual(progress_response.status_code, 200)
+        self.assertEqual(progress_response.data["state"], "completed")
+        self.assertEqual(progress_response.data["progress"], status_response.data["progress"])
+        self.assertIsNone(progress_response.data["draft"])
+        self.assertIsNone(progress_response.data["currentMonth"])
+        self.assertFalse(any("artifacts" in step for step in progress_response.data["stepStates"].values()))
 
         self.assertEqual(status_response.status_code, 200)
         self.assertEqual(status_response.data["state"], "completed")

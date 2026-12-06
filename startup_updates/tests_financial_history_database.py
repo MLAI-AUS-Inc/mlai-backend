@@ -197,6 +197,49 @@ class FinancialHistoryPublicationTests(TestCase):
         self.assertEqual(proof["snapshotHash"], payload["hash"])
         self.assertEqual(proof["charts"], payload["charts"])
 
+    def test_archived_evidence_remains_exact_for_legacy_clients_and_scoped_erasure(self):
+        from startup_updates.data_deletion import _delete_gmail_derived_outputs
+        from startup_updates.models import MonthlyEvidenceFragment
+        from startup_updates.monthly_snapshot_archive import MARKER, freeze
+        from startup_updates.revisions import worker_revision_payload
+
+        header = evidence_payload()
+        header["source_providers"] = ["gmail", "xero"]
+        sources = {"gmail:1": {"text": "Synthetic dated source. " * 8000}}
+        header["manual_sources"] = {"summary": "Founder notes", "documents": [{"id": 22, "text": "Private upload"}]}
+        expected = {**header, "source_evidence": sources}
+        expected["hash"] = content_hash(expected)
+        snapshot = freeze(self.organization, self.month, header, receipts=iter(sources.items()),
+            documents=iter(header["manual_sources"]["documents"]))
+        self.assertIn(MARKER, snapshot.payload)
+        self.assertGreater(MonthlyEvidenceFragment.objects.filter(snapshot=snapshot).count(), 1)
+        revision = self.save(snapshot=snapshot, selection={"enabled": True, "shareAmounts": False})
+        v1 = worker_revision_payload(revision)
+        full = worker_revision_payload(revision, version=2)
+        self.assertEqual(full["evidenceSnapshot"], expected)
+        self.assertEqual(v1["evidenceSnapshot"]["source_evidence"], sources)
+        proof = full["reviewContext"]["financialHistoryEvidence"]
+        self.assertEqual(proof["snapshotHash"], expected["hash"])
+        self.assertEqual(proof["charts"], expected["charts"])
+        self.draft.refresh_from_db()
+        owner = update_payload(self.draft)
+        self.assertEqual(owner["evidenceSnapshot"], expected)
+        self.assertEqual(owner["manualDocumentIds"], ["22"])
+        self.assertNotIn("evidenceSnapshot", update_payload(self.draft, community=True))
+
+        # Same-length corruption of one fragment must invalidate the retained chart proof.
+        fragment = MonthlyEvidenceFragment.objects.filter(snapshot=snapshot).order_by("ordinal", "offset").first()
+        data = bytes(fragment.data).replace(b"Synthetic", b"Different", 1)
+        self.assertNotEqual(data, bytes(fragment.data))
+        MonthlyEvidenceFragment.objects.filter(pk=fragment.pk).update(data=data)
+        from startup_updates.financial_history import history_review_evidence
+        self.assertIsNone(history_review_evidence(revision))
+
+        counts = _delete_gmail_derived_outputs(organization_ids=[self.organization.pk], gmail_runs=[], gmail_only=True)
+        self.assertEqual(counts["evidenceSnapshots"], 1)
+        self.assertFalse(MonthlyEvidenceFragment.objects.filter(snapshot_id=snapshot.pk).exists())
+        self.assertTrue(MonthlyEvidenceSnapshot.objects.filter(pk=self.snapshot.pk).exists())
+
     def test_legacy_posts_remain_without_history_until_reviewed_opt_in(self):
         first = self.save()
         self.publish(first)

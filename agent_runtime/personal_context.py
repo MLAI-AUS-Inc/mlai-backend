@@ -115,6 +115,13 @@ def submit(owner, installation_id, data, *, now=None):
         raise AgentPermissionDenied("personal_context_unavailable")
     installation = AgentInstallation.objects.get(pk=installation_id, owner=owner,
         app_id="openai-dot", community_id=data["community_id"], is_active=True, state="active")
+    from . import dot_matrix
+    try:
+        binding = dot_matrix.configured_binding(installation)
+    except dot_matrix.BridgeUnavailable:
+        raise AgentPermissionDenied("dot_connection_unavailable") from None
+    if binding and binding.channel == str(data["channel_id"]):
+        raise AgentPermissionDenied("use_native_dot_dm")
     grant_id = AgentGrant.objects.filter(installation=installation, revoked_at__isnull=True,
         expires_at__gt=now).order_by("-created_at").values_list("pk", flat=True).first()
     if grant_id is None:
@@ -124,8 +131,9 @@ def submit(owner, installation_id, data, *, now=None):
     if installation.owner.pk != owner.pk:
         raise AgentPermissionDenied("owner_changed")
     validate_grant_base(grant, now=now)
-    from .unified_authority import assert_unified_authority
-    assert_unified_authority(grant)
+    if binding is None:
+        from .unified_authority import assert_unified_authority
+        assert_unified_authority(grant)
     if installation.owner_device_id is None:
         raise AgentPermissionDenied("owner_device_changed")
     anchor = native_sources.current_device(owner, public_key=installation.owner_device.public_key)
@@ -161,11 +169,15 @@ def submit(owner, installation_id, data, *, now=None):
     invocation = AgentInvocation.objects.create(installation=installation, grant=grant, generation=grant.generation,
         resource=resource, source_event_id=data["event_id"], thread_id=metadata["root_event_id"],
         owner_public_key=caller.public_key, expires_at=expires)
-    from .events import ingest_event
-    ingest_event(source="native", source_event_id=str(invocation.pk), resource=grant.resources[0],
-        event_type="agent.mentioned", occurred_at=min(occurred, now), actor_kind="human",
-        payload={"installation_id": str(installation.pk), "invocation_id": str(invocation.pk),
-                 "source_event_id": invocation.source_event_id})
+    if binding is None:
+        from .events import ingest_event
+        ingest_event(source="native", source_event_id=str(invocation.pk), resource=grant.resources[0],
+            event_type="agent.mentioned", occurred_at=min(occurred, now), actor_kind="human",
+            payload={"installation_id": str(installation.pk), "invocation_id": str(invocation.pk),
+                     "source_event_id": invocation.source_event_id})
+    else:
+        from .dot_matrix_shared import QUEUED
+        runtime.audit(QUEUED, grant=grant, invocation_id=str(invocation.pk), binding=binding.fingerprint())
     runtime.audit("native.personal_context.admitted", grant=grant, invocation_id=str(invocation.pk),
         source_event_id=invocation.source_event_id)
     return invocation

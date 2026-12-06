@@ -157,11 +157,14 @@ class MonthlyOwnerReadTests(SimpleTestCase):
         view = views.UpdatesView()
         view.company = Obj(organization=Obj(pk=7))
         with patch.object(views.MonthlyUpdateDraft, "objects") as drafts:
-            base = drafts.filter.return_value.select_related.return_value
+            # Placeholders with nothing ever saved are left out first.
+            base = drafts.filter.return_value.exclude.return_value.select_related.return_value
             ordered = base.filter.return_value.order_by.return_value
             ordered.__getitem__.return_value = []
             response = view.get(request)
             drafts.filter.assert_called_once_with(organization=view.company.organization)
+            drafts.filter.return_value.exclude.assert_called_once_with(
+                current_revision__isnull=True, published_revision__isnull=True)
             base.filter.assert_called_once_with(month=date(2026, 9, 1))
             ordered.__getitem__.assert_called_once_with(slice(50, 101))
         self.assertEqual(response.data, {"updates": [], "nextOffset": None})
@@ -175,7 +178,7 @@ class MonthlyOwnerReadTests(SimpleTestCase):
             views.MonthlyUpdateDraft, "objects"
         ) as drafts, patch.object(views, "update_payload", side_effect=lambda row, **kwargs: {"id": row.pk}):
             siblings = drafts.filter.return_value.select_related.return_value
-            siblings.exclude.return_value.order_by.return_value = [newer]
+            siblings.exclude.return_value.exclude.return_value.order_by.return_value = [newer]
             response = view.get(Obj(query_params={}, user=Obj(pk=1)), update_id=12)
         self.assertEqual(response.data["update"]["id"], 12)
         self.assertEqual(response.data["previousUpdates"], [{"id": 19}])

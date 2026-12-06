@@ -97,6 +97,10 @@ points at another caller.
   heartbeats, and performs a durable transition before enqueueing a failed run.
   Automatic dead-letter recovery is capped at five attempts. Cancellation and
   changed draft revisions cannot be overwritten by recovery.
+- A fresh claim of a stopped run gives the failed source step a new bounded
+  retry allowance while retaining completed evidence and the recovery history.
+  A structured model output failure is reported as `LLM_INVALID_STRUCTURED_OUTPUT`.
+  The founder journey alert reports the failed step and its attempt count.
 - Generation checkpoints paid synthesis units and adaptively splits oversized
   context without dropping evidence. Shared production Redis leases bound
   concurrent calls per model (`SHARED_LLM_CONCURRENCY`, default 8). Capacity waits
@@ -106,6 +110,138 @@ points at another caller.
   replay the saved revision. Remaining review problems produce a saved draft
   requiring founder review, not a false ready result. Publication still requires
   the founder's explicit exact-revision approval.
+
+## Recover a saved draft with a compact receipt
+
+The worker execution claim advertises `draft_receipt_version: 3`,
+`progress_protocol: 1` and the configured `max_checkpoint_bytes`. For workers
+that negotiate v3, a draft-results POST with `X-Pulse-Receipt-Version: 3`
+returns only revision and snapshot references. After a lost save response or a
+worker restart, a fenced GET on that same resource with `receipt_version=3`
+resolves the references from the original save transaction. A dated founder
+edit, a cancelled run or stale execution token prevents recovery against
+the newer draft.
+
+The worker sends `{"transition":"draft_saved","revision_ids":[...]}` to
+`PATCH /api/content-factory/runs/<run_id>/`. The 64 KiB route checks the
+current worker token and exact committed revision IDs under lock. It marks
+generation complete and sets factual review as the next durable step. The
+stale-run sweeper can pick up that step if the worker loses the transition
+acknowledgment or its queue delivery.
+
+Factual review fetches one exact saved revision by adding `revision_id` to
+the draft-results GET. The response uses the v2 review shape with the original
+evidence and proof. Legacy progress and collection retain their current
+transport. If a legacy checkpoint exceeds the limit, the worker can send
+`{"transition":"checkpoint_rejected"}` to the small route, which records
+`PULSE_CHECKPOINT_TOO_LARGE` without sending the rejected snapshot.
+
+Workers with the negotiated `stage_progress_protocol: 1` can send numeric
+progress observations on the same route. The observation contains the current
+step, a sequence within the execution, completed and total counts, and a unit.
+It updates one step row, leaving the run snapshot and execution lease alone.
+Stale sequences cannot rewind the counter. Older snapshot clients still use the
+full run protocol. The Pulse run-status response exposes the current observation
+when one has been recorded for this execution.
+
+### Monthly source capture and document generation
+
+New monthly runs use run-scoped extraction receipts for Gmail, Notion, bank feed,
+Humanitix and Luma. Capture merges completed receipts with older inline evidence in
+canonical key order. The Django capture worker writes the original receipts, events and
+selected manual documents to 24 KiB fragments in the same transaction as the snapshot.
+A saved revision keeps its evidence after deleting its generating run. Erasing the
+snapshot deletes the linked fragments. Older snapshots remain readable inline.
+The checksum covers the original logical JSON, including the full document text.
+
+For new Gmail runs, hydration reads a thread's message IDs and timestamps, then
+fetches one message body per worker turn. Small conversations retain their shared
+context. Larger conversations use overlapping text pieces and separate attachment
+receipts, all tied to the original thread and message IDs. When a classifier
+excerpt ends before the message does, an apparent discard still goes through
+full extraction. A missing provider message records partial coverage. The
+existing 10 MiB per-attachment parser limit is reported on the attachment.
+
+A worker negotiating `generation_documents_protocol` uses the `generation-v2`
+snapshot projection. It reads original documents in pages, verifies each document's
+content hash, and sends overlapping text slices for quote extraction. Events and
+verified quotes feed draft synthesis in batches. Material developments from each
+batch are combined into the monthly memo before independent factual review. The legacy
+generation projection reconstructs its original document list. Client progress
+reads use a separate projection that excludes source bodies.
+
+When both sides negotiate `snapshot_queue_protocol`, capture returns HTTP 202
+while `run_pulse_snapshot_worker` prepares the snapshot. Valley waits between
+polls and starts model work after the frozen snapshot is available. PostgreSQL
+serializes duplicate capture workers. Cancellation, erasure and changes to
+the selected inputs or draft revision are checked before the snapshot is pinned.
+
+Optional Stripe and Xero reconciliation suggestions use the complete frozen
+timeline and accounting catalog when they fit in a single bounded request.
+If they exceed that budget, the run records the deferral and continues to
+drafting. The standalone reconciliation workflow remains available. This
+budget applies only to the accounting suggestions.
+
+### Compact worker run reads
+
+Valley workers use the existing service key to request
+`GET /api/content-factory/runs/<run_id>/?view=pulse-worker-v1`.
+For Pulse runs, PostgreSQL omits the four top-level result keys
+`source_evidence`, `update_candidates`, `_cancel_backups`, and legacy result
+`startup_memory` before transferring the row to Django. The response preserves
+the full run request, including legacy `run_request.startup_memory`, and the
+control, attempt, step and recovery fields. The server still stores the full
+result. Other workflows and callers using the default view receive the full
+representation.
+
+### Paged factual review
+
+Workers negotiating `review_evidence_pages_protocol: 1` request
+`evidence_transport=pages_v1` alongside the existing committed-revision
+receipt. For monthly snapshots with the standard sections the response
+contains the saved memo, rendered markdown, original chart proof, revision
+and snapshot hashes, and `evidencePagesVersion: 1`. Read the frozen snapshot
+from `/api/v1/integrations/startup-updates/runs/{run_id}/evidence-pages`.
+Each page carries at most 24 KiB of UTF-8 bytes before base64 encoding.
+Requests carry the execution token, revision ID and revision hash. A cursor
+also binds the section and pinned snapshot identity.
+
+Choose one section per stream: `events`, `metrics`, `source_evidence`,
+`manual_documents`, or `metadata`. Carry the returned `nextCursor` unchanged
+until it is null. Each page carries up to 16 entries. Decode each base64
+fragment, join the bytes for its ordinal at the supplied offsets, then decode
+UTF-8 and parse the JSON pair `[key, value]`. Arrays use their original
+zero-based indices. Object keys follow deterministic order. Manual documents
+come from `manual_sources.documents`, with remaining manual-source fields in
+`metadata`.
+
+The worker verifies the canonical hash from temporary files before evaluating
+claims. It replays all record paths for each claim group and stores validated
+shard findings under exact content keys. A later contradiction overrides
+earlier support. After a restart, the worker can rebuild a lost spool and
+reuse completed checks. A lost verdict acknowledgement can be replayed using
+the current saved revision and original chart proof. Legacy snapshots with
+a different JSON layout retain their existing receipt format.
+
+Review disk space grows with frozen evidence. Peak worker memory also depends
+on the largest decoded individual entry, the saved memo and historical chart
+proof. A paged correction uses contradictions traced to original source passages.
+Legacy workers continue to read a complete revision when required.
+The legacy inline JSONB reader projects pages in PostgreSQL. For archived
+sources the reader accesses only rows that overlap the requested byte range.
+
+### Durable work units
+
+An execution claim advertising `work_units_protocol: 1` supports GET and PUT
+at `/api/v1/integrations/startup-updates/runs/{run_id}/work-units/{key}`.
+Use the worker API key, the current `X-Pulse-Execution-Token`, and a 64-character
+lowercase hexadecimal key identifying the inputs and algorithm version.
+A GET returns `{"value": ...}` or HTTP 404. PUT accepts the same envelope
+up to the advertised `max_work_unit_bytes` (131,072 bytes including JSON
+encoding). The first successful value wins. Reclaimed workers can retrieve
+the same value with their new execution token. A change to source authority,
+run cancellation or data erasure prevents further access. Erasure deletes
+these receipts with the rest of the run's source data.
 
 ## Validation and reproduction
 
@@ -178,9 +314,13 @@ preview and an explicit verified port when reproducing native desktop journeys.
 
 ## Rollout requirements
 
-1. Deploy compatible Valley first: it handles both old and new receipt shapes.
-2. Deploy backend next, then the Chat clients. Old workers cannot bypass the
-   new backend's preflight and execution guards.
+1. Release Valley workers that understand both receipt shapes. Each new stage
+   uses the protocol advertised by the backend execution claim.
+2. Once the production migration has approval, apply
+   `startup_updates.0027_monthlyevidencefragment` and deploy the backend with
+   `pulse-snapshot-worker`. Confirm that the worker consumes a queued capture
+   before rolling out the Chat clients. Run the following checks in the
+   approved environment.
 3. In an approved environment, test real provider permissions, refresh-token
    expiry, rate limits, revoked connections, empty periods, large catalogs,
    worker restart, queue failure and two simultaneous users/startups.
@@ -238,3 +378,22 @@ subsets. All 11,612 current canonical CI selectors collect; model checks find no
 drift. Hosted validation and production acceptance remain required before
 declaring the release complete. Preserve the CRM release's adoption/deployment
 order and require a fresh production migration plan before promotion.
+
+## Scheduled maintenance
+
+Valley reads heartbeat metadata and pages the service-key authenticated
+`open-runs?view=dead_letters` by stable ID. Each recovery page returns at most
+50 run IDs. For each candidate, `POST runs/{run_id}/dead-letter-recovery`
+takes a positive `max_replays` and returns `enqueue` and `step_key`. Active retries
+include a `delivery_token` which Valley posts to the same endpoint after
+the broker accepts the job. Only that acknowledgement spends a replay. A lost
+delivery becomes eligible again after its 30-minute reservation. The backend
+checks the current deadline under a row lock. Stopped runs pass through the
+existing membership, revision and execution guards. A retry of a decision
+cannot replay the same letter until its next deadline. Stale queued runs
+remain visible to heartbeat recovery if delivery to the broker fails.
+
+Monthly dispatch checks `drafts?domain=...&dispatch_month=YYYY-MM-01`. The
+response contains the domain and two existence flags, `has_draft` and
+`has_open_run`. Existing clients can still request full draft and run lists.
+Deploy the backend projections before switching Valley's scheduled job.

@@ -18,7 +18,8 @@ from community_chat.volunteer.profile_progression import badge_catalogue as reex
 
 
 def entry(**fields):
-    row = dict(id="test.badge", name="Test badge", track="Engineering", criterion="Does a test thing")
+    row = dict(id="test.badge", name="Test badge", track="Engineering", criterion="Does a test thing",
+               reveal_band="bronze")
     row.update(fields)
     return row
 

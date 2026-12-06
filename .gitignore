@@ -87,10 +87,13 @@ cookies.txt
 !/docs/mlai-arcade.md
 !/docs/member-platform-authority.md
 !/docs/system-email.md
+!/docs/roo-points-admin-management.md
 !/docs/roo-event-discounts.md
 !/docs/roo-event-discount-migration-proposal.md
 /output/event-discount-verification/
 !/docs/mlai-community-agent.md
+!/docs/native-dot-link.md
+!/docs/muse-grok-direct-pilots.md
 !/docs/startup-monthly-groups.md
 !/docs/pulse-generation-reliability.md
 !/docs/backend-api-web-handoff.md
@@ -296,3 +299,6 @@ medhack_backend/hospital/Eval_Labels.csv
 .roo-points-worker.env
 
 .managed-channel-worker.env
+
+# Maintained participant API and runtime configuration contract.
+!docs/kindness-participant-credits.md

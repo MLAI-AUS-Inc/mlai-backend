@@ -196,6 +196,100 @@ class StartupTeamInviteDelivery(models.Model):
             models.Index(fields=["actor", "created_at"], name="startup_invite_actor_recent"),
         ]
 
+class StartupUpdateViewer(models.Model):
+    """Read-only access to one startup's Private Pulse updates. Never workspace access.
+
+    A row is a person (an MLAI account), an email address (no account needed),
+    or a live group ("mentors" or "level"). Teammates are never stored here.
+    """
+
+    class Kind(models.TextChoices):
+        PERSON = "person"
+        EMAIL = "email"
+        GROUP = "group"
+
+    GROUP_MENTORS = "mentors"
+    GROUP_LEVEL = "level"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    organization = models.ForeignKey(
+        "organizations.Organization", on_delete=models.CASCADE, related_name="update_viewers",
+    )
+    kind = models.CharField(max_length=8, choices=Kind.choices)
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.CASCADE, related_name="+",
+    )
+    email = models.EmailField(blank=True, default="")
+    group = models.CharField(max_length=16, blank=True, default="")
+    source = models.CharField(max_length=16, blank=True, default="")
+    note = models.CharField(max_length=200, blank=True, default="")
+    # Bumping the generation ends every link issued before it.
+    token_generation = models.PositiveIntegerField(default=1)
+    emails_muted_at = models.DateTimeField(null=True, blank=True)
+    invited_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+",
+    )
+    invited_at = models.DateTimeField(auto_now_add=True)
+    first_opened_at = models.DateTimeField(null=True, blank=True)
+    last_opened_at = models.DateTimeField(null=True, blank=True)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["organization", "user"],
+                condition=models.Q(kind="person", revoked_at__isnull=True),
+                name="uniq_live_update_viewer_person",
+            ),
+            models.UniqueConstraint(
+                fields=["organization", "email"],
+                condition=models.Q(kind="email", revoked_at__isnull=True),
+                name="uniq_live_update_viewer_email",
+            ),
+            models.UniqueConstraint(
+                fields=["organization", "group"],
+                condition=models.Q(kind="group", revoked_at__isnull=True),
+                name="uniq_live_update_viewer_group",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["user", "revoked_at"], name="update_viewer_by_user"),
+            models.Index(fields=["email", "revoked_at"], name="update_viewer_by_email"),
+        ]
+
+
+class PulseShareSuppression(models.Model):
+    """Addresses that asked never to get startup-update emails. A hash only."""
+
+    email_sha256 = models.CharField(max_length=64, unique=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class PulseShareDelivery(models.Model):
+    """Durable, leased send of one share email, with a stable idempotency key."""
+
+    class State(models.TextChoices):
+        QUEUED = "queued"
+        SENDING = "sending"
+        SENT = "sent"
+        FAILED = "failed"
+        CANCELLED = "cancelled"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    viewer = models.ForeignKey(StartupUpdateViewer, on_delete=models.CASCADE, related_name="deliveries")
+    # 0 for the invite itself; otherwise the shared update's id.
+    update_id = models.PositiveBigIntegerField(default=0)
+    key = models.CharField(max_length=120, unique=True)
+    state = models.CharField(max_length=12, choices=State.choices, default=State.QUEUED)
+    created_at = models.DateTimeField()
+    available_at = models.DateTimeField()
+    leased_at = models.DateTimeField(null=True, blank=True)
+    attempts = models.PositiveSmallIntegerField(default=0)
+
+    class Meta:
+        indexes = [models.Index(fields=["state", "available_at"], name="pulse_share_delivery_due")]
+
+
 # Register the staff portfolio records with this app's model registry.
 from .portfolio_models import (  # noqa: E402,F401
     PortfolioAssignment,

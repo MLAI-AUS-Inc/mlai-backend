@@ -112,6 +112,27 @@ class AlertReasonTests(SimpleTestCase):
             self.assertNotIn(" - ", label)
 
 
+class MonthlyCancellationTests(SimpleTestCase):
+    def test_monthly_owner_evidence_is_recognised_by_both_sweeps(self):
+        from .staff_alert_rules import _run_reasons
+        now = datetime.now(dt_timezone.utc)
+        audit = {"cancel_reason": "user_requested", "cancelled_by_user_id": 17, "cancelled_at": now.isoformat()}
+        cases = [
+            ("startup_monthly_update", "Cancelled by user.", {"_valley_meta": {"cancellation": audit}}, True),
+            ("startup_monthly_update", "Cancelled by user.", {"cancellation_reason": "owner_cancelled"}, True),
+            ("startup_monthly_update", "Cancelled by user.", {"_valley_meta": {"cancellation": {**audit, "cancelled_by_user_id": None}}}, False),
+            ("startup_monthly_update", "Slack source disconnected.", {"_valley_meta": {"cancellation": audit}}, False),
+            ("startup_monthly_update", "Interrupted.", {"cancellation_reason": "unspecified"}, False),
+            ("article_generation", "Cancelled by user.", {"_valley_meta": {"cancellation": audit}}, False),
+        ]
+        for workflow, error, result, deliberate in cases:
+            with self.subTest(workflow=workflow, error=error, result=result):
+                run = ContentFactoryRun(organization_id=1, workflow=workflow, status="cancelled", error=error,
+                                        result=result, created_at=now)
+                self.assertEqual("run_terminal" in alerts.run_alert_reasons(run, now=now), not deliberate)
+                self.assertEqual("codeless_terminal" in _run_reasons(run, now), not deliberate)
+
+
 class AckDueAtTests(SimpleTestCase):
     """IF-P2-19: one business day after queueing, Monday to Friday, Australia/Melbourne."""
 

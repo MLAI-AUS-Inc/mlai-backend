@@ -336,6 +336,7 @@ def reserve_workflow_operation(connection, *, workflow, payload, pin_setup_sourc
                     nested_review = scope_for(connection)
                     if nested_review:
                         op.payload["nested_model_led_review"] = nested_review
+                        op.payload["source_scan_run_id"] = payload.get("source_scan_run_id") or ""
         payload.update(operation_id=str(op.pk), operation_attempt=op.payload.get("attempt", 1), deletion_epoch=deletion_epoch(connection))
         if enroll_setup_delivery(op, payload, connection, workflow, new_run=created) or (created and source_sha):
             fields.insert(0, "payload")
@@ -493,7 +494,11 @@ def operation_summary(op):
         receipt.pop("setup_authorization_incident_v1")
     if op.action == "prepare":
         from .website_goal_audit import public_receipt
+        from .website_verifier_recovery import RECEIPT
+        receipt.pop(RECEIPT, None)
         receipt = public_receipt(op, receipt)
+    if op.action == "workflow" and "verification_failure" in (receipt or {}):
+        receipt = {key: value for key, value in receipt.items() if key != "verification_failure"}
     next_attempt = getattr(op, "next_attempt_at", None)
     if op.action == "prepare" and state not in {"pending", "running"}:
         next_attempt = None

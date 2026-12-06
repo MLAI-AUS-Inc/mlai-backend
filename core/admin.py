@@ -5,6 +5,7 @@ from community_chat.admin_authority import MemberAudienceAuthorityAdminMixin
 from .models import (
     AccountBan,
     GlobalSettings,
+    Hackathon,
     PasswordResetChallenge,
     PasswordResetEmailDelivery,
     User,
@@ -106,6 +107,18 @@ class GlobalSettingsAdmin(admin.ModelAdmin):
 admin.site.register(User, UserAdmin)
 
 
+@admin.register(Hackathon)
+class HackathonAdmin(admin.ModelAdmin):
+    """Hackathon events. The slug is the URL key the frontends use
+    (e.g. `kindness` for /api/v1/hackathons/kindness/app/...)."""
+
+    list_display = ("name", "slug", "start_date", "end_date", "submission_deadline", "pitch_schedule_published")
+    search_fields = ("name", "slug")
+    prepopulated_fields = {"slug": ("name",)}
+    readonly_fields = ("created_at", "updated_at")
+    ordering = ("-start_date",)
+
+
 @admin.register(PasswordResetChallenge)
 class PasswordResetChallengeAdmin(admin.ModelAdmin):
     list_display = ('id', 'user_id', 'expires_at', 'consumed_at', 'created_at')
@@ -116,7 +129,8 @@ class PasswordResetChallengeAdmin(admin.ModelAdmin):
 class PasswordResetEmailDeliveryAdmin(admin.ModelAdmin):
     list_display = ('id', 'challenge_id', 'status', 'attempts', 'available_at', 'sent_at')
     list_filter = ('status',)
-    search_fields = ('challenge__user__email', 'challenge_id')
+    # challenge is a one-to-one key: search its UUID text, not the relation.
+    search_fields = ('challenge__user__email', 'challenge__id')
     readonly_fields = tuple(field.name for field in PasswordResetEmailDelivery._meta.fields)
 
 

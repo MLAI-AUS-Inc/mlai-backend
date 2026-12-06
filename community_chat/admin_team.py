@@ -512,17 +512,28 @@ def grant(actor, account_id: str, role: str, team=None, *, teams=_UNSET, primary
         return _one(row, user, actor)
 
 
-def _locked_row(row_id) -> PointsAdmin:
+def _locked_row(row_id, *, active=True, allow_superuser=False) -> PointsAdmin:
     try:
         row_id = int(row_id)
     except (TypeError, ValueError):
         raise TeamError("not_found", 404) from None
-    row = PointsAdmin.objects.select_for_update(of=("self",)).select_related("user").filter(pk=row_id, is_active=True).first()
+    row = PointsAdmin.objects.select_for_update(of=("self",)).select_related("user").filter(pk=row_id, is_active=active).first()
     if row is None:
         raise TeamError("not_found", 404)
-    if row.user is not None and row.user.is_active and row.user.is_superuser:
+    if not allow_superuser and row.user is not None and row.user.is_active and row.user.is_superuser:
         raise TeamError("superuser_managed", 409)
     return row
+
+
+def _django_admin_bypass(actor, *, from_django_admin: bool) -> bool:
+    """Whether a Django admin superuser may act on superuser rows and on their own row.
+
+    MLAI Chat leaves superusers to Django, so Django's admin may change their
+    Roo rows. A superuser keeps full access without a row, so ending their own
+    row can't lock them out.
+    """
+
+    return from_django_admin and bool(getattr(actor, "is_superuser", False))
 
 
 def update(actor, row_id, *, role=_UNSET, team=_UNSET, teams=_UNSET, primary_team=_UNSET) -> dict:
@@ -565,19 +576,23 @@ def update(actor, row_id, *, role=_UNSET, team=_UNSET, teams=_UNSET, primary_tea
         return _one(row, row.user, actor)
 
 
-def remove(actor, row_id) -> None:
+def remove(actor, row_id, *, from_django_admin: bool = False) -> None:
     """Take someone off the team: deactivate their row, keep its history.
 
     Their team memberships end too (and the primary team is cleared), so a
     later grant starts from no teams unless it names them. A Community
     membership carries member-location access and the daily report, so it
     must never come back by itself.
+
+    ``from_django_admin`` is Django's admin (``roo.PointsAdmin``), which removes
+    rows this way instead of deleting them: memberships are protected history.
     """
 
     _require_manager(actor)
+    bypass = _django_admin_bypass(actor, from_django_admin=from_django_admin)
     with transaction.atomic():
-        row = _locked_row(row_id)
-        if actor is not None and row.user_id == actor.pk:
+        row = _locked_row(row_id, allow_superuser=bypass)
+        if not bypass and actor is not None and row.user_id == actor.pk:
             raise TeamError("self_change", 409)
         if _would_strand_admins(row):
             raise TeamError("last_admin", 409)
@@ -587,6 +602,29 @@ def remove(actor, row_id) -> None:
         row.is_active = False
         row.save(update_fields=["is_active", "portfolio"])
         _audit(actor, row, "remove", before, _snapshot(row), changes)
+
+
+def reactivate(actor, row_id, *, from_django_admin: bool = False) -> None:
+    """Turn a removed row back on with its old role and no teams (Django admin only).
+
+    MLAI Chat re-grants through ``grant``; Django's admin also covers the
+    Roo-only roles (``portfolio_lead``, ``partner``) that MLAI Chat can't grant.
+    Teams are not restored: add them in MLAI Chat's Users and teams.
+    """
+
+    _require_manager(actor)
+    bypass = _django_admin_bypass(actor, from_django_admin=from_django_admin)
+    with transaction.atomic():
+        row = _locked_row(row_id, active=False, allow_superuser=bypass)
+        if not bypass and actor is not None and row.user_id == actor.pk:
+            raise TeamError("self_change", 409)
+        if row.user_id and PointsAdmin.objects.filter(is_active=True, user_id=row.user_id).exclude(pk=row.pk).exists():
+            raise TeamError("already_active", 409)
+        before = _snapshot(row)
+        row.is_active = True
+        row.added_by_slack_id = _actor_slack_id(actor)
+        row.save(update_fields=["is_active", "added_by_slack_id"])
+        _audit(actor, row, "grant", before, _snapshot(row), ["grant", "reactivate"])
 
 
 def set_digest(actor, account_id, notification, subscribed) -> dict:

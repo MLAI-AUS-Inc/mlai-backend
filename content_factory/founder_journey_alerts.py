@@ -148,6 +148,7 @@ OWNER_PRINCIPAL_KIND_PATH = ("run_owner_v1", "identity", "principal", "kind")
 # B5: one alert per (org, workflow, original code) for these reasons, so nine
 # failed runs with one cause are one alert, not nine.
 INCIDENT_SLOT_REASONS = frozenset({"run_terminal", "self_heal_capped"})
+RUN_INCIDENT_DELIVERY_REASONS = frozenset({"run_terminal", "codeless_terminal", "our_team_item"})
 # Self-heal's own stop codes (B2); an older engine wrote them over error_code.
 SELF_HEAL_STOP_CODES = frozenset({"SELF_HEAL_DEADLINE_REACHED", "SELF_HEAL_ATTEMPTS_EXHAUSTED"})
 # Daily research automations stamp this request-id prefix. Their topic batches
@@ -177,7 +178,7 @@ class FounderJourneyAlertConfigError(ValueError):
 
 
 def founder_journey_alert_id(*, organization_id, alert_reason, run_id=None, company_id=None, claimant_user_id=None, slot=None) -> str:
-    """Return the stable alert id for one (org, slot, reason); it is also the Slack client_msg_id."""
+    """Return the stable per-reason receipt ID and the default Slack delivery key."""
     if slot is not None:
         if (alert_reason not in P2_ALERT_REASONS | INCIDENT_SLOT_REASONS or not isinstance(slot, str)
                 or not SAFE_TOKEN.fullmatch(slot)):
@@ -215,8 +216,8 @@ def queue_founder_journey_alert(*, organization, alert_reason: str, company_id=N
         raise ValueError(f"Unknown founder-journey alert_reason: {alert_reason!r}")
     if organization is None or getattr(organization, "pk", None) is None:
         raise ValueError("A founder-journey alert needs a saved organization.")
-    if slot is None and run is not None and alert_reason in INCIDENT_SLOT_REASONS:
-        slot = run_incident_slot(run)
+    if slot is None and run is not None:
+        slot = _alert_slot_for_run(run, alert_reason)
     safe_details = _safe_details(details)
     alert_id = founder_journey_alert_id(
         organization_id=organization.pk, alert_reason=alert_reason,
@@ -226,6 +227,8 @@ def queue_founder_journey_alert(*, organization, alert_reason: str, company_id=N
     if run is not None and is_scheduler_run(run):
         logger.info("founder_journey_alert_background_suppressed alert_reason=%s org_id=%s run_pk=%s",
                     alert_reason, organization.pk, getattr(run, "pk", None))
+        return alert_id
+    if alert_reason in {"run_terminal", "codeless_terminal"} and is_monthly_owner_cancel(run):
         return alert_id
     from .founder_test_orgs import is_test_org
     if is_test_org(organization):
@@ -243,6 +246,8 @@ def queue_founder_journey_alert(*, organization, alert_reason: str, company_id=N
         "details": safe_details,
     }
     receipt["details"] = _p2_details(receipt, organization=organization, run=run, queued_at=queued_at)
+    if run is not None and alert_reason in RUN_INCIDENT_DELIVERY_REASONS and (generation := _incident_generation(run.result)):
+        receipt["incident_generation"] = generation
     if run is not None:
         mirrored = _receipts_in(ContentFactoryRun.objects.filter(pk=run.pk).values_list("result", flat=True).first())
         mirrored = mirrored.get(alert_reason)
@@ -278,14 +283,16 @@ def queue_founder_journey_alerts_batch(items, *, now=None) -> dict:
         if run is not None and is_scheduler_run(run):
             # Background work never reserves a founder-journey receipt (A2).
             continue
+        if reason in {"run_terminal", "codeless_terminal"} and is_monthly_owner_cancel(run):
+            continue
         if organization.pk in test_ids:
             # Nor does a marked test organisation (F1).
             continue
         details = _safe_details(item.get("details"))
         company = item.get("company_id")
         slot = item.get("slot")
-        if slot is None and run is not None and reason in INCIDENT_SLOT_REASONS:
-            slot = run_incident_slot(run)
+        if slot is None and run is not None:
+            slot = _alert_slot_for_run(run, reason)
         identifier = founder_journey_alert_id(organization_id=organization.pk, alert_reason=reason,
             run_id=getattr(run, "run_id", None), company_id=company,
             claimant_user_id=details.get("claimant_user_id"), slot=slot)
@@ -294,6 +301,8 @@ def queue_founder_journey_alerts_batch(items, *, now=None) -> dict:
             "run_id": str(run.run_id) if run is not None else None, "run_pk": run.pk if run is not None else None,
             "details": details}
         receipt["details"] = _p2_details(receipt, organization=organization, run=run, queued_at=queued_at)
+        if run is not None and reason in RUN_INCIDENT_DELIVERY_REASONS and (generation := _incident_generation(run.result)):
+            receipt["incident_generation"] = generation
         prepared.append((organization.pk, run, reason, identifier, receipt))
         if run is not None:
             sources[run.pk] = run
@@ -543,7 +552,9 @@ def run_alert_reasons(run, *, now) -> list[str]:
         reasons.append("startup_autofill_blocked" if run.workflow == "startup_autofill" else "run_blocked")
     waiting = status in YOUR_TURN_STATUSES or (status == "blocked" and bool(run_action_id(run.result)))
     if waiting and run.updated_at and not is_automation_research(run) and not is_superseded(run) and run.updated_at <= now - YOUR_TURN_AFTER:
-        reasons.append("your_turn_72h")
+        from .discovery_handoff import selection_started
+        if run.workflow != "auto_discovery" or not selection_started(run):
+            reasons.append("your_turn_72h")
     return reasons
 
 
@@ -660,9 +671,33 @@ def run_incident_slot(run):
 
 def run_alert_id(run, reason) -> str:
     """The alert id ``queue_founder_journey_alert`` gives this run and reason."""
-    slot = run_incident_slot(run) if reason in INCIDENT_SLOT_REASONS else None
+    slot = _alert_slot_for_run(run, reason)
     return founder_journey_alert_id(organization_id=run.organization_id, alert_reason=reason,
                                     run_id=None if slot else run.run_id, slot=slot)
+
+
+def _alert_slot_for_run(run, reason):
+    generation = _incident_generation(getattr(run, "result", None))
+    if generation and reason in RUN_INCIDENT_DELIVERY_REASONS:
+        digest = uuid5(NAMESPACE_URL, f"mlai:founder-run:{run.run_id}")
+        return f"run-{digest}:generation-{generation}"
+    return run_incident_slot(run) if reason in INCIDENT_SLOT_REASONS else None
+
+
+def is_monthly_owner_cancel(run) -> bool:
+    """Recognise the monthly service's authenticated cancellation, including older runs."""
+    if getattr(run, "workflow", None) != "startup_monthly_update" or run.status != "cancelled":
+        return False
+    result = run.result if isinstance(run.result, dict) else {}
+    if "cancellation_reason" in result:
+        return result["cancellation_reason"] == "owner_cancelled"
+    meta = result.get("_valley_meta")
+    audit = meta.get("cancellation") if isinstance(meta, dict) else None
+    if not isinstance(audit, dict) or audit.get("cancel_reason") != "user_requested":
+        return False
+    actor = audit.get("cancelled_by_user_id")
+    return (run.error == LEGACY_OWNER_CANCEL_MESSAGE and type(actor) is int and actor > 0
+            and isinstance(audit.get("cancelled_at"), str) and bool(audit["cancelled_at"]))
 
 
 def is_owner_cancel(run) -> bool:
@@ -674,6 +709,8 @@ def is_owner_cancel(run) -> bool:
     whose result says ``cancelled`` is treated as an owner cancel too: a system
     stop always interrupts a step that has not completed.
     """
+    if getattr(run, "workflow", None) == "startup_monthly_update":
+        return is_monthly_owner_cancel(run)
     if run.status != "cancelled":
         return False
     result = run.result if isinstance(run.result, dict) else {}
@@ -732,7 +769,7 @@ def _detect(*, now, since, limit) -> dict:
     base = ContentFactoryRun.objects.filter(founder_run_q(), created_at__gte=since, organization__isnull=False).exclude(
         organization_id__in=test_ids)
     steps = ContentFactoryRunStep.objects.filter(run=OuterRef("pk"))
-    legacy_owner_cancel = (Q(status="cancelled", error="") & ~Q(result__has_key="cancellation_reason") & (
+    legacy_owner_cancel = (~Q(workflow="startup_monthly_update") & Q(status="cancelled", error="") & ~Q(result__has_key="cancellation_reason") & (
         Q(Exists(steps.filter(message=LEGACY_OWNER_CANCEL_MESSAGE)))
         | (Q(result__cancelled=True) & Q(Exists(steps))
            & ~Q(Exists(steps.exclude(status=ContentFactoryStepStatus.COMPLETED))))))
@@ -760,8 +797,10 @@ def _detect(*, now, since, limit) -> dict:
                     organization_id=organization_id, alert_reason=reason, run_id=run_id)):
                 continue
             run = ContentFactoryRun.objects.select_related("organization").filter(pk=pk).first()
-            if run and reason == "your_turn_72h" and _ladder_tracks(run.organization, "article:" + run.run_id, now=now):
-                continue
+            if run and reason == "your_turn_72h":
+                prefix = "research:" if run.workflow == "auto_discovery" else "article:"
+                if _ladder_tracks(run.organization, prefix + run.run_id, now=now):
+                    continue
             if run and reason in run_alert_reasons(run, now=now) and reason not in _receipts_in(run.result):
                 shared = run_alert_id(run, reason) if reason in INCIDENT_SLOT_REASONS else None
                 if shared and seen(organization_id, shared):
@@ -988,6 +1027,60 @@ def _pending_targets(organization_ids=None, reasons=None) -> list:
     return sorted(targets, key=lambda item: (str(item[1].get("queued_at") or ""), item[0].organization_id, item[0].key))
 
 
+def _incident_generation(result) -> int:
+    result = result if isinstance(result, dict) else {}
+    value = result.get("resume_generation") or result.get("resumeGeneration") or 0
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _incident_delivery(receipt, container, context, channel, now):
+    """Decide whether to send, defer, merge, or thread under the org config lock."""
+    reason = receipt["alert_reason"]
+    if reason not in RUN_INCIDENT_DELIVERY_REASONS or not receipt.get("run_id"):
+        return "send", receipt["alert_id"], ""
+    if context["owner_cancel"] or (
+        reason in {"run_terminal", "codeless_terminal"} and context["run_status"]
+        and context["run_status"] not in TERMINAL_STATUSES | {"blocked"}
+    ) or (
+        context.get("incident_generation") is not None
+        and receipt.get("incident_generation", 0) != context["incident_generation"]
+    ) or (
+        reason == "our_team_item" and context.get("current_staff_rule") is False
+    ):
+        return "superseded", "", ""
+
+    generation = receipt.get("incident_generation", 0)
+    peers = [
+        peer for peer in _receipts_in(container).values()
+        if isinstance(peer, dict) and peer.get("alert_id") != receipt["alert_id"]
+        and peer.get("alert_reason") in RUN_INCIDENT_DELIVERY_REASONS
+        and peer.get("run_id") == receipt["run_id"] and peer.get("incident_generation", 0) == generation
+    ]
+    parents = sorted(
+        (peer for peer in peers if peer.get("state") == "sent" and peer.get("channel_id") == channel
+         and peer.get("message_id") and not peer.get("thread_ts")),
+        key=lambda peer: peer.get("sent_at") or "",
+    )
+    if parents:
+        parent = parents[0]
+        if reason == "our_team_item" and parent["alert_reason"] != reason:
+            return "send", receipt["alert_id"], parent["message_id"]
+        return "grouped", parent["alert_id"], ""
+    # Reuse the first reserved Slack key if a reply may have been lost. Old
+    # receipts used their own alert ID as the transport key.
+    attempted = [peer for peer in [receipt, *peers] if peer.get("attempts")]
+    primary = min(attempted, key=lambda peer: peer.get("queued_at") or "") if attempted else receipt
+    if primary["alert_id"] != receipt["alert_id"]:
+        if primary.get("state") == "pending":
+            return "defer", "", ""
+        if primary.get("state") == "failed":
+            return "grouped", primary["alert_id"], ""
+    return "send", primary.get("transport_id") or primary["alert_id"], ""
+
+
 def _deliver(*, now, limit, organization_ids=None, reasons=None) -> dict:
     channel = str(getattr(settings, "CONTENT_FACTORY_OPS_SLACK_CHANNEL_ID", "") or "").strip()
     configured = bool(SLACK_CHANNEL_PATTERN.fullmatch(channel))
@@ -1005,9 +1098,18 @@ def _deliver(*, now, limit, organization_ids=None, reasons=None) -> dict:
             if (row is None or receipt is None or receipt.get("state") != "pending"
                     or (lease := _timestamp(receipt.get("next_attempt_at"))) and lease > now):
                 continue
-            processed += 1
             context = _alert_context(row, receipt)
-            if not configured:
+            action, transport_id, thread_ts = _incident_delivery(receipt, container, context, channel, now)
+            if action == "defer":
+                continue
+            processed += 1
+            if action in {"grouped", "superseded"}:
+                receipt.update(state=action, resolved_at=now.isoformat())
+                if action == "grouped":
+                    receipt["grouped_into"] = transport_id
+                receipt.pop("next_attempt_at", None)
+                settled = receipt
+            elif not configured:
                 receipt.update(state="unconfigured")
                 outcome["unconfigured"] += 1
                 settled = receipt
@@ -1018,20 +1120,27 @@ def _deliver(*, now, limit, organization_ids=None, reasons=None) -> dict:
                 settled = receipt
             else:
                 attempts = int(receipt.get("attempts") or 0) + 1
-                receipt.update(attempts=attempts, next_attempt_at=(now + RETRY_AFTER).isoformat())
+                receipt.update(attempts=attempts, next_attempt_at=(now + RETRY_AFTER).isoformat(),
+                               transport_id=transport_id)
             target.write(row, container, receipt)
         if settled is not None:
-            _log_alert(logging.WARNING, settled, context, channel_configured=configured)
+            level = logging.INFO if settled["state"] in {"grouped", "superseded"} else logging.WARNING
+            _log_alert(level, settled, context, channel_configured=configured)
             _mirror_settled(settled)
             continue
         # Slack is called outside the row lock; the receipt above is the lease.
-        sent, message_id = _post(channel, alert_text(receipt, context), receipt["alert_id"])
+        if thread_ts:
+            sent, message_id = _post(channel, alert_text(receipt, context), transport_id, thread_ts=thread_ts)
+        else:
+            sent, message_id = _post(channel, alert_text(receipt, context), transport_id)
         with transaction.atomic():
             row, container, current = target.lock()
             if row is None or current is None or current.get("attempts") != attempts or current.get("state") != "pending":
                 continue
             if sent:
                 current.update(state="sent", sent_at=now.isoformat(), message_id=message_id, channel_id=channel)
+                if thread_ts:
+                    current["thread_ts"] = thread_ts
                 current.pop("next_attempt_at", None)
                 outcome["sent"] += 1
             else:
@@ -1059,11 +1168,12 @@ def _mirror_settled(receipt):
         _mirror_run_receipt(SimpleNamespace(pk=run_pk), reason, receipt)
 
 
-def _post(channel, text, alert_id):
+def _post(channel, text, alert_id, *, thread_ts=""):
     from integrations.services.slack import SlackService
     try:
+        thread = {"thread_ts": thread_ts} if thread_ts else {}
         response = SlackService.get_client().chat_postMessage(channel=channel, text=text, client_msg_id=alert_id,
-                                                              unfurl_links=False, unfurl_media=False)
+                                                              unfurl_links=False, unfurl_media=False, **thread)
         message_id = str(response.get("ts") or "")
         if not response.get("ok") or not message_id:
             raise ValueError("Ops alert delivery was not acknowledged.")
@@ -1081,22 +1191,39 @@ def _alert_context(row, receipt) -> dict:
     context = {
         "org_id": org_id, "domain": _safe(domain), "company_id": _safe(receipt.get("company_id")),
         "run_id": _safe(receipt.get("run_id")), "workflow": "", "run_status": "", "stop_code": "",
-        "lead_code": "", "step_attempts": None, "staff_link": "",
+        "lead_code": "", "failed_step": "", "step_attempts": None, "staff_link": "", "owner_cancel": False,
     }
     run = None
     if receipt.get("run_pk") is not None:
-        run = ContentFactoryRun.objects.filter(pk=receipt["run_pk"]).first()
+        run = ContentFactoryRun.objects.filter(pk=receipt["run_pk"], organization_id=org_id).first()
     elif receipt.get("run_id"):
-        run = ContentFactoryRun.objects.filter(run_id=receipt["run_id"]).first()
+        run = ContentFactoryRun.objects.filter(run_id=receipt["run_id"], organization_id=org_id).first()
     if run is not None:
+        from startup_updates.execution import PULSE_STRUCTURED_OUTPUT_ERROR
+
+        stop_code = alert_stop_code(run.result)
+        failed_step = ""
+        if run.workflow == "startup_monthly_update" and stop_code == PULSE_STRUCTURED_OUTPUT_ERROR:
+            step = run.current_step or ""
+            if SAFE_CODE.fullmatch(step):
+                failed_step = step
+        attempts = (run.steps.filter(step_key=failed_step).values_list("attempts", flat=True).first()
+                    if failed_step else run.steps.aggregate(value=Max("attempts"))["value"])
         context.update(run_id=_safe(run.run_id), workflow=_safe(run.workflow), run_status=_safe(run.status),
-                       stop_code=run_stop_code(run.result), lead_code=run_blocking_code(run),
-                       step_attempts=run.steps.aggregate(value=Max("attempts"))["value"],
+                       stop_code=stop_code, lead_code=run_blocking_code(run),
+                       failed_step=failed_step, step_attempts=attempts,
+                       owner_cancel=run.status == "cancelled" and (is_owner_cancel(run) or is_first_article_switch(run)),
+                       incident_generation=_incident_generation(run.result),
                        staff_link=_admin_link("admin:workflow_runs_contentfactoryrun_change", run.pk))
     elif context["company_id"]:
         context["staff_link"] = _admin_link("admin:founder_tools_viberaisingcompany_change", context["company_id"])
     elif context["org_id"]:
         context["staff_link"] = _admin_link("admin:organizations_organization_change", context["org_id"])
+    details = receipt.get("details")
+    if (receipt.get("alert_reason") == "our_team_item" and isinstance(details, dict)
+            and details.get("staff_rule") == "our_team_item"):
+        from .staff_alert_rules import _run_reasons
+        context["current_staff_rule"] = run is not None and "our_team_item" in _run_reasons(run, timezone.now())
     return context
 
 
@@ -1109,6 +1236,14 @@ def run_stop_code(result) -> str:
         if isinstance(value, str) and SAFE_CODE.fullmatch(value.strip()):
             return value.strip()
     return ""
+
+
+def alert_stop_code(result) -> str:
+    """Read the run stop code, with the staff quality blocker as a fallback."""
+    quality = result.get("article_preview_quality") if isinstance(result, dict) else None
+    fallback = quality.get("blocker_code") if isinstance(quality, dict) else None
+    fallback = fallback.strip() if isinstance(fallback, str) else ""
+    return run_stop_code(result) or (fallback if SAFE_CODE.fullmatch(fallback) else "")
 
 
 BLOCKING_STATUSES = frozenset({"blocked", "failed", "denied"})
@@ -1168,6 +1303,8 @@ def alert_text(receipt, context) -> str:
         from .founder_stuck_alerts import stuck_alert_text
         return stuck_alert_text(receipt, context)
     blocking = context.get("lead_code") or ""
+    if reason == "codeless_terminal" and context.get("stop_code") not in (None, "", "TERMINAL_CODE_MISSING"):
+        reason = "run_terminal"
     parts = [f"{blocking} blocks this run."] if blocking else []
     parts.append(f"Founder journey alert: {REASON_LABELS.get(reason, reason)} ({reason}).")
     parts.append(f"Org {context['org_id']}" + (f" ({context['domain']})." if context["domain"] else "."))
@@ -1176,11 +1313,24 @@ def alert_text(receipt, context) -> str:
     if context["run_id"]:
         parts.append(f"Run {context['run_id']}. Workflow {context['workflow'] or 'unknown'}. Status {context['run_status'] or 'unknown'}.")
         parts.append(f"Code {context['stop_code'] or 'none reported'}.")
+        if context.get("failed_step"):
+            parts.append(f"Failed step {context['failed_step']}.")
         if context["step_attempts"] is not None:
-            parts.append(f"Step attempts {context['step_attempts']}.")
+            if context.get("failed_step"):
+                parts.append(f"Step attempts {context['step_attempts']}.")
+            else:
+                parts.append(f"Most attempts on one workflow step: {context['step_attempts']}.")
+    if reason == "our_team_item":
+        parts.append("Staff action: open the run and review the recorded recovery action.")
     details = receipt.get("details") if isinstance(receipt.get("details"), dict) else {}
     # The P2 due time and transitions are for the staff console, not the Slack line.
     details = {key: value for key, value in details.items() if key not in ("ack_due_at", "last_transitions")}
+    if receipt.get("alert_reason") in RUN_INCIDENT_DELIVERY_REASONS:
+        details.pop("attempts", None)
+    if context.get("workflow") == "startup_monthly_update" and details.get("item") == "article":
+        details.pop("item")
+    if "self_heal_attempts" in details:
+        parts.append(f"Self-heal attempts: {_safe(details.pop('self_heal_attempts'))}.")
     if details:
         parts.append("Details " + ", ".join(f"{key}={_safe(value)}" for key, value in sorted(details.items())) + ".")
     parts.append(f"Alert delivery attempt {receipt.get('attempts') or 0} of {MAX_DELIVERY_ATTEMPTS}.")
@@ -1216,7 +1366,7 @@ def _admin_link(name, pk) -> str:
 
 
 def _safe(value) -> str:
-    text = str(value or "").strip()
+    text = "" if value is None else str(value).strip()
     return text if SAFE_TOKEN.fullmatch(text) else re.sub(r"[^A-Za-z0-9_.:\-]", "_", text)[:100]
 
 

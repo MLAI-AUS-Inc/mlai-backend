@@ -156,6 +156,105 @@ class AbandonedSetupUpdateTests(SimpleTestCase):
         self.addCleanup(item.stop)
         return item.start()
 
+    def test_accepted_failed_child_uses_scoped_recovery_and_returns_the_same_offer(self):
+        from . import website_unapplied_feedback as feedback
+
+        m = self.module
+        offer = {**self.candidate.public(), "kind": feedback.KIND}
+        self.run.result = {"component_feedback_latest_batch": {"revisionRunId": "failed-child"}}
+        self.mock(m, "_resolve_run", return_value=(SimpleNamespace(organization=self.site.organization), self.run, None))
+        self.mock(m.visual, "bound_site", return_value=(self.site, {}))
+        self.mock(m, "user_may_use_organization", return_value=True)
+        recover = self.mock(feedback, "recover", side_effect=[offer, None])
+        self.assertEqual(self.view.get(self.request, self.run.run_id).data, {"recovery": offer})
+        self.request.data = offer
+        self.assertEqual(self.view.post(self.request, self.run.run_id).data, {"recovery": None, "status": "cleared"})
+        self.assertEqual(recover.call_args.kwargs["submitted"], offer)
+
+    def test_active_shared_member_can_recover_terminal_feedback_in_the_bound_startup(self):
+        from . import website_unapplied_feedback as feedback
+
+        m = self.module
+        self.user.pk = self.site.authorized_by_id + 1
+        self.run.result = {"component_feedback_latest_batch": {"revisionRunId": "failed-child"}}
+        self.mock(m, "_resolve_run", return_value=(SimpleNamespace(organization=self.site.organization), self.run, None))
+        self.mock(m.visual, "bound_site", return_value=(self.site, {}))
+        workspace = object()
+        shared = self.mock(m.membership, "shared_workspace", return_value=workspace)
+        member = self.mock(m.membership, "has_membership", return_value=True)
+        offer = {**self.candidate.public(), "kind": feedback.KIND}
+        recover = self.mock(feedback, "recover", side_effect=[offer, None])
+        self.assertEqual(self.view.get(self.request, self.run.run_id).data["recovery"], offer)
+        self.request.data = offer
+        self.assertEqual(self.view.post(self.request, self.run.run_id).data["status"], "cleared")
+        shared.assert_called_with(self.site.organization)
+        member.assert_called_with(self.user, workspace)
+        for active, current_workspace, admitted in ((True, workspace, False), (False, workspace, True), (True, None, True)):
+            with self.subTest(active=active, workspace=current_workspace, admitted=admitted):
+                self.user.is_active, shared.return_value, member.return_value = active, current_workspace, admitted
+                self.assertEqual(self.view.get(self.request, self.run.run_id).status_code, 403)
+                self.assertEqual(self.view.post(self.request, self.run.run_id).status_code, 403)
+        self.assertEqual(recover.call_count, 2)
+
+    def test_batch_status_recognizes_only_an_exact_historically_misclassified_setup_child(self):
+        from django.db.models import Q
+        from . import article_review_feedback as feedback, vibe_marketing_views as views
+
+        batch = {"id": self.candidate.batch, "sourceRunId": self.run.run_id,
+                 "revisionRunId": self.candidate.identity()["child_run_id"], "status": "running"}
+        self.run.organization_id = self.site.organization.pk
+        self.run.github_repo = "fixture/site"
+        manager = self.mock(views.ContentFactoryRun, "objects")
+        manager.filter.return_value.exists.return_value = True
+        self.assertEqual(feedback.setup_batch_state(self.run, batch)["status"], "failed")
+        self.assertEqual(manager.filter.call_args.args, (Q(workflow="article_system_setup") | Q(
+            workflow="direct_generate", status="failed", current_step="apply_setup_review_feedback",
+            run_request__workflow="article_system_setup", result__workflow="article_system_setup",
+        ),))
+        query = manager.filter.call_args.kwargs
+        self.assertEqual(query["run_id"], batch["revisionRunId"])
+        self.assertEqual(query["run_request__source_run_id"], self.run.run_id)
+        self.assertEqual(query["run_request__feedback_batch_id"], batch["id"])
+        self.assertEqual(query["organization_id"], self.run.organization_id)
+        self.assertEqual(feedback.setup_batch_state(self.run, {**batch, "revisionRunId": "unrelated"})["status"], "running")
+        self.assertEqual(manager.filter.call_count, 1)
+
+    def test_terminal_recovery_keeps_comment_body_and_rolls_back_to_verified_review(self):
+        from contextlib import nullcontext
+        from . import website_unapplied_feedback as feedback
+
+        offer = {**self.candidate.public(), "kind": feedback.KIND}
+        identity = {**self.candidate.identity(), "kind": feedback.KIND}
+        proof = {**identity, "outcomes": [{"commentId": str(uuid4()), "status": "unaddressed", "summary": "Saved"}]}
+        outcome = proof["outcomes"][0]
+        latest = {"id": offer["batchId"], "revisionRunId": identity["child_run_id"], "status": "running"}
+        self.run.result = {"component_feedback_latest_batch": latest, "article_review_updates": {"old": {"status": "accepted"}}}
+        self.site.configuration_version = 2
+        operation = Mock(state="failed")
+        candidate = offer, identity, self.candidate.source, operation
+        self.mock(feedback, "_candidate", return_value=candidate)
+        self.mock(feedback, "verify_repository_head")
+        self.mock(feedback, "verify_review_ref")
+        remote_proof = self.mock(feedback, "_proof", return_value=proof)
+        self.mock(feedback, "contract_for", return_value={})
+        self.mock(feedback, "authority_guard", return_value=nullcontext(self.site))
+        self.mock(self.module, "require_feedback_reviewer")
+        manager = self.mock(feedback.ContentFactoryRun, "objects")
+        manager.select_for_update.return_value.get.return_value = self.run
+        comment = Mock(status="submitted", body="remove this component", context={"previous": "value"}, pk=outcome["commentId"])
+        self.mock(feedback, "_restorable_comments", return_value=([comment], {str(comment.pk): outcome}))
+        feedback.recover(self.run, self.site, self.user, submitted=offer)
+        self.assertEqual(remote_proof.call_args.kwargs["close"], proof)
+        self.assertEqual((comment.status, comment.batch_id, comment.body), ("draft", "", "remove this component"))
+        self.assertEqual(comment.context, {"previous": "value", "reviewOutcome": outcome})
+        saved = manager.filter.return_value.update.call_args.kwargs["result"]
+        self.assertEqual(saved["article_review_updates"], self.run.result["article_review_updates"])
+        self.assertEqual(saved["component_feedback_latest_batch"],
+                         {**latest, "revisionRunId": None, "status": "failed", "outcomes": [outcome]})
+        self.run.result = saved
+        feedback.recover(self.run, self.site, self.user, submitted=offer)
+        self.assertEqual(remote_proof.call_count, 2)
+
     def test_worker_proof_and_close_reject_moved_identity_or_unverifiable_claim(self):
         from . import vibe_marketing_views as views
         m = self.module

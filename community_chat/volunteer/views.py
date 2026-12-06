@@ -41,6 +41,7 @@ from .models import (
 )
 from .policy import microroo, roo
 from .point_history import contribution_rows, wallet_page
+from .profile_milestones import profile_milestones
 from .serializers import (
     AttendanceInput,
     BatchInput,
@@ -227,6 +228,16 @@ class PointHistoryView(VolunteerView):
                 results=rows[:limit],
                 next_offset=offset + limit if len(rows) > limit else None,
             ),
+            headers={"Cache-Control": "private, no-store"},
+        )
+
+
+class ProfileMilestonesView(VolunteerView):
+    """Read the signed-in member's newest milestones within the selected filter."""
+
+    def get(self, request):
+        return Response(
+            profile_milestones(request.user, request.query_params.get("filter", "all")),
             headers={"Cache-Control": "private, no-store"},
         )
 
@@ -857,7 +868,9 @@ class BadgesAcknowledgeView(MemberBadgeView):
         from .badges import member
 
         body = request.data if isinstance(request.data, dict) else {}
-        return Response(member.acknowledge(request.user, body.get("keys"), body.get("catch_up", False)))
+        return Response(member.acknowledge(
+            request.user, body.get("keys"), body.get("catch_up", False), body.get("face_down", False),
+        ))
 
 
 class BadgeVisibilityView(MemberBadgeView):
@@ -873,6 +886,25 @@ class BadgesNextView(MemberBadgeView):
         from .badges import member
 
         return Response(member.next_badges(request.user), headers={"Cache-Control": "private, no-store"})
+
+
+class BadgesBoardView(MemberBadgeView):
+    """The member's face-down cards and everything still to earn (404 ``badge_reveal_disabled`` while off)."""
+
+    def get(self, request):
+        from .badges import reveal
+
+        return Response(reveal.board(request.user), headers={"Cache-Control": "private, no-store"})
+
+
+class BadgesRevealView(MemberBadgeView):
+    """Flip face-down cards: ``{keys: [...]}`` or ``{all: true}``; pays the badge's Roo once."""
+
+    def post(self, request):
+        from .badges import reveal
+
+        body = request.data if isinstance(request.data, dict) else {}
+        return Response(reveal.reveal(request.user, body.get("keys"), body.get("all", False)))
 
 
 class BadgeNominationView(APIView):

@@ -227,6 +227,17 @@ def welcome_text(installation):
             "me up.")
 
 
+def owner_dm_channel(installation, grant, *, now=None):
+    """Open (or find) the owner's one-to-one DM with their Dot through the relay."""
+    native = type("Native", (), {"grant": grant})()
+    _, config, directive = _directive(native, "open_dm", now=now or timezone.now(), participants=[])
+    opened = native_sources._request(config, "/query", [{"native_agent": directive}])
+    try:
+        return str(uuid.UUID(str(opened.get("channel_id"))))
+    except ValueError as exc:
+        raise native_sources.SourceUnavailable() from exc
+
+
 def welcome(installation, grant):
     """Best effort: open the owner's DM with their new Dot and say hello, once."""
     if not (getattr(settings, "AGENT_RUNTIME_DOT_MEMBERS_ENABLED", False) and enabled()):
@@ -235,9 +246,7 @@ def welcome(installation, grant):
         return False
     native = type("Native", (), {"grant": grant})()
     now = timezone.now()
-    _, config, directive = _directive(native, "open_dm", now=now, participants=[])
-    opened = native_sources._request(config, "/query", [{"native_agent": directive}])
-    channel = str(uuid.UUID(str(opened.get("channel_id"))))
+    channel = owner_dm_channel(installation, grant, now=now)
     _, config, directive = _directive(native, "post", now=now, channel_id=channel)
     event = post_event(installation, directive, welcome_text(installation), created_at=int(now.timestamp()))
     result = native_sources._request(config, "/events", event)

@@ -9,9 +9,13 @@ from .website_setup_preview import explicitly_enrolled
 
 # Identity is verified separately from selecting a site for the visual rollout.
 # Each entry binds repository ID, full name, default branch, folder and origin.
+_TTHUYNH_FIXTURE = "founder-fixture-tthuynh-staging.mlai.au"
+_TTHUYNH_FIXTURE_FLAG = "ARTICLES_TTHUYNH_FIXTURE_NESTED_REVIEW_ENABLED"
 _REVIEW_SITES = {
     "tthuynh.com.au": (1265229176, "drsamdonegan/huynh-consulting", "main", "huynh-site", "https://www.tthuynh.com.au"),
     "stolenminutes.app": (1421608843, "pranavugore/stolen-minutes", "main", "website", "https://stolenminutes.app"),
+    _TTHUYNH_FIXTURE: (1479907582, "mlai-adapter-fixtures/mlai-articles-fixture-cohort-tthuynh-20261201", "main", "huynh-site",
+                       f"https://{_TTHUYNH_FIXTURE}"),
 }
 
 
@@ -38,8 +42,24 @@ def scope_for(connection):
     selected = (connection.repository_id, connection.github_repo.casefold(), connection.branch, connection.app_root)
     if selected != configured[:4]:
         return {}
+    if domain == _TTHUYNH_FIXTURE and not _selected_test_fixture(connection):
+        return {}
     return {"app_root": connection.app_root, "branch": connection.branch,
             "origin": configured[4], "route": "/articles"}
+
+
+def _selected_test_fixture(connection):
+    """Require the persisted marker on the organization still selecting this fixture."""
+    if (getattr(settings, _TTHUYNH_FIXTURE_FLAG, False) is not True
+            or type(connection.repository_id) is not int):
+        return False
+    from .founder_test_orgs import marker_from_strategy
+    from .models import OrganizationContentConfig
+
+    strategy = (OrganizationContentConfig.objects
+                .filter(organization_id=connection.organization_id, website_connection_id=connection.pk)
+                .values_list("pillar_strategy", flat=True).first())
+    return marker_from_strategy(strategy) is not None
 
 
 def authorized_scope(connection, action, operation, expected, *, dispatch=False):
@@ -60,6 +80,9 @@ def authorized_scope(connection, action, operation, expected, *, dispatch=False)
 
 def publication_enabled(connection):
     """Allow the app-folder pilot to opt in to publication independently."""
+    if (getattr(settings, _TTHUYNH_FIXTURE_FLAG, False) is True
+            and connection and connection.organization.domain == _TTHUYNH_FIXTURE):
+        return bool(scope_for(connection))
     return bool(getattr(settings, "ARTICLES_TTHUYNH_SETUP_PUBLISH_ENABLED", False) is True
                 and connection and connection.organization.domain == "tthuynh.com.au"
                 and scope_for(connection))
@@ -176,3 +199,37 @@ def inventory_run_source(connection, run):
             and isinstance(source, str) and SHA_PATTERN.fullmatch(source)):
         return source
     return None
+
+
+def setup_inventory_id(connection, requested_id, request_key):
+    """Resolve the completed inventory the worker must open for a nested setup."""
+    if not getattr(connection, "app_root", None) or not scope_for(connection):
+        return requested_id
+    from workflow_runs.models import ContentFactoryRun
+    from .website_connections import contract_for
+    from .website_contract import SetupSourceScanRequired
+    from .website_hosted_build import current_setup_scan_source
+
+    if not requested_id and request_key:
+        # A redelivery of the same setup must use its originally reserved scan,
+        # even if a newer inventory has since been observed for the same source.
+        saved = connection.operations.filter(
+            generation=connection.generation, action="workflow", payload__workflow="article_system_setup",
+            idempotency_key=f"{connection.pk}:workflow:{request_key}").values_list(
+                "payload__source_scan_run_id", flat=True).first()
+        if saved:
+            return saved
+    source = current_setup_scan_source(connection, scan_run_id=requested_id or None)
+    if source:
+        # Config snapshots can attest a source without carrying the worker's run ID.
+        # Only a completed inventory with matching saved result and consent can supply it.
+        filters = {"result__result__" + key: value for key, value in contract_for(connection).items()}
+        runs = ContentFactoryRun.objects.filter(
+            organization_id=connection.organization_id, domain=connection.organization.domain,
+            workflow="repo_scan", status="completed", result__result__scan_purpose="inventory", **filters)
+        if requested_id:
+            runs = runs.filter(run_id=requested_id)
+        for run in runs.order_by("-created_at", "-pk").iterator(chunk_size=8):
+            if inventory_run_source(connection, run) == source:
+                return run.run_id
+    raise SetupSourceScanRequired()

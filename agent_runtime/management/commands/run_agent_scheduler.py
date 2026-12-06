@@ -52,12 +52,16 @@ def tick(*, schedule=False, fanout=False, deliver=False, webhooks=False, native=
     if native:
         from agent_runtime.native_installations import provision_native_installations
         from agent_runtime.native_invocations import poll_native_mentions, dispatch_native_replies, expire_native_invocations
+        from agent_runtime.dot_matrix_shared import dispatch as dispatch_matrix
         stage("native_provisioned", lambda: provision_native_installations(limit=limit))
         stage("native_invocations", lambda: poll_native_mentions(limit=limit))
+        stage("native_matrix", lambda: dispatch_matrix(limit=limit))
         stage("native_replies", lambda: dispatch_native_replies(limit=limit))
         stage("native_expired", lambda: expire_native_invocations(limit=limit))
         from agent_runtime.native_guest import answer_guest_mentions
         stage("native_guest_replies", lambda: answer_guest_mentions(limit=limit))
+        from agent_runtime.bridge_signin import check_connections
+        stage("bridge_connections", lambda: check_connections(limit=limit))
     if webhooks:
         from agent_runtime.event_webhooks import dispatch_webhooks
         stage("webhooks", lambda: dispatch_webhooks(limit=limit))

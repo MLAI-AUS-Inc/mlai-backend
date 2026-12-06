@@ -253,6 +253,7 @@ class LinearDeploymentWiringTests(unittest.TestCase):
 
         values = {
             "MESSAGE_SYNC_ENABLED": "false",
+            "COMMUNITY_CHAT_ROO_PRIVATE_COMMANDS_ENABLED": "false",
             "MESSAGE_SYNC_RECENT_HISTORY_ENABLED": "false",
             "MESSAGE_SYNC_QUIET_HEAD_BACKOFF_ENABLED": "false",
             "MESSAGE_SYNC_OPEN_PRIORITY_ENABLED": "true",
@@ -298,6 +299,8 @@ class LinearDeploymentWiringTests(unittest.TestCase):
             "COMMUNITY_CHAT_NATIVE_BOOST_ADMISSIONS_ENABLED": "false",
             "COMMUNITY_CHAT_VOLUNTEER_GATES_ENABLED": "true",
             "COMMUNITY_CHAT_VOLUNTEER_RELAY_PROGRESS_ENABLED": "true",
+            "POINTS_SUPER_ADMIN_SLACK_ID": "U05QPB483K9",
+            "POINTS_SUPER_ADMIN_SLACK_TEAM_ID": "TPROD",
             "SYSTEM_EMAIL_RESEND_MESSAGES": "article_review_ready,monthly_update_7d",
         }
         keys = set(re.findall(r"^\s*install_remote_env_value ([A-Z0-9_]+)", (REPO_ROOT / "deploy.sh").read_text(), re.MULTILINE))

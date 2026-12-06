@@ -137,11 +137,31 @@ def catalog(owner, *, relay_url):
             "instructions": SETUP_INSTRUCTIONS}],
         "limits": limits(owner, community) if getattr(settings, "AGENT_RUNTIME_ENABLED", False) else
                   {"personal_limit": personal_limit(), "personal_used": 0},
-        "channels": native_sources.eligible_channels(owner, community) if enabled or shared_enabled else []}
+        "channels": []}
+    if enabled or shared_enabled:
+        try:
+            result["channels"] = native_sources.eligible_channels(owner, community, timeout=3)
+        except native_sources.SourceUnavailable:
+            # Channel-specific enrollment and invocation recheck live access.
+            result["channel_inventory_available"] = False
+            logger.warning("Agent catalog channel inventory unavailable for community %s", community)
     if shared.enabled():
         result["apps"].append({"id": shared.APP_ID, "name": "Maek · community", "provider": "MLAI",
             "status": "available" if shared_enabled else "setup_required", "setup_url": None,
             "instructions": "An independent assistant for members in your selected public channel. It can read only the mentioned thread and has no access to your personal Dot, connectors or private memory."})
+    # Discovery alone must never grant enrollment or conversation access.
+    result["apps"].extend({
+        "id": app_id,
+        "name": name,
+        "provider": provider,
+        "status": "coming_soon",
+        "setup_url": None,
+        "instructions": description,
+        "native_connection": {"availability": "unavailable"},
+    } for app_id, name, provider, description in (
+        ("grok-bot", "Grok Bot", "SpaceX", "Your existing Grok bots, each in its own chat."),
+        ("meta-muse", "Muse", "Meta", "Your existing Muse conversation and side chats."),
+    ))
     return result
 
 
@@ -689,6 +709,14 @@ def sources_available(owner, resource, public_key):
 
 
 def installation_payload(installation, *, now=None):
+    from . import dot_link, dot_matrix
+    matrix_binding = None
+    if installation.state in {"active", "paused"} and installation.is_active:
+        try:
+            matrix_binding = dot_matrix.configured_binding(installation)
+        except dot_matrix.BridgeUnavailable:
+            # A malformed bridge config must not break Apps & agents for other users.
+            pass
     from . import community as shared
     if installation.app_id == shared.APP_ID:
         return shared.installation_payload(installation, now=now)
@@ -698,7 +726,7 @@ def installation_payload(installation, *, now=None):
     grant = installation.grants.filter(revoked_at__isnull=True, expires_at__gt=now).order_by("-created_at").first()
     from django.utils.dateparse import parse_datetime
     subscriptions = AgentSubscription.objects.filter(grant=grant, generation=grant.generation,
-        is_active=True, event_types=["agent.mentioned"], delivery__mode="webhook") if grant else []
+        is_active=True, event_types=["agent.mentioned"], delivery__mode="webhook") if grant and not matrix_binding else []
     from .event_webhooks import lease_live
     live_bindings = [row for row in subscriptions if lease_live(row.delivery, now)]
     from .policy import AgentPermissionDenied
@@ -752,12 +780,29 @@ def installation_payload(installation, *, now=None):
     from . import personal_context
     personal_capability = ({"personal_context_mode": personal_context.MODE}
         if personal_context.enabled() and installation.app_id == "openai-dot" and installation.state == "active"
-        and installation.is_active and installation.owner.is_active and grant and authorized and status != "unavailable" else {})
+        and installation.is_active and installation.owner.is_active and grant
+        and (matrix_binding or (authorized and status != "unavailable")) else {})
     renewal = renewal_state(installation, latest_grant(installation), now=now)
     if renewal["lapsed"] and status in {"active", "ready", "needs_setup", "waiting_for_subscription", "delivery_problem", "limit_reached"}:
         status = "lapsed"
     if renewal["renewable"]:
         diagnostics["delivery"]["needs"] = diagnostics["delivery"].get("needs") or "renew"
+    from . import bridge_signin
+    bridge_fields = bridge_signin.payload_fields(installation)
+    if bridge_fields is not None:
+        # One-click sign-in for this owner. An older operator room stays usable until they connect.
+        native_fields = {**({"native_dm_channel_id": matrix_binding.channel} if matrix_binding else {}),
+                         **bridge_fields}
+    else:
+        native_fields = ({"native_dm_channel_id": matrix_binding.channel} if matrix_binding
+                         else dot_link.link_fields(installation, grant, now=now))
+    setup = ({"setup_url": None, "instructions": ""} if native_fields else
+             {"setup_url": setup_url(), "instructions": SETUP_INSTRUCTIONS, "setup_prompt": setup_prompt(),
+              "wake_prompt": WAKE_PROMPT, "schedule_prompt": SCHEDULE_PROMPT})
+    if matrix_binding and installation.state == "active":
+        status = "ready"
+    if bridge_fields and bridge_fields["native_link_state"] == "reconnect_required" and installation.state == "active":
+        status = "reconnect_required"
     return {"installation_id": str(installation.pk), "app_id": installation.app_id, "name": installation.name,
         "consent_version": original.consent_version if original else None,
         "renewable": renewal["renewable"], "renew_by": renewal["renew_by"],
@@ -769,9 +814,10 @@ def installation_payload(installation, *, now=None):
         "enrollment_id": str(enrollment.pk) if enrollment and enrollment.expires_at > now else None,
         "resource": enrollment.resource if enrollment else (grant.resources[0] if grant and grant.resources else None),
         "error_code": installation.native_cursor.get("error_code", ""),
-        "setup_url": setup_url(), "instructions": SETUP_INSTRUCTIONS, "setup_prompt": setup_prompt(),
-        "wake_prompt": WAKE_PROMPT, "schedule_prompt": SCHEDULE_PROMPT,
-        "picture": current_picture(installation), **diagnostics,
+        **setup,
+        "picture": current_picture(installation),
+        **native_fields,
+        **diagnostics,
         **personal_capability}
 
 

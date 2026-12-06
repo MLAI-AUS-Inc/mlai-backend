@@ -1,3 +1,4 @@
+from contextlib import ExitStack
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -55,6 +56,41 @@ class NestedReviewScopeTests(SimpleTestCase):
             self.assertTrue(publication_enabled(self.site))
             self.site.app_root = "other"
             self.assertFalse(publication_enabled(self.site))
+
+    @override_settings(ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS="founder-fixture-tthuynh-staging.mlai.au",
+        ARTICLES_TTHUYNH_FIXTURE_NESTED_REVIEW_ENABLED=True)
+    def test_fixture_requires_the_exact_selected_connection_and_persisted_test_marker(self):
+        domain = "founder-fixture-tthuynh-staging.mlai.au"
+        fixture = SimpleNamespace(**{**vars(self.site), "organization": SimpleNamespace(domain=domain),
+            "github_repo": "mlai-adapter-fixtures/mlai-articles-fixture-cohort-tthuynh-20261201", "repository_id": 1479907582})
+        with patch("content_factory.models.OrganizationContentConfig.objects.filter") as select:
+            persisted = select.return_value.values_list.return_value.first
+            persisted.return_value = {"test_organization": {"version": 1, "marked": True}}
+            expected = {"app_root": "huynh-site", "branch": "main", "origin": f"https://{domain}", "route": "/articles"}
+            self.assertEqual(authorized_scope(fixture, "setup", None, "", dispatch=True), expected)
+            self.assertTrue(publication_enabled(fixture))
+            select.assert_called_with(organization_id=fixture.organization_id, website_connection_id=fixture.pk)
+
+            select.reset_mock()
+            old_copy = SimpleNamespace(**{**vars(fixture), "repository_id": 1479255755,
+                "github_repo": "drsamdonegan/mlai-articles-fixture-cohort-tthuynh-20261201"})
+            self.assertEqual(scope_for(old_copy), {})
+            for key, value in {"app_root": "website", "branch": "test", "repository_id": self.site.repository_id,
+                               "github_repo": self.site.github_repo, "state": "paused"}.items():
+                with self.subTest(key=key):
+                    self.assertFalse(publication_enabled(SimpleNamespace(**{**vars(fixture), key: value})))
+            with self.settings(ARTICLES_TTHUYNH_FIXTURE_NESTED_REVIEW_ENABLED=False, ARTICLES_TTHUYNH_SETUP_PUBLISH_ENABLED=True):
+                self.assertFalse(publication_enabled(fixture))
+            with self.settings(ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS=""):
+                self.assertEqual(scope_for(fixture), {})
+            select.assert_not_called()
+
+            with self.settings(FOUNDER_TEST_ORGANIZATION_IDS=str(fixture.organization_id)):
+                for value in (None, {"test_organization": {"version": 1, "marked": False}},
+                              {"test_organization": {"version": True, "marked": True}}):
+                    persisted.return_value = value
+                    self.assertEqual(authorized_scope(fixture, "setup", None, "", dispatch=True), {})
+                    self.assertFalse(publication_enabled(fixture))
 
     @override_settings(ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS="stolenminutes.app", ARTICLES_TTHUYNH_SETUP_PUBLISH_ENABLED=True)
     def test_enrolled_monorepo_can_review_only_its_selected_website(self):
@@ -160,3 +196,58 @@ class NestedReviewScopeTests(SimpleTestCase):
             current.filter.assert_any_call(source_sha=self.sha)
             evidence["app_root"] = "site"
             self.assertIsNone(current_scan_source(self.site, scan_run_id="scan-run"))
+
+    def test_initial_setup_uses_completed_inventory_from_the_selected_folder(self):
+        from . import vibe_marketing_views as views
+        from .website_connections import contract_for
+        from .website_contract import SetupSourceScanRequired
+
+        scope = contract_for(self.site)
+        evidence = {**scope, "scan_purpose": "inventory",
+                    "repository_inventory": {"discovery_complete": True, "source_sha": self.sha}}
+        run = SimpleNamespace(run_id="verified-inventory", organization_id=17, status="completed",
+                              workflow="repo_scan", result={"result": evidence})
+        config = SimpleNamespace(website_connection=self.site, github_repo=self.site.github_repo)
+        self.site.operations = MagicMock()
+        self.site.operations.filter.return_value.values_list.return_value.first.return_value = None
+        request = SimpleNamespace(data={"articleSurfaceUrl": "/articles"}, user=object(),
+                                  headers={"Idempotency-Key": "same-prepare"})
+        context = SimpleNamespace(organization=self.site.organization)
+        with ExitStack() as stack:
+            def fake(name, **kwargs):
+                return stack.enter_context(patch.object(views, name, **kwargs))
+            fake("_resolve_context_or_response", return_value=(context, None))
+            fake("_explicit_company_scope_required_response", return_value=None)
+            fake("_get_config", return_value=config)
+            fake("_github_repo_company_conflict_response", return_value=None)
+            fake("_require_roo_points_for_ai_agent", return_value=(None, 10))
+            fake("_article_surface_hint_from_request", return_value=({"route_path": "/articles"}, "none", "/articles"))
+            fake("founder_actor_id_for_user", return_value="actor")
+            fake("analytics_config_for_content_factory", return_value={})
+            fake("analytics_article_manifest", return_value={})
+            fake("_mark_roo_points_gate_authorized")
+            pending = fake("_store_pending_article_system_setup", side_effect=lambda _, **fields: fields)
+            dispatch = fake("_queue_content_factory_run", side_effect=StopIteration)
+            stack.enter_context(patch("content_factory.website_connections.scoped_run_contract", return_value=scope))
+            stack.enter_context(patch("content_factory.website_hosted_build.current_setup_scan_source", return_value=self.sha))
+            find = stack.enter_context(patch("workflow_runs.models.ContentFactoryRun.objects.filter"))
+            rows = find.return_value.order_by.return_value
+            for source, folder, complete, valid in ((self.sha, "other", True, False), ("b" * 40, "huynh-site", True, False),
+                    (self.sha, "huynh-site", False, False), (self.sha, "huynh-site", True, True)):
+                evidence.update(app_root=folder, repository_inventory={"source_sha": source, "discovery_complete": complete})
+                rows.iterator.return_value = [run]
+                with self.subTest(source=source, root=folder, complete=complete):
+                    with self.assertRaises(StopIteration if valid else SetupSourceScanRequired):
+                        views.VibeMarketingArticleSystemSetupView.post.__wrapped__(None, request)
+                    if not valid:
+                        pending.assert_not_called()
+                        dispatch.assert_not_called()
+            payload = dispatch.call_args.kwargs["payload"]
+            self.assertEqual((payload["scan_run_id"], payload["source_scan_run_id"]), (run.run_id, run.run_id))
+            self.assertEqual(payload["client_request_id"], "same-prepare")
+            self.site.operations.filter.return_value.values_list.return_value.first.return_value = run.run_id
+            find.reset_mock()
+            with self.assertRaises(StopIteration):
+                views.VibeMarketingArticleSystemSetupView.post.__wrapped__(None, request)
+            self.assertEqual(dispatch.call_args.kwargs["payload"], payload)
+            find.assert_not_called()
