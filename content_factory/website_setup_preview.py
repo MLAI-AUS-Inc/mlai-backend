@@ -303,9 +303,15 @@ def _approval_blocker(run, preview, site):
     if preview["kind"] != "exact":
         return "The verified website preview is still being prepared."
     if not _visible_for_approval(run, preview, site):
-        # The preview was built on an older commit of the founder's site, or its review moved on.
-        return ("Your website has changed since this preview was made, so it can't be added as it is. "
-                "Stop this setup and start it again to preview your website as it is now.")
+        from .website_connections import observed_source_sha
+
+        observed = site is not None and (observed_source_sha(site) or site.verified_sha)
+        if observed and observed != preview["source_sha"]:
+            # The preview was built on an older commit of the founder's site.
+            return ("Your website has changed since this preview was made, so it can't be added as it is. "
+                    "Stop this setup and start it again to preview your website as it is now.")
+        # The review moved on for another reason (connection, review state or a setting changed).
+        return "This preview can't be added to your website right now. Reload this page to see the current setup."
     return ""
 
 
