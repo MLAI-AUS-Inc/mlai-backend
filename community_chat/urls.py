@@ -118,7 +118,7 @@ from .meeting_room_views import (
     MyMeetingRoomBookingsView,
 )
 from .slack_action_views import SlackMessageActionView
-from .slack_views import SlackAgentBotsView, SlackDmMirrorView, SlackDmStartView, SlackOwnerConversationOpenView, SlackOwnerConversationView, SlackUserDirectoryView
+from .slack_views import SlackAgentBotsView, SlackDmMirrorView, SlackDmStartView, SlackOwnerConversationOpenView, SlackOwnerConversationView, SlackUserDirectoryView, SlackMentionDirectoryView, SlackMentionMembershipView
 from .usage_views import (
     TokenUsageHistoryView,
     TokenUsageIngestView,
@@ -230,6 +230,16 @@ urlpatterns = [
         "slack/users/",
         SlackUserDirectoryView.as_view(),
         name="community_chat_slack_users",
+    ),
+    path(
+        "slack/users/membership/",
+        SlackMentionMembershipView.as_view(),
+        name="community_chat_slack_users_membership",
+    ),
+    path(
+        "mentions/directory/",
+        SlackMentionDirectoryView.as_view(),
+        name="community_chat_mention_directory",
     ),
     path(
         "slack/dms/",

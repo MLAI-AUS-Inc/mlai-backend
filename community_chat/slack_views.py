@@ -661,6 +661,52 @@ class SlackUserDirectoryView(SlackDmMirrorApiView):
             raise ValidationError({"slack": str(exc)}) from exc
 
 
+class SlackMentionDirectoryView(SlackDmMirrorApiView):
+    """The community's people list for instant, on-device @ search.
+
+    Served from the cached workspace snapshot: no Slack call. ``?version=``
+    answers ``unchanged`` when the client already holds the current list.
+    """
+
+    community_chat_throttle_scope = "community_chat_slack_directory"
+
+    def get(self, request):
+        from integrations.services.slack_mention_directory import workspace_mention_directory
+        try:
+            payload = workspace_mention_directory(
+                request.user, version=str(request.query_params.get("version") or "")[:64],
+            )
+        except (SlackDmMirrorCredentialError, SlackDmMirrorUpstreamError) as exc:
+            return _slack_endpoint_error_response(exc)
+        except SlackDmMirrorError as exc:
+            raise ValidationError({"slack": str(exc)}) from exc
+        except (SlackClientError, DatabaseError, BudgetDeferred) as exc:
+            return _slack_endpoint_error_response(exc)
+        return Response(payload, headers={"Cache-Control": "private, no-store"})
+
+
+class SlackMentionMembershipView(SlackDmMirrorApiView):
+    """Channel membership for the Slack people a member shows or tags."""
+
+    community_chat_throttle_scope = "community_chat_slack_directory"
+
+    def post(self, request):
+        from integrations.services.slack_mention_directory import workspace_mention_membership
+        try:
+            payload = workspace_mention_membership(
+                request.user,
+                channel_id=request.data.get("channel_id", ""),
+                slack_user_ids=request.data.get("slack_user_ids"),
+            )
+        except (SlackDmMirrorCredentialError, SlackDmMirrorUpstreamError) as exc:
+            return _slack_endpoint_error_response(exc)
+        except SlackDmMirrorError as exc:
+            raise ValidationError({"slack": str(exc)}) from exc
+        except (SlackClientError, DatabaseError, BudgetDeferred) as exc:
+            return _slack_endpoint_error_response(exc)
+        return Response(payload, headers={"Cache-Control": "private, no-store"})
+
+
 class SlackDmStartView(SlackDmMirrorApiView):
     """Start a Slack IM/MPIM and return its immediately usable MLAI mirror."""
 
