@@ -2251,6 +2251,23 @@ class CoworkingCommitteeCoverageTests(APITestCase):
                     self.assertNotIn('committee_check_in_required', rows[committee])
         self.assertEqual(Ledger.objects.filter(source='COWORKING').count(), 4)
 
+    def test_batch_rechecks_coverage_after_pricing(self):
+        day = '2026-12-26'
+        role = PointsAdmin.objects.create(slack_user_id=self.committee.slack_id, role='committee')
+        self.assertEqual(self._book(self.committee, day).status_code, 201)
+        get_cost = CoworkingService.get_coworking_cost
+
+        def price_after_role_revoked(**kwargs):
+            PointsAdmin.objects.filter(pk=role.pk).update(is_active=False)
+            return get_cost(**kwargs)
+
+        with patch.object(CoworkingService, 'get_coworking_cost', side_effect=price_after_role_revoked):
+            response = self._batch(day, target_slack_user_ids=[self.member.slack_id])
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.data['code'], 'committee_booking_required')
+        self.assertFalse(CoworkingBooking.objects.filter(user=self.member, date=day).exists())
+        self.assertEqual(PointsAccount.objects.get(user=self.member).balance, 50)
+
     def test_member_failure_rolls_back_committee_booking_and_debit(self):
         PointsAdmin.objects.create(slack_user_id=self.committee.slack_id, role='committee')
         spend = PointsService.spend
@@ -2266,6 +2283,8 @@ class CoworkingCommitteeCoverageTests(APITestCase):
         self.assertEqual(response.status_code, 400)
         self.assertFalse(CoworkingBooking.objects.exists())
         self.assertFalse(Ledger.objects.filter(source='COWORKING').exists())
+        self.assertEqual(PointsAccount.objects.get(user=self.committee).balance, 50)
+        self.assertEqual(PointsAccount.objects.get(user=self.member).balance, 50)
 
 
 class CoworkingViewSetTests(APITestCase):
@@ -3013,13 +3032,26 @@ class CoworkingViewSetTests(APITestCase):
             'discounted-batch.book.example',
         )
 
-        response = self._post_batch(
-            [discounted_target.slack_id, standard_target.slack_id],
-            booking_date,
-        )
+        with (
+            patch.object(
+                CoworkingService, 'get_coworking_cost', wraps=CoworkingService.get_coworking_cost,
+            ) as get_cost,
+            patch.object(
+                CoworkingService, 'check_availability', wraps=CoworkingService.check_availability,
+            ) as check_availability,
+        ):
+            response = self._post_batch(
+                [discounted_target.slack_id, standard_target.slack_id],
+                booking_date,
+            )
 
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.assertEqual(response.data['created_count'], 2)
+        check_availability.assert_called_once_with(booking_date)
+        self.assertCountEqual(
+            [call.kwargs['user'].pk for call in get_cost.call_args_list],
+            [discounted_target.pk, standard_target.pk],
+        )
         by_slack_id = {row['slack_user_id']: row for row in response.data['results']}
         self.assertEqual(by_slack_id[discounted_target.slack_id]['points_cost'], 4)
         self.assertTrue(
@@ -3031,6 +3063,26 @@ class CoworkingViewSetTests(APITestCase):
         )
         self.assertEqual(PointsAccount.objects.get(user=discounted_target).balance, 0)
         self.assertEqual(PointsAccount.objects.get(user=standard_target).balance, 0)
+
+    @patch('core.permissions.HasStrictRooApiKey.has_permission', return_value=True)
+    def test_batch_booking_records_the_purchased_portion_of_its_debit(self, mock_permission):
+        target = self._create_member_with_points('UCOBATCHSPLIT', balance=5)
+        PointsService.credit_purchased_topup(
+            user=target, delta=3, description='Batch booking test top-up',
+            idempotency_key='coworking-batch-split',
+        )
+        booking_date = date.today() + timedelta(days=1)
+
+        response = self._post_batch([target.slack_id], booking_date)
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        booking = CoworkingBooking.objects.select_related('ledger_entry').get(
+            user=target, date=booking_date,
+        )
+        self.assertEqual(booking.ledger_entry.delta_microroo, -8_000_000)
+        self.assertEqual(booking.ledger_entry.purchased_delta_microroo, -3_000_000)
+        self.assertEqual(booking.purchased_points_cost_microroo, 3_000_000)
+        self.assertEqual(PointsAccount.objects.get(user=target).balance, 0)
 
     @patch('core.permissions.HasStrictRooApiKey.has_permission', return_value=True)
     def test_batch_existing_office_manager_booking_is_not_reported_as_discounted(
