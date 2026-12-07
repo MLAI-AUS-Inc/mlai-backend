@@ -96,9 +96,24 @@ class SummaryTests(SimpleTestCase):
         self.assertEqual([(p["organization_id"], p["product"]) for p in problems],
                          [(173, "monthly_update"), (30, "website")])
         text = summary_text(problems, {173: "la-vie.com.au", 30: "talathrive.com"}, now=NOW)
-        self.assertIn("2 open, 1 new since yesterday, 1 waiting on MLAI", text)
+        self.assertIn("2 open across 2 startups, 1 new since yesterday, 1 waiting on MLAI", text)
         self.assertIn("la-vie.com.au: Monthly update, open 2 days, waiting on MLAI (run_terminal). 1 update today.", text)
         self.assertIn("talathrive.com: Website, open 5 h, waiting on founder (ask_waiting).", text)
+
+    def test_one_line_per_startup_and_product_with_alert_count(self):
+        # Alerts sent before problem threads have no product key: it is derived.
+        old = [sent(f"o{i}", product=None, hours_ago=100 - i, reason="codeless_terminal",
+                    details={"workflow": "startup_monthly_update"}) for i in range(3)]
+        for receipt in old:
+            receipt.pop("product")
+        latest = sent("n", product="monthly_update", hours_ago=1, reason="no_draft_24h")
+        site = sent("w", product="website", hours_ago=2, reason="ask_waiting")
+        index = [(16, {r["alert_id"]: r for r in (*old, latest, site)})]
+        text = summary_text(open_problems(index, now=NOW), {16: "mlai.au"}, now=NOW)
+        self.assertIn("2 open across 1 startups", text)
+        self.assertEqual(text.count("mlai.au"), 2, text)
+        self.assertIn("mlai.au: Monthly update, open 4 days, waiting on MLAI (no_draft_24h, 4 alerts).", text)
+        self.assertNotIn("Startup", text)
 
     def test_nothing_open(self):
         self.assertIn("nothing open", summary_text([], {}, now=NOW))
@@ -126,6 +141,10 @@ class SummaryPostTests(SimpleTestCase):
         self.assertEqual(founder_alert_summary.post_daily_summary(now=NOW + timedelta(hours=2))["status"],
                          "already_posted")
         self.assertEqual(len(self.posts), 1)
+
+    def test_skips_the_day_after_noon(self):
+        self.assertEqual(founder_alert_summary.post_daily_summary(now=NOW + timedelta(hours=4))["status"], "missed")
+        self.assertEqual(self.posts, [])
 
     @override_settings(ARTICLES_FOUNDER_ALERT_SUMMARY_ENABLED=False)
     def test_its_own_switch_turns_it_off(self):

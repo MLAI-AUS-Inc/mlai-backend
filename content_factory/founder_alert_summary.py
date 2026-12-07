@@ -29,8 +29,9 @@ from django.utils import timezone
 logger = logging.getLogger(__name__)
 LOCAL = ZoneInfo("Australia/Melbourne")
 SUMMARY_HOUR = 9
+SUMMARY_LAST_HOUR = 12
+MAX_LINES = 25
 CACHE_TTL = 60 * 60 * 36
-MAX_LINES = 40
 # Who acts next, by alert reason. Everything else is ours.
 FOUNDER_REASONS = frozenset({"your_turn_72h", "ask_waiting", "domain_claim_disputed", "join_request_unanswered"})
 PRODUCT_LABELS = {"monthly_update": "Monthly update", "website": "Website", "articles": "Articles",
@@ -45,7 +46,7 @@ def open_problems(index, *, now) -> list[dict]:
     that has not been resolved; its thread is every receipt sent with
     ``thread_ts`` equal to its message id.
     """
-    from .founder_journey_alerts import INCIDENT_WINDOW, _timestamp
+    from .founder_journey_alerts import INCIDENT_WINDOW, _timestamp, incident_product
     problems = []
     for organization_id, receipts in index:
         sent = [receipt for receipt in receipts.values()
@@ -65,7 +66,8 @@ def open_problems(index, *, now) -> list[dict]:
             reasons = [receipt.get("alert_reason"), *(reply.get("alert_reason") for reply in thread)]
             problems.append({
                 "organization_id": organization_id,
-                "product": receipt.get("product") or "startup",
+                # Alerts sent before problem threads carry no product: derive it.
+                "product": receipt.get("product") or incident_product(receipt),
                 "reason": receipt.get("alert_reason") or "",
                 "started": started,
                 "updates_today": len(latest),
@@ -76,19 +78,41 @@ def open_problems(index, *, now) -> list[dict]:
     return sorted(problems, key=lambda item: item["started"])
 
 
+def group_problems(problems) -> list[dict]:
+    """One problem per startup and product: the oldest start, the latest reason and owner, and an alert count."""
+    groups = {}
+    for problem in sorted(problems, key=lambda item: item["started"]):
+        key = (problem["organization_id"], problem["product"])
+        group = groups.get(key)
+        if group is None:
+            groups[key] = {**problem, "alerts": 1}
+            continue
+        group.update(reason=problem["reason"], owner=problem["owner"], alerts=group["alerts"] + 1,
+                     updates_today=group["updates_today"] + problem["updates_today"],
+                     new=group["new"] and problem["new"],
+                     acknowledged=group["acknowledged"] and problem["acknowledged"])
+    # Ours first, then the founder's; oldest first within each.
+    return sorted(groups.values(), key=lambda item: (item["owner"] != "MLAI", item["started"]))
+
+
 def summary_text(problems, domains, *, now) -> str:
-    """The Slack message: a headline, then one line per problem."""
+    """The Slack message: a headline, then one line per startup and product."""
+    problems = group_problems(problems)
     if not problems:
         return "Founder problems, 9 am: nothing open. No founder has been stuck in the last 7 days."
     new = sum(problem["new"] for problem in problems)
     ours = sum(problem["owner"] == "MLAI" for problem in problems)
-    lines = [f"Founder problems, 9 am: {len(problems)} open, {new} new since yesterday, {ours} waiting on MLAI."]
+    startups = len({problem["organization_id"] for problem in problems})
+    lines = [f"Founder problems, 9 am: {len(problems)} open across {startups} startups, "
+             f"{new} new since yesterday, {ours} waiting on MLAI."]
     for problem in problems[:MAX_LINES]:
         hours = int((now - problem["started"]).total_seconds() // 3600)
         age = f"{hours} h" if hours < 48 else f"{hours // 24} days"
         domain = domains.get(problem["organization_id"]) or f"org {problem['organization_id']}"
+        alerts = problem.get("alerts", 1)
         parts = [f"• {domain}: {PRODUCT_LABELS.get(problem['product'], problem['product'])}, open {age},",
-                 f"waiting on {problem['owner']} ({problem['reason']})."]
+                 f"waiting on {problem['owner']} ({problem['reason']}"
+                 + (f", {alerts} alerts)." if alerts > 1 else ").")]
         if problem["updates_today"]:
             parts.append(f"{problem['updates_today']} update{'s' if problem['updates_today'] != 1 else ''} today.")
         if problem["acknowledged"]:
@@ -110,6 +134,9 @@ def post_daily_summary(now=None) -> dict:
     local = timezone.localtime(now, LOCAL)
     if local.hour < SUMMARY_HOUR:
         return {"status": "waiting"}
+    if local.hour >= SUMMARY_LAST_HOUR:
+        # A deploy or outage after noon skips the day rather than post a "9 am" summary at night.
+        return {"status": "missed"}
     channel = str(getattr(settings, "CONTENT_FACTORY_OPS_SLACK_CHANNEL_ID", "") or "").strip()
     if not SLACK_CHANNEL_PATTERN.fullmatch(channel):
         return {"status": "unconfigured"}
