@@ -233,6 +233,9 @@ def workspace_mention_membership(user, *, channel_id, slack_user_ids=None):
         members = None
         if state.source and not state.membership_unknown:
             members = _members(state.read, state.scoped_key, state.source)
+        elif not state.membership_unknown:
+            # A channel not connected to Slack has no Slack members, as in search.
+            members = set()
         if state.membership_unknown:
             if state.public:
                 cache.delete(state.scoped_key("members", state.public.slack_channel_id))

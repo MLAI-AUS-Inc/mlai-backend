@@ -448,3 +448,13 @@ class WorkspaceMentionTests(SimpleTestCase):
             self.user, channel_id="11111111-1111-4111-8111-111111111111",
         )
         self.assertEqual(result["mention_aliases"], {})
+
+    def test_membership_in_a_channel_not_connected_to_slack_is_known_empty(self):
+        self.mocks[3].filter.return_value.first.return_value = None
+        result = directory.workspace_mention_membership(
+            self.user, channel_id="11111111-1111-4111-8111-111111111111",
+            slack_user_ids=["UALICE"],
+        )
+        self.assertEqual(result["members"], {"UALICE": False})
+        self.assertTrue(result["native_only"])
+        self.client.conversations_info.assert_not_called()
