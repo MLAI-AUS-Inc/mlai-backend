@@ -122,6 +122,30 @@ class FounderStuckAlertTests(FounderStuckFixture):
         self.make_run(result={"error_code": STRATEGY_CODE}, age=timedelta(hours=3))
         self.assertEqual(self.sweep()[0]["queued"], 1)
 
+    @override_settings(ARTICLES_STAFF_ESCALATION_LADDER_ENABLED=True)
+    def test_a_stop_nothing_automatic_will_fix_is_a_staff_task_within_minutes(self):
+        # Plan F4: unsupported, generic or missing codes alert at five minutes.
+        unsupported = self.make_run(result={"error_code": "APPLICATION_ROOT_NOT_FOUND"}, age=timedelta(minutes=7))
+        org2, _ = self.startup("Second", "second.example.test", "Sam", "Two")
+        self.make_run(result={}, age=timedelta(minutes=8), org=org2)
+        org3, _ = self.startup("Third", "third.example.test", "Kai", "Three")
+        # A stop with a next approach still waits the usual two hours.
+        self.make_run(result={"error_code": STRATEGY_CODE}, age=timedelta(minutes=30), org=org3)
+        org4, _ = self.startup("Fourth", "fourth.example.test", "Lee", "Four")
+        # Too fresh: a self-heal attempt or founder retry may still land.
+        self.make_run(result={"error_code": "APPLICATION_ROOT_NOT_FOUND"}, age=timedelta(minutes=2), org=org4)
+        outcome, texts = self.sweep()
+        self.assertEqual(outcome["queued"], 2)
+        self.assertTrue(any(unsupported.run_id in text for text in texts))
+        # Ageing into the usual window does not alert the same stops again: only the
+        # strategy stop and the one that was too fresh alert now.
+        self.assertEqual(self.sweep(now=self.now + timedelta(hours=3))[0]["queued"], 2)
+
+    @override_settings(ARTICLES_STAFF_ESCALATION_LADDER_ENABLED=False)
+    def test_the_five_minute_task_waits_for_the_ladder_switch(self):
+        self.make_run(result={"error_code": "APPLICATION_ROOT_NOT_FOUND"}, age=timedelta(minutes=7))
+        self.assertEqual(self.sweep()[0]["queued"], 0)
+
     @override_settings(ARTICLES_STAFF_ESCALATION_LADDER_ENABLED=False)
     def test_the_ladder_is_shadow_until_switched_on(self):
         # Plan 7.5 rule 7: a new alert rule ships in shadow. The six-hour run wait

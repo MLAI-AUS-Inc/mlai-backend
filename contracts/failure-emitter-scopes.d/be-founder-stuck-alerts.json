@@ -14,10 +14,10 @@
     },
     {
       "path": "content_factory/founder_stuck_alerts.py",
-      "function": "_stopped_runs",
+      "function": "_run_condition",
       "field": "code",
       "expression": "code",
-      "site_sha256": "f8db1ff8083da021d826ff79123a04169829164170166e91f23b80d606004b23",
+      "site_sha256": "1b4944c82ba582905ca5b55ecd3e8045359e8401d278b7a9281475a91229074a",
       "adapter": "audited_v0_observation",
       "owner": "backend.founder_stuck_alerts",
       "allowed_codes_ref": "contracts/failure-codes.json#/codes",
