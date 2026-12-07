@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import ipaddress
+import json
+import re
 import socket
 import threading
 import time
@@ -85,7 +87,80 @@ def fetch_link_preview(raw_url: str) -> LinkPreview:
     return preview
 
 
+# x.com serves a script shell with no Open Graph tags to unknown clients, so a
+# post's name, text and picture come from X's public embed data instead.
+X_POST_PATH_RE = re.compile(r"^/(?:[A-Za-z0-9_]{1,15}|i(?:/web)?)/status(?:es)?/([0-9]{1,25})(?:/.*)?$")
+X_POST_HOSTS = {"x.com", "twitter.com", "mobile.twitter.com", "mobile.x.com"}
+X_EMBED_DATA_URL = "https://cdn.syndication.twimg.com/tweet-result?id={post_id}&lang=en&token=1"
+X_EMBED_DATA_LIMIT_BYTES = 256 * 1024
+
+
+def x_post_id(url: str) -> str:
+    """Return the post id of an X/Twitter status link, or an empty string."""
+    try:
+        parsed = urlparse(str(url or "").strip())
+    except ValueError:
+        return ""
+    host = (parsed.hostname or "").lower().removeprefix("www.")
+    if parsed.scheme not in {"http", "https"} or host not in X_POST_HOSTS:
+        return ""
+    match = X_POST_PATH_RE.match(parsed.path or "")
+    return match.group(1) if match else ""
+
+
+def _x_post_preview(normalized_url: str, post_id: str) -> LinkPreview | None:
+    """Build an X post card from X's public embed data, or None to fall back."""
+    try:
+        _, _, body = _fetch_limited(
+            X_EMBED_DATA_URL.format(post_id=post_id),
+            accept="application/json",
+            maximum_bytes=X_EMBED_DATA_LIMIT_BYTES,
+        )
+        data = json.loads(body.decode("utf-8"))
+    except (LinkPreviewError, ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    user = data.get("user") if isinstance(data.get("user"), dict) else {}
+    name = str(user.get("name") or "").strip()
+    handle = str(user.get("screen_name") or "").strip()
+    text = str(data.get("text") or "").strip()
+    if not (name or handle) and not text:
+        return None
+    image_url = ""
+    for item in data.get("mediaDetails") or []:
+        if isinstance(item, dict) and item.get("media_url_https"):
+            image_url = str(item["media_url_https"])
+            break
+    if not image_url:
+        video = data.get("video") if isinstance(data.get("video"), dict) else {}
+        image_url = str(video.get("poster") or "")
+    if image_url:
+        try:
+            image_url = _validated_public_url(image_url)
+        except LinkPreviewError:
+            image_url = ""
+    # Drop the trailing t.co link X appends for attached media.
+    text = re.sub(r"\s*https://t\.co/[A-Za-z0-9]+\s*$", "", text)
+    if name and handle:
+        title = f"{name} (@{handle}) on X"
+    else:
+        title = f"{name or '@' + handle} on X" if (name or handle) else "Post on X"
+    return LinkPreview(
+        href=normalized_url,
+        title=_bounded_text(title, 220),
+        description=_bounded_text(text, 360),
+        site_name="X (formerly Twitter)",
+        image_url=image_url,
+    )
+
+
 def _fetch_link_preview_uncached(normalized_url: str) -> LinkPreview:
+    post_id = x_post_id(normalized_url)
+    if post_id:
+        preview = _x_post_preview(normalized_url, post_id)
+        if preview is not None:
+            return preview
     final_url, content_type, body = _fetch_limited(
         normalized_url,
         accept="text/html,application/xhtml+xml;q=0.9",
