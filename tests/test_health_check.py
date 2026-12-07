@@ -195,6 +195,51 @@ class RequestLoggingMiddlewareTests(SimpleTestCase):
             self.assertIn("?<redacted>", rendered_arguments)
 
 
+class ServerTimingTests(SimpleTestCase):
+    def setUp(self):
+        self.factory = RequestFactory()
+
+    def test_reports_total_database_and_named_steps(self):
+        from core.middleware import add_server_timing
+
+        def view(request):
+            add_server_timing(request, "serialize", 12.5)
+            response = HttpResponse("ok")
+            response["Server-Timing"] = "vibe_bootstrap;dur=20.0"
+            return response
+
+        response = RequestLoggingMiddleware(view)(self.factory.get("/x"))
+
+        timing = response["Server-Timing"]
+        self.assertTrue(timing.startswith("vibe_bootstrap;dur=20.0, app;dur="))
+        self.assertIn('db;dur=0.0;desc="0 queries"', timing)
+        self.assertIn("serialize;dur=12.5", timing)
+        self.assertFalse(response.has_header("Timing-Allow-Origin"))
+
+    @override_settings(CORS_ALLOWED_ORIGINS=["https://chat.mlai.au"])
+    def test_timings_are_visible_only_to_allowed_origins(self):
+        middleware = RequestLoggingMiddleware(lambda request: HttpResponse("ok"))
+        for origin, allowed in (("https://chat.mlai.au", True), ("tauri://localhost", True),
+                                ("https://evil.example", False)):
+            response = middleware(self.factory.get("/x", HTTP_ORIGIN=origin))
+            self.assertEqual(response.get("Timing-Allow-Origin"), origin if allowed else None)
+
+    @patch("core.middleware.logger")
+    def test_slow_requests_log_where_the_time_went(self, mock_logger):
+        from core.middleware import add_server_timing
+
+        def view(request):
+            add_server_timing(request, "verify", 900)
+            return HttpResponse("ok")
+
+        middleware = RequestLoggingMiddleware(view)
+        with patch("core.middleware.time.monotonic", side_effect=[0.0, 2.0]):
+            middleware(self.factory.get("/slow"))
+        slow = mock_logger.info.call_args_list[-1]
+        self.assertTrue(slow.args[0].startswith("request_slow "))
+        self.assertEqual(slow.args[-1], "verify:900")
+
+
 class PointsEndpointTimeoutMiddlewareTests(SimpleTestCase):
     def setUp(self):
         self.factory = RequestFactory()

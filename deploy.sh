@@ -492,6 +492,11 @@ fi
 # Distinct monitoring and notify credentials; omissions preserve host values.
 for crm_delivery_secret in POSTMASTER_OAUTH_CLIENT_ID POSTMASTER_OAUTH_CLIENT_SECRET POSTMASTER_OAUTH_REFRESH_TOKEN SPAMHAUS_DQS_KEY SAFE_BROWSING_API_KEY WEB_RISK_API_KEY RESEND_READ_API_KEY CRM_NOTIFY_API_KEY; do
     if [ -n "${!crm_delivery_secret:-}" ]; then
+        if [ "$crm_delivery_secret" = "RESEND_READ_API_KEY" ] && ! [[ "${!crm_delivery_secret}" =~ ^re_[A-Za-z0-9_]+$ ]]; then
+            # A monitoring key must not block a release; the Sending page reports key_malformed instead.
+            echo "::warning::RESEND_READ_API_KEY secret is not a bare re_... key (label, quotes or spaces?); not installed"
+            continue
+        fi
         install_remote_env_secret "$crm_delivery_secret" "${!crm_delivery_secret}"
     fi
 done

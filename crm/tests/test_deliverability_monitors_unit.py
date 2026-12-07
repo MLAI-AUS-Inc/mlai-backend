@@ -146,6 +146,19 @@ class ProviderConfigTests(SimpleTestCase):
                 resend.get('/domains')
         request.assert_not_called()
 
+    @override_settings(RESEND_READ_API_KEY='MLAI read key re_abc123_def456')
+    def test_malformed_read_key_is_named_and_never_sent(self):
+        with patch.object(resend, 'json_request') as request:
+            with self.assertRaisesMessage(Unavailable, 'key_malformed'):
+                resend.get('/domains')
+        request.assert_not_called()
+
+    def test_provider_error_names_the_http_status(self):
+        response = SimpleNamespace(status_code=401, content=b'{}', json=lambda: {})
+        with patch('integrations.http_client.request', return_value=response):
+            with self.assertRaisesMessage(Unavailable, 'provider_http_401'):
+                json_request('GET', 'https://api.resend.com/domains')
+
     def test_notify_seeds_require_authentication_but_not_marketing_unsubscribe_headers(self):
         rows = [{'provider': provider, 'folder': 'inbox', 'arrived_at': '2026-11-05T01:00:00Z',
             'spf': 'pass', 'dkim': 'pass', 'dmarc': 'pass'} for provider in ('gmail', 'outlook', 'yahoo')]

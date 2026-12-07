@@ -13064,6 +13064,7 @@ def _serialize_bootstrap(context, request=None, *, view="summary"):
     # its cached answer instead of each paying the multi-second compute.
     lock_key = f"{cache_key}:computing" if cache_key is not None else None
     holds_lock = False
+    waited = time.perf_counter()
     if payload is None and lock_key is not None:
         holds_lock = _acquire_bootstrap_compute_lock(lock_key)
         if not holds_lock:
@@ -13071,10 +13072,19 @@ def _serialize_bootstrap(context, request=None, *, view="summary"):
             if payload is None:
                 holds_lock = _acquire_bootstrap_compute_lock(lock_key)
 
+    def mark(name, started):
+        if request is not None:
+            from core.middleware import add_server_timing
+            add_server_timing(request, name, (time.perf_counter() - started) * 1000)
+
+    mark("cache_hit" if payload is not None else "cache_miss", waited)
     runs = []
     try:
+        step = time.perf_counter()
         runs = _latest_runs_for_org(context.organization, config=config, prefetch_feedback=payload is None)
+        mark("runs", step)
         capabilities = None
+        step = time.perf_counter()
         if payload is None:
             # The live overlay projects progress once for root + displayed runs,
             # after current capabilities. Do not compute the same graph here too.
@@ -13090,9 +13100,13 @@ def _serialize_bootstrap(context, request=None, *, view="summary"):
                         getattr(context.organization, "id", None),
                     )
 
+            mark("compute", step)
         # Per-user / per-request fields are always recomputed; never served from cache.
-        return _overlay_live_bootstrap_fields(payload, context=context, request=request, config=config,
+        step = time.perf_counter()
+        overlaid = _overlay_live_bootstrap_fields(payload, context=context, request=request, config=config,
             latest_runs=runs, capabilities=capabilities)
+        mark("overlay", step)
+        return overlaid
     finally:
         if holds_lock:
             _release_bootstrap_compute_lock(lock_key)
@@ -16869,11 +16883,18 @@ class VibeMarketingBootstrapView(APIView):
                 metric_name="vibe_bootstrap",
                 view=view,
             )
+        from core.middleware import add_server_timing
+        step = time.perf_counter()
         context, error_response = _resolve_context_or_response(request, require_domain=True)
         if error_response:
             return error_response
+        add_server_timing(request, "context", (time.perf_counter() - step) * 1000)
+        step = time.perf_counter()
         _refresh_website_verification_for_page(context)
+        add_server_timing(request, "verify", (time.perf_counter() - step) * 1000)
+        step = time.perf_counter()
         payload = _serialize_bootstrap(context, request=request, view=view)
+        add_server_timing(request, "serialize", (time.perf_counter() - step) * 1000)
         return _timed_vibe_response(payload, started_at=started_at, metric_name="vibe_bootstrap", view=view)
 
 

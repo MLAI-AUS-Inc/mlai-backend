@@ -97,6 +97,20 @@ class CrmDeployConfigTests(unittest.TestCase):
         secret_script = (ROOT / "scripts/upsert_env_secret_from_stdin.sh").read_text()
         self.assertIn("LISTMONK_API_TOKEN) ;;", secret_script)
 
+    def test_resend_read_key_must_be_a_bare_key(self):
+        import subprocess
+        script = ROOT / "scripts/upsert_env_secret_from_stdin.sh"
+        for bad in ("Bearer re_abcdefghijklmnopqrstuvwxyz0123456789",
+                    '"re_abcdefghijklmnopqrstuvwxyz0123456789"',
+                    "re_abcdefghijklmnopqrstuvwxyz\n0123456789"):
+            with self.subTest(bad=bad[:6]):
+                result = subprocess.run(["bash", str(script), "RESEND_READ_API_KEY"], input=bad,
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 1)
+                self.assertNotIn("abcdefghij", result.stderr)
+        deploy = (ROOT / "deploy.sh").read_text()
+        self.assertIn('[ "$crm_delivery_secret" = "RESEND_READ_API_KEY" ] && ! [[ "${!crm_delivery_secret}" =~ ^re_[A-Za-z0-9_]+$ ]]', deploy)
+
     def test_release_validates_early_and_installs_only_set_values(self):
         deploy = (ROOT / "deploy.sh").read_text()
         workflow = (ROOT / ".github/workflows/deploy.yml").read_text()
