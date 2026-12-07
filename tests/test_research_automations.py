@@ -1790,7 +1790,7 @@ class ReminderPerformanceDigestTests(TestCase):
             "<strong>Article performance for digestlead.example.com</strong>", body
         )
         self.assertLess(
-            body.index("Article performance"), body.index("top 3 article topics")
+            body.index("Article performance"), body.index("Write this one")
         )
         self.assertIn("Needs attention", body)
 
