@@ -71,6 +71,26 @@ calendar PR with the official source if the feed still differs. Keep the 2027
 AFL Grand Final holiday on Friday 1 October as published by the City of Melbourne.
 [Business Victoria 2026](https://business.vic.gov.au/business-information/public-holidays/victorian-public-holidays-2026) · [Business Victoria 2027](https://business.vic.gov.au/business-information/public-holidays/victorian-public-holidays-2027) · [City of Melbourne](https://whatson.melbourne.vic.gov.au/article/whats-open-on-the-grand-final-public-holiday-long-weekend)
 
+## Roo group check-ins
+
+`POST /api/v1/points/coworking/book-many/` accepts `target_user_keys` for
+groups that include verified MLAI Chat profiles. A key is either a Slack user
+ID or `profile:<MLAI profile UUID>`. Send this field on its own in place of
+`target_slack_user_ids`, which remains available to existing Slack-only clients.
+The endpoint requires Roo's service credential and a full Points Admin for a
+new group booking.
+
+The backend resolves every key to an active MLAI account before booking the
+group. Unknown accounts and two different keys for the same account reject the
+whole request. A committee attendee can open the day using either kind of key.
+Bookings, points debits, and the operation receipt commit together. Reuse the
+same `operation_id` and target list when retrying. Result rows are identified
+by `slack_user_id` or `profile_id` according to the submitted key.
+
+Release the backend before Roo. This group API serves Roo commands, including
+commands in bridged MLAI Chat. The browser's **Book today** button continues to
+book the signed-in member individually.
+
 ## Slack account resolution
 
 The booking endpoint resolves identity in this order:

@@ -108,6 +108,22 @@ def clean_slack_id(value: Optional[str]) -> str:
     return cleaned.strip()
 
 
+def _coworking_target_keys(raw_keys):
+    if not isinstance(raw_keys, list) or not raw_keys:
+        raise ValueError('target_user_keys must be a nonempty list')
+    keys = []
+    for key in raw_keys:
+        if isinstance(key, str) and key.startswith('profile:'):
+            try:
+                key = f"profile:{UUID(key.removeprefix('profile:'))}"
+            except ValueError:
+                raise ValueError('Use valid MLAI profile IDs') from None
+        elif not isinstance(key, str) or not re.fullmatch(r'[UW][A-Z0-9]+', key):
+            raise ValueError('Use valid Slack user IDs or MLAI profile IDs')
+        keys.append(key)
+    return list(dict.fromkeys(keys))
+
+
 def _coworking_operation_receipt(*, raw_id, kind: str, request_fields: dict):
     """Return a canonical operation id, fingerprint, and prior receipt."""
     if raw_id in (None, ''):
@@ -139,10 +155,11 @@ def _coworking_receipt_payload(response_data, *, kind):
     else:
         rows = sorted(
             payload.get('results', []),
-            key=lambda row: str(row.get('slack_user_id') or ''),
+            key=lambda row: row.get('slack_user_id') or f"profile:{row['profile_id']}",
         )
         for row in rows:
             row.pop('slack_user_id', None)
+            row.pop('profile_id', None)
             booking = row.get('booking') if isinstance(row, dict) else None
             if isinstance(booking, dict):
                 booking.pop('user', None)
@@ -156,7 +173,7 @@ def _coworking_replay_response(
     receipt,
     *,
     admin_slack_user_id=None,
-    target_slack_user_ids=None,
+    target_keys=None,
 ):
     payload = deepcopy(dict(receipt.response_payload))
     if receipt.kind == 'single':
@@ -165,12 +182,13 @@ def _coworking_replay_response(
         ).values_list('status', flat=True).first()
         payload['operation_booking_current_status'] = current_status or 'deleted'
     else:
-        targets = sorted(
-            str(value).strip() for value in (target_slack_user_ids or [])
-        )
+        targets = sorted(target_keys or [])
         payload['admin_slack_user_id'] = str(admin_slack_user_id or '').strip()
-        for row, slack_user_id in zip(payload.get('results', []), targets):
-            row['slack_user_id'] = slack_user_id
+        for row, target in zip(payload.get('results', []), targets):
+            if target.startswith('profile:'):
+                row['profile_id'] = target.removeprefix('profile:')
+            else:
+                row['slack_user_id'] = target
         booking_rows = [
             row.get('booking')
             for row in payload.get('results', [])
@@ -2130,30 +2148,33 @@ class CoworkingViewSet(viewsets.ViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        if raw_target_ids is None:
+        if 'target_user_keys' in request.data:
+            if raw_target_ids is not None:
+                return Response({'error': 'Supply only one target list'}, status=400)
+            try:
+                target_keys = _coworking_target_keys(request.data['target_user_keys'])
+            except ValueError as exc:
+                return Response({'error': str(exc)}, status=400)
+            target_field = 'target_user_keys'
+        elif raw_target_ids is None:
             return Response(
                 {'error': 'target_slack_user_ids is required'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        if isinstance(raw_target_ids, str):
-            raw_target_ids = [raw_target_ids]
-        if not isinstance(raw_target_ids, list):
-            return Response(
-                {'error': 'target_slack_user_ids must be a list of Slack user IDs'},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        target_slack_ids = []
-        for raw_target_id in raw_target_ids:
-            cleaned = clean_slack_id(raw_target_id)
-            if cleaned and cleaned not in target_slack_ids:
-                target_slack_ids.append(cleaned)
-
-        if not target_slack_ids:
-            return Response(
-                {'error': 'At least one target Slack user ID is required'},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+        else:
+            if isinstance(raw_target_ids, str):
+                raw_target_ids = [raw_target_ids]
+            if not isinstance(raw_target_ids, list):
+                return Response(
+                    {'error': 'target_slack_user_ids must be a list of Slack user IDs'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            target_keys = list(dict.fromkeys(filter(None, map(clean_slack_id, raw_target_ids))))
+            if not target_keys:
+                return Response({'error': 'At least one target Slack user ID is required'}, status=400)
+            if any(key.startswith('profile:') for key in target_keys):
+                return Response({'error': 'Profile IDs require target_user_keys'}, status=400)
+            target_field = 'target_slack_user_ids'
 
         try:
             booking_date = date.fromisoformat(booking_date_str)
@@ -2170,7 +2191,7 @@ class CoworkingViewSet(viewsets.ViewSet):
                     kind='batch',
                     request_fields={
                         'admin_slack_user_id': admin_slack_user_id,
-                        'target_slack_user_ids': sorted(target_slack_ids),
+                        target_field: sorted(target_keys),
                         'date': booking_date.isoformat(),
                     },
                 )
@@ -2181,7 +2202,7 @@ class CoworkingViewSet(viewsets.ViewSet):
             return _coworking_replay_response(
                 operation_receipt,
                 admin_slack_user_id=admin_slack_user_id,
-                target_slack_user_ids=target_slack_ids,
+                target_keys=target_keys,
             )
 
         if not is_points_admin(admin_slack_user_id):
@@ -2193,7 +2214,9 @@ class CoworkingViewSet(viewsets.ViewSet):
         if error := _roo_booking_date_error(booking_date):
             return Response({'error': error}, status=status.HTTP_400_BAD_REQUEST)
 
-        users_by_slack_id = {
+        profile_ids = [key.removeprefix('profile:') for key in target_keys if key.startswith('profile:')]
+        target_slack_ids = [key for key in target_keys if not key.startswith('profile:')]
+        users_by_key = {
             user.slack_id: user
             for user in User.objects.filter(
                 slack_id__in=target_slack_ids,
@@ -2201,7 +2224,7 @@ class CoworkingViewSet(viewsets.ViewSet):
             )
         }
         missing_target_ids = [
-            slack_id for slack_id in target_slack_ids if slack_id not in users_by_slack_id
+            slack_id for slack_id in target_slack_ids if slack_id not in users_by_key
         ]
         if missing_target_ids:
             return Response(
@@ -2218,7 +2241,16 @@ class CoworkingViewSet(viewsets.ViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        target_users = [users_by_slack_id[slack_id] for slack_id in target_slack_ids]
+        users_by_key.update({
+            f'profile:{user.community_chat_profile_id}': user
+            for user in User.objects.filter(community_chat_profile_id__in=profile_ids, is_active=True)
+        })
+        if users_by_key.keys() != set(target_keys):
+            return Response({'error': 'No active MLAI account matches one or more attendees'}, status=400)
+        targets_by_user = {user.pk: key for key, user in users_by_key.items()}
+        if len(targets_by_user) != len(users_by_key):
+            return Response({'error': 'Select each attendee using only one identity'}, status=400)
+        target_users = list(users_by_key.values())
 
         try:
             with transaction.atomic():
@@ -2252,8 +2284,15 @@ class CoworkingViewSet(viewsets.ViewSet):
                             booking.user_id in explicitly_linked_user_ids
                         ),
                     )
+                    target = targets_by_user[booking.user_id]
+                    if target.startswith('profile:'):
+                        identity = {'profile_id': target.removeprefix('profile:')}
+                        booking_data.pop('user', None)
+                        booking_data.pop('user_email', None)
+                    else:
+                        identity = {'slack_user_id': target}
                     results.append({
-                        'slack_user_id': booking.user.slack_id,
+                        **identity,
                         'created': created,
                         'already_booked': not created,
                         'booking': booking_data,
@@ -2314,7 +2353,7 @@ class CoworkingViewSet(viewsets.ViewSet):
                         return _coworking_replay_response(
                             receipt,
                             admin_slack_user_id=admin_slack_user_id,
-                            target_slack_user_ids=target_slack_ids,
+                            target_keys=target_keys,
                         )
         except CommitteeBookingRequired as e:
             return Response({'code': e.code, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)

@@ -2268,6 +2268,106 @@ class CoworkingCommitteeCoverageTests(APITestCase):
         self.assertFalse(CoworkingBooking.objects.filter(user=self.member, date=day).exists())
         self.assertEqual(PointsAccount.objects.get(user=self.member).balance, 50)
 
+    def _mixed_batch(self, linked, unlinked, **overrides):
+        profile_key = f'profile:{unlinked.community_chat_profile_id}'
+        return self.client.post(reverse('coworking-book-many'), {
+            'admin_slack_user_id': self.admin.slack_id,
+            'target_user_keys': [profile_key, linked.slack_id],
+            'date': '2026-12-26',
+            **overrides,
+        }, format='json')
+
+    def test_mixed_batch_counts_slackless_committee_opener_and_replays_without_charging(self):
+        PointsAdmin.objects.create(slack_user_id=self.committee.slack_id, user=self.committee, role='committee')
+        self.committee.slack_id = None
+        self.committee.save(update_fields=['slack_id'])
+        operation_id = str(uuid4())
+
+        response = self._mixed_batch(self.member, self.committee, operation_id=operation_id)
+        self.assertEqual(response.status_code, 201, response.data)
+        rows = response.data['results']
+        opener = next(row for row in rows if 'profile_id' in row)
+        member = next(row for row in rows if 'slack_user_id' in row)
+        self.assertEqual(opener['profile_id'], str(self.committee.community_chat_profile_id))
+        self.assertEqual(member['slack_user_id'], self.member.slack_id)
+        self.assertIs(member['booking']['committee_check_in_required'], True)
+        self.assertNotIn('committee_check_in_required', opener['booking'])
+
+        CoworkingBooking.objects.filter(pk=opener['booking']['id']).update(status='cancelled')
+        replay = self._mixed_batch(
+            self.member, self.committee, operation_id=operation_id,
+            target_user_keys=[self.member.slack_id, f"profile:{opener['profile_id']}"],
+        )
+        self.assertEqual(replay.status_code, 200, replay.data)
+        self.assertIs(replay.data['operation_replayed'], True)
+        replay_opener = next(row for row in replay.data['results'] if 'profile_id' in row)
+        self.assertEqual(replay_opener['profile_id'], opener['profile_id'])
+        self.assertEqual(replay_opener['booking']['id'], opener['booking']['id'])
+        self.assertEqual(replay_opener['booking']['operation_booking_current_status'], 'cancelled')
+        self.assertEqual(CoworkingBooking.objects.count(), 2)
+        self.assertEqual(Ledger.objects.filter(source='COWORKING').count(), 2)
+        for attendee in (self.member, self.committee):
+            self.assertEqual(PointsAccount.objects.get(user=attendee).balance, 42)
+
+    def test_mixed_batch_rolls_back_linked_opener_booking_and_debit_if_profile_write_fails(self):
+        PointsAdmin.objects.create(slack_user_id=self.committee.slack_id, role='committee')
+        self.member.slack_id = None
+        self.member.save(update_fields=['slack_id'])
+        spend = PointsService.spend
+
+        def fail_after_opener_writes(**kwargs):
+            if kwargs['user'] == self.member:
+                self.assertTrue(CoworkingBooking.objects.filter(user=self.committee).exists())
+                self.assertTrue(Ledger.objects.filter(source='COWORKING', user=self.committee).exists())
+                raise ValueError('Simulated failure after the opener write')
+            return spend(**kwargs)
+
+        with patch.object(PointsService, 'spend', side_effect=fail_after_opener_writes):
+            response = self._mixed_batch(self.committee, self.member, operation_id=str(uuid4()))
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertEqual(response.data['error'], 'Simulated failure after the opener write')
+        self.assertFalse(CoworkingBooking.objects.exists())
+        self.assertFalse(Ledger.objects.filter(source='COWORKING').exists())
+        for attendee in (self.member, self.committee):
+            self.assertEqual(PointsAccount.objects.get(user=attendee).balance, 50)
+
+    def test_linked_opener_and_unlinked_member_book_and_pay_together(self):
+        PointsAdmin.objects.create(slack_user_id=self.committee.slack_id, role='committee')
+        self.member.slack_id = None
+        self.member.save(update_fields=['slack_id'])
+        operation_id = str(uuid4())
+
+        response = self._mixed_batch(self.committee, self.member, operation_id=operation_id)
+
+        self.assertEqual(response.status_code, 201, response.data)
+        profile_row = next(row for row in response.data['results'] if 'profile_id' in row)
+        self.assertIs(profile_row['booking']['committee_check_in_required'], True)
+        self.assertEqual(response.data['created_count'], 2)
+        receipt = CoworkingBookingOperation.objects.get(pk=operation_id)
+        self.assertEqual(set(receipt.subjects.all()), {self.admin, self.committee, self.member})
+        self.assertFalse(any('profile_id' in row for row in receipt.response_payload['results']))
+        for attendee in (self.member, self.committee):
+            self.assertTrue(CoworkingBooking.objects.filter(user=attendee, status='booked').exists())
+            self.assertEqual(Ledger.objects.filter(source='COWORKING', user=attendee).count(), 1)
+            self.assertEqual(PointsAccount.objects.get(user=attendee).balance, 42)
+
+        changed = self._mixed_batch(
+            self.committee, self.member, operation_id=operation_id,
+            target_user_keys=[self.committee.slack_id, f'profile:{uuid4()}'],
+        )
+        self.assertEqual(changed.status_code, 409, changed.data)
+        self.assertEqual(Ledger.objects.filter(source='COWORKING').count(), 2)
+
+    def test_mixed_batch_refuses_unknown_or_duplicate_account_without_writes(self):
+        PointsAdmin.objects.create(slack_user_id=self.committee.slack_id, role='committee')
+        for profile_id in (uuid4(), self.committee.community_chat_profile_id):
+            with self.subTest(profile_id=profile_id):
+                response = self._mixed_batch(self.committee, self.member,
+                                             target_user_keys=[self.committee.slack_id, f'profile:{profile_id}'])
+                self.assertEqual(response.status_code, 400, response.data)
+                self.assertFalse(CoworkingBooking.objects.exists())
+                self.assertFalse(Ledger.objects.filter(source='COWORKING').exists())
+
     def test_member_failure_rolls_back_committee_booking_and_debit(self):
         PointsAdmin.objects.create(slack_user_id=self.committee.slack_id, role='committee')
         spend = PointsService.spend

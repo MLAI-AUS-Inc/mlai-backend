@@ -1934,7 +1934,7 @@ class CoworkingService:
         )
         if len(unique_users) != len(target_ids):
             raise CoworkingBatchBookingError(
-                "All coworking attendees must have active Slack accounts"
+                "All coworking attendees must have active MLAI accounts"
             )
 
         try:
