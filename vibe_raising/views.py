@@ -1891,6 +1891,7 @@ def _serialize_run_progress(run, user=None, *, step_states=None):
         return None
     from startup_updates.execution import blocked_by_checkpoint_size
     from startup_updates.failure_kinds import failure_kind, is_founder_stop
+    from content_factory.founder_outcomes import monthly_outcome
     from startup_updates.run_queue import acknowledged, liveness_payload, needs_redispatch
 
     if step_states is None:
@@ -1900,6 +1901,7 @@ def _serialize_run_progress(run, user=None, *, step_states=None):
     target_month = get_startup_update_run_target_month(run)
     size_stopped = blocked_by_checkpoint_size(run)
     visible_status = ContentFactoryRunStatus.FAILED if size_stopped else run.status
+    liveness = liveness_payload(run)
     return {
         "runId": run.run_id,
         "status": visible_status,
@@ -1924,7 +1926,10 @@ def _serialize_run_progress(run, user=None, *, step_states=None):
         # founder's next step, shown as "add notes or a document", not as an error.
         "failureKind": failure_kind(run),
         "founderCanFix": is_founder_stop(run),
-        **liveness_payload(run),
+        **liveness,
+        # Plan F2: the one of six founder outcomes every surface shows.
+        "outcome": monthly_outcome(status=visible_status, kind=failure_kind(run), founder_can_fix=is_founder_stop(run),
+                                   next_retry_at=liveness.get("nextRetryAt")),
         "terminalState": (
             visible_status
             if visible_status in {

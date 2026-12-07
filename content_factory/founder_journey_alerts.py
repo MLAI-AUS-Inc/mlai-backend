@@ -523,7 +523,15 @@ def run_founder_journey_alert_sweep(now=None, limit=None) -> dict:
         return {"status": "failed", "error": str(exc)}
     queued = _detect(now=now, since=since, limit=limit)
     delivered = _deliver(now=now, limit=limit)
-    return {"status": "completed", "queued": sum(queued.values()), "queued_by_reason": queued, **delivered}
+    try:
+        # Plan F7: the 9 am open-problems summary, once per Melbourne day.
+        from .founder_alert_summary import post_daily_summary
+        summary = post_daily_summary(now=now).get("status")
+    except Exception:  # noqa: BLE001 - the summary must never stop alert delivery
+        logger.warning("founder_alert_summary_failed", exc_info=True)
+        summary = "error"
+    return {"status": "completed", "queued": sum(queued.values()), "queued_by_reason": queued, **delivered,
+            "summary": summary}
 
 
 def alerts_since() -> datetime:

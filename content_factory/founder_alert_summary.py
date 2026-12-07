@@ -7,7 +7,8 @@ has not cleared. For each it says how long it has been open, who acts next,
 and how many updates its thread got in the last day, so a week of alerts can
 be read in two minutes.
 
-Runs as a self-heal sweep every tick; the per-day cache key makes it post once.
+Runs at the end of every founder-journey alert sweep tick; the per-day cache
+key makes it post once.
 It is on whenever founder-journey alerts are on
 (``ARTICLES_FOUNDER_JOURNEY_ALERTS_ENABLED``) and can be turned off alone with
 ``ARTICLES_FOUNDER_ALERT_THREADS_ENABLED``.
@@ -96,7 +97,7 @@ def summary_text(problems, domains, *, now) -> str:
     return "\n".join(lines)
 
 
-def run_founder_alert_summary_sweep(now=None, limit=None) -> dict:
+def post_daily_summary(now=None) -> dict:
     """Post today's summary once, at or after 9 am Melbourne time."""
     from .founder_journey_alerts import SLACK_CHANNEL_PATTERN, _post, _receipt_index, problem_threads_enabled
     if not getattr(settings, "ARTICLES_FOUNDER_JOURNEY_ALERTS_ENABLED", False) or not problem_threads_enabled():

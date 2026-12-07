@@ -70,7 +70,7 @@ def run_summary(run, user) -> dict:
     }
     for key in ("canRetry", "canStartAgain", "canRestart", "acknowledged", "lastActivityAt", "stalled",
                 "waitingToStart", "held", "queuePosition", "nextRetryAt", "automaticRetriesLeft",
-                "failureKind", "founderCanFix", "queuePausedByRunId"):
+                "failureKind", "founderCanFix", "queuePausedByRunId", "outcome"):
         summary[key] = progress[key]
     return summary
 
