@@ -131,9 +131,10 @@ class SlackManualTimeView(ManualTimeErrors, APIView):
         if operation == "approve":
             if type(data.get("request_id")) is not int:
                 raise ManualTimeError("Invalid request number.")
+            # Roo checks a ✅ on its own tag-Roo claim message before it sends claim_message.
+            slack_message = None if data.get("claim_message") is True else (data.get("channel"), data.get("ts"))
             return Response(request_dto(approve(
-                actor, data.get("request_id"), slack_message=(data.get("channel"), data.get("ts")),
-                badge_id=data.get("badge_id"),
+                actor, data.get("request_id"), slack_message=slack_message, badge_id=data.get("badge_id"),
             )))
         if operation == "award":
             require_admin(actor)
