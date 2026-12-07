@@ -41,6 +41,24 @@ Linear-to-Plane mirrors must carry source provenance that matches the import che
 
 `python manage.py classify_chat_channel --community <uuid> --room <existing-uuid> --section committee --visibility public` previews the scoped registry change. Add `--apply` to publish the section to the relay. For private rooms, supply each authorized verified public key with `--member`; the relay must confirm the exact existing audience. The command rejects personal mirrors and provider-owned rooms. A shared curated room keeps its sidebar section when an operator explicitly promotes it to a provider primary via an exact `bindings` entry containing `adopt_curated: true` and its UUID. The native title remains visible until the provider owns its projection.
 
+## Move a channel for everyone from the app
+
+A Chat owner or admin can move any channel to another sidebar section from
+the apps (drag, or "Move for everyone…" in the channel menu). The choice is a
+`ChannelSectionOverride` row and beats every rule above.
+
+- `GET /api/v1/community-chat/channel-sections/` returns
+  `{"sections": {"<channel id>": "<section>"}}` for the signed-in member.
+  Apps read it on start, on focus and every minute.
+- `POST` the same path with `{"channel_id", "section"}`. Sections are
+  `popular`, `committee`, `project`, `event`, `specialised` and `private`.
+  Members get 403. Direct messages and group chats are refused.
+- A private Slack channel is a separate room per member, so its override is
+  stored against the Slack conversation and returned under each member's own
+  room id. `popular` and `specialised` are refused for it.
+- Nothing is posted to the channel and nobody is notified. Rows are visible
+  in Django admin under "Channel section overrides".
+
 ## Intake and worker
 
 Configure each provider's verified webhook destination at `POST /api/v1/integrations/managed-channels/webhooks/<installation>`. Configure a different secret per installation using `webhook_secret_env`. The defaults are `MANAGED_CHANNEL_LUMA_WEBHOOK_SECRET`, `MANAGED_CHANNEL_LINEAR_WEBHOOK_SECRET`, and `MANAGED_CHANNEL_PLANE_WEBHOOK_SECRET`. The worker uses `api_key_env` or the corresponding `LUMA_API_KEY`, `LINEAR_API_KEY` or `PLANE_API_KEY`. For self-hosted Plane behind Cloudflare Access, `cf_access_client_id_env` and `cf_access_client_secret_env` select the credentials. Never put credential values into the JSON settings or audit output.
