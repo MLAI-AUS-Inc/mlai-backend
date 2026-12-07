@@ -132,7 +132,7 @@ def _run_reasons(run, now):
     if quality.get("status") == "blocking_findings" and quality.get("self_heal_exhausted"):
         reasons.append("article_safety_review_required" if quality.get("escalation") == "safety_review"
                        else "article_quality_review_required")
-    monthly = run.workflow == STARTUP_UPDATE_WORKFLOW
+    monthly = getattr(run, "workflow", None) == STARTUP_UPDATE_WORKFLOW
     # Monthly updates report a kind, not an article registry code, so the
     # registry rule does not apply to them. Every stopped monthly run has a
     # kind: a stop the founder fixes is not an incident, and an MLAI-owned stop
