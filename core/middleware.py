@@ -139,15 +139,32 @@ class _QueryTimer:
                 self.slowest_sql = " ".join(str(sql).split())[:300]
 
 
-def add_server_timing(request, name, duration_ms):
-    """Report one named step of this request in its ``Server-Timing`` header."""
+def add_server_timing(request, name, duration_ms, desc=""):
+    """Report one named step of this request in its ``Server-Timing`` header.
+
+    ``desc`` must be a short token with no quotes; it is sent to the client.
+    """
+    if request is None:
+        return
     # A DRF view gets a wrapper; the middleware reads the underlying request.
     request = getattr(request, "_request", request)
     timings = getattr(request, "_server_timings", None)
     if timings is None:
         timings = []
         request._server_timings = timings
-    timings.append((name, duration_ms))
+    timings.append((name, duration_ms, desc) if desc else (name, duration_ms))
+
+
+def step_clock(request, prefix):
+    """Return ``lap(name)``, which reports the time since the previous lap as ``prefix_name``."""
+    last = [time.perf_counter()]
+
+    def lap(name):
+        now = time.perf_counter()
+        add_server_timing(request, f"{prefix}_{name}", (now - last[0]) * 1000)
+        last[0] = now
+
+    return lap
 
 
 class RequestLoggingMiddleware:
@@ -223,7 +240,7 @@ class RequestLoggingMiddleware:
                 db_ms,
                 timer.count,
                 duration_ms - db_ms,
-                ",".join(f"{name}:{ms:.0f}" for name, ms in getattr(request, "_server_timings", ())),
+                ",".join(f"{step[0]}:{step[1]:.0f}" for step in getattr(request, "_server_timings", ())),
                 timer.slowest * 1000,
                 timer.slowest_sql,
             )
@@ -234,7 +251,8 @@ class RequestLoggingMiddleware:
         """Show the app where a request spent its time (total, database, named steps)."""
         parts = [f"app;dur={duration_ms:.1f}", f'db;dur={db_ms:.1f};desc="{queries} queries"',
                  f"dbmax;dur={slowest_ms:.1f}"]
-        parts += [f"{name};dur={ms:.1f}" for name, ms in getattr(request, "_server_timings", ())]
+        for name, ms, *desc in getattr(request, "_server_timings", ()):
+            parts.append(f'{name};dur={ms:.1f};desc="{desc[0]}"' if desc else f"{name};dur={ms:.1f}")
         existing = response.get("Server-Timing")
         response["Server-Timing"] = ", ".join(([existing] if existing else []) + parts)
         origin = request.headers.get("Origin") or ""
