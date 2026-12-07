@@ -269,3 +269,13 @@ class SlackDisplayContentTests(SimpleTestCase):
                 }
             ),
         )
+
+
+class PointsClaimActionAllowlistTests(SimpleTestCase):
+    def test_points_claim_choices_are_bridged_and_bounded(self):
+        from integrations.services.community_bridge.slack_actions import supported_action
+
+        for action_id in ("points_claim_activity_0", "points_claim_activity_4", "points_claim_time_6"):
+            self.assertTrue(supported_action(action_id), action_id)
+        for action_id in ("points_claim_activity_10", "points_claim_award_1", "points_claim_time_", "points_claim_time_1x"):
+            self.assertFalse(supported_action(action_id), action_id)

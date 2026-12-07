@@ -16,6 +16,8 @@ from .points_request_workflow import approve_locked_request, enqueue
 SLACK_REVIEW = "time_slack_review"
 SLACK_RECEIPT = "time_slack_receipt"
 SLACK_STAGES = (SLACK_REVIEW, SLACK_RECEIPT)
+# Requests saved before the event and source fields existed.
+LEGACY_DEFAULTS = {"event": "", "source": "form"}
 
 
 def enabled():
@@ -76,13 +78,32 @@ def submit(actor, recipient, data, *, direct=False):
     )
     if not created:
         if row.native_recipient_id != recipient.pk or any(
-            row.manual_time.get(name) != value for name, value in details.items() if name != "badge_candidates"
+            row.manual_time.get(name, LEGACY_DEFAULTS.get(name)) != value
+            for name, value in details.items() if name != "badge_candidates"
         ):
             raise ManualTimeError("This submission was used with different details.", 409)
         return row
     if direct:
         return approve(actor, row.pk, direct=True)
     queue_slack(row, SLACK_REVIEW)
+    return row
+
+
+@transaction.atomic
+def withdraw(actor, request_id):
+    """Cancel the member's own pending request, for example after they corrected it with Roo."""
+    row = PointsRequest.objects.select_for_update().filter(
+        pk=request_id, manual_time_key__isnull=False, native_recipient=actor,
+    ).first()
+    if row is None:
+        raise ManualTimeError("Request is unavailable.", 404)
+    if row.status == "cancelled":
+        return row
+    if row.status != "pending":
+        raise ManualTimeError("This request is no longer pending.", 409)
+    row.status = "cancelled"
+    row.manual_time = {**row.manual_time, "withdrawn_by_account_id": actor.pk}
+    row.save(update_fields=["status", "manual_time", "updated_at"])
     return row
 
 
@@ -180,6 +201,8 @@ def request_dto(row, *, review=False, reviewer_id=None, slack_review=False):
         "activity": row.reason,
         "volunteer_minutes": details["volunteer_minutes"],
         "roo": roo_text(details["volunteer_minutes"]),
+        "event": details.get("event", ""),
+        "source": details.get("source", "form"),
         "ledger_id": row.ledger_entry_id,
     }
     if review:

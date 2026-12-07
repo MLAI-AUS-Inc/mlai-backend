@@ -1,6 +1,7 @@
 {
   "version": "volunteer-time-draft-v1",
   "quick_actions": [
+    "event.crew",
     "event.setup",
     "event.door",
     "event.pack",
@@ -23,6 +24,13 @@
       "id": "events",
       "label": "Events & workshops",
       "actions": [
+        {
+          "id": "event.crew",
+          "label": "Helped at an event (general crew)",
+          "badge_candidates": [
+            "event.crew"
+          ]
+        },
         {
           "id": "event.setup",
           "label": "Set up the venue",
