@@ -92,9 +92,7 @@ from .serializers import (
     # Quests
     QuestProgressSerializer, QuestProgressInputSerializer, QuestCompleteInputSerializer
 )
-from .coworking_calendar import (
-    CommitteeBookingRequired, melbourne_today,
-)
+from .coworking_calendar import CommitteeBookingRequired, booking_window
 
 logger = logging.getLogger(__name__)
 FIRST_CHANNEL_POST_POINTS = 4
@@ -1760,6 +1758,18 @@ class LedgerViewSet(viewsets.ReadOnlyModelViewSet):
         return qs.order_by('-created_at')[:100]
 
 
+def _roo_booking_date_error(booking_date: date) -> str | None:
+    window = booking_window(for_roo_api=True)
+    if window.includes(booking_date):
+        return None
+    if booking_date < window.today:
+        return f'Cannot book dates in the past. Today is {window.today.isoformat()}'
+    return (
+        f'Cannot book for more than {window.advance_days} days in advance. '
+        f'Max date is {window.last_date.isoformat()}'
+    )
+
+
 def _book_coworking_user(
     *, user, booking_date, created_by_slack_id, slack_channel_id,
     operation_id, operation_fingerprint,
@@ -1851,9 +1861,8 @@ class CoworkingViewSet(viewsets.ViewSet):
         days_ahead = int(request.query_params.get('days', 7))
         slack_user_id = (request.query_params.get('slack_user_id') or '').strip()
 
-        start_date = date.today()
-        if date_param:
-            start_date = date.fromisoformat(date_param)
+        window = booking_window(for_roo_api=True)
+        start_date = date.fromisoformat(date_param) if date_param else window.today
 
         # When the caller identifies the user we can quote the price they would
         # actually be charged (which can drop with a 'ready' monthly update, and
@@ -1878,7 +1887,7 @@ class CoworkingViewSet(viewsets.ViewSet):
                 'available_slots': available,
                 'total_capacity': capacity,
                 'cost_points': cost_points,
-                'is_bookable': available > 0,
+                'is_bookable': available > 0 and window.includes(check_date),
             })
 
         return Response(results)
@@ -1984,20 +1993,8 @@ class CoworkingViewSet(viewsets.ViewSet):
         if operation_receipt:
             return _coworking_replay_response(operation_receipt)
         
-        today = melbourne_today()
-        max_date = today + timedelta(days=7)
-
-        if booking_date < today:
-             return Response(
-                {'error': f'Cannot book dates in the past. Today is {today.isoformat()}'},
-                status=status.HTTP_400_BAD_REQUEST
-            )
-
-        if booking_date > max_date:
-            return Response(
-                {'error': f'Cannot book for more than 7 days in advance. Max date is {max_date.isoformat()}'},
-                status=status.HTTP_400_BAD_REQUEST
-            )
+        if error := _roo_booking_date_error(booking_date):
+            return Response({'error': error}, status=status.HTTP_400_BAD_REQUEST)
 
         # Points Admin awards create a Slack-scoped points owner immediately,
         # even when the member has never run the account-link flow. Resolve
@@ -2085,12 +2082,12 @@ class CoworkingViewSet(viewsets.ViewSet):
         if operation_receipt:
             return _coworking_replay_response(operation_receipt)
 
-        today = melbourne_today()
-        if booking_date < today or booking_date > today + timedelta(days=7):
+        window = booking_window(for_roo_api=True)
+        if not window.includes(booking_date):
             return Response(
                 {
                     'code': 'booking_date_out_of_range',
-                    'error': 'Coworking can be booked from today up to 7 days ahead',
+                    'error': f'Coworking can be booked from today up to {window.advance_days} days ahead',
                 },
                 status=status.HTTP_400_BAD_REQUEST,
             )
@@ -2193,20 +2190,8 @@ class CoworkingViewSet(viewsets.ViewSet):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        today = melbourne_today()
-        max_date = today + timedelta(days=7)
-
-        if booking_date < today:
-            return Response(
-                {'error': f'Cannot book dates in the past. Today is {today.isoformat()}'},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        if booking_date > max_date:
-            return Response(
-                {'error': f'Cannot book for more than 7 days in advance. Max date is {max_date.isoformat()}'},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+        if error := _roo_booking_date_error(booking_date):
+            return Response({'error': error}, status=status.HTTP_400_BAD_REQUEST)
 
         users_by_slack_id = {
             user.slack_id: user

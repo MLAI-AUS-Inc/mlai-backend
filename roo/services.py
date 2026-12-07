@@ -13,7 +13,6 @@ import uuid
 from collections import OrderedDict
 from datetime import date, datetime, timedelta, timezone as datetime_timezone
 from typing import Optional, Tuple
-from zoneinfo import ZoneInfo
 import requests
 from django.conf import settings
 from django.db import (
@@ -39,7 +38,8 @@ from .permissions import (
 from core.models import User
 
 from .coworking_calendar import (
-    CommitteeBookingRequired, melbourne_today, requires_committee_booking,
+    CommitteeBookingRequired, booking_window, melbourne_midnight, melbourne_today,
+    requires_committee_booking,
 )
 
 logger = logging.getLogger(__name__)
@@ -1549,10 +1549,9 @@ class CoworkingService:
             return False
 
         now = timezone.now()
-        melbourne = ZoneInfo("Australia/Melbourne")
-        if booking_date < timezone.localdate(now, melbourne):
+        if booking_date < melbourne_today(now):
             return False
-        booking_start = datetime.combine(booking_date, datetime.min.time(), tzinfo=melbourne)
+        booking_start = melbourne_midnight(booking_date)
         benefit_time = max(now, booking_start).astimezone(datetime_timezone.utc)
         window_start = benefit_time - timedelta(
             days=CoworkingService.MONTHLY_UPDATE_DISCOUNT_WINDOW_DAYS
@@ -1778,7 +1777,9 @@ class CoworkingService:
 
     @staticmethod
     def _committee_is_booked(booking_date: date) -> bool:
-        return CoworkingBooking.objects.filter(date=booking_date, status='booked').filter(
+        return CoworkingBooking.objects.filter(
+            date=booking_date, status='booked', user__is_active=True,
+        ).filter(
             CoworkingService._active_committee_attendee(
                 user_id_field='user_id', slack_id_field='user__slack_id',
             )
@@ -1817,15 +1818,7 @@ class CoworkingService:
             raise ValueError("An active Slack account is required to book coworking")
         user = locked_user
 
-        # Validate date range
-        today = melbourne_today()
-        max_advance_days = getattr(settings, 'COWORKING_BOOKING_ADVANCE_DAYS', 30)
-        
-        if booking_date < today:
-            raise ValueError("Cannot book dates in the past")
-        
-        if booking_date > today + timedelta(days=max_advance_days):
-            raise ValueError(f"Cannot book more than {max_advance_days} days in advance")
+        booking_window().validate(booking_date)
 
         User.objects.select_for_update().get(pk=user.pk)
         CoworkingService._lock_booking_date(booking_date)
@@ -1938,16 +1931,10 @@ class CoworkingService:
             )
         unique_users = active_users
 
-        today = melbourne_today()
-        max_advance_days = getattr(settings, 'COWORKING_BOOKING_ADVANCE_DAYS', 30)
-
-        if booking_date < today:
-            raise CoworkingBatchBookingError("Cannot book dates in the past")
-
-        if booking_date > today + timedelta(days=max_advance_days):
-            raise CoworkingBatchBookingError(
-                f"Cannot book more than {max_advance_days} days in advance"
-            )
+        try:
+            booking_window().validate(booking_date)
+        except ValueError as exc:
+            raise CoworkingBatchBookingError(str(exc)) from exc
 
         list(
             User.objects.select_for_update()
@@ -2241,7 +2228,7 @@ class BoostPostAdmissionService:
         """
         discount_applied = CoworkingService._has_ready_monthly_update(
             user,
-            timezone.localdate(timezone=ZoneInfo("Australia/Melbourne")),
+            melbourne_today(),
         )
         price = cls.DISCOUNT_COST_POINTS if discount_applied else cls.BASE_COST_POINTS
         return price, discount_applied

@@ -1,6 +1,6 @@
 """Self-service coworking for the authenticated MLAI Chat member."""
 
-from datetime import datetime, time, timedelta
+from datetime import timedelta
 
 from django.db import transaction
 from rest_framework.permissions import IsAuthenticated
@@ -8,7 +8,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from roo.coworking_calendar import (
-    MELBOURNE, CommitteeBookingRequired, melbourne_today,
+    CommitteeBookingRequired, melbourne_midnight, melbourne_today,
 )
 from roo.models import CoworkingBooking
 from roo.permissions import InsufficientBalanceError
@@ -43,9 +43,7 @@ class CoworkingTodayView(APIView):
             "status": "booked" if booking else "available",
             "booking_id": str(booking.pk) if booking else None,
             "points_cost": points_cost,
-            "resets_at": datetime.combine(
-                day + timedelta(days=1), time.min, tzinfo=MELBOURNE
-            ).isoformat(),
+            "resets_at": melbourne_midnight(day + timedelta(days=1)).isoformat(),
         }
         if getattr(booking, "committee_check_in_required", False) is True:
             receipt["committee_check_in_required"] = True

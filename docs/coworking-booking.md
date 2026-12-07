@@ -28,11 +28,20 @@ member ID and requested date.
 
 ## Melbourne weekend and public holiday coverage
 
-On Saturdays, Sundays, and full-day Melbourne public holidays, an active
-committee attendee can book first. Other attendees can book once an active
-committee member has a booking for that date. An admin batch can open the day
-by booking a committee attendee in the same atomic transaction. The rule runs
-before charging points and applies to the Slack APIs and MLAI Chat.
+On Saturdays, Sundays, and full-day Melbourne public holidays, a member with
+an active MLAI account and an active committee role can book first. Other
+attendees can book once a member who meets both conditions has an active
+booking for that date. An admin batch can open the day by booking a committee
+attendee in the same atomic transaction. The rule runs before charging points
+and applies to the Slack APIs and MLAI Chat.
+
+When no date is supplied, `GET /api/v1/points/coworking/availability/` starts
+on the current Australia/Melbourne date. The listing and all Roo booking
+endpoints use the same inclusive window, from today through seven days ahead
+or the configured backend limit if it is shorter. Outside that window, the
+listing still returns capacity and sets `is_bookable` to false. A bookable
+date still requires available capacity, any applicable committee coverage,
+and enough points when the booking is made.
 
 The Slack booking endpoints return HTTP 400 with `code: committee_booking_required`
 and `error` when coverage is missing. On successful bookings that rely on
