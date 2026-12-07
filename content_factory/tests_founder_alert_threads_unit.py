@@ -4,11 +4,14 @@ No database: receipts and runs are plain dicts and objects.
 """
 from datetime import datetime, timedelta, timezone as dt_timezone
 from types import SimpleNamespace
+from unittest import mock
 
-from django.test import SimpleTestCase
+from django.core.cache import cache
+from django.test import SimpleTestCase, override_settings
 
 from content_factory import founder_journey_alerts as alerts
 from content_factory import staff_alert_rules
+from content_factory import founder_alert_summary
 from content_factory.founder_alert_summary import open_problems, summary_text
 
 NOW = datetime(2026, 12, 7, 22, 0, tzinfo=dt_timezone.utc)  # 9 am Melbourne, 8 Dec
@@ -99,3 +102,32 @@ class SummaryTests(SimpleTestCase):
 
     def test_nothing_open(self):
         self.assertIn("nothing open", summary_text([], {}, now=NOW))
+
+
+@override_settings(ARTICLES_FOUNDER_JOURNEY_ALERTS_ENABLED=True, ARTICLES_FOUNDER_ALERT_SUMMARY_ENABLED=True,
+                   ARTICLES_FOUNDER_ALERT_THREADS_ENABLED=True, CONTENT_FACTORY_OPS_SLACK_CHANNEL_ID=CHANNEL)
+class SummaryPostTests(SimpleTestCase):
+    def setUp(self):
+        cache.clear()
+        self.posts = []
+        patches = [
+            mock.patch.object(alerts, "_receipt_index", return_value=[]),
+            mock.patch.object(alerts, "_post", side_effect=lambda channel, text, key: (self.posts.append(text) or (True, "1.0"))),
+            mock.patch("content_factory.founder_test_orgs.test_organization_ids", return_value=set()),
+            mock.patch("organizations.models.Organization.objects"),
+        ]
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_posts_once_a_day_from_9_am(self):
+        self.assertEqual(founder_alert_summary.post_daily_summary(now=NOW - timedelta(hours=1))["status"], "waiting")
+        self.assertEqual(founder_alert_summary.post_daily_summary(now=NOW)["status"], "posted")
+        self.assertEqual(founder_alert_summary.post_daily_summary(now=NOW + timedelta(hours=2))["status"],
+                         "already_posted")
+        self.assertEqual(len(self.posts), 1)
+
+    @override_settings(ARTICLES_FOUNDER_ALERT_SUMMARY_ENABLED=False)
+    def test_its_own_switch_turns_it_off(self):
+        self.assertEqual(founder_alert_summary.post_daily_summary(now=NOW)["status"], "disabled")
+        self.assertEqual(self.posts, [])

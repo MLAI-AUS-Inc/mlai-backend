@@ -10,8 +10,10 @@ be read in two minutes.
 Runs at the end of every founder-journey alert sweep tick; the per-day cache
 key makes it post once.
 It is on whenever founder-journey alerts are on
-(``ARTICLES_FOUNDER_JOURNEY_ALERTS_ENABLED``) and can be turned off alone with
-``ARTICLES_FOUNDER_ALERT_THREADS_ENABLED``.
+(``ARTICLES_FOUNDER_JOURNEY_ALERTS_ENABLED``) and problem threads are on
+(``ARTICLES_FOUNDER_ALERT_THREADS_ENABLED``), and can be turned off alone with
+``ARTICLES_FOUNDER_ALERT_SUMMARY_ENABLED`` (off under tests, so sweep tests
+count only alerts).
 """
 from __future__ import annotations
 
@@ -100,7 +102,9 @@ def summary_text(problems, domains, *, now) -> str:
 def post_daily_summary(now=None) -> dict:
     """Post today's summary once, at or after 9 am Melbourne time."""
     from .founder_journey_alerts import SLACK_CHANNEL_PATTERN, _post, _receipt_index, problem_threads_enabled
-    if not getattr(settings, "ARTICLES_FOUNDER_JOURNEY_ALERTS_ENABLED", False) or not problem_threads_enabled():
+    if (not getattr(settings, "ARTICLES_FOUNDER_JOURNEY_ALERTS_ENABLED", False)
+            or not getattr(settings, "ARTICLES_FOUNDER_ALERT_SUMMARY_ENABLED", True)
+            or not problem_threads_enabled()):
         return {"status": "disabled"}
     now = now or timezone.now()
     local = timezone.localtime(now, LOCAL)
