@@ -1289,7 +1289,7 @@ def send_topic_selection(data: dict[str, Any]) -> list[NotificationDelivery]:
                 confirmation_required=channel.channel_type == NotificationChannelType.EMAIL,
                 digest=digest,
             ),
-            "subject": f"Pick your next article for {run.automation.organization.domain}",
+            "subject": f"Article topics for {run.automation.organization.domain}",
             "blocks": _topic_slack_blocks(run, data, channel, digest=digest),
             # Raw-HTML fallback used when no Customer.io template id is configured
             # (or when email goes via Resend).
