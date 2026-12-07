@@ -1753,6 +1753,18 @@ membership. `?version=<v>` answers `{workspace_id, version, unchanged: true}`
 when the client already holds that list. Before the first snapshot it answers
 an empty list with `retry_after_seconds`.
 
+Every user row has `kind`: `human`, or `agent` with `agent_kind: "slack_bot"`
+for Slack apps. With `AGENT_RUNTIME_MENTION_DIRECTORY_AGENTS` on, the answer
+also has `agents`: MLAI Chat agents members can tag, each with `pubkey`,
+`display_name`, `handle`, `avatar_url`, `kind: "agent"`, `agent_kind`
+(`personal_dot` or `community_agent`), `owner_name`, `owner_pubkeys` (the
+owner's verified devices) and `guest_reply`, which says what happens when
+someone other than the owner tags it: `owner_only` (a short fixed reply),
+`silent` (no reply) or `public_reply` (answers in a public thread). Community
+agents also list `channel_ids`. `version` covers both lists. The agent list is
+the same for every member, cached for five minutes and cleared whenever an
+agent or its grant changes.
+
 `POST /community-chat/slack/users/membership/` with `channel_id` and one to 50
 `slack_user_ids` answers `{members: {id: true|false|null}, native_only,
 membership_pending}`. Without `slack_user_ids` it also answers `member_ids`,
