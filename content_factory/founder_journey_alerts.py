@@ -228,7 +228,7 @@ def queue_founder_journey_alert(*, organization, alert_reason: str, company_id=N
         logger.info("founder_journey_alert_background_suppressed alert_reason=%s org_id=%s run_pk=%s",
                     alert_reason, organization.pk, getattr(run, "pk", None))
         return alert_id
-    if alert_reason in {"run_terminal", "codeless_terminal"} and is_monthly_owner_cancel(run):
+    if alert_reason in {"run_terminal", "codeless_terminal"} and is_monthly_not_incident(run):
         return alert_id
     from .founder_test_orgs import is_test_org
     if is_test_org(organization):
@@ -283,7 +283,7 @@ def queue_founder_journey_alerts_batch(items, *, now=None) -> dict:
         if run is not None and is_scheduler_run(run):
             # Background work never reserves a founder-journey receipt (A2).
             continue
-        if reason in {"run_terminal", "codeless_terminal"} and is_monthly_owner_cancel(run):
+        if reason in {"run_terminal", "codeless_terminal"} and is_monthly_not_incident(run):
             continue
         if organization.pk in test_ids:
             # Nor does a marked test organisation (F1).
@@ -546,7 +546,8 @@ def run_alert_reasons(run, *, now) -> list[str]:
         return []
     reasons = []
     status = str(run.status or "")
-    if status in TERMINAL_STATUSES and not is_owner_cancel(run) and not is_first_article_switch(run):
+    if (status in TERMINAL_STATUSES and not is_owner_cancel(run) and not is_first_article_switch(run)
+            and not is_monthly_not_incident(run)):
         reasons.append("run_terminal")
     if status == "blocked":
         reasons.append("startup_autofill_blocked" if run.workflow == "startup_autofill" else "run_blocked")
@@ -698,6 +699,16 @@ def is_monthly_owner_cancel(run) -> bool:
     actor = audit.get("cancelled_by_user_id")
     return (run.error == LEGACY_OWNER_CANCEL_MESSAGE and type(actor) is int and actor > 0
             and isinstance(audit.get("cancelled_at"), str) and bool(audit["cancelled_at"]))
+
+
+def is_monthly_not_incident(run) -> bool:
+    """A monthly update the founder cancelled, or that stopped for a reason the founder fixes.
+
+    An empty month, an unreadable tool or a tool that needs reconnecting is the
+    founder's next step, shown in the app. It is never a staff incident.
+    """
+    from startup_updates.failure_kinds import is_founder_stop
+    return is_monthly_owner_cancel(run) or is_founder_stop(run)
 
 
 def is_owner_cancel(run) -> bool:
@@ -1202,6 +1213,10 @@ def _alert_context(row, receipt) -> dict:
         from startup_updates.execution import PULSE_STRUCTURED_OUTPUT_ERROR
 
         stop_code = alert_stop_code(run.result)
+        if run.workflow == "startup_monthly_update" and not stop_code:
+            # The worker reports a kind, not a registry code (startup_updates.failure_kinds).
+            from startup_updates.failure_kinds import alert_code
+            stop_code = alert_code(run)
         failed_step = ""
         if run.workflow == "startup_monthly_update" and stop_code == PULSE_STRUCTURED_OUTPUT_ERROR:
             step = run.current_step or ""

@@ -65,7 +65,7 @@ class LivenessTests(SimpleTestCase):
         with patch.object(run_queue, "queue_position", return_value=None):
             payload = run_queue.liveness_payload(run("queued", minutes_quiet=5), now=NOW)
         self.assertEqual(set(payload), {"lastActivityAt", "stalled", "waitingToStart", "held", "queuePosition",
-                                        "nextRetryAt", "automaticRetriesLeft"})
+                                        "nextRetryAt", "automaticRetriesLeft", "queuePausedByRunId"})
         self.assertTrue(payload["stalled"])
         self.assertTrue(payload["waitingToStart"])
 

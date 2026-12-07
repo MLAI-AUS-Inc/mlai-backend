@@ -120,7 +120,9 @@ def claim_execution(run, *, owner, resume=False):
                         and run.current_step in retries):
                     result[key] = {step: count for step, count in retries.items() if step != run.current_step}
             failure = result.get("failure")
-            if isinstance(failure, dict) and failure.get("code") in {PULSE_STRUCTURED_OUTPUT_ERROR, PULSE_CHECKPOINT_SIZE_ERROR}:
+            # A resumed run has not failed: drop the reason, including a worker-reported kind.
+            if isinstance(failure, dict) and (failure.get("code") in {PULSE_STRUCTURED_OUTPUT_ERROR, PULSE_CHECKPOINT_SIZE_ERROR}
+                                              or "kind" in failure):
                 result.pop("failure")
         result.pop("source_preflight", None)
         # Existing completed collection and pinned evidence remain authoritative.
