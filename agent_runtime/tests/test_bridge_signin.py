@@ -100,6 +100,7 @@ class FakeBridge:
         self.step_reply = None
         self.start_status = 200
         self.users = set()
+        self.avatar = "mxc://bridge.invalid/avatar1"
 
     def __call__(self, method, url, *, token, params=None, body=None):
         parts = urlsplit(url)
@@ -147,6 +148,9 @@ class FakeBridge:
                 return 400, {"errcode": "M_USER_IN_USE"}
             self.users.add(user)
             return 200, {}
+        if path.startswith("profile/") and path.endswith("/avatar_url"):
+            assert user == OWNER and path.split("/")[1] == GHOST
+            return (200, {"avatar_url": self.avatar}) if self.avatar else (404, {"errcode": "M_NOT_FOUND"})
         rooms = self.rooms if self.room_ready else {}
         if path == "sync":
             return 200, {"rooms": {"invite": {room: {} for room, people in rooms.items()
@@ -417,6 +421,41 @@ class BridgeSignInTests(SimpleTestCase):
                 self.assertNotIn("native_dm_channel_id", signin.payload_fields(self.row))
                 linked.metadata[key] = original
 
+    # The Dot's ChatGPT avatar ------------------------------------------------
+
+    def download(self, body, status=200):
+        response = SimpleNamespace(status_code=status, raw=SimpleNamespace(read=lambda limit, **_: body[:limit]))
+        opened = type("Opened", (), {"__enter__": lambda self: response, "__exit__": lambda self, *args: False})
+        return patch.object(signin.requests, "get", return_value=opened())
+
+    def test_dot_picture_is_the_ghost_avatar_read_as_the_owner(self):
+        self.assertRaises(PermissionDenied, signin.dot_picture, self.row)
+        self.sign_in()
+        png = b"\x89PNG\r\n\x1a\n" + b"x" * 64
+        with self.download(png) as get:
+            picture = signin.dot_picture(self.row)
+        self.assertEqual(picture, "data:image/png;base64," + __import__("base64").b64encode(png).decode())
+        self.assertEqual(get.call_args.args[0],
+                         "https://matrix.bridge.invalid/_matrix/client/v1/media/download/bridge.invalid/avatar1")
+        self.assertEqual(get.call_args.kwargs["params"], {"user_id": OWNER})
+        self.assertFalse(get.call_args.kwargs["allow_redirects"])
+        # No avatar, a foreign or malformed media id, an unrecognised or oversized file: no picture.
+        for avatar, body in ((None, png), ("mxc://elsewhere.invalid/avatar1", png), ("https://x/y", png),
+                             ("mxc://bridge.invalid/../x", png), (self.bridge.avatar, b"<svg/>"),
+                             (self.bridge.avatar, png + b"x" * signin.MAX_PICTURE_BYTES)):
+            with self.subTest(avatar=avatar), self.download(body) as get:
+                self.bridge.avatar = avatar
+                self.assertIsNone(signin.dot_picture(self.row))
+                if avatar is None or not avatar.startswith("mxc://bridge.invalid/a"):
+                    get.assert_not_called()
+        self.bridge.avatar = "mxc://bridge.invalid/avatar1"
+        with self.download(b"", status=404):
+            self.assertIsNone(signin.dot_picture(self.row))
+        with self.download(b"", status=500):
+            self.assertRaises(matrix.BridgeUnavailable, signin.dot_picture, self.row)
+        signin.disconnect(self.row)
+        self.assertRaises(PermissionDenied, signin.dot_picture, self.row)
+
     def test_messaging_switched_off_gives_a_clear_refusal(self):
         self.open_dm.side_effect = AgentPermissionDenied("dot_messaging_unavailable")
         with self.assertRaisesMessage(PermissionDenied, "not switched on"):
@@ -462,7 +501,12 @@ class BridgeSignInTests(SimpleTestCase):
                 # The enrolling device cannot finish a sign-in that another device started.
                 self.assertEqual(self.call("post", root + "step/", fields).status_code, 403)
                 self.assertEqual(self.call("post", root + "step/", fields, key=other).data["native_dm_channel_id"], CHANNEL)
+            gif = b"GIF89a" + b"x" * 8
+            with self.download(gif):
+                self.assertTrue(self.call("get", root + "picture/").data["picture"].startswith("data:image/gif;base64,"))
+            self.assertEqual(self.call("post", root + "picture/").status_code, 405)
             with override_settings(AGENT_RUNTIME_BRIDGE_SIGNIN_USERS=frozenset()):
+                self.assertEqual(self.call("get", root + "picture/").status_code, 403)
                 self.assertEqual(self.call("delete", root).status_code, 403)
                 self.assertEqual(self.call("post", root + "step/", fields).status_code, 403)
                 self.assertEqual(self.call("post", root + "cancel/").status_code, 403)

@@ -13,6 +13,7 @@ starting point), so no schema change is needed. Both the bridge and its
 homeserver are reachable only from this backend.
 """
 
+import base64
 import json
 import logging
 import re
@@ -53,6 +54,11 @@ SERVER = re.compile(r"^[A-Za-z0-9.-]{1,200}(:[0-9]{1,5})?$")
 BROKEN = {"BAD_CREDENTIALS", "LOGGED_OUT"}
 EXPIRED = "This sign-in has expired or changed. Start again."
 NOT_AVAILABLE = "One-click sign-in is not available for this connection."
+# The Dot's own ChatGPT avatar, as the bridge stored it on its homeserver.
+MXC = re.compile(r"^mxc://([A-Za-z0-9.-]{1,200}(?::[0-9]{1,5})?)/([A-Za-z0-9_-]{1,255})$")
+MAX_PICTURE_BYTES = 1024 * 1024
+PICTURE_TYPES = {b"\x89PNG\r\n\x1a\n": "image/png", b"\xff\xd8\xff": "image/jpeg", b"GIF87a": "image/gif",
+                 b"GIF89a": "image/gif"}
 
 
 class SignInFailed(ValidationError):
@@ -461,6 +467,50 @@ def status(installation):
         elif pending.get("login"):
             return {**_public_state(installation), "linked": False, "state": "signing_in"}
     return _public_state(installation)
+
+
+def _sniff(data):
+    for magic, mime in PICTURE_TYPES.items():
+        if data.startswith(magic):
+            return mime
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+def dot_picture(installation):
+    """The Dot's ChatGPT avatar as a data URL, or None when it has none.
+
+    The owner's app copies it into MLAI Chat media with the owner's own key and
+    then publishes it through the ordinary picture route, so nothing here
+    changes the Dot's profile.
+    """
+    if not enabled_for(installation):
+        raise PermissionDenied(NOT_AVAILABLE)
+    linked, state = record(installation)
+    if linked is None or state != "connected" or not _valid(installation, linked):
+        raise PermissionDenied("Connect this Dot to ChatGPT first.")
+    user, dot = linked["human"], linked["dot"]
+    status, profile = matrix("GET", f"profile/{quote(dot, safe='')}/avatar_url", user, allow=(404,))
+    match = MXC.fullmatch(profile.get("avatar_url") or "") if status == 200 else None
+    if match is None or match.group(1) != _server():
+        return None
+    url = f"{_matrix_origin()}/_matrix/client/v1/media/download/{match.group(1)}/{match.group(2)}"
+    try:
+        with requests.get(url, headers={"Authorization": "Bearer " + settings.AGENT_RUNTIME_BRIDGE_MATRIX_TOKEN},
+                          params={"user_id": user}, timeout=(3, 30), allow_redirects=False, stream=True,
+                          verify=settings.AGENT_RUNTIME_DOT_MATRIX_CA_FILE or True) as response:
+            if response.status_code == 404:
+                return None
+            if response.status_code != 200:
+                raise dot_matrix.BridgeUnavailable()
+            data = response.raw.read(MAX_PICTURE_BYTES + 1, decode_content=True)
+    except (requests.RequestException, HTTPError, OSError):
+        raise dot_matrix.BridgeUnavailable() from None
+    mime = _sniff(data) if len(data) <= MAX_PICTURE_BYTES else None
+    if mime is None:
+        return None
+    return f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"
 
 
 def disconnect(installation):

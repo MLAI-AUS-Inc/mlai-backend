@@ -10,6 +10,7 @@ All routes need owner authentication and a verified device's `X-MLAI-Public-Key`
 - `POST installations/{id}/link/step/` with `{"step_id":…,"fields":{…}}` (no `fields` for `display_and_wait`). The values go to the bridge once and are never stored or logged. Returns the next `step`, or the link state below. Refusals are 400 with a message safe to show.
 - `POST installations/{id}/link/cancel/` when the owner closes the window.
 - `GET installations/{id}/link/` returns `{"linked":bool,"state":…,"native_dm_channel_id"?}`. `state` is `none`, `signing_in`, `finishing` (signed in, the Dot's room is still being made: keep polling), `connected` or `reconnect_required`.
+- `GET installations/{id}/link/picture/` returns `{"picture": "data:image/…;base64,…"}`, the Dot's own ChatGPT avatar as the bridge stored it, or `{"picture": null}`. PNG, JPEG, GIF or WebP up to 1 MiB, checked by content. It needs a connected link (403 otherwise). The owner's app uploads it to MLAI Chat media with the owner's key and publishes it through `installations/{id}/picture/`, once per Dot and only while the Dot has no picture.
 - `DELETE installations/{id}/link/` logs the bridge out, which deletes the tokens, and stops serving the room.
 - Apps & agents adds `native_link_method: "bridge-signin-v1"` and `native_link_state`. The conversation GET adds `connection`, and sends are refused while it is `reconnect_required`.
 

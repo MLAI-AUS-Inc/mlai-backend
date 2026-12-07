@@ -86,6 +86,17 @@ class OwnerDotLinkCancelView(OwnerDotLinkStepView):
         return Response(bridge_signin.cancel(row))
 
 
+class OwnerDotLinkPictureView(OwnerDotLinkStepView):
+    """The Dot's ChatGPT avatar, for the owner's app to copy into MLAI Chat media."""
+
+    def get(self, request, installation_id):
+        row = self.owner_installation(request, installation_id)
+        return Response({"picture": bridge_signin.dot_picture(row)})
+
+    def post(self, request, installation_id):
+        raise MethodNotAllowed("POST")
+
+
 class DotAuthorizeView(RuntimeView):
     authentication_classes = ()
     permission_classes = ()
