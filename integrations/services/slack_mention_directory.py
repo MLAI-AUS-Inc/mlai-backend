@@ -193,15 +193,17 @@ def search_workspace_mentions(user, *, channel_id, query="", cursor="", limit=50
         return result
 
 
-def workspace_mention_membership(user, *, channel_id, slack_user_ids):
-    """Report channel membership for named Slack people, without a directory search.
+def workspace_mention_membership(user, *, channel_id, slack_user_ids=None):
+    """Report Slack channel membership without a directory search.
 
-    Clients keep the community people list locally and ask only about the
-    people they show or tag. ``None`` means membership cannot be proven now.
+    Clients keep the community people list locally. With ``slack_user_ids``
+    they ask about up to 50 people; without it they get the channel's whole
+    member id list (``member_ids``), the same facts a search already reveals
+    one person at a time. ``None`` means membership cannot be proven now.
     """
     require_community_access(user)
     _valid_channel_id(channel_id)
-    if (
+    if slack_user_ids is not None and (
         not isinstance(slack_user_ids, list)
         or not 1 <= len(slack_user_ids) <= MEMBERSHIP_LOOKUP_LIMIT
         or any(not isinstance(value, str) or not _SLACK_ID.fullmatch(value) for value in slack_user_ids)
@@ -209,15 +211,22 @@ def workspace_mention_membership(user, *, channel_id, slack_user_ids):
         raise mirror.SlackDmMirrorError(
             f"Choose one to {MEMBERSHIP_LOOKUP_LIMIT} Slack people."
         )
-    ids = list(dict.fromkeys(slack_user_ids))
+    ids = list(dict.fromkeys(slack_user_ids or []))
+
+    def answer(members, *, native_only, pending):
+        known = members is not None
+        payload = {
+            "members": {slack_id: (slack_id in members) if known else None for slack_id in ids},
+            "native_only": native_only,
+            "membership_pending": pending,
+        }
+        if slack_user_ids is None:
+            payload["member_ids"] = sorted(members) if known else None
+        return payload
+
     private, live = _live_private_mirror(user, channel_id)
     if live:
-        members = set(private.participant_slack_ids or [])
-        return {
-            "members": {slack_id: slack_id in members for slack_id in ids},
-            "native_only": False,
-            "membership_pending": False,
-        }
+        return answer(set(private.participant_slack_ids or []), native_only=False, pending=False)
     with _public_channel_reader(user, channel_id, private) as state:
         members = None
         if state.source and not state.membership_unknown:
@@ -226,12 +235,11 @@ def workspace_mention_membership(user, *, channel_id, slack_user_ids):
             if state.public:
                 cache.delete(state.scoped_key("members", state.public.slack_channel_id))
             members = None
-        known = members is not None
-        return {
-            "members": {slack_id: (slack_id in members) if known else None for slack_id in ids},
-            "native_only": not state.source and not state.membership_unknown,
-            "membership_pending": bool(state.source) and not state.membership_unknown and not known,
-        }
+        return answer(
+            members,
+            native_only=not state.source and not state.membership_unknown,
+            pending=bool(state.source) and not state.membership_unknown and members is None,
+        )
 
 
 def _directory_version(users):

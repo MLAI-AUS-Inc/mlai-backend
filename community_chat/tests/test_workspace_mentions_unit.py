@@ -364,7 +364,7 @@ class WorkspaceMentionTests(SimpleTestCase):
         self.client.conversations_info.assert_not_called()
 
     def test_membership_by_id_rejects_bad_ids(self):
-        for ids in (None, [], ["not-an-id"], ["U1"] * 51):
+        for ids in ("UALICE", [], ["not-an-id"], ["U1"] * 51):
             with self.assertRaises(mirror.SlackDmMirrorError):
                 directory.workspace_mention_membership(
                     self.user, channel_id="11111111-1111-4111-8111-111111111111",
@@ -409,3 +409,27 @@ class WorkspaceMentionTests(SimpleTestCase):
         self.mocks[0].side_effect = PermissionError("approval required")
         with self.assertRaises(PermissionError):
             directory.workspace_mention_directory(self.user)
+
+    def test_membership_without_ids_lists_the_channel_members(self):
+        self.client.conversations_members.return_value = {"members": ["UBOB", "UALICE"]}
+        result = directory.workspace_mention_membership(
+            self.user, channel_id="11111111-1111-4111-8111-111111111111",
+        )
+        self.assertEqual(result["member_ids"], ["UALICE", "UBOB"])
+        self.assertEqual(result["members"], {})
+        again = directory.workspace_mention_membership(
+            self.user, channel_id="11111111-1111-4111-8111-111111111111",
+        )
+        self.assertEqual(again["member_ids"], ["UALICE", "UBOB"])
+        self.assertEqual(self.client.conversations_members.call_count, 1)
+        self.assertEqual(self.client.conversations_info.call_count, 1)
+
+    def test_membership_without_ids_is_unknown_without_proof(self):
+        self.client.conversations_info.side_effect = SlackApiError(
+            "gone", {"error": "not_in_channel"}
+        )
+        result = directory.workspace_mention_membership(
+            self.user, channel_id="11111111-1111-4111-8111-111111111111",
+        )
+        self.assertIsNone(result["member_ids"])
+        self.assertFalse(result["native_only"])

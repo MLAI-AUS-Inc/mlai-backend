@@ -1755,7 +1755,9 @@ an empty list with `retry_after_seconds`.
 
 `POST /community-chat/slack/users/membership/` with `channel_id` and one to 50
 `slack_user_ids` answers `{members: {id: true|false|null}, native_only,
-membership_pending}`. `null` means membership cannot be proven now.
+membership_pending}`. Without `slack_user_ids` it also answers `member_ids`,
+the channel's whole Slack member id list (`null` when unknown). `null` means
+membership cannot be proven now.
 
 The channel-scoped search reuses its live "channel is still public and joined"
 proof for 60 seconds per reader and channel, and never once the bridge row
