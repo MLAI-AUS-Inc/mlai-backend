@@ -1742,6 +1742,27 @@ owner-private deliveries. The worker validates workspace identities and excludes
 code spans when converting labels to Slack mention syntax. Non-members may be
 referenced; a mention itself does not invite them or grant channel access.
 
+### Instant mention list (2026-12-07)
+
+`GET /community-chat/mentions/directory/` returns the whole community people
+list for on-device @ search: `{workspace_id, version, users}`, each user with
+`slack_user_id`, `display_name`, `real_name`, `username`, `avatar_url`,
+`is_bot`, and verified `pubkey`/`profile_id` when linked. It is built from the
+cached workspace snapshot and makes no Slack call. It carries no channel
+membership. `?version=<v>` answers `{workspace_id, version, unchanged: true}`
+when the client already holds that list. Before the first snapshot it answers
+an empty list with `retry_after_seconds`.
+
+`POST /community-chat/slack/users/membership/` with `channel_id` and one to 50
+`slack_user_ids` answers `{members: {id: true|false|null}, native_only,
+membership_pending}`. Without `slack_user_ids` it also answers `member_ids`,
+the channel's whole Slack member id list (`null` when unknown). `null` means
+membership cannot be proven now.
+
+The channel-scoped search reuses its live "channel is still public and joined"
+proof for 60 seconds per reader and channel, and never once the bridge row
+records the channel as private or archived.
+
 After a successful send, the clients show a local, private invitation card.
 `POST /community-chat/slack/users/` accepts `channel_id` and `slack_user_ids` only
 after the user chooses to invite. It uses the owner's Slack token and Slack's
