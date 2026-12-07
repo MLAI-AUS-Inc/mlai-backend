@@ -303,7 +303,9 @@ def _approval_blocker(run, preview, site):
     if preview["kind"] != "exact":
         return "The verified website preview is still being prepared."
     if not _visible_for_approval(run, preview, site):
-        return "The saved preview no longer matches a verified website candidate. Refresh the current review."
+        # The preview was built on an older commit of the founder's site, or its review moved on.
+        return ("Your website has changed since this preview was made, so it can't be added as it is. "
+                "Stop this setup and start it again to preview your website as it is now.")
     return ""
 
 
