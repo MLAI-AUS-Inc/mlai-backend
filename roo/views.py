@@ -2309,8 +2309,18 @@ class CoworkingViewSet(viewsets.ViewSet):
         except CommitteeBookingRequired as e:
             return Response({'code': e.code, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
         except CoworkingBatchBookingError as e:
+            errors = []
+            for issue in e.errors:
+                target_key = targets_by_user.get(issue.get('user_id'))
+                error = {
+                    field: value for field, value in issue.items()
+                    if field not in {'user_id', 'slack_user_id', 'profile_id'}
+                }
+                if target_key is not None:
+                    error.update(result_identity_for_target(target_key))
+                errors.append(error)
             return Response(
-                {'error': str(e), 'errors': e.errors},
+                {'error': str(e), 'errors': errors},
                 status=status.HTTP_400_BAD_REQUEST,
             )
         except ValueError as e:

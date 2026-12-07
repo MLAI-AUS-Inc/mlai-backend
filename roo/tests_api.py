@@ -2375,6 +2375,32 @@ class CoworkingCommitteeCoverageTests(APITestCase):
             self.assertEqual(PointsAccount.objects.get(user=attendee).balance, 42)
             self.assertEqual(Ledger.objects.filter(source='COWORKING', user=attendee).count(), 1)
 
+    def test_mixed_batch_errors_use_submitted_profile_even_if_it_has_a_slack_id(self):
+        PointsAdmin.objects.create(slack_user_id=self.committee.slack_id, role='committee')
+        profile_id = str(self.member.community_chat_profile_id)
+        for method, result, message in (
+            ('check_availability', (1, 1), 'Not enough availability'),
+            ('get_coworking_cost', 51, 'insufficient Roo Points'),
+        ):
+            with self.subTest(method=method):
+                with patch.object(CoworkingService, method, return_value=result):
+                    response = self._mixed_batch(self.committee, self.member)
+
+                self.assertEqual(response.status_code, 400, response.data)
+                self.assertIn(message, response.data['error'])
+                errors = response.data['errors']
+                self.assertEqual([row['profile_id'] for row in errors if 'profile_id' in row], [profile_id])
+                self.assertEqual(
+                    [row['slack_user_id'] for row in errors if 'slack_user_id' in row],
+                    [self.committee.slack_id],
+                )
+                self.assertNotIn(self.member.slack_id, response.content.decode())
+                self.assertTrue(all('user_id' not in row for row in errors))
+                self.assertFalse(CoworkingBooking.objects.exists())
+                self.assertFalse(Ledger.objects.filter(source='COWORKING').exists())
+                for attendee in (self.committee, self.member):
+                    self.assertEqual(PointsAccount.objects.get(user=attendee).balance, 50)
+
     def test_mixed_batch_refuses_unknown_or_duplicate_account_without_writes(self):
         PointsAdmin.objects.create(slack_user_id=self.committee.slack_id, role='committee')
         for profile_id in (uuid4(), self.committee.community_chat_profile_id):

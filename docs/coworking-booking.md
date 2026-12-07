@@ -84,8 +84,8 @@ The backend resolves every key to an active MLAI account before booking the
 group. Unknown accounts and two different keys for the same account reject the
 whole request. A committee attendee can open the day using either kind of key.
 Bookings, points debits, and the operation receipt commit together. Reuse the
-same `operation_id` and target list when retrying. Result rows are identified
-by `slack_user_id` or `profile_id` according to the submitted key.
+same `operation_id` and target list when retrying. Result rows and per-attendee
+errors use `slack_user_id` or `profile_id` according to the submitted key.
 
 Release the backend before Roo. This group API serves Roo commands, including
 commands in bridged MLAI Chat. The browser's **Book today** button continues to
