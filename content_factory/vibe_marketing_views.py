@@ -12806,7 +12806,11 @@ def _bootstrap_topic_picker_ready(*, checks, article_setup_state=None, has_compl
 
 
 _BOOTSTRAP_CACHE_PREFIX = "vibe_bootstrap"
-_BOOTSTRAP_CACHE_DEFAULT_SECONDS = 20
+# Relevant writes change the state fingerprint (including each run's status,
+# approval and delivery phase), so this only bounds the long tail: semantic
+# clusters, component comments and similar. At 20 s nearly every page open
+# missed and paid the 7-8 s compute (live reading, 7 Dec 2026).
+_BOOTSTRAP_CACHE_DEFAULT_SECONDS = 300
 
 
 def _bootstrap_cache_seconds() -> int:
@@ -12829,13 +12833,23 @@ def _bootstrap_state_fingerprint(organization, company, config) -> str:
 
     Uses run created_at/count (not updated_at) deliberately: the ~2.5s status
     poll-sync rewrites runs constantly, and busting on that would defeat the cache
-    exactly during active generation. Live run state is served by the run/status
+    exactly during active generation. Run status, approval state, resume
+    availability and delivery phase are included as a grouped count, so a run
+    that finishes, fails, waits for approval or moves to delivery changes the
+    key while step-by-step progress writes do not. Live run state is served by the run/status
     endpoints, not the bootstrap, so a <=TTL lag on run-derived bootstrap fields is
     invisible. The TTL backstop bounds staleness for the long tail (run status
     transitions, semantic clusters, component comments, profile edits).
     """
     domain = getattr(organization, "domain", "") or ""
     runs = ContentFactoryRun.objects.filter(domain=domain).aggregate(c=Count("id"), m=Max("created_at"))
+    run_states = sorted(
+        (str(row["status"]), str(row["approval_state"]), bool(row["resume_available"]),
+         str(row["delivery_phase"]), row["c"])
+        for row in ContentFactoryRun.objects.filter(domain=domain)
+        .values("status", "approval_state", "resume_available", "delivery_phase")
+        .annotate(c=Count("id"))
+    )
     keywords = ResearchedKeyword.objects.filter(organization=organization).aggregate(c=Count("id"), m=Max("metrics_updated_at"))
     feedback = TopicFeedback.objects.filter(organization=organization).aggregate(c=Count("id"), m=Max("updated_at"))
     articles = WrittenArticle.objects.filter(organization=organization).aggregate(c=Count("id"), m=Max("created_at"))
@@ -12857,7 +12871,7 @@ def _bootstrap_state_fingerprint(organization, company, config) -> str:
         )
     parts = (
         getattr(config, "updated_at", None),
-        runs["c"], runs["m"],
+        runs["c"], runs["m"], run_states,
         keywords["c"], keywords["m"],
         feedback["c"], feedback["m"],
         articles["c"], articles["m"],
