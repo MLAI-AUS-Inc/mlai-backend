@@ -241,7 +241,19 @@ def article_outcome(run):
 
 
 def run_decision(organization, run, *, config, user, now, queue=None, follow_publication=True):
-    """Apply P2 precedence to one run; None leaves the P1 rule in charge."""
+    """Apply P2 precedence to one run; None leaves the P1 rule in charge.
+
+    Every decision carries its founder outcome (plan F2, ``founder_outcomes``).
+    """
+    decision = _run_decision(organization, run, config=config, user=user, now=now, queue=queue,
+                             follow_publication=follow_publication)
+    if decision is None:
+        return None
+    from .founder_outcomes import with_outcome
+    return with_outcome(decision, run=run)
+
+
+def _run_decision(organization, run, *, config, user, now, queue=None, follow_publication=True):
     if run is None or not registry_policy._policy_v2_for(organization):
         return None
     result = mapping(run.result)

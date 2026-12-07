@@ -134,6 +134,8 @@ def promote_next_held_run(organization):
         for run in metadata.annotate(failed.only("status", "resume_available")).iterator(chunk_size=32):
             if automatic_retry(SimpleNamespace(status=run.status, resume_available=True, result=metadata.read(run))):
                 return None
+        if _pausing_run_id(busy, since=candidate.created_at) is not None:
+            return None
         request = dict(candidate.run_request or {})
         request.pop(HOLD_KEY, None)
         candidate.run_request = request
@@ -141,6 +143,42 @@ def promote_next_held_run(organization):
         transaction.on_commit(lambda: _dispatch(candidate), robust=True)
     logger.info("pulse_held_run_released org=%s run=%s", organization.pk, candidate.run_id)
     return candidate
+
+
+def _pausing_run_id(scope, *, since):
+    """The run whose stop is holding the queue, if any.
+
+    A run that stopped after the held months were queued, for a cause that is
+    not specific to its own month (a tool to reconnect, a service outage, our
+    own error), would stop the next month the same way. The queue waits until
+    the founder retries that run, it completes, or the founder dismisses it.
+    An empty month does not hold the queue: the next month may have content.
+    """
+    from startup_updates.failure_kinds import STOPPED_STATUSES, kind_from_parts, pauses_queue
+    from startup_updates.run_projection import RunJSONProjection
+
+    projection = RunJSONProjection("result", {"failure": ("failure",), "acknowledged": (ACK_KEY,)})
+    stopped = scope.filter(status__in=STOPPED_STATUSES, updated_at__gte=since).only("run_id", "status", "error")
+    for run in projection.annotate(stopped.order_by("-updated_at")).iterator(chunk_size=32):
+        values = projection.read(run)
+        if values.get("acknowledged"):
+            continue
+        if pauses_queue(kind_from_parts(run.status, values.get("failure"), run.error)):
+            return run.run_id
+    return None
+
+
+def paused_by(run) -> str | None:
+    """For a held run, the stopped run that is holding the queue, else None."""
+    if run is None or not is_held(run) or not run.domain:
+        return None
+    scope = ContentFactoryRun.objects.filter(workflow=STARTUP_UPDATE_WORKFLOW, domain=run.domain).exclude(
+        run_request__has_key=HOLD_KEY)
+    try:
+        return _pausing_run_id(scope, since=run.created_at)
+    except Exception:  # noqa: BLE001 - a status read never fails because of this hint
+        logger.warning("pulse_queue_pause_read_failed run=%s", run.run_id, exc_info=True)
+        return None
 
 
 def _dispatch(run):
@@ -225,6 +263,8 @@ def liveness_payload(run, *, now=None) -> dict:
         "waitingToStart": is_waiting_to_start(run),
         "held": bool(run is not None and is_held(run)),
         "queuePosition": queue_position(run) if run is not None else None,
+        # A held month waiting on another month's stop that the founder must deal with first.
+        "queuePausedByRunId": paused_by(run),
         "nextRetryAt": retry["nextRetryAt"] if retry else None,
         "automaticRetriesLeft": retry["automaticRetriesLeft"] if retry else 0,
     }

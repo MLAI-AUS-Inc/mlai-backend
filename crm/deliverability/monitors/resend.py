@@ -19,6 +19,8 @@ def get(path, *, params=None):
     key = getattr(settings, 'RESEND_READ_API_KEY', '')
     if not key:
         raise Unavailable('not_configured')
+    if not re.fullmatch(r're_[A-Za-z0-9_]+', key):
+        raise Unavailable('key_malformed')  # e.g. pasted with a label, quotes or a line break
     if not re.fullmatch(r'/(?:domains(?:/[a-fA-F0-9-]{36})?|webhooks|suppressions)', path):
         raise Unavailable('invalid_path')
     return json_request('GET', 'https://api.resend.com' + path,

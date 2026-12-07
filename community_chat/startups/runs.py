@@ -69,7 +69,8 @@ def run_summary(run, user) -> dict:
         "reviewRequired": bool((run.result or {}).get("review_required")),
     }
     for key in ("canRetry", "canStartAgain", "canRestart", "acknowledged", "lastActivityAt", "stalled",
-                "waitingToStart", "held", "queuePosition", "nextRetryAt", "automaticRetriesLeft"):
+                "waitingToStart", "held", "queuePosition", "nextRetryAt", "automaticRetriesLeft",
+                "failureKind", "founderCanFix", "queuePausedByRunId", "outcome", "dueBy"):
         summary[key] = progress[key]
     return summary
 

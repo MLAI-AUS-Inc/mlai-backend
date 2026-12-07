@@ -596,6 +596,7 @@ REST_FRAMEWORK = {
         # try a few close spellings, so it has its own per-account budget.
         'founder_website_preflight': os.getenv('FOUNDER_WEBSITE_PREFLIGHT_RATE', '20/minute'),
         'community_chat_roo_points_mute': '120/minute',
+        'community_chat_channel_sections': os.getenv('COMMUNITY_CHAT_CHANNEL_SECTIONS_RATE', '120/minute'),
         'community_chat_upcoming_events': os.getenv('COMMUNITY_CHAT_UPCOMING_EVENTS_RATE', '60/minute'),
         'community_chat_challenge': os.getenv('COMMUNITY_CHAT_CHALLENGE_RATE', '20/minute'),
         'community_chat_invite': os.getenv('COMMUNITY_CHAT_INVITE_RATE', '10/minute'),
@@ -1365,6 +1366,12 @@ ARTICLES_AUTHOR_BIO_CHECK_ENABLED = os.getenv('ARTICLES_AUTHOR_BIO_CHECK_ENABLED
 # run stopped with no next action. A kill switch that defaults on; the sweep runs at
 # most every 10 minutes with bounded, indexed queries.
 ARTICLES_FOUNDER_STUCK_ALERTS_ENABLED = _env_is_true('ARTICLES_FOUNDER_STUCK_ALERTS_ENABLED', True)
+# Plan F7: alerts about one startup's open problem with one product reply in that
+# problem's Slack thread, and a 9 am Melbourne summary lists every open problem
+# (content_factory/founder_alert_summary.py). A kill switch that defaults on.
+ARTICLES_FOUNDER_ALERT_THREADS_ENABLED = _env_is_true('ARTICLES_FOUNDER_ALERT_THREADS_ENABLED', True)
+# The 9 am founder-problem summary. Off under tests so sweep tests count only alerts.
+ARTICLES_FOUNDER_ALERT_SUMMARY_ENABLED = _env_is_true('ARTICLES_FOUNDER_ALERT_SUMMARY_ENABLED', not _RUNNING_TESTS)
 ARTICLES_WEBSITE_STATUS_V1_ENABLED = os.getenv('ARTICLES_WEBSITE_STATUS_V1_ENABLED', 'false').lower() == 'true'
 ARTICLES_WEBSITE_CONSISTENCY_ENABLED = os.getenv('ARTICLES_WEBSITE_CONSISTENCY_ENABLED', 'false').lower() == 'true'
 ARTICLES_WEBSITE_GOAL_RUNNER_ENABLED = os.getenv('ARTICLES_WEBSITE_GOAL_RUNNER_ENABLED', 'false').lower() == 'true'

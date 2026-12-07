@@ -12919,6 +12919,8 @@ def _overlay_live_bootstrap_fields(payload, *, context, request, config=None, la
     """
     if not isinstance(payload, dict):
         return payload
+    from core.middleware import step_clock
+    lap = step_clock(request, "o")
     website_config = config if config is not None else _get_config(context.organization)
     website = website_summary(website_config, company_id=context.company.pk)
     payload["websiteConnection"] = website
@@ -12934,6 +12936,7 @@ def _overlay_live_bootstrap_fields(payload, *, context, request, config=None, la
             "vibe_bootstrap_google_overlay_failed org_id=%s",
             getattr(getattr(context, "organization", None), "id", None),
         )
+    lap("website_google")
     runs = latest_runs if latest_runs is not None else _latest_runs_for_org(context.organization, limit=24,
         config=website_config, prefetch_feedback=True)
     from .discovery_handoff import pending_selection, selection_request_id
@@ -12952,12 +12955,15 @@ def _overlay_live_bootstrap_fields(payload, *, context, request, config=None, la
     from .service_capabilities import project_capabilities
     capabilities = project_capabilities(capabilities)  # Recheck even a cached live overlay.
     payload["articleCapabilities"] = capabilities
+    lap("capabilities")
     from .website_journey import journey_for_context
     payload["websiteJourney"] = journey_for_context(context, website_config, capabilities=capabilities, owner_view=True)
+    lap("journey")
     from .website_readiness import founder_payload as website_readiness_payload
     payload["websiteReadiness"] = website_readiness_payload(website_config)
     from .website_status import add_status
     add_status(payload, context, website_config, journey=payload["websiteJourney"])
+    lap("status")
     # Older clients also consume these flags; keep per-user permissions live on
     # cached bootstrap responses rather than exposing credential-only readiness.
     scaffold = (payload.get("checks") or {}).get("scaffold")
@@ -12982,6 +12988,7 @@ def _overlay_live_bootstrap_fields(payload, *, context, request, config=None, la
     progress = project_workflow_progress(context=context, config=website_config, runs=runs, checks=checks,
         candidates=payload.get("topicCandidates") or [], serialized_runs=payload.get("latestRuns") or [],
         capabilities=capabilities)
+    lap("progress")
     payload["workflowProgress"] = progress["root"]
     for serialized in payload.get("latestRuns") or []:
         if serialized.get("runId") in progress["runs"]:
@@ -12994,6 +13001,7 @@ def _overlay_live_bootstrap_fields(payload, *, context, request, config=None, la
         founder_journey = public_payload(context.organization, config=website_config, user=viewer)
         if founder_journey is not None:
             payload["founderJourney"] = founder_journey
+    lap("founder_journey")
     return payload
 
 
@@ -13064,6 +13072,7 @@ def _serialize_bootstrap(context, request=None, *, view="summary"):
     # its cached answer instead of each paying the multi-second compute.
     lock_key = f"{cache_key}:computing" if cache_key is not None else None
     holds_lock = False
+    waited = time.perf_counter()
     if payload is None and lock_key is not None:
         holds_lock = _acquire_bootstrap_compute_lock(lock_key)
         if not holds_lock:
@@ -13071,10 +13080,26 @@ def _serialize_bootstrap(context, request=None, *, view="summary"):
             if payload is None:
                 holds_lock = _acquire_bootstrap_compute_lock(lock_key)
 
+    def mark(name, started):
+        if request is not None:
+            from core.middleware import add_server_timing
+            add_server_timing(request, name, (time.perf_counter() - started) * 1000)
+
+    if cache_key is None:
+        mark("cache_off", waited)
+    else:
+        mark("cache_hit" if payload is not None else "cache_miss", waited)
+        if request is not None:
+            # A short hash prefix shows whether the state fingerprint changes between reads.
+            from core.middleware import add_server_timing
+            add_server_timing(request, "cache_ttl", ttl, cache_key.rsplit(":", 1)[-1][:8])
     runs = []
     try:
+        step = time.perf_counter()
         runs = _latest_runs_for_org(context.organization, config=config, prefetch_feedback=payload is None)
+        mark("runs", step)
         capabilities = None
+        step = time.perf_counter()
         if payload is None:
             # The live overlay projects progress once for root + displayed runs,
             # after current capabilities. Do not compute the same graph here too.
@@ -13090,9 +13115,13 @@ def _serialize_bootstrap(context, request=None, *, view="summary"):
                         getattr(context.organization, "id", None),
                     )
 
+            mark("compute", step)
         # Per-user / per-request fields are always recomputed; never served from cache.
-        return _overlay_live_bootstrap_fields(payload, context=context, request=request, config=config,
+        step = time.perf_counter()
+        overlaid = _overlay_live_bootstrap_fields(payload, context=context, request=request, config=config,
             latest_runs=runs, capabilities=capabilities)
+        mark("overlay", step)
+        return overlaid
     finally:
         if holds_lock:
             _release_bootstrap_compute_lock(lock_key)
@@ -13122,6 +13151,8 @@ def _article_improvements_payload(context, request=None):
 
 
 def _compute_bootstrap_payload(context, request=None, *, view="summary", config=None, latest_runs=None, defer_workflow_progress=False):
+    from core.middleware import step_clock
+    lap = step_clock(request, "c")
     compact = view == "summary"
     if config is None:
         config = _get_config(context.organization)
@@ -13140,6 +13171,7 @@ def _compute_bootstrap_payload(context, request=None, *, view="summary", config=
     }
     coverage_memory = build_topic_coverage_memory(context.organization, article_limit=100 if compact else None)
     written_memory = _written_topic_memory(context.organization, keyword_limit=500 if compact else None)
+    lap("memory")
     topic_candidates = _topic_candidates_from_runs(
         discovery_topic_runs,
         organization=context.organization,
@@ -13159,6 +13191,7 @@ def _compute_bootstrap_payload(context, request=None, *, view="summary", config=
         written_memory=written_memory,
     )
     hidden_topic_candidates = _canonicalize_topic_candidate_ids(hidden_topic_candidates, namespace="hidden")
+    lap("topics")
     topic_pillars = _topic_pillars_for_bootstrap(
         context.organization,
         config,
@@ -13167,7 +13200,9 @@ def _compute_bootstrap_payload(context, request=None, *, view="summary", config=
         compact=compact,
     )
     topic_pillars = _canonicalize_topic_pillars(topic_pillars)
+    lap("pillars")
     island_graph = _island_graph_for_bootstrap(context.organization, topic_pillars)
+    lap("islands")
     baseline_snapshot = _latest_baseline_snapshot(context.organization)
     checks = _profile_checks(context.organization, config, latest_runs, baseline_snapshot)
     article_setup_state = _article_setup_state_for_config(
@@ -13177,6 +13212,7 @@ def _compute_bootstrap_payload(context, request=None, *, view="summary", config=
         generation_ready=checks.get("scaffold", {}).get("generationReady"),
     )
     guided_steps, current_guided_step = _guided_steps(checks)
+    lap("checks")
     run_mode = "summary" if compact else "full"
     # A run's workflow progress only needs topic availability, already derived
     # above. Reusing it also avoids repeating coverage matching for every run.
@@ -13195,6 +13231,7 @@ def _compute_bootstrap_payload(context, request=None, *, view="summary", config=
         )
         for run in latest_runs
     ]
+    lap("runs")
     latest_runs_by_workflow = {}
     for serialized_run in serialized_runs:
         latest_runs_by_workflow.setdefault(
@@ -13209,8 +13246,9 @@ def _compute_bootstrap_payload(context, request=None, *, view="summary", config=
         article_setup_state=article_setup_state,
         has_completed_article_flow=has_completed_article_flow,
     )
+    lap("flow")
     from .no_website_capabilities import apply_no_website_capabilities
-    return {
+    payload = {
         "company": {
             "id": str(context.company.id),
             "name": context.company.name,
@@ -13282,6 +13320,8 @@ def _compute_bootstrap_payload(context, request=None, *, view="summary", config=
         "hasCompletedArticleFlow": has_completed_article_flow,
         "startPageMode": "topic_picker" if topic_picker_ready else "first_article_setup",
     }
+    lap("payload")
+    return payload
 
 
 def _serialize_bootstrap_without_domain(company, *, user=None):
@@ -16869,11 +16909,18 @@ class VibeMarketingBootstrapView(APIView):
                 metric_name="vibe_bootstrap",
                 view=view,
             )
+        from core.middleware import add_server_timing
+        step = time.perf_counter()
         context, error_response = _resolve_context_or_response(request, require_domain=True)
         if error_response:
             return error_response
+        add_server_timing(request, "context", (time.perf_counter() - step) * 1000)
+        step = time.perf_counter()
         _refresh_website_verification_for_page(context)
+        add_server_timing(request, "verify", (time.perf_counter() - step) * 1000)
+        step = time.perf_counter()
         payload = _serialize_bootstrap(context, request=request, view=view)
+        add_server_timing(request, "serialize", (time.perf_counter() - step) * 1000)
         return _timed_vibe_response(payload, started_at=started_at, metric_name="vibe_bootstrap", view=view)
 
 

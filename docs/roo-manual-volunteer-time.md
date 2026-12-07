@@ -15,3 +15,23 @@ Apply `roo.0050_manual_volunteer_time` before starting the updated backend. It a
 Try a Slack request approved in Chat and a Chat request approved in Slack. Reconcile each with one ledger entry, an exact balance change, Profile history and the private receipt.
 
 `python -m unittest roo.tests_manual_time_rules` covers pure validation. `python manage.py test roo.tests_manual_time` exercises both directions with Django’s test database and a synthetic service credential. Use PostgreSQL to exercise concurrent approvals with row locking.
+
+## Tagged claims from Roo (December 2026)
+
+Roo can now file the same requests from a tagged message ("@Roo points for
+helping at the Codex event"), asking only for the missing activity or time.
+These requests use the Slack `request` operation with two optional fields:
+`event` (up to 120 characters, the event or programme named) and
+`source` (`form` or `mention`, default `form`). Both are stored in
+`manual_time` and returned on every request, so no migration is needed.
+Requests saved before these fields existed read as `event=""`, `source="form"`.
+
+The catalogue gains `event.crew`, "Helped at an event (general crew)", listed
+first: a December back test found most past requests named an event but no
+role. The catalogue version is unchanged because existing forms remain valid.
+
+The Slack `withdraw` operation cancels the actor's own pending request, so Roo
+can replace a claim the member corrects. Approving a cancelled request fails.
+
+MLAI Chat taps on Roo's `points_claim_activity_N` and `points_claim_time_N`
+buttons are forwarded to Roo through the existing card-action allowlist.

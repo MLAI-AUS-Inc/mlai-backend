@@ -50,6 +50,9 @@ STAFF_THRESHOLD_HOURS = 72
 ASK_STAFF_THRESHOLDS = {"approve_on_github": 120, "approve_setup": 120, "authorize_github": 120,
                         "waiting_github_owner_approval": 72, "choose_repository": 72}
 STAFF_ALERT_REASON = "ask_waiting"
+# Plan F7: an optional choice is not a stuck founder. Picking a daily research
+# topic belongs in the weekly funnel report, not the staff alert stream.
+UNESCALATED_ASKS = frozenset({"choose_research_topic"})
 STALE_ASK = timedelta(hours=24)
 CATCH_UP_GRACE = timedelta(hours=12)
 mapping = projection.mapping
@@ -240,6 +243,43 @@ def _copy(event, state, organization):
     }.get(event)
 
 
+def _notice_extras(config, event, ask, state, link):
+    """The topic cards or article screenshot a notice carries (topic_choice_message).
+
+    Topic notices list the three topics with their search trends, each linking
+    to the same choice page with that topic picked. Draft notices carry the
+    preview screenshot of the generated article. Both are saved with the
+    notice, so a retry sends exactly what the first attempt rendered.
+    """
+    from .topic_choice_message import TOPIC_LIMIT, article_screenshot_url, card_from_topic
+    extras = {}
+    try:
+        if ask == "choose_research_topic" or (event == "research_ready" and state.get("topic_choices")):
+            from urllib.parse import quote
+            from .discovery_handoff import pending_selection
+            selection = pending_selection(config)
+            if selection and (not state.get("run_id") or selection[0].run_id == state.get("run_id")):
+                topics = []
+                for index, choice in enumerate(selection[1][:TOPIC_LIMIT]):
+                    pick = link + ("&" if "?" in link else "?") + "topic=" + quote(str(choice.get("id") or ""), safe="")
+                    card = card_from_topic(choice, rank=index + 1, pick_url=pick)
+                    topics.append({"rank": card.rank, "title": card.title, "keyword": card.keyword,
+                                   "pick_url": card.pick_url, "volume_label": card.volume_label,
+                                   "trend_status": card.trend_status, "trend_percent": card.trend_percent,
+                                   "trend_period": card.trend_period, "trend_source": card.trend_source,
+                                   "history": list(card.history), "history_labels": list(card.history_labels),
+                                   "difficulty": card.difficulty, "why": card.why, "chart_url": card.chart_url})
+                if topics:
+                    extras["topics"] = topics
+        elif ask in {"review_draft", "approve_setup"} and state.get("run") is not None:
+            screenshot = article_screenshot_url(getattr(state["run"], "result", None))
+            if screenshot:
+                extras["screenshot"] = screenshot
+    except Exception:  # A missing extra must never stop the notice itself.
+        logger.warning("founder_notice_extras_failed org=%s event=%s", config.organization_id, event, exc_info=True)
+    return extras
+
+
 def _reserve(config, item, event, state, *, now, only_user=None):
     """Reserve metadata and ledger rows in the caller's organization transaction."""
     organization = config.organization
@@ -270,12 +310,13 @@ def _reserve(config, item, event, state, *, now, only_user=None):
         link = urlunsplit((target.scheme, target.netloc, "/my-startup/articles", target.query, ""))
     if not link:
         return 0
+    extras = _notice_extras(config, event, ask, state, link)
     strategy = deepcopy(mapping(config.pillar_strategy))
     notices = strategy.setdefault("founder_notices", {"version": 1, "last": {}})
     outbox = notices.setdefault("outbox", {})
     created = 0
     for user in recipients:
-        channels = ("email",) if ask == "choose_research_topic" else ("email", "dm")
+        channels = ("email", "dm")
         for channel in channels:
             full = logical_key(organization.pk, item, event, ask or state["state"], user.pk, channel)
             identifier = bounded_key(full, 100)
@@ -286,11 +327,14 @@ def _reserve(config, item, event, state, *, now, only_user=None):
                 outbox[identifier] = {"key": full, "item": item, "event": event, "state": state["state"], "ask": ask,
                     "user_id": user.pk, "channel": channel, "run_id": state.get("run_id"),
                     "subject": copy[0], "body": copy[1], "button": copy[2], "link": link,
-                    "at": now.isoformat(), "next_at": now.isoformat()}
+                    "at": now.isoformat(), "next_at": now.isoformat(), **extras}
             created += int(added)
     OrganizationContentConfig.objects.filter(pk=config.pk).update(pillar_strategy=strategy)
     config.pillar_strategy = strategy
     return created
+
+
+SETUP_WORKFLOWS = frozenset({"article_system_setup", "hosted_native_verification"})
 
 
 def item_state(organization, run, *, config, now):
@@ -308,6 +352,10 @@ def item_state(organization, run, *, config, now):
         else:
             decision = {"state": "working", "action": None}
     ask = _reviewer_ask(mapping(decision.get("action")).get("id"), getattr(config, "website_connection", None), run)
+    if ask == "review_draft" and run.workflow in SETUP_WORKFLOWS:
+        # A blog-page setup awaiting the founder is not an article draft: never
+        # tell them "Your draft is ready. Read your article" for it.
+        ask = "approve_setup"
     return {"state": decision["state"], "ask": ask,
         "copyId": decision.get("copyId"), "run_id": run.run_id, "run": run}
 
@@ -458,7 +506,8 @@ def _escalate(config, item, state, previous, *, now):
     """Queue one staff alert when an ask has waited past its threshold; True when queued now."""
     organization = config.organization
     since = _moment(previous.get("at"))
-    if since is None or previous.get("escalated") or not escalates_asks(organization):
+    if (since is None or previous.get("escalated") or not escalates_asks(organization)
+            or state.get("ask") in UNESCALATED_ASKS):
         return False
     hours = staff_threshold(state.get("ask"))
     if now - since < timedelta(hours=hours):
@@ -596,28 +645,86 @@ def _checkpoint(config, row, notice):
         OrganizationContentConfig.objects.filter(pk=current.pk).update(pillar_strategy=strategy)
 
 
+def _cards(notice):
+    from .topic_choice_message import TopicCard
+    cards = []
+    for item in notice.get("topics") or []:
+        if isinstance(item, dict) and item.get("title"):
+            cards.append(TopicCard(
+                rank=int(item.get("rank") or len(cards) + 1), title=str(item["title"]), keyword=str(item.get("keyword") or ""),
+                pick_url=str(item.get("pick_url") or ""), volume_label=str(item.get("volume_label") or ""),
+                trend_status=str(item.get("trend_status") or "unknown"), trend_percent=item.get("trend_percent"),
+                trend_period=str(item.get("trend_period") or ""), trend_source=str(item.get("trend_source") or ""),
+                history=tuple(item.get("history") or ()), history_labels=tuple(item.get("history_labels") or ()),
+                difficulty=item.get("difficulty"), why=str(item.get("why") or ""), chart_url=str(item.get("chart_url") or "")))
+    return cards
+
+
+def _topic_intro(notice):
+    return "Here are your top 3 article topics, with how people are searching for them. Pick one and we'll write it."
+
+
+def _email_payload(notice, address):
+    """One frozen Resend request: topic cards or the article screenshot when the notice has them."""
+    from .topic_choice_message import render_email_html, render_text, screenshot_email_html
+    cards = _cards(notice)
+    text = notice["body"] + "\n\n" + notice["button"] + ": " + notice["link"]
+    content = ""
+    paragraphs = (notice["body"],)
+    action = (notice["button"], notice["link"])
+    if cards:
+        text = render_text(cards, intro=_topic_intro(notice), footer="See all your topics: " + notice["link"])
+        content = render_email_html(cards, intro=_topic_intro(notice))
+        paragraphs, action = (), ("See all your topics", notice["link"])
+    elif notice.get("screenshot"):
+        what = "your blog page" if notice.get("ask") == "approve_setup" else "your article"
+        content = screenshot_email_html(notice["screenshot"], title=what, link=notice["link"])
+    return {
+        "from": _sender_address(),
+        "to": [address],
+        "subject": "Pick your next article" if cards and not notice["subject"].startswith("Reminder") else
+                   ("Reminder: Pick your next article" if cards else notice["subject"]),
+        "text": text,
+        "html": render_transactional_email(
+            title="Pick your next article" if cards else notice["subject"],
+            preheader="Your top 3 article topics, with search trends." if cards else notice["body"],
+            paragraphs=paragraphs,
+            content_html=content,
+            action_label=action[0],
+            action_url=action[1],
+        ),
+    }
+
+
+def _chat_text(notice):
+    """The MLAI Chat DM body (markdown): topic cards, or the screenshot above the button."""
+    from .topic_choice_message import render_text
+    cards = _cards(notice)
+    if cards:
+        return render_text(cards, intro="**Pick your next article.** " + _topic_intro(notice), markdown=True,
+                           footer="[See all your topics](" + notice["link"] + ")")
+    body = notice["body"]
+    if notice.get("screenshot"):
+        what = "your blog page" if notice.get("ask") == "approve_setup" else "your article"
+        body += "\n\n![Screenshot of " + what + "](" + notice["screenshot"] + ")"
+    return body + "\n\n[" + notice["button"] + "](" + notice["link"] + ")"
+
+
+def _sender_address():
+    from .founder_notification_outbox import _sender
+    return _sender()
+
+
 def _deliver(row, config, notice, *, now):
     from . import website_notification_transport as transport
-    from .founder_notification_outbox import _devices, _sender
+    from .founder_notification_outbox import _devices
     _assert_claim(row)
     user = _current(config, notice, now=now)
     if user is None:return "skipped"
     if notice["channel"] == "email":
         if not projection.verified_email(user):return "skipped"
         if not notice.get("payload"):
-            notice["payload"] = {
-                "from": _sender(),
-                "to": [user.email],
-                "subject": notice["subject"],
-                "text": notice["body"] + "\n\n" + notice["button"] + ": " + notice["link"],
-                "html": render_transactional_email(
-                    title=notice["subject"],
-                    preheader=notice["body"],
-                    paragraphs=(notice["body"],),
-                    action_label=notice["button"],
-                    action_url=notice["link"],
-                ),
-            }
+            notice["payload"] = _email_payload(notice, user.email)
             _checkpoint(config, row, notice)
         # A changed email may not borrow a frozen message or idempotency key.
         user = _current(config, notice, now=timezone.now())
@@ -637,7 +744,7 @@ def _deliver(row, config, notice, *, now):
         from agent_runtime import native_crypto
         notice["event_payload"] = native_crypto.sign_event(transport.notifier_key(), kind=9,
             created_at=int(row.created_at.timestamp()), tags=[["h", notice["channel_id"]], ["mlai-founder-transition", row.event_id]] + [["p", key] for key in devices],
-            content=notice["body"] + "\n\n[" + notice["button"] + "](" + notice["link"] + ")")
+            content=_chat_text(notice))
         _checkpoint(config, row, notice)
     user = _current(config, notice, now=timezone.now())
     if user is None or _devices(user) != devices:return "skipped"

@@ -33,7 +33,23 @@ class ManualTimeRulesTests(unittest.TestCase):
             {"action_ids": ["other"], "note": " "},
             {"catalog_version": "old"},
             {"submission_key": ""},
+            {"event": "x" * 121},
+            {"event": 7},
+            {"source": "import"},
         ):
             with self.subTest(invalid=invalid):
                 with self.assertRaises(ManualTimeError):
                     normalize({**SAMPLE, **invalid})
+
+    def test_event_and_source_default_and_normalise(self):
+        _, result = normalize(SAMPLE)
+        self.assertEqual((result["event"], result["source"]), ("", "form"))
+        _, result = normalize({**SAMPLE, "event": "  Codex   Dev Day ", "source": "mention"})
+        self.assertEqual((result["event"], result["source"]), ("Codex Dev Day", "mention"))
+
+    def test_general_event_crew_is_listed_first(self):
+        events = CATALOGUE["groups"][0]
+        self.assertEqual(events["actions"][0]["id"], "event.crew")
+        self.assertEqual(CATALOGUE["quick_actions"][0], "event.crew")
+        _, result = normalize({**SAMPLE, "action_ids": ["event.crew"]})
+        self.assertEqual(result["action_ids"], ["event.crew"])

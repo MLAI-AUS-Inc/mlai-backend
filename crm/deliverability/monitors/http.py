@@ -37,7 +37,11 @@ def json_request(method, url, **kwargs):
     try:
         response = http_client.request(method, url, timeout=(min(3, remaining(3)), remaining(policy.value('CRM_MONITOR_HTTP_SECONDS'))),
             allow_redirects=False, **kwargs)
-        if response.status_code not in (200, 201) or len(response.content) > 2_000_000:
+        if response.status_code not in (200, 201):
+            # The status code names the cause (401/400 bad key, 429 rate limit)
+            # without exposing the provider's response body.
+            raise Unavailable(f'provider_http_{response.status_code}')
+        if len(response.content) > 2_000_000:
             raise Unavailable('provider_unavailable')
         body = response.json()
         if not isinstance(body, dict):

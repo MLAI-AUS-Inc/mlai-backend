@@ -1,10 +1,16 @@
 import hashlib
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone as datetime_timezone
+from queue import Queue
+from threading import Event
+from time import monotonic
+from unittest import skipUnless
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
-from django.test import override_settings
+from django.db import connection, connections
+from django.test import TransactionTestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
@@ -12,11 +18,121 @@ from rest_framework.test import APIClient, APITestCase
 
 from community_chat.account_sessions import issue_account_session
 from community_chat.authentication import USAGE_TOKEN_PREFIX
+from community_chat.home_views import CommunityHomeView
 from community_chat.models import (
     CommunityChatEmailCodeChallenge,
     TokenUsageAccount,
 )
+from community_chat.tests.test_account_profiles import credentials_for
+from community_chat.volunteer import services as volunteer_services
 from roo.models import PointsAccount, RewardsCatalog, Task, TaskAssignment
+
+
+@skipUnless(connection.vendor == "postgresql", "Requires PostgreSQL row and foreign-key locks")
+@override_settings(
+    COMMUNITY_CHAT_SIGNUP_ENABLED=True,
+    COMMUNITY_CHAT_MEMBERSHIP_POLICY_VERSION="test-v1",
+    COMMUNITY_CHAT_ALLOWED_ORIGINS=["https://chat.mlai.au"],
+    COMMUNITY_CHAT_VOLUNTEER_ENABLED=True,
+)
+class CommunityHomeFirstLoginConcurrencyTests(TransactionTestCase):
+    def test_first_home_and_volunteer_journey_share_one_empty_points_account(self):
+        member = get_user_model().objects.create_user(
+            email="first-home@example.test", email_verified_at=timezone.now(),
+        )
+        token = credentials_for(member, web=True).access_token
+
+        def client():
+            api = APIClient(raise_request_exception=False)
+            api.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+            return api
+
+        api = client()
+        onboarding = reverse("community_chat_onboarding")
+        basics = api.put(onboarding, {
+            "step": "basics", "first_name": "New", "last_name": "Member",
+            "adult_confirmed": True, "accept_rules": True, "policy_version": "test-v1",
+        }, format="json")
+        self.assertEqual(basics.status_code, 200, basics.data)
+        admission = api.put(onboarding, {
+            "step": "complete", "skip_personalisation": True,
+        }, format="json")
+        self.assertEqual(admission.status_code, 200, admission.data)
+        self.assertEqual(admission.data["onboarding"]["status"], "approved")
+        accounts = PointsAccount.objects.filter(user=member)
+        self.assertFalse(accounts.exists())
+
+        home_url = reverse("community_chat_home")
+        journey_url = "/api/v1/community-chat/volunteer/journey/"
+        journey_locked_member = Event()
+        home_finished = Event()
+        home_backend_pid = Queue(maxsize=1)
+        get_home = CommunityHomeView.get
+        state_for = volunteer_services.state_for
+
+        def record_home_connection(view, request):
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT pg_backend_pid()")
+                home_backend_pid.put_nowait(cursor.fetchone()[0])
+            return get_home(view, request)
+
+        def wait_for_home(user):
+            # Journey already holds FOR UPDATE on the member. Let Home reach its
+            # first wallet write while Journey's transaction still owns that lock.
+            journey_locked_member.set()
+            pid = home_backend_pid.get(timeout=10)
+            deadline = monotonic() + 10
+            with connection.cursor() as cursor:
+                while not home_finished.is_set() and monotonic() < deadline:
+                    cursor.execute("SELECT pg_backend_pid() = ANY(pg_blocking_pids(%s))", [pid])
+                    if cursor.fetchone()[0]:
+                        break
+                    home_finished.wait(0.01)
+                else:
+                    self.assertTrue(home_finished.is_set(), "Home never reached the member lock")
+            return state_for(user)
+
+        def request(url):
+            try:
+                if url == home_url:
+                    self.assertTrue(journey_locked_member.wait(10), "Journey never locked the member")
+                return client().get(url)
+            finally:
+                if url == home_url:
+                    home_finished.set()
+                connections.close_all()
+
+        with (
+            patch.object(CommunityHomeView, "get", record_home_connection),
+            patch.object(volunteer_services, "state_for", side_effect=wait_for_home),
+            ThreadPoolExecutor(max_workers=2) as pool,
+        ):
+            home = pool.submit(request, home_url)
+            journey = pool.submit(request, journey_url)
+            concurrent_responses = {home_url: home.result(timeout=25), journey_url: journey.result(timeout=25)}
+
+        for url, response in concurrent_responses.items():
+            error = response.exc_info[1] if response.exc_info else None
+            cause = getattr(error, "__cause__", None) or error
+            sqlstate = getattr(cause, "sqlstate", None)
+            self.assertEqual(response.status_code, 200, f"{url} failed ({sqlstate}): {cause}")
+            if url == home_url:
+                self.assertEqual(response.data["points"]["balance"], 0)
+            else:
+                self.assertEqual(response.data["wallet_balance"], "0")
+
+        self.assertEqual(accounts.count(), 1)
+        account = accounts.get()
+        self.assertEqual(account.balance, 0)
+        self.assertEqual(account.balance_microroo, 0)
+
+        retry = api.get(home_url)
+        self.assertEqual(retry.status_code, 200)
+        self.assertEqual(retry.data["points"]["balance"], 0)
+        self.assertEqual(accounts.count(), 1)
+        account.refresh_from_db()
+        self.assertEqual(account.balance, 0)
+        self.assertEqual(account.balance_microroo, 0)
 
 
 class CommunityHomeTests(APITestCase):

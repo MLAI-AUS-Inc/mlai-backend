@@ -17,7 +17,7 @@ from core.models import User
 from core.permissions import HasStrictRooApiKey
 from .manual_time import (
     SLACK_RECEIPT, SLACK_REVIEW, SLACK_STAGES, approve, enabled, profile_recipient,
-    request_dto, requests_for, require_admin, submit,
+    request_dto, requests_for, require_admin, submit, withdraw,
 )
 from .manual_time_rules import CATALOGUE, ManualTimeError
 from .models import PointsRequest, PointsRequestDelivery
@@ -144,6 +144,10 @@ class SlackManualTimeView(ManualTimeErrors, APIView):
             return Response(request_dto(submit(actor, recipient, data, direct=True)))
         if operation == "request":
             return Response(request_dto(submit(actor, actor, data)))
+        if operation == "withdraw":
+            if type(data.get("request_id")) is not int:
+                raise ManualTimeError("Invalid request number.")
+            return Response(request_dto(withdraw(actor, data["request_id"])))
         raise NotFound()
 
 

@@ -125,6 +125,30 @@ class ManualTimeIntegrationTests(APITestCase):
         self.assertEqual(PointsRequest.objects.filter(manual_time_key__isnull=False).count(), 1)
         self.assertEqual(PointsAccount.objects.get(user=self.member).balance_microroo, 4_500_000)
 
+    def test_tagged_request_keeps_event_and_can_be_withdrawn_by_its_owner(self):
+        payload = {**self.payload, "action_ids": ["event.crew"], "volunteer_minutes": 90,
+                   "event": "Codex Dev Day", "source": "mention", "note": ""}
+        response = self.service("request", actor="UMEMBER", **payload)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual((response.data["event"], response.data["source"], response.data["roo"]),
+                         ("Codex Dev Day", "mention", "9"))
+        request_id = response.data["id"]
+        self.assertEqual(self.service("withdraw", actor="UADMIN", request_id=request_id).status_code, 404)
+        withdrawn = self.service("withdraw", actor="UMEMBER", request_id=request_id)
+        self.assertEqual((withdrawn.status_code, withdrawn.data["status"]), (200, "cancelled"))
+        self.assertEqual(self.service("withdraw", actor="UMEMBER", request_id=request_id).status_code, 200)
+        self.assertEqual(self.service("approve", actor="UADMIN", request_id=request_id,
+                                      channel="CREVIEW", ts="1.02").status_code, 404)
+        self.assertIsNone(self.service("claim").data)
+        self.assertFalse(Ledger.objects.filter(user=self.member).exists())
+
+    def test_requests_saved_before_event_fields_stay_idempotent(self):
+        response = self.service("request", actor="UMEMBER", **self.payload)
+        row = PointsRequest.objects.get(pk=response.data["id"])
+        row.manual_time = {k: v for k, v in row.manual_time.items() if k not in {"event", "source"}}
+        row.save(update_fields=["manual_time"])
+        self.assertEqual(self.service("request", actor="UMEMBER", **self.payload).data["id"], row.pk)
+
     def test_direct_awards_charge_exact_remaining_allowance(self):
         award = self.service("award", actor="UADMIN", target="UMEMBER", **{**self.payload, "volunteer_minutes": 240})
         self.assertEqual(award.status_code, 200, award.data)
