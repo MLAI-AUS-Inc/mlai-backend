@@ -520,7 +520,7 @@ jobs:
       run: python manage.py test content_factory.tests_founder_journey_cohort content_factory.tests_founder_journey_cohort_command content_factory.tests_founder_journey_cors content_factory.tests_founder_journey_sweeps --noinput --verbosity 2
 
     - name: Run Pulse sync persistence and response tests
-      run: python manage.py test content_factory.tests_pulse_sync startup_updates.tests_pulse_heartbeat startup_updates.tests_work_units startup_updates.tests_monthly_snapshot_archive startup_updates.tests_receipt_rows startup_updates.tests_curation_upload startup_updates.tests_snapshot_queue startup_updates.tests_timeline_pages startup_updates.tests_notion_index vibe_raising.tests_pulse_run_reads --verbosity 2
+      run: python manage.py test content_factory.tests_pulse_sync startup_updates.tests_pulse_heartbeat startup_updates.tests_work_units startup_updates.tests_monthly_snapshot_archive startup_updates.tests_receipt_rows startup_updates.tests_curation_upload startup_updates.tests_snapshot_queue startup_updates.tests_timeline_pages startup_updates.tests_notion_index vibe_raising.tests_pulse_run_reads startup_updates.tests_failure_kinds_unit --verbosity 2
 
     - name: Test account-authenticated event member perks
       run: python manage.py test community_chat.tests.test_member_perks --noinput --verbosity 2

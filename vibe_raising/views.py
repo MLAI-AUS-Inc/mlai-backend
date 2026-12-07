@@ -462,9 +462,12 @@ def _serialize_binding_summary(binding):
 def _run_failure_message(run) -> str:
     """One founder-safe sentence; the raw worker error stays on the run and in logs."""
     from startup_updates.founder_messages import founder_failure_message
+    from startup_updates.failure_kinds import founder_message
     fallback = "Draft generation failed. Please try again."
     if run is None:
         return fallback
+    if (message := founder_message(run)) is not None:
+        return message
     error_text = str(run.error or "").strip()
     if error_text:
         return founder_failure_message(error_text)
@@ -1887,6 +1890,7 @@ def _serialize_run_progress(run, user=None, *, step_states=None):
     if not run:
         return None
     from startup_updates.execution import blocked_by_checkpoint_size
+    from startup_updates.failure_kinds import failure_kind, is_founder_stop
     from startup_updates.run_queue import acknowledged, liveness_payload, needs_redispatch
 
     if step_states is None:
@@ -1916,6 +1920,10 @@ def _serialize_run_progress(run, user=None, *, step_states=None):
         # "Restart now" for a run nobody is working on.
         "canRestart": needs_redispatch(run),
         "acknowledged": acknowledged(run),
+        # Why it stopped (startup_updates.failure_kinds). founderCanFix: the
+        # founder's next step, shown as "add notes or a document", not as an error.
+        "failureKind": failure_kind(run),
+        "founderCanFix": is_founder_stop(run),
         **liveness_payload(run),
         "terminalState": (
             visible_status

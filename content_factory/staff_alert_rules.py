@@ -25,6 +25,7 @@ from .founder_journey_alerts import (
 )
 from .models import OrganizationContentConfig
 from .registry_policy import is_registered
+from startup_updates.failure_kinds import STARTUP_UPDATE_WORKFLOW, failure_kind
 
 logger = logging.getLogger(__name__)
 LOCAL = ZoneInfo("Australia/Melbourne")
@@ -131,10 +132,18 @@ def _run_reasons(run, now):
     if quality.get("status") == "blocking_findings" and quality.get("self_heal_exhausted"):
         reasons.append("article_safety_review_required" if quality.get("escalation") == "safety_review"
                        else "article_quality_review_required")
-    if code and not is_registered(code):
+    monthly = getattr(run, "workflow", None) == STARTUP_UPDATE_WORKFLOW
+    # Monthly updates report a kind, not an article registry code, so the
+    # registry rule does not apply to them. Every stopped monthly run has a
+    # kind: a stop the founder fixes is not an incident, and an MLAI-owned stop
+    # is alerted once, as run_terminal, under PULSE_<KIND>. A monthly run that
+    # was cancelled by something other than its owner has no kind and still
+    # alerts as codeless.
+    explained_monthly = monthly and (is_monthly_owner_cancel(run) or failure_kind(run) is not None)
+    if code and not monthly and not is_registered(code):
         reasons.append("unregistered_failure_code")
     owner_cancel = result.get("cancellation_reason") in {"owner_cancelled", "draft_deleted", "article_discarded", "superseded"}
-    if not is_monthly_owner_cancel(run) and ((run.status in TERMINAL and not owner_cancel and not code) or code == "TERMINAL_CODE_MISSING"):
+    if not explained_monthly and ((run.status in TERMINAL and not owner_cancel and not code) or code == "TERMINAL_CODE_MISSING"):
         reasons.append("codeless_terminal")
     if run.status in {"queued", "pending", "starting"} and run.created_at < now - timedelta(minutes=10):
         reasons.append("queue_age")

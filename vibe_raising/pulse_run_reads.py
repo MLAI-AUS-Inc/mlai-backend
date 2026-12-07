@@ -23,6 +23,7 @@ _RESULT = RunJSONProjection("result", {
     OWNER_RESULT_KEY: (OWNER_RESULT_KEY,),
     "checks": ("source_preflight", "checks"),
     "failure_code": ("failure", "code"),
+    "failure_kind": ("failure", "kind"),
     "skipped_rows": ("event_source_progress", "bank_feed", "skipped_rows"),
 })
 
@@ -55,7 +56,7 @@ def _status(row):
     if result.get(OWNER_RESULT_KEY) is None:
         result.pop(OWNER_RESULT_KEY, None)
     result["source_preflight"] = {"checks": result.pop("checks", None) or []}
-    result["failure"] = {"code": result.pop("failure_code", None)}
+    result["failure"] = {"code": result.pop("failure_code", None), "kind": result.pop("failure_kind", None)}
     result["event_source_progress"] = {"bank_feed": {"skipped_rows": result.pop("skipped_rows", None)}}
     return SimpleNamespace(
         **{field: getattr(row, field) for field in _FIELDS},

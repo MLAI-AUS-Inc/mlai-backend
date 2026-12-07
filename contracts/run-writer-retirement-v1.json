@@ -572,7 +572,7 @@
       "direct_model_chain": true,
       "inferred_receivers": [],
       "local_guard_mentioned": false,
-      "function_sha256": "bb3f7a99ba7742ac72783048407c364d0624a52f168f11cabded374bbc9f3068",
+      "function_sha256": "c09b7ac6b465f554d9a52b77d1bb7e5ff86e3ed1b435d9dd7635ec4174e4e611",
       "classification": "owned_backend_observation",
       "test_refs": [
         "content_factory/tests_founder_journey_alerts.py",
@@ -580,7 +580,7 @@
         "content_factory/tests_self_heal_class_before_wall.py",
         "content_factory/tests_founder_incident_delivery_unit.py"
       ],
-      "reason": "Bulk target writes only ops-alert result receipts on fresh locked Run rows, never status/approval/request/clocks; scheduler runs are skipped and get no receipt (A2). run_terminal and self_heal_capped default to the run incident slot (B5); the written fields are unchanged. F1 review: a marked test organisation is skipped before any receipt or Run mirror write, so the change only removes writes and adds no ContentFactoryRun state. Authenticated monthly owner cancellations skip stop receipts. Run incident receipts can retain the observed generation for grouping. The fresh locked bulk update still changes only the alert namespace inside result.",
+      "reason": "Bulk target writes only ops-alert result receipts on fresh locked Run rows, never status/approval/request/clocks; scheduler runs are skipped and get no receipt (A2). run_terminal and self_heal_capped default to the run incident slot (B5); the written fields are unchanged. F1 review: a marked test organisation is skipped before any receipt or Run mirror write, so the change only removes writes and adds no ContentFactoryRun state. Authenticated monthly owner cancellations skip stop receipts. Run incident receipts can retain the observed generation for grouping. The fresh locked bulk update still changes only the alert namespace inside result. Pulse failure kinds: founder-owned monthly stops (startup_updates.failure_kinds) are skipped like owner cancellations, so the change only removes receipt writes.",
       "guard": "Independent backend alert receipt namespace; bulk_update fields exactly result.",
       "pending_owner": null
     },
@@ -7726,12 +7726,13 @@
     {
       "path": "startup_updates/execution.py",
       "function": "claim_execution",
-      "function_sha256": "e6c5a8720755383cd77b13a1bc08654cd6267c490ad5d10644f48780af1f8d2e",
-      "reason": "The caller locks the Pulse run. Pending month holds, retained ownership, terminal status and pinned draft revision checks prevent invalid worker claims or resumes.",
+      "function_sha256": "9a6a7739158e7dd82f67f28d53d45a7c99cd1fea0e675dd15d5347979de4478d",
+      "reason": "The caller locks the Pulse run. Pending month holds, retained ownership, terminal status and pinned draft revision checks prevent invalid worker claims or resumes. A resume also drops a worker-reported failure kind, so a resumed run is not read as stopped.",
       "test_refs": [
         "startup_updates/tests_curation_upload.py",
-        "startup_updates/tests_work_units.py",
-        "startup_updates/tests_generation_reliability.py"
+        "startup_updates/tests_failure_kinds_unit.py",
+        "startup_updates/tests_generation_reliability.py",
+        "startup_updates/tests_work_units.py"
       ]
     },
     {
@@ -8124,6 +8125,21 @@
       ],
       "review": "The existing bounded writer scan retains its 236 witnesses. These separately reviewed Pulse callers include the new candidate finalizer and asynchronous snapshot pin. Matching worker tokens do not grant authority after journal ownership is retained; an in-flight capture rechecks ownership before commit. Existing progress conflict wording is preserved before generic token checks, including on checkpoint replay.",
       "reviewed_at": "2026-12-03T23:30:06.254150+00:00"
+    },
+    {
+      "scope": "Pulse failure kinds (F1)",
+      "source_commit": "23ec81081239ae882fc10539213557f1e0d58cc4",
+      "writer_contexts": [
+        "content_factory/founder_journey_alerts.py:queue_founder_journey_alerts_batch:5adbb928cf9ff656c8d707d2d99bb4b0f42e21b84fa7ad4138037ebea720ca8f:1"
+      ],
+      "control_contexts": [
+        "startup_updates/execution.py:claim_execution"
+      ],
+      "test_refs": [
+        "startup_updates/tests_failure_kinds_unit.py",
+        "content_factory/tests_founder_journey_alerts.py"
+      ],
+      "review": "The alert batch gate now also skips founder-owned monthly stops; it writes the same result receipt fields, only for fewer runs. claim_execution's resume branch also pops result.failure when it carries a kind; no status, clock or ownership change."
     }
   ]
 }
