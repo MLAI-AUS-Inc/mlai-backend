@@ -466,6 +466,26 @@ def _performance_message_data(digest: Optional[dict[str, Any]]) -> dict[str, Any
     }
 
 
+def _topic_cards(run: AutomationRun, data: dict[str, Any], *, confirmation_required: bool = False):
+    """The shared topic cards (content_factory.topic_choice_message) for one run."""
+    from content_factory.topic_choice_message import cards_from_topics
+
+    return cards_from_topics(
+        _topic_options(data),
+        lambda index, _option: build_action_url(
+            run,
+            "approve_topic",
+            option_index=index,
+            confirmation_required=confirmation_required,
+        ),
+    )
+
+
+def _topic_intro(run: AutomationRun, data: dict[str, Any]) -> str:
+    domain = data.get("domain") or run.automation.organization.domain
+    return f"Here are today's top 3 article topics for {domain}. Pick one and we'll write it."
+
+
 def _plain_topic_message(
     run: AutomationRun,
     data: dict[str, Any],
@@ -474,29 +494,15 @@ def _plain_topic_message(
     confirmation_required: bool = False,
     digest: Optional[dict[str, Any]] = None,
 ) -> str:
-    domain = data.get("domain") or run.automation.organization.domain
+    from content_factory.topic_choice_message import render_text
+
     lines = _performance_text_lines(digest)
-    lines.append(f"Research topics are ready for {domain}:")
-    for index, option in enumerate(_topic_options(data), start=1):
-        keyword = _option_keyword(option)
-        title = _option_title(option)
-        score = option.get("opportunity_index")
-        score_suffix = f" (score {score})" if score not in (None, "") else ""
-        lines.append(f"{index}. {title} - {keyword}{score_suffix}")
-        trend_summary = str(option.get("trend_summary") or "").strip()
-        if trend_summary:
-            lines.append(f"Trend: {trend_summary}")
-        lines.append(
-            "Approve: "
-            + build_action_url(
-                run,
-                "approve_topic",
-                option_index=index - 1,
-                confirmation_required=confirmation_required,
-            )
-        )
-    lines.append(f"Pause these notifications: {_unsubscribe_url(run, channel)}")
-    return "\n".join(lines)
+    body = render_text(
+        _topic_cards(run, data, confirmation_required=confirmation_required),
+        intro=_topic_intro(run, data),
+        footer=f"Pause these notifications: {_unsubscribe_url(run, channel)}",
+    )
+    return "\n".join([*lines, body])
 
 
 def _unsubscribe_url(run: AutomationRun, channel: Optional[NotificationChannel] = None) -> str:
@@ -516,13 +522,21 @@ def _topic_email_html(
     channel: Optional[NotificationChannel] = None,
     digest: Optional[dict[str, Any]] = None,
 ) -> str:
-    context = _topic_email_message_data(run, data, channel, digest)
-    context["performance_html"] = mark_safe(_performance_email_html(digest))
+    from content_factory.topic_choice_message import render_email_html
+
+    domain = str(data.get("domain") or run.automation.organization.domain or "your site")
+    content = mark_safe(
+        _performance_email_html(digest)
+        + render_email_html(
+            _topic_cards(run, data, confirmation_required=True),
+            intro=_topic_intro(run, data),
+        )
+    )
     return render_transactional_email(
-        title="Your daily research topics",
-        preheader=f"Choose a topic for {context['domain']}.",
-        content_html=mark_safe(render_to_string("integrations/email/daily_topics.html", context)),
-        unsubscribe_url=context["unsubscribe_url"],
+        title="Pick your next article",
+        preheader=f"Your top 3 article topics for {domain}, with search trends.",
+        content_html=content,
+        unsubscribe_url=_unsubscribe_url(run, channel),
     )
 
 
@@ -606,6 +620,17 @@ def _whatsapp_topic_analytics_content_sid() -> str:
     return str(getattr(settings, "TWILIO_WHATSAPP_TOPIC_ANALYTICS_CONTENT_SID", "") or "").strip()
 
 
+def _whatsapp_topic_title(card) -> str:
+    """A template title slot carrying the trend, since the template text is fixed.
+
+    The approved template only takes free-text variables, so the trend facts
+    ride inside each topic's slot: "Title (Rising ↑ +42%, 1.2k searches a month)".
+    """
+    facts = [fact for fact in (card.trend_label, card.volume_label) if fact]
+    title = card.title[:110]
+    return f"{title} ({', '.join(facts)})" if facts else title
+
+
 def _whatsapp_topic_variables(
     run: AutomationRun,
     data: dict[str, Any],
@@ -621,7 +646,7 @@ def _whatsapp_topic_variables(
     so absent options are padded with "-"; extras beyond the slots are cut.
     """
     domain = str(data.get("domain") or run.automation.organization.domain or "your site")
-    titles = [_option_title(option) for option in _topic_options(data)]
+    titles = [_whatsapp_topic_title(card) for card in _topic_cards(run, data)]
     while len(titles) < WHATSAPP_TOPIC_TITLE_SLOTS:
         titles.append("-")
     variables = {"1": domain}
@@ -641,42 +666,18 @@ def _topic_slack_blocks(
     channel: Optional[NotificationChannel] = None,
     digest: Optional[dict[str, Any]] = None,
 ) -> list[dict[str, Any]]:
-    domain = data.get("domain") or run.automation.organization.domain
+    from content_factory.topic_choice_message import render_slack_blocks
+
     blocks: list[dict[str, Any]] = _performance_slack_blocks(digest)
-    blocks += [
-        {
-            "type": "header",
-            "text": {"type": "plain_text", "text": "Article Topics Selected", "emoji": True},
-        },
-        {
-            "type": "section",
-            "text": {
-                "type": "mrkdwn",
-                "text": f"Research for *{domain}* is ready. Choose a topic to write:",
-            },
-        },
-    ]
-    action_elements = []
-    for index, option in enumerate(_topic_options(data), start=1):
-        keyword = _option_keyword(option)
-        title = _option_title(option)
-        explanation = str(option.get("explanation") or "").strip()
-        lines = [f"*{index}. {title}*", f"`{keyword}`"]
-        if explanation:
-            lines.append(f"_{explanation}_")
-        blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": "\n".join(lines)}})
-        action_elements.append(
-            {
-                "type": "button",
-                "text": {"type": "plain_text", "text": f"Approve {index}", "emoji": True},
-                "value": f"automation_approve:{run.id}:{index - 1}",
-                "url": build_action_url(run, "approve_topic", option_index=index - 1),
-                "action_id": f"automation_approve_topic_{index - 1}",
-            }
-        )
-    if action_elements:
-        blocks.append({"type": "actions", "elements": action_elements[:5]})
-    return blocks
+    topic_blocks = render_slack_blocks(_topic_cards(run, data), intro=_topic_intro(run, data))
+    # Keep the interactive approve values the Slack handler resolves.
+    for block in topic_blocks:
+        accessory = block.get("accessory") if isinstance(block, dict) else None
+        if isinstance(accessory, dict) and str(accessory.get("action_id", "")).startswith("topic_choice_pick_"):
+            index = int(accessory["action_id"].rsplit("_", 1)[1])
+            accessory["value"] = f"automation_approve:{run.id}:{index}"
+            accessory["action_id"] = f"automation_approve_topic_{index}"
+    return blocks + topic_blocks
 
 
 def _delivery_mode_text(run: AutomationRun, data: dict[str, Any]) -> str:
@@ -754,9 +755,12 @@ def _review_ready_email_html(
     domain = str(data.get("domain") or run.automation.organization.domain or "your site")
     title = str(data.get("title") or data.get("topic") or "Article")
     review_url = _review_ready_url(run, data)
+    from content_factory.topic_choice_message import article_screenshot_url, screenshot_email_html
+
     return render_transactional_email(
         title="Your article is ready to review",
         paragraphs=(f"{title} is ready for {domain}.",),
+        content_html=screenshot_email_html(article_screenshot_url(data), title=title, link=review_url),
         action_label="Review article",
         action_url=review_url,
         secondary_links=((review_url, review_url),) if review_url else (),
@@ -782,6 +786,11 @@ def _review_ready_slack_blocks(
             },
         }
     ]
+    from content_factory.topic_choice_message import article_screenshot_url
+
+    screenshot = article_screenshot_url(data)
+    if screenshot:
+        blocks.append({"type": "image", "image_url": screenshot, "alt_text": f"Screenshot of {title}"[:2000]})
     if review_url:
         blocks.append(
             {
