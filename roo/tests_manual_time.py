@@ -142,6 +142,19 @@ class ManualTimeIntegrationTests(APITestCase):
         self.assertIsNone(self.service("claim").data)
         self.assertFalse(Ledger.objects.filter(user=self.member).exists())
 
+    def test_tick_on_roo_claim_message_approves_for_points_admins_only(self):
+        payload = {**self.payload, "action_ids": ["event.door"], "volunteer_minutes": 90,
+                   "source": "mention", "note": ""}
+        request_id = self.service("request", actor="UMEMBER", **payload).data["id"]
+        # Without the claim flag the review-message check still applies.
+        self.assertEqual(self.service("approve", actor="UADMIN", request_id=request_id).status_code, 404)
+        self.assertEqual(self.service("approve", actor="UMEMBER", request_id=request_id,
+                                      claim_message=True).status_code, 403)
+        approved = self.service("approve", actor="UADMIN", request_id=request_id, claim_message=True)
+        self.assertEqual((approved.status_code, approved.data["status"], approved.data["roo"]),
+                         (200, "approved", "9"), approved.data)
+        self.assertEqual(PointsAccount.objects.get(user=self.member).balance_microroo, 9_000_000)
+
     def test_requests_saved_before_event_fields_stay_idempotent(self):
         response = self.service("request", actor="UMEMBER", **self.payload)
         row = PointsRequest.objects.get(pk=response.data["id"])
