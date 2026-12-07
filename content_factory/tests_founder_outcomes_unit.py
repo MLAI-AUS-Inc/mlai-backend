@@ -50,6 +50,10 @@ class OutcomeTests(SimpleTestCase):
         self.assertEqual(outcomes.monthly_outcome(status="failed", kind="internal", founder_can_fix=False, next_retry_at="x"), "retrying")
         self.assertEqual(outcomes.monthly_outcome(status="running", kind=None, founder_can_fix=False, next_retry_at=None), "working")
 
+    def test_a_monthly_run_we_are_fixing_has_a_due_day(self):
+        self.assertIsNone(outcomes.monthly_due_by("your_turn", STOPPED_AT))
+        self.assertTrue(outcomes.monthly_due_by("fixing", STOPPED_AT).startswith("2026-12-07"))  # Monday
+
 
 class RegistryCopyRatchetTests(SimpleTestCase):
     """New registry codes must speak to founders plainly and name who acts."""

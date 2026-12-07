@@ -86,6 +86,11 @@ def due_label(moment) -> str:
     return f"{local.strftime('%A')} {local.day} {local.strftime('%B')}"
 
 
+def monthly_due_by(outcome, stopped_at):
+    """ISO time a monthly run with a ``fixing`` outcome is due an update, else None."""
+    return _iso(due_by(stopped_at)) if outcome == FIXING else None
+
+
 def monthly_outcome(*, status, kind, founder_can_fix, next_retry_at, held=False) -> str:
     """The outcome of one monthly update run (startup_updates.failure_kinds)."""
     if status == "completed":
