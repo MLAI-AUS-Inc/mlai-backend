@@ -2768,6 +2768,8 @@ AGENT_RUNTIME_NATIVE_RENEWAL_ENABLED = _env_is_true("AGENT_RUNTIME_NATIVE_RENEWA
 AGENT_RUNTIME_DOT_ACCOUNTS_ENABLED = _env_is_true("AGENT_RUNTIME_DOT_ACCOUNTS_ENABLED", False)
 AGENT_RUNTIME_DOT_MEMBERS_ENABLED = _env_is_true("AGENT_RUNTIME_DOT_MEMBERS_ENABLED", False)
 AGENT_RUNTIME_DOT_MESSAGING_ENABLED = _env_is_true("AGENT_RUNTIME_DOT_MESSAGING_ENABLED", False)
+# Lists personal Dots and community agents in the @ list directory, marked as agents.
+AGENT_RUNTIME_MENTION_DIRECTORY_AGENTS = _env_is_true("AGENT_RUNTIME_MENTION_DIRECTORY_AGENTS", False)
 MLAI_MCP_AGENT_GRANT_EXTENSION_ENABLED = _env_is_true("MLAI_MCP_AGENT_GRANT_EXTENSION_ENABLED", False)
 # A refresh retried within this window (a lost response, two parallel refreshes)
 # receives the tokens already issued instead of ending the connection. 0 disables.

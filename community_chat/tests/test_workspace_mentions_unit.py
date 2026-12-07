@@ -405,6 +405,38 @@ class WorkspaceMentionTests(SimpleTestCase):
         self.assertEqual((alice["pubkey"], alice["profile_id"]), ("ab" * 32, 7))
         self.assertNotIn("pubkey", result["users"][1])
 
+    def test_directory_marks_people_and_slack_apps(self):
+        self.assertEqual(snapshots.warm_workspace_directory_once(), 1)
+        result = directory.workspace_mention_directory(self.user)
+        kinds = {person["slack_user_id"]: (person["kind"], person.get("agent_kind")) for person in result["users"]}
+        self.assertEqual(kinds, {"UALICE": ("human", None), "UBOT": ("agent", "slack_bot"),
+                                 "UROO": ("agent", "slack_bot")})
+        self.assertNotIn("agents", result)
+
+    def test_directory_lists_chat_agents_and_versions_them(self):
+        self.assertEqual(snapshots.warm_workspace_directory_once(), 1)
+        plain = directory.workspace_mention_directory(self.user)
+        maek = {"pubkey": "d" * 64, "display_name": "Maek", "kind": "agent", "agent_kind": "personal_dot",
+                "owner_name": "Sam", "owner_pubkeys": ["a" * 64], "guest_reply": "owner_only"}
+        with patch.object(directory, "taggable_agents", return_value=[maek]):
+            result = directory.workspace_mention_directory(self.user)
+            self.assertEqual(result["agents"], [maek])
+            self.assertNotEqual(result["version"], plain["version"])
+            self.assertEqual(result["users"], plain["users"])
+            unchanged = directory.workspace_mention_directory(self.user, version=result["version"])
+            self.assertTrue(unchanged["unchanged"])
+        with patch.object(directory, "taggable_agents", return_value=[{**maek, "guest_reply": "silent"}]):
+            changed = directory.workspace_mention_directory(self.user, version=result["version"])
+        self.assertNotIn("unchanged", changed)
+        self.assertEqual(changed["agents"][0]["guest_reply"], "silent")
+
+    def test_agents_are_listed_before_the_first_slack_snapshot(self):
+        maek = {"pubkey": "d" * 64, "display_name": "Maek", "kind": "agent"}
+        with patch.object(directory, "taggable_agents", return_value=[maek]):
+            result = directory.workspace_mention_directory(self.user)
+        self.assertEqual((result["users"], result["agents"]), ([], [maek]))
+        self.assertEqual(result["retry_after_seconds"], directory.DIRECTORY_RETRY_SECONDS)
+
     def test_unapproved_members_cannot_read_the_people_list(self):
         self.mocks[0].side_effect = PermissionError("approval required")
         with self.assertRaises(PermissionError):

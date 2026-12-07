@@ -21,6 +21,7 @@ from integrations.services import slack_directory_authority as directory
 from integrations.services.slack_mentions import _members, _search_directory, search_mentions
 from integrations.services.slack_roo import public_roo_points_alias, public_roo_target
 from integrations.services.slack_workspace_users import cache_key, cached_workspace_snapshot
+from agent_runtime.mention_directory import taggable_agents
 from roo.points_request_workflow import ROO_POINTS_CHANNEL_ID
 
 
@@ -260,7 +261,7 @@ def _directory_version(users):
 
 
 def _directory_payload(workspace, snapshot):
-    key = cache_key(workspace, "mention-directory-v1", snapshot["version"])
+    key = cache_key(workspace, "mention-directory-v2", snapshot["version"])
     payload = cache.get(key)
     if isinstance(payload, dict) and isinstance(payload.get("users"), list):
         return payload
@@ -292,6 +293,12 @@ def _directory_payload(workspace, snapshot):
     target = public_roo_target()
     if target and target[0] == workspace and not any(person["slack_user_id"] == target[1] for person in users):
         users.append({"slack_user_id": target[1], "display_name": "Roo", "avatar_url": "", "is_bot": True})
+    for person in users:
+        # Slack apps are agents too; the app marks every agent row the same way.
+        if person.get("is_bot"):
+            person.update(kind="agent", agent_kind="slack_bot")
+        else:
+            person["kind"] = "human"
     users.sort(key=lambda person: (str(person.get("display_name") or "").casefold(), person["slack_user_id"]))
     payload = {"workspace_id": workspace, "version": _directory_version(users), "users": users}
     cache.set(key, payload, timeout=DIRECTORY_PAYLOAD_SECONDS)
@@ -302,7 +309,9 @@ def workspace_mention_directory(user, *, version=""):
     """The whole community people list (names, photos, ids) for local search.
 
     Built from the cached workspace snapshot only: no Slack call. Channel
-    membership is not included; see ``workspace_mention_membership``.
+    membership is not included; see ``workspace_mention_membership``. With
+    ``AGENT_RUNTIME_MENTION_DIRECTORY_AGENTS`` on, ``agents`` lists MLAI Chat
+    agents (personal Dots, community agents) that members can tag.
     """
     require_community_access(user)
     workspace = directory.configured_workspace()
@@ -310,10 +319,15 @@ def workspace_mention_directory(user, *, version=""):
     if authority is None:
         raise mirror.SlackDmMirrorAuthorizationError("A current Slack directory reader is required.")
     snapshot = cached_workspace_snapshot(workspace, authority=authority)
+    agents = taggable_agents()
     if snapshot is None:
-        return {"workspace_id": workspace, "version": "", "users": [],
+        return {"workspace_id": workspace, "version": "", "users": [], **({"agents": agents} if agents else {}),
                 "retry_after_seconds": DIRECTORY_RETRY_SECONDS}
     payload = _directory_payload(workspace, snapshot)
+    if agents:
+        # Agents come from MLAI Chat, not Slack, so they change on their own clock.
+        payload = {**payload, "agents": agents,
+                   "version": _directory_version({"users": payload["users"], "agents": agents})}
     if version and version == payload["version"]:
         return {"workspace_id": workspace, "version": payload["version"], "unchanged": True}
     return payload
