@@ -2129,6 +2129,84 @@ class CoworkingCommitteeCoverageTests(APITestCase):
         self.assertIs(confirmed.data['committee_check_in_required'], True)
         self.assertEqual(PointsAccount.objects.get(user=self.member).balance, 42)
 
+    def test_disabled_only_opener_blocks_single_and_batch_without_debit(self):
+        day = '2026-12-26'
+        role = PointsAdmin.objects.create(slack_user_id=self.committee.slack_id, role='committee')
+        opener = self._book(self.committee, day)
+        self.assertEqual(opener.status_code, 201)
+        self.committee.is_active = False
+        self.committee.save(update_fields=['is_active'])
+
+        single = self._book(self.member, day)
+        batch = self._batch(day, target_slack_user_ids=[self.member.slack_id])
+        for endpoint, response in (('single', single), ('batch', batch)):
+            with self.subTest(endpoint=endpoint):
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.data['code'], 'committee_booking_required')
+        self.assertFalse(CoworkingBooking.objects.filter(user=self.member, date=day).exists())
+        self.assertFalse(Ledger.objects.filter(user=self.member, source='COWORKING').exists())
+        self.assertEqual(PointsAccount.objects.get(user=self.member).balance, 50)
+        self.assertTrue(PointsAdmin.objects.get(pk=role.pk).is_active)
+        self.assertEqual(CoworkingBooking.objects.get(pk=opener.data['id']).status, 'booked')
+
+    def test_default_availability_and_booking_agree_when_utc_is_still_yesterday(self):
+        now = datetime(2026, 12, 1, 23, 59, tzinfo=datetime_timezone.utc)
+        with patch('roo.coworking_calendar.timezone.now', return_value=now):
+            with patch('roo.views.date', wraps=date) as server_date:
+                server_date.today.return_value = now.date()
+                listing = self.client.get(reverse('coworking-availability'), {'days': 1})
+            self.assertEqual(listing.status_code, 200)
+            today = listing.data[0]['date']
+            self.assertEqual(today, '2026-12-02')
+            self.assertTrue(listing.data[0]['is_bookable'])
+
+            yesterday = now.date().isoformat()
+            single = self._book(self.member, yesterday)
+            batch = self._batch(yesterday, target_slack_user_ids=[self.committee.slack_id])
+            for response in (single, batch):
+                self.assertEqual(response.status_code, 400)
+                self.assertIn('in the past', response.data['error'])
+
+            self.assertEqual(self._book(self.member, today).status_code, 201)
+            self.assertEqual(
+                self._batch(today, target_slack_user_ids=[self.committee.slack_id]).status_code,
+                201,
+            )
+
+    @override_settings(COWORKING_BOOKING_ADVANCE_DAYS=1)
+    def test_availability_and_all_roo_booking_paths_use_configured_date_limit(self):
+        now = datetime(2026, 12, 1, 23, 59, tzinfo=datetime_timezone.utc)
+        with patch('roo.coworking_calendar.timezone.now', return_value=now):
+            listing = self.client.get(reverse('coworking-availability'), {
+                'date': '2026-12-01', 'days': 4,
+            })
+            self.assertEqual(listing.status_code, 200)
+            self.assertTrue(all(row['available_slots'] > 0 for row in listing.data))
+            self.assertEqual(
+                {row['date']: row['is_bookable'] for row in listing.data},
+                {
+                    '2026-12-01': False,
+                    '2026-12-02': True,
+                    '2026-12-03': True,
+                    '2026-12-04': False,
+                },
+            )
+            outside_window = '2026-12-04'
+            single = self._book(self.member, outside_window)
+            batch = self._batch(outside_window, target_slack_user_ids=[self.member.slack_id])
+            profile = self.client.post(reverse('coworking-book'), {
+                'admin_slack_user_id': self.admin.slack_id,
+                'target_profile_id': str(uuid4()),
+                'date': outside_window,
+            }, format='json')
+
+        for response in (single, batch):
+            self.assertEqual(response.status_code, 400)
+            self.assertIn('Max date is 2026-12-03', response.data['error'])
+        self.assertEqual(profile.status_code, 400)
+        self.assertEqual(profile.data['code'], 'booking_date_out_of_range')
+        self.assertFalse(Ledger.objects.filter(source='COWORKING').exists())
+
     def test_missing_calendar_allows_a_normal_weekday_booking(self):
         with (
             patch('roo.coworking_calendar._holiday_calendar', return_value={}),

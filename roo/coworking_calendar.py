@@ -1,7 +1,8 @@
 """Melbourne dates and the bundled public holidays for coworking bookings."""
 
 import logging
-from datetime import date, timedelta
+from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta
 from functools import lru_cache
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -14,6 +15,7 @@ from .coworking_calendar_data import parse_holiday_calendar
 
 
 MELBOURNE = ZoneInfo("Australia/Melbourne")
+ROO_ADVANCE_DAYS = 7
 FIXED_HOLIDAYS = frozenset({(1, 1), (1, 26), (4, 25), (12, 25), (12, 26)})
 logger = logging.getLogger(__name__)
 
@@ -29,8 +31,40 @@ class CommitteeBookingRequired(ValueError):
         )
 
 
-def melbourne_today() -> date:
-    return timezone.localdate(timezone=MELBOURNE)
+def melbourne_today(at: datetime | None = None) -> date:
+    return timezone.localdate(at, MELBOURNE)
+
+
+def melbourne_midnight(day: date) -> datetime:
+    return datetime.combine(day, time.min, tzinfo=MELBOURNE)
+
+
+@dataclass(frozen=True)
+class BookingWindow:
+    today: date
+    advance_days: int
+
+    @property
+    def last_date(self) -> date:
+        return self.today + timedelta(days=self.advance_days)
+
+    def includes(self, day: date) -> bool:
+        return self.today <= day <= self.last_date
+
+    def validate(self, day: date) -> None:
+        if self.includes(day):
+            return
+        if day < self.today:
+            raise ValueError("Cannot book dates in the past")
+        raise ValueError(f"Cannot book more than {self.advance_days} days in advance")
+
+
+def booking_window(*, for_roo_api: bool = False) -> BookingWindow:
+    """Read the current Melbourne booking window, including Roo's API limit."""
+    advance_days = getattr(settings, "COWORKING_BOOKING_ADVANCE_DAYS", 30)
+    if for_roo_api:
+        advance_days = min(advance_days, ROO_ADVANCE_DAYS)
+    return BookingWindow(melbourne_today(), advance_days)
 
 
 @lru_cache(maxsize=1)
@@ -55,15 +89,12 @@ def requires_committee_booking(booking_date: date) -> bool:
 
 @register(deploy=True)
 def check_coworking_calendar(app_configs, **kwargs):
-    today = melbourne_today()
-    last_booking_date = today + timedelta(
-        days=max(7, getattr(settings, "COWORKING_BOOKING_ADVANCE_DAYS", 30))
-    )
+    window = booking_window()
     try:
         calendar = _holiday_calendar()
     except (OSError, ValueError) as exc:
         return [Error(f"Invalid Melbourne coworking holiday calendar: {exc}", id="roo.E001")]
-    missing_years = set(range(today.year, last_booking_date.year + 1)) - calendar.keys()
+    missing_years = set(range(window.today.year, window.last_date.year + 1)) - calendar.keys()
     if missing_years:
         years = ", ".join(map(str, sorted(missing_years)))
         return [Info(f"Melbourne coworking holiday calendar missing years: {years}", id="roo.I001")]
