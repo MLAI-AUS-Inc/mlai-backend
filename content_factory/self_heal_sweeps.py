@@ -37,6 +37,7 @@ SWEEPS: tuple[tuple[str, str, str], ...] = (
     ("website_lead_reminders", "founder_tools.website_lead_reminders", "run_lead_reminder_sweep"),  # E3b
     ("team_requests", "founder_tools.startup_team", "run_team_request_sweep"),                      # be-team (held)
     ("staff_alert_rules", "content_factory.staff_alert_rules", "run_alert_rule_sweep"),             # be-staff
+    ("founder_alert_summary", "content_factory.founder_alert_summary", "run_founder_alert_summary_sweep"),  # F7
     ("background_job_digest", "content_factory.background_job_digest", "run_background_job_digest_sweep"),  # B6
     ("self_heal_report", "content_factory.failure_policy_engine", "run_dry_run_report_sweep"),      # be-policy
     ("founder_health_report", "content_factory.founder_health_report", "run_founder_health_report_sweep"),  # F9

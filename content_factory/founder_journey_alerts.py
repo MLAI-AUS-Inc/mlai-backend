@@ -170,6 +170,25 @@ SAFE_CODE = re.compile(r"[A-Za-z][A-Za-z0-9_.\-]{0,79}")
 DETAIL_KEY = re.compile(r"[a-z][a-z0-9_]{0,40}")
 # Substrings that mark a detail as personal or article content. Such details are
 # dropped before they are stored, so they can never reach Slack.
+# Plan F7: the unit of alerting is a founder with a problem, not a run event.
+# A new alert for the same startup and product while its problem is open is a
+# reply in that problem's Slack thread, not a new post.
+INCIDENT_WINDOW = timedelta(days=7)
+PRODUCT_MONTHLY, PRODUCT_WEBSITE, PRODUCT_ARTICLES, PRODUCT_STARTUP = "monthly_update", "website", "articles", "startup"
+WEBSITE_REASONS = frozenset({
+    "connection_invariant", "ladder_exhausted", "setup_attempts_spike", "repo_health_probe_stalled",
+    "deploy_not_detected", "merge_rejected_twice", "pull_request_cap", "hosting_retired", "domain_claim_disputed",
+    "source_change_repeated",
+})
+WEBSITE_ASKS = frozenset({
+    "approve_setup", "authorize_github", "approve_on_github", "waiting_github_owner_approval", "choose_repository",
+    "choose_articles_page", "deploy_site", "send_pr_to_reviewer", "add_website",
+})
+WEBSITE_WORKFLOW_MARKERS = ("setup", "scaffold", "scan", "prepare", "connect", "repo_health")
+ARTICLE_REASONS = frozenset({"no_draft_24h", "your_turn_72h", "first_article_attempts_exhausted",
+                             "article_safety_review_required", "article_quality_review_required",
+                             "article_staff_hold", "article_staff_hold_24h", "claim_findings_delivered",
+                             "free_budget_exhausted", "repair_loop_exhausted"})
 PRIVATE_DETAIL_MARKERS = ("email", "name", "title", "text", "content", "body", "article", "markdown", "prompt", "phone")
 
 
@@ -1092,6 +1111,46 @@ def _incident_delivery(receipt, container, context, channel, now):
     return "send", primary.get("transport_id") or primary["alert_id"], ""
 
 
+def incident_product(receipt, workflow="") -> str:
+    """Which of the founder's products an alert is about: monthly_update, website, articles or startup."""
+    reason = str(receipt.get("alert_reason") or "")
+    details = receipt.get("details") if isinstance(receipt.get("details"), dict) else {}
+    workflow = str(workflow or details.get("workflow") or "")
+    if workflow == "startup_monthly_update":
+        return PRODUCT_MONTHLY
+    if (reason in WEBSITE_REASONS or details.get("item") == "website" or details.get("ask") in WEBSITE_ASKS
+            or details.get("ask_item") == "github_owner" or any(marker in workflow for marker in WEBSITE_WORKFLOW_MARKERS)):
+        return PRODUCT_WEBSITE
+    if workflow or reason in ARTICLE_REASONS or details.get("item") == "article":
+        return PRODUCT_ARTICLES
+    return PRODUCT_STARTUP
+
+
+def problem_threads_enabled() -> bool:
+    """Whether alerts for one founder problem share a Slack thread (plan F7, on by default)."""
+    return bool(getattr(settings, "ARTICLES_FOUNDER_ALERT_THREADS_ENABLED", True))
+
+
+def _problem_thread(receipt, container, channel, product, now) -> str:
+    """The Slack thread of this startup's open problem with ``product``, or "".
+
+    A problem is open from its first post for ``INCIDENT_WINDOW`` unless what it
+    reported has cleared (``resolved_at``). Replies never start a thread.
+    """
+    newest = None
+    for peer in _receipts_in(container).values():
+        if (not isinstance(peer, dict) or peer.get("alert_id") == receipt.get("alert_id") or peer.get("state") != "sent"
+                or peer.get("channel_id") != channel or not peer.get("message_id") or peer.get("thread_ts")
+                or peer.get("product") != product or peer.get("resolved_at")):
+            continue
+        sent = _timestamp(peer.get("sent_at"))
+        if sent is None or now - sent > INCIDENT_WINDOW:
+            continue
+        if newest is None or sent > newest[0]:
+            newest = (sent, str(peer["message_id"]))
+    return newest[1] if newest else ""
+
+
 def _deliver(*, now, limit, organization_ids=None, reasons=None) -> dict:
     channel = str(getattr(settings, "CONTENT_FACTORY_OPS_SLACK_CHANNEL_ID", "") or "").strip()
     configured = bool(SLACK_CHANNEL_PATTERN.fullmatch(channel))
@@ -1113,6 +1172,9 @@ def _deliver(*, now, limit, organization_ids=None, reasons=None) -> dict:
             action, transport_id, thread_ts = _incident_delivery(receipt, container, context, channel, now)
             if action == "defer":
                 continue
+            product = incident_product(receipt, context.get("workflow") or "")
+            if action == "send" and not thread_ts and configured and problem_threads_enabled():
+                thread_ts = _problem_thread(receipt, container, channel, product, now)
             processed += 1
             if action in {"grouped", "superseded"}:
                 receipt.update(state=action, resolved_at=now.isoformat())
@@ -1132,7 +1194,7 @@ def _deliver(*, now, limit, organization_ids=None, reasons=None) -> dict:
             else:
                 attempts = int(receipt.get("attempts") or 0) + 1
                 receipt.update(attempts=attempts, next_attempt_at=(now + RETRY_AFTER).isoformat(),
-                               transport_id=transport_id)
+                               transport_id=transport_id, product=product)
             target.write(row, container, receipt)
         if settled is not None:
             level = logging.INFO if settled["state"] in {"grouped", "superseded"} else logging.WARNING
@@ -1318,7 +1380,8 @@ def alert_text(receipt, context) -> str:
         from .founder_stuck_alerts import stuck_alert_text
         return stuck_alert_text(receipt, context)
     blocking = context.get("lead_code") or ""
-    if reason == "codeless_terminal" and context.get("stop_code") not in (None, "", "TERMINAL_CODE_MISSING"):
+    from .no_generic_stop import GENERIC_CODES
+    if reason == "codeless_terminal" and (context.get("stop_code") or "").upper() not in GENERIC_CODES | {""}:
         reason = "run_terminal"
     parts = [f"{blocking} blocks this run."] if blocking else []
     parts.append(f"Founder journey alert: {REASON_LABELS.get(reason, reason)} ({reason}).")
