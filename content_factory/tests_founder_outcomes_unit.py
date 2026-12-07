@@ -34,6 +34,7 @@ class OutcomeTests(SimpleTestCase):
         decision = outcomes.with_outcome({"copyId": "fixing", "state": "working"}, run=run)
         self.assertEqual(decision["outcome"], "fixing")
         self.assertTrue(decision["dueBy"].startswith("2026-12-07"))  # Monday
+        self.assertTrue(decision["body"].endswith("We'll update you by Monday 7 December."))
         self.assertIsNone(decision["retryAt"])
 
     def test_a_booked_self_heal_attempt_is_retrying(self):

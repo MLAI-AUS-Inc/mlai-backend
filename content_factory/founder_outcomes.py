@@ -69,8 +69,21 @@ def with_outcome(decision, *, run=None) -> dict:
         outcome = RETRYING
     decision["outcome"] = outcome
     decision["retryAt"] = retry_at if outcome == RETRYING else None
-    decision["dueBy"] = _iso(due_by(getattr(run, "updated_at", None))) if outcome == FIXING else None
+    due = due_by(getattr(run, "updated_at", None)) if outcome == FIXING else None
+    decision["dueBy"] = _iso(due)
+    if due is not None:
+        # The founder hears from us by a day they can hold us to.
+        sentence = f"We'll update you by {due_label(due)}."
+        body = decision.get("body")
+        decision["body"] = f"{body} {sentence}" if isinstance(body, str) and body else sentence
     return decision
+
+
+def due_label(moment) -> str:
+    """"Monday 7 December", in Melbourne time."""
+    from zoneinfo import ZoneInfo
+    local = moment.astimezone(ZoneInfo("Australia/Melbourne"))
+    return f"{local.strftime('%A')} {local.day} {local.strftime('%B')}"
 
 
 def monthly_outcome(*, status, kind, founder_can_fix, next_retry_at, held=False) -> str:
