@@ -1,3 +1,4 @@
+import contextlib
 import logging
 import os
 import time
@@ -5,7 +6,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 from uuid import uuid4
 
 from django.conf import settings
-from django.db import OperationalError, connection, transaction
+from django.db import OperationalError, connection, connections, transaction
 from django.http import HttpResponse, JsonResponse
 from django.utils.cache import patch_vary_headers
 
@@ -115,7 +116,34 @@ def safe_request_path(request) -> str:
     return parsed.path + ("?" + urlencode(query) if query else "")
 
 
+class _QueryTimer:
+    """Sum the database time and query count of one request, on every connection."""
+
+    def __init__(self):
+        self.seconds = 0.0
+        self.count = 0
+
+    def __call__(self, execute, sql, params, many, context):
+        started = time.monotonic()
+        try:
+            return execute(sql, params, many, context)
+        finally:
+            self.seconds += time.monotonic() - started
+            self.count += 1
+
+
+def add_server_timing(request, name, duration_ms):
+    """Report one named step of this request in its ``Server-Timing`` header."""
+    timings = getattr(request, "_server_timings", None)
+    if timings is None:
+        timings = []
+        request._server_timings = timings
+    timings.append((name, duration_ms))
+
+
 class RequestLoggingMiddleware:
+    # Requests slower than this also log where their time went.
+    SLOW_REQUEST_MS = 1000
     _REDACT_QUERY_PATH_PREFIXES = (
         "/api/v1/hackathons/hospital/sim-guess/status/",
     )
@@ -144,8 +172,12 @@ class RequestLoggingMiddleware:
             safe_path,
         )
 
+        timer = _QueryTimer()
         try:
-            response = self.get_response(request)
+            with contextlib.ExitStack() as stack:
+                for alias in connections:
+                    stack.enter_context(connections[alias].execute_wrapper(timer))
+                response = self.get_response(request)
         except Exception as exc:
             duration_ms = (time.monotonic() - started_at) * 1000
             logger.exception(
@@ -170,7 +202,34 @@ class RequestLoggingMiddleware:
             response.status_code,
             duration_ms,
         )
+        db_ms = timer.seconds * 1000
+        self._add_server_timing(request, response, duration_ms, db_ms, timer.count)
+        if duration_ms >= self.SLOW_REQUEST_MS:
+            logger.info(
+                "request_slow request_id=%s path=%s duration_ms=%.2f db_ms=%.2f queries=%s other_ms=%.2f steps=%s",
+                request_id,
+                safe_path,
+                duration_ms,
+                db_ms,
+                timer.count,
+                duration_ms - db_ms,
+                ",".join(f"{name}:{ms:.0f}" for name, ms in getattr(request, "_server_timings", ())),
+            )
         return response
+
+    @staticmethod
+    def _add_server_timing(request, response, duration_ms, db_ms, queries):
+        """Show the app where a request spent its time (total, database, named steps)."""
+        parts = [f"app;dur={duration_ms:.1f}", f'db;dur={db_ms:.1f};desc="{queries} queries"']
+        parts += [f"{name};dur={ms:.1f}" for name, ms in getattr(request, "_server_timings", ())]
+        existing = response.get("Server-Timing")
+        response["Server-Timing"] = ", ".join(([existing] if existing else []) + parts)
+        origin = request.headers.get("Origin") or ""
+        if origin and (origin in DesktopAuthCorsMiddleware._ALLOWED_ORIGINS
+                       or origin in getattr(settings, "CORS_ALLOWED_ORIGINS", ())):
+            # Browsers hide Server-Timing from cross-origin pages without this.
+            response["Timing-Allow-Origin"] = origin
+            patch_vary_headers(response, ("Origin",))
 
 
 class PointsEndpointTimeoutMiddleware:
