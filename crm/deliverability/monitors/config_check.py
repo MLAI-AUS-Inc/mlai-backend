@@ -77,8 +77,9 @@ def check(stream, *, now):
         critical += results['listmonk'].get('critical', [])
     try:
         results['resend'] = resend.check(stream)
-    except Unavailable:
-        results['resend'] = {'status': 'unknown', 'critical': [], 'warnings': ['resend_unavailable']}
+    except Unavailable as exc:
+        results['resend'] = {'status': 'unknown', 'critical': [], 'warnings': ['resend_unavailable'],
+            'reason': str(exc) or 'provider_unavailable'}
     critical += results['resend']['critical']
     warnings += results['resend']['warnings']
     seeds = [{'provider': row.provider, 'status': seed_inbox.login_check(row)}

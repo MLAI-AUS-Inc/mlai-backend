@@ -46,6 +46,10 @@ if [[ "$key" == "SPAMHAUS_DQS_KEY" ]]; then
     exit 1
   fi
 fi
+if [[ "$key" == "RESEND_READ_API_KEY" ]] && ! [[ "$secret" =~ ^re_[A-Za-z0-9_]+$ ]]; then
+  echo "Invalid secret payload for ${key}: expected only the re_... key, with no label, quotes or spaces" >&2
+  exit 1
+fi
 if [[ "$key" == "KINDNESS_CREDITS_ENCODED" ]] && ! [[ "$secret" =~ ^[A-Za-z0-9_-]+={0,2}$ ]]; then
   echo "Invalid secret payload for ${key}" >&2
   exit 1
