@@ -1,6 +1,6 @@
 """In-product owner linking and the separately authenticated Dot broker boundary."""
 
-from django.http import HttpResponseRedirect
+from django.http import HttpResponse, HttpResponseRedirect
 from django.shortcuts import get_object_or_404
 from rest_framework.exceptions import MethodNotAllowed, PermissionDenied, ValidationError
 from rest_framework.response import Response
@@ -84,6 +84,23 @@ class OwnerDotLinkCancelView(OwnerDotLinkStepView):
         if not bridge_signin.enabled_for(row):
             raise PermissionDenied(bridge_signin.NOT_AVAILABLE)
         return Response(bridge_signin.cancel(row))
+
+
+class OwnerDotPictureView(OwnerDotLinkStepView):
+    """The Dot's own ChatGPT picture, for the owner's app to save as the Dot's avatar."""
+
+    def get(self, request, installation_id):
+        row = self.owner_installation(request, installation_id)
+        picture = bridge_signin.dot_picture(row)
+        if picture is None:
+            return Response({"detail": "This Dot has no ChatGPT picture."}, status=404)
+        data, kind = picture
+        response = HttpResponse(data, content_type=kind)
+        response["X-Content-Type-Options"] = "nosniff"
+        return response
+
+    def post(self, request, installation_id):
+        raise MethodNotAllowed("POST")
 
 
 class DotAuthorizeView(RuntimeView):

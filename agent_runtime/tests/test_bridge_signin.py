@@ -100,6 +100,7 @@ class FakeBridge:
         self.step_reply = None
         self.start_status = 200
         self.users = set()
+        self.avatar = None
 
     def __call__(self, method, url, *, token, params=None, body=None):
         parts = urlsplit(url)
@@ -156,11 +157,40 @@ class FakeBridge:
             return 200, {}
         if path == "joined_rooms":
             return 200, {"joined_rooms": [room for room, people in rooms.items() if people.get(user) == "join"]}
+        if path.startswith("profile/"):
+            if path.split("/", 1)[1] != GHOST:
+                raise AssertionError(path)
+            return (200, {"displayname": "Maek", "avatar_url": self.avatar}) if self.avatar else (404, {"errcode": "M_NOT_FOUND"})
         if path.startswith("rooms/") and path.endswith("/members"):
             people = self.rooms[path.split("/")[1]]
             return 200, {"chunk": [{"type": "m.room.member", "state_key": who, "content": {"membership": state}}
                                    for who, state in people.items()]}
         raise AssertionError(path)
+
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
+
+
+class FakeDownload:
+    """requests.get for the homeserver's authenticated media download."""
+
+    def __init__(self, status=200, data=PNG):
+        self.status, self.data, self.calls = status, data, []
+
+    def __call__(self, url, **kwargs):
+        self.calls.append((url, kwargs))
+        outer = self
+
+        class Response:
+            status_code = outer.status
+            raw = SimpleNamespace(read=lambda limit, decode_content: outer.data[:limit])
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+        return Response()
 
 
 @override_settings(**SETTINGS)
@@ -422,6 +452,39 @@ class BridgeSignInTests(SimpleTestCase):
         with self.assertRaisesMessage(PermissionDenied, "not switched on"):
             self.sign_in()
 
+    # The Dot's picture ----------------------------------------------------
+
+    def test_dot_picture_is_read_only_from_the_bridge_homeserver(self):
+        download = FakeDownload()
+        with patch.object(signin.requests, "get", side_effect=download):
+            self.assertIsNone(signin.dot_picture(self.row))  # not signed in yet
+            self.sign_in()
+            self.assertIsNone(signin.dot_picture(self.row))  # the Dot has no picture
+            self.bridge.avatar = "mxc://bridge.invalid/AbC_12-x"
+            self.assertEqual(signin.dot_picture(self.row), (PNG, "image/png"))
+            url, options = download.calls[-1]
+            self.assertEqual(url, "https://matrix.bridge.invalid/_matrix/client/v1/media/download/bridge.invalid/AbC_12-x")
+            self.assertEqual(options["params"]["user_id"], OWNER)
+            self.assertEqual(options["headers"], {"Authorization": "Bearer " + "t" * 40})
+            self.assertFalse(options["allow_redirects"])
+            profile = [call for call in self.bridge.calls if call[1].startswith("/_matrix/client/v3/profile/")]
+            self.assertEqual(profile[-1][2]["user_id"], OWNER)
+            # Media named on any other server, or a malformed link, is never fetched.
+            calls = len(download.calls)
+            for avatar in ("mxc://elsewhere.invalid/AbC", "https://example.invalid/a.png", "mxc://bridge.invalid/../x"):
+                self.bridge.avatar = avatar
+                self.assertIsNone(signin.dot_picture(self.row))
+            self.assertEqual(len(download.calls), calls)
+            self.bridge.avatar = "mxc://bridge.invalid/AbC"
+            for status, data in ((404, PNG), (200, b"<svg onload=alert(1)>"), (200, PNG + b"\x00" * signin.MAX_PICTURE_BYTES)):
+                download.status, download.data = status, data
+                self.assertIsNone(signin.dot_picture(self.row))
+            download.status, download.data = 500, PNG
+            self.assertRaises(matrix.BridgeUnavailable, signin.dot_picture, self.row)
+        for data, kind in ((b"\xff\xd8\xff\xe0rest", "image/jpeg"), (b"GIF89a...", "image/gif"),
+                           (b"RIFF\x00\x00\x00\x00WEBPVP8 ", "image/webp"), (b"BM....", None)):
+            self.assertEqual(signin.picture_type(data), kind)
+
     # Routes ---------------------------------------------------------------
 
     def call(self, method, path, data=None, key=KEY):
@@ -462,7 +525,16 @@ class BridgeSignInTests(SimpleTestCase):
                 # The enrolling device cannot finish a sign-in that another device started.
                 self.assertEqual(self.call("post", root + "step/", fields).status_code, 403)
                 self.assertEqual(self.call("post", root + "step/", fields, key=other).data["native_dm_channel_id"], CHANNEL)
+            # The owner's app reads the Dot's ChatGPT picture to save it as the Dot's avatar.
+            self.assertEqual(self.call("get", root + "picture/").status_code, 404)
+            self.bridge.avatar = "mxc://bridge.invalid/AbC"
+            with patch.object(signin.requests, "get", side_effect=FakeDownload()):
+                picture = self.call("get", root + "picture/")
+            self.assertEqual((picture.status_code, picture["Content-Type"], picture.content), (200, "image/png", PNG))
+            self.assertEqual(picture["Cache-Control"], "no-store")
+            self.assertEqual(self.call("post", root + "picture/").status_code, 405)
             with override_settings(AGENT_RUNTIME_BRIDGE_SIGNIN_USERS=frozenset()):
                 self.assertEqual(self.call("delete", root).status_code, 403)
+                self.assertEqual(self.call("get", root + "picture/").status_code, 403)
                 self.assertEqual(self.call("post", root + "step/", fields).status_code, 403)
                 self.assertEqual(self.call("post", root + "cancel/").status_code, 403)
