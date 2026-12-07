@@ -376,7 +376,7 @@ class WorkspaceMentionTests(SimpleTestCase):
         self.client.reset_mock()
         result = directory.workspace_mention_directory(self.user)
         self.assertEqual(
-            [person["slack_user_id"] for person in result["users"]], ["UALICE", "UBOT"]
+            [person["slack_user_id"] for person in result["users"]], ["UALICE", "UBOT", "UROO"]
         )
         self.assertNotIn("search", result["users"][0])
         self.assertNotIn("is_member", result["users"][0])
@@ -433,3 +433,18 @@ class WorkspaceMentionTests(SimpleTestCase):
         )
         self.assertIsNone(result["member_ids"])
         self.assertFalse(result["native_only"])
+
+    @override_settings(COMMUNITY_CHAT_ROO_POINTS_PUBLIC_KEY="cc" * 32)
+    def test_membership_names_roo_worker_alias_for_public_rooms(self):
+        result = directory.workspace_mention_membership(
+            self.user, channel_id="11111111-1111-4111-8111-111111111111",
+        )
+        self.assertEqual(result["mention_aliases"], {"UROO": "cc" * 32})
+        self.mocks[3].filter.return_value.first.return_value = SimpleNamespace(
+            slack_channel_id="CPUBLIC", audience="members"
+        )
+        cache.clear()
+        result = directory.workspace_mention_membership(
+            self.user, channel_id="11111111-1111-4111-8111-111111111111",
+        )
+        self.assertEqual(result["mention_aliases"], {})

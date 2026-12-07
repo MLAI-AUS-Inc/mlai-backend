@@ -213,12 +213,14 @@ def workspace_mention_membership(user, *, channel_id, slack_user_ids=None):
         )
     ids = list(dict.fromkeys(slack_user_ids or []))
 
-    def answer(members, *, native_only, pending):
+    def answer(members, *, native_only, pending, aliases=None):
         known = members is not None
         payload = {
             "members": {slack_id: (slack_id in members) if known else None for slack_id in ids},
             "native_only": native_only,
             "membership_pending": pending,
+            # Same rule as the search: public rooms route Roo to its worker key.
+            "mention_aliases": aliases or {},
         }
         if slack_user_ids is None:
             payload["member_ids"] = sorted(members) if known else None
@@ -235,10 +237,17 @@ def workspace_mention_membership(user, *, channel_id, slack_user_ids=None):
             if state.public:
                 cache.delete(state.scoped_key("members", state.public.slack_channel_id))
             members = None
+        aliases = {}
+        if state.public and not state.member_room and str(channel_id) != str(ROO_POINTS_CHANNEL_ID):
+            alias = public_roo_points_alias(state.workspace)
+            target = public_roo_target()
+            if alias and target:
+                aliases[target[1]] = alias
         return answer(
             members,
             native_only=not state.source and not state.membership_unknown,
             pending=bool(state.source) and not state.membership_unknown and members is None,
+            aliases=aliases,
         )
 
 
@@ -276,6 +285,10 @@ def _directory_payload(workspace, snapshot):
             person["pubkey"] = identity["buzz_pubkey"]
         if identity.get("user_profile_id"):
             person["profile_id"] = identity["user_profile_id"]
+    # Roo is offered even before the workspace snapshot lists it.
+    target = public_roo_target()
+    if target and target[0] == workspace and not any(person["slack_user_id"] == target[1] for person in users):
+        users.append({"slack_user_id": target[1], "display_name": "Roo", "avatar_url": "", "is_bot": True})
     users.sort(key=lambda person: (str(person.get("display_name") or "").casefold(), person["slack_user_id"]))
     payload = {"workspace_id": workspace, "version": _directory_version(users), "users": users}
     cache.set(key, payload, timeout=DIRECTORY_PAYLOAD_SECONDS)
