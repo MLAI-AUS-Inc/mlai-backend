@@ -300,3 +300,193 @@ class WorkspaceMentionTests(SimpleTestCase):
         self.assertEqual(snapshots.warm_workspace_directory_once(), 0)
         self.assertIsNone(snapshots.cached_workspace_users("TMLAI"))
         self.client.auth_test.assert_not_called()
+
+    def test_repeat_search_reuses_public_channel_proof_for_a_minute(self):
+        self.search(query="alice")
+        self.search(query="ali")
+        self.search(query="al")
+        self.assertEqual(self.client.conversations_info.call_count, 1)
+        cache.clear()
+        self.search(query="alice")
+        self.assertEqual(self.client.conversations_info.call_count, 2)
+
+    def test_proof_is_not_reused_once_the_bridge_sees_the_channel_go_private(self):
+        self.search(query="alice")
+        self.mocks[3].filter.return_value.first.return_value = SimpleNamespace(
+            slack_channel_id="CPUBLIC", audience="community", slack_visibility="private"
+        )
+        self.client.conversations_info.return_value = {"ok": True, "channel": {
+            "id": "CPUBLIC", "is_private": True, "is_channel": True, "is_member": True}}
+        with self.assertRaises(mirror.SlackDmMirrorAuthorizationError):
+            self.search(query="alice")
+        self.assertEqual(self.client.conversations_info.call_count, 2)
+
+    def test_failed_proof_is_not_cached(self):
+        self.client.conversations_info.return_value = {"ok": True, "channel": {
+            "id": "CPUBLIC", "is_private": True, "is_channel": True, "is_member": True}}
+        for _ in range(2):
+            with self.assertRaises(mirror.SlackDmMirrorAuthorizationError):
+                self.search()
+        self.assertEqual(self.client.conversations_info.call_count, 2)
+
+    def test_membership_by_id_reports_members_without_a_directory_search(self):
+        result = directory.workspace_mention_membership(
+            self.user, channel_id="11111111-1111-4111-8111-111111111111",
+            slack_user_ids=["UALICE", "UBOB", "UALICE"],
+        )
+        self.assertEqual(result["members"], {"UALICE": True, "UBOB": False})
+        self.assertFalse(result["native_only"])
+        self.assertFalse(result["membership_pending"])
+        self.client.users_list.assert_not_called()
+
+    def test_membership_by_id_is_unknown_when_membership_cannot_be_read(self):
+        self.client.conversations_members.side_effect = SlackApiError(
+            "scope", {"error": "missing_scope"}
+        )
+        result = directory.workspace_mention_membership(
+            self.user, channel_id="11111111-1111-4111-8111-111111111111",
+            slack_user_ids=["UALICE"],
+        )
+        self.assertEqual(result["members"], {"UALICE": None})
+
+    def test_membership_by_id_uses_owner_participants_for_a_live_private_mirror(self):
+        grant = SimpleNamespace(status="active", revoked_at=None)
+        self.mocks[
+            2
+        ].select_related.return_value.filter.return_value.first.return_value = SimpleNamespace(
+            status="live", grant=grant, participant_slack_ids=["UBOB"]
+        )
+        result = directory.workspace_mention_membership(
+            self.user, channel_id="11111111-1111-4111-8111-111111111111",
+            slack_user_ids=["UALICE", "UBOB"],
+        )
+        self.assertEqual(result["members"], {"UALICE": False, "UBOB": True})
+        self.client.conversations_info.assert_not_called()
+
+    def test_membership_by_id_rejects_bad_ids(self):
+        for ids in ("UALICE", [], ["not-an-id"], ["U1"] * 51):
+            with self.assertRaises(mirror.SlackDmMirrorError):
+                directory.workspace_mention_membership(
+                    self.user, channel_id="11111111-1111-4111-8111-111111111111",
+                    slack_user_ids=ids,
+                )
+
+    def test_directory_lists_the_whole_snapshot_without_slack_calls(self):
+        self.assertEqual(snapshots.warm_workspace_directory_once(), 1)
+        self.client.reset_mock()
+        result = directory.workspace_mention_directory(self.user)
+        self.assertEqual(
+            [person["slack_user_id"] for person in result["users"]], ["UALICE", "UBOT", "UROO"]
+        )
+        self.assertNotIn("search", result["users"][0])
+        self.assertNotIn("is_member", result["users"][0])
+        self.assertNotIn("private@example.test", str(result))
+        self.assertEqual(len(result["version"]), 32)
+        self.client.users_list.assert_not_called()
+        self.client.conversations_info.assert_not_called()
+        unchanged = directory.workspace_mention_directory(self.user, version=result["version"])
+        self.assertEqual(unchanged, {"workspace_id": "TMLAI", "version": result["version"], "unchanged": True})
+
+    def test_directory_asks_to_retry_before_the_first_snapshot(self):
+        result = directory.workspace_mention_directory(self.user)
+        self.assertEqual(result["users"], [])
+        self.assertEqual(result["retry_after_seconds"], directory.DIRECTORY_RETRY_SECONDS)
+        self.client.users_list.assert_not_called()
+
+    def test_directory_adds_chat_identity_for_linked_people(self):
+        self.assertEqual(snapshots.warm_workspace_directory_once(), 1)
+        self.mocks[4].filter.return_value.values_list.return_value = ["UALICE"]
+        with patch(
+            "integrations.services.community_bridge.identity.verified_identity_for_slack",
+            return_value={"buzz_pubkey": "ab" * 32, "user_profile_id": 7},
+        ):
+            result = directory.workspace_mention_directory(self.user)
+        alice = result["users"][0]
+        self.assertEqual((alice["pubkey"], alice["profile_id"]), ("ab" * 32, 7))
+        self.assertNotIn("pubkey", result["users"][1])
+
+    def test_directory_marks_people_and_slack_apps(self):
+        self.assertEqual(snapshots.warm_workspace_directory_once(), 1)
+        result = directory.workspace_mention_directory(self.user)
+        kinds = {person["slack_user_id"]: (person["kind"], person.get("agent_kind")) for person in result["users"]}
+        self.assertEqual(kinds, {"UALICE": ("human", None), "UBOT": ("agent", "slack_bot"),
+                                 "UROO": ("agent", "slack_bot")})
+        self.assertNotIn("agents", result)
+
+    def test_directory_lists_chat_agents_and_versions_them(self):
+        self.assertEqual(snapshots.warm_workspace_directory_once(), 1)
+        plain = directory.workspace_mention_directory(self.user)
+        maek = {"pubkey": "d" * 64, "display_name": "Maek", "kind": "agent", "agent_kind": "personal_dot",
+                "owner_name": "Sam", "owner_pubkeys": ["a" * 64], "guest_reply": "owner_only"}
+        with patch.object(directory, "taggable_agents", return_value=[maek]):
+            result = directory.workspace_mention_directory(self.user)
+            self.assertEqual(result["agents"], [maek])
+            self.assertNotEqual(result["version"], plain["version"])
+            self.assertEqual(result["users"], plain["users"])
+            unchanged = directory.workspace_mention_directory(self.user, version=result["version"])
+            self.assertTrue(unchanged["unchanged"])
+        with patch.object(directory, "taggable_agents", return_value=[{**maek, "guest_reply": "silent"}]):
+            changed = directory.workspace_mention_directory(self.user, version=result["version"])
+        self.assertNotIn("unchanged", changed)
+        self.assertEqual(changed["agents"][0]["guest_reply"], "silent")
+
+    def test_agents_are_listed_before_the_first_slack_snapshot(self):
+        maek = {"pubkey": "d" * 64, "display_name": "Maek", "kind": "agent"}
+        with patch.object(directory, "taggable_agents", return_value=[maek]):
+            result = directory.workspace_mention_directory(self.user)
+        self.assertEqual((result["users"], result["agents"]), ([], [maek]))
+        self.assertEqual(result["retry_after_seconds"], directory.DIRECTORY_RETRY_SECONDS)
+
+    def test_unapproved_members_cannot_read_the_people_list(self):
+        self.mocks[0].side_effect = PermissionError("approval required")
+        with self.assertRaises(PermissionError):
+            directory.workspace_mention_directory(self.user)
+
+    def test_membership_without_ids_lists_the_channel_members(self):
+        self.client.conversations_members.return_value = {"members": ["UBOB", "UALICE"]}
+        result = directory.workspace_mention_membership(
+            self.user, channel_id="11111111-1111-4111-8111-111111111111",
+        )
+        self.assertEqual(result["member_ids"], ["UALICE", "UBOB"])
+        self.assertEqual(result["members"], {})
+        again = directory.workspace_mention_membership(
+            self.user, channel_id="11111111-1111-4111-8111-111111111111",
+        )
+        self.assertEqual(again["member_ids"], ["UALICE", "UBOB"])
+        self.assertEqual(self.client.conversations_members.call_count, 1)
+        self.assertEqual(self.client.conversations_info.call_count, 1)
+
+    def test_membership_without_ids_is_unknown_without_proof(self):
+        self.client.conversations_info.side_effect = SlackApiError(
+            "gone", {"error": "not_in_channel"}
+        )
+        result = directory.workspace_mention_membership(
+            self.user, channel_id="11111111-1111-4111-8111-111111111111",
+        )
+        self.assertIsNone(result["member_ids"])
+        self.assertFalse(result["native_only"])
+
+    @override_settings(COMMUNITY_CHAT_ROO_POINTS_PUBLIC_KEY="cc" * 32)
+    def test_membership_names_roo_worker_alias_for_public_rooms(self):
+        result = directory.workspace_mention_membership(
+            self.user, channel_id="11111111-1111-4111-8111-111111111111",
+        )
+        self.assertEqual(result["mention_aliases"], {"UROO": "cc" * 32})
+        self.mocks[3].filter.return_value.first.return_value = SimpleNamespace(
+            slack_channel_id="CPUBLIC", audience="members"
+        )
+        cache.clear()
+        result = directory.workspace_mention_membership(
+            self.user, channel_id="11111111-1111-4111-8111-111111111111",
+        )
+        self.assertEqual(result["mention_aliases"], {})
+
+    def test_membership_in_a_channel_not_connected_to_slack_is_known_empty(self):
+        self.mocks[3].filter.return_value.first.return_value = None
+        result = directory.workspace_mention_membership(
+            self.user, channel_id="11111111-1111-4111-8111-111111111111",
+            slack_user_ids=["UALICE"],
+        )
+        self.assertEqual(result["members"], {"UALICE": False})
+        self.assertTrue(result["native_only"])
+        self.client.conversations_info.assert_not_called()

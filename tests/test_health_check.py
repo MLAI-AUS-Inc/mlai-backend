@@ -251,6 +251,23 @@ class ServerTimingTests(SimpleTestCase):
         self.assertIn("runs;dur=7.0", response["Server-Timing"])
         self.assertIn("dbmax;dur=", response["Server-Timing"])
 
+    def test_step_clock_reports_laps_and_descriptions(self):
+        from core.middleware import add_server_timing, step_clock
+
+        def view(request):
+            with patch("core.middleware.time.perf_counter", side_effect=[1.0, 1.5, 1.75]):
+                lap = step_clock(request, "c")
+                lap("topics")
+                lap("runs")
+            add_server_timing(request, "cache_ttl", 20, "ab12cd34")
+            add_server_timing(None, "ignored", 1)
+            return HttpResponse("ok")
+
+        timing = RequestLoggingMiddleware(view)(self.factory.get("/x"))["Server-Timing"]
+        self.assertIn("c_topics;dur=500.0", timing)
+        self.assertIn("c_runs;dur=250.0", timing)
+        self.assertIn('cache_ttl;dur=20.0;desc="ab12cd34"', timing)
+
     def test_query_timer_keeps_the_slowest_statement_without_parameters(self):
         from core.middleware import _QueryTimer
 
