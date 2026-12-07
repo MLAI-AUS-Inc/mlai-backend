@@ -122,18 +122,27 @@ class _QueryTimer:
     def __init__(self):
         self.seconds = 0.0
         self.count = 0
+        self.slowest = 0.0
+        self.slowest_sql = ""
 
     def __call__(self, execute, sql, params, many, context):
         started = time.monotonic()
         try:
             return execute(sql, params, many, context)
         finally:
-            self.seconds += time.monotonic() - started
+            elapsed = time.monotonic() - started
+            self.seconds += elapsed
             self.count += 1
+            if elapsed > self.slowest:
+                # The statement text only, never its parameters.
+                self.slowest = elapsed
+                self.slowest_sql = " ".join(str(sql).split())[:300]
 
 
 def add_server_timing(request, name, duration_ms):
     """Report one named step of this request in its ``Server-Timing`` header."""
+    # A DRF view gets a wrapper; the middleware reads the underlying request.
+    request = getattr(request, "_request", request)
     timings = getattr(request, "_server_timings", None)
     if timings is None:
         timings = []
@@ -203,10 +212,11 @@ class RequestLoggingMiddleware:
             duration_ms,
         )
         db_ms = timer.seconds * 1000
-        self._add_server_timing(request, response, duration_ms, db_ms, timer.count)
+        self._add_server_timing(request, response, duration_ms, db_ms, timer.count, timer.slowest * 1000)
         if duration_ms >= self.SLOW_REQUEST_MS:
             logger.info(
-                "request_slow request_id=%s path=%s duration_ms=%.2f db_ms=%.2f queries=%s other_ms=%.2f steps=%s",
+                "request_slow request_id=%s path=%s duration_ms=%.2f db_ms=%.2f queries=%s other_ms=%.2f steps=%s "
+                "slowest_query_ms=%.2f slowest_query=%s",
                 request_id,
                 safe_path,
                 duration_ms,
@@ -214,13 +224,16 @@ class RequestLoggingMiddleware:
                 timer.count,
                 duration_ms - db_ms,
                 ",".join(f"{name}:{ms:.0f}" for name, ms in getattr(request, "_server_timings", ())),
+                timer.slowest * 1000,
+                timer.slowest_sql,
             )
         return response
 
     @staticmethod
-    def _add_server_timing(request, response, duration_ms, db_ms, queries):
+    def _add_server_timing(request, response, duration_ms, db_ms, queries, slowest_ms):
         """Show the app where a request spent its time (total, database, named steps)."""
-        parts = [f"app;dur={duration_ms:.1f}", f'db;dur={db_ms:.1f};desc="{queries} queries"']
+        parts = [f"app;dur={duration_ms:.1f}", f'db;dur={db_ms:.1f};desc="{queries} queries"',
+                 f"dbmax;dur={slowest_ms:.1f}"]
         parts += [f"{name};dur={ms:.1f}" for name, ms in getattr(request, "_server_timings", ())]
         existing = response.get("Server-Timing")
         response["Server-Timing"] = ", ".join(([existing] if existing else []) + parts)

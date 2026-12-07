@@ -237,7 +237,30 @@ class ServerTimingTests(SimpleTestCase):
             middleware(self.factory.get("/slow"))
         slow = mock_logger.info.call_args_list[-1]
         self.assertTrue(slow.args[0].startswith("request_slow "))
-        self.assertEqual(slow.args[-1], "verify:900")
+        self.assertEqual(slow.args[7], "verify:900")
+
+    def test_drf_views_report_steps_through_their_request_wrapper(self):
+        from rest_framework.request import Request
+        from core.middleware import add_server_timing
+
+        def view(request):
+            add_server_timing(Request(request), "runs", 7)
+            return HttpResponse("ok")
+
+        response = RequestLoggingMiddleware(view)(self.factory.get("/x"))
+        self.assertIn("runs;dur=7.0", response["Server-Timing"])
+        self.assertIn("dbmax;dur=", response["Server-Timing"])
+
+    def test_query_timer_keeps_the_slowest_statement_without_parameters(self):
+        from core.middleware import _QueryTimer
+
+        timer = _QueryTimer()
+        with patch("core.middleware.time.monotonic", side_effect=[0.0, 0.5, 1.0, 1.1]):
+            timer(lambda *args: None, "SELECT  *\n FROM points WHERE user_id = %s", ("secret",), False, {})
+            timer(lambda *args: None, "SELECT 1", (), False, {})
+        self.assertEqual(timer.count, 2)
+        self.assertEqual(timer.slowest_sql, "SELECT * FROM points WHERE user_id = %s")
+        self.assertNotIn("secret", timer.slowest_sql)
 
 
 class PointsEndpointTimeoutMiddlewareTests(SimpleTestCase):
