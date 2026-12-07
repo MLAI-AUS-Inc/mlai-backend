@@ -7,10 +7,11 @@ from urllib.parse import urlencode
 
 
 def supported_action(action_id):
-    """Bridge reviewed topic, price-confirmation and delivery-mode actions."""
+    """Bridge reviewed topic, price-confirmation, delivery-mode and points-claim choices."""
     return bool(
         re.fullmatch(
-            r"confirm_topic_btn_\d+|confirm_article_price|cancel_topic_btn|select_article_delivery_mode",
+            r"confirm_topic_btn_\d+|confirm_article_price|cancel_topic_btn|select_article_delivery_mode"
+            r"|points_claim_(?:activity|time)_\d",
             str(action_id or ""),
         )
     )
