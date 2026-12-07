@@ -1,6 +1,9 @@
 """In-product owner linking and the separately authenticated Dot broker boundary."""
 
-from django.http import HttpResponse, HttpResponseRedirect
+import base64
+import hashlib
+
+from django.http import HttpResponseRedirect
 from django.shortcuts import get_object_or_404
 from rest_framework.exceptions import MethodNotAllowed, PermissionDenied, ValidationError
 from rest_framework.response import Response
@@ -95,9 +98,9 @@ class OwnerDotPictureView(OwnerDotLinkStepView):
         if picture is None:
             return Response({"detail": "This Dot has no ChatGPT picture."}, status=404)
         data, kind = picture
-        response = HttpResponse(data, content_type=kind)
-        response["X-Content-Type-Options"] = "nosniff"
-        return response
+        # sha256 lets the app tell whether it already saved this exact picture.
+        return Response({"type": kind, "data": base64.b64encode(data).decode("ascii"),
+                         "sha256": hashlib.sha256(data).hexdigest()})
 
     def post(self, request, installation_id):
         raise MethodNotAllowed("POST")

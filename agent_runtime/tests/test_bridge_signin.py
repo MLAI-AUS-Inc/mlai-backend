@@ -1,5 +1,7 @@
 """Database-free contracts for one-click provider sign-in through the private bridge."""
 
+import base64
+import hashlib
 import json
 import logging
 from types import SimpleNamespace
@@ -530,7 +532,9 @@ class BridgeSignInTests(SimpleTestCase):
             self.bridge.avatar = "mxc://bridge.invalid/AbC"
             with patch.object(signin.requests, "get", side_effect=FakeDownload()):
                 picture = self.call("get", root + "picture/")
-            self.assertEqual((picture.status_code, picture["Content-Type"], picture.content), (200, "image/png", PNG))
+            self.assertEqual(picture.status_code, 200)
+            self.assertEqual(picture.data, {"type": "image/png", "data": base64.b64encode(PNG).decode(),
+                                            "sha256": hashlib.sha256(PNG).hexdigest()})
             self.assertEqual(picture["Cache-Control"], "no-store")
             self.assertEqual(self.call("post", root + "picture/").status_code, 405)
             with override_settings(AGENT_RUNTIME_BRIDGE_SIGNIN_USERS=frozenset()):
