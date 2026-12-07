@@ -220,3 +220,16 @@ class DesktopInstallAdmin(admin.ModelAdmin):
             "active_window_days": ACTIVE_WINDOW.days,
         }
         return super().changelist_view(request, extra_context=extra_context)
+
+
+from .channel_section_models import ChannelSectionOverride  # noqa: E402
+
+
+@admin.register(ChannelSectionOverride)
+class ChannelSectionOverrideAdmin(admin.ModelAdmin):
+    """Channels a Chat admin moved to another sidebar section for everyone."""
+
+    list_display = ("channel_key", "section", "moved_by", "updated_at")
+    list_filter = ("section",)
+    search_fields = ("channel_key",)
+    raw_id_fields = ("moved_by",)
