@@ -42,7 +42,7 @@ class ArticleNotificationEmailTests(SimpleTestCase):
         self.assertIn("&lt;A title&gt;", html)
         self.assertIn("https://charts.example.test/chart.png", html)
         self.assertNotIn("javascript:", html)
-        self.assertEqual(html.count("Approve this topic"), 2)
+        self.assertEqual(html.count("Write this one"), 2)
         links = [unescape(href) for href in re.findall(r'href="([^"]+)"', html)]
         actions = [
             signing.loads(parse_qs(urlparse(link).query)["token"][0], salt=notifications.AUTOMATION_ACTION_SALT)

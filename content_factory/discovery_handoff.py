@@ -54,13 +54,15 @@ def previously_started_article(config, source_id, candidate_id, request_id, user
 
 
 def may_notify(config, run, user, channel):
-    """Manual research reminders use the requester's verified, enabled research email route."""
+    """Manual research reminders reach the requester only: their MLAI Chat DM, and email on a verified, enabled research route."""
     from core.actor_ids import actor_ids_for_user
     from system_email.api import _suppressed
     from .models import NotificationChannel, NotificationConsentState
     from .run_ownership import owner_receipt
 
-    if channel != "email" or not getattr(user, "email_verified_at", None):
+    if channel not in {"email", "dm"}:
+        return False
+    if channel == "email" and not getattr(user, "email_verified_at", None):
         return False
     request = run.run_request or {}
     principal = (owner_receipt(run) or {}).get("identity", {}).get("principal", {})
@@ -70,6 +72,9 @@ def may_notify(config, run, user, channel):
             return False
     elif (run.slack_user_id or request.get("slack_user_id")) not in actor_ids_for_user(user):
         return False
+    if channel == "dm":
+        # The MLAI Chat DM goes only to the requester's own signed-in devices.
+        return True
     address = str(user.email or "").strip().lower()
     return bool(address and NotificationChannel.objects.filter(
         organization_id=config.organization_id, user=user, channel_type="email", route_id__iexact=address,

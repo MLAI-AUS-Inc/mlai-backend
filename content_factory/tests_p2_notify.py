@@ -166,9 +166,11 @@ class TopicHandoffNoticeTests(SimpleTestCase):
             self.assertIsNone(transitions._current(cfg, notice, now=timezone.now()))
         with patch("system_email.api._suppressed", return_value=False):
             self.assertIs(transitions._current(cfg, notice, now=timezone.now()), user)
-            self.assertIsNone(transitions._current(cfg, {**notice, "channel": "dm"}, now=timezone.now()))
+            # The MLAI Chat DM reaches the requester without an email route.
+            self.assertIs(transitions._current(cfg, {**notice, "channel": "dm"}, now=timezone.now()), user)
             run.slack_user_id = "mlai_user:8"
             self.assertIsNone(transitions._current(cfg, notice, now=timezone.now()))
+            self.assertIsNone(transitions._current(cfg, {**notice, "channel": "dm"}, now=timezone.now()))
         lookup.return_value = None
         self.assertIsNone(transitions._current(cfg, notice, now=timezone.now()))
         recipients.return_value = []
@@ -217,6 +219,57 @@ class TransitionEmailRenderingTests(SimpleTestCase):
         render.assert_not_called()
         self.checkpoint.assert_not_called()
         self.post_email.assert_called_once_with(expected, self.notice["key"], exact_key=True)
+
+    def _topics(self):
+        return [{"rank": index + 1, "title": f"Topic {index + 1}", "keyword": f"keyword {index + 1}",
+                 "pick_url": self.link + f"&topic=topic%3A{index}", "volume_label": "1.2k searches a month",
+                 "trend_status": "rising", "trend_percent": 42.0, "trend_period": "Jun 2026 – Nov 2026",
+                 "trend_source": "Google searches", "history": [10, 20, 30, 40, 50, 60],
+                 "history_labels": ["Jun", "Jul", "Aug", "Sep", "Oct", "Nov"], "difficulty": 22,
+                 "why": "<Few> good answers exist.", "chart_url": ""} for index in range(3)]
+
+    def test_topic_notice_email_lists_three_topics_with_trends_and_pick_links(self):
+        self.notice.update(subject="Your article topics are ready", topics=self._topics())
+        self.assertEqual(transitions._deliver(self.row, self.config, self.notice, now=timezone.now()), "sent")
+        payload = self.notice["payload"]
+        self.assertEqual(payload["subject"], "Pick your next article")
+        self.assertEqual(payload["html"].count("Write this one"), 3)
+        for index in range(3):
+            self.assertIn(escape(self.link + f"&topic=topic%3A{index}"), payload["html"])
+            self.assertIn(f"Pick {index + 1}: {self.link}&topic=topic%3A{index}", payload["text"])
+        self.assertIn("Rising ↑ +42%", payload["html"])
+        self.assertIn("1.2k searches a month", payload["text"])
+        self.assertIn("Easy to rank (22/100)", payload["html"])
+        self.assertIn("&lt;Few&gt; good answers exist.", payload["html"])
+        self.assertIn("▁▂▄▅▇█ Rising", payload["text"])
+        self.assertIn("We only start writing once you pick a topic.", payload["text"])
+
+    def test_topic_notice_chat_message_lists_topics_as_markdown(self):
+        self.notice.update(channel="dm", topics=self._topics())
+        text = transitions._chat_text(self.notice)
+        self.assertTrue(text.startswith("**Pick your next article.**"))
+        self.assertEqual(text.count("[Write this one]("), 3)
+        self.assertIn("**1. Topic 1**", text)
+        self.assertIn(f"[See all your topics]({self.link})", text)
+
+    def test_setup_run_awaiting_the_founder_is_never_called_a_draft(self):
+        org = SimpleNamespace(pk=194)
+        config = SimpleNamespace(website_connection=None)
+        with patch.object(projection, "run_decision", return_value=None):
+            for workflow, expected in (("article_system_setup", "approve_setup"),
+                                       ("hosted_native_verification", "approve_setup"),
+                                       ("article_generation", "review_draft")):
+                run = SimpleNamespace(run_id="run", workflow=workflow, status="approval_required",
+                                      approval_state="pending", result={})
+                self.assertEqual(transitions.item_state(org, run, config=config, now=timezone.now())["ask"], expected)
+
+    def test_draft_notice_shows_the_article_screenshot(self):
+        shot = "https://firebasestorage.googleapis.com/v0/b/x/o/shot.png?alt=media&token=t"
+        self.notice["screenshot"] = shot
+        self.assertEqual(transitions._deliver(self.row, self.config, self.notice, now=timezone.now()), "sent")
+        self.assertIn(f'src="{escape(shot)}"', self.notice["payload"]["html"])
+        self.assertIn("Read your article", self.notice["payload"]["html"])
+        self.assertIn(f"![Screenshot of your article]({shot})", transitions._chat_text(self.notice))
 
 
 @override_settings(**FLAGS)
