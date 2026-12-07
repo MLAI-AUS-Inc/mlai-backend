@@ -73,6 +73,10 @@ OPERATION_PENDING_AFTER = timedelta(hours=48)
 # rule 7) the earlier six-hour wait holds; see run_stuck_after().
 RUN_STUCK_AFTER = timedelta(hours=2)
 SHADOW_RUN_STUCK_AFTER = timedelta(hours=6)
+# Plan F4: a stop no automatic path will fix (registry class "unsupported", or
+# a missing or generic code) is a staff task within minutes, not hours. The
+# short wait lets a booked self-heal attempt or a founder retry land first.
+NO_PATH_STUCK_AFTER = timedelta(minutes=5)
 
 
 def escalation_ladder_enabled() -> bool:
@@ -416,16 +420,55 @@ def _stopped_runs(*, now, scope) -> list[StuckCondition]:
         rows = rows.exclude(organization_id__in=sorted(scope.excluded_organization_ids))
     rows = _pages(rows.filter(alerts.founder_run_q())
                   .exclude(Exists(newer)).values(*RUN_FIELDS), scope, kind="runs", pk_field="pk")
-    conditions = []
-    for row in rows:
-        code = _run_code(row)
-        if _founder_has_next_action(row, code) or _self_heal_scheduled(row, now=now) or _self_heal_stopped(row):
-            continue
-        conditions.append(StuckCondition(
-            organization_id=row["organization_id"], slot=f"run-{row['pk']}-{row['status']}", kind="run_stopped",
-            step=row["workflow"], code=code, stuck_since=row["updated_at"],
-            details={"run_id": str(row["run_id"]), "run_status": row["status"]}))
+    conditions = [condition for condition in (_run_condition(row, now=now) for row in rows) if condition]
+    if scope.run_stuck_after is None and escalation_ladder_enabled() and wait > NO_PATH_STUCK_AFTER:
+        conditions.extend(_fresh_no_path_stops(now=now, wait=wait, scope=scope, newer=newer,
+                                               seen={item.slot for item in conditions}))
     return conditions
+
+
+def _run_condition(row, *, now) -> StuckCondition | None:
+    code = _run_code(row)
+    if _founder_has_next_action(row, code) or _self_heal_scheduled(row, now=now) or _self_heal_stopped(row):
+        return None
+    return StuckCondition(
+        organization_id=row["organization_id"], slot=f"run-{row['pk']}-{row['status']}", kind="run_stopped",
+        step=row["workflow"], code=code, stuck_since=row["updated_at"],
+        details={"run_id": str(row["run_id"]), "run_status": row["status"]})
+
+
+def _fresh_no_path_stops(*, now, wait, scope, newer, seen) -> list[StuckCondition]:
+    """Plan F4: stops younger than the usual wait that nothing automatic will fix.
+
+    One bounded page, newest first, of runs stopped between ``NO_PATH_STUCK_AFTER``
+    and the usual wait. The same slot as the usual alert, so a run alerted here
+    is not alerted again when it ages into the usual window.
+    """
+    rows = ContentFactoryRun.objects.filter(workflow__in=RUN_WORKFLOWS, status__in=RUN_STOP_STATUSES,
+                                            organization__isnull=False, updated_at__gt=now - wait,
+                                            updated_at__lte=now - NO_PATH_STUCK_AFTER)
+    if scope.organization_ids is not None:
+        rows = rows.filter(organization_id__in=scope.organization_ids)
+    if scope.excluded_organization_ids:
+        rows = rows.exclude(organization_id__in=sorted(scope.excluded_organization_ids))
+    rows = rows.filter(alerts.founder_run_q()).exclude(Exists(newer)).values(*RUN_FIELDS)
+    conditions = []
+    for row in rows.order_by("-updated_at", "-pk")[:scope.limit or QUERY_LIMIT]:
+        if not _no_automatic_path(_run_code(row)):
+            continue
+        condition = _run_condition(row, now=now)
+        if condition and condition.slot not in seen:
+            conditions.append(condition)
+    return conditions
+
+
+def _no_automatic_path(code) -> bool:
+    """No retry, repair or next approach will run: an unknown, generic or unsupported stop."""
+    from .no_generic_stop import GENERIC_CODES
+    if not code or code.upper() in GENERIC_CODES:
+        return True
+    entry = _registry_entry(code)
+    return entry is None or entry.get("failure_class") == "unsupported"
 
 
 def _run_code(row) -> str:
