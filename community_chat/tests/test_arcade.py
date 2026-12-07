@@ -165,6 +165,27 @@ class ArcadeTests(TestCase):
             self.assertEqual(recovered["nextResult"], spin)
             self.assertIsNone(recovered["celebration"])
 
+    @override_settings(COMMUNITY_CHAT_VOLUNTEER_ENABLED=True)
+    def test_level_up_read_skips_member_lock_once_history_exists(self):
+        from community_chat.volunteer import services
+        from community_chat.volunteer.models import VolunteerMemberState
+
+        endpoint = "/api/v1/community-chat/arcade/level-up/"
+        real_lock = services.lock_member
+        with patch.object(services, "lock_member", side_effect=real_lock) as lock:
+            first = self.client.get(endpoint)
+        self.assertEqual(first.status_code, 200)
+        # A member with no opening yet still creates it under the lock.
+        self.assertTrue(lock.called)
+        self.assertTrue(VolunteerMemberState.objects.filter(user=self.member).exists())
+        expected = contribution_total(self.member)
+        with patch.object(services, "lock_member", side_effect=real_lock) as lock:
+            again = self.client.get(endpoint)
+        self.assertEqual(again.status_code, 200)
+        lock.assert_not_called()
+        self.assertEqual(again.data["level"], first.data["level"])
+        self.assertIsNotNone(expected)
+
     def test_each_roo_prize_credits_its_exact_amount_and_replays(self):
         with patch.object(arcade.secrets, "randbelow", side_effect=[9, 16, 35]) as draw:
             for draft_id, points in enumerate((10, 5, 1)):
