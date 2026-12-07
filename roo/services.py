@@ -2055,7 +2055,7 @@ class CoworkingService:
                 f"Not enough availability for {booking_date}",
                 errors=[
                     {
-                        'slack_user_id': user.slack_id,
+                        'user_id': user.pk,
                         'error': (
                             f"No availability for {booking_date}: "
                             f"{available} slots available, {len(users_to_book)} requested"
@@ -2085,7 +2085,7 @@ class CoworkingService:
             cost = costs_by_user_id[user.id]
             if cost > 0 and balance < cost:
                 balance_errors.append({
-                    'slack_user_id': user.slack_id,
+                    'user_id': user.pk,
                     'error': f"Insufficient balance: {balance} < {cost} required",
                     'balance': balance,
                     'required_points': cost,
