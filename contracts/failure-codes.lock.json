@@ -1,10 +1,10 @@
 {
   "files": {
-    "contracts/failure-codes.json": "6847320167d0bd8baadf3844d68bebbecd15e5a5bc34af7b695c0dd137acf729",
+    "contracts/failure-codes.json": "841b9acdb33ef53ada9b202784d4134c9e4f5302ae9da6e39fb30357ddc714de",
     "contracts/failure-envelope-v1.schema.json": "84fa89a755853a41e67df56b219639a32ef8ab5c09c6adc6df9bb187bd108bd2",
     "contracts/setup-delivery-v1.schema.json": "6a604e610716ba45c6c1e8491daae94cc51ece99e8e3d6c693ac378674581069"
   },
   "schema_version": 1,
   "source_repository": "drsamdonegan/content-factory",
-  "source_revision": "de10edda42bd8905afe476ef6e461251b7db6f2f"
+  "source_revision": "c7b55d9c937017d9d40ccaf2de81e12d96c92452"
 }

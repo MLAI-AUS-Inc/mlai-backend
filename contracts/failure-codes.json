@@ -44,7 +44,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -107,7 +107,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "This approach cannot continue with the recorded evidence."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -275,7 +275,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "This approach cannot continue with the recorded evidence."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -317,7 +317,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -338,7 +338,7 @@
       "owner": "backend.website_connections",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "This application root can be scanned, but native website changes need an adapter verified for that root."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -359,7 +359,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -380,7 +380,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -401,7 +401,7 @@
       "owner": "backend.website_authority",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "The saved website operation cannot safely continue. Review its diagnostics."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -422,7 +422,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "This approach cannot continue with the recorded evidence."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -464,7 +464,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "This approach cannot continue with the recorded evidence."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -485,7 +485,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The model response did not match the candidate protocol."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -506,7 +506,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -528,7 +528,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The service response requires the recorded recovery action."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -570,7 +570,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "The saved operation cannot safely continue. Review the recorded diagnostics."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -591,7 +591,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "This approach cannot continue with the recorded evidence."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -612,7 +612,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "This approach cannot continue with the recorded evidence."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -633,7 +633,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -654,7 +654,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "This approach cannot continue with the recorded evidence."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -675,7 +675,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -717,7 +717,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -738,7 +738,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -759,7 +759,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -780,7 +780,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -822,7 +822,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -843,7 +843,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "This approach cannot continue with the recorded evidence."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -864,7 +864,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -885,7 +885,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "This approach cannot continue with the recorded evidence."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -906,7 +906,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -927,7 +927,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -948,7 +948,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -969,7 +969,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -990,7 +990,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -1011,7 +1011,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -1032,7 +1032,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -1074,7 +1074,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -1095,7 +1095,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "This approach cannot continue with the recorded evidence."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -1116,7 +1116,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": "approve_setup",
@@ -1137,7 +1137,7 @@
       "owner": "backend.content_views",
       "refund": true,
       "retry_policy": "await_owner_action",
-      "user_message": "The saved website operation cannot safely continue. Review its diagnostics."
+      "user_message": "Check the changes MLAI made to your website code, then approve the setup."
     },
     {
       "action_id": "approve_setup",
@@ -1179,7 +1179,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": "authorize_github",
@@ -1201,7 +1201,7 @@
       "owner": "backend.website_authority",
       "refund": true,
       "retry_policy": "await_owner_action",
-      "user_message": "The saved website operation cannot safely continue. Review its diagnostics."
+      "user_message": "Reconnect GitHub so MLAI can reach your website code, then try again."
     },
     {
       "action_id": null,
@@ -1222,7 +1222,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": "approve_on_github",
@@ -1264,7 +1264,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -1285,7 +1285,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -1327,7 +1327,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": "describe_customer",
@@ -1390,7 +1390,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -1432,7 +1432,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -1453,7 +1453,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -1474,7 +1474,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": "authorize_github",
@@ -1516,7 +1516,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -1558,7 +1558,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": "authorize_github",
@@ -1600,7 +1600,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -1621,7 +1621,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "retry_same_step",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -1642,7 +1642,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -1663,7 +1663,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -1684,7 +1684,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -1705,7 +1705,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": "approve_setup",
@@ -1726,7 +1726,7 @@
       "owner": "backend.website_authority",
       "refund": true,
       "retry_policy": "await_owner_action",
-      "user_message": "The saved website operation cannot safely continue. Review its diagnostics."
+      "user_message": "Check the changes MLAI made to your website code, then approve the setup."
     },
     {
       "action_id": null,
@@ -1789,7 +1789,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "This is taking longer than usual. MLAI is still working on it."
     },
     {
       "action_id": null,
@@ -1810,7 +1810,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -1831,7 +1831,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -1852,7 +1852,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "retry_same_step",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -1873,7 +1873,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The generated candidate needs a validated repair."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -1894,7 +1894,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -1936,7 +1936,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -1957,7 +1957,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -1978,7 +1978,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "The saved operation cannot safely continue. Review the recorded diagnostics."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -2020,7 +2020,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The generated candidate needs a validated repair."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -2083,7 +2083,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The generated candidate needs a validated repair."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -2104,7 +2104,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "This approach cannot continue with the recorded evidence."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -2125,7 +2125,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The generated candidate needs a validated repair."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -2146,7 +2146,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "This approach cannot continue with the recorded evidence."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -2188,7 +2188,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The generated candidate needs a validated repair."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -2209,7 +2209,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The generated candidate needs a validated repair."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -2230,7 +2230,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The generated candidate needs a validated repair."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -2251,7 +2251,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "The saved operation cannot safely continue. Review the recorded diagnostics."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -2272,7 +2272,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "The candidate repair budget is exhausted."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -2293,7 +2293,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "This approach cannot continue with the recorded evidence."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -2314,7 +2314,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "The saved operation cannot safely continue. Review the recorded diagnostics."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -2335,7 +2335,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "This approach cannot continue with the recorded evidence."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -2356,7 +2356,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The generated candidate needs a validated repair."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -2377,7 +2377,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The generated candidate needs a validated repair."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -2419,7 +2419,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The generated candidate needs a validated repair."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -2440,7 +2440,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The generated candidate needs a validated repair."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -2461,7 +2461,7 @@
       "owner": "backend.service_views",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "The saved website operation cannot safely continue. Review its diagnostics."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -2482,7 +2482,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The generated candidate needs a validated repair."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -2503,7 +2503,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review the recorded diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -2524,7 +2524,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "Failure evidence could not be safely normalized."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -2545,7 +2545,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": "authorize_github",
@@ -2713,7 +2713,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -2734,7 +2734,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -2755,7 +2755,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -2797,7 +2797,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -2818,7 +2818,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -2860,7 +2860,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -2881,7 +2881,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -2944,7 +2944,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "This approach cannot continue with the recorded evidence."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -2965,7 +2965,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -3008,7 +3008,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "This approach cannot continue with the recorded evidence."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -3051,7 +3051,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -3072,7 +3072,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -3093,7 +3093,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The generated candidate needs a validated repair."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -3114,7 +3114,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The generated candidate needs a validated repair."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -3135,7 +3135,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -3156,7 +3156,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": "buy_points",
@@ -3178,7 +3178,7 @@
       "owner": "backend.website_authority",
       "refund": false,
       "retry_policy": "await_owner_action",
-      "user_message": "The saved website operation cannot safely continue. Review its diagnostics."
+      "user_message": "You need more Roo Points for this. Get more points, then try again."
     },
     {
       "action_id": null,
@@ -3199,7 +3199,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The generated candidate needs a validated repair."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -3220,7 +3220,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": "authorize_github",
@@ -3283,7 +3283,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -3304,7 +3304,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -3325,7 +3325,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -3346,7 +3346,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -3388,7 +3388,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -3430,7 +3430,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "This approach cannot continue with the recorded evidence."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -3493,7 +3493,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "await_owner_action",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "Add a few topics you'd like articles about, then try again."
     },
     {
       "action_id": null,
@@ -3514,7 +3514,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "This approach cannot continue with the recorded evidence."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -3556,7 +3556,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -3577,7 +3577,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -3598,7 +3598,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "This approach cannot continue with the recorded evidence."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -3619,7 +3619,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -3640,7 +3640,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": "review_draft",
@@ -3683,7 +3683,7 @@
       "owner": "backend.content_views",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved website operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -3704,7 +3704,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -3725,7 +3725,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -3746,7 +3746,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -3767,7 +3767,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -3809,7 +3809,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "Your article is ready to copy. Publishing it straight to your website isn't available for this site yet."
     },
     {
       "action_id": null,
@@ -3830,7 +3830,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -3872,7 +3872,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The generated candidate needs a validated repair."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -3893,7 +3893,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "This approach cannot continue with the recorded evidence."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -3914,7 +3914,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -3935,7 +3935,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "switch_channel",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -3956,7 +3956,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -3977,7 +3977,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -3998,7 +3998,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -4019,7 +4019,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -4040,7 +4040,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -4061,7 +4061,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review the recorded diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -4082,7 +4082,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -4124,7 +4124,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -4145,7 +4145,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -4166,7 +4166,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -4208,7 +4208,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "This approach cannot continue with the recorded evidence."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -4229,7 +4229,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "This is taking longer than usual. MLAI is still working on it."
     },
     {
       "action_id": null,
@@ -4271,7 +4271,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -4292,7 +4292,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "This approach cannot continue with the recorded evidence."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -4313,7 +4313,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -4334,7 +4334,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -4376,7 +4376,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -4397,7 +4397,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": "approve_setup",
@@ -4439,7 +4439,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "switch_channel",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -4460,7 +4460,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review the recorded diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -4481,7 +4481,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review the recorded diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -4565,7 +4565,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The saved operation cannot safely continue. Review the recorded diagnostics."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -4586,7 +4586,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The generated candidate needs a validated repair."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -4607,7 +4607,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The saved operation cannot safely continue. Review the recorded diagnostics."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -4670,7 +4670,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "This approach cannot continue with the recorded evidence."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -4691,7 +4691,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -4712,7 +4712,7 @@
       "owner": "backend.website_connections",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "This branch can be scanned, but native website changes need an adapter verified for this selected branch."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -4797,7 +4797,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -4818,7 +4818,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -4881,7 +4881,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -4902,7 +4902,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -4923,7 +4923,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -4986,7 +4986,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -5007,7 +5007,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "retry_same_step",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -5028,7 +5028,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "re_pin",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -5049,7 +5049,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -5070,7 +5070,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -5091,7 +5091,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -5112,7 +5112,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "The saved operation cannot safely continue. Review the recorded diagnostics."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -5133,7 +5133,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -5175,7 +5175,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -5196,7 +5196,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The generated candidate needs a validated repair."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -5218,7 +5218,7 @@
       "owner": "backend.website_connections",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The saved website operation cannot safely continue. Review its diagnostics."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -5261,7 +5261,7 @@
       "owner": "backend.website_authority",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved website operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -5345,7 +5345,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "retry_same_step",
-      "user_message": "The isolated verifier reached its memory limit. The saved website candidate can be checked on the larger verifier."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -5366,7 +5366,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": "authorize_github",
@@ -5408,7 +5408,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -5429,7 +5429,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -5450,7 +5450,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -5471,7 +5471,7 @@
       "owner": "backend.website_journey",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "The saved website operation cannot safely continue. Review its diagnostics."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -5492,7 +5492,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -5513,7 +5513,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "retry_same_step",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -5597,7 +5597,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "This approach cannot continue with the recorded evidence."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -5723,7 +5723,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "Some statements or links still need an evidence check. Our team is reviewing them before publishing."
+      "user_message": "Some statements or links need checking. Our team is reviewing them before publishing."
     },
     {
       "action_id": null,
@@ -5870,7 +5870,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -5891,7 +5891,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "The saved operation cannot safely continue. Review the recorded diagnostics."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -5912,7 +5912,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "retry_same_step",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -5933,7 +5933,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -5954,7 +5954,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -5975,7 +5975,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -5996,7 +5996,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -6017,7 +6017,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -6038,7 +6038,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -6080,7 +6080,7 @@
       "owner": "backend.website_authority",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved website operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -6101,7 +6101,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -6165,7 +6165,7 @@
       "owner": "backend.article_export",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved website operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -6207,7 +6207,7 @@
       "owner": "backend.website_verification",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The CI check must match the reviewed target contract."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -6228,7 +6228,7 @@
       "owner": "backend.website_verification",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "CI evidence digest does not match its sealed proof."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -6270,7 +6270,7 @@
       "owner": "backend.website_support",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "Verify your current build and browser evidence with the repository CI check, then verify the live route."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -6291,7 +6291,7 @@
       "owner": "backend.website_support",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "CI evidence differs from the selected operation."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -6312,7 +6312,7 @@
       "owner": "backend.website_support",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "Supply exact native CI evidence from the repository check."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -6354,7 +6354,7 @@
       "owner": "backend.website_authority",
       "refund": true,
       "retry_policy": "observe_wait",
-      "user_message": "Waiting for the saved operation or its verification evidence."
+      "user_message": "This is taking longer than usual. MLAI is still working on it."
     },
     {
       "action_id": null,
@@ -6417,7 +6417,7 @@
       "owner": "backend.website_cleanup_verification",
       "refund": true,
       "retry_policy": "observe_wait",
-      "user_message": "Waiting for the saved operation or its verification evidence."
+      "user_message": "This is taking longer than usual. MLAI is still working on it."
     },
     {
       "action_id": null,
@@ -6669,7 +6669,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -6690,7 +6690,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -6711,7 +6711,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": "approve_setup",
@@ -6732,7 +6732,7 @@
       "owner": "backend.website_authority",
       "refund": true,
       "retry_policy": "await_owner_action",
-      "user_message": "The saved website operation cannot safely continue. Review its diagnostics."
+      "user_message": "Check the changes MLAI made to your website code, then approve the setup."
     },
     {
       "action_id": null,
@@ -7005,7 +7005,7 @@
       "owner": "backend.website_support",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "Verify this exact committed custom contract before configuring article generation."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -7068,7 +7068,7 @@
       "owner": "backend.website_verification",
       "refund": true,
       "retry_policy": "observe_wait",
-      "user_message": "Waiting for the saved operation or its verification evidence."
+      "user_message": "MLAI is waiting for your website to finish updating."
     },
     {
       "action_id": null,
@@ -7152,7 +7152,7 @@
       "owner": "backend.website_live_fetch",
       "refund": true,
       "retry_policy": "observe_wait",
-      "user_message": "Waiting for the saved operation or its verification evidence."
+      "user_message": "MLAI is waiting for your website to finish updating."
     },
     {
       "action_id": null,
@@ -7194,7 +7194,7 @@
       "owner": "backend.website_authority",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "The saved website operation cannot safely continue. Review its diagnostics."
+      "user_message": "MLAI is waiting for your website to finish updating."
     },
     {
       "action_id": null,
@@ -7215,7 +7215,7 @@
       "owner": "backend.website_authority",
       "refund": true,
       "retry_policy": "observe_wait",
-      "user_message": "Waiting for the saved operation or its verification evidence."
+      "user_message": "MLAI is waiting for your website to finish updating."
     },
     {
       "action_id": null,
@@ -7278,7 +7278,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -7299,7 +7299,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -7384,7 +7384,7 @@
       "owner": "backend.vibe_marketing_views",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved website operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -7405,7 +7405,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -7426,7 +7426,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": "review_draft",
@@ -7468,7 +7468,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "await_owner_action",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "Read your article and approve it, or ask for changes."
     },
     {
       "action_id": null,
@@ -7489,7 +7489,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -7510,7 +7510,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -7531,7 +7531,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -7553,7 +7553,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The service response requires the recorded recovery action."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": "review_draft",
@@ -7574,7 +7574,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "await_owner_action",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "Read your article and approve it, or ask for changes."
     },
     {
       "action_id": null,
@@ -7595,7 +7595,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -7617,7 +7617,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "retry_same_step",
-      "user_message": "The service response requires the recorded recovery action."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -7639,7 +7639,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -7702,7 +7702,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -7723,7 +7723,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -7744,7 +7744,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -7765,7 +7765,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -7786,7 +7786,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -7807,7 +7807,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -7828,7 +7828,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -7849,7 +7849,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -7870,7 +7870,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -7891,7 +7891,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -7912,7 +7912,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -7933,7 +7933,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -7954,7 +7954,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -7975,7 +7975,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The generated candidate needs a validated repair."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -7996,7 +7996,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -8017,7 +8017,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -8038,7 +8038,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -8059,7 +8059,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -8080,7 +8080,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -8101,7 +8101,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -8122,7 +8122,7 @@
       "owner": "backend.website_support",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "Verify the committed custom contract first, then configure its generation templates and marker."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -8248,7 +8248,7 @@
       "owner": "backend.website_github_permissions",
       "refund": true,
       "retry_policy": "await_owner_action",
-      "user_message": "The saved website operation cannot safely continue. Review its diagnostics."
+      "user_message": "Reconnect GitHub so MLAI can reach your website code, then try again."
     },
     {
       "action_id": null,
@@ -8269,7 +8269,7 @@
       "owner": "backend.website_authority",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved website operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": "authorize_github",
@@ -8311,7 +8311,7 @@
       "owner": "backend.website_tokens",
       "refund": true,
       "retry_policy": "await_owner_action",
-      "user_message": "The saved website operation cannot safely continue. Review its diagnostics."
+      "user_message": "Reconnect GitHub so MLAI can reach your website code, then try again."
     },
     {
       "action_id": null,
@@ -8374,7 +8374,7 @@
       "owner": "backend.website_authority",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved website operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -8395,7 +8395,7 @@
       "owner": "backend.website_authority",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved website operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -8416,7 +8416,7 @@
       "owner": "backend.website_authority",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved website operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -8437,7 +8437,7 @@
       "owner": "backend.website_github_access",
       "refund": true,
       "retry_policy": "observe_wait",
-      "user_message": "Waiting for the saved operation or its verification evidence."
+      "user_message": "This is taking longer than usual. MLAI is still working on it."
     },
     {
       "action_id": null,
@@ -8458,7 +8458,7 @@
       "owner": "backend.website_authority",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved website operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -8522,7 +8522,7 @@
       "owner": "backend.website_authority",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved website operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -8774,7 +8774,7 @@
       "owner": "backend.website_tokens",
       "refund": true,
       "retry_policy": "await_owner_action",
-      "user_message": "The saved website operation cannot safely continue. Review its diagnostics."
+      "user_message": "Reconnect GitHub so MLAI can reach your website code, then try again."
     },
     {
       "action_id": null,
@@ -8795,7 +8795,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -8816,7 +8816,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -8837,7 +8837,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -8858,7 +8858,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -8879,7 +8879,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The generated candidate needs a validated repair."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -8900,7 +8900,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -8921,7 +8921,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review the recorded diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -8942,7 +8942,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review the recorded diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -8963,7 +8963,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review the recorded diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -8984,7 +8984,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -9005,7 +9005,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "retry_same_step",
-      "user_message": "The saved operation cannot safely continue. Review the recorded diagnostics."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -9026,7 +9026,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "retry_same_step",
-      "user_message": "The saved operation cannot safely continue. Review the recorded diagnostics."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -9047,7 +9047,7 @@
       "owner": "backend.service_views",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The saved website operation cannot safely continue. Review its diagnostics."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -9068,7 +9068,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The generated candidate needs a validated repair."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -9110,7 +9110,7 @@
       "owner": "backend.website_contract",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved website operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -9194,7 +9194,7 @@
       "owner": "backend.website_support",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "CI evidence needs its exact verification operation."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -9278,7 +9278,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -9341,7 +9341,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -9467,7 +9467,7 @@
       "owner": "backend.website_verification",
       "refund": true,
       "retry_policy": "observe_wait",
-      "user_message": "Waiting for the saved operation or its verification evidence."
+      "user_message": "This is taking longer than usual. MLAI is still working on it."
     },
     {
       "action_id": null,
@@ -9509,7 +9509,7 @@
       "owner": "backend.website_authority",
       "refund": true,
       "retry_policy": "await_owner_action",
-      "user_message": "The saved website operation cannot safely continue. Review its diagnostics."
+      "user_message": "Approve the change on GitHub so MLAI can finish adding it to your website."
     },
     {
       "action_id": null,
@@ -9530,7 +9530,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -9551,7 +9551,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": "authorize_github",
@@ -9572,7 +9572,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "await_owner_action",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "Reconnect GitHub so MLAI can reach your website code, then try again."
     },
     {
       "action_id": null,
@@ -9593,7 +9593,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -9614,7 +9614,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -9635,7 +9635,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -9656,7 +9656,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -9677,7 +9677,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -9698,7 +9698,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -9719,7 +9719,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -9740,7 +9740,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -9782,7 +9782,7 @@
       "owner": "backend.website_authority",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The saved website operation cannot safely continue. Review its diagnostics."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -9803,7 +9803,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -9824,7 +9824,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -9845,7 +9845,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review the recorded diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -9887,7 +9887,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -9908,7 +9908,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -9929,7 +9929,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -9950,7 +9950,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The saved operation cannot safely continue. Review the recorded diagnostics."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -9971,7 +9971,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "retry_same_step",
-      "user_message": "The saved operation cannot safely continue. Review the recorded diagnostics."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -9992,7 +9992,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -10013,7 +10013,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review the recorded diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -10034,7 +10034,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review the recorded diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -10055,7 +10055,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review the recorded diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -10076,7 +10076,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -10119,7 +10119,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": "authorize_github",
@@ -10140,7 +10140,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "await_owner_action",
-      "user_message": "The saved operation cannot safely continue. Review the recorded diagnostics."
+      "user_message": "Reconnect GitHub so MLAI can reach your website code, then try again."
     },
     {
       "action_id": null,
@@ -10161,7 +10161,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -10203,7 +10203,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -10245,7 +10245,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": "review_draft",
@@ -10266,7 +10266,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "await_owner_action",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "Read your article and approve it, or ask for changes."
     },
     {
       "action_id": null,
@@ -10308,7 +10308,7 @@
       "owner": "backend.website_prepare",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "The saved website operation cannot safely continue. Review its diagnostics."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -10329,7 +10329,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -10350,7 +10350,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -10372,7 +10372,7 @@
       "owner": "backend.article_export",
       "refund": true,
       "retry_policy": "observe_wait",
-      "user_message": "Waiting for the saved operation or its verification evidence."
+      "user_message": "This is taking longer than usual. MLAI is still working on it."
     },
     {
       "action_id": null,
@@ -10393,7 +10393,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -10414,7 +10414,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -10435,7 +10435,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "The saved operation cannot safely continue. Review the recorded diagnostics."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -10498,7 +10498,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -10519,7 +10519,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -10561,7 +10561,7 @@
       "owner": "backend.website_connections",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "This publication needs an exact recorded repository commit before merging."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -10582,7 +10582,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -10603,7 +10603,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -10624,7 +10624,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -10645,7 +10645,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": "authorize_github",
@@ -10708,7 +10708,7 @@
       "owner": "backend.website_connections",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "A verified build contract needs an implemented article publishing adapter. Portable drafts remain available."
+      "user_message": "Your article is ready to copy. Publishing it straight to your website isn't available for this site yet."
     },
     {
       "action_id": null,
@@ -10792,7 +10792,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -10813,7 +10813,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -10834,7 +10834,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The generated candidate needs a validated repair."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -10855,7 +10855,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The generated candidate needs a validated repair."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -10876,7 +10876,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The generated candidate needs a validated repair."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -10897,7 +10897,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -10939,7 +10939,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The generated candidate needs a validated repair."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -10960,7 +10960,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -11002,7 +11002,7 @@
       "owner": "backend.activation",
       "refund": true,
       "retry_policy": "await_owner_action",
-      "user_message": "The saved website operation cannot safely continue. Review its diagnostics."
+      "user_message": "Reconnect GitHub so MLAI can reach your website code, then try again."
     },
     {
       "action_id": null,
@@ -11023,7 +11023,7 @@
       "owner": "backend.activation",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved website operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -11044,7 +11044,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -11254,7 +11254,7 @@
       "owner": "backend.website_support",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "Supply a reviewed version 1 custom integration contract."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -11276,7 +11276,7 @@
       "owner": "backend.article_export",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved website operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -11298,7 +11298,7 @@
       "owner": "backend.article_export",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved website operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": "buy_points",
@@ -11466,7 +11466,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -11697,7 +11697,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "advance_strategy",
-      "user_message": "This approach cannot continue with the recorded evidence."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -11718,7 +11718,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -11739,7 +11739,7 @@
       "owner": "backend.website_prepare",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The saved website operation cannot safely continue. Review its diagnostics."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -11802,7 +11802,7 @@
       "owner": "backend.activation",
       "refund": true,
       "retry_policy": "observe_wait",
-      "user_message": "Waiting for the saved operation or its verification evidence."
+      "user_message": "This is taking longer than usual. MLAI is still working on it."
     },
     {
       "action_id": null,
@@ -11823,7 +11823,7 @@
       "owner": "backend.website_prepare",
       "refund": true,
       "retry_policy": "observe_wait",
-      "user_message": "Waiting for the saved operation or its verification evidence."
+      "user_message": "This is taking longer than usual. MLAI is still working on it."
     },
     {
       "action_id": null,
@@ -12035,7 +12035,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -12056,7 +12056,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The generated candidate needs a validated repair."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -12077,7 +12077,7 @@
       "owner": "backend.website_support",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The integration worker could not accept this contract. Review its runtime and required environment names."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -12140,7 +12140,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The generated candidate needs a validated repair."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -12224,7 +12224,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review the recorded diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": "review_draft",
@@ -12266,7 +12266,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -12287,7 +12287,7 @@
       "owner": "backend.activation",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The saved website operation cannot safely continue. Review its diagnostics."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -12308,7 +12308,7 @@
       "owner": "backend.activation",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The saved website operation cannot safely continue. Review its diagnostics."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -12371,7 +12371,7 @@
       "owner": "backend.website_verification",
       "refund": true,
       "retry_policy": "observe_wait",
-      "user_message": "Waiting for the saved operation or its verification evidence."
+      "user_message": "This is taking longer than usual. MLAI is still working on it."
     },
     {
       "action_id": null,
@@ -12413,7 +12413,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "repair_owned_candidate",
-      "user_message": "The saved operation requires the recorded recovery action."
+      "user_message": "MLAI is trying another way to finish this. You don't need to do anything."
     },
     {
       "action_id": null,
@@ -12434,7 +12434,7 @@
       "owner": "content_factory",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -12749,7 +12749,7 @@
       "owner": "backend.vibe_marketing_views",
       "refund": true,
       "retry_policy": "await_owner_action",
-      "user_message": "The saved website operation cannot safely continue. Review its diagnostics."
+      "user_message": "Check the changes MLAI made to your website code, then approve the setup."
     },
     {
       "action_id": null,
@@ -12770,7 +12770,7 @@
       "owner": "backend.website_authority",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved website operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -12833,7 +12833,7 @@
       "owner": "backend.website_authority",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved website operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -12875,7 +12875,7 @@
       "owner": "backend.website_contract",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "Verify a publishing adapter for this repository before publishing."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
@@ -13001,7 +13001,7 @@
       "owner": "backend.website_prepare",
       "refund": true,
       "retry_policy": "observe_wait",
-      "user_message": "Waiting for the saved operation or its verification evidence."
+      "user_message": "This is taking longer than usual. MLAI is still working on it."
     },
     {
       "action_id": null,
@@ -13087,7 +13087,7 @@
       "owner": "backend.website_verification",
       "refund": true,
       "retry_policy": "await_owner_action",
-      "user_message": "Review the changed source and its CI evidence before activating articles."
+      "user_message": "Check the changes MLAI made to your website code, then approve the setup."
     },
     {
       "action_id": null,
@@ -13213,7 +13213,7 @@
       "owner": "backend.activation",
       "refund": true,
       "retry_policy": "stop_contract",
-      "user_message": "The saved website operation cannot safely continue. Review its diagnostics."
+      "user_message": "This stopped for a reason our team needs to fix. We've been told, so you don't need to do anything."
     },
     {
       "action_id": null,
