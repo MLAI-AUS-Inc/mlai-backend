@@ -6,7 +6,7 @@ journey, which runs when the failure policy V2 flag is off), and staff are
 alerted when it arrives. Refunds are unchanged: the replacement code is a
 no-delivery refund code.
 """
-
+import re
 from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
@@ -302,17 +302,19 @@ class P2CopyGenericStopTests(JourneyFixture, TestCase):
                 decision = self.decide(run)
                 self.assertEqual((decision["copyId"], decision["headline"], decision["stage"]),
                                  ("fixing", "We're fixing this", "setup"))
-                self.assertEqual(decision["body"], founder_journey_p2.SETUP_FIXING_BODY)
+                # F2: a "fixing" stop also says the day we'll update the founder by.
+                self.assertRegex(decision["body"], "^" + re.escape(founder_journey_p2.SETUP_FIXING_BODY)
+                                 + r" We'll update you by \w+ \d+ \w+\.$")
                 self.assertNotIn("points", decision["body"])
 
     def test_an_article_that_charged_nothing_reads_no_charge(self):
         unpaid = make_run(self.org, status="failed", step="write_article",
                           request={"delivery_mode": "content_only"})
         with patch("content_factory.no_delivery_refunds.points_outcome", return_value={"state": "pending", "points": None}):
-            self.assertEqual(self.decide(unpaid)["body"], "No charge.")
+            self.assertTrue(self.decide(unpaid)["body"].startswith("No charge."))
             paid = make_run(self.org, status="failed", step="write_article",
                             request={"delivery_mode": "content_only", "roo_points_billing_status": "charged"})
-            self.assertEqual(self.decide(paid)["body"], "We're checking the points for this article.")
+            self.assertTrue(self.decide(paid)["body"].startswith("We're checking the points for this article."))
 
     def test_a_failed_publish_of_a_paid_article_does_not_read_no_charge(self):
         source = make_run(self.org, status="completed", step="write_article",
@@ -322,7 +324,7 @@ class P2CopyGenericStopTests(JourneyFixture, TestCase):
                 patch("content_factory.no_delivery_refunds.points_outcome", return_value={"state": "pending", "points": None}):
             decision = self.decide(source)
         self.assertEqual(decision["runId"], source.run_id)
-        self.assertNotEqual(decision["body"], "No charge.")
+        self.assertFalse(decision["body"].startswith("No charge."))
 
 
 class GenericStopAlertTests(JourneyFixture, TestCase):

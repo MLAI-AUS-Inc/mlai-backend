@@ -50,6 +50,9 @@ STAFF_THRESHOLD_HOURS = 72
 ASK_STAFF_THRESHOLDS = {"approve_on_github": 120, "approve_setup": 120, "authorize_github": 120,
                         "waiting_github_owner_approval": 72, "choose_repository": 72}
 STAFF_ALERT_REASON = "ask_waiting"
+# Plan F7: an optional choice is not a stuck founder. Picking a daily research
+# topic belongs in the weekly funnel report, not the staff alert stream.
+UNESCALATED_ASKS = frozenset({"choose_research_topic"})
 STALE_ASK = timedelta(hours=24)
 CATCH_UP_GRACE = timedelta(hours=12)
 mapping = projection.mapping
@@ -503,7 +506,8 @@ def _escalate(config, item, state, previous, *, now):
     """Queue one staff alert when an ask has waited past its threshold; True when queued now."""
     organization = config.organization
     since = _moment(previous.get("at"))
-    if since is None or previous.get("escalated") or not escalates_asks(organization):
+    if (since is None or previous.get("escalated") or not escalates_asks(organization)
+            or state.get("ask") in UNESCALATED_ASKS):
         return False
     hours = staff_threshold(state.get("ask"))
     if now - since < timedelta(hours=hours):

@@ -428,7 +428,7 @@ jobs:
       run: python manage.py validate_prod_urls
 
     - name: Run founder journey API tests
-      run: python manage.py test content_factory.tests_content_first_article content_factory.tests_article_profile_intake content_factory.tests_founder_journey_api content_factory.tests_founder_journey_integration content_factory.tests_founder_journey_unit content_factory.tests_founder_setup_state content_factory.tests_founder_funnel_setup content_factory.tests_startup_onboarding --noinput --verbosity 2
+      run: python manage.py test content_factory.tests_content_first_article content_factory.tests_article_profile_intake content_factory.tests_founder_journey_api content_factory.tests_founder_journey_integration content_factory.tests_founder_journey_unit content_factory.tests_founder_alert_threads_unit content_factory.tests_founder_outcomes_unit content_factory.tests_founder_setup_state content_factory.tests_founder_funnel_setup content_factory.tests_startup_onboarding --noinput --verbosity 2
 
     - name: Verify private Slack delivery payloads without database access
       run: python -m unittest integrations.tests_slack_dm_payload_contract integrations.tests_slack_catalog_queries integrations.tests_slack_history_scheduling integrations.tests_slack_recent_activity -v
@@ -1947,6 +1947,8 @@ jobs:
         STARTUP_PORTFOLIO_REMINDERS_ENABLED: ${{ vars.STARTUP_PORTFOLIO_REMINDERS_ENABLED || '' }}
         # Every other founder Articles switch; empty keeps the host value.
         ARTICLES_FOUNDER_STUCK_ALERTS_ENABLED: ${{ vars.ARTICLES_FOUNDER_STUCK_ALERTS_ENABLED || '' }}
+        ARTICLES_FOUNDER_ALERT_THREADS_ENABLED: ${{ vars.ARTICLES_FOUNDER_ALERT_THREADS_ENABLED || '' }}
+        ARTICLES_FOUNDER_ALERT_SUMMARY_ENABLED: ${{ vars.ARTICLES_FOUNDER_ALERT_SUMMARY_ENABLED || '' }}
         ARTICLES_REPO_HEALTH_ENABLED: ${{ vars.ARTICLES_REPO_HEALTH_ENABLED || '' }}
         ARTICLES_REPO_HEALTH_SHADOW_ENABLED: ${{ vars.ARTICLES_REPO_HEALTH_SHADOW_ENABLED || '' }}
         ARTICLES_REPO_HEALTH_FIX_PR_ENABLED: ${{ vars.ARTICLES_REPO_HEALTH_FIX_PR_ENABLED || '' }}

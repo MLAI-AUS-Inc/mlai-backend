@@ -6527,10 +6527,11 @@ class ContentFactoryCallbackView(APIView):
                         f"`{run_id or job_id}`."
                     )
                 else:
+                    # Plan F7: never forward raw worker text (budget or usage
+                    # instructions meant for us). Staff get the run's own alert.
                     message = (
-                        f"❌ *Task failed for {domain}*\n\n"
-                        f"{error_message}\n\n"
-                        f"If this keeps happening, please contact support."
+                        f"⚠️ *Roo couldn't finish this for {domain}.*\n\n"
+                        "Our team has been told and will look at it. You don't need to do anything."
                     )
                 if workflow in {'auto_discovery', 'direct_generate', 'confirmed_topic'}:
                     if auto_refunded and refund_points > 0:
@@ -6539,8 +6540,8 @@ class ContentFactoryCallbackView(APIView):
                         manual_refund_points = int(getattr(job, "billing_amount", 0) or 0)
                         if manual_refund_points > 0:
                             message += (
-                                f"\n\nIf this run failed and you want your {manual_refund_points} Roo points back, "
-                                "message Dr Sam on Slack."
+                                f"\n\nIf you'd like your {manual_refund_points} Roo points back for this run, "
+                                "reply here and our team will refund them."
                             )
                 # Reply in-thread if we have context, fall back to DM
                 if channel_id and thread_ts:

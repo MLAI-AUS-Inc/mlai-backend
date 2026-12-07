@@ -24,6 +24,7 @@ from .founder_journey_alerts import (
     run_alert_id,
 )
 from .models import OrganizationContentConfig
+from .no_generic_stop import GENERIC_CODES
 from .registry_policy import is_registered
 from startup_updates.failure_kinds import STARTUP_UPDATE_WORKFLOW, failure_kind
 
@@ -142,8 +143,11 @@ def _run_reasons(run, now):
     explained_monthly = monthly and (is_monthly_owner_cancel(run) or failure_kind(run) is not None)
     if code and not monthly and not is_registered(code):
         reasons.append("unregistered_failure_code")
+    # Plan F7: "stopped without a code" means no code or a generic one, the same
+    # rule as no_generic_stop; a run that stored a specific code alerts under it.
+    generic = not code or str(code).strip().upper() in GENERIC_CODES
     owner_cancel = result.get("cancellation_reason") in {"owner_cancelled", "draft_deleted", "article_discarded", "superseded"}
-    if not explained_monthly and ((run.status in TERMINAL and not owner_cancel and not code) or code == "TERMINAL_CODE_MISSING"):
+    if not explained_monthly and ((run.status in TERMINAL and not owner_cancel and generic) or code == "TERMINAL_CODE_MISSING"):
         reasons.append("codeless_terminal")
     if run.status in {"queued", "pending", "starting"} and run.created_at < now - timedelta(minutes=10):
         reasons.append("queue_age")
