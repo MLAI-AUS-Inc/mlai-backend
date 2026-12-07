@@ -2358,6 +2358,23 @@ class CoworkingCommitteeCoverageTests(APITestCase):
         self.assertEqual(changed.status_code, 409, changed.data)
         self.assertEqual(Ledger.objects.filter(source='COWORKING').count(), 2)
 
+    def test_requesting_committee_admin_pays_once_when_attending_mixed_batch(self):
+        PointsAdmin.objects.create(slack_user_id=self.committee.slack_id, role='committee')
+        self.member.slack_id = None
+        self.member.save(update_fields=['slack_id'])
+        operation_id = str(uuid4())
+
+        request_options = {'admin_slack_user_id': self.committee.slack_id, 'operation_id': operation_id}
+        response = self._mixed_batch(self.committee, self.member, **request_options)
+        replay = self._mixed_batch(self.committee, self.member, **request_options)
+
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(replay.status_code, 200, replay.data)
+        self.assertIs(replay.data['operation_replayed'], True)
+        for attendee in (self.committee, self.member):
+            self.assertEqual(PointsAccount.objects.get(user=attendee).balance, 42)
+            self.assertEqual(Ledger.objects.filter(source='COWORKING', user=attendee).count(), 1)
+
     def test_mixed_batch_refuses_unknown_or_duplicate_account_without_writes(self):
         PointsAdmin.objects.create(slack_user_id=self.committee.slack_id, role='committee')
         for profile_id in (uuid4(), self.committee.community_chat_profile_id):
@@ -3512,6 +3529,10 @@ class CoworkingViewSetTests(APITestCase):
     def test_admin_books_member_without_slack_by_profile(self, mock_permission):
         member = self._create_slackless_member()
         operation_id = str(uuid4())
+        PointsService.award(
+            user=self.admin_user, delta=30, source='MANUAL', description='Admin balance setup',
+            created_by_slack_id=self.admin_slack_id, idempotency_key='coworking_profile_admin_setup',
+        )
 
         response = self._post_profile(member, operation_id=operation_id)
         replay = self._post_profile(member, operation_id=operation_id)
@@ -3526,6 +3547,8 @@ class CoworkingViewSetTests(APITestCase):
         self.assertNotIn('points_balance', replay.data)
         self.assertEqual(CoworkingBooking.objects.filter(user=member).count(), 1)
         self.assertEqual(PointsService.get_balance(member)['balance'], 2)
+        self.assertEqual(PointsService.get_balance(self.admin_user)['balance'], 30)
+        self.assertFalse(Ledger.objects.filter(source='COWORKING', user=self.admin_user).exists())
 
     @patch('core.permissions.HasAPIKey.has_permission', return_value=True)
     def test_profile_booking_requires_full_points_admin(self, mock_permission):
