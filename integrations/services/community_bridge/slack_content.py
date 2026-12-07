@@ -211,8 +211,14 @@ def slack_message_markdown(
     if not body:
         body = slack_mrkdwn(message.get("text"), resolve_entities=resolve_entities)
     attachments = []
+    raw_text = unescape(str(message.get("text") or ""))
     for attachment in message.get("attachments") or []:
         if not isinstance(attachment, dict):
+            continue
+        if _is_link_unfurl_of(attachment, raw_text):
+            # Slack draws a card for a link it unfurled. Chat clients draw the
+            # same card from the link itself, so copying the card's text here
+            # would only repeat it as a plain-text block under the message.
             continue
         content = blocks(attachment.get("blocks"))
         if not content:
@@ -233,3 +239,12 @@ def slack_message_markdown(
         if content and content != body:
             attachments.append(content)
     return "\n\n".join(filter(None, [body, *attachments])).strip()
+
+
+def _is_link_unfurl_of(attachment, raw_text):
+    """True when an attachment is Slack's preview of a link in the message."""
+    for field in ("original_url", "from_url"):
+        url = unescape(str(attachment.get(field) or "")).strip()
+        if url and url in raw_text:
+            return True
+    return False

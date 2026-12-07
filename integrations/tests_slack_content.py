@@ -199,6 +199,26 @@ class SlackDisplayContentTests(SimpleTestCase):
         }
         self.assertEqual(sanitize_slack_message(message), "1. **Job**\n\n**Details**")
 
+    def test_link_unfurls_are_left_to_the_client_card(self):
+        message = {
+            "text": "Jack needs Ascenda flow ;) <https://x.com/i/status/2128592070638231846>",
+            "attachments": [
+                {
+                    "from_url": "https://x.com/i/status/2128592070638231846",
+                    "original_url": "https://x.com/i/status/2128592070638231846",
+                    "title": "Jack (@Jackoffical09) on X",
+                    "title_link": "https://x.com/i/status/2128592070638231846",
+                    "text": "AI is frying my brain..",
+                    "service_name": "X (formerly Twitter)",
+                },
+                {"title": "Bot card", "text": "Kept because it unfurls nothing"},
+            ],
+        }
+        rendered = sanitize_slack_message(message)
+        self.assertNotIn("frying", rendered)
+        self.assertIn("https://x.com/i/status/2128592070638231846", rendered)
+        self.assertIn("Bot card", rendered)
+
     def test_deferred_mentions_keep_markdown_and_literal_code_intact(self):
         card = self.topics()
         card["blocks"].insert(
