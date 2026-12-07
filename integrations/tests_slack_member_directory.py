@@ -134,15 +134,26 @@ class MemberDirectoryTests(Fixture, TransactionTestCase):
     def test_source_closed_before_provider_response_cannot_reveal_members(self):
         self.channel.audience = "community"
         self.channel.save()
-        self.search()  # Fill the membership cache before changing the source.
-        for changes in ({"is_private": True}, {"is_ext_shared": True}, {"is_archived": True}):
-            with patch.object(mirror, "_invoke_slack_with_locked_connection", return_value={
-                "ok": True, "channel": {"id": "CROOM", "is_channel": True,
-                    "is_private": False, "is_member": True, **changes},
-            }) as provider:
-                with self.assertRaises(mirror.SlackDmMirrorAuthorizationError):
-                    self.search()
-                self.assertEqual([call.args[2] for call in provider.call_args_list], ["conversations_info"])
+        # Once the saved public-channel proof expires, the next search asks Slack again.
+        with patch.object(directory, "PUBLIC_PROOF_SECONDS", 0):
+            self.search()  # Fill the membership cache before changing the source.
+            for changes in ({"is_private": True}, {"is_ext_shared": True}, {"is_archived": True}):
+                with patch.object(mirror, "_invoke_slack_with_locked_connection", return_value={
+                    "ok": True, "channel": {"id": "CROOM", "is_channel": True,
+                        "is_private": False, "is_member": True, **changes},
+                }) as provider:
+                    with self.assertRaises(mirror.SlackDmMirrorAuthorizationError):
+                        self.search()
+                    self.assertEqual([call.args[2] for call in provider.call_args_list], ["conversations_info"])
+
+    def test_public_channel_proof_is_reused_for_a_minute(self):
+        self.channel.audience = "community"
+        self.channel.save()
+        self.search()
+        self.calls.clear()
+        self.search()
+        self.search()
+        self.assertNotIn("conversations_info", {method for _, method, _ in self.calls})
 
     def test_failed_directory_reader_does_not_block_another_members_reader(self):
         with patch.object(mirror, "_invoke_slack_with_locked_connection", side_effect=mirror.SlackApiError(
