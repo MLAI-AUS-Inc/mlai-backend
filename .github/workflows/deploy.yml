@@ -1215,6 +1215,7 @@ jobs:
           integrations.tests_coworking_handoff.CoworkingConsentConcurrencyTests \
           integrations.tests_public_bridge_consent.PublicBridgeConsentConcurrencyTests \
           community_chat.roo_avatar.tests_api.RooAvatarConcurrencyTests \
+          community_chat.tests.test_home.CommunityHomeFirstLoginConcurrencyTests \
           community_chat.tests.test_volunteer_concurrency \
           community_chat.tests.test_badge_grant_concurrency \
           community_chat.tests.test_badge_backfill \
