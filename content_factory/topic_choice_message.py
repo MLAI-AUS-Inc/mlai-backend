@@ -65,7 +65,7 @@ class TopicCard:
         if not copy:
             return ""
         label = f"{copy[0]} {copy[1]}"
-        if self.trend_percent is not None and self.trend_status != "breakout":
+        if self.trend_percent is not None and self.trend_status in {"rising", "declining"}:
             label += f" {self.trend_percent:+.0f}%"
         return label
 
@@ -115,6 +115,9 @@ def sparkline(values) -> str:
     if len(points) < 2:
         return ""
     low, top = min(points), max(points)
+    if top - low < 0.2 * top:
+        # Small swings stay small: scale from zero so steady demand looks steady.
+        low = 0
     if top == low:
         return SPARK_BLOCKS[3] * len(points)
     steps = len(SPARK_BLOCKS) - 1

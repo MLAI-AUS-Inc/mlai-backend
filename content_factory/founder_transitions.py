@@ -673,7 +673,8 @@ def _email_payload(notice, address):
         content = render_email_html(cards, intro=_topic_intro(notice))
         paragraphs, action = (), ("See all your topics", notice["link"])
     elif notice.get("screenshot"):
-        content = screenshot_email_html(notice["screenshot"], title=notice["subject"], link=notice["link"])
+        what = "your blog page" if notice.get("ask") == "approve_setup" else "your article"
+        content = screenshot_email_html(notice["screenshot"], title=what, link=notice["link"])
     return {
         "from": _sender_address(),
         "to": [address],

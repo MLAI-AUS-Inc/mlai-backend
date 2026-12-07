@@ -36,7 +36,7 @@ class TopicCardTests(SimpleTestCase):
 
     def test_founder_candidate_uses_camel_case_and_shows_a_steady_trend(self):
         card = message.card_from_topic(CANDIDATE, rank=2, pick_url="")
-        self.assertEqual(card.trend_label, "Steady → +0%")
+        self.assertEqual(card.trend_label, "Steady →")
         self.assertEqual(card.volume_label, "880 searches a month")
         self.assertEqual(card.difficulty_label, "")
 
