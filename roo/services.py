@@ -1838,6 +1838,18 @@ class CoworkingService:
         ).exists()
 
     @staticmethod
+    def _committee_check_in_required(user: User, booking_date: date) -> bool:
+        """Check current coverage for an attendee on a restricted day."""
+        is_committee = User.objects.filter(pk=user.pk).filter(
+            CoworkingService._active_committee_attendee(user_id_field='pk', slack_id_field='slack_id')
+        ).exists()
+        if is_committee:
+            return False
+        if not CoworkingService._committee_is_booked(booking_date):
+            raise CommitteeBookingRequired()
+        return True
+
+    @staticmethod
     @transaction.atomic
     def book(
         user: User,
@@ -1875,7 +1887,6 @@ class CoworkingService:
 
         booking_window().validate(booking_date)
 
-        User.objects.select_for_update().get(pk=user.pk)
         CoworkingService._lock_booking_date(booking_date)
         
         # Check if user already has a booking for this date
@@ -1887,17 +1898,10 @@ class CoworkingService:
         if existing:
             return existing, False
 
-        committee_check_in_required = False
-        if requires_committee_booking(booking_date):
-            is_committee = User.objects.filter(pk=user.pk).filter(
-                CoworkingService._active_committee_attendee(
-                    user_id_field='pk', slack_id_field='slack_id',
-                )
-            ).exists()
-            if not is_committee:
-                if not CoworkingService._committee_is_booked(booking_date):
-                    raise CommitteeBookingRequired()
-                committee_check_in_required = True
+        committee_check_in_required = (
+            requires_committee_booking(booking_date)
+            and CoworkingService._committee_check_in_required(user, booking_date)
+        )
         
         # Check availability
         available, capacity = CoworkingService.check_availability(booking_date)
@@ -1907,6 +1911,29 @@ class CoworkingService:
         # The approved-update benefit must cover both now and the booking date.
         cost = CoworkingService.get_coworking_cost(user=user, booking_date=booking_date)
 
+        booking = CoworkingService._create_booking(
+            user=user,
+            booking_date=booking_date,
+            created_by_slack_id=created_by_slack_id,
+            slack_channel_id=slack_channel_id,
+            cost=cost,
+            committee_check_in_required=committee_check_in_required,
+            expected_points_cost=expected_points_cost,
+        )
+        return booking, True
+
+    @staticmethod
+    def _create_booking(
+        *,
+        user: User,
+        booking_date: date,
+        created_by_slack_id: str,
+        slack_channel_id: Optional[str],
+        cost: int,
+        committee_check_in_required: bool,
+        expected_points_cost: Optional[int] = None,
+    ) -> CoworkingBooking:
+        """Debit and save a new booking within the caller's locked transaction."""
         # A booking UUID identifies one booking lifecycle. Repeated requests
         # while that lifecycle is active return ``existing`` above, but a new
         # lifecycle after cancellation must create a fresh debit. A user/date
@@ -1929,7 +1956,7 @@ class CoworkingService:
             booking.purchased_points_cost_microroo = 0
             booking.save(force_insert=True)
             booking.committee_check_in_required = committee_check_in_required
-            return booking, True
+            return booking
         if expected_points_cost is not None and cost > expected_points_cost:
             raise CoworkingPriceChangedError("The price has changed. Please check the new price.")
 
@@ -1959,11 +1986,12 @@ class CoworkingService:
         # Commit the lifecycle only after its debit is durable. The surrounding
         # transaction rolls both records back together on any failure.
         booking.ledger_entry = ledger
+        booking.purchased_points_cost_microroo = -ledger.purchased_delta_microroo
         booking.save(force_insert=True)
         # Request metadata for the API receipt, rather than mutable booking state.
         booking.committee_check_in_required = committee_check_in_required
         
-        return booking, True
+        return booking
 
     @staticmethod
     @transaction.atomic
@@ -1975,39 +2003,25 @@ class CoworkingService:
         slack_channel_id: Optional[str] = None,
     ) -> list[Tuple[CoworkingBooking, bool]]:
         """Book multiple target users atomically for an admin-initiated check-in."""
-        unique_users: list[User] = []
-        seen_user_ids = set()
-        for user in target_users:
-            if user.id in seen_user_ids:
-                continue
-            unique_users.append(user)
-            seen_user_ids.add(user.id)
-
-        if not unique_users:
+        target_ids = {user.pk for user in target_users}
+        if not target_ids:
             raise CoworkingBatchBookingError("At least one target user is required")
-        unique_users.sort(key=lambda user: str(user.pk))
 
-        active_users = list(
+        unique_users = list(
             User.objects.select_for_update()
-            .filter(pk__in=[user.pk for user in unique_users], is_active=True)
+            .filter(pk__in=target_ids, is_active=True)
             .order_by("pk")
         )
-        if len(active_users) != len(unique_users):
+        if len(unique_users) != len(target_ids):
             raise CoworkingBatchBookingError(
                 "All coworking attendees must have active Slack accounts"
             )
-        unique_users = active_users
 
         try:
             booking_window().validate(booking_date)
         except ValueError as exc:
             raise CoworkingBatchBookingError(str(exc)) from exc
 
-        list(
-            User.objects.select_for_update()
-            .filter(pk__in=[user.pk for user in unique_users])
-            .order_by('pk')
-        )
         CoworkingService._lock_booking_date(booking_date)
 
         existing_bookings = {
@@ -2024,7 +2038,8 @@ class CoworkingService:
         if not users_to_book:
             return [(existing_bookings[user.pk], False) for user in unique_users]
 
-        if requires_committee_booking(booking_date):
+        coverage_required = requires_committee_booking(booking_date)
+        if coverage_required:
             committee_user_ids = set(User.objects.filter(
                 pk__in=[user.pk for user in users_to_book],
             ).filter(CoworkingService._active_committee_attendee(
@@ -2083,13 +2098,22 @@ class CoworkingService:
 
         results = {user_id: (booking, False) for user_id, booking in existing_bookings.items()}
         for user in users_to_book:
-            results[user.pk] = CoworkingService.book(
+            booking_window().validate(booking_date)
+            # A role or an outside opener's account can change after preflight.
+            committee_check_in_required = (
+                coverage_required
+                and CoworkingService._committee_check_in_required(user, booking_date)
+            )
+            booking = CoworkingService._create_booking(
                 user=user,
                 booking_date=booking_date,
                 created_by_slack_id=created_by_slack_id,
                 slack_channel_id=slack_channel_id,
-                expected_points_cost=costs_by_user_id[user.id],
+                cost=CoworkingService.get_coworking_cost(user, booking_date),
+                committee_check_in_required=committee_check_in_required,
+                expected_points_cost=costs_by_user_id[user.pk],
             )
+            results[user.pk] = (booking, True)
 
         return [results[user.pk] for user in unique_users]
     

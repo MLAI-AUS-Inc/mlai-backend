@@ -86,8 +86,8 @@ from .models import (
 from .serializers import (
     PointsAdminSerializer, MinterSerializer, TaskSerializer, LedgerSerializer,
     PointsAccountSerializer, PointsBalanceSerializer, TaskAssignmentSerializer, TaskSubmissionSerializer,
-    CoworkingBookingSerializer, CoworkingAvailabilitySerializer,
-    CoworkingDayCapacitySerializer, RewardsCatalogSerializer, RewardRedemptionSerializer,
+    CoworkingBookingSerializer, CoworkingDayCapacitySerializer,
+    RewardsCatalogSerializer, RewardRedemptionSerializer,
     TaskTemplateSerializer, PointsRequestSerializer,
     # Quests
     QuestProgressSerializer, QuestProgressInputSerializer, QuestCompleteInputSerializer
