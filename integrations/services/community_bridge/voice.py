@@ -2,12 +2,13 @@
 
 Slack cannot read MLAI Chat's ``/media/`` URLs (reads need member auth), so an
 image posted in MLAI Chat would otherwise reach Slack as raw ``![image](url)``
-text. The backend reads the signed bytes through the bridge adapter and shares
-them as Slack-hosted files, which Slack previews like any uploaded image.
+text. For images, the backend posts Slack image blocks whose URL is a signed
+backend link (``bridge/slack-image/<token>``); that view reads the signed bytes
+through the bridge adapter, so Slack can show the preview without member auth
+and without any extra Slack scope.
 """
 
 import hashlib
-import logging
 import re
 from datetime import datetime
 from urllib.parse import urlsplit
@@ -19,8 +20,6 @@ from integrations.services.message_sync.delivery import guard_delivery
 
 from .buzz import BuzzBridgeClient, BuzzBridgeError
 
-logger = logging.getLogger(__name__)
-
 META = "buzz_voice_attachment"
 IMAGE_META = "buzz_image_attachments"
 # MIME type -> extensions the relay stores that image under.
@@ -30,9 +29,13 @@ IMAGE_TYPES = {
     "image/gif": ("gif",),
     "image/webp": ("webp",),
 }
+# Slack image blocks render PNG, JPEG and GIF; other images stay links.
+BLOCK_IMAGE_TYPES = frozenset({"image/jpeg", "image/png", "image/gif"})
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
-MAX_IMAGES = 10  # files.completeUploadExternal shares at most 10 files
-MAX_IMAGE_TOTAL_BYTES = 40 * 1024 * 1024
+MAX_IMAGES = 10
+IMAGE_TOKEN_SALT = "community-bridge-slack-image-v1"
+SECTION_LIMIT = 3000  # Slack section text limit
+MAX_BLOCKS = 50
 MAX_BYTES = 44 + 300 * 32_000
 DIGEST = re.compile(r"[0-9a-f]{64}")
 FILE_ID = re.compile(r"F[A-Z0-9]{1,99}")
@@ -178,70 +181,98 @@ def _prepare_voice(row, channel, client, wire, voice):
 
 
 def _prepare_images(row, channel, client, wire):
-    """Upload each signed image; any image that cannot be uploaded stays a link.
+    """Show each signed image as a Slack image block; the text keeps the words.
 
-    An image is never worth holding back the message: if the adapter, Slack's
-    upload API or the poster's ``files:write`` scope is unavailable, the
-    message is posted as text exactly as before.
+    Slack fetches the block's URL itself, so the URL is a signed backend link
+    that streams the bytes from the bridge adapter. No Slack upload or scope
+    is involved, so member and bot posts behave the same. Anything that cannot
+    be shown this way stays a link in the text.
     """
     images = ((row.payload or {}).get("metadata") or {}).get(IMAGE_META)
     if not isinstance(images, list) or not images:
         return wire
 
-    from slack_sdk.errors import SlackApiError
+    from .member_delivery import text_hash
 
-    from .member_delivery import MemberDeliveryRetry, MemberDeliveryUnavailable, text_hash
-
-    uploaded = []
-    total = 0
+    shown = []
     for image in images[:MAX_IMAGES]:
-        if not _valid_image(image) or total + image["size"] > MAX_IMAGE_TOTAL_BYTES:
+        if not _valid_image(image) or image["mime"] not in BLOCK_IMAGE_TYPES:
             continue
-        guard_delivery(row)
-        try:
-            data = BuzzBridgeClient.read_image(
-                channel_id=row.source_channel_id,
-                slack_workspace_id=channel.slack_workspace_id,
-                slack_channel_id=channel.slack_channel_id,
-                event_id=row.source_message_id,
-                author_id=(row.payload or {}).get("source_author_id"),
-                sha256=image["sha256"],
-                size=image["size"],
-                mime=image["mime"],
-                ext=image["ext"],
-            )
-            if len(data) != image["size"] or hashlib.sha256(data).hexdigest() != image["sha256"]:
-                raise MemberDeliveryRetry("image_integrity_failed")
-            filename = f"image.{image['ext']}"
-            file_id = _upload(row, client, filename, data, label="image")
-        except (BuzzBridgeError, MemberDeliveryRetry, MemberDeliveryUnavailable, SlackApiError) as error:
-            logger.warning(
-                "community_bridge.image_upload_skipped",
-                extra={"delivery_id": str(getattr(row, "pk", "")), "reason": type(error).__name__,
-                       "code": str(getattr(error, "code", "") or "")},
-            )
-            if isinstance(error, MemberDeliveryUnavailable):
-                break  # the poster cannot upload at all; keep every image as a link
-            continue
-        total += image["size"]
-        uploaded.append({"id": file_id, "title": "Image", "url": image["url"]})
-    if not uploaded:
+        shown.append((image["url"], image_link(row, channel, image)))
+    if not shown:
         return wire
 
-    guard_delivery(row)
     kwargs = dict(wire["kwargs"])
-    kwargs["text"] = strip_image_links(kwargs["text"], [item["url"] for item in uploaded])
-    return {
-        **wire,
-        "kwargs": kwargs,
-        "text_hash": text_hash(kwargs["text"]),
-        "voice_file_id": uploaded[0]["id"],
-        "hosted_files": [{"id": item["id"], "title": item["title"]} for item in uploaded],
-    }
+    text = strip_image_links(kwargs.get("text", ""), [url for url, _ in shown])
+    kwargs["text"] = text or "Shared an image"
+    kwargs["blocks"] = message_blocks(text, [{"type": "image", "image_url": link, "alt_text": "Image"}
+                                             for _, link in shown])
+    return {**wire, "kwargs": kwargs, "text_hash": text_hash(kwargs["text"])}
+
+
+def image_link(row, channel, image):
+    """A signed, unguessable backend URL for one image on one signed Chat message."""
+    from django.core import signing
+
+    token = signing.dumps(
+        {
+            "c": str(row.source_channel_id), "w": channel.slack_workspace_id,
+            "sc": channel.slack_channel_id, "e": row.source_message_id,
+            "a": (row.payload or {}).get("source_author_id"),
+            "s": image["sha256"], "z": image["size"], "m": image["mime"], "x": image["ext"],
+        },
+        salt=IMAGE_TOKEN_SALT,
+        compress=True,
+    )
+    base = str(getattr(settings, "DEFAULT_BACKEND_URL", "") or "").rstrip("/")
+    return f"{base}/api/v1/integrations/bridge/slack-image/{token}"
+
+
+def read_linked_image(token):
+    """Bytes and MIME type for a token minted by ``image_link``; raises on any mismatch."""
+    from django.core import signing
+
+    data = signing.loads(token, salt=IMAGE_TOKEN_SALT)
+    image = {"sha256": data.get("s"), "size": data.get("z"), "mime": data.get("m"),
+             "ext": data.get("x"), "url": ""}
+    if not _valid_image(image) or image["mime"] not in BLOCK_IMAGE_TYPES:
+        raise signing.BadSignature("unsupported image reference")
+    content = BuzzBridgeClient.read_image(
+        channel_id=data["c"], slack_workspace_id=data["w"], slack_channel_id=data["sc"],
+        event_id=data["e"], author_id=data["a"], sha256=image["sha256"], size=image["size"],
+        mime=image["mime"], ext=image["ext"],
+    )
+    if len(content) != image["size"] or hashlib.sha256(content).hexdigest() != image["sha256"]:
+        raise BuzzBridgeError("MLAI Chat image did not match its message")
+    return content, image["mime"]
+
+
+def message_blocks(text, image_blocks):
+    """Section blocks for the words (Slack caps each at 3000 chars), then the images."""
+    sections = []
+    chunk = ""
+    for line in str(text or "").split("\n"):
+        while len(line) > SECTION_LIMIT:
+            if chunk:
+                sections.append(chunk)
+                chunk = ""
+            sections.append(line[:SECTION_LIMIT])
+            line = line[SECTION_LIMIT:]
+        candidate = f"{chunk}\n{line}" if chunk else line
+        if len(candidate) > SECTION_LIMIT:
+            sections.append(chunk)
+            chunk = line
+        else:
+            chunk = candidate
+    if chunk.strip():
+        sections.append(chunk)
+    blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": value}}
+              for value in sections if value.strip()]
+    return (blocks[: MAX_BLOCKS - len(image_blocks)] + list(image_blocks))[:MAX_BLOCKS]
 
 
 def strip_image_links(text, urls):
-    """Drop ``![alt](url)`` (and bare ``url``) for images Slack now hosts."""
+    """Drop ``![alt](url)`` (and bare ``url``) for images Slack now shows."""
     lines = []
     for line in str(text or "").split("\n"):
         cleaned = line
@@ -258,21 +289,35 @@ CHAT_IMAGE_LINK = re.compile(
 )
 
 
-def edit_text(text, link):
-    """Keep an edited hosted-image share free of the image markdown it replaced."""
-    destination = getattr(link, "destination_payload", None) or {}
-    if not destination.get("voice_file_id"):
-        return text
-    return strip_image_links(text, [match.group(1) for match in CHAT_IMAGE_LINK.finditer(str(text or ""))])
+def edit_kwargs(kwargs, row, channel):
+    """Keep an edited message's image blocks: Slack would otherwise show the old words."""
+    from integrations.models import CommunityBridgeDelivery
+
+    from .public_echo import _command
+
+    create = (
+        CommunityBridgeDelivery.objects.filter(
+            channel=channel, source_platform="buzz", target_platform="slack",
+            delivery_type="create", source_message_id=row.source_message_id,
+        ).order_by("-created_at").first()
+    )
+    command = _command(create.payload) if create is not None else None
+    blocks = ((command or {}).get("wire") or {}).get("kwargs", {}).get("blocks") if isinstance(command, dict) else None
+    images = [block for block in blocks or [] if isinstance(block, dict) and block.get("type") == "image"]
+    if not images:
+        return kwargs
+    text = strip_image_links(kwargs.get("text", ""),
+                             [match.group(1) for match in CHAT_IMAGE_LINK.finditer(str(kwargs.get("text") or ""))])
+    return {**kwargs, "text": text or "Shared an image", "blocks": message_blocks(text, images)}
 
 
-def _upload(row, client, filename, data, *, label="voice"):
+def _upload(row, client, filename, data):
     from .member_delivery import MemberDeliveryRetry
 
     ticket = client.voice_call(ALLOCATE, filename=filename, length=len(data))
     file_id, upload_url = ticket.get("file_id"), ticket.get("upload_url")
     if not isinstance(file_id, str) or not FILE_ID.fullmatch(file_id) or not isinstance(upload_url, str):
-        raise MemberDeliveryRetry(f"invalid_{label}_upload_ticket")
+        raise MemberDeliveryRetry("invalid_voice_upload_ticket")
     destination = urlsplit(upload_url)
     if (
         destination.netloc != "files.slack.com"
@@ -280,7 +325,7 @@ def _upload(row, client, filename, data, *, label="voice"):
         or not destination.path.startswith("/upload/")
         or destination.fragment
     ):
-        raise MemberDeliveryRetry(f"invalid_{label}_upload_destination")
+        raise MemberDeliveryRetry("invalid_voice_upload_destination")
     guard_delivery(row)
     try:
         with requests.post(
@@ -289,12 +334,12 @@ def _upload(row, client, filename, data, *, label="voice"):
             headers={"Content-Type": "application/octet-stream"},
             allow_redirects=False,
             stream=True,
-            timeout=(4, 12 if label == "voice" else 30),
+            timeout=(4, 12),
         ) as response:
             if response.status_code != 200:
-                raise MemberDeliveryRetry(f"{label}_byte_upload_failed")
+                raise MemberDeliveryRetry("voice_byte_upload_failed")
     except requests.RequestException:
-        raise MemberDeliveryRetry(f"{label}_byte_upload_failed") from None
+        raise MemberDeliveryRetry("voice_byte_upload_failed") from None
     return file_id
 
 
@@ -327,8 +372,10 @@ def is_audio_share(event):
 
 
 def share(client, wire):
-    files = wire.get("hosted_files") or [{"id": wire["voice_file_id"], "title": "Voice message.wav"}]
-    options = {"channel_id": wire["kwargs"]["channel"], "files": files}
+    options = {
+        "channel_id": wire["kwargs"]["channel"],
+        "files": [{"id": wire["voice_file_id"], "title": "Voice message.wav"}],
+    }
     if wire["kwargs"]["text"]:
         options["initial_comment"] = wire["kwargs"]["text"]
     if wire["parent"]:

@@ -394,4 +394,5 @@ urlpatterns = [
     path('bridge/roo/dm-actor', PrivateBridgeRooActorView.as_view(), name='private_bridge_roo_actor'),
     path('bridge/slack/events', api_views_bridge.SlackCommunityBridgeEventView.as_view(), name='community_bridge_slack_events'),
     path('bridge/buzz/events', api_views_bridge.BuzzCommunityBridgeEventView.as_view(), name='community_bridge_buzz_events'),
+    path('bridge/slack-image/<str:token>', api_views_bridge.SlackBridgeImageView.as_view(), name='community_bridge_slack_image'),
 ]

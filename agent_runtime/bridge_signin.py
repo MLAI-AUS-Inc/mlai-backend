@@ -440,6 +440,62 @@ def _finish(installation, grant, login):
     return True
 
 
+# The Dot's picture -----------------------------------------------------------
+
+MXC = re.compile(r"^mxc://([A-Za-z0-9.:-]{1,200})/([A-Za-z0-9_-]{1,255})$")
+MAX_PICTURE_BYTES = 5 * 1024 * 1024
+PICTURE_TYPES = ((b"\x89PNG\r\n\x1a\n", "image/png"), (b"\xff\xd8\xff", "image/jpeg"),
+                 (b"GIF87a", "image/gif"), (b"GIF89a", "image/gif"))
+
+
+def picture_type(data):
+    """The image type from the file's own bytes; None for anything that is not a plain picture."""
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return next((kind for magic, kind in PICTURE_TYPES if data.startswith(magic)), None)
+
+
+def _download(server, media, user):
+    """One bounded authenticated-media download from the bridge homeserver. None when it is gone or too big."""
+    url = f"{_matrix_origin()}/_matrix/client/v1/media/download/{quote(server, safe='')}/{quote(media, safe='')}"
+    try:
+        with requests.get(url, headers={"Authorization": "Bearer " + settings.AGENT_RUNTIME_BRIDGE_MATRIX_TOKEN},
+                          params={"user_id": user, "allow_redirect": "false"}, timeout=(3, 30),
+                          allow_redirects=False, stream=True,
+                          verify=settings.AGENT_RUNTIME_DOT_MATRIX_CA_FILE or True) as response:
+            if response.status_code == 404:
+                return None
+            if response.status_code != 200:
+                raise dot_matrix.BridgeUnavailable()
+            data = response.raw.read(MAX_PICTURE_BYTES + 1, decode_content=True)
+    except (requests.RequestException, HTTPError, OSError):
+        raise dot_matrix.BridgeUnavailable() from None
+    return data if len(data) <= MAX_PICTURE_BYTES else None
+
+
+def dot_picture(installation):
+    """The Dot's own ChatGPT picture, as the bridge copied it to its homeserver: (bytes, type) or None.
+
+    OpenAI has no API for it, but the bridge sets it as the Dot's avatar in its room. The owner's
+    app uploads it to MLAI Chat and saves it like a picture the owner chose.
+    """
+    if not enabled_for(installation):
+        raise PermissionDenied(NOT_AVAILABLE)
+    dot_link.current(installation)
+    linked, _ = record(installation)
+    if linked is None or not _valid(installation, linked):
+        return None
+    status_code, profile = matrix("GET", f"profile/{quote(linked['dot'], safe='')}", linked["human"], allow=(404,))
+    avatar = profile.get("avatar_url") if status_code == 200 else None
+    match = MXC.fullmatch(avatar) if isinstance(avatar, str) else None
+    # Only media the bridge stored on its own homeserver; nothing else is fetched.
+    if match is None or match.group(1) != _server():
+        return None
+    data = _download(match.group(1), match.group(2), linked["human"])
+    kind = picture_type(data) if data else None
+    return (data, kind) if kind else None
+
+
 def status(installation):
     """Report the link, finishing a just-completed sign-in once the bridge has made the Dot's room."""
     if not enabled_for(installation):
