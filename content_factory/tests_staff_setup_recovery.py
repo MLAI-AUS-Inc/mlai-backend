@@ -442,6 +442,35 @@ class StaffSetupRecoveryTests(TransactionTestCase):
         self.assertNotIn(recovery.CLAIM, prepare_receipt(self.parent))
         self.assertIn(recovery.CLAIM, self.parent.receipt)
 
+    def test_owner_stop_ends_recovery_so_prepare_starts_a_new_attempt(self):
+        from .website_prepare import start_prepare
+
+        self.attest()
+        self.parent.idempotency_key = f"{self.website.pk}:prepare:{self.website.generation}"
+        self.parent.save(update_fields=["idempotency_key"])
+        with patch.object(recovery, "fetch_evidence", return_value=self.proof), patch(
+            "content_factory.vibe_marketing_views.VibeMarketingRunControlView.post",
+            side_effect=TimeoutError(),
+        ):
+            self.action()
+        self.parent.refresh_from_db()
+        self.assertTrue(recovery.retains_child(self.parent))
+        attempt = self.parent.payload["attempt"]
+        self.parent.state = "cancelled"
+        self.parent.receipt = {**self.parent.receipt, "status": "cancelled_by_user"}
+        self.parent.save(update_fields=["state", "receipt"])
+        with patch("content_factory.website_prepare._cancel_prepare_child"):
+            fresh = start_prepare(
+                self.config, company_id=self.site.company.pk, user=self.site.owner, retry=True
+            )
+        fresh.refresh_from_db()
+        self.assertEqual(fresh.pk, self.parent.pk)
+        self.assertEqual(fresh.state, "pending")
+        self.assertEqual(fresh.payload["attempt"], attempt + 1)
+        self.assertIsNone(fresh.receipt["child_run_id"])
+        self.assertEqual(fresh.receipt[recovery.CLAIM]["state"], "ended_by_owner_stop")
+        self.assertFalse(recovery.retains_child(fresh))
+
     def test_wakeup_cannot_overwrite_a_recovery_claimed_after_its_initial_read(self):
         from . import website_prepare
 
