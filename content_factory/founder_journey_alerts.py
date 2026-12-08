@@ -873,7 +873,23 @@ def _detect_companies_without_draft(*, now, since, budget, queue, seen, test_ids
         organization = Organization.objects.filter(pk=organization_id).first()
         if organization is None or organization_has_delivered_draft(organization_id):
             continue
+        if _founder_has_a_step(organization_id):
+            # Plan F6: a founder who has not done their own step (connect a website,
+            # choose a topic) is not waiting on MLAI. The alert fires once they have.
+            continue
         queue("no_draft_24h", organization=organization, company_id=company_id)
+
+
+def _founder_has_a_step(organization_id) -> bool:
+    """Whether the founder's journey still shows their own next step; read at most hourly per startup."""
+    from django.core.cache import cache
+    from .founder_alert_summary import founder_step
+    key = f"founder-journey-alert:founder-step:{organization_id}"
+    known = cache.get(key)
+    if known is None:
+        known = bool(founder_step(organization_id))
+        cache.set(key, known, 60 * 60)
+    return bool(known)
 
 
 def _detect_waiting_website_operations(*, now, since, budget, queue, seen, test_ids=()):

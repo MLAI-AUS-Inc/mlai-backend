@@ -689,3 +689,22 @@ class SummaryFounderStepTests(TestCase):
     def test_unknown_organization_has_no_step(self):
         from .founder_alert_summary import founder_step
         self.assertIsNone(founder_step(987654321))
+
+
+class NoDraftFoundersTurnTests(FounderJourneyFixture):
+    """Plan F6: no "no draft" alert while the founder still has their own step to do."""
+
+    def test_no_alert_while_the_founder_has_a_step_then_one_when_they_have_none(self):
+        from django.core.cache import cache
+        cache.clear()
+        self.age_company()
+        company_alert = alerts.founder_journey_alert_id(
+            organization_id=self.org.pk, alert_reason="no_draft_24h", company_id=self.company.pk)
+        with patch("content_factory.founder_alert_summary.founder_step", return_value="Connect your website"):
+            self.sweep()
+        self.assertFalse(OrganizationContentConfig.objects.filter(
+            organization=self.org, pillar_strategy__ops_alerts__has_key=company_alert).exists())
+        cache.clear()
+        with patch("content_factory.founder_alert_summary.founder_step", return_value=None):
+            self.sweep()
+        self.assertEqual(self.org_receipts()[company_alert]["state"], "sent")
