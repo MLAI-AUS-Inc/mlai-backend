@@ -63,13 +63,18 @@ def parse_manual_award(data):
     return values
 
 
-def _operation_key(actor, operation):
+def _operation_key(actor, operation, recipient):
     community = (
         getattr(settings, "COMMUNITY_CHAT_VOLUNTEER_COMMUNITY", "")
         or urlparse(getattr(settings, "COMMUNITY_CHAT_RELAY_URL", "")).hostname
         or "mlai"
     )
-    raw = json.dumps([community, actor.pk, operation], separators=(",", ":"))
+    identity = [community, actor.pk, operation]
+    if re.fullmatch(r"roo-thread-award:[0-9a-f]{64}", operation):
+        # Slack and Chat can identify the same commenter by different aliases.
+        # One tagged command credits each canonical account at most once.
+        identity.append(recipient.pk)
+    raw = json.dumps(identity, separators=(",", ":"))
     return "manual:v2:" + hashlib.sha256(raw.encode()).hexdigest()
 
 
@@ -117,7 +122,7 @@ def adjust_points(*, actor, admin_slack_id, values, resolve_slack_user):
         raise ManualAwardError("Admins cannot award points to themselves")
 
     operation = values["idempotency_key"] or f"legacy:{uuid.uuid4()}"
-    key = _operation_key(actor, operation)
+    key = _operation_key(actor, operation, recipient)
     fingerprint = hashlib.sha256(json.dumps(
         [recipient.pk, points, reason], separators=(",", ":"),
     ).encode()).hexdigest()

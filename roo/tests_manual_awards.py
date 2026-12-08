@@ -13,7 +13,7 @@ from django.utils import timezone
 from rest_framework.test import APIClient, APITestCase
 
 from community_chat.models import CommunityChatDevice
-from roo.manual_awards import ManualAwardError, parse_manual_award
+from roo.manual_awards import _operation_key, ManualAwardError, parse_manual_award
 from roo.models import Ledger, PointsAccount, PointsAdmin
 
 User = get_user_model()
@@ -25,6 +25,17 @@ class ManualAwardInputTests(SimpleTestCase):
         for extra in ({}, {"idempotency_key": "command", "target_slack_id": "UOTHER"}):
             with self.subTest(extra=extra), self.assertRaises(ManualAwardError):
                 parse_manual_award({**base, **extra})
+
+    def test_thread_operation_scopes_to_account_across_alias_changes(self):
+        from types import SimpleNamespace
+
+        actor, member, other = (SimpleNamespace(pk=i) for i in (1, 2, 3))
+        command = "roo-thread-award:" + "a" * 64
+        before = _operation_key(actor, command, member)
+        member.slack_id = "ULINKED"
+        self.assertEqual(before, _operation_key(actor, command, member))
+        self.assertNotEqual(before, _operation_key(actor, command, other))
+        self.assertEqual(_operation_key(actor, "legacy", member), _operation_key(actor, "legacy", other))
 
     def test_noninteger_points_cannot_be_silently_coerced(self):
         for points in (True, 4.5, "4.5", None, [], 0):

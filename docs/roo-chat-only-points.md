@@ -44,6 +44,26 @@ human and explicit native recipients. See [the bridge contract](mlai-chat-bridge
 The model cannot supply recipient identities or the source operation key.
 Release this backend contract before the matching Roo and client changes.
 
+## Manual awards for thread replies
+
+For a tagged thread award, Roo reads Slack replies through the command timestamp.
+It resolves each app-attributed public Chat reply using the existing Roo-key
+protected bridge actor endpoint with `purpose=thread_award_recipient`. The
+response echoes the exact workspace, channel, parent, message and sender. It
+includes the canonical author profile, display name and optional Slack alias.
+Lookup requires an active public channel mapping, verified account, matching
+acknowledged delivery and applicable consent. It does not require a Slack
+identity for a Chat-only author. The response carries no message body or
+authority to issue commands as the author.
+
+Roo submits `roo-thread-award:<64 lowercase hex characters>` as the command
+key. The backend also scopes this reserved key to the recipient's locked
+canonical account. This admits distinct commenters and collapses the same
+person across Slack and profile selectors, including retries after a link
+change. Other manual award keys retain their existing single-recipient conflict
+behavior. Deploy this backend before enabling the matching Roo code.
+No schema changes are needed.
+
 ## Native introduction rewards
 
 The existing Volunteer receipt pipeline can credit a Chat-only account without
