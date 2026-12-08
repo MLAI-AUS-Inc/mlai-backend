@@ -91,7 +91,7 @@ jobs:
         node --test ops/maek_desktop/test_extension.cjs
 
     - name: Check jobs delivery contracts without database access
-      run: python -m unittest tests.test_jobs_delivery_unit -v
+      run: python -m unittest tests.test_jobs_delivery_unit tests.test_startup_grants_unit -v
 
     - name: Validate shared training and Volunteer policy without database access
       run: python -m unittest tests.test_training_registration tests.test_training_programmes tests.test_volunteer_training_contracts tests.test_volunteer_training_replay -v
@@ -1013,6 +1013,9 @@ jobs:
 
     - name: Verify event discount row locks and service boundaries on PostgreSQL
       run: python manage.py test roo.tests_event_discounts roo.tests_event_discount_api roo.tests_event_discount_concurrency --verbosity 2
+
+    - name: Test the daily startup grants scan
+      run: python manage.py test startup_grants --noinput --verbosity 2
 
     - name: Verify Studio pooled payment locks and meeting persistence on PostgreSQL
       run: python manage.py test integrations.tests_studio_treasury --noinput --verbosity 2
