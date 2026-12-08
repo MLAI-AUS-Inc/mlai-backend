@@ -671,3 +671,40 @@ class HostedQualityOwnerQueueTests(FounderJourneyFixture):
                 transaction.set_rollback(True)
         self.assertEqual(callbacks, [])
         self.assertEqual(self.org_receipts(), self.old_receipts)
+
+
+@override_settings(ARTICLES_FOUNDER_JOURNEY_ALERTS_ENABLED=True, MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=True,
+                   MY_STARTUP_FOUNDER_JOURNEY_API_ENABLED=True)
+class SummaryFounderStepTests(TestCase):
+    """The 9 am summary reads the founder's own next step from the real journey."""
+
+    def test_a_new_startup_without_a_website_is_the_founders_turn(self):
+        from .founder_alert_summary import founder_step
+        from .founder_journey_testing import make_new_journey_org
+        from .self_heal_testing import ALL_FLAGS_ON
+        with override_settings(**ALL_FLAGS_ON):
+            built = make_new_journey_org()
+            self.assertTrue(founder_step(built.organization.pk), "a fresh startup has a founder step")
+
+    def test_unknown_organization_has_no_step(self):
+        from .founder_alert_summary import founder_step
+        self.assertIsNone(founder_step(987654321))
+
+
+class NoDraftFoundersTurnTests(FounderJourneyFixture):
+    """Plan F6: no "no draft" alert while the founder still has their own step to do."""
+
+    def test_no_alert_while_the_founder_has_a_step_then_one_when_they_have_none(self):
+        from django.core.cache import cache
+        cache.clear()
+        self.age_company()
+        company_alert = alerts.founder_journey_alert_id(
+            organization_id=self.org.pk, alert_reason="no_draft_24h", company_id=self.company.pk)
+        with patch("content_factory.founder_alert_summary.founder_step", return_value="Connect your website"):
+            self.sweep()
+        self.assertFalse(OrganizationContentConfig.objects.filter(
+            organization=self.org, pillar_strategy__ops_alerts__has_key=company_alert).exists())
+        cache.clear()
+        with patch("content_factory.founder_alert_summary.founder_step", return_value=None):
+            self.sweep()
+        self.assertEqual(self.org_receipts()[company_alert]["state"], "sent")

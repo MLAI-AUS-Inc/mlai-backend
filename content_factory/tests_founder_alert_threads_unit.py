@@ -115,6 +115,23 @@ class SummaryTests(SimpleTestCase):
         self.assertIn("mlai.au: Monthly update, open 4 days, waiting on MLAI (no_draft_24h, 4 alerts).", text)
         self.assertNotIn("Startup", text)
 
+    def test_run_workflow_names_the_product_of_an_old_receipt(self):
+        old = sent("p", product=None, hours_ago=30, reason="codeless_terminal", run_pk=6041)
+        old.pop("product")
+        problems = open_problems([(173, {"p": old})], now=NOW, workflows={6041: "startup_monthly_update"})
+        self.assertEqual(problems[0]["product"], "monthly_update")
+
+    def test_no_draft_is_the_founders_turn_while_they_have_a_step(self):
+        from content_factory.founder_alert_summary import with_founder_steps
+        index = [(40, {"a": sent("a", product="articles", hours_ago=30, reason="no_draft_24h")}),
+                 (41, {"b": sent("b", product="articles", hours_ago=30, reason="no_draft_24h")})]
+        problems = with_founder_steps(open_problems(index, now=NOW),
+                                      step=lambda org: "Connect your website" if org == 40 else None)
+        text = summary_text(problems, {40: "a.com", 41: "b.com"}, now=NOW)
+        self.assertIn("2 open across 2 startups, 0 new since yesterday, 1 waiting on MLAI", text)
+        self.assertIn("a.com: Articles, open 30 h, waiting on founder to connect your website (no_draft_24h).", text)
+        self.assertIn("b.com: Articles, open 30 h, waiting on MLAI (no_draft_24h).", text)
+
     def test_nothing_open(self):
         self.assertIn("nothing open", summary_text([], {}, now=NOW))
 
