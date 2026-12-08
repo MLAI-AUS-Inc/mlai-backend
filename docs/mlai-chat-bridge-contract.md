@@ -34,14 +34,16 @@ membership policy.
 
 Slack cannot read `chat.mlai.au/media/` (reads need member Blossom auth), so an
 MLAI Chat image used to reach Slack as raw `![image](url)` text. The backend now
-reads each signed image on a create (JPEG, PNG, GIF or WebP, up to 10 images,
-20 MiB each, 40 MiB per message) through the adapter's `POST /v1/image-media`
-and shares them in one Slack-hosted file share, with the message text as the
-comment and the image markdown removed. It reuses the voice path's upload,
-share, reconcile and echo-suppression code. Any image that cannot be uploaded
-(adapter not yet deployed, poster without `files:write`, Slack error) stays a
-link in the text, so images never hold a message back. Deploy the Chat adapter
-before the backend so the first images already upload.
+posts the message with Slack blocks: the words as section blocks, then one
+image block per signed JPEG, PNG or GIF (up to 10, 20 MiB each). Each image
+block's URL is a signed backend link,
+`/api/v1/integrations/bridge/slack-image/<token>`, which streams the bytes from
+the adapter's `POST /v1/image-media` after it re-checks the signed event, its
+`imeta`, and the current public channel mapping. No Slack upload or extra scope
+is needed, so member and bot posts behave the same. (A first version uploaded
+files to Slack; member Slack grants have no `files:write`, so it always fell
+back.) WebP and any image that cannot be shown this way stay links. Edits keep
+the original image blocks.
 
 Deploy the Chat adapter before the backend. Keep the backend workflow variable
 `SLACK_VOICE_UPLOAD_CHANNELS` empty for the first deployment. After the linked
