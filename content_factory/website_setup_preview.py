@@ -297,6 +297,12 @@ def editor_available(run, preview):
     return required(run) and recoverable(run) and preview.get("kind") == "exact" and _model_led(mapping(run.result))
 
 
+# The one blocker the founder clears by restarting setup; founder_preview marks it so the app
+# can offer the stop control beside it.
+SOURCE_CHANGED_BLOCKER = ("Your website has changed since this preview was made, so it can't be added as it is. "
+                          "Stop this setup and start it again to preview your website as it is now.")
+
+
 def _approval_blocker(run, preview, site):
     if run.status in {"cancelled", "denied", "failed"}:
         return "This setup is closed. Open the current setup to review new changes."
@@ -308,8 +314,7 @@ def _approval_blocker(run, preview, site):
         observed = site is not None and (observed_source_sha(site) or site.verified_sha)
         if observed and observed != preview["source_sha"]:
             # The preview was built on an older commit of the founder's site.
-            return ("Your website has changed since this preview was made, so it can't be added as it is. "
-                    "Stop this setup and start it again to preview your website as it is now.")
+            return SOURCE_CHANGED_BLOCKER
         # The review moved on for another reason (connection, review state or a setting changed).
         return "This preview can't be added to your website right now. Reload this page to see the current setup."
     return ""
@@ -327,6 +332,7 @@ def founder_preview(run, organization):
     hosted_state = hosted.publication_state(site, run, hosted_pull) if hosted_pull else ""
     return {**preview, "approval_eligible": not blocker, "approval_effect": approval_effect(run, site),
             **({"approval_blocked_reason": blocker} if blocker else {}),
+            **({"approval_restart_required": True} if blocker == SOURCE_CHANGED_BLOCKER else {}),
             **({"editor_available": True} if editor_available(run, preview) else {}),
             **({"setup_publish_available": True} if hosted_pull or publication_enabled(site) else {}),
             **({"setup_publish_marks_ready": True} if hosted_pull else {}),
