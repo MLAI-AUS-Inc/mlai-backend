@@ -9,9 +9,10 @@ from django.utils import timezone
 from . import arcade
 from .roo_avatar.policy import CATALOG
 from .roo_avatar.services import owned_items_for
-from .volunteer.access import flag
+from .volunteer.access import community_id, flag
 from .volunteer.display_level import confirmed_level, establish, level_rounds
 from .volunteer.ladder import level_for, rank_for
+from .volunteer.models import VolunteerMemberState
 from .volunteer.services import contribution_total, lock_member
 
 ACTION_COPY = {
@@ -64,12 +65,24 @@ def _pending(rounds, displayed, earned):
     return crossings
 
 
+def _read_total(user):
+    """Read the level total without the member row lock once history exists.
+
+    `state_for` takes `SELECT ... FOR UPDATE` on the member row to create the
+    opening safely. A Profile read only needs the existing opening, and
+    waiting on that lock behind another write held this GET for 1-3 s in
+    production (Dec 2026). Only a member with no opening yet takes the lock.
+    """
+    state = VolunteerMemberState.objects.filter(community=community_id(), user=user).first()
+    return contribution_total(user, state)
+
+
 def summary(user):
     """Keep exact play and unread-result counts independent of the legacy list cap."""
     rows = arcade.rounds_for(user).order_by("created_at", "id")
     available, next_play = _queue(rows.filter(status="ready"))
     unread_results, next_result = _queue(rows.filter(status="revealed"))
-    total = contribution_total(user) if flag("enabled") else None
+    total = _read_total(user) if flag("enabled") else None
     level = level_for(total) if total is not None else None
     crossings = list(level_rounds(user)) if level is not None else []
     display = min(level, confirmed_level(user, level, crossings)) if level is not None else None
