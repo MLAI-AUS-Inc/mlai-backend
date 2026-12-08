@@ -99,6 +99,8 @@ class SetupDispatchCapPrepareTests(SimpleTestCase):
                         patch.object(prepare.WebsiteConnectionOperation.objects, "filter",
                                      return_value=replay.FrozenPrepareContextTests.rows(first=None)), \
                         patch("content_factory.website_goal.enrolled", return_value=enrolled), \
+                        patch.object(setup_cap, "current_source", return_value="a" * 40), \
+                        patch.object(setup_cap, "counted_source", return_value="a" * 40), \
                         patch.object(prepare, "_cancel_prepare_child") as cancel:
                     if state == "cancelled":
                         self.assertIn("ask the MLAI team", prepare_receipt(self.op)["message"])
@@ -114,6 +116,45 @@ class SetupDispatchCapPrepareTests(SimpleTestCase):
                 self.assertEqual((self.op.state, self.op.payload["attempt"]), ("needs_attention", 4))
                 self.assertEqual(setup_cap.dispatched(self.op), ["s1", "s2", "s3"])
                 cancel.assert_not_called()
+
+    def test_owner_restart_after_the_website_moved_on_starts_a_new_count(self):
+        from .website_operations import prepare_receipt
+        connection = self.op.connection
+        connection.blockers = []
+        connection.operations = Mock()
+        connection.operations.select_for_update.return_value.filter.return_value.order_by.return_value.first.return_value = self.op
+        self.op.state = "cancelled"
+        self.op.receipt = {setup_cap.HELD_KEY: {"limit": 3}, setup_cap.RECEIPT_KEY: ["s1", "s2", "s3"],
+                           "status": "cancelled_by_user"}
+        self.op.payload["attempt"] = 4
+        with patch.object(prepare, "authority_guard", return_value=nullcontext(connection)), \
+                patch.object(prepare.WebsiteConnectionOperation.objects, "get_or_create", return_value=(self.op, False)), \
+                patch.object(prepare.WebsiteConnectionOperation.objects, "filter",
+                             return_value=replay.FrozenPrepareContextTests.rows(first=None)), \
+                patch("content_factory.website_goal.enrolled", return_value=False), \
+                patch("content_factory.website_run_authority.owned_goal_child", return_value=None), \
+                patch.object(setup_cap, "current_source", return_value="b" * 40), \
+                patch.object(setup_cap, "counted_source", return_value="a" * 40), \
+                patch.object(prepare, "_cancel_prepare_child"):
+            resumed = prepare.start_prepare(self.replay.config, expected={}, company_id=9, retry=True)
+        self.assertIs(resumed, self.op)
+        self.assertEqual((resumed.state, resumed.payload["attempt"]), ("pending", 5))
+        self.assertEqual(setup_cap.dispatched(resumed), [])
+        self.assertNotIn(setup_cap.HELD_KEY, resumed.receipt)
+        self.assertEqual(resumed.receipt[setup_cap.HISTORY_KEY][-1]["run_ids"], ["s1", "s2", "s3"])
+        self.assertFalse(setup_cap.reached(resumed))
+        self.assertNotIn("ask the MLAI team", prepare_receipt(resumed).get("message", ""))
+
+    def test_a_new_count_needs_an_owner_stop_and_a_known_newer_source(self):
+        def op(state, runs=("s1", "s2", "s3")):
+            return SimpleNamespace(pk="p", state=state, receipt={setup_cap.RECEIPT_KEY: list(runs), setup_cap.HELD_KEY: {}})
+        with patch.object(setup_cap, "counted_source", return_value="a" * 40):
+            self.assertFalse(setup_cap.restart_on_new_source(op("needs_attention"), "b" * 40, now=NOW))
+            self.assertFalse(setup_cap.restart_on_new_source(op("cancelled"), "a" * 40, now=NOW))
+            self.assertFalse(setup_cap.restart_on_new_source(op("cancelled"), "", now=NOW))
+            self.assertTrue(setup_cap.restart_on_new_source(op("cancelled"), "b" * 40, now=NOW))
+        with patch.object(setup_cap, "counted_source", return_value=""):
+            self.assertFalse(setup_cap.restart_on_new_source(op("cancelled"), "b" * 40, now=NOW))
 
     def test_owner_actions_distinguish_an_active_setup_from_a_saved_cap_stop(self):
         from .website_journey import project_journey
