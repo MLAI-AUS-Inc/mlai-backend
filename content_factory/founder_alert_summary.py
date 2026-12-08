@@ -90,6 +90,46 @@ def receipt_workflows(index) -> dict:
     return dict(ContentFactoryRun.objects.filter(pk__in=run_pks).values_list("pk", "workflow"))
 
 
+def founder_step(organization_id):
+    """The founder's own next step for this startup ("Connect your website"), or None.
+
+    A startup without a draft is only waiting on MLAI when the founder has nothing
+    left to do; the journey's ``action`` is the founder's turn.
+    """
+    from founder_tools.models import VibeRaisingCompany
+    from organizations.models import Organization
+    from .founder_journey import project_founder_journey
+    company = (VibeRaisingCompany.objects.filter(organization_id=organization_id, profile__user__isnull=False)
+               .select_related("profile__user").order_by("created_at").first())
+    organization = Organization.objects.filter(pk=organization_id).first()
+    if company is None or organization is None:
+        return None
+    from django.db import transaction
+    try:
+        with transaction.atomic():  # a savepoint: a failed read never breaks the caller's transaction
+            journey = project_founder_journey(organization, user=company.profile.user, company=company)
+    except Exception:  # noqa: BLE001 - a summary line never fails the post
+        logger.warning("founder_alert_summary_step_failed org_id=%s", organization_id, exc_info=True)
+        return None
+    action = (journey or {}).get("action") if isinstance(journey, dict) else None
+    label = action.get("label") if isinstance(action, dict) else None
+    return str(label or "").strip() or None
+
+
+def with_founder_steps(problems, step=founder_step) -> list[dict]:
+    """Mark "no draft" problems whose founder still has a step as the founder's turn."""
+    steps = {}
+    for problem in problems:
+        if problem["reason"] != "no_draft_24h":
+            continue
+        organization_id = problem["organization_id"]
+        if organization_id not in steps:
+            steps[organization_id] = step(organization_id)
+        if steps[organization_id]:
+            problem.update(owner="founder", founder_step=steps[organization_id])
+    return problems
+
+
 def group_problems(problems) -> list[dict]:
     """One problem per startup and product: the oldest start, the latest reason and owner, and an alert count."""
     groups = {}
@@ -100,6 +140,7 @@ def group_problems(problems) -> list[dict]:
             groups[key] = {**problem, "alerts": 1}
             continue
         group.update(reason=problem["reason"], owner=problem["owner"], alerts=group["alerts"] + 1,
+                     founder_step=problem.get("founder_step"),
                      updates_today=group["updates_today"] + problem["updates_today"],
                      new=group["new"] and problem["new"],
                      acknowledged=group["acknowledged"] and problem["acknowledged"])
@@ -123,7 +164,9 @@ def summary_text(problems, domains, *, now) -> str:
         domain = domains.get(problem["organization_id"]) or f"org {problem['organization_id']}"
         alerts = problem.get("alerts", 1)
         parts = [f"• {domain}: {PRODUCT_LABELS.get(problem['product'], problem['product'])}, open {age},",
-                 f"waiting on {problem['owner']} ({problem['reason']}"
+                 f"waiting on {problem['owner']}"
+                 + (f" to {problem['founder_step'][:1].lower()}{problem['founder_step'][1:]}" if problem.get("founder_step") else "")
+                 + f" ({problem['reason']}"
                  + (f", {alerts} alerts)." if alerts > 1 else ").")]
         if problem["updates_today"]:
             parts.append(f"{problem['updates_today']} update{'s' if problem['updates_today'] != 1 else ''} today.")
@@ -160,7 +203,7 @@ def post_daily_summary(now=None) -> dict:
     test_ids = test_organization_ids()
     index = [(organization_id, receipts) for organization_id, receipts in _receipt_index()
              if organization_id not in test_ids]
-    problems = open_problems(index, now=now, workflows=receipt_workflows(index))
+    problems = with_founder_steps(open_problems(index, now=now, workflows=receipt_workflows(index)))
     domains = dict(Organization.objects.filter(pk__in={item["organization_id"] for item in problems})
                    .values_list("pk", "domain"))
     sent, _message_id = _post(channel, summary_text(problems, domains, now=now), str(uuid5(NAMESPACE_URL, key)))
