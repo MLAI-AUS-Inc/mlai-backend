@@ -27,9 +27,10 @@ ROOT = Path(__file__).resolve().parents[1]
 # the B10 codes and RUN_BUDGET_NOT_CONFIGURED (B14),
 # the research rows (B16 research_scope_invalid, B23 add_seed_topics), and
 # PROFILE_DRAFT_UNAVAILABLE back on its pre-P2 stop in both views (E12) ahead of
-# the CF pin bump, and the four deployment_* stops on "fixing" copy (F4 rule 3).
+# the CF pin bump, the four deployment_* stops on "fixing" copy (F4 rule 3), and
+# plain founder messages for all 362 codes (F2, CF #1343).
 VENDORED_SHA256 = {
-    "contracts/failure-codes.json": "6847320167d0bd8baadf3844d68bebbecd15e5a5bc34af7b695c0dd137acf729",
+    "contracts/failure-codes.json": "841b9acdb33ef53ada9b202784d4134c9e4f5302ae9da6e39fb30357ddc714de",
     "contracts/failure-envelope-v1.schema.json": "84fa89a755853a41e67df56b219639a32ef8ab5c09c6adc6df9bb187bd108bd2",
     "contracts/setup-delivery-v1.schema.json": "6a604e610716ba45c6c1e8491daae94cc51ece99e8e3d6c693ac378674581069",
     "content_factory/failure_registry_pre_p2.json": "b13710a9e61383e259226187c6a8b1a23af1b922d85d2369b830eab599b1934e",
