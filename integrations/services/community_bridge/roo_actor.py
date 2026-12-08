@@ -102,7 +102,9 @@ def resolve_roo_actor(*, workspace_id, channel_id, message_id, thread_ts, bridge
     if any(not isinstance(value, str) or not re.fullmatch(pattern, value)
            for value, pattern in fields.values()):
         raise BridgeActorError("invalid_bridge_context", 400)
-    if purpose not in {"mention", "link_love"}:
+    if purpose not in {"mention", "link_love", "thread_award_recipient"}:
+        raise BridgeActorError("invalid_bridge_context", 400)
+    if purpose == "thread_award_recipient" and thread_ts == message_id:
         raise BridgeActorError("invalid_bridge_context", 400)
     if purpose == "link_love" and (
         channel_id != getattr(settings, "ROO_LINK_LOVE_SLACK_CHANNEL_ID", "")
@@ -112,6 +114,8 @@ def resolve_roo_actor(*, workspace_id, channel_id, message_id, thread_ts, bridge
     expected_bot = str(getattr(settings, "SLACK_BRIDGE_BOT_USER_ID", "") or "")
     target = public_roo_target()
     if not expected_bot or not target or target[0] != workspace_id:
+        if purpose == "thread_award_recipient":
+            raise BridgeActorError("bridge_context_unavailable", 503)
         raise BridgeActorError("unknown_bridge_sender", 404)
 
     link = CommunityBridgeMessageLink.objects.select_related("channel").filter(
@@ -160,15 +164,23 @@ def resolve_roo_actor(*, workspace_id, channel_id, message_id, thread_ts, bridge
             _acknowledged_create(link, poster)
         posting_mode = "bot"
     else:
+        if purpose == "thread_award_recipient":
+            raise BridgeActorError("bridge_actor_unverified", 403)
         raise BridgeActorError("unknown_bridge_sender", 404)
-    if purpose == "link_love":
-        # Automatic rewards need the completed delivery receipt, even for legacy
+    if purpose in {"link_love", "thread_award_recipient"}:
+        # Thread rewards need the completed delivery receipt, even for legacy
         # bot links. This grants no general Roo or points-admin authority.
         if not isinstance(poster, dict) or poster.get("user_id") is None:
             raise BridgeActorError("bridge_actor_unverified", 403)
-        _acknowledged_create(link, poster)
+        # Both posting modes above have verified the original create receipt.
         if getattr(settings, "COMMUNITY_CHAT_AI_CONSENT_REQUIRED", True) and not has_ai_consent(account["user_id"]):
             raise BridgeActorError("bridge_actor_consent_required", 403)
+        if purpose == "thread_award_recipient":
+            return {
+                **{key: value for key, (value, _) in fields.items()},
+                "purpose": purpose, "actor_profile_id": account["user_profile_id"],
+                "display_name": account["display_name"], "actor_slack_user_id": account["slack_user_id"],
+            }
         root_link = CommunityBridgeMessageLink.objects.filter(
             source_platform=CommunityBridgePlatform.BUZZ,
             destination_platform=CommunityBridgePlatform.SLACK,

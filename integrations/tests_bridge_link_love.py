@@ -47,6 +47,26 @@ class LinkLoveActorTests(SimpleTestCase):
         self.receipt.assert_called_with(self.link, self.link.destination_payload["poster"])
         self.consent.assert_called_once_with(42)
 
+    def test_thread_award_resolves_chat_only_profile_in_another_public_thread(self):
+        self.account.return_value["display_name"] = "Chat member"
+        self.link.destination_channel_id = "COTHER"
+        result = self.resolve(purpose="thread_award_recipient", channel_id="COTHER")
+        self.assertEqual(result["actor_profile_id"], PROFILE)
+        self.assertEqual(result["display_name"], "Chat member")
+        self.assertEqual(result["actor_slack_user_id"], "")
+        self.assertNotIn("text", result)
+        self.assertNotIn("user_id", result)
+        self.receipt.assert_called_with(self.link, self.link.destination_payload["poster"])
+        self.consent.assert_called_once_with(42)
+
+    def test_thread_award_rejects_root_private_channel_and_unacknowledged_source(self):
+        for change in ({"thread_ts": CONTEXT["message_id"]}, {"channel_id": "DPRIVATE"}):
+            with self.subTest(change=change), self.assertRaises(BridgeActorError):
+                self.resolve(purpose="thread_award_recipient", **change)
+        self.link.destination_payload = {}
+        with self.assertRaises(BridgeActorError):
+            self.resolve(purpose="thread_award_recipient")
+
     def test_wrong_channel_root_private_and_unknown_purpose_are_denied(self):
         for override in ({"channel_id": "COTHER"}, {"channel_id": "DPRIVATE"},
                          {"thread_ts": CONTEXT["message_id"]}, {"purpose": "admin"}):
