@@ -862,6 +862,10 @@ def _wire(row, channel, actor, client, info, *, identity_key=SLACK_STAMP, emoji_
                 if isinstance(item, dict)
             )
             kwargs.update(text=text, unfurl_links=False, unfurl_media=False)
+            if operation == "edit":
+                from . import voice
+
+                kwargs["text"] = voice.edit_text(kwargs["text"], link)
         return {
             "method": WRITES[operation],
             "kwargs": kwargs,

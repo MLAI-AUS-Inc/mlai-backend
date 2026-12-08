@@ -632,14 +632,23 @@ class BuzzBridgeClient:
     @classmethod
     def read_voice(cls, **reference) -> bytes:
         """Read one attachment through the authenticated, event-scoped adapter."""
+        return cls._read_attachment("v1/voice-media", "audio/wav", "voice", reference)
+
+    @classmethod
+    def read_image(cls, **reference) -> bytes:
+        """Read one signed image through the same event-scoped adapter export."""
+        return cls._read_attachment("v1/image-media", reference["mime"], "image", reference)
+
+    @classmethod
+    def _read_attachment(cls, path: str, content_type: str, label: str, reference: dict) -> bytes:
         api_token = cls._api_token()
         if not api_token:
             raise BuzzBridgePermanentError("BUZZ_BRIDGE_ADAPTER_TOKEN is not configured")
         size = reference["size"]
         try:
             with requests.post(
-                urljoin(cls._validated_adapter_url(), "v1/voice-media"),
-                headers={"Authorization": f"Bearer {api_token}", "Accept": "audio/wav",
+                urljoin(cls._validated_adapter_url(), path),
+                headers={"Authorization": f"Bearer {api_token}", "Accept": content_type,
                          "Accept-Encoding": "identity"},
                 json=reference,
                 stream=True,
@@ -647,19 +656,19 @@ class BuzzBridgeClient:
                 timeout=(4, 20),
             ) as response:
                 if response.status_code in {400, 401, 403}:
-                    raise BuzzBridgePermanentError("MLAI Chat rejected the linked voice attachment")
+                    raise BuzzBridgePermanentError(f"MLAI Chat rejected the linked {label} attachment")
                 if response.status_code != 200:
-                    raise BuzzBridgeError("MLAI Chat voice attachment unavailable")
-                if (response.headers.get("Content-Type") != "audio/wav"
+                    raise BuzzBridgeError(f"MLAI Chat {label} attachment unavailable")
+                if (response.headers.get("Content-Type") != content_type
                         or response.headers.get("Content-Length") != str(size)):
-                    raise BuzzBridgeError("MLAI Chat returned invalid voice attachment metadata")
+                    raise BuzzBridgeError(f"MLAI Chat returned invalid {label} attachment metadata")
                 content = bytearray()
                 for chunk in response.iter_content(chunk_size=65_536):
                     if len(chunk) > size - len(content):
-                        raise BuzzBridgeError("MLAI Chat returned an oversized voice attachment")
+                        raise BuzzBridgeError(f"MLAI Chat returned an oversized {label} attachment")
                     content.extend(chunk)
         except requests.RequestException:
-            raise BuzzBridgeError("MLAI Chat voice attachment transfer failed") from None
+            raise BuzzBridgeError(f"MLAI Chat {label} attachment transfer failed") from None
         return bytes(content)
 
     @classmethod

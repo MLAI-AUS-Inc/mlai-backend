@@ -459,6 +459,8 @@ def _bot_wire(row, channel, actor, client, info, name, *, emoji_catalog=None):
         kwargs.update(text=build_mirrored_text(destination_platform="slack", source_platform="buzz", author_display_name=name,
                                              body=text, attachments=payload.get("attachments") or [], source_url=url),
                       unfurl_links=True, unfurl_media=True)
+        if operation == "edit":
+            kwargs["text"] = voice.edit_text(kwargs["text"], link)
     return {"method": member.WRITES[operation], "kwargs": kwargs, "target": target,
             "parent": parent, "reaction": reaction, "text_hash": member.text_hash(kwargs.get("text", ""))}
 

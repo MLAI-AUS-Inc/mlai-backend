@@ -157,3 +157,117 @@ class SlackVoiceBridgeTests(SimpleTestCase):
         ])
         event["files"][0]["mimetype"] = "application/pdf"
         self.assertIsNone(_normalize_slack_event({"team_id": "TVOICE", "event": event}))
+
+
+class SlackImageBridgeTests(SimpleTestCase):
+    """MLAI Chat images reach Slack as hosted files, never as raw markdown."""
+
+    def _signed(self, images, body):
+        author, event_id = "a" * 64, "b" * 64
+        event = {"delivery_type": "create", "source_message_id": event_id, "source_author_id": author, "text": body}
+        raw = {"kind": 9, "event_id": event_id, "pubkey": author, "tags": [
+            ["imeta", f"url {url}", f"x {digest}", f"size {size}", f"m {mime}", "dim 10x10"]
+            for url, digest, size, mime in images
+        ]}
+        return event, raw
+
+    def _row(self, event, images):
+        return SimpleNamespace(
+            pk=7, delivery_type="create", source_platform="buzz", source_channel_id="chat-room",
+            source_message_id=event["source_message_id"],
+            payload={**event, "metadata": {voice.IMAGE_META: images}},
+        )
+
+    def _upload_ok(self):
+        upload = Mock()
+        upload.__enter__ = Mock(return_value=SimpleNamespace(status_code=200))
+        upload.__exit__ = Mock(return_value=False)
+        return upload
+
+    def test_signed_images_become_one_slack_file_share_without_markdown(self):
+        first, second = b"\xff\xd8first-jpeg", b"\x89PNGsecond"
+        d1, d2 = hashlib.sha256(first).hexdigest(), hashlib.sha256(second).hexdigest()
+        u1, u2 = f"https://chat.example/media/{d1}.jpg", f"https://chat.example/media/{d2}.png"
+        body = f"*Ryan (MLAI Chat)*\n\nThe goodies are here!\n![image]({u1})\n![image]({u2})"
+        event, raw = self._signed(
+            [(u1, d1, len(first), "image/jpeg"), (u2, d2, len(second), "image/png"),
+             ("https://chat.example/media/" + "c" * 64 + ".jpg", "c" * 64, 5, "image/jpeg")],  # not in body
+            body,
+        )
+        images = voice.images_from_callback(event, raw)
+        self.assertEqual([image["url"] for image in images], [u1, u2])
+        self.assertEqual(images[0]["ext"], "jpg")
+        self.assertEqual(images[1]["mime"], "image/png")
+        self.assertEqual(voice.images_from_callback({**event, "delivery_type": "edit"}, raw), [])
+
+        client = Mock()
+        client.voice_call.side_effect = [
+            {"ok": True, "file_id": "FIMG1", "upload_url": "https://files.slack.com/upload/v1/one"},
+            {"ok": True, "file_id": "FIMG2", "upload_url": "https://files.slack.com/upload/v1/two"},
+            {"ok": True},
+        ]
+        channel = SimpleNamespace(slack_channel_id="CIMG", slack_workspace_id="TIMG")
+        wire = {"kwargs": {"channel": "CIMG", "client_msg_id": "stable", "text": body}, "parent": ""}
+        with (
+            patch.object(voice, "guard_delivery"),
+            patch.object(voice.BuzzBridgeClient, "read_image", side_effect=[first, second]) as read,
+            patch.object(voice.requests, "post", return_value=self._upload_ok()) as post,
+        ):
+            wire = voice.prepare(self._row(event, images), channel, client, wire)
+        self.assertEqual(read.call_args_list[0].kwargs["mime"], "image/jpeg")
+        self.assertEqual(read.call_args_list[1].kwargs["ext"], "png")
+        self.assertEqual([call.kwargs["data"] for call in post.call_args_list], [first, second])
+        self.assertEqual(client.voice_call.call_args_list[0].kwargs, {"filename": "image.jpg", "length": len(first)})
+        self.assertEqual(wire["voice_file_id"], "FIMG1")
+        self.assertEqual(wire["kwargs"]["text"], "*Ryan (MLAI Chat)*\n\nThe goodies are here!")
+        self.assertEqual(wire["text_hash"], member_delivery.text_hash(wire["kwargs"]["text"]))
+        voice.share(client, wire)
+        client.voice_call.assert_called_with(
+            voice.COMPLETE, channel_id="CIMG",
+            files=[{"id": "FIMG1", "title": "Image"}, {"id": "FIMG2", "title": "Image"}],
+            initial_comment="*Ryan (MLAI Chat)*\n\nThe goodies are here!",
+        )
+
+    def test_image_stays_a_link_when_it_cannot_be_uploaded(self):
+        data = b"\xff\xd8jpeg"
+        digest = hashlib.sha256(data).hexdigest()
+        url = f"https://chat.example/media/{digest}.jpg"
+        body = f"Look\n![image]({url})"
+        event, raw = self._signed([(url, digest, len(data), "image/jpeg")], body)
+        row = self._row(event, voice.images_from_callback(event, raw))
+        channel = SimpleNamespace(slack_channel_id="CIMG", slack_workspace_id="TIMG")
+        wire = {"kwargs": {"channel": "CIMG", "client_msg_id": "stable", "text": body}, "parent": "",
+                "text_hash": member_delivery.text_hash(body)}
+        failures = [
+            {"read": voice.BuzzBridgeError("adapter unavailable")},
+            {"read": None, "call": member_delivery.MemberDeliveryUnavailable("voice_upload_scope_unavailable")},
+            {"read": None, "call": voice_slack_error("missing_scope")},
+        ]
+        for failure in failures:
+            client = Mock()
+            if failure.get("call") is not None:
+                client.voice_call.side_effect = failure["call"]
+            with (
+                patch.object(voice, "guard_delivery"),
+                patch.object(voice.BuzzBridgeClient, "read_image",
+                             side_effect=failure["read"] if failure["read"] else None,
+                             return_value=data),
+                patch.object(voice.requests, "post") as post,
+            ):
+                self.assertEqual(voice.prepare(row, channel, client, wire), wire)
+            post.assert_not_called()
+
+    def test_hosted_image_edit_drops_image_markdown(self):
+        url = "https://chat.example/media/" + "d" * 64 + ".jpg"
+        text = f"*Ryan (MLAI Chat)*\n\nEdited words\n![image]({url})"
+        hosted = SimpleNamespace(destination_payload={"voice_file_id": "FIMG1"})
+        self.assertEqual(voice.edit_text(text, hosted), "*Ryan (MLAI Chat)*\n\nEdited words")
+        plain = SimpleNamespace(destination_payload={"message_id": "1700000000.000001"})
+        self.assertEqual(voice.edit_text(text, plain), text)
+        self.assertEqual(voice.strip_image_links(f"see ![pic]({url}) here", [url]), "see  here")
+
+
+def voice_slack_error(code):
+    from slack_sdk.errors import SlackApiError
+
+    return SlackApiError("failed", {"ok": False, "error": code})

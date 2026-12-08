@@ -146,10 +146,15 @@ class BuzzCommunityBridgeEventView(APIView):
         source_metadata = source_metadata if isinstance(source_metadata, dict) else {}
         from integrations.services.community_bridge import voice
 
-        source_metadata = {key: value for key, value in source_metadata.items() if key != voice.META}
+        source_metadata = {
+            key: value for key, value in source_metadata.items() if key not in {voice.META, voice.IMAGE_META}
+        }
         voice_attachment = voice.from_callback(normalized_event, raw_event)
         if voice_attachment:
             source_metadata[voice.META] = voice_attachment
+        image_attachments = voice.images_from_callback(normalized_event, raw_event)
+        if image_attachments:
+            source_metadata[voice.IMAGE_META] = image_attachments
         normalized_event = {**normalized_event, "metadata": {
             **source_metadata, "mlai_mention_tags": person_tags,
             "mlai_mention_bindings": native_mention_bindings(
