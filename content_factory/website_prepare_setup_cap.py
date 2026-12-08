@@ -14,6 +14,11 @@ were dispatched, preparation does not dispatch another. It waits in
 ``needs_attention`` and queues the stuck-founder staff alert at once. A new
 preparation operation (a new connection generation) starts at zero.
 
+An owner who stopped a held preparation and starts again after their website
+moved on (a newer source commit than the last counted setup ran on) gets a new
+count: the old run ids move to ``setup_dispatch_history``. The same source
+stays held for staff (MLAI, 8 Dec 2026).
+
 ``ARTICLES_PREPARE_SETUP_DISPATCH_LIMIT=0`` switches the cap off.
 """
 from __future__ import annotations
@@ -25,6 +30,8 @@ from django.conf import settings
 logger = logging.getLogger(__name__)
 
 RECEIPT_KEY = "setup_dispatch_run_ids"
+HISTORY_KEY = "setup_dispatch_history"
+HISTORY_LIMIT = 5
 HELD_KEY = "setup_dispatch_cap"
 # An existing registered code: the operation cannot safely continue on its own.
 CODE = "prepare_no_progress"
@@ -64,10 +71,49 @@ def held_for_staff(state, receipt) -> bool:
     return state in {"needs_attention", "cancelled", "stopped"} and isinstance((receipt or {}).get(HELD_KEY), dict)
 
 
-def handle_held_restart(op) -> bool:
+def counted_source(op) -> str:
+    """The source commit the last counted setup run was pinned to, or ""."""
+    runs = dispatched(op)
+    if not runs:
+        return ""
+    from workflow_runs.models import ContentFactoryRun
+    run = ContentFactoryRun.objects.filter(organization_id=op.connection.organization_id, run_id=runs[-1]).first()
+    request = getattr(run, "run_request", None)
+    value = request.get("expected_source_sha") if isinstance(request, dict) else ""
+    return str(value or "")
+
+
+def restart_on_new_source(op, source_sha, *, now) -> bool:
+    """Start a new count for an owner-stopped hold whose website moved on; never for the same source."""
+    counted = counted_source(op)
+    if op.state != "cancelled" or not source_sha or not counted or counted == source_sha:
+        return False
+    history = op.receipt.get(HISTORY_KEY)
+    history = history if isinstance(history, list) else []
+    op.receipt[HISTORY_KEY] = [*history, {"run_ids": dispatched(op), "source_sha": counted,
+        "new_source_sha": source_sha, "archived_at": now.isoformat()}][-HISTORY_LIMIT:]
+    op.receipt.pop(RECEIPT_KEY, None)
+    op.receipt.pop(HELD_KEY, None)
+    logger.info("website_prepare setup_dispatch_cap_new_source operation=%s counted_source=%s source=%s",
+        op.pk, counted, source_sha)
+    return True
+
+
+def current_source(connection) -> str:
+    """The website's latest observed branch commit, else its last verified one."""
+    from .website_connections import observed_source_sha
+    value = observed_source_sha(connection) or getattr(connection, "verified_sha", "")
+    return value if isinstance(value, str) else ""
+
+
+def handle_held_restart(op, *, connection=None, now=None) -> bool:
     """Keep the staff hold; an owner who previously stopped can return the case to staff."""
     if not held_for_staff(op.state, op.receipt):
         return False
+    if connection is not None and op.state == "cancelled":
+        from django.utils import timezone
+        if restart_on_new_source(op, current_source(connection), now=now or timezone.now()):
+            return False
     message = "Website preparation reached its setup attempt limit. The MLAI team needs to review it before starting another setup."
     if op.state != "cancelled":
         from .website_contract import WebsiteAuthorityError

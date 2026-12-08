@@ -273,7 +273,7 @@ def start_prepare(config, *, expected=None, company_id=None, user=None, retry=Fa
             _end_recovery_claims(op)
         if not created and retry:
             from .website_prepare_setup_cap import handle_held_restart
-            if handle_held_restart(op):
+            if handle_held_restart(op, connection=current):
                 return op
             from .website_run_authority import owned_goal_child, wait_for_execution
             owned_child = owned_goal_child(op, include_completed=False)
