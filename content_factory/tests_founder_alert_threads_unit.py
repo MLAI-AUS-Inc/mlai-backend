@@ -115,6 +115,12 @@ class SummaryTests(SimpleTestCase):
         self.assertIn("mlai.au: Monthly update, open 4 days, waiting on MLAI (no_draft_24h, 4 alerts).", text)
         self.assertNotIn("Startup", text)
 
+    def test_run_workflow_names_the_product_of_an_old_receipt(self):
+        old = sent("p", product=None, hours_ago=30, reason="codeless_terminal", run_pk=6041)
+        old.pop("product")
+        problems = open_problems([(173, {"p": old})], now=NOW, workflows={6041: "startup_monthly_update"})
+        self.assertEqual(problems[0]["product"], "monthly_update")
+
     def test_nothing_open(self):
         self.assertIn("nothing open", summary_text([], {}, now=NOW))
 

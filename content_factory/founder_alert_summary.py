@@ -38,14 +38,16 @@ PRODUCT_LABELS = {"monthly_update": "Monthly update", "website": "Website", "art
                   "startup": "Startup"}
 
 
-def open_problems(index, *, now) -> list[dict]:
+def open_problems(index, *, now, workflows=None) -> list[dict]:
     """Each open problem from the receipt index, oldest first.
 
     ``index`` is ``[(organization_id, {alert_id: receipt})]``. A problem is a
     sent top-level receipt (no ``thread_ts``) younger than the incident window
     that has not been resolved; its thread is every receipt sent with
-    ``thread_ts`` equal to its message id.
+    ``thread_ts`` equal to its message id. ``workflows`` maps a receipt's
+    ``run_pk`` to its run's workflow, for receipts that carry no product.
     """
+    workflows = workflows or {}
     from .founder_journey_alerts import INCIDENT_WINDOW, _timestamp, incident_product
     problems = []
     for organization_id, receipts in index:
@@ -67,7 +69,7 @@ def open_problems(index, *, now) -> list[dict]:
             problems.append({
                 "organization_id": organization_id,
                 # Alerts sent before problem threads carry no product: derive it.
-                "product": receipt.get("product") or incident_product(receipt),
+                "product": receipt.get("product") or incident_product(receipt, workflows.get(receipt.get("run_pk"), "")),
                 "reason": receipt.get("alert_reason") or "",
                 "started": started,
                 "updates_today": len(latest),
@@ -76,6 +78,16 @@ def open_problems(index, *, now) -> list[dict]:
                 "acknowledged": bool(receipt.get("acknowledged_at")),
             })
     return sorted(problems, key=lambda item: item["started"])
+
+
+def receipt_workflows(index) -> dict:
+    """``run_pk`` -> workflow for receipts sent without a product (one query)."""
+    from workflow_runs.models import ContentFactoryRun
+    run_pks = {receipt.get("run_pk") for _organization_id, receipts in index for receipt in receipts.values()
+               if isinstance(receipt, dict) and not receipt.get("product") and isinstance(receipt.get("run_pk"), int)}
+    if not run_pks:
+        return {}
+    return dict(ContentFactoryRun.objects.filter(pk__in=run_pks).values_list("pk", "workflow"))
 
 
 def group_problems(problems) -> list[dict]:
@@ -148,7 +160,7 @@ def post_daily_summary(now=None) -> dict:
     test_ids = test_organization_ids()
     index = [(organization_id, receipts) for organization_id, receipts in _receipt_index()
              if organization_id not in test_ids]
-    problems = open_problems(index, now=now)
+    problems = open_problems(index, now=now, workflows=receipt_workflows(index))
     domains = dict(Organization.objects.filter(pk__in={item["organization_id"] for item in problems})
                    .values_list("pk", "domain"))
     sent, _message_id = _post(channel, summary_text(problems, domains, now=now), str(uuid5(NAMESPACE_URL, key)))
