@@ -460,7 +460,7 @@ def _bot_wire(row, channel, actor, client, info, name, *, emoji_catalog=None):
                                              body=text, attachments=payload.get("attachments") or [], source_url=url),
                       unfurl_links=True, unfurl_media=True)
         if operation == "edit":
-            kwargs["text"] = voice.edit_text(kwargs["text"], link)
+            kwargs = voice.edit_kwargs(kwargs, row, channel)
     return {"method": member.WRITES[operation], "kwargs": kwargs, "target": target,
             "parent": parent, "reaction": reaction, "text_hash": member.text_hash(kwargs.get("text", ""))}
 

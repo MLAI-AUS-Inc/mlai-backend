@@ -187,3 +187,34 @@ class BuzzCommunityBridgeEventView(APIView):
             result.get("delivery_id"),
         )
         return Response({"ok": True, "status": result.get("status", "accepted")}, status=status.HTTP_200_OK)
+
+
+class SlackBridgeImageView(APIView):
+    """Serve one MLAI Chat image to Slack's image block fetcher.
+
+    The token is signed by the backend when it posts the Slack message and names
+    one image on one signed Chat message in a currently linked public channel;
+    the bridge adapter re-checks all of that before returning the bytes.
+    """
+
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def get(self, request, token):
+        from django.core import signing
+        from django.http import HttpResponse
+
+        from integrations.services.community_bridge import voice
+        from integrations.services.community_bridge.buzz import BuzzBridgeError, BuzzBridgePermanentError
+
+        try:
+            content, mime = voice.read_linked_image(token)
+        except (signing.BadSignature, KeyError, TypeError, BuzzBridgePermanentError):
+            return HttpResponse(status=404)
+        except BuzzBridgeError:
+            return HttpResponse(status=502)
+        response = HttpResponse(content, content_type=mime)
+        response["Cache-Control"] = "public, max-age=86400, immutable"
+        response["X-Content-Type-Options"] = "nosniff"
+        response["Content-Disposition"] = "inline"
+        return response
