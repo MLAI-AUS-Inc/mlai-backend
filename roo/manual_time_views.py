@@ -123,6 +123,12 @@ class SlackManualTimeView(ManualTimeErrors, APIView):
             return Response({"ok": True})
         actor_id = data.get("actor")
         actor = PointsService.get_user_by_slack_id(actor_id) if isinstance(actor_id, str) and actor_id else None
+        if actor is None and operation == "check-admin" and isinstance(actor_id, str) and actor_id:
+            # A member with no MLAI account yet is simply not a Points Admin.
+            raise ManualTimeError("Points Admin access is required.", 403)
+        if actor is None and operation == "request":
+            # Same as the older Slack request flow: the first claim sets up the member's account.
+            actor = slack_member(actor_id)
         if actor is None:
             raise ManualTimeError("Link an active MLAI account to Slack first.", 403)
         if operation == "check-admin":
@@ -139,7 +145,7 @@ class SlackManualTimeView(ManualTimeErrors, APIView):
         if operation == "award":
             require_admin(actor)
             target = data.get("target")
-            recipient = PointsService.get_user_by_slack_id(target) if isinstance(target, str) and target else None
+            recipient = slack_member(target)
             if recipient is None:
                 raise ManualTimeError("Choose an active linked member.", 404)
             return Response(request_dto(submit(actor, recipient, data, direct=True)))
@@ -150,6 +156,19 @@ class SlackManualTimeView(ManualTimeErrors, APIView):
                 raise ManualTimeError("Invalid request number.")
             return Response(request_dto(withdraw(actor, data["request_id"])))
         raise NotFound()
+
+
+def slack_member(slack_id):
+    """The member's MLAI account, set up from their Slack profile on first use."""
+    if not isinstance(slack_id, str) or not slack_id:
+        return None
+    from .views import get_or_create_user_for_slack_id
+
+    try:
+        user = get_or_create_user_for_slack_id(slack_id)
+    except ValueError:
+        return None
+    return user if user.is_active else None
 
 
 @transaction.atomic

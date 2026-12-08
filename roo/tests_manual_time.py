@@ -125,6 +125,29 @@ class ManualTimeIntegrationTests(APITestCase):
         self.assertEqual(PointsRequest.objects.filter(manual_time_key__isnull=False).count(), 1)
         self.assertEqual(PointsAccount.objects.get(user=self.member).balance_microroo, 4_500_000)
 
+    def test_slack_member_without_an_account_can_claim_and_be_awarded(self):
+        from unittest import mock
+
+        def profile(slack_id):
+            return {"email": f"{slack_id.lower()}@example.test", "real_name": "New Comer", "image_url": ""}
+
+        with mock.patch("roo.views.SlackService.get_user_profile", side_effect=profile):
+            probe = self.service("check-admin", actor="UNEWCOMER")
+            self.assertEqual(probe.status_code, 403)
+            self.assertEqual(probe.data["error"], "Points Admin access is required.")
+            self.assertFalse(User.objects.filter(slack_id="UNEWCOMER").exists())
+
+            claimed = self.service("request", actor="UNEWCOMER", **self.payload)
+            self.assertEqual(claimed.status_code, 200, claimed.data)
+            self.assertEqual(User.objects.get(slack_id="UNEWCOMER").email, "unewcomer@example.test")
+
+            awarded = self.service(
+                "award", actor="UADMIN", target="UAWARDEE",
+                **{**self.payload, "submission_key": str(uuid4()), "volunteer_minutes": 30},
+            )
+        self.assertEqual(awarded.status_code, 200, awarded.data)
+        self.assertTrue(User.objects.filter(slack_id="UAWARDEE").exists())
+
     def test_tagged_request_keeps_event_and_can_be_withdrawn_by_its_owner(self):
         payload = {**self.payload, "action_ids": ["event.crew"], "volunteer_minutes": 90,
                    "event": "Codex Dev Day", "source": "mention", "note": ""}
