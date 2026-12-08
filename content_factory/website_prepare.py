@@ -177,6 +177,18 @@ def _queue_superseded_setup_cleanup(op, child):
     return followup
 
 
+def _end_recovery_claims(op):
+    """Close staff recovery claims on a preparation the founder stopped."""
+    from .staff_setup_recovery import CLAIM as STAFF_CLAIM
+    from .staff_verified_setup_recovery import CLAIM as VERIFIED_CLAIM
+    ended_at = timezone.now().isoformat()
+    for key in (STAFF_CLAIM, VERIFIED_CLAIM):
+        claim = op.receipt.get(key)
+        if isinstance(claim, dict):
+            op.receipt[key] = {**claim, "state": "ended_by_owner_stop", "previous_state": claim.get("state"),
+                "ended_at": ended_at}
+
+
 def _cancel_prepare_child(op, config):
     """Fence a stalled child through the ordinary durable cancellation control.
 
@@ -253,7 +265,12 @@ def start_prepare(config, *, expected=None, company_id=None, user=None, retry=Fa
         from .staff_setup_recovery import retains_child
         from .staff_verified_setup_recovery import holds
         if not created and (retains_child(op) or holds(op)):
-            return op
+            if not (retry and op.state == "cancelled"):
+                return op
+            # The founder stopped this preparation, which ends any staff
+            # recovery of its child. Without this, Prepare returned the stopped
+            # receipt unchanged forever (MLAI, 8 Dec 2026).
+            _end_recovery_claims(op)
         if not created and retry:
             from .website_prepare_setup_cap import handle_held_restart
             if handle_held_restart(op):
