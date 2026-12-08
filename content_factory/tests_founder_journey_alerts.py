@@ -671,3 +671,21 @@ class HostedQualityOwnerQueueTests(FounderJourneyFixture):
                 transaction.set_rollback(True)
         self.assertEqual(callbacks, [])
         self.assertEqual(self.org_receipts(), self.old_receipts)
+
+
+@override_settings(ARTICLES_FOUNDER_JOURNEY_ALERTS_ENABLED=True, MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=True,
+                   MY_STARTUP_FOUNDER_JOURNEY_API_ENABLED=True)
+class SummaryFounderStepTests(TestCase):
+    """The 9 am summary reads the founder's own next step from the real journey."""
+
+    def test_a_new_startup_without_a_website_is_the_founders_turn(self):
+        from .founder_alert_summary import founder_step
+        from .founder_journey_testing import make_new_journey_org
+        from .self_heal_testing import ALL_FLAGS_ON
+        with override_settings(**ALL_FLAGS_ON):
+            built = make_new_journey_org()
+            self.assertTrue(founder_step(built.organization.pk), "a fresh startup has a founder step")
+
+    def test_unknown_organization_has_no_step(self):
+        from .founder_alert_summary import founder_step
+        self.assertIsNone(founder_step(987654321))
