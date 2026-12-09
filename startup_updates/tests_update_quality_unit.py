@@ -7,6 +7,7 @@ from unittest.mock import patch
 from django.test import SimpleTestCase, override_settings
 from rest_framework.test import APIRequestFactory, force_authenticate
 
+from community_chat.startups import quality as stored
 from community_chat.startups import views
 from startup_updates import update_quality as quality
 from startup_updates import update_quality_model as judge_model
@@ -186,8 +187,13 @@ class GradeViewTests(SimpleTestCase):
             current_revision=Obj(pk=3, content_hash="abc", structured_memo={}, snapshot=Obj(payload={})))
         with patch.object(views, "get_object_or_404", return_value=draft) as lookup, \
                 patch.object(views, "update_payload", return_value=dict(STRONG)) as payload, \
-                patch.object(judge_model, "judge", side_effect=judged) as judge:
+                patch.object(judge_model, "judge", side_effect=judged) as judge, \
+                patch.object(stored, "stored_judgement", return_value=None), \
+                patch.object(stored, "save") as save, \
+                patch.object(stored, "community_standing", return_value={"strongerThanInTen": 7}) as standing:
             response = view.post(Obj(data={}), update_id=12)
+        self.saved = save.call_args
+        self.assertEqual(standing.call_args.args, (response.data["score"],))
         self.assertEqual(lookup.call_args.kwargs, {"pk": 12, "organization": view.company.organization})
         self.assertEqual(payload.call_args.kwargs, {"community": True})
         return response.data, judge
@@ -201,6 +207,10 @@ class GradeViewTests(SimpleTestCase):
         self.assertEqual(data["grade"], quality.score_update(STRONG, marks=LOW)["grade"])
         self.assertEqual(data["suggestions"][0]["text"], "Add a customer number.")
         self.assertEqual(judge.call_args.kwargs, {"timeout": views.GRADE_MODEL_TIMEOUT})
+        self.assertEqual(data["standing"], {"strongerThanInTen": 7})
+        revision, saved_report, saved_judgement = self.saved.args
+        self.assertEqual((revision.pk, saved_report["grade"], saved_judgement["marks"]), (3, data["grade"], LOW))
+        self.assertEqual(self.saved.kwargs, {"failed": False})
         again, judge = self.grade(AssertionError("the stored judgement must be reused"))
         self.assertEqual(again, data)
         judge.assert_not_called()
@@ -210,6 +220,7 @@ class GradeViewTests(SimpleTestCase):
         cache.clear()
         data, _judge = self.grade(TimeoutError)
         self.assertEqual((data["grade"], data["judgedBy"]), ("S", "rubric"))
+        self.assertEqual(self.saved.kwargs, {"failed": True})
 
 
 def report(score, eligible=True):
@@ -249,14 +260,17 @@ class FeaturedViewTests(SimpleTestCase):
         return view.as_view(throttle_classes=())(request, **kwargs)
 
     def test_reads_only_shared_recent_updates_and_returns_startups_without_scores(self):
-        rows = [Obj(organization_id=1, month=DEC, name="strong"), Obj(organization_id=2, month=DEC, name="thin"),
-            Obj(organization_id=1, month=NOV, name="older")]
+        rows = [Obj(organization_id=1, month=DEC, name="strong", published_revision_id=31),
+            Obj(organization_id=2, month=DEC, name="thin", published_revision_id=32),
+            Obj(organization_id=1, month=NOV, name="older", published_revision_id=33)]
         startup = {"id": 1, "name": "HealthLoop", "avatarUrl": ""}
         payloads = {"strong": {**STRONG, "id": 1, "startup": startup}, "thin": {**THIN, "id": 2},
             "older": {**STRONG, "id": 3, "asks": ""}}
         with patch.object(views, "approved_updates") as lookup, patch.object(views, "community_feed_order") as order, \
                 patch.object(views, "update_payload", side_effect=lambda row, **kwargs: payloads[row.name]) as payload, \
-                patch.object(quality, "score_draft", side_effect=lambda row, value: quality.score_update(value)), \
+                patch.object(quality, "score_draft", side_effect=lambda row, value, marks: quality.score_update(
+                    value, marks=marks)) as score, \
+                patch.object(stored, "stored_marks", return_value={31: TOP}) as marks, \
                 patch.object(views.timezone, "localdate", return_value=date(2026, 12, 9)):
             order.return_value.__getitem__.return_value = rows
             shared = lookup.return_value
@@ -264,6 +278,8 @@ class FeaturedViewTests(SimpleTestCase):
             response = self.call(views.FeaturedView)
         self.assertEqual(response.status_code, 200)
         lookup.assert_called_once_with("community", "public")
+        marks.assert_called_once_with([31, 32, 33])
+        self.assertEqual([call.kwargs["marks"] for call in score.call_args_list], [TOP, None, None])
         shared.filter.assert_any_call(month__gte=date(2026, 9, 1))
         shared.filter.assert_any_call(organization_id__in=[1])
         [card] = response.data["startups"]
@@ -293,3 +309,77 @@ class FeaturedViewTests(SimpleTestCase):
             {"id": 4, "name": "Acme", "updateCount": 2, "overview": "We help."})
         self.assertEqual(shared.call_args_list[0].args[1], {4})
         self.assertEqual(missing.status_code, 404)
+
+
+@override_settings(PULSE_QUALITY_MODEL_ENABLED=True, OPENAI_API_KEY="k", PULSE_QUALITY_MODEL="gpt-6.2-sol",
+    CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "pulse-store-tests"}})
+class StoredScoreTests(SimpleTestCase):
+    NOW = __import__("datetime").datetime(2026, 12, 9, 12, tzinfo=__import__("datetime").timezone.utc)
+
+    def saved(self, existing, judgement, failed):
+        report = quality.score_update(STRONG, marks=(judgement or {}).get("marks"))
+        with patch.object(stored.MonthlyUpdateQuality, "objects") as objects:
+            objects.filter.return_value.first.return_value = existing
+            stored.save(Obj(pk=3), report, judgement, failed=failed, now=self.NOW)
+        return objects.update_or_create.call_args.kwargs["defaults"]
+
+    def test_a_judgement_is_stored_with_its_model_and_prompt(self):
+        values = self.saved(None, {"marks": TOP, "tip": "Name the segment."}, False)
+        self.assertEqual((values["model"], values["prompt_version"], values["marks"], values["tip"]),
+            ("gpt-6.2-sol", judge_model.PROMPT_VERSION, TOP, "Name the segment."))
+        self.assertEqual((values["attempts"], values["next_attempt_at"]), (1, None))
+        self.assertIsNotNone(values["model_score"])
+
+    def test_failed_calls_wait_longer_each_time_then_stop(self):
+        first = self.saved(None, None, True)
+        self.assertEqual((first["attempts"], first["next_attempt_at"]), (1, self.NOW + stored.timedelta(minutes=10)))
+        second = self.saved(Obj(attempts=1, model_score=None), None, True)
+        self.assertEqual(second["next_attempt_at"], self.NOW + stored.timedelta(minutes=60))
+        last = self.saved(Obj(attempts=2, model_score=None), None, True)
+        self.assertEqual((last["attempts"], last["next_attempt_at"]), (3, None))
+        self.assertIsNone(last["model_score"])
+
+    def test_a_judgement_from_an_older_prompt_counts_attempts_afresh(self):
+        values = self.saved(Obj(attempts=3, model_score=80, model="gpt-old", prompt_version=0), None, True)
+        self.assertEqual(values["attempts"], 1)
+
+    def test_rubric_only_scores_do_not_use_up_attempts(self):
+        with override_settings(PULSE_QUALITY_MODEL_ENABLED=False):
+            values = self.saved(Obj(attempts=1, model_score=None), None, False)
+        self.assertEqual((values["attempts"], values["model"], values["model_score"]), (1, "", None))
+
+    def test_standing_compares_only_with_enough_shared_scores(self):
+        with patch.object(stored, "approved_updates") as lookup:
+            chain = lookup.return_value.filter.return_value.values_list
+            chain.return_value = [10, 20, 30, 40, 50, 60, 70, 80, 90]
+            self.assertIsNone(stored.community_standing(75, today=date(2026, 12, 9)))
+            chain.return_value = [10, 20, 30, 40, 50, 60, 70, 80, 90, 95]
+            self.assertEqual(stored.community_standing(75, today=date(2026, 12, 9)), {"strongerThanInTen": 7})
+            self.assertEqual(stored.community_standing(99, today=date(2026, 12, 9)), {"strongerThanInTen": 10})
+        lookup.assert_called_with("community", "public")
+        self.assertEqual(lookup.return_value.filter.call_args.kwargs,
+            {"month__gte": date(2026, 9, 1), "published_revision__quality__isnull": False})
+
+    def test_the_sweep_judges_shared_updates_and_one_bad_row_does_not_stop_it(self):
+        from django.core.cache import cache
+        cache.clear()
+        good = Obj(pk=1, run_id=None, published_revision=Obj(pk=31, content_hash="a", structured_memo={},
+            snapshot=Obj(payload={})))
+        broken = Obj(pk=2, run_id=None, published_revision=Obj(pk=32, content_hash="b", structured_memo={},
+            snapshot=Obj(payload={})))
+        judged = {"marks": TOP, "tip": "", "reason": "", "model": "gpt-6.2-sol", "promptVersion": 1}
+        with patch.object(stored, "approved_updates") as lookup, \
+                patch.object(stored, "update_payload", side_effect=[dict(STRONG), ValueError("bad row")]) as payload, \
+                patch.object(stored, "stored_judgement", return_value=None), \
+                patch.object(judge_model, "judge", return_value=judged) as judge, \
+                patch.object(stored, "save") as save:
+            lookup.return_value.filter.return_value.filter.return_value.order_by.return_value.__getitem__\
+                .return_value = [good, broken]
+            result = stored.sweep(now=self.NOW)
+        self.assertEqual(result, {"status": "completed", "scored": 1, "judged": 1, "failed": 1})
+        lookup.assert_called_once_with("community", "public")
+        self.assertEqual(payload.call_args_list[0].kwargs, {"published": True, "community": True})
+        self.assertEqual(judge.call_args.kwargs, {"timeout": stored.SWEEP_MODEL_TIMEOUT})
+        self.assertEqual(save.call_args.args[0].pk, 31)
+        self.assertEqual(lookup.return_value.filter.return_value.filter.return_value.order_by.return_value
+            .__getitem__.call_args.args[0], slice(None, stored.SWEEP_JUDGED))

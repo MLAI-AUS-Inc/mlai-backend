@@ -185,7 +185,6 @@ class UpdateView(ChatStartupAccess, APIView):
 
 # A draft's marks are kept this long, keyed by its exact content, so reopening
 # Review or pressing refresh never pays for the same judgement twice.
-GRADE_CACHE_SECONDS = 7 * 24 * 60 * 60
 GRADE_MODEL_TIMEOUT = 8
 
 
@@ -198,25 +197,20 @@ class GradeView(ChatStartupAccess, APIView):
     """
 
     def post(self, request, update_id):
-        from django.core.cache import cache
-        from startup_updates import update_quality, update_quality_model
+        from startup_updates import update_quality
+        from . import quality as stored
         draft = get_object_or_404(MonthlyUpdateDraft.objects.select_related(
             "organization", "current_revision__snapshot", "published_revision__snapshot"
         ), pk=update_id, organization=self.company.organization)
         preview = update_payload(draft, community=True)
         revision = draft.current_revision
-        judgement = None
-        if revision is not None and update_quality_model.enabled():
-            key = (f"pulse-grade:{update_quality_model.PROMPT_VERSION}:"
-                f"{update_quality_model.model_name()}:{revision.content_hash}")
-            judgement = cache.get(key)
-            if judgement is None:
-                judgement = update_quality_model.judge_or_none(preview, timeout=GRADE_MODEL_TIMEOUT)
-                if judgement is not None:
-                    cache.set(key, judgement, GRADE_CACHE_SECONDS)
+        judgement, failed = stored.judgement_for(revision, preview, timeout=GRADE_MODEL_TIMEOUT)
         report = update_quality.score_draft(draft, preview, published=False, marks=(judgement or {}).get("marks"))
+        if revision is not None:
+            stored.save(revision, report, judgement, failed=failed)
         return Response({"updateId": draft.pk, "revisionId": getattr(revision, "pk", None),
-            **update_quality.founder_feedback(report, tip=(judgement or {}).get("tip", ""))})
+            **update_quality.founder_feedback(report, tip=(judgement or {}).get("tip", ""),
+                standing=stored.community_standing(report["score"]))})
 
 
 class PublishView(ChatStartupAccess, founder.VibeRaisingMonthlyUpdatePublishView):
@@ -273,13 +267,17 @@ class FeaturedView(ChatStartupAccess, APIView):
     def get(self, request):
         from django.db.models import Count
         from startup_updates import update_quality
+        from . import quality as stored_quality
         shared = approved_updates("community", "public")
         rows = community_feed_order(shared.filter(
             month__gte=update_quality.featured_since(timezone.localdate())))[:FEATURED_CANDIDATES]
+        rows = list(rows)
+        marks = stored_quality.stored_marks([row.published_revision_id for row in rows])
         scored = []
         for row in rows:
             value = update_payload(row, published=True, community=True)
-            scored.append((row.organization_id, row.month, update_quality.score_draft(row, value), value))
+            report = update_quality.score_draft(row, value, marks=marks.get(row.published_revision_id))
+            scored.append((row.organization_id, row.month, report, value))
         picked = update_quality.pick_featured(scored)
         counts = dict(shared.filter(organization_id__in=[organization_id for organization_id, _value in picked])
             .values_list("organization_id").annotate(total=Count("pk"))) if picked else {}
