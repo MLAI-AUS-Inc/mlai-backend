@@ -115,7 +115,10 @@ class CampaignWaveTests(CrmApiMixin, TestCase):
         self.contacts(4)
         blast = self.blast()
         before = (BlastDelivery.objects.count(), CrmAuditEvent.objects.count(), Contact.objects.count(), Blast.objects.get(pk=blast.pk).plan)
-        response = self.client.post(PREFIX + f'blasts/{blast.pk}/plan/', {}, format='json')
+        # The view reads the real clock; pin it to the fixture clock so the seeded
+        # domain checks stay inside CRM_DOMAIN_CACHE_DAYS (no live DNS lookups).
+        with patch('django.utils.timezone.now', return_value=self.now):
+            response = self.client.post(PREFIX + f'blasts/{blast.pk}/plan/', {}, format='json')
         self.assertEqual(response.status_code, 200, response.content)
         self.assertEqual(response.json()['people'], 4)
         self.assertIn('no-store', response['Cache-Control'])
