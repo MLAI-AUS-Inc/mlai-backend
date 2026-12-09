@@ -9244,22 +9244,6 @@ def _serialize_slack_user(user: dict[str, Any]) -> dict[str, str]:
     }
 
 
-def _slack_user_matches(user: dict[str, Any], query_text: str) -> bool:
-    if not query_text:
-        return True
-    raw_profile = user.get("profile") if isinstance(user.get("profile"), dict) else {}
-    haystack = " ".join(
-        str(value or "")
-        for value in (
-            raw_profile.get("display_name"),
-            raw_profile.get("real_name"),
-            user.get("real_name"),
-            user.get("name"),
-        )
-    ).casefold()
-    return query_text in haystack
-
-
 def _encode_directory_cursor(slack_cursor: str, offset: int) -> str:
     payload = json.dumps(
         {"cursor": str(slack_cursor or ""), "offset": int(offset)},

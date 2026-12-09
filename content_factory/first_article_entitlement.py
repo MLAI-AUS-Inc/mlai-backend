@@ -903,6 +903,3 @@ def note_entitled_child_run(run) -> None:
         transaction.on_commit(lambda: _check_spike(organization, run=run), robust=True)
 
 
-def request_namespace(request, *, organization_id=None, run_id=""):
-    """A run-shaped view of a saved request, for refund paths that hold no run."""
-    return SimpleNamespace(run_request=_mapping(request), organization_id=organization_id, run_id=run_id)

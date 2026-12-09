@@ -832,12 +832,6 @@ def _whatsapp_review_variables(run: AutomationRun, data: dict[str, Any]) -> dict
     }
 
 
-def _error_text(run: AutomationRun, data: dict[str, Any]) -> str:
-    domain = data.get("domain") or run.automation.organization.domain
-    error = data.get("error") or data.get("error_message") or "Unknown error"
-    return f"Research or article generation failed for {domain}: {error}"
-
-
 def _send_slack(channel: NotificationChannel, *, text: str, blocks: Optional[list] = None) -> tuple[bool, str, dict]:
     route_id = str(channel.route_id or "").strip()
     if not route_id:

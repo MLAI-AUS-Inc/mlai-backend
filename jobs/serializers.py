@@ -14,13 +14,6 @@ class DailyRunRequestSerializer(serializers.Serializer):
     per_keyword_limit = serializers.IntegerField(required=False, allow_null=True)
 
 
-class DailyRunResponseSerializer(serializers.Serializer):
-    run_id = serializers.CharField()
-    status = serializers.CharField()
-    status_url = serializers.CharField()
-    full_list_url = serializers.CharField()
-
-
 class JobListingSerializer(serializers.ModelSerializer):
     class Meta:
         model = JobListing
@@ -58,9 +51,3 @@ class JobListingSerializer(serializers.ModelSerializer):
         ]
 
 
-class JobRunSerializer(serializers.ModelSerializer):
-    top_jobs = JobListingSerializer(many=True, read_only=True)
-
-    class Meta:
-        model = JobRun
-        fields = "__all__"
