@@ -322,49 +322,6 @@ class VibeMarketingSearchConsoleVerifyView(APIView):
         return Response(analytics_status_payload(context.organization), status=status.HTTP_200_OK)
 
 
-class VibeMarketingAnalyticsSyncView(APIView):
-    def post(self, request):
-        context, error = _context(request)
-        if error:
-            return error
-        requested_source = str(request.data.get("source") or "all").strip().lower()
-        if requested_source not in {"all", AnalyticsSyncSource.UMAMI, AnalyticsSyncSource.SEARCH_CONSOLE}:
-            return Response({"detail": "source must be all, umami, or search_console."}, status=status.HTTP_400_BAD_REQUEST)
-        try:
-            days = int(request.data.get("days")) if request.data.get("days") is not None else None
-        except (TypeError, ValueError):
-            return Response({"detail": "days must be an integer."}, status=status.HTTP_400_BAD_REQUEST)
-        force = bool(request.data.get("force"))
-        sources = (
-            [AnalyticsSyncSource.UMAMI, AnalyticsSyncSource.SEARCH_CONSOLE]
-            if requested_source == "all"
-            else [requested_source]
-        )
-        results = []
-        failures = []
-        for source in sources:
-            try:
-                results.append(
-                    sync_organization_analytics(
-                        context.organization,
-                        source=source,
-                        days=days,
-                        force=force,
-                    )
-                )
-            except (AnalyticsSite.DoesNotExist, SearchConsoleProperty.DoesNotExist) as exc:
-                failures.append({"source": source, "error": "Source is not configured."})
-            except Exception as exc:
-                failures.append({"source": source, "error": str(exc)})
-        return Response(
-            {
-                "status": analytics_status_payload(context.organization),
-                "sync": {"state": "partial" if failures else "succeeded", "results": results, "failures": failures},
-            },
-            status=status.HTTP_207_MULTI_STATUS if failures and results else status.HTTP_502_BAD_GATEWAY if failures else status.HTTP_200_OK,
-        )
-
-
 def _report_summary_payload(report: ArticlePerformanceReport) -> dict:
     payload = report.payload if isinstance(report.payload, dict) else {}
     return {

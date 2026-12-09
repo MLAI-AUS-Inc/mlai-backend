@@ -24,5 +24,3 @@ def actor_allowed(user):
     return studio_enabled() and getattr(user, "is_authenticated", False) and sales_staff().filter(pk=user.pk).exists()
 
 
-def can_view_studio(request):
-    return is_mlai_admin_request(request) and actor_allowed(request.user)

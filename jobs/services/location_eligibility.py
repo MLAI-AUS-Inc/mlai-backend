@@ -175,14 +175,6 @@ def should_skip_location_restricted_job(job: dict[str, Any]) -> bool:
     return should_skip_disqualified_job(job)
 
 
-def apply_himalayas_location_eligibility(job: dict[str, Any]) -> dict[str, Any]:
-    return apply_location_eligibility(job)
-
-
-def should_skip_himalayas_job(job: dict[str, Any]) -> bool:
-    return should_skip_location_restricted_job(job)
-
-
 def scan_disqualifying_signals(job: dict[str, Any]) -> list[DisqualificationSignal]:
     text = searchable_text(job)
     signals: list[DisqualificationSignal] = []

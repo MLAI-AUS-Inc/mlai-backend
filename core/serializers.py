@@ -30,27 +30,6 @@ class RevocableTokenRefreshSerializer(TokenRefreshSerializer):
         ensure_token_auth_version(refresh)
         return super().validate(attrs)
 
-class RegisterSerializer(serializers.ModelSerializer):
-    class Meta:
-        model = User
-        fields = ['email', 'first_name', 'last_name']
-        extra_kwargs = {
-            'email': {'required': True},
-            'first_name': {'required': False},
-            'last_name': {'required': False},
-        } 
-
-    def create(self, validated_data):
-        email = validated_data['email']
-        first_name = validated_data.get('first_name', '')
-        last_name = validated_data.get('last_name', '')
-        user, created = User.objects.get_or_create_for_email(email)
-        if created:
-            user.first_name = first_name
-            user.last_name = last_name
-            user.is_active = False
-            user.save()
-        return user
 
 from .models import Hackathon
 

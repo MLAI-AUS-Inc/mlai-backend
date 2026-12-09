@@ -314,37 +314,6 @@ def sync_blocked_job_state(
         )
 
 
-def _raise_article_system_action_required(
-    resolved_domain: str,
-    article_system: dict,
-    *,
-    resolution_source: str,
-) -> None:
-    state = article_system.get('state', 'missing')
-    detected_location = article_system.get('directory_path') or article_system.get('directory_name') or 'the detected article directory'
-    if state == 'ambiguous':
-        raise ArticleSystemActionRequiredError(
-            domain=resolved_domain,
-            article_system=article_system,
-            recommended_action='confirm_article_system',
-            hint='Confirm the detected article system, rescan the repo, or scaffold a Roo-managed structure.',
-            message=(
-                f"I found what looks like an article system at {detected_location}, "
-                f"but the detection confidence is low. Confirm it before writing."
-            ),
-            resolution_source=resolution_source,
-        )
-
-    raise ArticleSystemActionRequiredError(
-        domain=resolved_domain,
-        article_system=article_system,
-        recommended_action='scaffold',
-        hint='Scaffold an article system first, or rescan if the repo already contains one.',
-        message='This repository needs an article system before Roo can write a concrete article into it.',
-        resolution_source=resolution_source,
-    )
-
-
 def _build_auth_required_payload(
     payload: Optional[dict],
     *,
@@ -640,48 +609,6 @@ def _content_factory_authorization_payload(
         billing_status=billing_status,
         ledger_id=getattr(ledger, "id", None),
     )
-
-
-def _require_content_factory_ai_agent_points(
-    *,
-    slack_user_id: str,
-    article_request: dict,
-    resolved_domain: str,
-    action: str,
-    billing_user=None,
-):
-    requested_by_slack_user_id = _resolve_requested_by_slack_user_id(
-        slack_user_id,
-        article_request,
-    )
-    if billing_user is not None:
-        _validate_authenticated_content_factory_actor(
-            user=billing_user,
-            actor_id=requested_by_slack_user_id,
-        )
-    required_points = get_content_factory_ai_agent_required_points(resolved_domain)
-    if required_points <= 0:
-        return None, None
-
-    if billing_user is None:
-        user = _ensure_content_factory_user(slack_user_id, article_request)
-    else:
-        from roo.services import PointsService
-
-        PointsService.get_or_create_account(billing_user)
-        user = billing_user
-    current_balance = _content_factory_balance_for_user(user)
-    if current_balance < required_points:
-        raise InsufficientRooPointsError(
-            build_roo_points_payload(
-                domain=resolved_domain,
-                action=action,
-                current_balance=current_balance,
-                required_points=required_points,
-                cost_points=0,
-            )
-        )
-    return user, current_balance
 
 
 def _article_billing_user(requester, domain):

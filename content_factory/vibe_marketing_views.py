@@ -1422,7 +1422,6 @@ def _reuse_roo_points_authorization_for_article_job(*, run, payload: dict, domai
     return None
 
 
-
 def _assign_config_actor(config, user) -> list[str]:
     actor_id = founder_actor_id_for_user(user)
     actor_aliases = actor_ids_for_user(user)
@@ -1900,7 +1899,6 @@ def _latest_runs_for_org(organization, limit=24, *, config=None, prefetch_feedba
     if prefetch_feedback:
         prefetch_related_objects(selected_runs, Prefetch("component_comments", to_attr="_bootstrap_component_comments"))
     return selected_runs
-
 
 
 def _recent_discovery_topic_runs_for_org(organization, limit=RECENT_DISCOVERY_TOPIC_RUN_LIMIT, *, config=None):
@@ -3700,12 +3698,6 @@ def _has_completed_article_flow(organization, latest_runs=None, config=None):
     return _article_generation_history_exists(organization, latest_runs)
 
 
-def _start_page_mode(organization, latest_runs=None):
-    if not organization or not normalize_company_domain(getattr(organization, "domain", "")):
-        return "first_article_setup"
-    return "topic_picker" if _has_completed_article_flow(organization, latest_runs) else "first_article_setup"
-
-
 def _topic_is_already_written(organization, *, keyword: str, title: str = ""):
     memory = _written_topic_memory(organization)
     keyword_key = _normalize_keyword_memory(keyword)
@@ -5316,8 +5308,6 @@ def _portable_preview_revision_stale(run, stored) -> bool:
     return bool(known and shown and known != shown and stored.get("autoStartRevision") != known)
 
 
-
-
 def _backend_live_preview_stand_in(payload) -> bool:
     """A payload this backend made up because Content Factory gave no preview answer.
 
@@ -5597,11 +5587,9 @@ def _github_app_token_payload_for_domain(*, domain: str, github_repo: str, permi
     return mint_website_token(payload, permission_mode=permission_mode, action="setup" if permission_mode == "write" else "read")
 
 
-
 def _github_token_for_repo_operation(*, domain: str, github_repo: str, permission_mode: str = "write") -> tuple[str, str]:
     payload = _github_app_token_payload_for_domain(domain=domain, github_repo=github_repo, permission_mode=permission_mode)
     return payload["github_token"], "github_app_installation"
-
 
 
 def _portable_article_preview_run(run):
@@ -5634,7 +5622,6 @@ def _live_preview_github_token_payload(run, *, follow_moved_preview=False):
     follow = {"follow_moved_preview": True} if follow_moved_preview else {}
     with authority_guard(scoped_run_contract(run), action="preview", **follow):
         return scoped_run_contract(run)
-
 
 
 def _ensure_article_live_preview(run):
@@ -6589,7 +6576,6 @@ def _link_built_scaffold_publish_target(config) -> bool:
     return True
 
 
-
 def _mark_pending_article_system_setup_merged(config, *, run=None, result=None, pr_url="", pr_number=None):
     if not config:
         return
@@ -7063,66 +7049,6 @@ def _mark_setup_merge_blocked(*, run, config, reason="", status_value="manual_me
     article_system["pending_article_system_setup"] = pending
     config.article_system = sanitize_json_for_postgres(article_system)
     config.save(update_fields=["article_system", "updated_at"])
-    return run
-
-
-def _apply_setup_auto_merge_pending(*, run, config, reason=""):
-    """Mark a setup run as 'publishing' while GitHub native auto-merge waits for required
-    checks/reviews. Non-terminal and not blocked, so the single Publish card keeps polling
-    and _refresh_pending_article_system_setup_pr_status finalizes once GitHub merges."""
-    status_value = "publishing"
-    reason = str(reason or "Publishing to production. GitHub will merge automatically once required checks pass.").strip()
-    from copy import deepcopy
-    from .run_provider_facts import save_provider_result
-    baseline = copy.deepcopy(run.result or {})
-    result = dict(run.result or {})
-    setup = dict(result.get("article_system_setup") or {})
-    for target in (result, setup):
-        target["status"] = status_value
-        target["setup_status"] = status_value
-        target["setupStatus"] = status_value
-        target["merge_status"] = status_value
-        target["mergeStatus"] = status_value
-        target["checks_status"] = "pending"
-        target["checksStatus"] = "pending"
-        target["merge_blocked_reason"] = reason
-        target["mergeBlockedReason"] = reason
-        target["current_step"] = status_value
-        target["currentStep"] = status_value
-        target["native_auto_merge_enabled"] = True
-    setup.setdefault("setup_run_id", run.run_id)
-    setup.setdefault("setupRunId", run.run_id)
-    result["article_system_setup"] = setup
-    run.result = sanitize_json_for_postgres(result)
-    run.current_step = status_value
-    save_provider_result(run, run.result, baseline=baseline, legacy_fields=["current_step", "result", "updated_at"])
-    if config is not None:
-        article_system = dict(config.article_system or {})
-        pending = dict(article_system.get("pending_article_system_setup") or {})
-        pending.update(
-            {
-                "status": status_value,
-                "setupStatus": status_value,
-                "setup_status": status_value,
-                "mergeStatus": status_value,
-                "merge_status": status_value,
-                "checksStatus": "pending",
-                "checks_status": "pending",
-                "mergeBlockedReason": reason,
-                "merge_blocked_reason": reason,
-                "currentStep": status_value,
-                "current_step": status_value,
-                "nativeAutoMergeEnabled": True,
-                "native_auto_merge_enabled": True,
-                "setupRunId": run.run_id,
-                "setup_run_id": run.run_id,
-                "updatedAt": timezone.now().isoformat(),
-            }
-        )
-        pending["updated_at"] = pending["updatedAt"]
-        article_system["pending_article_system_setup"] = pending
-        config.article_system = sanitize_json_for_postgres(article_system)
-        config.save(update_fields=["article_system", "updated_at"])
     return run
 
 
@@ -8802,10 +8728,6 @@ def _baseline_summary_payload(score, source_status):
     if score is not None and missing:
         text = f"{text} {len(missing)} data source(s) still need connection or configuration."
     return {"text": text}
-
-
-def _baseline_score_coverage(snapshot):
-    return _calculate_baseline_overall(snapshot.metrics or {})["coverage"]
 
 
 def _serialize_baseline_history_point(snapshot):
@@ -10992,25 +10914,6 @@ def _verification_scan_for_setup(latest_runs, *, rescan_run_id: str = ""):
         ),
         None,
     )
-
-
-def _article_system_has_publish_path(config, article_system: dict) -> bool:
-    # A bundle_only fallback target is what the scan emits when it detects an
-    # article-shaped directory but explicitly could NOT confirm a safe publish
-    # route ("manual publish commands still need to be configured") — counting
-    # it here made a detection-only state read as "Publishing surface live" and
-    # hid the wizard's Build button after every reset+rescan. Real routes
-    # (direct file-drop, hook publish, publish-ready registry) still count.
-    targets = [
-        target
-        for target in (getattr(config, "publish_targets", None) or [])
-        if isinstance(target, dict)
-    ]
-    if any(not is_bundle_only_fallback_target(target) for target in targets):
-        return True
-    if not isinstance(article_system, dict):
-        return False
-    return bool(article_system.get("publish_mutation_target") or article_system.get("registry"))
 
 
 def _article_system_is_published(config, article_system: dict) -> bool:
@@ -18177,7 +18080,6 @@ class VibeMarketingGitHubConnectView(APIView):
             "auth_url": auth_url, "websiteConnection": website_summary(config, company_id=context.company.pk)})
 
 
-
 def _repository_suggestion(context, user, repos, *, probe=True):
     """Rank the founder's repositories for the picker (plan E8); never raises, never binds.
 
@@ -18742,7 +18644,6 @@ class VibeMarketingArticleSetupResetView(APIView):
         return WebsiteConnectionActionView().post(request, "reset")
 
 
-
 def _scaffold_connection_state(config) -> dict:
     """Compact connection summary the wizard reads to render link/accept + danger-zone state."""
     targets = config.publish_targets if isinstance(config.publish_targets, list) else []
@@ -18789,14 +18690,12 @@ class VibeMarketingArticleSetupAcceptView(APIView):
             "articleSetupState": _article_setup_state(context=context, latest_runs=_latest_runs_for_org(context.organization, limit=12))})
 
 
-
 class VibeMarketingArticleSetupDisconnectView(APIView):
     """Disconnect the current website, fence active work and revoke its authority."""
 
     def post(self, request):
         from .website_views import WebsiteConnectionActionView
         return WebsiteConnectionActionView().post(request, "disconnect")
-
 
 
 def start_article_research(*, user, context, data, request_hash=None):

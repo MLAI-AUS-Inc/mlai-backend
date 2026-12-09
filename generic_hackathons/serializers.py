@@ -9,14 +9,6 @@ from .models import (
 )
 
 
-class GenericHackathonMemberSerializer(serializers.Serializer):
-    id = serializers.IntegerField()
-    email = serializers.EmailField(allow_null=True)
-    full_name = serializers.CharField()
-    avatar_url = serializers.URLField(allow_null=True, required=False)
-    role = serializers.CharField(default=DEFAULT_USER_ROLE)
-
-
 class GenericHackathonTeamSerializer(serializers.ModelSerializer):
     code = serializers.SerializerMethodField()
     member_count = serializers.SerializerMethodField()

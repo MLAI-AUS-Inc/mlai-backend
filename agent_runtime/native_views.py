@@ -199,7 +199,7 @@ class NativeConversationView(NativeOwnerView):
         if "text" in data:
             result = transport.send_text(binding, data["text"], data["transaction_id"])
         else:
-            result = transport.vote(binding, data["event_id"], data["choice"])
+            result = transport.vote(binding, data["event_id"], data["choice"], binding_revision=data.get("binding_revision"))
         return Response(result, status=202)
 
 

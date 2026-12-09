@@ -131,13 +131,6 @@ def resolve_actor_authorization(
     )
 
 
-def actor_has_capability(actor, capability: str, *, at=None) -> bool:
-    try:
-        return resolve_actor_authorization(actor, at=at).has_capability(capability)
-    except OrganizationAuthorizationError:
-        return False
-
-
 def actor_may_view_memory_class(actor, memory_class: str, *, at=None) -> bool:
     if memory_class not in MEMORY_CLASS_CAPABILITIES:
         return False
