@@ -24,12 +24,41 @@ def presentation(content):
     return {}
 
 
+def _original_picker_relation(event):
+    """Match only the local reply metadata emitted by BridgeV2 for original messages."""
+    content = event["content"]
+    if "m.relates_to" not in content:
+        return True
+    relation = content["m.relates_to"]
+    if not isinstance(relation, dict):
+        return False
+    reply = relation.get("m.in_reply_to")
+    if not isinstance(reply, dict) or set(reply) != {"event_id"}:
+        return False
+
+    def valid_target(value):
+        return isinstance(value, str) and value != event.get("event_id") and matrix.EVENT_ID.fullmatch(value) is not None
+
+    formatted = content.get("formatted_body", "")
+    if (not valid_target(reply["event_id"]) or not isinstance(formatted, str)
+            or "<mx-reply" in formatted.lower()):
+        return False
+    if set(relation) == {"m.in_reply_to"}:
+        return True
+    # SetThread supplies a fallback target. A real SetReplyTo replaces it and
+    # clears the omitempty flag. Neither target is used as the vote destination.
+    thread_keys = {"rel_type", "event_id", "m.in_reply_to"}
+    return (relation.get("rel_type") == "m.thread" and valid_target(relation.get("event_id"))
+            and (set(relation) == thread_keys
+                 or set(relation) == thread_keys | {"is_falling_back"} and relation["is_falling_back"] is True))
+
+
 def _beeper_option_picker(binding, event):
     """Recognize the pinned Beeper converter's plain option_picker wire format."""
     content = event["content"]
     if (binding is None or binding.act_as != binding.human or event.get("sender") != binding.dot
             or "state_key" in event or PRESENTATION in content or event.get("type") != matrix.POLL_START or content.get("msgtype") != "m.text"
-            or "m.relates_to" in content or "m.new_content" in content):
+            or "m.new_content" in content or not _original_picker_relation(event)):
         return False
     unsigned = event.get("unsigned", {})
     if not isinstance(unsigned, dict) or "redacted_because" in unsigned:
