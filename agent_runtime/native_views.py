@@ -130,7 +130,13 @@ class NativeInstallationPictureView(NativeOwnerView):
 
     def post(self, request, installation_id):
         data = schema.validated(schema.PictureSerializer, request.data)
-        row = native_installations.set_picture(request.user, installation_id, data["picture"])
+        expected = {k: data[k] for k in ("binding_revision", "preference_revision") if k in data}
+        if expected:
+            key = request.headers.get("X-MLAI-Public-Key", "")
+            if not native_crypto_public_key(key):
+                raise PermissionDenied("Use a verified MLAI Chat device.")
+            native_sources.current_device(request.user, public_key=key)
+        row = native_installations.set_picture(request.user, installation_id, data["picture"], expected_profile=expected or None)
         return Response(native_installations.installation_payload(row))
 
 
@@ -171,7 +177,11 @@ class NativeConversationView(NativeOwnerView):
 
     def get(self, request, installation_id, channel_id):
         transport, binding = self.conversation(request, installation_id, channel_id)
-        result = transport.recent_messages(binding)
+        rich = request.query_params.get("presentation") == "2"
+        before = request.query_params.get("before")
+        if before is not None and not rich:
+            raise ValidationError("Use the paginated conversation format.")
+        result = transport.recent_messages(binding, before, rich=True) if rich else transport.recent_messages(binding)
         state = bridge_signin.connection(self.installation)
         if state is not None:
             # Lets the DM show "disconnected" and Reconnect instead of silence.
@@ -180,15 +190,28 @@ class NativeConversationView(NativeOwnerView):
 
     def post(self, request, installation_id, channel_id):
         data = request.data
-        if not isinstance(data, dict) or set(data) not in ({"text", "transaction_id"}, {"event_id", "choice"}):
+        if not isinstance(data, dict) or set(data) - {"binding_revision"} not in ({"text", "transaction_id"}, {"event_id", "choice"}):
             raise ValidationError("Choose a message or an approval.")
         transport, binding = self.conversation(request, installation_id, channel_id)
+        if "binding_revision" in data:
+            dot_matrix.require_revision(binding, data["binding_revision"])
         bridge_signin.require_connected(self.installation)
         if "text" in data:
             result = transport.send_text(binding, data["text"], data["transaction_id"])
         else:
             result = transport.vote(binding, data["event_id"], data["choice"])
         return Response(result, status=202)
+
+
+class NativeConversationMediaView(NativeConversationView):
+    """Read a single attachment after checking the private conversation on every request."""
+    http_method_names = ["get", "head", "options"]
+
+    def get(self, request, installation_id, channel_id):
+        from . import dot_assets
+        _, binding = self.conversation(request, installation_id, channel_id)
+        dot_matrix.require_revision(binding, request.query_params.get("binding_revision"))
+        return dot_assets.serve(binding, request.query_params.get("event_id"), request.headers.get("Range"))
 
 
 class NativeRegistryView(APIView):

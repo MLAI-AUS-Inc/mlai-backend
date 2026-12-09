@@ -27,6 +27,16 @@ class BridgeUnavailable(APIException):
     default_detail = "The ChatGPT Dot connection is temporarily unavailable."
 
 
+class BindingChanged(APIException):
+    status_code = 409
+    default_detail = "This agent connection changed. Reopen the conversation."
+
+
+def require_revision(binding, expected):
+    if expected != binding.fingerprint():
+        raise BindingChanged()
+
+
 @dataclass(frozen=True)
 class Binding:
     origin: str
@@ -40,6 +50,7 @@ class Binding:
     retire_legacy_watch: bool = False
     # Set for bridge sign-in rooms: the appservice token acts as this owner account.
     act_as: str = field(default="", repr=False)
+    provider_owner: str = ""
 
     def request(self, method, path, *, version="v3", params=None, body=None, allow_missing=False):
         if self.act_as:
@@ -99,7 +110,8 @@ class Binding:
             raise BridgeUnavailable("This Dot bridge needs an encryption-capable Matrix client.")
 
     def accepts(self, event):
-        return (isinstance(event, dict) and event.get("sender") in {self.dot, self.human}
+        return (isinstance(event, dict) and (event.get("sender") in (self.dot, self.human)
+                or self.provider_owner and event.get("sender") == self.provider_owner)
                 and event.get("room_id", self.room) == self.room
                 and type(event.get("origin_server_ts")) is int
                 and event["origin_server_ts"] >= self.since_ms
@@ -108,7 +120,7 @@ class Binding:
 
     def fingerprint(self):
         identity = json.dumps([self.origin, self.room, self.channel, self.human, self.dot,
-                               self.since_ms, self.service_users])
+                               self.since_ms, self.service_users] + ([self.provider_owner] if self.provider_owner else []))
         return hashlib.sha256(identity.encode()).hexdigest()
 
     def send(self, kind, transaction_id, content):
@@ -199,7 +211,8 @@ def available_room(installation, channel):
 
 def poll_choices(event):
     content = event["content"].get(POLL_START)
-    if not isinstance(content, dict) or content.get("max_selections") != 1:
+    if (not isinstance(content, dict) or type(content.get("max_selections")) is not int
+            or content["max_selections"] != 1):
         return None
     question = content.get("question")
     answers = content.get("answers")
@@ -230,28 +243,9 @@ def poll_inactive(binding, event):
             or (event.get("type") == POLL_RESPONSE and event["sender"] == binding.human))
 
 
-def recent_messages(binding):
-    page = binding.room_request("GET", "messages", params={"dir": "b", "limit": 75})
-    if not isinstance(page.get("chunk"), list):
-        raise BridgeUnavailable()
-    events = [event for event in page["chunk"] if binding.accepts(event)]
-    closed = {referenced_event(event) for event in events if poll_inactive(binding, event)}
-    messages = []
-    for event in reversed(events):
-        item = {"id": event["event_id"], "sender": "dot" if event["sender"] == binding.dot else "owner",
-                "at": event["origin_server_ts"]}
-        content = event["content"]
-        if event["type"] == POLL_START and event["sender"] == binding.dot:
-            poll = poll_choices(event)
-            if poll:
-                messages.append({**item, **poll, "closed": item["id"] in closed})
-        elif event["type"] == "m.room.message" and content.get("msgtype") in {"m.text", "m.notice"}:
-            body = content.get("body")
-            if isinstance(body, str) and body.strip():
-                messages.append({**item, "text": body[:16000]})
-        elif event["type"] in {"m.room.encrypted", "m.room.encryption"}:
-            raise BridgeUnavailable()
-    return {"messages": messages}
+def recent_messages(binding, before=None, rich=False):
+    from . import dot_timeline
+    return dot_timeline.recent_messages(binding, before, rich)
 
 
 def send_text(binding, text, transaction_id):
@@ -272,15 +266,14 @@ def vote(binding, event_id, choice):
     if (not binding.accepts(event) or event["event_id"] != event_id
             or event.get("type") != POLL_START or event["sender"] != binding.dot):
         raise PermissionDenied("This question is not from your Dot.")
+    from . import dot_timeline
+    if (dot_timeline.interaction_kind(event) != "question" or
+            isinstance(event.get("unsigned"), dict) and event["unsigned"].get("redacted_because")):
+        raise ValidationError("Review this request in ChatGPT.")
     poll = poll_choices(event)
     if poll is None or choice not in {answer["id"] for answer in poll["choices"]}:
         raise ValidationError("This choice is unavailable.")
-    related = binding.room_request("GET", f"relations/{event_path}/m.reference", params={"limit": 100})
-    events = related.get("chunk")
-    if not isinstance(events, list) or related.get("next_batch"):
-        raise BridgeUnavailable()
-    decisions = [item for item in events if binding.accepts(item) and referenced_event(item) == event_id
-                 and poll_inactive(binding, item)]
+    decisions = dot_timeline.related_decisions(binding, event_id)
     owner_votes = [item for item in decisions if item["type"] == POLL_RESPONSE]
     # A client may have lost the first receipt, even if the Dot has since closed the poll.
     if len(owner_votes) == 1 and owner_votes[0]["content"].get(POLL_RESPONSE) == {"answers": [choice]}:

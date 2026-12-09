@@ -90,6 +90,8 @@ class InstallationStateSerializer(StrictSerializer):
 
 
 class PictureSerializer(StrictSerializer):
+    binding_revision = serializers.RegexField(r"^[0-9a-f]{64}$", required=False)
+    preference_revision = serializers.IntegerField(min_value=0, required=False)
     # null clears the avatar; the format is checked by native_installations.
     picture = serializers.CharField(max_length=512, allow_null=True)
 
