@@ -52,6 +52,7 @@ from integrations.services.github_installations import (
 from integrations.services.research_automations import run_research_automation_scheduler
 from integrations.services.xero_reconciliation import run_daily_payout_reconciliation
 from jobs.services.job_pipeline import enqueue_daily_jobs as run_daily_jobs_scheduler
+from startup_grants.services import run_startup_grants_scheduler
 from hospital.sim_retention import run_scheduled_sim_conversation_cleanup
 from roo.cybertest_notifications import drain as drain_security_review_notifications
 from roo.coding import reconcile_coding_reservations
@@ -127,6 +128,9 @@ class Command(BaseCommand):
         results, failures = run_runners((
             ("daily_discovery", run_daily_discovery_scheduler),
             ("jobs", run_daily_jobs_scheduler),
+            # Roo's daily grants scan for 1-2 startups. Off unless
+            # STARTUP_GRANTS_ENABLED; one short submit/poll step per tick.
+            ("startup_grants", run_startup_grants_scheduler),
             # Drives the daily research-topic email/Slack/WhatsApp send (8am slot).
             # Idempotent per run, so it is safe to tick every scheduler loop.
             ("research_automations", run_research_automation_scheduler),

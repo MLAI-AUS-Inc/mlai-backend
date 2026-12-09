@@ -272,6 +272,7 @@ INSTALLED_APPS = [
     'mlai_studio',
     'victor_ai',
     'jobs',
+    'startup_grants',
     'org_memory',
     'mentoring',
     "rest_framework",
@@ -1061,6 +1062,11 @@ LOGGING = {
             'level': DJANGO_LOG_LEVEL,
             'propagate': False,
         },
+        'startup_grants': {
+            'handlers': ['console'],
+            'level': DJANGO_LOG_LEVEL,
+            'propagate': False,
+        },
         'core': {
             'handlers': ['console'],
             'level': DJANGO_LOG_LEVEL,
@@ -1542,6 +1548,31 @@ JOBS_NOTION_API_TOKEN = os.getenv('JOBS_NOTION_API_TOKEN', '')
 JOBS_NOTION_PARENT_PAGE_ID = os.getenv('JOBS_NOTION_PARENT_PAGE_ID', '')
 JOBS_NOTION_API_VERSION = os.getenv('JOBS_NOTION_API_VERSION', '2022-06-28')
 JOBS_SLACK_CHANNEL = os.getenv('JOBS_SLACK_CHANNEL', 'C05QE82M2KE')
+
+# Roo's daily grants and free-offers scan for MLAI startups (startup_grants).
+# Off by default. With the scan on and posting off, each run keeps its preview
+# message in Django admin (Startup grants > Grant scan runs) and posts nothing.
+STARTUP_GRANTS_ENABLED = _env_is_true('STARTUP_GRANTS_ENABLED', False)
+STARTUP_GRANTS_SLACK_POST_ENABLED = _env_is_true('STARTUP_GRANTS_SLACK_POST_ENABLED', False)
+# A bot's @mention does not notify people outside the channel: DM those founders a pointer.
+STARTUP_GRANTS_DM_NON_MEMBERS_ENABLED = _env_is_true('STARTUP_GRANTS_DM_NON_MEMBERS_ENABLED', False)
+# #help-and-startup-support (bridged into MLAI Chat). Use the ID, not the name.
+STARTUP_GRANTS_SLACK_CHANNEL = os.getenv('STARTUP_GRANTS_SLACK_CHANNEL', 'C0BER6QSLDN')
+STARTUP_GRANTS_SCHEDULE_TIMEZONE = os.getenv('STARTUP_GRANTS_SCHEDULE_TIMEZONE', 'Australia/Melbourne')
+STARTUP_GRANTS_SCHEDULE_HOUR = int(os.getenv('STARTUP_GRANTS_SCHEDULE_HOUR', '10'))
+STARTUP_GRANTS_SCHEDULE_MINUTE = int(os.getenv('STARTUP_GRANTS_SCHEDULE_MINUTE', '0'))
+STARTUP_GRANTS_PICKS_PER_DAY = int(os.getenv('STARTUP_GRANTS_PICKS_PER_DAY', '2'))
+STARTUP_GRANTS_RESEARCH_MODEL = os.getenv('STARTUP_GRANTS_RESEARCH_MODEL', 'gpt-6.2-astra')
+STARTUP_GRANTS_RESEARCH_EFFORT = os.getenv('STARTUP_GRANTS_RESEARCH_EFFORT', 'high')
+STARTUP_GRANTS_MATCH_MODEL = os.getenv('STARTUP_GRANTS_MATCH_MODEL', 'gpt-6.2-astra')
+# 0-1. Only opportunities and other startups at or above this fit are posted.
+STARTUP_GRANTS_MIN_FIT = float(os.getenv('STARTUP_GRANTS_MIN_FIT', '0.8'))
+STARTUP_GRANTS_MAX_OPPORTUNITIES = int(os.getenv('STARTUP_GRANTS_MAX_OPPORTUNITIES', '3'))
+STARTUP_GRANTS_MAX_EXTRA_STARTUPS = int(os.getenv('STARTUP_GRANTS_MAX_EXTRA_STARTUPS', '4'))
+STARTUP_GRANTS_REPOST_AFTER_DAYS = int(os.getenv('STARTUP_GRANTS_REPOST_AFTER_DAYS', '90'))
+STARTUP_GRANTS_RUN_TIMEOUT_MINUTES = int(os.getenv('STARTUP_GRANTS_RUN_TIMEOUT_MINUTES', '90'))
+# Comma-separated startup (company) UUIDs that never get picked or tagged.
+STARTUP_GRANTS_EXCLUDED_COMPANY_IDS = os.getenv('STARTUP_GRANTS_EXCLUDED_COMPANY_IDS', '')
 JOBS_SLACK_WEBHOOK_URL = os.getenv('JOBS_SLACK_WEBHOOK_URL', '')
 SLACK_BOT_TOKEN = os.getenv('SLACK_BOT_TOKEN', '')
 HOSPITAL_SLACK_CHANNEL_NAME = os.getenv('HOSPITAL_SLACK_CHANNEL_NAME', 'healthhack')

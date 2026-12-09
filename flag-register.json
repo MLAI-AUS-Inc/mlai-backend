@@ -2241,6 +2241,24 @@
       "default": "false",
       "owner": "platform",
       "expiry": "2027-05-31"
+    },
+    {
+      "name": "STARTUP_GRANTS_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-06-30"
+    },
+    {
+      "name": "STARTUP_GRANTS_SLACK_POST_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-06-30"
+    },
+    {
+      "name": "STARTUP_GRANTS_DM_NON_MEMBERS_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-06-30"
     }
   ]
 }
