@@ -43,6 +43,55 @@ class BeeperPickerTests(SimpleTestCase):
         with self.assertRaises(ValidationError):
             matrix.vote(self.binding, "$picker", "choice-1")
 
+    @patch.object(matrix.Binding, "room_request")
+    def test_sequential_reply_pickers_vote_on_their_own_events(self, room):
+        direct = {"m.in_reply_to": {"event_id": "$owner-prompt"}}
+        thread = {"rel_type": "m.thread", "event_id": "$first-picker", "m.in_reply_to": {"event_id": "$owner-vote"}}
+        fallback = {**thread, "is_falling_back": True}
+        transactions = []
+        for poll_id, relation in (("$first-picker", direct), ("$second-picker", thread), ("$third-picker", fallback)):
+            with self.subTest(poll_id=poll_id):
+                root = picker()
+                root["event_id"] = poll_id
+                root["content"]["m.relates_to"] = relation
+                root["content"]["format"] = "org.matrix.custom.html"
+                root["content"]["formatted_body"] = "<p>Which icon?</p><ol><li>Star</li><li>Moon</li></ol>"
+                room.side_effect = [{"chunk": [root]}, {"chunk": []}, {"chunk": []}]
+                row = matrix.recent_messages(self.binding, rich=True)["messages"][0]
+                self.assertEqual((row["id"], row["interaction_kind"], row["poll_state"]), (poll_id, "question", "open"))
+                vote_content = {matrix.POLL_RESPONSE: {"answers": ["choice-0"]},
+                                "m.relates_to": {"rel_type": "m.reference", "event_id": poll_id}}
+                receipt = event("$vote" + poll_id[1:], HUMAN, matrix.POLL_RESPONSE, vote_content)
+                room.side_effect = [root, {"chunk": []}, {"chunk": []}, {"event_id": receipt["event_id"]}, receipt]
+                self.assertEqual(matrix.vote(self.binding, poll_id, "choice-0", binding_revision=self.revision),
+                                 {"event_id": receipt["event_id"]})
+                outgoing = room.call_args_list[-2]
+                self.assertEqual(outgoing.kwargs["body"], vote_content)
+                transactions.append(outgoing.args[1])
+        self.assertEqual(len(set(transactions)), 3)
+
+    def test_noncanonical_reply_metadata_quotes_and_changes_stay_unavailable(self):
+        original = picker()
+        reply = {"m.in_reply_to": {"event_id": "$parent"}}
+        thread = {**reply, "rel_type": "m.thread", "event_id": "$thread"}
+        malformed = [None, {}, {"m.in_reply_to": {}}, {"m.in_reply_to": {"event_id": "$picker"}},
+                     {"m.in_reply_to": {"event_id": "invalid"}}, {"m.in_reply_to": {"event_id": "$parent", "com.beeper.quote": {}}},
+                     {"m.in_reply_to": {"event_id": "$parent", "com.beeper.cross_room_id": "!elsewhere"}},
+                     {**reply, "is_falling_back": True}, {**thread, "is_falling_back": 1}, {**thread, "is_falling_back": False},
+                     {**thread, "event_id": "$picker"}, {**thread, "event_id": ""}, {"rel_type": "m.thread", "event_id": "$root"}]
+        malformed += [{**thread, "rel_type": kind} for kind in ("m.replace", "m.reference", "m.annotation", "custom")]
+        changes = [{"m.relates_to": relation} for relation in malformed]
+        changes += [{"m.relates_to": reply, "m.new_content": original["content"]},
+                    {"m.relates_to": reply, "body": "> Earlier text\n\n" + original["content"]["body"]},
+                    {"m.relates_to": reply, "formatted_body": "<mx-reply>Earlier text</mx-reply><p>Which icon?</p>"}]
+        for change in changes:
+            with self.subTest(change=change):
+                root = {**original, "content": {**original["content"], **change}}
+                self.assertEqual(timeline.interaction_kind(root, picker_binding=self.binding), "unknown")
+                with patch.object(matrix.Binding, "room_request", return_value=root) as room, self.assertRaises(ValidationError):
+                    matrix.vote(self.binding, "$picker", "choice-0", binding_revision=self.revision)
+                self.assertEqual(room.call_count, 1)
+
     def test_matching_the_caption_or_some_option_ids_cannot_authorize_a_vote(self):
         original = picker()
         raw = original["content"][matrix.POLL_START]
@@ -74,13 +123,17 @@ class BeeperPickerTests(SimpleTestCase):
 
     @patch.object(matrix.Binding, "room_request")
     def test_edits_and_unavailable_history_stay_read_only_and_relinked_screens_cannot_vote(self, room):
-        for edits in ({"chunk": [{"event_id": "$new"}]}, {"chunk": [], "next_batch": "more"}, {}):
-            room.side_effect = [{"chunk": [picker()]}, edits]
-            row = matrix.recent_messages(self.binding, rich=True)["messages"][0]
-            self.assertEqual((row["poll_state"], row["provider_url"]), ("unavailable", timeline.PROVIDER_HOME))
-            room.side_effect = [picker(), edits]
-            with self.assertRaises(matrix.BridgeUnavailable):
-                matrix.vote(self.binding, "$picker", "choice-0", binding_revision=self.revision)
+        followup = picker()
+        followup["content"]["m.relates_to"] = {"m.in_reply_to": {"event_id": "$parent"}}
+        for root in (picker(), followup):
+            for edits in ({"chunk": [{"event_id": "$new"}]}, {"chunk": [], "next_batch": "more"}, {}):
+                with self.subTest(root=root["content"].get("m.relates_to"), edits=edits):
+                    room.side_effect = [{"chunk": [root]}, edits]
+                    row = matrix.recent_messages(self.binding, rich=True)["messages"][0]
+                    self.assertEqual((row["poll_state"], row["provider_url"]), ("unavailable", timeline.PROVIDER_HOME))
+                    room.side_effect = [root, edits]
+                    with self.assertRaises(matrix.BridgeUnavailable):
+                        matrix.vote(self.binding, "$picker", "choice-0", binding_revision=self.revision)
         room.reset_mock()
         with self.assertRaises(matrix.BindingChanged):
             matrix.vote(self.binding, "$picker", "choice-1", binding_revision="old binding")
