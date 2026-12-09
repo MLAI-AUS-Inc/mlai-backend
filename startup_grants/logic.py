@@ -71,8 +71,23 @@ MATCH_SCHEMA = {
 }
 
 
+_MD_LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)?")
+_URL = re.compile(r"\(?<?https?://\S+")
+
+
+def _plain(value) -> str:
+    """Drop web-search citations, markdown links and bare URLs the model adds to prose."""
+    text = str(value or "")
+    text = re.sub(r"\s*\(\[[^\]]*\]\([^)]*\)\)", "", text)  # ([site](url)) citation
+    text = re.sub(r"\s*\(\[[^\]]*\]\(.*$", "", text)  # citation cut off at the end
+    text = _MD_LINK.sub(r"\1", text)
+    text = _URL.sub("", text)
+    text = re.sub(r"\s+([.,;:])", r"\1", text)
+    return " ".join(text.split()).strip(" (")
+
+
 def _clip(value, limit):
-    text = " ".join(str(value or "").split())
+    text = _plain(value)
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
@@ -118,7 +133,8 @@ Rules, all must hold for every opportunity you return:
   company could take. Fit 0.8+ only for a strong, specific match.
 - url is the official page (government or provider), never a listicle or
   aggregator blog.
-- Plain Australian English. No hype.
+- Plain Australian English. No hype. No links, sources or citations inside
+  summary, eligibility or why_fit: the url field carries the link.
 
 Return at most 5 opportunities, best first. Return an empty list if nothing
 is a strong match. Quality over quantity: an empty list is a good answer."""
@@ -144,8 +160,9 @@ Rules:
 - Only include a startup when it clearly meets the eligibility and the
   opportunity is genuinely aligned with what it does. When unsure, leave it out.
 - fit is 0-1; 0.8+ only for a strong, specific match.
-- reason: max 12 words, based only on the description above. Never mention
-  revenue, funding or anything not in the description.
+- reason: max 12 words saying why this opportunity suits them, based only on
+  the description above. Never mention revenue, funding or anything not in
+  the description.
 - Use the exact id given. Return an empty list if nothing fits."""
 
 
