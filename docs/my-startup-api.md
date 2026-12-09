@@ -19,6 +19,13 @@ path and storage errors in the opaque-origin sandbox. The sandbox continues to
 allow scripts without granting same-origin access. Text updates and approval
 still require the separate authenticated owner operations.
 
+Both that grant and the cookie-authenticated `live-preview/proxy/` route, which
+the phone app loads, also show a server-rendered React Router or Remix page as
+it arrived, without its scripts, whether or not it is an article. Their client
+router reads the browser address, finds the proxy path instead of a route of
+the site, and replaces the page with the site's own error screen. Every other
+page keeps its scripts on that route.
+
 ## Shared startup teams
 
 A shared startup keeps its company UUID and organization. Every active teammate can edit the startup, publish work, approve join requests, manage invites, remove a teammate and leave. The creator receives the first membership. Provider consent, personal purchases and billing opt-in belong to the person who gives consent.

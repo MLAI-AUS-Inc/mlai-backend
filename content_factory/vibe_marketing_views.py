@@ -20521,6 +20521,11 @@ class VibeMarketingRunLivePreviewProxyView(APIView):
         content_type = response.headers.get("Content-Type") or "application/octet-stream"
         response_body = response.content if request.method != "HEAD" else b""
         response_body = _rewrite_live_preview_proxy_body(run_id, response_body, content_type)
+        if "text/html" in content_type.lower():
+            # A router that reads the browser address must not start at this proxy path.
+            from .article_preview_stream import read_only_routed_document
+
+            response_body = read_only_routed_document(response_body)
         django_response = HttpResponse(
             response_body,
             status=response.status_code,

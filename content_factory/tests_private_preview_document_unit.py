@@ -8,6 +8,8 @@ from django.http import HttpResponse
 from django.test import RequestFactory, SimpleTestCase
 
 from .article_preview_lease import ArticlePreviewLeaseProxyView, ArticlePreviewLeaseView, read_only_article_document
+from .article_preview_stream import read_only_routed_document
+from .vibe_marketing_views import VibeMarketingRunLivePreviewProxyView
 
 
 class PrivatePreviewDocumentTests(SimpleTestCase):
@@ -104,3 +106,87 @@ class PrivatePreviewDocumentTests(SimpleTestCase):
         self.assertNotIn('allow-same-origin', response['Content-Security-Policy'])
         self.assertEqual(response['Referrer-Policy'], 'no-referrer')
         self.assertEqual(response['Cache-Control'], 'private, no-store')
+
+
+class RoutedPreviewDocumentTests(SimpleTestCase):
+    """A page whose router reads the browser address is shown as the server rendered it.
+
+    mlai.au, 9 December 2026: the phone app loaded the hosted setup preview through the proxy, the
+    site's React Router started at the proxy path, asked the API for /__manifest, got a 404 and
+    replaced the articles page with the site's own error screen.
+    """
+
+    PROXY = "/api/v1/vibe-marketing/runs/setup-1/live-preview/proxy"
+
+    def listing(self, context='window.__reactRouterContext = {"basename":"/","routeDiscovery":{"mode":"lazy",'
+                              '"manifestPath":"/__manifest"},"ssr":true,"isSpaMode":false};'):
+        # mlai.au's articles page as its server sends it: no <article> element, a router boot script.
+        cards = "".join(f'<li><a href="/articles/featured/post-{n}">Article {n}</a></li>' for n in range(4))
+        return (
+            '<!doctype html><html><head><link rel="stylesheet" href="/assets/root-9f3c.css">'
+            '<link rel="modulepreload" href="/assets/entry.client-5b1e.js">'
+            '<script data-content-factory-inspector="true">listen()</script>'
+            '<script type="application/ld+json">{"@type":"Blog"}</script></head><body>'
+            f'<main><h1>Writing on AI</h1><ul>{cards}</ul><img src="/assets/hero-12ab.png" alt="" onload="track()"></main>'
+            f"<script>{context}</script>"
+            '<script type="module" async>import "/assets/manifest-77aa.js";import("/assets/entry.client-5b1e.js");</script>'
+            "</body></html>").encode()
+
+    def static_site(self):
+        # A hand-built page that takes its styles from a script. Without it the page is unstyled.
+        return (b'<!doctype html><html><head><script src="https://cdn.tailwindcss.com"></script></head>'
+                b'<body><main class="p-8"><h1>Articles</h1><a href="/articles/first.html">First</a></main>'
+                b"<script>document.querySelector('h1').dataset.ready = '1'</script></body></html>")
+
+    def test_a_server_rendered_router_page_keeps_its_content_and_loses_its_scripts(self):
+        for context in ('window.__reactRouterContext = {"ssr":true,"isSpaMode":false};',
+                        'window.__remixContext = {"basename":"/","isSpaMode":false,"state":{}};'):
+            document = BeautifulSoup(read_only_routed_document(self.listing(context)), "html.parser")
+            self.assertEqual(document.find("h1").get_text(), "Writing on AI")
+            self.assertEqual(len(document.select("main li a")), 4)
+            self.assertEqual(document.find("link", rel="stylesheet")["href"], "/assets/root-9f3c.css")
+            self.assertEqual([script.get("type") or "inspector" for script in document.find_all("script")],
+                             ["inspector", "application/ld+json"])
+            self.assertNotIn("onload", document.find("img").attrs)
+        # The article rule alone never covered this page: it has no <article> element.
+        self.assertEqual(read_only_article_document(self.listing()), self.listing())
+
+    def test_every_other_page_keeps_its_scripts(self):
+        spa = self.listing('window.__reactRouterContext = {"ssr":false,"isSpaMode":true};')
+        mention = b"<html><body><p>Docs about window.__reactRouterContext for readers.</p><script src=a.js></script></body></html>"
+        for body in (self.static_site(), spa, mention, b'<div id="root"></div><script src="app.js"></script>',
+                     b"\xff __reactRouterContext"):
+            self.assertEqual(read_only_routed_document(body), body)
+
+    def proxied(self, body, view=None, **call):
+        remote = SimpleNamespace(status_code=200, content=body, headers={"Content-Type": "text/html; charset=utf-8"})
+        view = view or VibeMarketingRunLivePreviewProxyView()
+        request = RequestFactory().get("/preview", {"cfInspector": "1"})
+        with (patch.object(view, "_resolve_run", return_value=(None, SimpleNamespace(workflow="article_system_setup"), None)),
+              patch("content_factory.vibe_marketing_views._content_factory_remote_config",
+                    return_value={"enabled": True, "base_url": "http://content-factory.test"}),
+              patch("content_factory.vibe_marketing_views._content_factory_headers", return_value={}),
+              patch("content_factory.vibe_marketing_views.http_client.request", return_value=remote)):
+            response = view.get(request, "setup-1", **call) if call else view._proxy(request, "setup-1", "articles")
+        self.assertEqual(response.status_code, 200)
+        return response.content.decode()
+
+    def test_the_proxy_the_phone_app_loads_never_starts_the_site_router(self):
+        text = self.proxied(self.listing())
+        self.assertNotIn('type="module"', text)
+        for runtime in ("import(", "__reactRouterContext", "manifest-77aa", "onload"):
+            self.assertNotIn(runtime, text)
+        self.assertIn("listen()", text)
+        self.assertIn(f'href="{self.PROXY}/assets/root-9f3c.css"', text)
+        self.assertIn(f'src="{self.PROXY}/assets/hero-12ab.png"', text)
+        self.assertIn("Article 3", text)
+        # A page with no such router goes through as it does today.
+        self.assertIn("cdn.tailwindcss.com", self.proxied(self.static_site()))
+        self.assertIn("dataset.ready", self.proxied(self.static_site()))
+
+    def test_the_read_only_grant_shows_the_same_page_the_same_way(self):
+        text = self.proxied(self.listing(), ArticlePreviewLeaseProxyView(), token="grant", proxy_path="articles")
+        self.assertNotIn("import(", text)
+        self.assertNotIn("__reactRouterContext", text)
+        self.assertIn("listen()", text)
+        self.assertIn('href="/api/v1/vibe-marketing/article-preview/grant/setup-1/assets/root-9f3c.css"', text)
