@@ -29,6 +29,7 @@ urlpatterns = [
     path("updates/<int:update_id>/publish/", views.PublishView.as_view(), name="chat_startups_publish"),
     path("community/", views.CommunityView.as_view(), name="chat_startups_community"),
     path("community/featured/", views.FeaturedView.as_view(), name="chat_startups_featured"),
+    path("community/startups/<int:organization_id>/", views.StartupUpdatesView.as_view(), name="chat_startups_startup"),
     path("community/<int:update_id>/", views.CommunityUpdateView.as_view(), name="chat_startups_community_update"),
     path("viewers/", viewer_views.ViewersView.as_view(), name="chat_startups_viewers"),
     path("viewers/suggestions/", viewer_views.ViewerSuggestionsView.as_view(), name="chat_startups_viewer_suggestions"),

@@ -32,6 +32,8 @@ from vibe_raising.financial_refresh_views import FinancialRefreshView, Financial
 
 # Featured picks read at most this many recent shared updates per request.
 FEATURED_CANDIDATES = 120
+# A startup's page shows at most this many updates (five years of monthly updates).
+STARTUP_PAGE_UPDATES = 60
 
 
 def enabled():
@@ -259,24 +261,53 @@ class CommunityView(ChatStartupAccess, APIView):
 
 
 class FeaturedView(ChatStartupAccess, APIView):
-    """Featured startups: the strongest recent updates, one per startup.
+    """Featured startups: the strongest recent updates, one card per startup.
 
     Only updates already shared with the community or the public can appear;
     Private updates are never read here, even for people invited to them.
     Scores are not returned: readers see the order, founders see their own
-    score on their update.
+    grade on their update.
     """
     requires_company = False
 
     def get(self, request):
+        from django.db.models import Count
         from startup_updates import update_quality
-        rows = community_feed_order(approved_updates("community", "public").filter(
+        shared = approved_updates("community", "public")
+        rows = community_feed_order(shared.filter(
             month__gte=update_quality.featured_since(timezone.localdate())))[:FEATURED_CANDIDATES]
         scored = []
         for row in rows:
             value = update_payload(row, published=True, community=True)
-            scored.append((row.organization_id, update_quality.score_draft(row, value)["score"], value))
-        return Response({"updates": update_quality.pick_featured(scored)})
+            scored.append((row.organization_id, row.month, update_quality.score_draft(row, value), value))
+        picked = update_quality.pick_featured(scored)
+        counts = dict(shared.filter(organization_id__in=[organization_id for organization_id, _value in picked])
+            .values_list("organization_id").annotate(total=Count("pk"))) if picked else {}
+        return Response({"startups": [startup_card(organization_id, value, counts.get(organization_id, 1))
+            for organization_id, value in picked]})
+
+
+def startup_card(organization_id, latest, update_count):
+    """A startup as the feed presents it: who they are and their newest update."""
+    return {**(latest.get("startup") or {}), "id": organization_id,
+        "overview": latest.get("startupOverview") or "", "updateCount": update_count, "latest": latest}
+
+
+class StartupUpdatesView(ChatStartupAccess, APIView):
+    """One startup's page: its updates this reader may see, newest first.
+
+    Uses the feed's own access rule, so the page can never show more than the
+    feed would. A startup with nothing readable is simply not found.
+    """
+    requires_company = False
+
+    def get(self, request, organization_id):
+        rows, shared_with_you = readable_updates(request.user)
+        page = list(community_feed_order(rows.filter(organization_id=organization_id))[:STARTUP_PAGE_UPDATES])
+        if not page:
+            raise NotFound("Startup not found.")
+        updates = [shared_row(row, shared_with_you) for row in page]
+        return Response({"startup": startup_card(organization_id, updates[0], len(updates)), "updates": updates})
 
 
 class CommunityUpdateView(ChatStartupAccess, APIView):

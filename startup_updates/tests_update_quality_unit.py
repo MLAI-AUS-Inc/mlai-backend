@@ -212,15 +212,29 @@ class GradeViewTests(SimpleTestCase):
         self.assertEqual((data["grade"], data["judgedBy"]), ("S", "rubric"))
 
 
-class FeaturedPickTests(SimpleTestCase):
-    def test_best_update_per_startup_strongest_first_newest_on_ties(self):
-        scored = [(1, 70, "a-new"), (2, 95, "b"), (1, 88, "a-old"), (3, 69, "weak"), (4, 70, "d")]
-        self.assertEqual(quality.pick_featured(scored), ["b", "a-old", "d"])
-        self.assertEqual(quality.pick_featured([(1, 70, "new"), (1, 70, "old")]), ["new"])
+def report(score, eligible=True):
+    return {"score": score, "eligible": eligible}
 
-    def test_limit(self):
-        scored = [(index, 70 + index, index) for index in range(10)]
-        self.assertEqual(quality.pick_featured(scored), [9, 8, 7, 6, 5, 4])
+
+OCT, NOV, DEC = date(2026, 10, 1), date(2026, 11, 1), date(2026, 12, 1)
+
+
+class FeaturedPickTests(SimpleTestCase):
+    def test_a_startup_stands_on_its_newest_update(self):
+        scored = [(1, DEC, report(72), "a-new"), (2, DEC, report(95), "b"), (1, NOV, report(99), "a-old"),
+            (3, DEC, report(90, eligible=False), "ruled-out"), (3, NOV, report(90), "c-old"), (4, NOV, report(71), "d")]
+        self.assertEqual(quality.pick_featured(scored), [(2, "b"), (1, "a-new"), (4, "d")])
+
+    def test_sharing_in_more_recent_months_lifts_the_rank_a_little(self):
+        scored = [(1, DEC, report(80), "steady"), (2, DEC, report(84), "once"), (1, NOV, report(10, False), "x"),
+            (1, OCT, report(10, False), "y"), (1, OCT, report(10, False), "second-in-october")]
+        self.assertEqual(quality.pick_featured(scored), [(1, "steady"), (2, "once")])
+
+    def test_ties_keep_the_more_recent_startup_first_and_the_list_is_limited(self):
+        self.assertEqual(quality.pick_featured([(1, DEC, report(70), "new"), (2, NOV, report(70), "old")]),
+            [(1, "new"), (2, "old")])
+        scored = [(index, DEC, report(70 + index), index) for index in range(10)]
+        self.assertEqual([value for _id, value in quality.pick_featured(scored)], [9, 8, 7, 6, 5, 4])
 
     def test_window_starts_three_reporting_months_back(self):
         self.assertEqual(quality.featured_since(date(2026, 12, 9)), date(2026, 9, 1))
@@ -229,21 +243,53 @@ class FeaturedPickTests(SimpleTestCase):
 
 @override_settings(COMMUNITY_CHAT_STARTUP_UPDATES_ENABLED=True)
 class FeaturedViewTests(SimpleTestCase):
-    def test_reads_only_shared_recent_updates_and_hides_scores(self):
-        rows = [Obj(organization_id=1, name="strong"), Obj(organization_id=2, name="thin"), Obj(organization_id=1, name="older")]
-        payloads = {"strong": {**STRONG, "id": 1}, "thin": {**THIN, "id": 2}, "older": {**STRONG, "id": 3, "asks": ""}}
+    def call(self, view, **kwargs):
         request = APIRequestFactory().get("/")
         force_authenticate(request, Obj(pk=7, is_authenticated=True), token=Obj(pk="session"))
+        return view.as_view(throttle_classes=())(request, **kwargs)
+
+    def test_reads_only_shared_recent_updates_and_returns_startups_without_scores(self):
+        rows = [Obj(organization_id=1, month=DEC, name="strong"), Obj(organization_id=2, month=DEC, name="thin"),
+            Obj(organization_id=1, month=NOV, name="older")]
+        startup = {"id": 1, "name": "HealthLoop", "avatarUrl": ""}
+        payloads = {"strong": {**STRONG, "id": 1, "startup": startup}, "thin": {**THIN, "id": 2},
+            "older": {**STRONG, "id": 3, "asks": ""}}
         with patch.object(views, "approved_updates") as lookup, patch.object(views, "community_feed_order") as order, \
                 patch.object(views, "update_payload", side_effect=lambda row, **kwargs: payloads[row.name]) as payload, \
                 patch.object(quality, "score_draft", side_effect=lambda row, value: quality.score_update(value)), \
                 patch.object(views.timezone, "localdate", return_value=date(2026, 12, 9)):
             order.return_value.__getitem__.return_value = rows
-            response = views.FeaturedView.as_view(throttle_classes=())(request)
+            shared = lookup.return_value
+            shared.filter.return_value.values_list.return_value.annotate.return_value = [(1, 5)]
+            response = self.call(views.FeaturedView)
         self.assertEqual(response.status_code, 200)
         lookup.assert_called_once_with("community", "public")
-        lookup.return_value.filter.assert_called_once_with(month__gte=date(2026, 9, 1))
-        self.assertEqual([item["id"] for item in response.data["updates"]], [1])
-        self.assertNotIn("quality", response.data["updates"][0])
+        shared.filter.assert_any_call(month__gte=date(2026, 9, 1))
+        shared.filter.assert_any_call(organization_id__in=[1])
+        [card] = response.data["startups"]
+        self.assertEqual({key: card[key] for key in ("id", "name", "updateCount", "overview")},
+            {"id": 1, "name": "HealthLoop", "updateCount": 5, "overview": STRONG["startupOverview"]})
+        self.assertEqual(card["latest"]["id"], 1)
+        self.assertNotIn("quality", card)
+        self.assertNotIn("quality", card["latest"])
         for call in payload.call_args_list:
             self.assertEqual(call.kwargs, {"published": True, "community": True})
+
+    def test_a_startup_page_lists_only_what_the_feed_would_show(self):
+        rows = [Obj(organization_id=4, name="new"), Obj(organization_id=4, name="old")]
+        readable = Obj(filter=lambda **kwargs: kwargs)
+        with patch.object(views, "readable_updates", return_value=(readable, {4})) as access, \
+                patch.object(views, "community_feed_order") as order, \
+                patch.object(views, "shared_row", side_effect=lambda row, shared: {
+                    "id": row.name, "startup": {"id": 4, "name": "Acme"}, "startupOverview": "We help."}) as shared:
+            order.return_value.__getitem__.return_value = rows
+            response = self.call(views.StartupUpdatesView, organization_id=4)
+            order.assert_called_once_with({"organization_id": 4})
+            order.return_value.__getitem__.return_value = []
+            missing = self.call(views.StartupUpdatesView, organization_id=5)
+        self.assertEqual(access.call_args_list[0].args[0].pk, 7)
+        self.assertEqual([item["id"] for item in response.data["updates"]], ["new", "old"])
+        self.assertEqual({key: response.data["startup"][key] for key in ("id", "name", "updateCount", "overview")},
+            {"id": 4, "name": "Acme", "updateCount": 2, "overview": "We help."})
+        self.assertEqual(shared.call_args_list[0].args[1], {4})
+        self.assertEqual(missing.status_code, 404)

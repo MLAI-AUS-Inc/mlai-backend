@@ -172,21 +172,31 @@ def score_draft(draft, shared: dict, *, published=True, marks=None) -> dict:
     return score_update(shared, memo=memo, has_run=bool(getattr(draft, "run_id", None)), source_providers=providers, marks=marks)
 
 
-def pick_featured(scored, *, limit=FEATURED_LIMIT):
-    """Best eligible update per startup, strongest first.
+CONSISTENCY_LIFT = 3  # per extra reporting month shared in the window
+CONSISTENCY_MONTHS = 2
 
-    ``scored`` is (organization id, score, value) in feed order, newest first.
-    The sort is stable, so equal scores keep the newer update first.
+
+def pick_featured(scored, *, limit=FEATURED_LIMIT):
+    """Featured startups, strongest first, each with its newest shared update.
+
+    ``scored`` is (organization id, reporting month, report, value) in feed
+    order, newest first. A startup stands on its newest update, because that is
+    the one a reader lands on: it must be eligible (an A or S the rubric does
+    not rule out). Sharing in more of the recent months lifts the rank a little.
+    The sort is stable, so equal ranks keep the more recent startup first.
     """
-    best = {}
-    for position, (organization_id, score, value) in enumerate(scored):
-        if score < FEATURED_MINIMUM:
+    newest, months = {}, {}
+    for position, (organization_id, month, report, value) in enumerate(scored):
+        months.setdefault(organization_id, set()).add(month)
+        newest.setdefault(organization_id, (position, report, value))
+    ranked = []
+    for organization_id, (position, report, value) in newest.items():
+        if not report["eligible"]:
             continue
-        current = best.get(organization_id)
-        if current is None or score > current[0]:
-            best[organization_id] = (score, position, value)
-    ranked = sorted(best.values(), key=lambda item: (-item[0], item[1]))
-    return [value for _score, _position, value in ranked[:limit]]
+        extra = min(CONSISTENCY_MONTHS, len(months[organization_id]) - 1)
+        ranked.append((-(report["score"] + CONSISTENCY_LIFT * extra), position, organization_id, value))
+    ranked.sort(key=lambda item: item[:2])
+    return [(organization_id, value) for _rank, _position, organization_id, value in ranked[:limit]]
 
 
 def featured_since(today):
