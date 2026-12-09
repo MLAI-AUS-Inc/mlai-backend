@@ -514,6 +514,18 @@ class BridgeSignInTests(SimpleTestCase):
             with self.assertRaises(connected_profile.ProfileChanged):
                 connected_profile.guard_public_picture(self.row, profile)
 
+    def test_profile_outage_uses_only_a_still_verified_binding(self):
+        self.sign_in()
+        self.row.name, self.row.profile_events = "Alias", []
+        with patch.object(connected_profile.time, "time", return_value=1000):
+            self.assertEqual(connected_profile.read(self.row)["name"], "Maek")
+        with patch.object(connected_profile.time, "time", return_value=1400), \
+                patch.object(signin, "matrix", side_effect=matrix.BridgeUnavailable()):
+            self.assertEqual(connected_profile.read(self.row)["name"], "Maek")
+            self.verify.side_effect = PermissionDenied("The audience changed.")
+            with self.assertRaises(PermissionDenied):
+                connected_profile.read(self.row)
+
     def test_second_verified_device_reads_only_the_current_bound_profile(self):
         self.sign_in()
         self.row.name, self.row.profile_events = "Community alias", []

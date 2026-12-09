@@ -2,6 +2,7 @@
 
 import base64
 import hashlib
+import time
 import unicodedata
 from urllib.parse import quote
 
@@ -57,23 +58,32 @@ def _provider_name(value):
 def _identity(binding, installation_id, with_picture):
     # The private homeserver holds the canonical identity. Cache bounded media briefly,
     # partitioned by verified room, owner and link, independently of timeline polling.
-    key = f"dot-private-profile:{installation_id}:{binding.fingerprint()}:{int(with_picture)}"
-    fresh = bridge_signin.cache.get(key)
-    if fresh is not None:
-        return fresh
-    status, profile = bridge_signin.matrix("GET", f"profile/{quote(binding.dot, safe='')}", binding.human, allow=(404,))
-    if status != 200:
-        return None, None
-    name = _provider_name(profile.get("displayname"))
-    avatar = profile.get("avatar_url")
-    # Report the verified name even if a provider image is temporarily unavailable.
+    key = f"dot-private-profile:v2:{installation_id}:{binding.fingerprint()}:{int(with_picture)}"
+    cached = bridge_signin.cache.get(key)
+    now = time.time()
+    if cached and cached["refresh_at"] > now:
+        return cached["name"], cached["picture"]
     try:
-        picture = bridge_signin.profile_picture(avatar, binding.human) if with_picture and avatar else None
+        status, profile = bridge_signin.matrix("GET", f"profile/{quote(binding.dot, safe='')}", binding.human, allow=(404,))
     except dot_matrix.BridgeUnavailable:
-        return name, None
-    result = (name, picture)
-    bridge_signin.cache.set(key, result, timeout=300 if picture or not avatar or not with_picture else 30)
-    return result
+        # The caller has just reverified room membership and enrollment. A transient
+        # profile read may reuse this binding's previous value for a bounded period.
+        if cached:
+            return cached["name"], cached["picture"]
+        raise
+    name = _provider_name(profile.get("displayname")) if status == 200 else None
+    avatar = profile.get("avatar_url") if status == 200 and with_picture else None
+    refresh_in = 300
+    try:
+        picture = bridge_signin.profile_picture(avatar, binding.human) if avatar else None
+    except dot_matrix.BridgeUnavailable:
+        if cached and cached["avatar"] == avatar:
+            return name, cached["picture"]
+        # This avatar has changed. Retry the image shortly and show the new name now.
+        picture, refresh_in = None, 30
+    bridge_signin.cache.set(key, {"name": name, "avatar": avatar, "picture": picture, "refresh_at": now + refresh_in},
+                            timeout=24 * 60 * 60)
+    return name, picture
 
 
 def read(installation):
