@@ -562,6 +562,7 @@ REST_FRAMEWORK = {
     ],
     'DEFAULT_THROTTLE_RATES': {
         'agent_runtime': os.getenv('AGENT_RUNTIME_RATE', '60/minute'),
+        'agent_runtime_worker': os.getenv('AGENT_RUNTIME_WORKER_RATE', '600/minute'),
         'anon': '100/hour',  # Rate limit for MedHack endpoints
         'watt_unity_ticket_redeem': os.getenv('WATT_UNITY_TICKET_REDEEM_RATE', '60/minute'),
         'public_knowledge': os.getenv('ORG_MEMORY_PUBLIC_RATE', '60/minute'),
@@ -2746,6 +2747,9 @@ CONTENT_FACTORY_IMAGE_REGENERATION_COST_POINTS = int(_image_regeneration_price) 
 
 # Separately gated durable personal-agent control plane.
 AGENT_RUNTIME_ENABLED = _env_is_true("AGENT_RUNTIME_ENABLED", False)
+# Serves the isolated task-worker routes (agent_runtime/worker_urls.py). Needs
+# AGENT_RUNTIME_ENABLED as well; off means those routes answer 404.
+AGENT_RUNTIME_WORKER_ENABLED = _env_is_true("AGENT_RUNTIME_WORKER_ENABLED", False)
 AGENT_RUNTIME_SLACK_READ_ENABLED = _env_is_true("AGENT_RUNTIME_SLACK_READ_ENABLED", False)
 AGENT_RUNTIME_ACTIONS_ENABLED = _env_is_true("AGENT_RUNTIME_ACTIONS_ENABLED", False)
 AGENT_RUNTIME_MCP_EVENTS_ENABLED = _env_is_true("AGENT_RUNTIME_MCP_EVENTS_ENABLED", False)

@@ -27,8 +27,9 @@ urlpatterns = [
     path("admin/installations/", native_views.NativeAdminInstallationsView.as_view()),
     path("admin/installations/<uuid:installation_id>/activity/", native_views.NativeAdminActivityView.as_view()),
     path("admin/installations/<uuid:installation_id>/<str:action>/", native_views.NativeAdminInstallationActionView.as_view()),
-    # Personal-context requests from desktop/web/iOS. Production mounts only this
-    # module, so the route must live here, not only in agent_runtime/urls.py.
+    # Personal-context requests from desktop/web/iOS. Production mounts this
+    # module (and worker_urls), so the route must live here, not only in
+    # agent_runtime/urls.py.
     path("installations/<uuid:installation_id>/mentions/", native_views.NativePersonalMentionView.as_view()),
     path("installations/<uuid:installation_id>/conversation/<uuid:channel_id>/",
          native_views.NativeConversationView.as_view()),

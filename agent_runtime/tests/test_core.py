@@ -144,6 +144,15 @@ class LeaseTests(SimpleTestCase):
         task.save.assert_not_called()
         self.assertEqual(task.result, {})
 
+    def test_completion_after_a_recovered_attempt_clears_the_earlier_error(self):
+        task = task_fixture()
+        task.error_code = "worker_lease_expired"
+        with (patch.object(runtime, "_task_with_grant_lock", return_value=task),
+              patch.object(runtime, "AgentCredential"), patch.object(runtime, "audit")):
+            done = runtime.complete_task.__wrapped__(task.pk, lease_token=task.lease_token, lease_epoch=task.lease_epoch,
+                                                     result={"text": "done"}, now=NOW)
+        self.assertEqual((done.status, done.error_code), ("completed", ""))
+
     def test_grant_generation_change_fences_valid_worker_token(self):
         task = task_fixture()
         task.grant.generation += 1
@@ -399,7 +408,8 @@ class RegistrationTests(SimpleTestCase):
         request.user.has_perm.assert_not_called()
 
     def test_production_mount_serves_personal_context_mentions(self):
-        # mlai/urls.py mounts only native_setup_urls; desktop/web/iOS post here.
+        # mlai/urls.py mounts native_setup_urls (plus the switched-off worker
+        # ingress, see test_worker_routes); desktop/web/iOS post here.
         from django.urls import resolve
         from agent_runtime.native_views import NativePersonalMentionView
         match = resolve(f"/api/v1/agent-runtime/installations/{uuid4()}/mentions/")
