@@ -49,9 +49,12 @@ def _setup_run(run):
             mapping(mapping(getattr(run, "result", None)).get("publish_pr_v1")).get("kind") in ("setup", "scaffold", "proxy"))
 
 
+def _awaits_owner(run):
+    return run.status in {"awaiting_approval", "approval_required", "needs_review"} and run.approval_state == "approval_required"
+
+
 def recoverable(run):
-    return (run.workflow in WORKFLOWS and run.status in {"awaiting_approval", "approval_required", "needs_review"}
-            and run.approval_state == "approval_required" and candidate_head(run.result) is not None)
+    return run.workflow in WORKFLOWS and _awaits_owner(run) and candidate_head(run.result) is not None
 
 
 def _match(pattern, value):
@@ -125,6 +128,10 @@ def normalize(value):
                 normalized[name][viewport]["review_manifest"] = {"artifact_id": identifier, "sha256": digest}
     if kind == "exact" and (url := _interactive_url(value.get("interactive_url"))):
         normalized["interactive_url"] = url
+    if kind == "exact" and value.get("capture") == "live_preview":
+        # Content Factory took these pictures online, from the hosted preview it had just verified
+        # (its decision 2026-12-09a). The app captions them as the live page, not an offline copy.
+        normalized["capture"] = "live_preview"
     return normalized
 
 
@@ -297,16 +304,28 @@ def editor_available(run, preview):
     return required(run) and recoverable(run) and preview.get("kind") == "exact" and _model_led(mapping(run.result))
 
 
-# The one blocker the founder clears by restarting setup; founder_preview marks it so the app
-# can offer the stop control beside it.
+# The blockers the founder clears by restarting setup; founder_preview marks them so the app
+# can offer the stop control beside the line.
 SOURCE_CHANGED_BLOCKER = ("Your website has changed since this preview was made, so it can't be added as it is. "
                           "Stop this setup and start it again to preview your website as it is now.")
+# A setup that waits for the founder with only the drawn layout has no real preview behind it,
+# and a drawing can never authorize a change to their website. Content Factory lists when this
+# still happens (its decision 2026-12-09a, "not covered"). It must say so, not wait in silence.
+NO_REAL_PREVIEW_BLOCKER = ("We couldn't make a real preview of your articles page, so there is nothing to approve yet. "
+                           "Stop this setup and start it again.")
+RESTART_BLOCKERS = frozenset({SOURCE_CHANGED_BLOCKER, NO_REAL_PREVIEW_BLOCKER})
 
 
 def _approval_blocker(run, preview, site):
     if run.status in {"cancelled", "denied", "failed"}:
         return "This setup is closed. Open the current setup to review new changes."
     if preview["kind"] != "exact":
+        from .website_verified_setup_publication import is_recovered
+
+        # While the setup, or a staff recovery of it, is still working, the real pictures replace
+        # the drawing when the checks pass.
+        if _awaits_owner(run) and not is_recovered(run):
+            return NO_REAL_PREVIEW_BLOCKER
         return "The verified website preview is still being prepared."
     if not _visible_for_approval(run, preview, site):
         from .website_connections import observed_source_sha
@@ -332,7 +351,7 @@ def founder_preview(run, organization):
     hosted_state = hosted.publication_state(site, run, hosted_pull) if hosted_pull else ""
     return {**preview, "approval_eligible": not blocker, "approval_effect": approval_effect(run, site),
             **({"approval_blocked_reason": blocker} if blocker else {}),
-            **({"approval_restart_required": True} if blocker == SOURCE_CHANGED_BLOCKER else {}),
+            **({"approval_restart_required": True} if blocker in RESTART_BLOCKERS else {}),
             **({"editor_available": True} if editor_available(run, preview) else {}),
             **({"setup_publish_available": True} if hosted_pull or publication_enabled(site) else {}),
             **({"setup_publish_marks_ready": True} if hosted_pull else {}),
