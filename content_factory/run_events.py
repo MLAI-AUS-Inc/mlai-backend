@@ -2,7 +2,7 @@
 
 Snapshots stay the compatibility record. Events are small facts with a per-run
 monotonic ``seq``: a step started or finished, a failure (code and class), an
-artifact, or a step's model cost. Behind ARTICLES_RUN_EVENTS_ENABLED they are
+artifact, or a step's model cost. They are
 accepted idempotently by (run_id, seq), folded into per-step summaries and
 kept in the run's existing ``result`` JSON, so no table or migration is needed.
 
@@ -14,7 +14,6 @@ from decimal import Decimal, InvalidOperation
 import logging
 import re
 
-from django.conf import settings
 from django.utils import timezone
 
 logger = logging.getLogger(__name__)
@@ -34,12 +33,8 @@ _RANK = {"pending": 0, "running": 1, "completed": 2, "skipped": 2, "failed": 2, 
 _COST_COUNTS = ("calls", "tokens", "input_tokens", "output_tokens")
 
 
-def run_events_enabled():
-    return getattr(settings, "ARTICLES_RUN_EVENTS_ENABLED", False) is True
-
-
 def is_run_events(payload):
-    return (run_events_enabled() and isinstance(payload, dict)
+    return (isinstance(payload, dict)
             and (payload.get("event") or payload.get("event_type")) == "run_events")
 
 

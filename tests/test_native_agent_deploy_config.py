@@ -116,7 +116,6 @@ class NativeAgentDeployConfigTests(unittest.TestCase):
                           other: "synthetic-independent-boost-charge-credential"})
         workflow = (ROOT / ".github/workflows/deploy.yml").read_text()
         self.assertIn("COMMUNITY_CHAT_BOOST_SERVICE_TOKEN: ${{ secrets.COMMUNITY_CHAT_BOOST_SERVICE_TOKEN || '' }}", workflow)
-        self.assertIn("COMMUNITY_CHAT_NATIVE_BOOST_ADMISSIONS_ENABLED: ${{ vars.COMMUNITY_CHAT_NATIVE_BOOST_ADMISSIONS_ENABLED || 'false' }}", workflow)
         deploy = (ROOT / "deploy.sh").read_text()
         self.assertIn('install_remote_env_secret COMMUNITY_CHAT_BOOST_SERVICE_TOKEN "$COMMUNITY_CHAT_BOOST_SERVICE_TOKEN"', deploy)
 
@@ -221,10 +220,7 @@ class MaekSafetyConfigTests(unittest.TestCase):
         "AGENT_RUNTIME_NATIVE_GUEST_REPLY_ENABLED": "false",
         "AGENT_RUNTIME_NATIVE_DENIAL_GRACE_SECONDS": "600",
         "AGENT_RUNTIME_NATIVE_UNIFIED_GRACE_SECONDS": "86400",
-        "AGENT_RUNTIME_NATIVE_RENEWAL_ENABLED": "false",
-        "AGENT_RUNTIME_DOT_ACCOUNTS_ENABLED": "false",
         "AGENT_RUNTIME_DOT_MEMBERS_ENABLED": "false",
-        "AGENT_RUNTIME_DOT_MESSAGING_ENABLED": "false",
         "AGENT_RUNTIME_MENTION_DIRECTORY_AGENTS": "false",
         "MLAI_MCP_AGENT_GRANT_EXTENSION_ENABLED": "false",
         "MLAI_MCP_REFRESH_REPLAY_GRACE_SECONDS": "60",

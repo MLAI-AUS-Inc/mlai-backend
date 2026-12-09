@@ -67,7 +67,6 @@ def give_ready_monthly_update(user):
 @override_settings(
     COMMUNITY_CHAT_BOOST_SERVICE_TOKEN=BOOST_TOKEN,
     COMMUNITY_CHAT_ROLE_SERVICE_TOKEN=ROLE_TOKEN,
-    COMMUNITY_CHAT_NATIVE_BOOST_ADMISSIONS_ENABLED=True,
     COMMUNITY_CHAT_BOOST_CHANNEL_ID=CHANNEL,
     COMMUNITY_CHAT_RELAY_URL="wss://chat.example.test",
     COMMUNITY_CHAT_VOLUNTEER_COMMUNITY="native-boost-tests",
@@ -113,16 +112,6 @@ class NativeBoostAdmissionAPITests(APITestCase):
         with override_settings(COMMUNITY_CHAT_BOOST_SERVICE_TOKEN="short"):
             self.client.credentials(HTTP_AUTHORIZATION="Bearer short")
             self.assertIn(self.admit().status_code, (401, 403))
-        self.assertFalse(self.charges().exists())
-
-    def test_flag_off_is_disabled_and_writes_nothing(self):
-        with override_settings(COMMUNITY_CHAT_NATIVE_BOOST_ADMISSIONS_ENABLED=False):
-            response = self.admit()
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(response.data["status"], "disabled")
-        self.assertEqual(response.data["event_id"], EVENT)
-        self.assertEqual(response.data["relay_url"], "wss://chat.example.test")
-        self.assertEqual(response["Cache-Control"], "no-store")
         self.assertFalse(self.charges().exists())
 
     def test_charges_eight_once_across_retried_publishes(self):

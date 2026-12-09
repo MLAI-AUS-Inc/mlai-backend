@@ -631,7 +631,6 @@ COMMUNITY_CHAT_ROLE_SERVICE_TOKEN = os.getenv('COMMUNITY_CHAT_ROLE_SERVICE_TOKEN
 # top-level post in the boost room before storing it (roo/native_boost.py).
 # The service token is debit-capable and must differ from the role token.
 COMMUNITY_CHAT_BOOST_SERVICE_TOKEN = os.getenv('COMMUNITY_CHAT_BOOST_SERVICE_TOKEN', '')
-COMMUNITY_CHAT_NATIVE_BOOST_ADMISSIONS_ENABLED = _env_is_true('COMMUNITY_CHAT_NATIVE_BOOST_ADMISSIONS_ENABLED', False)
 COMMUNITY_CHAT_BOOST_CHANNEL_ID = os.getenv('COMMUNITY_CHAT_BOOST_CHANNEL_ID', '1d9af6d1-0b19-5bc1-9246-c85110cf5c8d')
 # Volunteer is a separate, read-first rollout. No UI preference enables awards.
 COMMUNITY_CHAT_VOLUNTEER_ENABLED = _env_is_true('COMMUNITY_CHAT_VOLUNTEER_ENABLED', True)
@@ -1322,7 +1321,6 @@ CONTENT_FACTORY_LIVE_PREVIEW_START_READ_TIMEOUT_SECONDS = int(
 # Completed portable drafts ask Content Factory's preview ladder again after a
 # refusal, failure or expiry. Content Factory owns retry timing; enable only
 # after its ladder is deployed.
-CONTENT_FACTORY_PORTABLE_PREVIEW_REARM = os.getenv('CONTENT_FACTORY_PORTABLE_PREVIEW_REARM', 'false').lower() == 'true'
 CONTENT_FACTORY_API_KEY = os.getenv('CONTENT_FACTORY_API_KEY')
 # Articles B1/B5 receivers ship disabled; release approval and qualifying zoo
 # evidence are required before enrolling customer operations.
@@ -1356,7 +1354,6 @@ ARTICLES_FOUNDER_JOURNEY_ALERTS_ENABLED = os.getenv('ARTICLES_FOUNDER_JOURNEY_AL
 # Founder-proof plan workstream 6: a hosted quality hold staff own is projected
 # to founders as retryable=false, so no "Check again" is offered beside
 # "We're fixing this". Default off keeps today's founder payload.
-ARTICLES_HONEST_RETRY_STATUS_ENABLED = os.getenv('ARTICLES_HONEST_RETRY_STATUS_ENABLED', 'false').lower() == 'true'
 ARTICLES_FOUNDER_JOURNEY_ALERTS_SINCE = os.getenv('ARTICLES_FOUNDER_JOURNEY_ALERTS_SINCE', '2026-09-29').strip()
 ARTICLES_FOUNDER_JOURNEY_ALERTS_MAX_PER_TICK = int(os.getenv('ARTICLES_FOUNDER_JOURNEY_ALERTS_MAX_PER_TICK', '20'))
 # Workstream 5 (content_factory/staff_hold_alerts.py): one ops Slack post when an
@@ -1366,7 +1363,6 @@ ARTICLES_STAFF_HOLD_ALERTS_ENABLED = os.getenv('ARTICLES_STAFF_HOLD_ALERTS_ENABL
 # Workstream 5 (content_factory/author_bio_check.py): saving an author profile
 # checks the bio against the site's About page text and returns the phrases it
 # could not find there as a warning. It never blocks the save.
-ARTICLES_AUTHOR_BIO_CHECK_ENABLED = os.getenv('ARTICLES_AUTHOR_BIO_CHECK_ENABLED', 'false').lower() == 'true'
 # One "founder stuck" alert for every cohort (content_factory/founder_stuck_alerts.py):
 # a stopped website setup, a website step retrying for too long, or a latest article
 # run stopped with no next action. A kill switch that defaults on; the sweep runs at
@@ -2576,7 +2572,6 @@ CRM_REMINDER_MIN_GUESTS = int(os.getenv('CRM_REMINDER_MIN_GUESTS', '3') or 3)
 # Where invite emails load their logo and icons from (crm/static/crm/email).
 CRM_EMAIL_ASSET_BASE_URL = os.getenv('CRM_EMAIL_ASSET_BASE_URL') or f"{DEFAULT_BACKEND_URL.rstrip('/')}/static/crm/email"
 CRM_ENGAGEMENT_REFRESH_ENABLED = _env_is_true('CRM_ENGAGEMENT_REFRESH_ENABLED', False)
-CRM_SUBSTACK_ACTIVITY_ENABLED = _env_is_true('CRM_SUBSTACK_ACTIVITY_ENABLED', False)
 CRM_ENGAGEMENT_REFRESH_HOUR = max(0, min(23, int(os.environ.get('CRM_ENGAGEMENT_REFRESH_HOUR', '6'))))
 CRM_LUMA_SYNC_INTERVAL_SECONDS = max(
     300,
@@ -2690,8 +2685,6 @@ COMMUNITY_CHAT_ACCOUNT_DELETION_NOTICE_ENABLED = _env_is_true(
 # Public Roo's identity verified in the MLAI Slack workspace. Empty values pause
 # the first-party DM connection; no other bot is enabled by this setting.
 COMMUNITY_CHAT_ROO_SLACK_WORKSPACE_ID = os.getenv("COMMUNITY_CHAT_ROO_SLACK_WORKSPACE_ID", "T05N9C1QSJC")
-ROO_MANUAL_TIME_ENABLED = _env_is_true("ROO_MANUAL_TIME_ENABLED", False)
-COMMUNITY_CHAT_ROO_PRIVATE_COMMANDS_ENABLED = _env_is_true("COMMUNITY_CHAT_ROO_PRIVATE_COMMANDS_ENABLED", False)
 ROO_POINTS_LEVEL_UP_ENABLED = _env_is_true("ROO_POINTS_LEVEL_UP_ENABLED", False)
 ROO_LINK_LOVE_SLACK_CHANNEL_ID = os.getenv("ROO_LINK_LOVE_SLACK_CHANNEL_ID", "C09BQAWJ66R")
 COMMUNITY_CHAT_ROO_SLACK_USER_ID = os.getenv("COMMUNITY_CHAT_ROO_SLACK_USER_ID", "U090FV0GTT4")
@@ -2802,10 +2795,7 @@ AGENT_RUNTIME_NATIVE_DURABLE_WATCH = _env_is_true("AGENT_RUNTIME_NATIVE_DURABLE_
 AGENT_RUNTIME_NATIVE_GUEST_REPLY_ENABLED = _env_is_true("AGENT_RUNTIME_NATIVE_GUEST_REPLY_ENABLED", False)
 AGENT_RUNTIME_NATIVE_DENIAL_GRACE_SECONDS = _native_bounded_int("AGENT_RUNTIME_NATIVE_DENIAL_GRACE_SECONDS", 600, 60, 86400)
 AGENT_RUNTIME_NATIVE_UNIFIED_GRACE_SECONDS = _native_bounded_int("AGENT_RUNTIME_NATIVE_UNIFIED_GRACE_SECONDS", 86400, 600, 604800)
-AGENT_RUNTIME_NATIVE_RENEWAL_ENABLED = _env_is_true("AGENT_RUNTIME_NATIVE_RENEWAL_ENABLED", False)
-AGENT_RUNTIME_DOT_ACCOUNTS_ENABLED = _env_is_true("AGENT_RUNTIME_DOT_ACCOUNTS_ENABLED", False)
 AGENT_RUNTIME_DOT_MEMBERS_ENABLED = _env_is_true("AGENT_RUNTIME_DOT_MEMBERS_ENABLED", False)
-AGENT_RUNTIME_DOT_MESSAGING_ENABLED = _env_is_true("AGENT_RUNTIME_DOT_MESSAGING_ENABLED", False)
 # Lists personal Dots and community agents in the @ list directory, marked as agents.
 AGENT_RUNTIME_MENTION_DIRECTORY_AGENTS = _env_is_true("AGENT_RUNTIME_MENTION_DIRECTORY_AGENTS", False)
 MLAI_MCP_AGENT_GRANT_EXTENSION_ENABLED = _env_is_true("MLAI_MCP_AGENT_GRANT_EXTENSION_ENABLED", False)
@@ -2898,7 +2888,6 @@ ARTICLES_GOAL_NOTIFIER_PRIVATE_KEY = os.getenv("ARTICLES_GOAL_NOTIFIER_PRIVATE_K
 # still refuse a real mismatch, other fields record drift instead of refusing.
 ARTICLES_SNAPSHOT_MERGE_BY_MEANING_ENABLED = _env_is_true("ARTICLES_SNAPSHOT_MERGE_BY_MEANING_ENABLED", False)
 # Accept Content Factory's append-only run events into a bounded log on the run.
-ARTICLES_RUN_EVENTS_ENABLED = _env_is_true("ARTICLES_RUN_EVENTS_ENABLED", False)
 # Robustness Phase 3: fold ContentFactoryJob into ContentFactoryRun. Copy every
 # Job write onto the run's backend columns; then compare run reads with Job
 # reads (logging field names only); then serve those reads from the run.
@@ -3017,8 +3006,6 @@ ARTICLES_SOURCE_SYNC_ENABLED = _env_is_true("ARTICLES_SOURCE_SYNC_ENABLED", Fals
 FOUNDER_TEST_ORGANIZATION_IDS = os.getenv("FOUNDER_TEST_ORGANIZATION_IDS", "").strip()
 STARTUP_PORTFOLIO_TEST_COMPANY_IDS = os.getenv("STARTUP_PORTFOLIO_TEST_COMPANY_IDS", "")
 STARTUP_PORTFOLIO_REVIEW_ORGANIZATION_IDS = os.getenv("STARTUP_PORTFOLIO_REVIEW_ORGANIZATION_IDS", "")
-STARTUP_PORTFOLIO_SNAPSHOTS_ENABLED = _env_is_true("STARTUP_PORTFOLIO_SNAPSHOTS_ENABLED", False)
-STARTUP_PORTFOLIO_REMINDERS_ENABLED = _env_is_true("STARTUP_PORTFOLIO_REMINDERS_ENABLED", False)
 # Plan F9, decision D12: the daily founder-health report and its SLO lines.
 # Staged rollout, default off. Off, the scheduler posts nothing; the read-only
 # ``manage.py founder_health_report`` and the staff console view still work.
@@ -3049,7 +3036,6 @@ ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS = os.environ.get("ARTICLES_SETUP_VISUAL_PR
 # off, the endpoint answers 404 and clients keep today's website step.
 MY_STARTUP_WEBSITE_PREFLIGHT_ENABLED = _env_is_true("MY_STARTUP_WEBSITE_PREFLIGHT_ENABLED", False)
 # Plan E3b: reminders and guidance-change notices for website leads (no organisation). Default off.
-MY_STARTUP_WEBSITE_LEAD_REMINDERS_ENABLED = _env_is_true("MY_STARTUP_WEBSITE_LEAD_REMINDERS_ENABLED", False)
 
 # Founder-proof article flow switches (outside the P2 block; all default off).
 # Default off: one decision for "the founder's branch moved". With it on, the

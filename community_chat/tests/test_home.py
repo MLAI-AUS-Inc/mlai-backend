@@ -213,10 +213,7 @@ class CommunityHomeTests(APITestCase):
         response = self.client.get(self.url)
         self.assertEqual(response.data["roo_slack_user_id"], "UROO")
         with override_settings(ROO_SERVICE_URL="https://roo.test", ROO_PRIVATE_COMMAND_API_KEY="fixture"):
-            with override_settings(COMMUNITY_CHAT_ROO_PRIVATE_COMMANDS_ENABLED=False):
-                self.assertFalse(self.client.get(self.url).data["roo_private_commands"])
-            with override_settings(COMMUNITY_CHAT_ROO_PRIVATE_COMMANDS_ENABLED=True):
-                self.assertTrue(self.client.get(self.url).data["roo_private_commands"])
+            self.assertTrue(self.client.get(self.url).data["roo_private_commands"])
         with override_settings(COMMUNITY_CHAT_RELAY_URL="wss://other.example.test"):
             self.assertIsNone(self.client.get(self.url).data["roo_slack_user_id"])
 

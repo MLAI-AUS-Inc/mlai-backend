@@ -9,7 +9,7 @@ from datetime import datetime, timezone as dt_timezone
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from django.test import SimpleTestCase, override_settings
+from django.test import SimpleTestCase
 
 CONNECTION = {"website_connection_id": "11111111-1111-1111-1111-111111111111",
               "connection_generation": 2, "repository_id": 42}
@@ -139,9 +139,7 @@ class ProgressTests(SimpleTestCase):
                             verification_summary={}, approval_state="not_required", resume_available=False, error="",
                             run_request={}, created_at=stamp, updated_at=stamp,
                             steps=SimpleNamespace(order_by=lambda *args: [step]))
-        self.assertNotIn("event_progress", _serialize_content_factory_run(run))
-        with override_settings(ARTICLES_RUN_EVENTS_ENABLED=True):
-            payload = _serialize_content_factory_run(run)
+        payload = _serialize_content_factory_run(run)
         self.assertEqual(payload["event_progress"]["steps_ahead"]["plan"]["status"], "completed")
         self.assertEqual(payload["step_states"]["plan"]["status"], "running")
 
@@ -251,16 +249,10 @@ class CallbackRoutingTests(SimpleTestCase):
             runs.return_value.first.return_value = None
             return view.post(SimpleNamespace(data=payload)), view._post_legacy, receive
 
-    def test_flag_off_keeps_the_legacy_callback_path(self):
+    def test_routes_only_run_events(self):
         result, legacy, receive = self.post({"event": "run_events", "run_id": "run-1", "events": []})
+        self.assertEqual(result, "events")
+        legacy.assert_not_called()
+        result, legacy, receive = self.post({"event": "article_progress", "run_id": "run-1"})
         self.assertEqual(result, "legacy")
         receive.assert_not_called()
-
-    def test_flag_on_routes_only_run_events(self):
-        with override_settings(ARTICLES_RUN_EVENTS_ENABLED=True):
-            result, legacy, receive = self.post({"event": "run_events", "run_id": "run-1", "events": []})
-            self.assertEqual(result, "events")
-            legacy.assert_not_called()
-            result, legacy, receive = self.post({"event": "article_progress", "run_id": "run-1"})
-            self.assertEqual(result, "legacy")
-            receive.assert_not_called()

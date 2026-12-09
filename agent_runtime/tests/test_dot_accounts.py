@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
-from django.test import SimpleTestCase, override_settings
+from django.test import SimpleTestCase
 
 from agent_runtime import native_installations as ni
 
@@ -63,13 +63,7 @@ class ProfileTests(SimpleTestCase):
     def test_without_handle_profile_is_unchanged(self):
         self.assertEqual(ni._profile(dot(), None), {"name": "Maek", "display_name": "Maek", "bot": True})
 
-    def test_flag_off_publishes_no_new_handle(self):
-        self.assertIsNone(ni.profile_handle(dot()))
-        self.assertEqual(ni.profile_handle(dot(events=published("sam-donegan-maek@chat.mlai.au"))),
-                         "sam-donegan-maek@chat.mlai.au")
-
-    @override_settings(AGENT_RUNTIME_DOT_ACCOUNTS_ENABLED=True)
-    def test_flag_on_assigns_a_handle(self):
+    def test_assigns_a_handle(self):
         with patch.object(ni, "dot_handle", return_value="sam-donegan-maek@chat.mlai.au"):
             self.assertEqual(ni.profile_handle(dot()), "sam-donegan-maek@chat.mlai.au")
         self.assertIsNone(ni.profile_handle(SimpleNamespace(app_id="mlai-community", profile_events=[])))
@@ -85,7 +79,6 @@ class StoredHandleTests(SimpleTestCase):
         value.handle = "sam-donegan-maek@chat.mlai.au"
         self.assertEqual(ni.dot_handle(value, taken={None}), "sam-donegan-maek@chat.mlai.au")
 
-    @override_settings(AGENT_RUNTIME_DOT_ACCOUNTS_ENABLED=True)
     def test_profile_handle_records_handle_and_about_for_saving(self, _):
         value = dot()
         with patch.object(ni, "dot_handle", return_value="sam-donegan-maek@chat.mlai.au"):

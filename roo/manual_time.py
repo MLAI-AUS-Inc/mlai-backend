@@ -20,10 +20,6 @@ SLACK_STAGES = (SLACK_REVIEW, SLACK_RECEIPT)
 LEGACY_DEFAULTS = {"event": "", "source": "form"}
 
 
-def enabled():
-    return getattr(settings, "ROO_MANUAL_TIME_ENABLED", False)
-
-
 def require_admin(actor):
     if not actor.is_active or not is_points_admin_user(actor):
         raise ManualTimeError("Points Admin access is required.", 403)

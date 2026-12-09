@@ -16,7 +16,7 @@ COMMUNITY = "11111111-1111-4111-8111-111111111111"
 CHANNEL = "22222222-2222-4222-8222-222222222222"
 OWNER_KEY = "a" * 64
 CONFIG = (COMMUNITY, {"relay_url": "https://chat.mlai.au"})
-ON = dict(AGENT_RUNTIME_DOT_MESSAGING_ENABLED=True, AGENT_RUNTIME_PERSONAL_CONTEXT_ENABLED=True)
+ON = dict(AGENT_RUNTIME_PERSONAL_CONTEXT_ENABLED=True)
 
 
 def native():
@@ -53,8 +53,8 @@ class DirectiveTests(SimpleTestCase):
         self.assertEqual([row["type"] for row in result["conversations"]], ["channel", "dm"])
         self.assertEqual(result["conversations"][1]["participants"], [OWNER_KEY, "c" * 64])
 
-    def test_disabled_flag_refuses_everything(self, *_):
-        with override_settings(AGENT_RUNTIME_DOT_MESSAGING_ENABLED=False):
+    def test_personal_context_off_refuses_everything(self, *_):
+        with override_settings(AGENT_RUNTIME_PERSONAL_CONTEXT_ENABLED=False):
             with self.assertRaises(AgentPermissionDenied):
                 nm.execute(native(), "list_my_conversations", {})
 

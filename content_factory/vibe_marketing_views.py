@@ -3465,10 +3465,6 @@ def _article_draft_action(run):
     return "continue", "Continue"
 
 
-def _portable_preview_rearm_enabled() -> bool:
-    return getattr(settings, "CONTENT_FACTORY_PORTABLE_PREVIEW_REARM", False) is True
-
-
 def _live_preview_ladder_present(live_preview) -> bool:
     """Content Factory's preview ladder owns this preview's attempts and retries.
 
@@ -3488,7 +3484,7 @@ def _live_preview_ladder_present(live_preview) -> bool:
 def _article_preview_unavailable_reason(run) -> str:
     result = _run_mapping(run.result)
     live_preview = _run_mapping(result.get("livePreview") or result.get("live_preview"))
-    if _portable_preview_rearm_enabled() and _live_preview_ladder_present(live_preview):
+    if _live_preview_ladder_present(live_preview):
         # The ladder is still building or retrying, so no reason is final. This
         # also ends the content-only Restart offer that would reuse the payment.
         return ""
@@ -4255,10 +4251,9 @@ def _normalize_live_preview_payload(payload):
     if not isinstance(payload, dict):
         return {}
     normalized = dict(payload)
-    if _portable_preview_rearm_enabled():
-        for camel, snake, _empty in LIVE_PREVIEW_LADDER_FIELDS:
-            if camel not in normalized and snake in normalized:
-                normalized[camel] = normalized[snake]
+    for camel, snake, _empty in LIVE_PREVIEW_LADDER_FIELDS:
+        if camel not in normalized and snake in normalized:
+            normalized[camel] = normalized[snake]
     platform_status = str(normalized.get("platformStatus") or normalized.get("platform_status") or "").strip().lower()
     available = bool(normalized.get("available"))
     native_failure = normalized.get("nativePreviewFailure") or normalized.get("native_preview_failure") or {}
@@ -4367,14 +4362,13 @@ def _live_preview_from_run(run):
         "builderWorkflow": payload.get("builderWorkflow") or payload.get("builder_workflow") or "",
         "builderRunUrl": payload.get("builderRunUrl") or payload.get("builder_run_url") or "",
     }
-    if _portable_preview_rearm_enabled():
-        # The ladder's rung, fidelity and retry schedule; proof (previewLadder) passes through whole.
-        for camel, _snake, empty in LIVE_PREVIEW_LADDER_FIELDS:
-            value = payload.get(camel)
-            if empty is None:
-                serialized[camel] = value if isinstance(value, bool) else None
-            else:
-                serialized[camel] = value if isinstance(value, type(empty)) else empty
+    # The ladder's rung, fidelity and retry schedule; proof (previewLadder) passes through whole.
+    for camel, _snake, empty in LIVE_PREVIEW_LADDER_FIELDS:
+        value = payload.get(camel)
+        if empty is None:
+            serialized[camel] = value if isinstance(value, bool) else None
+        else:
+            serialized[camel] = value if isinstance(value, type(empty)) else empty
     return serialized
 
 
@@ -4961,7 +4955,7 @@ def _persist_live_preview_payload(run, payload):
             baseline = copy.deepcopy(run.result or {})
             return save_provider_result(run, {**baseline, "livePreview": payload}, baseline=baseline,
                 legacy_fields=["result", "updated_at"])
-        if _portable_preview_rearm_enabled() and run.workflow in ARTICLE_WORKFLOWS and getattr(run, "pk", None):
+        if run.workflow in ARTICLE_WORKFLOWS and getattr(run, "pk", None):
             # This run was loaded before the Content Factory call, and a status
             # mirror may have saved newer result keys since. Write livePreview
             # alone onto the locked current row so none of them is lost.
@@ -5478,7 +5472,7 @@ def _start_portable_preview_of_unpreviewed_revision(run):
     rebuild this backend can see. The owner's publish attempt is that start,
     under the same floor as the automatic ones.
     """
-    if not (_portable_preview_rearm_enabled() and _portable_article_preview_run(run)):
+    if not _portable_article_preview_run(run):
         return run
     previous = _stored_live_preview(run)
     if _portable_auto_start_throttled(previous, timezone.now()):
@@ -5503,7 +5497,7 @@ def _article_preview_should_auto_prepare(run):
         return False
     if not _component_manifest_from_run(run):
         return False
-    if _portable_preview_rearm_enabled() and _portable_article_preview_run(run):
+    if _portable_article_preview_run(run):
         return _portable_article_preview_should_rearm(run)
 
     live_preview = _live_preview_from_run(run)
@@ -5527,7 +5521,7 @@ def _article_preview_should_refresh(run):
     live_preview = _live_preview_from_run(run)
     if live_preview.get("available") and live_preview.get("previewUrl"):
         return False
-    if _portable_preview_rearm_enabled() and _portable_article_preview_run(run):
+    if _portable_article_preview_run(run):
         # A ladder attempt in progress is read back, even when it records an
         # earlier rung's error; only Content Factory's GET settles it.
         preview_status = str(live_preview.get("status") or "").strip().lower()
@@ -5636,7 +5630,7 @@ def _ensure_article_live_preview(run):
         return _persist_live_preview_payload(run, payload)
     if not _article_preview_should_auto_prepare(run):
         return run
-    portable_rearm = _portable_preview_rearm_enabled() and _portable_article_preview_run(run)
+    portable_rearm = _portable_article_preview_run(run)
     previous = _stored_live_preview(run) if portable_rearm else {}
     legacy_rearm = portable_rearm and _portable_legacy_preview_refusal(previous)
     if portable_rearm:
