@@ -17,6 +17,7 @@ urlpatterns = [
     path("installations/<uuid:installation_id>/link/", dot_link_views.OwnerDotLinkView.as_view()),
     path("installations/<uuid:installation_id>/link/step/", dot_link_views.OwnerDotLinkStepView.as_view()),
     path("installations/<uuid:installation_id>/link/cancel/", dot_link_views.OwnerDotLinkCancelView.as_view()),
+    path("installations/<uuid:installation_id>/link/profile/", dot_link_views.OwnerConnectedProfileView.as_view()),
     path("installations/<uuid:installation_id>/link/picture/", dot_link_views.OwnerDotPictureView.as_view()),
     path("installations/<uuid:installation_id>/link/authorize/", dot_link_views.DotAuthorizeView.as_view(),
          name="native-dot-link-authorize"),
@@ -32,5 +33,7 @@ urlpatterns = [
     path("installations/<uuid:installation_id>/mentions/", native_views.NativePersonalMentionView.as_view()),
     path("installations/<uuid:installation_id>/conversation/<uuid:channel_id>/",
          native_views.NativeConversationView.as_view()),
+    path("installations/<uuid:installation_id>/conversation/<uuid:channel_id>/media/",
+         native_views.NativeConversationMediaView.as_view()),
     path("internal/native/registry/<str:public_key>/", native_views.NativeRegistryView.as_view()),
 ]

@@ -30,10 +30,10 @@ def members(*joined, invited=()):
 
 
 def poll():
-    return event("$poll", kind=dot_matrix.POLL_START, content={dot_matrix.POLL_START: {
-        "max_selections": 1, "question": {dot_matrix.TEXT: "Search Gmail?"},
-        "answers": [{"id": "accept", dot_matrix.TEXT: "Allow once"},
-                    {"id": "decline", dot_matrix.TEXT: "Deny"}]}})
+    return event("$poll", kind=dot_matrix.POLL_START, content={"au.mlai.dot.presentation": {"version": 1, "kind": "question"}, dot_matrix.POLL_START: {
+        "max_selections": 1, "question": {dot_matrix.TEXT: "Which file should I summarize?"},
+        "answers": [{"id": "accept", dot_matrix.TEXT: "First file"},
+                    {"id": "decline", dot_matrix.TEXT: "Second file"}]}})
 
 
 class DotMatrixTests(SimpleTestCase):
@@ -155,7 +155,7 @@ class DotMatrixTests(SimpleTestCase):
         rows = dot_matrix.recent_messages(self.binding)["messages"]
         self.assertEqual([row["id"] for row in rows], ["$fresh", "$poll"])
         self.assertTrue(rows[-1]["closed"])
-        self.assertEqual(rows[-1]["choices"][0], {"id": "accept", "label": "Allow once"})
+        self.assertEqual(rows[-1]["choices"][0], {"id": "accept", "label": "First file"})
 
     @patch.object(dot_matrix.Binding, "room_request")
     def test_vote_checks_provider_choices_and_uses_one_transaction_per_question(self, request):

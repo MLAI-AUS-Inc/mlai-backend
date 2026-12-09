@@ -1,0 +1,233 @@
+"""Presentation of validated events from the owner's bound Dot room."""
+
+from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import quote, urlsplit
+
+from django.core import signing
+from rest_framework.exceptions import ValidationError
+
+from . import dot_matrix as matrix
+from .dot_assets import describe_asset
+
+PROVIDER_HOME = "https://chatgpt.com/dots/home"
+PRESENTATION = "au.mlai.dot.presentation"
+CURSOR_SALT = "agent_runtime.dot_timeline.before.v1"
+LEGACY_PAGE_SIZE = 75
+PAGE_SIZE = 24
+TASK_STATES = {"thinking", "inProgress", "needsInput", "completed", "failed", "interrupted", "unavailable"}
+
+
+def presentation(content):
+    value = content.get(PRESENTATION)
+    if isinstance(value, dict) and type(value.get("version")) is int and value["version"] == 1:
+        return value
+    return {}
+
+
+def interaction_kind(event):
+    """Only the bridge's validated native converter can type a Dot's original poll."""
+    kind = presentation(event["content"]).get("kind")
+    if kind in ("question", "approval"):
+        return kind
+    return "unknown"
+
+
+def read_cursor(binding, value):
+    try:
+        if not isinstance(value, str) or len(value) > 8192:
+            raise ValueError
+        revision, token = signing.loads(value, salt=CURSOR_SALT, max_age=24 * 60 * 60)
+        if revision != binding.fingerprint() or not isinstance(token, str) or not 0 < len(token) <= 2048:
+            raise ValueError
+    except (ValueError, TypeError, signing.BadSignature):
+        raise ValidationError("This conversation history cursor is no longer valid.") from None
+    return token
+
+
+def related_decisions(binding, event_id):
+    related = binding.room_request("GET", f"relations/{quote(event_id, safe='')}/m.reference", params={"limit": 100})
+    events = related.get("chunk")
+    if not isinstance(events, list) or related.get("next_batch"):
+        raise matrix.BridgeUnavailable()
+    return [item for item in events if binding.accepts(item) and matrix.referenced_event(item) == event_id
+            and matrix.poll_inactive(binding, item)]
+
+
+def _poll(binding, event, recent, rich, decisions):
+    parsed = matrix.poll_choices(event)
+    kind = interaction_kind(event)
+    item = {"kind": "poll", "interaction_kind": kind, "text": "Review this request in ChatGPT."}
+    if parsed is None:
+        return {**item, "poll_state": "unavailable", "closed": True, "provider_url": PROVIDER_HOME}
+    item.update(parsed)
+    state = "open" if kind == "question" else "unavailable"
+    if kind != "question":
+        item["provider_url"] = PROVIDER_HOME
+    # Matrix relation events and the poll start need not appear in the same history page.
+    # Never enable a vote based only on the absence of a close event in a local window.
+    if decisions is None:
+        decisions, state = [], "unavailable"
+        item["provider_url"] = PROVIDER_HOME
+    decisions = {d["event_id"]: d for d in (*recent, *decisions)
+                 if matrix.referenced_event(d) == event["event_id"] and matrix.poll_inactive(binding, d)}
+    votes = [d for d in decisions.values() if d["type"] == matrix.POLL_RESPONSE]
+    ends = [d for d in decisions.values() if d["type"] == matrix.POLL_END]
+    if votes:
+        state = "submitted"
+        if len(votes) == 1:
+            vote = votes[0]["content"].get(matrix.POLL_RESPONSE)
+            answers = vote.get("answers") if isinstance(vote, dict) else None
+            if isinstance(answers, list) and len(answers) == 1 and answers[0] in [c["id"] for c in parsed["choices"]]:
+                item["selected_choice"] = answers[0]
+    if ends:
+        state = "closed"
+        latest = max(ends, key=lambda e: (e["origin_server_ts"], e["event_id"]))
+        reason = latest["content"].get(matrix.TEXT)
+        if isinstance(reason, str) and reason.strip():
+            item["closure_text"] = reason[:2000]
+    item.update(poll_state=state, closed=state != "open")
+    if not rich and kind != "question":
+        item["text"] += "\n" + "\n".join(c["label"] for c in item.pop("choices")) + "\n" + PROVIDER_HOME
+    return item
+
+
+def _applied_content(binding, event, latest):
+    """Apply only a same-sender, same-room authenticated Matrix replacement of this root."""
+    relations = event.get("unsigned", {}).get("m.relations", {}) if isinstance(event.get("unsigned"), dict) else {}
+    bundled = relations.get("m.replace") if isinstance(relations, dict) else None
+    edits = [e for e in (latest.get((event["sender"], event["event_id"])), bundled)
+             if binding.accepts(e) and e["sender"] == event["sender"] and e["type"] == event["type"]
+             and e["content"].get("m.relates_to") == {"rel_type": "m.replace", "event_id": event["event_id"]}
+             and isinstance(e["content"].get("m.new_content"), dict)]
+    return max(edits, key=lambda e: (e["origin_server_ts"], e["event_id"]))["content"]["m.new_content"] if edits else event["content"]
+
+
+def link_previews(content):
+    """Beeper exposes URL previews; a preview is not evidence the Dot browsed or cited the page."""
+    previews = content.get("com.beeper.linkpreviews")
+    if not isinstance(previews, list):
+        return []
+    links = []
+    seen = set()
+    for preview in previews[:12]:
+        if not isinstance(preview, dict):
+            continue
+        url, title = preview.get("matched_url"), preview.get("og:title")
+        if (not isinstance(url, str) or not 0 < len(url) <= 2048 or not url.isprintable()
+                or any(c.isspace() for c in url) or "\\" in url or not isinstance(title, str)
+                or not title.strip() or preview.get("og:url", url) != url or url in seen):
+            continue
+        try:
+            parsed = urlsplit(url)
+            if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username is not None:
+                continue
+            _ = parsed.port  # reject an invalid network port
+        except ValueError:
+            continue
+        seen.add(url)
+        links.append({"url": url, "title": title.strip()[:512]})
+    return links
+
+
+def _room_message(binding, event, latest):
+    content = _applied_content(binding, event, latest)
+    relations = event["content"].get("m.relates_to")
+    reply = relations.get("m.in_reply_to") if isinstance(relations, dict) else None
+    item = {}
+    previews = link_previews(content)
+    if previews:
+        item["link_previews"] = previews
+    if isinstance(reply, dict) and not reply.get("com.beeper.cross_room_id"):
+        target = reply.get("event_id")
+        if isinstance(target, str) and matrix.EVENT_ID.fullmatch(target):
+            item["reply_to"] = target
+    body, msgtype = content.get("body"), content.get("msgtype")
+    text = body.strip()[:16000] if isinstance(body, str) else ""
+    meta = presentation(content) if event["sender"] == binding.dot else {}
+    if meta.get("kind") == "task" and msgtype == "m.notice":
+        title, status = meta.get("title"), meta.get("status")
+        if isinstance(title, str) and isinstance(status, str) and status in TASK_STATES:
+            return {**item, "kind": "task", "text": text or title or "ChatGPT task",
+                    "task": {"title": title.strip()[:1024] or "ChatGPT task", "status": status}}
+    if meta.get("kind") == "handoff":
+        return {**item, "kind": "unsupported", "text": text or "Review in ChatGPT.", "provider_url": PROVIDER_HOME}
+    if msgtype in ("m.image", "m.file", "m.audio", "m.video"):
+        # The media endpoint validates the referenced event and bytes again when opened.
+        asset = describe_asset(binding, content)
+        if asset:
+            return {**item, "kind": "asset", "text": text or asset["name"], "asset": asset}
+        return {**item, "kind": "unsupported", "text": text or "Attachment unavailable.", "provider_url": PROVIDER_HOME}
+    if msgtype in ("m.text", "m.notice") and text:
+        return {**item, "kind": "notice" if msgtype == "m.notice" else "text", "text": text}
+    return {**item, "kind": "unsupported", "text": text or "This message can be viewed in ChatGPT.",
+            "provider_url": PROVIDER_HOME}
+
+
+def _poll_states(binding, events, rich):
+    pending = [event["event_id"] for event in events if event["type"] == matrix.POLL_START
+               and event["sender"] == binding.dot and (rich or interaction_kind(event) == "question")
+               and matrix.poll_choices(event) is not None]
+    def read(event_id):
+        try:
+            return event_id, related_decisions(binding, event_id)
+        except matrix.BridgeUnavailable:
+            return event_id, None
+
+    if len(pending) < 2:
+        return dict(map(read, pending))
+    # The room is already authenticated. Bound remote calls so multiple open polls
+    # reconcile independently without scanning the entire history or serial timeouts.
+    with ThreadPoolExecutor(max_workers=4) as readers:
+        return dict(readers.map(read, pending))
+
+
+def recent_messages(binding, before=None, rich=False):
+    limit = PAGE_SIZE if rich else LEGACY_PAGE_SIZE
+    params = {"dir": "b", "limit": limit}
+    if before is not None:
+        params["from"] = read_cursor(binding, before)
+    page = binding.room_request("GET", "messages", params=params)
+    chunk = page.get("chunk")
+    if not isinstance(chunk, list) or len(chunk) > limit:
+        raise matrix.BridgeUnavailable()
+    events = []
+    seen_ids = set()
+    for event in chunk:
+        if binding.accepts(event) and event["event_id"] not in seen_ids:
+            seen_ids.add(event["event_id"])
+            events.append(event)
+    latest = {}
+    for event in reversed(events):
+        relation = event["content"].get("m.relates_to")
+        if isinstance(relation, dict) and relation.get("rel_type") == "m.replace" and isinstance(relation.get("event_id"), str):
+            latest[event["sender"], relation["event_id"]] = event
+    poll_states = _poll_states(binding, events, rich)
+    messages = []
+    for event in reversed(events):
+        if event["type"] in ("m.room.encrypted", "m.room.encryption"):
+            raise matrix.BridgeUnavailable()
+        relation = event["content"].get("m.relates_to")
+        if isinstance(relation, dict) and relation.get("rel_type") == "m.replace":
+            continue
+        unsigned = event.get("unsigned")
+        if isinstance(unsigned, dict) and unsigned.get("redacted_because"):
+            continue
+        if event["type"] == matrix.POLL_START and event["sender"] == binding.dot:
+            item = _poll(binding, event, events, rich, poll_states.get(event["event_id"], []))
+        elif event["type"] == "m.room.message":
+            item = _room_message(binding, event, latest)
+        else:
+            continue
+        if not rich:
+            item = {key: item[key] for key in ("text", "choices", "closed") if key in item}
+        messages.append({"id": event["event_id"], "sender": "dot" if event["sender"] == binding.dot else "owner",
+                         "at": event["origin_server_ts"], **item})
+    result = {"messages": messages}
+    if rich:
+        token = page.get("end")
+        within_link = all(not isinstance(e, dict) or type(e.get("origin_server_ts")) is not int
+                          or e["origin_server_ts"] >= binding.since_ms for e in chunk)
+        has_older = bool(chunk) and within_link and isinstance(token, str) and 0 < len(token) <= 2048 and token != params.get("from")
+        result["next_cursor"] = signing.dumps([binding.fingerprint(), token], salt=CURSOR_SALT) if has_older else None
+        result["binding_revision"] = binding.fingerprint()
+    return result

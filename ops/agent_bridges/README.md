@@ -2,6 +2,14 @@
 
 One-click sign-in for a member's own AI agent works the way Beeper's does. A small bridge program runs on a private MLAI server. The member signs in to the provider once, in a private window inside MLAI Chat, and the bridge then talks to the provider for them around the clock. The member's computer is not involved after sign-in.
 
+The Compose build needs Docker Compose 2.17 or later for its pinned additional build context. The local Dockerfile applies the versioned Matrix presentation extension and runs its contract tests before compiling. Deploy the complete `chatgpt-dots/` directory. Existing untyped requests can be reviewed in ChatGPT.
+
+The image includes the bridge’s complete pinned source, licence notices, MLAI changes and build recipe at `/usr/share/licenses/chatgpt-dots/chatgpt-dots-source.tar.gz`. To make this distribution’s corresponding source available to people using the service, export that archive from the running container and serve it alongside your release information. The archive is built entirely from checked-in sources, before mounting member data.
+
+```sh
+docker compose cp chatgpt-dots:/usr/share/licenses/chatgpt-dots/chatgpt-dots-source.tar.gz ./chatgpt-dots-source.tar.gz
+```
+
 This folder is what an operator needs to run that host. The backend side is `agent_runtime/bridge_signin.py`.
 
 **Status: not yet run against a real bridge.** The backend contract is covered by `agent_runtime/tests/test_bridge_signin.py` against a simulated bridge that answers the way the pinned commit does. The first real sign-in is the owner-only check at the end of this page.
@@ -11,7 +19,7 @@ This folder is what an operator needs to run that host. The backend side is `age
 | Part | Where | Reachable from |
 | --- | --- | --- |
 | Synapse, federation off, registration closed | Bridge host | Backend only, over the private network |
-| `beeper/chatgpt-dots` at commit `da9c02a59766a916130a96b79bfe76dbc5b344d4`, built with its own Dockerfile | Bridge host, one container | Synapse, and the backend for its provisioning API |
+| `beeper/chatgpt-dots` at commit `da9c02a59766a916130a96b79bfe76dbc5b344d4`, built from its pinned source with the MLAI presentation extension | Bridge host, one container | Synapse, and the backend for its provisioning API |
 | Link records (room, members, start time) | Backend, `AgentAuditEvent` rows. No new tables | n/a |
 | Members' ChatGPT access and session tokens | Bridge database only | Nobody else |
 

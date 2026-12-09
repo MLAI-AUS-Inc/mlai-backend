@@ -1,0 +1,6 @@
+*
+!Dockerfile
+!docker-compose.yml
+!presentation.patch
+!mlai_presentation.go
+!mlai_presentation_test.go

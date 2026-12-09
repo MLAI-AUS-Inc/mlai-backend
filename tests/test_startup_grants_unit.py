@@ -122,3 +122,13 @@ class MessageTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PlainTextTests(unittest.TestCase):
+    def test_strips_citations_links_and_urls(self):
+        _clip = logic._clip
+        cut = "OpenAI backed Watt The Hack. ([watt-the-hack.com](https://watt-the"
+        self.assertEqual(_clip(cut, 200), "OpenAI backed Watt The Hack.")
+        full = "Teams keep testing after judging ([featherless.ai](https://featherless.ai/x?utm_source=openai))."
+        self.assertEqual(_clip(full, 200), "Teams keep testing after judging.")
+        self.assertEqual(_clip("See [the guide](https://x.org/a) now", 200), "See the guide now")
