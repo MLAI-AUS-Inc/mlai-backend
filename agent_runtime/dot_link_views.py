@@ -89,12 +89,29 @@ class OwnerDotLinkCancelView(OwnerDotLinkStepView):
         return Response(bridge_signin.cancel(row))
 
 
+class OwnerConnectedProfileView(OwnerDotLinkStepView):
+    """The verified Dot identity and its owner-private display preferences."""
+
+    def get(self, request, installation_id):
+        from . import connected_profile
+        return Response(connected_profile.read(self.owner_installation(request, installation_id)))
+
+    def post(self, request, installation_id):
+        from . import connected_profile
+        row = self.owner_installation(request, installation_id)
+        connected_profile.choose(row, request.data)
+        return Response(status=204)
+
+
 class OwnerDotPictureView(OwnerDotLinkStepView):
     """The Dot's own ChatGPT picture, for the owner's app to save as the Dot's avatar."""
 
     def get(self, request, installation_id):
         row = self.owner_installation(request, installation_id)
-        picture = bridge_signin.dot_picture(row)
+        # Previous clients automatically uploaded every successful response to
+        # community media. Only an explicit publication may read this legacy
+        # transfer endpoint for a connected Dot. Private avatars use link/profile/.
+        picture = bridge_signin.dot_picture(row, publish_revision=request.query_params.get("publish", ""))
         if picture is None:
             return Response({"detail": "This Dot has no ChatGPT picture."}, status=404)
         data, kind = picture

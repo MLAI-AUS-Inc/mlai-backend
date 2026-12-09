@@ -4,15 +4,26 @@
 
 For owners listed in `AGENT_RUNTIME_BRIDGE_SIGNIN_USERS`, with `AGENT_RUNTIME_BRIDGE_SIGNIN_ENABLED` on, the link routes below drive Beeper's ChatGPT Dots bridge on MLAI's private bridge host instead of a broker. This is the Beeper model: **the bridge host holds the member's ChatGPT session**, which reaches their whole ChatGPT account, not only the Dot. It replaces the "do not collect an existing browser session credential" rule for those owners only, and needs the owner's explicit acceptance before anyone else is listed. Host setup and lifecycle: [`ops/agent_bridges/README.md`](../ops/agent_bridges/README.md). Code: `agent_runtime/bridge_signin.py`.
 
-All routes need owner authentication and a verified device's `X-MLAI-Public-Key`. Starting and submitting need the device that enrolled the Dot.
+All routes need owner authentication and a verified device's `X-MLAI-Public-Key`. Any verified owner device may start hosted sign-in. The device that started it must finish it.
 
 - `POST installations/{id}/link/` with `{"authorize_bridge":true}` returns `{"method":"bridge-signin-v1","step":{…},"expires_in":900}`. `step` is the bridge's own step without its login handle: `type` (`cookies` for ChatGPT), `step_id`, `instructions`, and the type's parameters. For `cookies` the client opens `cookies.url` in a private window, runs `cookies.extract_js` after each load, and submits the object it resolves to. A new start cancels any earlier attempt.
 - `POST installations/{id}/link/step/` with `{"step_id":…,"fields":{…}}` (no `fields` for `display_and_wait`). The values go to the bridge once and are never stored or logged. Returns the next `step`, or the link state below. Refusals are 400 with a message safe to show.
 - `POST installations/{id}/link/cancel/` when the owner closes the window.
 - `GET installations/{id}/link/` returns `{"linked":bool,"state":…,"native_dm_channel_id"?}`. `state` is `none`, `signing_in`, `finishing` (signed in, the Dot's room is still being made: keep polling), `connected` or `reconnect_required`.
-- `GET installations/{id}/link/picture/` returns `{"type","data","sha256"}` (base64), the Dot's own ChatGPT picture as the bridge stored it on its homeserver, or 404 when it has none. PNG, JPEG, GIF or WebP up to 5 MB, checked by content; only `mxc://` media on the bridge homeserver is fetched. The owner's app uploads it to MLAI Chat media with the owner's key and saves it through `installations/{id}/picture/`, once per device and only while the Dot has no picture.
+- `GET installations/{id}/link/profile/` returns the private display name, provider name, name and picture sources, and the binding and preference revisions. A provider picture, when selected and available, contains `type`, base64 `data` and `sha256`. The server reads the verified Dot's Matrix profile and accepts local PNG, JPEG, GIF or WebP up to 5 MB. New connections prefer the provider name. Existing aliases and explicit picture choices are preserved.
+- `POST installations/{id}/link/profile/` takes both current revisions plus `name_source` (provider or installation), `picture_source` (provider, installation or cleared), or both. A stale choice returns 409. Private preferences are scoped to the binding.
+- For an explicit community publication, `GET installations/{id}/link/picture/?publish=<binding_revision>` returns the verified source image. The client uploads the selected image to MLAI Chat and submits its URL with both revisions to `installations/{id}/picture/`. Opening a managed Dot conversation or settings only reads its private profile.
 - `DELETE installations/{id}/link/` logs the bridge out, which deletes the tokens, and stops serving the room.
 - Apps & agents adds `native_link_method: "bridge-signin-v1"` and `native_link_state`. The conversation GET adds `connection`, and sends are refused while it is `reconnect_required`.
+
+## Private conversation presentation
+
+The installation descriptor supplies `native_dm_channel_id` and, for a verified hosted link, `native_profile_available` and `native_profile_binding_revision`. Use the owner's authenticated, verified device for all conversation reads and actions.
+
+- Request `GET installations/{id}/conversation/{channel}/?presentation=2`. Each row identifies its author and original event. The response supplies `binding_revision` and an optional signed `next_cursor` for the next request's `before`. Older clients can continue reading the original timeline shape.
+- Submit text with a stable client transaction ID or submit a single question choice with the exact upstream event and choice IDs. Include the current binding revision. A 202 acknowledges the Matrix receipt. Reload the timeline for the authoritative reply or poll closure.
+- Show question choices only when the bridge supplies a recognized interaction. Permission, browser and unsupported interactions take the owner to the provider. Assets are fetched on demand at `conversation/{channel}/media/` under the same installation, with the event ID and binding revision. Inline previews use validated passive media types.
+- The bridge image must include the pinned Beeper presentation extension for new typed events. Historical messages and mixed-version clients keep a readable fallback. The upstream bridge, loopback Synapse and private pilot checks cover different parts of this path. See [bridge build and operations](../ops/agent_bridges/README.md).
 
 ## Broker contract
 

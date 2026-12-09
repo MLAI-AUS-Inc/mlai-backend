@@ -1,0 +1,17 @@
+--- a/pkg/connector/incoming_media.go
++++ b/pkg/connector/incoming_media.go
+@@ -358,6 +358,14 @@
+ 			part.DBMetadata.(*MessageMetadata).PollOptions = options
+ 			part.DBMetadata.(*MessageMetadata).OptionPicker = picker
+ 		}
++		if m.Deleted == nil && m.Sender == state.DotMember {
++			if presentation := mlaiPresentation(m, attachment, thread, picker, part.Type == event.EventUnstablePollStart); presentation != nil {
++				if part.Extra == nil {
++					part.Extra = make(map[string]any)
++				}
++				part.Extra["au.mlai.dot.presentation"] = presentation
++			}
++		}
+ 		result.Parts = append(result.Parts, part)
+ 	}
+ 	text := confirmationText(m, c.connector.bridge.Config.CommandPrefix)

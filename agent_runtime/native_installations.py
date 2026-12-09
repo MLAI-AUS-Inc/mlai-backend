@@ -598,7 +598,7 @@ def profile_events(installation, grant, *, now):
 
 
 @transaction.atomic
-def set_picture(owner, installation_id, picture, *, now=None):
+def set_picture(owner, installation_id, picture, *, now=None, expected_profile=None):
     """Publish an owner-uploaded avatar (or none) as the personal Dot's signed profile."""
     now = now or timezone.now()
     native_sources.require_native()
@@ -610,6 +610,8 @@ def set_picture(owner, installation_id, picture, *, now=None):
             or installation.state not in {"active", "paused"} or not installation.public_key
             or installation.owner_device_id is None):
         raise PermissionDenied("Connect this Dot before choosing its picture.")
+    from .connected_profile import guard_public_picture
+    guard_public_picture(installation, expected_profile)
     grant = installation.grants.filter(revoked_at__isnull=True).order_by("-created_at").first()
     if grant is None or len(grant.resources) != 1:
         raise PermissionDenied("Connect this Dot before choosing its picture.")

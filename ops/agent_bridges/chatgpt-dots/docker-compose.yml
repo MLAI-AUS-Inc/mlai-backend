@@ -1,10 +1,11 @@
-# Beeper's ChatGPT Dots bridge, built unmodified from a reviewed commit with its own Dockerfile.
-# To update: review the upstream diff, then change the commit here and in README.md in one pull request.
+# Pinned upstream with a versioned, read-only presentation extension for Matrix clients.
 services:
   chatgpt-dots:
     build:
-      context: https://github.com/beeper/chatgpt-dots.git#da9c02a59766a916130a96b79bfe76dbc5b344d4
-    image: mlai/chatgpt-dots:da9c02a59766
+      context: .
+      additional_contexts:
+        dots-source: https://github.com/beeper/chatgpt-dots.git#da9c02a59766a916130a96b79bfe76dbc5b344d4
+    image: mlai/chatgpt-dots:da9c02a59766-presentation1
     restart: unless-stopped
     environment:
       UID: "1337"

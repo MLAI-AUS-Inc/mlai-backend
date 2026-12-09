@@ -15,7 +15,7 @@ from django.urls import resolve
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.test import APIRequestFactory, force_authenticate
 
-from agent_runtime import bridge_signin as signin, dot_link_views as views, dot_matrix as matrix, models
+from agent_runtime import connected_profile, bridge_signin as signin, dot_link_views as views, dot_matrix as matrix, models
 from agent_runtime.policy import AgentPermissionDenied
 
 INSTALLATION = UUID("4c9d2b55-1b7c-4b3f-9a32-2a54d6f2b0c1")
@@ -162,7 +162,7 @@ class FakeBridge:
         if path.startswith("profile/"):
             if path.split("/", 1)[1] != GHOST:
                 raise AssertionError(path)
-            return (200, {"displayname": "Maek", "avatar_url": self.avatar}) if self.avatar else (404, {"errcode": "M_NOT_FOUND"})
+            return 200, {"displayname": "Maek", **({"avatar_url": self.avatar} if self.avatar else {})}
         if path.startswith("rooms/") and path.endswith("/members"):
             people = self.rooms[path.split("/")[1]]
             return 200, {"chunk": [{"type": "m.room.member", "state_key": who, "content": {"membership": state}}
@@ -487,13 +487,68 @@ class BridgeSignInTests(SimpleTestCase):
                            (b"RIFF\x00\x00\x00\x00WEBPVP8 ", "image/webp"), (b"BM....", None)):
             self.assertEqual(signin.picture_type(data), kind)
 
+    def test_private_dot_profile_uses_bound_identity_and_keeps_the_community_alias(self):
+        self.sign_in()
+        self.row.name = "My community alias"
+        self.row.profile_events = []
+        self.bridge.avatar = "mxc://bridge.invalid/AbC"
+        with patch.object(signin.requests, "get", side_effect=FakeDownload(200, PNG)):
+            profile = connected_profile.read(self.row)
+            self.assertEqual(profile["provider_name"], "Maek")
+            self.assertEqual(profile["name"], "Maek")
+            self.assertEqual(profile["picture"]["sha256"], hashlib.sha256(PNG).hexdigest())
+            self.assertEqual(self.row.name, "My community alias")
+            with self.assertRaises(connected_profile.ProfileChanged):
+                connected_profile.guard_public_picture(self.row, None)
+            with patch.object(connected_profile.runtime, "locked") as locked:
+                locked.return_value.get.return_value = self.row
+                choices = {"binding_revision": profile["binding_revision"], "preference_revision": profile["preference_revision"],
+                           "name_source": "installation", "picture_source": "cleared"}
+                connected_profile.choose.__wrapped__(self.row, choices)
+                with self.assertRaises(connected_profile.ProfileChanged):
+                    connected_profile.choose.__wrapped__(self.row, choices)
+            hidden = connected_profile.read(self.row)
+            self.assertEqual(hidden["name"], self.row.name)
+            self.assertIsNone(hidden["picture"])
+            self.assertEqual(hidden["picture_source"], "cleared")
+            with self.assertRaises(connected_profile.ProfileChanged):
+                connected_profile.guard_public_picture(self.row, profile)
+
+    def test_second_verified_device_reads_only_the_current_bound_profile(self):
+        self.sign_in()
+        self.row.name, self.row.profile_events = "Community alias", []
+        root = f"/api/v1/agent-runtime/installations/{INSTALLATION}/link/profile/"
+        with patch.object(views, "installation", return_value=self.row) as scoped, \
+                patch.object(views.native_sources, "require_native"), \
+                patch.object(views.native_sources, "current_device") as check:
+            response = self.call("get", root, key="b" * 64)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.data["name"], "Maek")
+            self.assertIsNone(response.data["picture"])
+            self.assertEqual(response["Cache-Control"], "no-store")
+            scoped.assert_called_once_with(INSTALLATION, owner=self.owner)
+            check.assert_called_once_with(self.owner, public_key="b" * 64)
+            check.side_effect = PermissionDenied("Device revoked.")
+            self.assertEqual(self.call("get", root, key="b" * 64).status_code, 403)
+            check.side_effect = None
+            self.audit(signin.UNLINKED, grant=self.grant)
+            self.assertEqual(self.call("get", root, key="b" * 64).status_code, 404)
+
+    def test_owner_ghost_requires_the_matching_login_and_dot_account(self):
+        linked = {"dot": GHOST, "service_users": [BOT, SELF],
+                  "login": hashlib.sha256(b"acct1\0user1").hexdigest()}
+        self.assertEqual(signin._verified_provider_owner(linked), SELF)
+        self.assertEqual(signin._verified_provider_owner({**linked, "login": "a" * 64}), "")
+        self.assertEqual(signin._verified_provider_owner({**linked, "dot": GHOST.replace("acct1", "acct2")}), "")
+        self.assertEqual(signin._verified_provider_owner({**linked, "service_users": [SELF.replace("bridge.invalid", "other.invalid")]}), "")
+
     # Routes ---------------------------------------------------------------
 
     def call(self, method, path, data=None, key=KEY):
         factory = APIRequestFactory()
         request = getattr(factory, method)(path, data, format="json", HTTP_X_MLAI_PUBLIC_KEY=key)
         force_authenticate(request, user=self.owner)
-        return resolve(path).func(request, installation_id=INSTALLATION)
+        return resolve(path.split("?", 1)[0]).func(request, installation_id=INSTALLATION)
 
     def test_routes_need_the_owner_and_the_device_that_started_sign_in(self):
         root = f"/api/v1/agent-runtime/installations/{INSTALLATION}/link/"
@@ -527,11 +582,12 @@ class BridgeSignInTests(SimpleTestCase):
                 # The enrolling device cannot finish a sign-in that another device started.
                 self.assertEqual(self.call("post", root + "step/", fields).status_code, 403)
                 self.assertEqual(self.call("post", root + "step/", fields, key=other).data["native_dm_channel_id"], CHANNEL)
+            revision = signin.binding_for(self.row).fingerprint()
             # The owner's app reads the Dot's ChatGPT picture to save it as the Dot's avatar.
             self.assertEqual(self.call("get", root + "picture/").status_code, 404)
             self.bridge.avatar = "mxc://bridge.invalid/AbC"
             with patch.object(signin.requests, "get", side_effect=FakeDownload()):
-                picture = self.call("get", root + "picture/")
+                picture = self.call("get", root + "picture/?publish=" + signin.binding_for(self.row).fingerprint())
             self.assertEqual(picture.status_code, 200)
             self.assertEqual(picture.data, {"type": "image/png", "data": base64.b64encode(PNG).decode(),
                                             "sha256": hashlib.sha256(PNG).hexdigest()})
@@ -539,6 +595,6 @@ class BridgeSignInTests(SimpleTestCase):
             self.assertEqual(self.call("post", root + "picture/").status_code, 405)
             with override_settings(AGENT_RUNTIME_BRIDGE_SIGNIN_USERS=frozenset()):
                 self.assertEqual(self.call("delete", root).status_code, 403)
-                self.assertEqual(self.call("get", root + "picture/").status_code, 403)
+                self.assertEqual(self.call("get", root + "picture/?publish=" + revision).status_code, 403)
                 self.assertEqual(self.call("post", root + "step/", fields).status_code, 403)
                 self.assertEqual(self.call("post", root + "cancel/").status_code, 403)

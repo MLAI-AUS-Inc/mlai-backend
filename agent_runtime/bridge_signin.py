@@ -13,6 +13,7 @@ starting point), so no schema change is needed. Both the bridge and its
 homeserver are reachable only from this backend.
 """
 
+import hashlib
 import json
 import logging
 import re
@@ -220,10 +221,51 @@ def binding_for(installation):
         return None
     if not _valid(installation, linked):
         raise dot_matrix.BridgeUnavailable()
+    return linked_binding(linked)
+
+
+def _ghost_identity(mxid):
+    """Decode the BridgeV2 ghost's network identity using mautrix localpart escaping."""
+    prefix = str(getattr(settings, "AGENT_RUNTIME_BRIDGE_GHOST_PREFIX", "@chatgpt-dots_"))
+    local, _, server = mxid.partition(":")
+    if server != _server() or not local.startswith(prefix):
+        return ()
+    encoded = local[len(prefix):]
+    if not re.fullmatch(r"(?:[a-z0-9.\-]|=[0-9a-f]{2}|_[a-z_])+", encoded):
+        return ()
+    data = bytearray()
+    for token in re.findall(r"=[0-9a-f]{2}|_[a-z_]|.", encoded):
+        if token.startswith("="):
+            data.append(int(token[1:], 16))
+        else:
+            data.extend((token[1:].upper() if token.startswith("_") else token).encode("ascii"))
+    try:
+        fields = data.decode().split(":")
+    except UnicodeDecodeError:
+        return ()
+    return fields if len(fields) == 3 and all(fields) else ()
+
+
+def _verified_provider_owner(linked):
+    dot = _ghost_identity(linked["dot"])
+    if not dot or dot[0] != "dot":
+        return ""
+    matches = []
+    for ghost in linked.get("service_users", []):
+        identity = _ghost_identity(ghost)
+        if identity and identity[0] == "human" and identity[1] == dot[1]:
+            login = hashlib.sha256((identity[1] + "\0" + identity[2]).encode()).hexdigest()
+            if secrets.compare_digest(login, linked["login"]):
+                matches.append(ghost)
+    return matches[0] if len(matches) == 1 else ""
+
+
+def linked_binding(linked):
+    """Construct the Matrix binding from a validated current link record."""
     return dot_matrix.Binding(
         _matrix_origin(), linked["channel"], linked["room"], linked["human"], linked["dot"], linked["since_ms"],
         settings.AGENT_RUNTIME_BRIDGE_MATRIX_TOKEN, tuple(sorted(linked.get("service_users", []))),
-        bool(linked.get("retire_legacy_watch")), act_as=linked["human"])
+        bool(linked.get("retire_legacy_watch")), act_as=linked["human"], provider_owner=_verified_provider_owner(linked))
 
 
 def connection(installation):
@@ -241,6 +283,8 @@ def payload_fields(installation):
     fields = {"native_link_available": True, "native_link_method": METHOD, "native_link_state": state}
     if linked is not None and _valid(installation, linked):
         fields["native_dm_channel_id"] = linked["channel"]
+        fields["native_profile_available"] = True
+        fields["native_profile_binding_revision"] = linked_binding(linked).fingerprint()
     return fields
 
 
@@ -422,7 +466,8 @@ def _finish(installation, grant, login):
         return False
     room, dot, services = found
     previous, _ = record(installation)
-    keep = previous is not None and previous.get("room") == room and _valid(installation, previous)
+    keep = (previous is not None and _valid(installation, previous)
+            and (previous["room"], previous["dot"], previous["login"]) == (room, dot, login))
     from .native_messaging import owner_dm_channel
     from .policy import AgentPermissionDenied
     try:
@@ -436,7 +481,8 @@ def _finish(installation, grant, login):
     dot_matrix.Binding(_matrix_origin(), channel, room, user, dot, since, settings.AGENT_RUNTIME_BRIDGE_MATRIX_TOKEN,
                        tuple(sorted(services)), act_as=user).verify_room()
     runtime.audit(LINKED, grant=grant, room=room, channel=channel, human=user, dot=dot, login=login,
-                  service_users=sorted(services), since_ms=since, provider=installation.app_id)
+                  service_users=sorted(services), since_ms=since, provider=installation.app_id,
+                  provider_name_default=previous.get("provider_name_default", False) if keep else True)
     return True
 
 
@@ -473,25 +519,35 @@ def _download(server, media, user):
     return data if len(data) <= MAX_PICTURE_BYTES else None
 
 
-def dot_picture(installation):
-    """The Dot's own ChatGPT picture, as the bridge copied it to its homeserver: (bytes, type) or None.
-
-    OpenAI has no API for it, but the bridge sets it as the Dot's avatar in its room. The owner's
-    app uploads it to MLAI Chat and saves it like a picture the owner chose.
-    """
+def dot_picture(installation, *, publish_revision=None):
+    """Read the connected Dot's verified picture from the private homeserver."""
     if not enabled_for(installation):
         raise PermissionDenied(NOT_AVAILABLE)
     dot_link.current(installation)
-    linked, _ = record(installation)
-    if linked is None or not _valid(installation, linked):
+    linked, state = record(installation)
+    if not linked or state != "connected" or not _valid(installation, linked):
         return None
-    status_code, profile = matrix("GET", f"profile/{quote(linked['dot'], safe='')}", linked["human"], allow=(404,))
+    binding = linked_binding(linked)
+    if publish_revision is not None and publish_revision != binding.fingerprint():
+        return None
+    binding.verify_room()
+    status_code, profile = matrix("GET", f"profile/{quote(binding.dot, safe='')}", binding.human, allow=(404,))
     avatar = profile.get("avatar_url") if status_code == 200 else None
+    picture = profile_picture(avatar, binding.human)
+    dot_link.current(installation)
+    latest, state = record(installation)
+    if state != "connected" or latest != linked:
+        return None
+    return picture
+
+
+def profile_picture(avatar, human):
+    """Read a validated raster from the bound homeserver through its authenticated media path."""
     match = MXC.fullmatch(avatar) if isinstance(avatar, str) else None
     # Only media the bridge stored on its own homeserver; nothing else is fetched.
     if match is None or match.group(1) != _server():
         return None
-    data = _download(match.group(1), match.group(2), linked["human"])
+    data = _download(match.group(1), match.group(2), human)
     kind = picture_type(data) if data else None
     return (data, kind) if kind else None
 
