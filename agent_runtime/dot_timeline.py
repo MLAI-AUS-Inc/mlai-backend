@@ -24,8 +24,44 @@ def presentation(content):
     return {}
 
 
-def interaction_kind(event):
-    """Only the bridge's validated native converter can type a Dot's original poll."""
+def _beeper_option_picker(binding, event):
+    """Recognize the pinned Beeper converter's plain option_picker wire format."""
+    content = event["content"]
+    if (binding is None or binding.act_as != binding.human or event.get("sender") != binding.dot
+            or "state_key" in event or PRESENTATION in content or event.get("type") != matrix.POLL_START or content.get("msgtype") != "m.text"
+            or "m.relates_to" in content or "m.new_content" in content):
+        return False
+    unsigned = event.get("unsigned", {})
+    if not isinstance(unsigned, dict) or "redacted_because" in unsigned:
+        return False
+    relations = unsigned.get("m.relations", {})
+    if not isinstance(relations, dict) or "m.replace" in relations:
+        return False
+    poll = matrix.poll_choices(event)
+    if poll is None:
+        return False
+    raw = content[matrix.POLL_START]
+    if (set(raw) != {"kind", "max_selections", "question", "answers"}
+            or raw["kind"] != "org.matrix.msc3381.poll.disclosed" or set(raw["question"]) != {matrix.TEXT}):
+        return False
+    # Fixed-field elicitations end in a separate decline ID. Binary and tool
+    # approvals use command IDs. Only an ordinary picker emits solely choice-N.
+    for i, answer in enumerate(raw["answers"]):
+        if set(answer) != {"id", matrix.TEXT} or answer["id"] != f"choice-{i}":
+            return False
+    labels = [answer["label"] for answer in poll["choices"]]
+    if len(set(labels)) != len(labels):
+        return False
+    # Beeper's Markdown renderer pads the marker to the widest number in the list.
+    width = len(str(len(labels))) + 1
+    fallback = "\n".join(f"{str(i) + '.':<{width}} {label}" for i, label in enumerate(labels, 1))
+    return content.get("body") == f"{poll['text']}\n\n{fallback}"
+
+
+def interaction_kind(event, *, picker_binding=None):
+    """Classify an original poll after its Dot sender and private room are verified."""
+    if picker_binding is not None and _beeper_option_picker(picker_binding, event):
+        return "question"
     kind = presentation(event["content"]).get("kind")
     if kind in ("question", "approval"):
         return kind
@@ -44,7 +80,11 @@ def read_cursor(binding, value):
     return token
 
 
-def related_decisions(binding, event_id):
+def related_decisions(binding, event_id, *, check_edits=False):
+    if check_edits:
+        edits = binding.room_request("GET", f"relations/{quote(event_id, safe='')}/m.replace", params={"limit": 1})
+        if edits.get("chunk") != [] or edits.get("next_batch"):
+            raise matrix.BridgeUnavailable()
     related = binding.room_request("GET", f"relations/{quote(event_id, safe='')}/m.reference", params={"limit": 100})
     events = related.get("chunk")
     if not isinstance(events, list) or related.get("next_batch"):
@@ -55,7 +95,7 @@ def related_decisions(binding, event_id):
 
 def _poll(binding, event, recent, rich, decisions):
     parsed = matrix.poll_choices(event)
-    kind = interaction_kind(event)
+    kind = interaction_kind(event, picker_binding=binding if rich else None)
     item = {"kind": "poll", "interaction_kind": kind, "text": "Review this request in ChatGPT."}
     if parsed is None:
         return {**item, "poll_state": "unavailable", "closed": True, "provider_url": PROVIDER_HOME}
@@ -164,12 +204,13 @@ def _room_message(binding, event, latest):
 
 
 def _poll_states(binding, events, rich):
-    pending = [event["event_id"] for event in events if event["type"] == matrix.POLL_START
+    pending = [event for event in events if event["type"] == matrix.POLL_START
                and event["sender"] == binding.dot and (rich or interaction_kind(event) == "question")
                and matrix.poll_choices(event) is not None]
-    def read(event_id):
+    def read(event):
+        event_id = event["event_id"]
         try:
-            return event_id, related_decisions(binding, event_id)
+            return event_id, related_decisions(binding, event_id, check_edits=rich and _beeper_option_picker(binding, event))
         except matrix.BridgeUnavailable:
             return event_id, None
 
