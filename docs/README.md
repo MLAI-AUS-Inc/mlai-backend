@@ -83,6 +83,7 @@ subsystem-specific contracts and runbooks.
 
 - [Native Dot sign-in pilot](native-dot-link.md) — owner handoff, broker capability and private-room verification
 - [Personal Maek and Maek · community](mlai-community-agent.md) — separate guest identity, tool-free inference and opt-in rollout
+- [Agent runtime: isolated task workers](agent-runtime-worker.md) — worker claim, lease, task tool and model routes; mounted and switched off
 
 - [Valley remote MCP](valley-mcp.md) — client installation, scoped OAuth consent, private narrative handoff and rollout
 

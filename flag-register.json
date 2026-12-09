@@ -188,6 +188,12 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "AGENT_RUNTIME_WORKER_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-03-31"
+    },
+    {
       "name": "APPLE_IAP_ENABLED",
       "default": "false",
       "owner": "platform",

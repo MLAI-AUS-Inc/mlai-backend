@@ -399,7 +399,8 @@ class RegistrationTests(SimpleTestCase):
         request.user.has_perm.assert_not_called()
 
     def test_production_mount_serves_personal_context_mentions(self):
-        # mlai/urls.py mounts only native_setup_urls; desktop/web/iOS post here.
+        # mlai/urls.py mounts native_setup_urls (plus the switched-off worker
+        # ingress, see test_worker_routes); desktop/web/iOS post here.
         from django.urls import resolve
         from agent_runtime.native_views import NativePersonalMentionView
         match = resolve(f"/api/v1/agent-runtime/installations/{uuid4()}/mentions/")
