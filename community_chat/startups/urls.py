@@ -25,6 +25,7 @@ urlpatterns = [
     path("blocker/", PulseBlockerView.as_view()),
     path("updates/", views.UpdatesView.as_view(), name="chat_startups_updates"),
     path("updates/<int:update_id>/", views.UpdateView.as_view(), name="chat_startups_update"),
+    path("updates/<int:update_id>/grade/", views.GradeView.as_view(), name="chat_startups_grade"),
     path("updates/<int:update_id>/publish/", views.PublishView.as_view(), name="chat_startups_publish"),
     path("community/", views.CommunityView.as_view(), name="chat_startups_community"),
     path("community/featured/", views.FeaturedView.as_view(), name="chat_startups_featured"),

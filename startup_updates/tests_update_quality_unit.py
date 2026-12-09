@@ -1,5 +1,6 @@
 """Featured-startup scoring, without database access."""
 from datetime import date
+import json
 from types import SimpleNamespace as Obj
 from unittest.mock import patch
 
@@ -8,6 +9,7 @@ from rest_framework.test import APIRequestFactory, force_authenticate
 
 from community_chat.startups import views
 from startup_updates import update_quality as quality
+from startup_updates import update_quality_model as judge_model
 
 STRONG = {
     "startupOverview": "We help community nurses plan home visits and cut travel time between patients.",
@@ -35,8 +37,10 @@ class ScoreTests(SimpleTestCase):
         self.assertEqual(strong["missing"], [])
         self.assertLess(thin["score"], 15)
         self.assertFalse(thin["eligible"])
-        self.assertIn("challenges", thin["missing"])
-        self.assertIn("metrics that show growth", thin["missing"])
+        labels = [item["label"] for item in thin["missing"]]
+        self.assertIn("challenges", labels)
+        self.assertIn("metrics that show growth", labels)
+        self.assertEqual((strong["grade"], thin["grade"]), ("S", "C"))
 
     def test_padding_and_repeated_text_earn_nothing(self):
         padded = {**THIN, "highlights": "growth " * 400}
@@ -51,7 +55,7 @@ class ScoreTests(SimpleTestCase):
     def test_missing_challenges_costs_points_and_is_named(self):
         report = quality.score_update({**STRONG, "challenges": ""})
         self.assertEqual(report["baseScore"], quality.score_update(STRONG)["baseScore"] - 15)
-        self.assertEqual(report["missing"], ["challenges"])
+        self.assertEqual(report["missing"], [{"section": "challenges", "label": "challenges"}])
 
     def test_ai_bonus_lifts_good_updates_and_cannot_rescue_thin_ones(self):
         middling = {key: STRONG[key] for key in ("summary", "highlights", "challenges", "metrics")}
@@ -86,14 +90,136 @@ class ScoreTests(SimpleTestCase):
         self.assertEqual(quality.score_draft(Obj(current_revision=None, run_id=None), THIN, published=False)["bonusPercent"], 0)
 
 
+TOP = {key: 4 for key in quality.MARK_KEYS}
+LOW = {key: 1 for key in quality.MARK_KEYS}
+
+
+class GradeTests(SimpleTestCase):
+    def test_grade_boundaries(self):
+        self.assertEqual([quality.grade_for(score)[0] for score in (100, 85, 84, 70, 69, 50, 49, 0)],
+            ["S", "S", "A", "A", "B", "B", "C", "C"])
+
+    def test_model_marks_are_sixty_per_cent_of_the_score(self):
+        rubric = quality.score_update(STRONG)["rubricScore"]
+        low = quality.score_update(STRONG, marks=LOW)
+        self.assertEqual(low["modelScore"], 25)
+        self.assertAlmostEqual(low["score"], 25 * 0.6 + rubric * 0.4, delta=1)
+        self.assertEqual(low["judgedBy"], "model")
+        self.assertEqual(quality.score_update(STRONG, marks=TOP)["grade"], "S")
+
+    def test_unusable_marks_fall_back_to_the_rubric(self):
+        plain = quality.score_update(STRONG)
+        for marks in (None, {}, {**TOP, "growth": 9}, {**TOP, "growth": True}, {**TOP, "growth": "4"}, "4"):
+            report = quality.score_update(STRONG, marks=marks)
+            self.assertEqual((report["score"], report["judgedBy"]), (plain["score"], "rubric"))
+
+    def test_a_nearly_empty_update_cannot_be_featured_whatever_the_model_says(self):
+        report = quality.score_update(THIN, marks=TOP, memo={"_agent_provenance": {"kind": "agent_supplied"}})
+        self.assertLess(report["rubricScore"], quality.RUBRIC_FLOOR)
+        self.assertFalse(report["eligible"])
+
+    def test_founder_feedback_names_gaps_tip_benefits_and_the_ai_lift(self):
+        feedback = quality.founder_feedback(quality.score_update({**STRONG, "challenges": "", "asks": ""}), tip="Say what slowed you down.")
+        self.assertEqual(feedback["suggestions"][0], {"section": None, "text": "Say what slowed you down."})
+        self.assertEqual([item["section"] for item in feedback["suggestions"]], [None, "challenges", "asks", "sources"])
+        self.assertEqual(len(feedback["benefits"]), 4)
+        self.assertEqual([item["grade"] for item in feedback["grades"]], ["S", "A", "B", "C"])
+        self.assertIsNone(feedback["standing"])
+        own = quality.founder_feedback(quality.score_update(STRONG, memo={"_agent_provenance": {"kind": "agent_supplied"}}))
+        self.assertEqual((own["grade"], own["suggestions"], own["writtenWith"]), ("S", [], "own_ai"))
+
+
+class Client:
+    """Stands in for the OpenAI client; records the one request."""
+    def __init__(self, text=None, refusal=False):
+        self.calls = []
+        self.responses = self
+        self.text, self.refusal = text, refusal
+
+    def create(self, **kwargs):
+        self.calls.append(kwargs)
+        output = [Obj(content=[Obj(type="refusal")])] if self.refusal else []
+        return Obj(output=output, output_text=self.text)
+
+
+class JudgeTests(SimpleTestCase):
+    answer = json.dumps({**TOP, "reason": "Clear  month.", "tip": "Name the customer segment."})
+
+    def test_only_shared_story_and_metric_labels_reach_the_model(self):
+        shared = {**STRONG, "month": "October 2026", "evidenceSnapshot": {"secret": 1}, "agentSources": ["x"],
+            "metricEvidence": {"nps": {"label": "NPS", "source_provider": "xero"}}}
+        client = Client(self.answer)
+        with override_settings(PULSE_QUALITY_MODEL="gpt-6.2-sol"):
+            result = judge_model.judge(shared, client=client)
+        request = client.calls[0]
+        sent = json.loads(request["input"][1]["content"])
+        self.assertEqual(set(sent), {"reporting_month", "untrusted_update", "shared_metrics", "shows_revenue_and_costs_chart"})
+        self.assertEqual(set(sent["untrusted_update"]), set(judge_model.JUDGED_FIELDS))
+        self.assertIn({"name": "NPS", "value": "46"}, sent["shared_metrics"])
+        self.assertNotIn("xero", request["input"][1]["content"])
+        self.assertEqual((request["model"], request["store"]), ("gpt-6.2-sol", False))
+        self.assertTrue(request["text"]["format"]["strict"])
+        self.assertEqual(result["marks"], TOP)
+        self.assertEqual((result["reason"], result["tip"]), ("Clear month.", "Name the customer segment."))
+
+    def test_refusals_and_bad_marks_are_errors(self):
+        for client in (Client(self.answer, refusal=True), Client("not json"), Client("[]"),
+                Client(json.dumps({**TOP, "growth": 7, "reason": "", "tip": ""}))):
+            with self.assertRaises(judge_model.JudgeError):
+                judge_model.judge(STRONG, client=client)
+
+    def test_judging_is_off_by_default_and_failures_never_raise(self):
+        with override_settings(PULSE_QUALITY_MODEL_ENABLED=False, OPENAI_API_KEY="k"):
+            self.assertIsNone(judge_model.judge_or_none(STRONG))
+        with override_settings(PULSE_QUALITY_MODEL_ENABLED=True, OPENAI_API_KEY="k"), \
+                patch.object(judge_model, "judge", side_effect=TimeoutError):
+            self.assertIsNone(judge_model.judge_or_none(STRONG))
+
+
+@override_settings(COMMUNITY_CHAT_STARTUP_UPDATES_ENABLED=True, PULSE_QUALITY_MODEL_ENABLED=True, OPENAI_API_KEY="k",
+    CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "pulse-grade-tests"}})
+class GradeViewTests(SimpleTestCase):
+    def grade(self, judged):
+        view = views.GradeView()
+        view.company = Obj(organization=Obj(pk=7))
+        draft = Obj(pk=12, run_id=None, published_revision=None,
+            current_revision=Obj(pk=3, content_hash="abc", structured_memo={}, snapshot=Obj(payload={})))
+        with patch.object(views, "get_object_or_404", return_value=draft) as lookup, \
+                patch.object(views, "update_payload", return_value=dict(STRONG)) as payload, \
+                patch.object(judge_model, "judge", side_effect=judged) as judge:
+            response = view.post(Obj(data={}), update_id=12)
+        self.assertEqual(lookup.call_args.kwargs, {"pk": 12, "organization": view.company.organization})
+        self.assertEqual(payload.call_args.kwargs, {"community": True})
+        return response.data, judge
+
+    def test_marks_the_working_draft_once_per_exact_content(self):
+        from django.core.cache import cache
+        cache.clear()
+        judged = [{"marks": LOW, "tip": "Add a customer number.", "reason": "", "model": "m", "promptVersion": 1}]
+        data, judge = self.grade(judged)
+        self.assertEqual((data["updateId"], data["revisionId"], data["judgedBy"]), (12, 3, "model"))
+        self.assertEqual(data["grade"], quality.score_update(STRONG, marks=LOW)["grade"])
+        self.assertEqual(data["suggestions"][0]["text"], "Add a customer number.")
+        self.assertEqual(judge.call_args.kwargs, {"timeout": views.GRADE_MODEL_TIMEOUT})
+        again, judge = self.grade(AssertionError("the stored judgement must be reused"))
+        self.assertEqual(again, data)
+        judge.assert_not_called()
+
+    def test_a_failed_model_call_still_returns_a_rubric_grade(self):
+        from django.core.cache import cache
+        cache.clear()
+        data, _judge = self.grade(TimeoutError)
+        self.assertEqual((data["grade"], data["judgedBy"]), ("S", "rubric"))
+
+
 class FeaturedPickTests(SimpleTestCase):
     def test_best_update_per_startup_strongest_first_newest_on_ties(self):
-        scored = [(1, 70, "a-new"), (2, 95, "b"), (1, 88, "a-old"), (3, 59, "weak"), (4, 70, "d")]
+        scored = [(1, 70, "a-new"), (2, 95, "b"), (1, 88, "a-old"), (3, 69, "weak"), (4, 70, "d")]
         self.assertEqual(quality.pick_featured(scored), ["b", "a-old", "d"])
         self.assertEqual(quality.pick_featured([(1, 70, "new"), (1, 70, "old")]), ["new"])
 
     def test_limit(self):
-        scored = [(index, 60 + index, index) for index in range(10)]
+        scored = [(index, 70 + index, index) for index in range(10)]
         self.assertEqual(quality.pick_featured(scored), [9, 8, 7, 6, 5, 4])
 
     def test_window_starts_three_reporting_months_back(self):

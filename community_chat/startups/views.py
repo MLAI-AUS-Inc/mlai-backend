@@ -181,6 +181,42 @@ class UpdateView(ChatStartupAccess, APIView):
             ]})
 
 
+# A draft's marks are kept this long, keyed by its exact content, so reopening
+# Review or pressing refresh never pays for the same judgement twice.
+GRADE_CACHE_SECONDS = 7 * 24 * 60 * 60
+GRADE_MODEL_TIMEOUT = 8
+
+
+class GradeView(ChatStartupAccess, APIView):
+    """Mark the founder's working draft: S, A, B or C, with what would lift it.
+
+    Only the startup's own team can ask, and only for their own update. The
+    grade is advice: it is never required to publish and readers never see it.
+    Marking is a POST because it can call a model; the write throttle bounds it.
+    """
+
+    def post(self, request, update_id):
+        from django.core.cache import cache
+        from startup_updates import update_quality, update_quality_model
+        draft = get_object_or_404(MonthlyUpdateDraft.objects.select_related(
+            "organization", "current_revision__snapshot", "published_revision__snapshot"
+        ), pk=update_id, organization=self.company.organization)
+        preview = update_payload(draft, community=True)
+        revision = draft.current_revision
+        judgement = None
+        if revision is not None and update_quality_model.enabled():
+            key = (f"pulse-grade:{update_quality_model.PROMPT_VERSION}:"
+                f"{update_quality_model.model_name()}:{revision.content_hash}")
+            judgement = cache.get(key)
+            if judgement is None:
+                judgement = update_quality_model.judge_or_none(preview, timeout=GRADE_MODEL_TIMEOUT)
+                if judgement is not None:
+                    cache.set(key, judgement, GRADE_CACHE_SECONDS)
+        report = update_quality.score_draft(draft, preview, published=False, marks=(judgement or {}).get("marks"))
+        return Response({"updateId": draft.pk, "revisionId": getattr(revision, "pk", None),
+            **update_quality.founder_feedback(report, tip=(judgement or {}).get("tip", ""))})
+
+
 class PublishView(ChatStartupAccess, founder.VibeRaisingMonthlyUpdatePublishView):
     def post(self, request, update_id):
         if request.data.get("reviewed") is not True:
