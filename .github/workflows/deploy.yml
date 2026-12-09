@@ -643,6 +643,7 @@ jobs:
           content_factory.tests_replay_corpus \
           content_factory.tests_replay_export \
           content_factory.tests_prepare_setup_cap \
+          content_factory.tests_staff_cap_reset_window \
           content_factory.tests_prepare_sticky_stop \
           content_factory.tests_worker_target_projection \
           content_factory.tests_article_flags \
