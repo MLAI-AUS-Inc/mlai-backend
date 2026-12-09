@@ -259,10 +259,6 @@ def _normalize_content_factory_domain(domain: str) -> str:
     return domain
 
 
-def _content_factory_github_connection_state(config) -> str:
-    return content_factory_github_connection_state(config)
-
-
 def _content_factory_github_auth_url(*, slack_user_id: str, domain: Optional[str] = None) -> str:
     from integrations.services.github import build_github_auth_url
 
@@ -2606,25 +2602,6 @@ def _sync_scan_callback_to_run(*, data: dict, approval_required: bool) -> Option
                 error="",
             )
     return run
-
-
-def _clear_pending_article_system_setup_for_domain(domain: str) -> None:
-    domain = str(domain or "").strip()
-    if not domain:
-        return
-    try:
-        org = Organization.objects.filter(domain=domain).first()
-        if not org:
-            return
-        config = org.content_config
-        article_system = dict(config.article_system or {})
-        if "pending_article_system_setup" not in article_system:
-            return
-        article_system.pop("pending_article_system_setup", None)
-        config.article_system = article_system
-        config.save(update_fields=["article_system", "updated_at"])
-    except Exception as exc:
-        logger.warning("Failed to clear pending article system setup for %s: %s", domain, exc)
 
 
 def _update_pending_article_system_setup_for_domain(domain: str, *, expected_setup_run_id=None, **updates) -> None:

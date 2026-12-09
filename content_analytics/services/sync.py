@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from datetime import date, timedelta
-from urllib.parse import urlsplit
 
 from django.conf import settings
 from django.db import transaction
@@ -32,26 +31,11 @@ from content_analytics.services.search_console import (
     fetch_article_window as fetch_search_console_article_window,
     service_for_property as service_for_search_console_property,
 )
-from content_analytics.services.umami import UmamiClient, classify_referrer, normalize_domain, normalize_path
+from content_analytics.services.umami import UmamiClient, classify_referrer, normalize_path
 from content_factory.models import ArticlePublishStatus, WrittenArticle
 
 
 SYNC_LEASE_MINUTES = 30
-
-
-def article_canonical_path(article: WrittenArticle) -> str:
-    path = normalize_path(article.canonical_path)
-    if path:
-        return path
-    expected_domain = normalize_domain(article.organization.domain)
-    for value in (article.canonical_url, article.live_url):
-        raw = str(value or "").strip()
-        if not raw:
-            continue
-        parsed = urlsplit(raw)
-        if normalize_domain(parsed.hostname or "") == expected_domain:
-            return normalize_path(parsed.path)
-    return ""
 
 
 def _locations_by_article(

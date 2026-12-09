@@ -120,7 +120,6 @@ from startup_updates.services import (
     compact_slack_thread_bundle,
     coerce_startup_update_sources_for_gmail_scope,
     create_startup_update_run,
-    DEFAULT_MAX_SOURCE_THREADS,
     get_default_binding_for_domain,
     get_open_startup_update_run,
     RUN_CANCEL_BACKUPS_KEY,
@@ -853,15 +852,6 @@ def _apply_run_window(queryset, run: ContentFactoryRun, field_name: str):
     if filters:
         queryset = queryset.filter(**filters)
     return queryset
-
-
-def _get_run_max_source_threads(run: ContentFactoryRun) -> int:
-    raw_value = (run.run_request or {}).get("max_source_threads", DEFAULT_MAX_SOURCE_THREADS)
-    try:
-        value = int(raw_value)
-    except (TypeError, ValueError):
-        return DEFAULT_MAX_SOURCE_THREADS
-    return max(value, 1)
 
 
 def _eligible_gmail_messages(run, organization, google_connection):
@@ -3141,18 +3131,6 @@ class StartupUpdateLinearExtractionResultsView(APIView):
             },
             status=status.HTTP_200_OK,
         )
-
-
-def _latest_notion_connection(user, organization: Organization):
-    connection = latest_external_connection_for_startup(
-        user=user,
-        organization=organization,
-        provider=ExternalServiceProvider.NOTION,
-    )
-    if connection is not None and connection.organization_id != organization.id:
-        connection.organization = organization
-        connection.save(update_fields=["organization", "updated_at"])
-    return connection
 
 
 def _notion_headers(connection) -> dict[str, str]:

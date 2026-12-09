@@ -116,25 +116,6 @@ def company_registration_status(company) -> dict:
     return {"verified": False, **error}
 
 
-def company_registration_blocker(company) -> dict | None:
-    """Return a structured 422 body when ``company`` may not proceed to an update.
-
-    ``None`` means the company is verified and the caller may continue.
-    """
-
-    if company_is_verified(company):
-        return None
-    return {
-        "code": ABN_REQUIRED,
-        "detail": (
-            "Verify your startup's active Australian ABN "
-            "before creating an update."
-        ),
-        "field": "abn",
-        "redirect": "/founder-tools/company-setup",
-    }
-
-
 def attempt_company_verification(company, *, abn=None, acn=None, save: bool = True) -> bool:
     """Best-effort verification: stamp the company as verified when its ABN/ACN check
     out, otherwise leave it usable and unverified.

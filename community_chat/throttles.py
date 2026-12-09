@@ -78,15 +78,6 @@ def client_ip(request):
     return trusted_client_ip(request)
 
 
-def enforce_dimension_limit(*, action, dimension, value, limit, window_seconds):
-    """Admit one request against a single rolling-window limit or raise ``Throttled``."""
-    enforce_rate_limits(
-        [RateLimit(action, dimension, value, limit, window_seconds)],
-        namespace=COMMUNITY_CHAT_RATE_NAMESPACE,
-        detail=COMMUNITY_CHAT_THROTTLE_DETAIL,
-    )
-
-
 def enforce_bootstrap_limits(request, *, action, public_key, user_limit, key_limit, ip_limit):
     """Bound device bootstrap work per account, per device key and per client IP.
 

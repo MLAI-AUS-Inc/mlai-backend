@@ -78,12 +78,6 @@ def _scheduler_config_errors() -> list[str]:
     return errors
 
 
-def validate_scheduler_configuration() -> None:
-    errors = _scheduler_config_errors()
-    if errors:
-        raise ValueError("; ".join(errors))
-
-
 def create_run(
     run_date: str | None = None,
     *,

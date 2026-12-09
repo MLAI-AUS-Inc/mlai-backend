@@ -182,6 +182,3 @@ def eligible_rows(rows, blast, now):
     return rows.exclude(contact_id__in=gap.values('contact_id')).exclude(contact_id__in=maximum)
 
 
-def frequency_block(delivery, now):
-    """Provider handoffs and in-flight reservations count; unstarted cancelled waves do not."""
-    return not eligible_rows(BlastDelivery.objects.filter(pk=delivery.pk), delivery.blast, now).exists()
