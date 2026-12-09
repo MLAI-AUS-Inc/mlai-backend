@@ -39,12 +39,14 @@ when, why, and the state before and after). No schema change.
 from __future__ import annotations
 
 from copy import deepcopy
+from datetime import timedelta, timezone as dt_timezone
 import logging
 from uuid import uuid4
 
 from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 
 from .website_goal import mapping
 
@@ -63,10 +65,13 @@ FOUNDER_TURN_ASKS = frozenset({"review_draft", "describe_customer", "agree_terms
                                "send_pr_to_reviewer", "merge_pr", "review_setup", "review_github_permissions"})
 STOPPED_STATES = ("needs_attention", "needs_user", "stopped")
 RESCAN_STATES = (*STOPPED_STATES, "completed")
-# How many times staff may reset one preparation's setup cap. The setup cap
-# (ARTICLES_PREPARE_SETUP_DISPATCH_LIMIT) bounds setup runs per attempt; this
-# bounds how often staff can buy it another round.
+# How many times staff may reset one preparation's setup cap within
+# CAP_RESET_WINDOW. The setup cap (ARTICLES_PREPARE_SETUP_DISPATCH_LIMIT) bounds
+# setup runs per attempt; this bounds how often staff can buy it another round.
+# A lifetime limit left a preparation stuck for good once setup fixes shipped
+# (MLAI, reset used 29 Nov, refused 9 Dec 2026 after three fixed false blocks).
 CAP_RESET_LIMIT = 1
+CAP_RESET_WINDOW = timedelta(hours=24)
 AUDIT_KEY = "staff_actions_v1"
 CAP_RESET_KEY = "staff_cap_resets_v1"
 AUDIT_LIMIT = 20
@@ -101,6 +106,21 @@ def _ask(op) -> str:
 def cap_resets(op) -> list:
     values = mapping(op.receipt).get(CAP_RESET_KEY)
     return [value for value in values if isinstance(value, dict)] if isinstance(values, list) else []
+
+
+def recent_cap_resets(op, *, now) -> list:
+    """The cap resets inside :data:`CAP_RESET_WINDOW` before ``now``; these count against the limit."""
+    recent = []
+    for reset in cap_resets(op):
+        try:
+            at = parse_datetime(str(reset.get("at") or ""))
+        except ValueError:
+            at = None
+        if at is not None and timezone.is_naive(at):
+            at = timezone.make_aware(at, dt_timezone.utc)
+        if at is None or at > now - CAP_RESET_WINDOW:
+            recent.append(reset)  # an unreadable time counts, so a bad record never frees a reset
+    return recent
 
 
 def snapshot(op) -> dict:
@@ -152,7 +172,7 @@ def _refusal(op, action, *, now, reset_cap=False) -> tuple[str, dict]:
         reason = reopen_guard(op, now=now, setup_cap_checked=False)
         return (reason, {}) if reason else ("", founder)
     if action == "restart_prepare" and reset_cap:
-        if len(cap_resets(op)) >= CAP_RESET_LIMIT:
+        if len(recent_cap_resets(op, now=now)) >= CAP_RESET_LIMIT:
             return "cap_reset_limit", {}
         reason = reopen_guard(op, now=now, setup_cap_checked=False)
         return (reason, {}) if reason else ("", founder)
@@ -179,7 +199,7 @@ def offered(op, *, now=None) -> dict:
     cap_reset = None
     if capped or budget_hold_active(op.receipt, now=now):
         reason, _ = _refusal(op, "restart_prepare", now=now, reset_cap=True)
-        cap_reset = {"available": not reason, "reason": reason or None, "used": len(cap_resets(op)),
+        cap_reset = {"available": not reason, "reason": reason or None, "used": len(recent_cap_resets(op, now=now)),
                      "limit": CAP_RESET_LIMIT}
     return {"actions": available, "held": held, "capReset": cap_reset}
 
@@ -206,7 +226,7 @@ def _restart(op, founder, *, reset_cap, now, by_user):
         if reset_cap:
             current = WebsiteConnectionOperation.objects.select_for_update().get(pk=op.pk)
             receipt = dict(mapping(current.receipt))
-            if len(cap_resets(current)) >= CAP_RESET_LIMIT:
+            if len(recent_cap_resets(current, now=now)) >= CAP_RESET_LIMIT:
                 raise OperationActionRefused("cap_reset_limit")
             reset = {"at": now.isoformat(), "by_user_id": by_user.pk,
                      "setup_dispatch_run_ids": setup_cap.dispatched(current)[-10:],
