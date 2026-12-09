@@ -3353,7 +3353,7 @@
       "identity": "content_factory/vibe_marketing_views.py:_persist_live_preview_payload:7b686cc7a0cc72ec88ee7031ad9a1609f18952b13e211974f0803b0ec6239325:1",
       "path": "content_factory/vibe_marketing_views.py",
       "function": "_persist_live_preview_payload",
-      "line": 4868,
+      "line": 4967,
       "kind": "inferred_run_save",
       "fields": [
         "updated_at"
@@ -3365,13 +3365,13 @@
         "current"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "7696a529fce9a4ceeddc1f47317d37a8b269454e9d6d4c6921fad04f13569f25",
+      "function_sha256": "ea04345cdbe4af6cd162ee1adb7d6702e5f05c0b013f33cf2520f97859a3dfe8",
       "classification": "retired_to_owned_backend_fact_api",
       "test_refs": [
         "content_factory/tests_run_retired_writers.py",
         "content_factory/tests_run_verified_delivery.py"
       ],
-      "reason": "Provider/preview/restart observations merge into a fresh locked result using exact baseline CAS; event-owned lifecycle/request/clocks are omitted. Legacy behavior retained.",
+      "reason": "Provider/preview/restart observations merge into a fresh locked result using exact baseline CAS; event-owned lifecycle/request/clocks are omitted. Legacy behavior retained. The CONTENT_FACTORY_PORTABLE_PREVIEW_REARM switch around the article branch was retired (on in production); the write itself is unchanged.",
       "guard": "save_provider_result current owner branch, deep baseline and fresh row; exact pending/accepted/rejected replacement source/child receipts.",
       "pending_owner": null
     },
