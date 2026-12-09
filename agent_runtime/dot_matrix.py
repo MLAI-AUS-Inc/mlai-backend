@@ -258,7 +258,9 @@ def send_text(binding, text, transaction_id):
     return binding.send("m.room.message", "mlai-text-" + transaction_id, {"msgtype": "m.text", "body": text})
 
 
-def vote(binding, event_id, choice):
+def vote(binding, event_id, choice, *, binding_revision=None):
+    if binding_revision is not None:
+        require_revision(binding, binding_revision)
     if not isinstance(event_id, str) or not EVENT_ID.fullmatch(event_id) or not isinstance(choice, str):
         raise ValidationError("Invalid Dot choice.")
     event_path = quote(event_id, safe="")
@@ -267,13 +269,13 @@ def vote(binding, event_id, choice):
             or event.get("type") != POLL_START or event["sender"] != binding.dot):
         raise PermissionDenied("This question is not from your Dot.")
     from . import dot_timeline
-    if (dot_timeline.interaction_kind(event) != "question" or
+    if (dot_timeline.interaction_kind(event, picker_binding=binding if binding_revision is not None else None) != "question" or
             isinstance(event.get("unsigned"), dict) and event["unsigned"].get("redacted_because")):
         raise ValidationError("Review this request in ChatGPT.")
     poll = poll_choices(event)
     if poll is None or choice not in {answer["id"] for answer in poll["choices"]}:
         raise ValidationError("This choice is unavailable.")
-    decisions = dot_timeline.related_decisions(binding, event_id)
+    decisions = dot_timeline.related_decisions(binding, event_id, check_edits=dot_timeline.PRESENTATION not in event["content"])
     owner_votes = [item for item in decisions if item["type"] == POLL_RESPONSE]
     # A client may have lost the first receipt, even if the Dot has since closed the poll.
     if len(owner_votes) == 1 and owner_votes[0]["content"].get(POLL_RESPONSE) == {"answers": [choice]}:
