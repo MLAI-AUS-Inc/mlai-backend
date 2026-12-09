@@ -4,6 +4,7 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from django.urls import reverse
+from django.utils import timezone
 from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -27,6 +28,10 @@ from .publication import approved_updates, community_feed_order
 from .lifecycle import delete_update, pulse_source_visible, source_capabilities, validate_generation_sources
 from .source_preferences import source_preferences
 from vibe_raising.financial_refresh_views import FinancialRefreshView, FinancialRefreshStatusView
+
+
+# Featured picks read at most this many recent shared updates per request.
+FEATURED_CANDIDATES = 120
 
 
 def enabled():
@@ -163,8 +168,12 @@ class UpdateView(ChatStartupAccess, APIView):
         # Use the approved receipt, never the working draft's selected audience.
         if published and approved_updates("public").filter(pk=draft.pk).exists():
             value["publicUrl"] = request.build_absolute_uri(reverse("chat_startups_public_update", kwargs={"update_id": draft.pk}))
+        preview = update_payload(draft, published=published, community=True)
+        from startup_updates import update_quality
+        # How this update would rank for Featured startups, shown only to its founders.
+        value["quality"] = update_quality.score_draft(draft, preview, published=published)
         return Response({"update": value,
-            "communityPreview": update_payload(draft, published=published, community=True),
+            "communityPreview": preview,
             "previousUpdates": [] if published else [
                 update_payload(row, user=request.user) for row in siblings.exclude(pk=draft.pk).exclude(
                     current_revision__isnull=True, published_revision__isnull=True,
@@ -211,6 +220,27 @@ class CommunityView(ChatStartupAccess, APIView):
         page = list(community_feed_order(rows)[offset:offset + 51])
         return Response({"updates": [shared_row(row, shared_with_you) for row in page[:50]],
             "nextOffset": offset + 50 if len(page) > 50 else None})
+
+
+class FeaturedView(ChatStartupAccess, APIView):
+    """Featured startups: the strongest recent updates, one per startup.
+
+    Only updates already shared with the community or the public can appear;
+    Private updates are never read here, even for people invited to them.
+    Scores are not returned: readers see the order, founders see their own
+    score on their update.
+    """
+    requires_company = False
+
+    def get(self, request):
+        from startup_updates import update_quality
+        rows = community_feed_order(approved_updates("community", "public").filter(
+            month__gte=update_quality.featured_since(timezone.localdate())))[:FEATURED_CANDIDATES]
+        scored = []
+        for row in rows:
+            value = update_payload(row, published=True, community=True)
+            scored.append((row.organization_id, update_quality.score_draft(row, value)["score"], value))
+        return Response({"updates": update_quality.pick_featured(scored)})
 
 
 class CommunityUpdateView(ChatStartupAccess, APIView):
