@@ -2012,6 +2012,12 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "PULSE_QUALITY_MODEL_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
       "name": "PULSE_RUN_NOTIFICATIONS_ENABLED",
       "default": "false",
       "owner": "platform",

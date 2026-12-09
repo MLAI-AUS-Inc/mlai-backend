@@ -4,6 +4,7 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from django.urls import reverse
+from django.utils import timezone
 from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -27,6 +28,12 @@ from .publication import approved_updates, community_feed_order
 from .lifecycle import delete_update, pulse_source_visible, source_capabilities, validate_generation_sources
 from .source_preferences import source_preferences
 from vibe_raising.financial_refresh_views import FinancialRefreshView, FinancialRefreshStatusView
+
+
+# Featured picks read at most this many recent shared updates per request.
+FEATURED_CANDIDATES = 120
+# A startup's page shows at most this many updates (five years of monthly updates).
+STARTUP_PAGE_UPDATES = 60
 
 
 def enabled():
@@ -163,13 +170,47 @@ class UpdateView(ChatStartupAccess, APIView):
         # Use the approved receipt, never the working draft's selected audience.
         if published and approved_updates("public").filter(pk=draft.pk).exists():
             value["publicUrl"] = request.build_absolute_uri(reverse("chat_startups_public_update", kwargs={"update_id": draft.pk}))
+        preview = update_payload(draft, published=published, community=True)
+        from startup_updates import update_quality
+        # How this update would rank for Featured startups, shown only to its founders.
+        value["quality"] = update_quality.score_draft(draft, preview, published=published)
         return Response({"update": value,
-            "communityPreview": update_payload(draft, published=published, community=True),
+            "communityPreview": preview,
             "previousUpdates": [] if published else [
                 update_payload(row, user=request.user) for row in siblings.exclude(pk=draft.pk).exclude(
                     current_revision__isnull=True, published_revision__isnull=True,
                 ).order_by("-updated_at", "-pk")
             ]})
+
+
+# A draft's marks are kept this long, keyed by its exact content, so reopening
+# Review or pressing refresh never pays for the same judgement twice.
+GRADE_MODEL_TIMEOUT = 8
+
+
+class GradeView(ChatStartupAccess, APIView):
+    """Mark the founder's working draft: S, A, B or C, with what would lift it.
+
+    Only the startup's own team can ask, and only for their own update. The
+    grade is advice: it is never required to publish and readers never see it.
+    Marking is a POST because it can call a model; the write throttle bounds it.
+    """
+
+    def post(self, request, update_id):
+        from startup_updates import update_quality
+        from . import quality as stored
+        draft = get_object_or_404(MonthlyUpdateDraft.objects.select_related(
+            "organization", "current_revision__snapshot", "published_revision__snapshot"
+        ), pk=update_id, organization=self.company.organization)
+        preview = update_payload(draft, community=True)
+        revision = draft.current_revision
+        judgement, failed = stored.judgement_for(revision, preview, timeout=GRADE_MODEL_TIMEOUT)
+        report = update_quality.score_draft(draft, preview, published=False, marks=(judgement or {}).get("marks"))
+        if revision is not None:
+            stored.save(revision, report, judgement, failed=failed)
+        return Response({"updateId": draft.pk, "revisionId": getattr(revision, "pk", None),
+            **update_quality.founder_feedback(report, tip=(judgement or {}).get("tip", ""),
+                standing=stored.community_standing(report["score"]))})
 
 
 class PublishView(ChatStartupAccess, founder.VibeRaisingMonthlyUpdatePublishView):
@@ -211,6 +252,60 @@ class CommunityView(ChatStartupAccess, APIView):
         page = list(community_feed_order(rows)[offset:offset + 51])
         return Response({"updates": [shared_row(row, shared_with_you) for row in page[:50]],
             "nextOffset": offset + 50 if len(page) > 50 else None})
+
+
+class FeaturedView(ChatStartupAccess, APIView):
+    """Featured startups: the strongest recent updates, one card per startup.
+
+    Only updates already shared with the community or the public can appear;
+    Private updates are never read here, even for people invited to them.
+    Scores are not returned: readers see the order, founders see their own
+    grade on their update.
+    """
+    requires_company = False
+
+    def get(self, request):
+        from django.db.models import Count
+        from startup_updates import update_quality
+        from . import quality as stored_quality
+        shared = approved_updates("community", "public")
+        rows = community_feed_order(shared.filter(
+            month__gte=update_quality.featured_since(timezone.localdate())))[:FEATURED_CANDIDATES]
+        rows = list(rows)
+        marks = stored_quality.stored_marks([row.published_revision_id for row in rows])
+        scored = []
+        for row in rows:
+            value = update_payload(row, published=True, community=True)
+            report = update_quality.score_draft(row, value, marks=marks.get(row.published_revision_id))
+            scored.append((row.organization_id, row.month, report, value))
+        picked = update_quality.pick_featured(scored)
+        counts = dict(shared.filter(organization_id__in=[organization_id for organization_id, _value in picked])
+            .values_list("organization_id").annotate(total=Count("pk"))) if picked else {}
+        return Response({"startups": [startup_card(organization_id, value, counts.get(organization_id, 1))
+            for organization_id, value in picked]})
+
+
+def startup_card(organization_id, latest, update_count):
+    """A startup as the feed presents it: who they are and their newest update."""
+    return {**(latest.get("startup") or {}), "id": organization_id,
+        "overview": latest.get("startupOverview") or "", "updateCount": update_count, "latest": latest}
+
+
+class StartupUpdatesView(ChatStartupAccess, APIView):
+    """One startup's page: its updates this reader may see, newest first.
+
+    Uses the feed's own access rule, so the page can never show more than the
+    feed would. A startup with nothing readable is simply not found.
+    """
+    requires_company = False
+
+    def get(self, request, organization_id):
+        rows, shared_with_you = readable_updates(request.user)
+        page = list(community_feed_order(rows.filter(organization_id=organization_id))[:STARTUP_PAGE_UPDATES])
+        if not page:
+            raise NotFound("Startup not found.")
+        updates = [shared_row(row, shared_with_you) for row in page]
+        return Response({"startup": startup_card(organization_id, updates[0], len(updates)), "updates": updates})
 
 
 class CommunityUpdateView(ChatStartupAccess, APIView):
