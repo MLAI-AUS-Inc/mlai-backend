@@ -145,7 +145,7 @@ class OwnerConsentTests(TestCase):
 
     def test_the_approve_waits_long_enough_and_marks_its_transport_errors_pending(self):
         _response, remote, _merge = self.approve(self.run, LOST_ANSWERS["timeout"])
-        self.assertEqual(remote.call_args.kwargs["timeout"], (3, 25))
+        self.assertEqual(remote.call_args.kwargs["timeout"], (3, 45))
         self.assertIs(remote.call_args.kwargs["transport_errors_are_pending"], True)
 
     def test_the_approval_is_saved_before_content_factory_is_called(self):

@@ -21403,7 +21403,7 @@ def control_article_run(*, user, context, run, action, data, run_id=None, goal_o
            if staff_setup_recovery is not None and action == "resume" else {}),
         # Wait for the worker's durable publication acknowledgement so its exact-review
         # receipt is saved, including an explicit worker rejection.
-        timeout=(3, 25) if approval_requires_receipt or setup_approve else (
+        timeout=(3, 45) if approval_requires_receipt or setup_approve else (
             (3, 20) if action in {"promote-bundle", "publish-pr"} else (3, 15)
         ),
         transport_errors_are_pending=action in {"promote-bundle", "publish-pr"} or setup_approve,

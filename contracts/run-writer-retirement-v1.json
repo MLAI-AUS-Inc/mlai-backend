@@ -3117,7 +3117,7 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "fa9a75daa6ff7c55da40fb18de3d6a66ebf88a7dc1c4fc75c0861387906b9b59",
+      "function_sha256": "3e332a478b584c187a620b582757548f973c12d0ef73f8374306c66a2ea6c0b0",
       "classification": "canonical_control_before_legacy_projection",
       "test_refs": [
         "content_factory/tests_run_policy_retirement.py",
@@ -3258,7 +3258,7 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "fa9a75daa6ff7c55da40fb18de3d6a66ebf88a7dc1c4fc75c0861387906b9b59",
+      "function_sha256": "3e332a478b584c187a620b582757548f973c12d0ef73f8374306c66a2ea6c0b0",
       "classification": "canonical_control_before_legacy_projection",
       "test_refs": [
         "content_factory/tests_run_policy_retirement.py",
@@ -3293,7 +3293,7 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "fa9a75daa6ff7c55da40fb18de3d6a66ebf88a7dc1c4fc75c0861387906b9b59",
+      "function_sha256": "3e332a478b584c187a620b582757548f973c12d0ef73f8374306c66a2ea6c0b0",
       "classification": "canonical_control_before_legacy_projection",
       "test_refs": [
         "content_factory/tests_run_policy_retirement.py",
@@ -3330,7 +3330,7 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "fa9a75daa6ff7c55da40fb18de3d6a66ebf88a7dc1c4fc75c0861387906b9b59",
+      "function_sha256": "3e332a478b584c187a620b582757548f973c12d0ef73f8374306c66a2ea6c0b0",
       "classification": "canonical_control_before_legacy_projection",
       "test_refs": [
         "content_factory/tests_run_policy_retirement.py",
@@ -3609,7 +3609,7 @@
       "direct_model_chain": true,
       "inferred_receivers": [],
       "local_guard_mentioned": true,
-      "function_sha256": "fa9a75daa6ff7c55da40fb18de3d6a66ebf88a7dc1c4fc75c0861387906b9b59",
+      "function_sha256": "3e332a478b584c187a620b582757548f973c12d0ef73f8374306c66a2ea6c0b0",
       "classification": "canonical_control_before_legacy_projection",
       "test_refs": [
         "content_factory/tests_run_policy_retirement.py",
