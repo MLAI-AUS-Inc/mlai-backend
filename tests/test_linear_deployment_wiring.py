@@ -253,7 +253,6 @@ class LinearDeploymentWiringTests(unittest.TestCase):
 
         values = {
             "MESSAGE_SYNC_ENABLED": "false",
-            "COMMUNITY_CHAT_ROO_PRIVATE_COMMANDS_ENABLED": "false",
             "MESSAGE_SYNC_RECENT_HISTORY_ENABLED": "false",
             "MESSAGE_SYNC_QUIET_HEAD_BACKOFF_ENABLED": "false",
             "MESSAGE_SYNC_OPEN_PRIORITY_ENABLED": "true",
@@ -291,12 +290,10 @@ class LinearDeploymentWiringTests(unittest.TestCase):
             "MLAI_ARCADE_WELCOME_PERCENT": "25",
             "ROO_POINTS_LEVEL_UP_ENABLED": "false",
             "ROO_POINTS_NATIVE_ACTIVE_FROM": "",
-            "ROO_MANUAL_TIME_ENABLED": "false",
             "MENTOR_INTRODUCTIONS_ENABLED": "true",
             "MENTOR_INTRO_OWNER_IDS": "17,23",
             "MENTOR_INTRO_VIEWER_IDS": "none",
             "MENTOR_INTRO_WORKER_DRAIN": "false",
-            "COMMUNITY_CHAT_NATIVE_BOOST_ADMISSIONS_ENABLED": "false",
             "COMMUNITY_CHAT_VOLUNTEER_GATES_ENABLED": "true",
             "COMMUNITY_CHAT_VOLUNTEER_RELAY_PROGRESS_ENABLED": "true",
             "POINTS_SUPER_ADMIN_SLACK_ID": "U05QPB483K9",

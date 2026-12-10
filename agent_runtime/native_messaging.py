@@ -62,7 +62,7 @@ NAMES = frozenset(tool["name"] for tool in TOOLS)
 
 
 def enabled():
-    return bool(getattr(settings, "AGENT_RUNTIME_DOT_MESSAGING_ENABLED", False) and personal_context.enabled())
+    return personal_context.enabled()
 
 
 def _require(native):

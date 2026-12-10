@@ -322,36 +322,32 @@ def _newsletter(contacts, activities, since, now, counts):
         detail="CRM/listmonk clicks plus dated newsletter export evidence. Clicks may be scanners; opens earn zero. Undated aggregate counts are excluded.",
         listmonk_click_time="first_observed_by_sync", substack_automatic=False, email_opens_scored=False,
         query_window={"from": _iso(since), "through": _iso(now)})
-    substack_enabled = bool(getattr(settings, "CRM_SUBSTACK_ACTIVITY_ENABLED", False))
     exported_at = _substack_export_cursor()
     export_fresh = exported_at is not None and timedelta(0) <= now - exported_at <= timedelta(days=2)
-    substack_status = ("disabled" if not substack_enabled else "awaiting_first_export" if exported_at is None
+    substack_status = ("awaiting_first_export" if exported_at is None
         else "fresh" if export_fresh else "stale")
     coverage.update(
-        substack_mode="browser_export", substack_enabled=substack_enabled,
+        substack_mode="browser_export", substack_enabled=True,
         substack_status=substack_status, substack_last_exported_at=_iso(exported_at),
-        substack_export_available=substack_enabled and export_fresh,
-        substack_automatic=substack_enabled and exported_at is not None and exported_at <= now,
+        substack_export_available=export_fresh,
+        substack_automatic=exported_at is not None and exported_at <= now,
     )
-    if substack_enabled:
-        coverage["expected"] = True
-        if substack_status == "stale":
-            coverage["status"] = "stale"
-            coverage["detail"] += " The expected daily Substack browser export is overdue or has an invalid future timestamp."
-        elif configured and coverage["status"] in {"stale", "unavailable"}:
-            # A healthy export cannot hide an outage in the other expected feed.
-            coverage["status"] = "stale"
-        else:
-            coverage["status"] = "partial"
-        if substack_status == "awaiting_first_export":
-            coverage["status"] = "unavailable"
-            coverage["detail"] += " Substack browser-export ingestion is enabled but awaits its first successful import."
-        elif export_fresh:
-            coverage["detail"] += " Daily Substack subscriber data comes from an authenticated browser export, not an API."
-        successful = [value for value in (_instant(coverage["last_success"]), exported_at) if value and value <= now]
-        coverage["last_success"] = _iso(max(successful)) if successful else None
+    coverage["expected"] = True
+    if substack_status == "stale":
+        coverage["status"] = "stale"
+        coverage["detail"] += " The expected daily Substack browser export is overdue or has an invalid future timestamp."
+    elif configured and coverage["status"] in {"stale", "unavailable"}:
+        # A healthy export cannot hide an outage in the other expected feed.
+        coverage["status"] = "stale"
     else:
-        coverage["detail"] += " Automatic Substack browser-export ingestion is not enabled; dated imported history remains usable."
+        coverage["status"] = "partial"
+    if substack_status == "awaiting_first_export":
+        coverage["status"] = "unavailable"
+        coverage["detail"] += " Substack browser-export ingestion is enabled but awaits its first successful import."
+    elif export_fresh:
+        coverage["detail"] += " Daily Substack subscriber data comes from an authenticated browser export, not an API."
+    successful = [value for value in (_instant(coverage["last_success"]), exported_at) if value and value <= now]
+    coverage["last_success"] = _iso(max(successful)) if successful else None
     ids = {contact.pk: email for email, contact in contacts.items()}
     rows = _bounded(BlastDelivery.objects.filter(
         contact_id__in=ids, channel="email", first_clicked_at__gte=since, first_clicked_at__lte=now,
@@ -380,9 +376,6 @@ def _newsletter(contacts, activities, since, now, counts):
             counts["newsletter_export_clicks"] += 1
         if isinstance(columns, dict):
             counts["newsletter_export_contacts"] += 1
-    if (coverage["status"] == "unavailable" and not configured and not substack_enabled
-            and (counts["newsletter_export_contacts"] or counts["substack_export_contacts"])):
-        coverage.update(status="partial", expected=False)
     return coverage
 
 

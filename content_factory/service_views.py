@@ -9028,8 +9028,8 @@ def _serialize_content_factory_run(run: ContentFactoryRun, *, include_admission=
             "latest_attempt_path": step.latest_attempt_path or None,
             "attempt_history": attempts,
         }
-    from .run_events import event_progress, run_events_enabled
-    progress = event_progress(run, steps) if run_events_enabled() else None
+    from .run_events import event_progress
+    progress = event_progress(run, steps)
     return {
         **({"event_progress": progress} if progress is not None else {}),
         "run_id": run.run_id,

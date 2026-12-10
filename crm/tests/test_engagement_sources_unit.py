@@ -120,7 +120,7 @@ class ActivitySourceTests(SimpleTestCase):
         self.assertTrue(all(not row.human_verified for row in evidence if row.kind == "newsletter_click"))
         self.assertEqual(person.attributes, before)
         self.assertEqual(result["coverage"]["luma"]["events_unsynced"], 60)
-        self.assertFalse(result["coverage"]["newsletter"]["substack_automatic"])
+        self.assertTrue(result["coverage"]["newsletter"]["substack_automatic"])
         self.assertIn(("filter", (), {"email_key__in": {EMAIL: person}}), self.users.calls)
 
     def test_missing_batch_activity_is_partial_coverage_not_an_outage(self):
@@ -242,15 +242,6 @@ class ActivitySourceTests(SimpleTestCase):
         self.assertTrue(result["coverage"]["slack"]["expected"])
         self.assertNotIn("secret", str(result))
 
-    @override_settings(LISTMONK_BASE_URL="", LISTMONK_API_USER="", LISTMONK_API_TOKEN="")
-    def test_legacy_dated_newsletter_source_can_age_without_connected_provider(self):
-        self.cursor.return_value = None
-        result = self.collect(contact(**{"Last clicked at": RECENT.isoformat(), "Comments (30d)": "10", "Shares (30d)": "20"}))
-        self.assertEqual(result["coverage"]["newsletter"]["status"], "partial")
-        self.assertFalse(result["coverage"]["newsletter"]["expected"])
-        self.assertEqual([row.kind for row in result["activities"][EMAIL] if row.source == "newsletter"], ["newsletter_click"])
-
-    @override_settings(CRM_SUBSTACK_ACTIVITY_ENABLED=True)
     def test_fresh_substack_browser_export_uses_explicit_unverified_clicks_only(self):
         person = contact()
         person.attributes["engagement_newsletter"] = {"source": "substack_export", "exported_at": NOW.isoformat(),
@@ -268,14 +259,12 @@ class ActivitySourceTests(SimpleTestCase):
         self.assertEqual(activity, [ActivityEvidence("newsletter", "newsletter_click", f"newsletter-export-click:{RECENT.isoformat()}", RECENT, False)])
         self.assertEqual(person.attributes, before)
 
-    @override_settings(CRM_SUBSTACK_ACTIVITY_ENABLED=True)
     def test_global_export_freshness_does_not_require_batch_clicks(self):
         result = self.collect()
         self.assertFalse(any(item.source == "newsletter" for item in result["activities"][EMAIL]))
         self.assertTrue(result["coverage"]["newsletter"]["substack_export_available"])
         self.assertEqual(result["coverage"]["newsletter"]["substack_last_exported_at"], NOW.isoformat())
 
-    @override_settings(CRM_SUBSTACK_ACTIVITY_ENABLED=True)
     def test_stale_expected_substack_export_defers_even_when_listmonk_is_fresh(self):
         self.cursor.side_effect = lambda key: (NOW - timedelta(days=3)).isoformat() if key == sources.SUBSTACK_CURSOR_KEY else NOW.isoformat()
         result = self.collect(contact(**{"Last clicked at": RECENT.isoformat()}))
@@ -287,7 +276,6 @@ class ActivitySourceTests(SimpleTestCase):
         rating = score_engagement(result["activities"][EMAIL], as_of=NOW, coverage=result["coverage"])
         self.assertFalse(rating["coverage"]["refresh_safe"])
 
-    @override_settings(CRM_SUBSTACK_ACTIVITY_ENABLED=True)
     def test_before_first_export_defers_with_existing_history_intact(self):
         self.cursor.side_effect = lambda key: None if key == sources.SUBSTACK_CURSOR_KEY else NOW.isoformat()
         person = contact(**{"Last clicked at": RECENT.isoformat()})
@@ -306,7 +294,6 @@ class ActivitySourceTests(SimpleTestCase):
         rating = score_engagement(result["activities"][EMAIL], as_of=NOW, coverage=result["coverage"])
         self.assertFalse(rating["coverage"]["refresh_safe"])
 
-    @override_settings(CRM_SUBSTACK_ACTIVITY_ENABLED=True)
     def test_blank_substack_click_keeps_actual_legacy_click_evidence(self):
         person = contact(**{"Last clicked at": RECENT.isoformat()})
         person.attributes["engagement_newsletter"] = {"source": "substack_export", "exported_at": NOW.isoformat(), "last_clicked_at": None}
@@ -323,7 +310,6 @@ class ActivitySourceTests(SimpleTestCase):
         self.cursor.side_effect = RuntimeError("Cache unavailable")
         self.assertEqual(sources._substack_export_cursor(), NOW)
 
-    @override_settings(CRM_SUBSTACK_ACTIVITY_ENABLED=True)
     def test_export_after_refresh_time_is_not_fresh_or_valid_automatic_evidence(self):
         self.cursor.side_effect = lambda key: (NOW + timedelta(hours=1)).isoformat() if key == sources.SUBSTACK_CURSOR_KEY else NOW.isoformat()
         coverage = self.collect()["coverage"]["newsletter"]

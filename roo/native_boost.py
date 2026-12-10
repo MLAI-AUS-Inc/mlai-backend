@@ -9,8 +9,6 @@ Prices come from ``BoostPostAdmissionService.price_for``: 8 Roo, or 4 with a
 ready monthly update. There is no admin or owner exemption, the same as Slack.
 A native post the bridge later mirrors to Slack is approved there against this
 charge and never debited twice (``native_origin_for_slack_root``).
-
-Everything is off until ``COMMUNITY_CHAT_NATIVE_BOOST_ADMISSIONS_ENABLED``.
 """
 
 import re
@@ -248,9 +246,6 @@ class NativeBoostPostAdmissionService:
         _validate_identity(event_id, public_key)
         if channel_id != settings.COMMUNITY_CHAT_BOOST_CHANNEL_ID:
             raise InvalidNativeBoostError("channel_id is not the boost channel")
-        if not settings.COMMUNITY_CHAT_NATIVE_BOOST_ADMISSIONS_ENABLED:
-            return NativeBoostDecision(status="disabled", base_cost_points=base,
-                                       discount_cost_points=discount, dry_run=dry_run)
         user = _verified_user(public_key)
         if user is None:
             return NativeBoostDecision(status="member_unlinked", base_cost_points=base,
