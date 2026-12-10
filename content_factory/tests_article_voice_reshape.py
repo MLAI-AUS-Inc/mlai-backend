@@ -373,3 +373,10 @@ class HttpTests(VoiceReshapeTestCase):
         event = AgentAuditEvent.objects.filter(event_type=reshape.CHOICE_EVENT).latest("pk")
         self.assertEqual(event.metadata["consent_version"], reshape.CONSENT_VERSION)
         self.assertIn("in your name", event.metadata["consent_text"])
+
+
+class ChatRouteTests(TestCase):
+    def test_founder_view_is_served_to_the_chat_apps(self):
+        from django.urls import resolve
+        match = resolve("/api/v1/my-startup/vibe-marketing/article-voice-agent/")
+        self.assertEqual(match.func.view_class.__name__, "MyStartupArticleVoiceAgentView")
