@@ -67,6 +67,9 @@ NOTES = (
     "(from 2026-11-21) and otherwise 10 minutes per volunteering Roo point.",
     "Monthly updates shipped counts approved monthly startup updates, so a "
     "founder can ship several in one month.",
+    "Monthly updates shipped and Mentoring sessions received only show for "
+    "members who published their profile and let others see one of their "
+    "monthly-update or mentee badges.",
     "Rank names listed as pending in the review still await the committee's decision.",
     "A zero leaves the cell empty, so media-intel shows no card for it.",
     "Standing columns rank each member within this export only.",

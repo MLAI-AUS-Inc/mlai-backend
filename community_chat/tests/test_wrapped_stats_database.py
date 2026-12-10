@@ -77,6 +77,8 @@ class WrappedStatsDatabaseTests(TestCase):
             )
 
     def test_committee_export_splits_earned_and_paid_points_for_the_calendar_year(self):
+        self.receipt(self.ada, f"wrapped-profile:{self.ada.pk}", "profile_publication", "published")
+        self.grant(self.ada, "pulse.first", member_visibility="shown")
         people, selection = wrapped_people(2026, NOW)
         self.assertEqual(selection, dict(unknown_profile_ids=[], without_qualifying_record=[]))
         [ada] = people
@@ -95,6 +97,8 @@ class WrappedStatsDatabaseTests(TestCase):
 
     def test_explicit_members_and_unknown_ids_are_reported_not_merged(self):
         missing = str(uuid.uuid4())
+        self.receipt(self.bob, f"wrapped-profile:{self.bob.pk}", "profile_publication", "published")
+        self.grant(self.bob, "mentee.done", member_visibility="shown")
         people, selection = wrapped_people(
             2026, NOW, scope="members", member_ids=[str(self.bob.community_chat_profile_id), missing],
         )

@@ -14,6 +14,7 @@ from rest_framework.test import APIRequestFactory, force_authenticate
 from community_chat import wrapped_stats_data as data
 from community_chat.admin_member_progress_data import Activity, Person
 from community_chat.admin_wrapped_stats_views import AdminWrappedStatsView
+from community_chat.volunteer.badges.member import visible_to_others
 from community_chat.wrapped_stats import (
     EARNED, HEADINGS, MAX_CELL, MAX_HEADING, MAX_ROWS, MAX_STAT_COLUMNS, PAID, PURCHASED, WrappedPerson,
     hours, points_bucket, sheet, standing,
@@ -148,7 +149,7 @@ def roster_person(number, *activity, ranks=(None, None), badges=None, published=
 
 
 class WrappedPeopleTest(SimpleTestCase):
-    def run_export(self, people, visibility=None, **kwargs):
+    def run_export(self, people, visibility=None, mentoring=({(1, "s1")}, set()), **kwargs):
         ledger = {
             1: credit(reference_type="TASK_SUBMISSION"),
             2: credit(description="Weekly committee points remuneration"),
@@ -161,7 +162,7 @@ class WrappedPeopleTest(SimpleTestCase):
                  p.account_id: (p.name, "account") for p in chosen}), \
              patch.object(data, "_ledger_facts", return_value=(ledger, {}, {4: 25})), \
              patch.object(data, "_event_check_ins", return_value={(1, "evt"): date(2026, 6, 2)}), \
-             patch.object(data, "_mentoring", return_value=({(1, "s1")}, set())), \
+             patch.object(data, "_mentoring", return_value=mentoring), \
              patch.object(data, "_badge_visibility", return_value=visibility or {}):
             result = data.wrapped_people(2026, NOW, **kwargs)
         return result, load
@@ -174,7 +175,8 @@ class WrappedPeopleTest(SimpleTestCase):
             dict(id="d", name="Topped Up the Pouch", awarded_on=date(2026, 11, 25), recorded_on=date(2026, 11, 25)),
         ]
         member = str(UUID(int=1))
-        visibility = {(member, "a"): True, (member, "b"): True, (member, "c"): True, (member, "d"): False}
+        visibility = {(member, "a"): True, (member, "b"): True, (member, "c"): True, (member, "d"): False,
+                      (member, "pulse.first"): True}
         committee = roster_person(
             1,
             Activity(date(2026, 2, 3), "roo", "1", 12 * ROO),
@@ -217,6 +219,24 @@ class WrappedPeopleTest(SimpleTestCase):
         rows = parse(sheet(people)["csv"])
         self.assertEqual(dict(zip(rows[0], rows[1]))["Busiest month"], "March")
         self.assertEqual((wrapped.badges, wrapped.latest_badge), (0, ""))
+
+    def test_mentee_and_update_columns_follow_badge_consent(self):
+        member = str(UUID(int=1))
+        cases = (
+            ("chose to show", True, {"mentee.done": "shown", "pulse.first": "shown"}, ("1", "1")),
+            ("not opted in", True, {"mentee.done": None, "pulse.first": None}, ("", "")),
+            ("hidden", True, {"mentee.done": "hidden", "pulse.streak": "hidden"}, ("", "")),
+            ("unpublished", False, {"mentee.done": "shown", "pulse.first": "shown"}, ("", "")),
+            ("no badge held", True, {}, ("", "")),
+        )
+        for label, published, held, expected in cases:
+            with self.subTest(label):
+                person = roster_person(1, Activity(date(2026, 3, 1), "roo", "3", 5 * ROO), published=published)
+                visibility = {(member, badge): visible_to_others(badge, value) for badge, value in held.items()}
+                (people, _), _ = self.run_export([person], visibility, mentoring=(set(), {(1, "s1")}))
+                rows = parse(sheet(people)["csv"])
+                cells = dict(zip(rows[0], rows[1]))
+                self.assertEqual((cells["Mentoring sessions received"], cells["Monthly updates shipped"]), expected)
 
     def test_unpublished_members_show_no_badges(self):
         person = roster_person(1, badges=[dict(id="a", name="Camera Goblin", awarded_on=date(2026, 11, 2),

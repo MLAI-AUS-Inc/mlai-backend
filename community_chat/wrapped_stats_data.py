@@ -28,6 +28,9 @@ from .volunteer.profile_progression import BADGE_KIND, BADGE_ORIGIN, BADGE_STATU
 from .wrapped_stats import EARNED, FALLBACK_NAME, WrappedPerson, is_monthly_update, points_bucket
 
 SCOPES = ("committee", "members", "all")
+# Badge families whose consent also covers the matching stat column.
+MENTEE_BADGES = "mentee."
+UPDATE_BADGES = "pulse."
 CHUNK = 500
 
 
@@ -185,6 +188,18 @@ def _badges(person, year, visibility):
     return len(dated), max(dated)[1] if dated else "", {key for _, _, key in dated}
 
 
+def _shares(person, visibility, family):
+    """Whether the member lets others see a badge of ``family``, on a published profile.
+
+    Mentoring received and monthly updates repeat what the mentee and pulse
+    badges say, so those columns follow the same consent as the badges.
+    """
+    return person.published and any(
+        shown for (person_id, badge_id), shown in visibility.items()
+        if person_id == person.id and badge_id.startswith(family)
+    )
+
+
 def _ranks(person):
     current, opening = (level_for(value) if value is not None else None for value in person.ranks)
     rank = rank_for(current)["name"] if current is not None else ""
@@ -259,6 +274,11 @@ def wrapped_people(year, now, *, scope="committee", member_ids=(), overrides=Non
         by_account[account_id].mentoring_given += 1
     for account_id, _ in received:
         by_account[account_id].mentoring_received += 1
+    for person, wrapped in selected:
+        if not _shares(person, visibility, MENTEE_BADGES):
+            wrapped.mentoring_received = 0
+        if not _shares(person, visibility, UPDATE_BADGES):
+            wrapped.monthly_updates = 0
 
     profile_ids = dict(get_user_model().objects.filter(pk__in=list(uncovered)).values_list(
         "pk", "community_chat_profile_id",
