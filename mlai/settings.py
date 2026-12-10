@@ -2708,6 +2708,11 @@ STARTUP_UPDATE_COVER_PROMPT_MODEL = os.getenv("STARTUP_UPDATE_COVER_PROMPT_MODEL
 OFFER_PAGE_CHECK_ENABLED = _env_is_true("OFFER_PAGE_CHECK_ENABLED", True)
 OFFER_PAGE_CHECK_MODEL = os.getenv("OFFER_PAGE_CHECK_MODEL", "gpt-5.6-luna")
 
+# Model marking of Pulse updates for founder grades and Featured startups (uses
+# OPENAI_API_KEY). Off, grades and Featured use the fixed rubric alone.
+PULSE_QUALITY_MODEL_ENABLED = _env_is_true("PULSE_QUALITY_MODEL_ENABLED", False)
+PULSE_QUALITY_MODEL = os.getenv("PULSE_QUALITY_MODEL", "gpt-6.2-sol")
+
 # Enable after Chat startup routes and Roo link-origin configuration are deployed.
 ROO_FOUNDER_LINK_CHAT_ENABLED = _env_is_true("ROO_FOUNDER_LINK_CHAT_ENABLED", False)
 
