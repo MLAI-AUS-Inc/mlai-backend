@@ -3117,7 +3117,7 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "874b03faeda3d63c7109b60648f4d13f7eb7d1ba6b8a1931c32c9d9b898242aa",
+      "function_sha256": "3e332a478b584c187a620b582757548f973c12d0ef73f8374306c66a2ea6c0b0",
       "classification": "canonical_control_before_legacy_projection",
       "test_refs": [
         "content_factory/tests_run_policy_retirement.py",
@@ -3258,7 +3258,7 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "874b03faeda3d63c7109b60648f4d13f7eb7d1ba6b8a1931c32c9d9b898242aa",
+      "function_sha256": "3e332a478b584c187a620b582757548f973c12d0ef73f8374306c66a2ea6c0b0",
       "classification": "canonical_control_before_legacy_projection",
       "test_refs": [
         "content_factory/tests_run_policy_retirement.py",
@@ -3293,7 +3293,7 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "874b03faeda3d63c7109b60648f4d13f7eb7d1ba6b8a1931c32c9d9b898242aa",
+      "function_sha256": "3e332a478b584c187a620b582757548f973c12d0ef73f8374306c66a2ea6c0b0",
       "classification": "canonical_control_before_legacy_projection",
       "test_refs": [
         "content_factory/tests_run_policy_retirement.py",
@@ -3330,7 +3330,7 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "874b03faeda3d63c7109b60648f4d13f7eb7d1ba6b8a1931c32c9d9b898242aa",
+      "function_sha256": "3e332a478b584c187a620b582757548f973c12d0ef73f8374306c66a2ea6c0b0",
       "classification": "canonical_control_before_legacy_projection",
       "test_refs": [
         "content_factory/tests_run_policy_retirement.py",
@@ -3609,7 +3609,7 @@
       "direct_model_chain": true,
       "inferred_receivers": [],
       "local_guard_mentioned": true,
-      "function_sha256": "874b03faeda3d63c7109b60648f4d13f7eb7d1ba6b8a1931c32c9d9b898242aa",
+      "function_sha256": "3e332a478b584c187a620b582757548f973c12d0ef73f8374306c66a2ea6c0b0",
       "classification": "canonical_control_before_legacy_projection",
       "test_refs": [
         "content_factory/tests_run_policy_retirement.py",
@@ -6652,7 +6652,7 @@
     {
       "path": "content_factory/vibe_marketing_views.py",
       "function": "_call_content_factory_run_action",
-      "function_sha256": "d27691089f4fc18862e9ef3ee677c2d9272671bfa191749d996f80bdb351e227",
+      "function_sha256": "0b56ded89dcb875032b41ae747516adb9d1af0b6bb4da950e3bdaeb248fe6cbd",
       "reason": "Exact original control receipt, current active principal and outgoing admission/ticket are rechecked under SQL lock immediately before marking the external POST permanently uncertain; no transport occurs under that lock. Group operations retain the original member set and use the same before-transport identity gate; unknown effects remain held. The staff-only actions (record-staff-safety-verification, staff-safety-state) are refused with a 404 before any lock or transport unless the process-local staff console capability is passed; this only narrows the forwarded action set. Only the trusted in-process staff capability plus a scoped Dispatch value selects the guarded setup recovery endpoint. The original operation fence advances once, HTTP redirects are disabled, and the private marker is removed from ordinary input and public results. Reviewed service capability guard refuses read-only/unavailable mutation before the existing claim, charge or dispatch. remote_review retains saved GET reads and guards only non-null write payloads. No original authority/lifecycle rules are relaxed.",
       "test_refs": [
         "content_factory/tests_founder_library_commands.py",
@@ -7513,12 +7513,13 @@
     {
       "path": "content_factory/vibe_marketing_views.py",
       "function": "_attempt_setup_publish_merge_authorized",
-      "function_sha256": "df763e4761d72ea3842358e30668b959bf8b791acb6877f9992754d2b5a4203a",
+      "function_sha256": "fbfc359d71f8883684dd007ee6a917ced91a78dfb9257b73ed5980dedd6ef2fa",
       "reason": "New merges require the exact reviewed and approved preview. Nested publication additionally requires explicit founder intent, scoped pull request identities and changed-path verification. GitHub protections still apply. Hosted recovery also requires an explicit founder, verifies the same pull across draft-ready, and respects upstream checks and protection.",
       "test_refs": [
         "content_factory/tests_website_setup_preview_unit.py",
         "content_factory/tests_website_nested_review_unit.py",
         "content_factory/tests_setup_merge_policy_unit.py",
+        "content_factory/tests_setup_owner_consent.py",
         "content_factory/tests_website_verified_setup_publication_unit.py"
       ]
     },

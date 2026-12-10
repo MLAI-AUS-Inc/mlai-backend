@@ -380,14 +380,38 @@ def setup_owner_approval_snapshot(organization):
 
 
 def setup_approve_rejected(remote_data) -> bool:
-    """True when ``control_article_run`` answers this setup approve with an error.
+    """True when this setup approve was definitely refused, or definitely never sent.
 
-    Mirrors its three approve refusals: a setup pull request that could not be
-    created, a 400/404/409/422 from Content Factory, and any other error.
+    Definite refusals: a setup pull request that could not be created, a
+    400/404/409/422 from Content Factory, and an error raised before anything
+    was sent. Every other failed answer leaves the outcome unknown
+    (:func:`setup_approve_outcome_unknown`) and is not a refusal.
     """
+    if remote_data.get("status") == "setup_pr_create_failed":
+        return True
+    if setup_approve_outcome_unknown(remote_data):
+        return False
     remote_status_code = int(remote_data.get("content_factory_status_code") or 0)
-    return (remote_data.get("status") == "setup_pr_create_failed" or remote_status_code in {400, 404, 409, 422}
-            or bool(remote_data.get("error")))
+    return remote_status_code in {400, 404, 409, 422} or bool(remote_data.get("error"))
+
+
+def setup_approve_outcome_unknown(remote_data) -> bool:
+    """True when Content Factory may have accepted this approve although no usable answer arrived.
+
+    A read timeout, a dropped connection, a gateway error or a server error
+    says nothing about the approve itself: Content Factory opens the pull
+    request inside that call and can finish after we stop listening (mlai.au,
+    10 Dec 2026). The owner's click stands and the run's next status read
+    shows what happened. A request that never left (``content_factory_request_unsent``)
+    is not unknown: nothing can come of it.
+    """
+    if not isinstance(remote_data, dict) or remote_data.get("status") == "setup_pr_create_failed":
+        return False
+    if remote_data.get("content_factory_request_unsent"):
+        return False
+    remote_status_code = int(remote_data.get("content_factory_status_code") or 0)
+    return (bool(remote_data.get("content_factory_transport_error")) or remote_status_code >= 500
+            or remote_status_code in {408, 425, 429})
 
 
 def restore_setup_owner_approval(organization, snapshot):
