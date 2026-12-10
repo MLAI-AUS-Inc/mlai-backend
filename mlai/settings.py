@@ -598,6 +598,7 @@ REST_FRAMEWORK = {
         'founder_website_preflight': os.getenv('FOUNDER_WEBSITE_PREFLIGHT_RATE', '20/minute'),
         'community_chat_roo_points_mute': '120/minute',
         'community_chat_channel_sections': os.getenv('COMMUNITY_CHAT_CHANNEL_SECTIONS_RATE', '120/minute'),
+        'community_chat_slack_channels': os.getenv('COMMUNITY_CHAT_SLACK_CHANNELS_RATE', '30/minute'),
         'community_chat_upcoming_events': os.getenv('COMMUNITY_CHAT_UPCOMING_EVENTS_RATE', '60/minute'),
         'community_chat_challenge': os.getenv('COMMUNITY_CHAT_CHALLENGE_RATE', '20/minute'),
         'community_chat_invite': os.getenv('COMMUNITY_CHAT_INVITE_RATE', '10/minute'),
@@ -2681,6 +2682,10 @@ COMMUNITY_CHAT_AI_PROVIDERS = json.loads(os.getenv("COMMUNITY_CHAT_AI_PROVIDERS"
 COMMUNITY_CHAT_AI_CONSENT_REQUIRED = _env_is_true("COMMUNITY_CHAT_AI_CONSENT_REQUIRED", True)
 # Post "X is booked in for coworking today" after a Chat booking (best effort).
 COMMUNITY_CHAT_COWORKING_ANNOUNCE_ENABLED = _env_is_true("COMMUNITY_CHAT_COWORKING_ANNOUNCE_ENABLED", True)
+# Public channels made in MLAI Chat are created in Slack first, and archiving a
+# Slack-backed room archives its Slack channel. Needs the MLAI Bridge bot scopes
+# channels:manage, channels:write.invites and channels:join.
+COMMUNITY_CHAT_SLACK_CHANNEL_MIRROR_ENABLED = _env_is_true("COMMUNITY_CHAT_SLACK_CHANNEL_MIRROR_ENABLED", False)
 COMMUNITY_CHAT_DELETION_TIMEFRAME = os.getenv("COMMUNITY_CHAT_DELETION_TIMEFRAME", "")
 COMMUNITY_CHAT_DELETION_CONTACT = os.getenv("COMMUNITY_CHAT_DELETION_CONTACT", "")
 COMMUNITY_CHAT_ACCOUNT_DELETION_WORKER_ENABLED = _env_is_true("COMMUNITY_CHAT_ACCOUNT_DELETION_WORKER_ENABLED", False)

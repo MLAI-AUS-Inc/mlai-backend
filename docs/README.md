@@ -121,6 +121,7 @@ release evidence may describe earlier deployment stages; verify current runtime
 state when using those operational documents.
 
 - [`mlai-chat-bridge-contract.md`](mlai-chat-bridge-contract.md)
+- [Shared channels: create and archive from MLAI Chat through Slack](slack-channel-mirror.md)
 - [Permanent Slack member operations](slack-member-permanent-operations.md) — member-only strategy, processing pause, reader holds and recovery
 - [Member read ownership](slack-member-read-cleanup-inventory.md) — current token boundaries and retained bot writes
 - [Member-authorized repair](slack-member-repair.md) — durable, bounded recovery without a legacy replay path
