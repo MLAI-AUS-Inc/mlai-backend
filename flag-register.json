@@ -140,12 +140,6 @@
       "expiry": "2027-02-28"
     },
     {
-      "name": "AGENT_RUNTIME_NATIVE_GUEST_REPLY_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
       "name": "AGENT_RUNTIME_NATIVE_REPLIES_ENABLED",
       "default": "false",
       "owner": "platform",
@@ -178,12 +172,6 @@
     {
       "name": "ARTICLES_SAVED_PREVIEW_RECOVERY_DOMAINS",
       "default": "mlai.au",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_SAVED_PREVIEW_RECOVERY_ENABLED",
-      "default": "false",
       "owner": "platform",
       "expiry": "2027-02-28"
     },
@@ -777,12 +765,6 @@
       "expiry": "2027-02-28"
     },
     {
-      "name": "ARTICLES_SETUP_LADDER_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
       "name": "ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS",
       "default": "",
       "owner": "platform",
@@ -802,12 +784,6 @@
     },
     {
       "name": "ARTICLES_SITE_FINGERPRINT_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_SNAPSHOT_MERGE_BY_MEANING_ENABLED",
       "default": "false",
       "owner": "platform",
       "expiry": "2027-02-28"
@@ -1633,12 +1609,6 @@
       "expiry": "2027-02-28"
     },
     {
-      "name": "MENTOR_INTRODUCTIONS_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
       "name": "MENTOR_INVITE_EMAIL_ENABLED",
       "default": "false",
       "owner": "platform",
@@ -1673,20 +1643,6 @@
       "default": "false",
       "owner": "platform",
       "expiry": "2027-02-28"
-    },
-    {
-      "name": "MLAI_ARCADE_SPONSOR_VERIFICATION_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "permanent",
-      "reason": "Separately pauses the sponsored prize eligibility rule during an Arcade incident."
-    },
-    {
-      "name": "MLAI_ARCADE_WELCOME_TRACKING_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "permanent",
-      "reason": "Preserves lifetime play accounting while sponsored prizes or welcome odds are paused."
     },
     {
       "name": "MLAI_MCP_AGENT_GRANT_EXTENSION_ENABLED",
@@ -1848,12 +1804,6 @@
       "reason": "Operational setting (endpoint, credential, limit, timing or identity), not a rollout switch."
     },
     {
-      "name": "MY_STARTUP_SHARED_ACCESS_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
       "name": "MY_STARTUP_STAFF_CONSOLE_ENABLED",
       "default": "false",
       "owner": "platform",
@@ -1988,21 +1938,8 @@
       "expiry": "2027-02-28"
     },
     {
-      "name": "ROO_POINTS_LEVEL_UP_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "permanent",
-      "reason": "Operational control for the Roo Points relay worker and celebration delivery."
-    },
-    {
       "name": "SENTRY_ENABLED",
       "default": "(unset)",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "SLACK_AGENT_BOTS_ENABLED",
-      "default": "false",
       "owner": "platform",
       "expiry": "2027-02-28"
     },
@@ -2060,12 +1997,6 @@
     },
     {
       "name": "VALLEY_MCP_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "VALLEY_MCP_UNIFIED_ALIAS_ENABLED",
       "default": "false",
       "owner": "platform",
       "expiry": "2027-02-28"

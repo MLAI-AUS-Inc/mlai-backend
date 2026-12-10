@@ -28,7 +28,7 @@ from mentoring.service import MentoringError, MentoringService
 
 
 @unittest.skipUnless(connection.vendor == 'postgresql', 'Intro state transitions require PostgreSQL locks')
-@override_settings(MENTOR_BOOKING_ENABLED=True, MENTOR_INTRODUCTIONS_ENABLED=True)
+@override_settings(MENTOR_BOOKING_ENABLED=True)
 class IntroductionDatabaseTests(TransactionTestCase):
     def setUp(self):
         user = get_user_model().objects

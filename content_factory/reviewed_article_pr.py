@@ -16,7 +16,7 @@ from workflow_runs.models import ContentFactoryRun
 from .models import OrganizationContentConfig
 from .publish_reviewed_draft import may_publish
 from .website_connections import contract_for, verify_repository_native_target
-from .website_content_files import enabled, setup_delivered_not_live
+from .website_content_files import setup_delivered_not_live
 from .website_contract import WebsiteAuthorityError
 from .website_models import WebsiteConnection, WebsiteConnectionOperation
 from .website_operations import deletion_epoch
@@ -86,7 +86,7 @@ def check_source(context, run, user, cfg):
     from .editorial_catalog import article_brief_for_catalog
     from .run_ownership import user_stop_intent
     from .publish_reviewed_draft import claim_count
-    if (not enabled() or not may_publish(user, context.organization) or run.organization_id != context.organization.pk
+    if (not may_publish(user, context.organization) or run.organization_id != context.organization.pk
             or run.domain.casefold() != context.organization.domain.casefold()
             or run.workflow not in views.ARTICLE_WORKFLOWS or run.status in {"denied", "cancelled", "failed"}
             or run.approval_state == "denied" or user_stop_intent(run) or not views._run_belongs_to_context(run, context)):

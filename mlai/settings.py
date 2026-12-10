@@ -635,8 +635,6 @@ COMMUNITY_CHAT_BOOST_SERVICE_TOKEN = os.getenv('COMMUNITY_CHAT_BOOST_SERVICE_TOK
 COMMUNITY_CHAT_BOOST_CHANNEL_ID = os.getenv('COMMUNITY_CHAT_BOOST_CHANNEL_ID', '1d9af6d1-0b19-5bc1-9246-c85110cf5c8d')
 # Volunteer is a separate, read-first rollout. No UI preference enables awards.
 COMMUNITY_CHAT_VOLUNTEER_ENABLED = _env_is_true('COMMUNITY_CHAT_VOLUNTEER_ENABLED', True)
-MLAI_ARCADE_SPONSOR_VERIFICATION_ENABLED = _env_is_true("MLAI_ARCADE_SPONSOR_VERIFICATION_ENABLED", False)
-MLAI_ARCADE_WELCOME_TRACKING_ENABLED = _env_is_true("MLAI_ARCADE_WELCOME_TRACKING_ENABLED", False)
 MLAI_ARCADE_WELCOME_SHADOW = _env_is_true("MLAI_ARCADE_WELCOME_SHADOW", False)
 MLAI_ARCADE_WELCOME_PERCENT = min(100, max(0, int(os.getenv("MLAI_ARCADE_WELCOME_PERCENT", "0"))))
 COMMUNITY_CHAT_TRAINING_COMMUNITY = os.getenv('COMMUNITY_CHAT_TRAINING_COMMUNITY', '')
@@ -850,7 +848,6 @@ MEETING_ROOM_BOOKING_ENABLED = _env_is_true(
 )
 # Vibe Mentoring pilot. Off by default; see docs/mentoring.md.
 MENTOR_BOOKING_ENABLED = _env_is_true('MENTOR_BOOKING_ENABLED', False)
-MENTOR_INTRODUCTIONS_ENABLED = _env_is_true('MENTOR_INTRODUCTIONS_ENABLED', False)
 MENTOR_INTRO_OWNER_IDS = os.environ.get('MENTOR_INTRO_OWNER_IDS', '')
 MENTOR_INTRO_VIEWER_IDS = os.environ.get('MENTOR_INTRO_VIEWER_IDS', '')
 # Independent admission flag: existing request clients never charge implicitly.
@@ -2690,15 +2687,13 @@ COMMUNITY_CHAT_ACCOUNT_DELETION_NOTICE_ENABLED = _env_is_true(
 # Public Roo's identity verified in the MLAI Slack workspace. Empty values pause
 # the first-party DM connection; no other bot is enabled by this setting.
 COMMUNITY_CHAT_ROO_SLACK_WORKSPACE_ID = os.getenv("COMMUNITY_CHAT_ROO_SLACK_WORKSPACE_ID", "T05N9C1QSJC")
-ROO_POINTS_LEVEL_UP_ENABLED = _env_is_true("ROO_POINTS_LEVEL_UP_ENABLED", False)
 ROO_LINK_LOVE_SLACK_CHANNEL_ID = os.getenv("ROO_LINK_LOVE_SLACK_CHANNEL_ID", "C09BQAWJ66R")
 COMMUNITY_CHAT_ROO_SLACK_USER_ID = os.getenv("COMMUNITY_CHAT_ROO_SLACK_USER_ID", "U090FV0GTT4")
 # Personal agent bots (for example an OpenAI dot installed through OpenAI's own
-# Slack app) reached through the owner's private Slack mirror. Off by default.
+# Slack app) reached through the owner's private Slack mirror. Empty by default.
 # SLACK_AGENT_BOTS is a JSON list of {"workspace_id", "bot_user_id",
 # "owner_user_id", "name", optional "bot_id", "app_id", "kind"}; see
 # integrations/services/slack_agent_bots.py and docs/slack-agent-bots.md.
-SLACK_AGENT_BOTS_ENABLED = _env_is_true("SLACK_AGENT_BOTS_ENABLED", False)
 try:
     SLACK_AGENT_BOTS = json.loads(os.getenv("SLACK_AGENT_BOTS", "[]") or "[]")
 except ValueError:
@@ -2730,7 +2725,6 @@ COMMUNITY_CHAT_STARTUP_UPDATES_ENABLED = os.environ.get("COMMUNITY_CHAT_STARTUP_
 # Valley private-draft remote MCP. Requires the existing shared Redis cache.
 # Unified server is independently opt-in; legacy Valley grants remain unchanged.
 MLAI_MCP_ENABLED = _env_is_true("MLAI_MCP_ENABLED", False)
-VALLEY_MCP_UNIFIED_ALIAS_ENABLED = _env_is_true("VALLEY_MCP_UNIFIED_ALIAS_ENABLED", False)
 MLAI_MCP_COMMUNITY_ENABLED = _env_is_true("MLAI_MCP_COMMUNITY_ENABLED", False)
 MLAI_MCP_COMMUNITY_RELAY_URL = os.getenv("MLAI_MCP_COMMUNITY_RELAY_URL", "")
 MLAI_MCP_COMMUNITY_SECRET = os.getenv("MLAI_MCP_COMMUNITY_SECRET", "")
@@ -2802,7 +2796,6 @@ if AGENT_RUNTIME_MCP_EVENTS_LEASE_POLICY not in {"24h", "grant"}:
 AGENT_RUNTIME_NATIVE_DURABLE_WATCH = _env_is_true("AGENT_RUNTIME_NATIVE_DURABLE_WATCH", False)
 # Fixed, gateway-written replies when someone other than the owner tags a
 # personal Dot. Requires personal conversation access; never calls the provider.
-AGENT_RUNTIME_NATIVE_GUEST_REPLY_ENABLED = _env_is_true("AGENT_RUNTIME_NATIVE_GUEST_REPLY_ENABLED", False)
 AGENT_RUNTIME_NATIVE_DENIAL_GRACE_SECONDS = _native_bounded_int("AGENT_RUNTIME_NATIVE_DENIAL_GRACE_SECONDS", 600, 60, 86400)
 AGENT_RUNTIME_NATIVE_UNIFIED_GRACE_SECONDS = _native_bounded_int("AGENT_RUNTIME_NATIVE_UNIFIED_GRACE_SECONDS", 86400, 600, 604800)
 AGENT_RUNTIME_DOT_MEMBERS_ENABLED = _env_is_true("AGENT_RUNTIME_DOT_MEMBERS_ENABLED", False)
@@ -2874,7 +2867,6 @@ ARTICLES_FREE_FIRST_ARTICLE_DAILY_CAP = int(os.getenv("ARTICLES_FREE_FIRST_ARTIC
 # Reservations in one hour that raise a free_cap_spike ops alert (0 = off).
 ARTICLES_FREE_FIRST_ARTICLE_SPIKE_THRESHOLD = int(os.getenv("ARTICLES_FREE_FIRST_ARTICLE_SPIKE_THRESHOLD", "25"))
 ARTICLES_SAVED_PREVIEW_RECOVERY_DOMAINS = os.environ.get("ARTICLES_SAVED_PREVIEW_RECOVERY_DOMAINS", "mlai.au")
-ARTICLES_SAVED_PREVIEW_RECOVERY_ENABLED = _env_is_true("ARTICLES_SAVED_PREVIEW_RECOVERY_ENABLED", False)
 ARTICLES_ARTICLE_RECOVERY_ENABLED = _env_is_true("ARTICLES_ARTICLE_RECOVERY_ENABLED", False)
 CONTENT_FACTORY_ARTICLE_DELIVERY_V1_APPLY_ENABLED = _env_is_true("CONTENT_FACTORY_ARTICLE_DELIVERY_V1_APPLY_ENABLED", False)
 
@@ -2896,7 +2888,6 @@ ARTICLES_GOAL_NOTIFIER_PRIVATE_KEY = os.getenv("ARTICLES_GOAL_NOTIFIER_PRIVATE_K
 
 # Robustness R7 (default off). Merge worker run snapshots by meaning: rails
 # still refuse a real mismatch, other fields record drift instead of refusing.
-ARTICLES_SNAPSHOT_MERGE_BY_MEANING_ENABLED = _env_is_true("ARTICLES_SNAPSHOT_MERGE_BY_MEANING_ENABLED", False)
 # Accept Content Factory's append-only run events into a bounded log on the run.
 # Robustness Phase 3: fold ContentFactoryJob into ContentFactoryRun. Copy every
 # Job write onto the run's backend columns; then compare run reads with Job
@@ -2985,7 +2976,6 @@ MY_STARTUP_WEBSITE_CHECKS_BACKGROUND_ENABLED = _env_is_true("MY_STARTUP_WEBSITE_
 
 # Startup shared access and email invites (held until their security sign-off).
 # Kept outside the P2 block, which lists only P2 cohort switches.
-MY_STARTUP_SHARED_ACCESS_ENABLED = _env_is_true("MY_STARTUP_SHARED_ACCESS_ENABLED", False)
 MY_STARTUP_EMAIL_INVITES_ENABLED = _env_is_true("MY_STARTUP_EMAIL_INVITES_ENABLED", False)
 
 # Kill switch, default on (plan step A8): the owner's Restart moves an article's
@@ -3033,7 +3023,6 @@ ARTICLES_SOURCE_SYNC_DAILY_SCAN_CAP = max(0, int(os.getenv("ARTICLES_SOURCE_SYNC
 # Off: such a setup is staff fixing. Either way it is never Ready, never counts
 # as published and never consumes the free article. Pairs with Content
 # Factory's CONTENT_FACTORY_SETUP_LADDER.
-ARTICLES_SETUP_LADDER_ENABLED = _env_is_true("ARTICLES_SETUP_LADDER_ENABLED", False)
 ARTICLES_MODEL_LED_READY_ENABLED = _env_is_true("ARTICLES_MODEL_LED_READY_ENABLED", False)
 ARTICLES_TTHUYNH_SETUP_PUBLISH_ENABLED = _env_is_true("ARTICLES_TTHUYNH_SETUP_PUBLISH_ENABLED", False)
 ARTICLES_TTHUYNH_FIXTURE_NESTED_REVIEW_ENABLED = _env_is_true("ARTICLES_TTHUYNH_FIXTURE_NESTED_REVIEW_ENABLED", False)

@@ -786,10 +786,8 @@ class SlackAgentBotsView(SlackDmMirrorApiView):
     """
 
     def get(self, request):
-        from integrations.services.slack_agent_bots import enabled, owner_payload
+        from integrations.services.slack_agent_bots import owner_payload
 
-        if not enabled():
-            return Response({"enabled": False, "agents": []}, headers={"Cache-Control": "private, no-store"})
         grant = (
             SlackDmMirrorGrant.objects.filter(user=request.user, revoked_at__isnull=True)
             .order_by("-updated_at")

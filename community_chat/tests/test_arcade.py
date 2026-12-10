@@ -2,6 +2,7 @@
 
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import date, timedelta
 from threading import Barrier
 from unittest import skipUnless
@@ -13,7 +14,7 @@ from django.test import SimpleTestCase, TestCase, TransactionTestCase, override_
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from community_chat import arcade
+from community_chat import arcade, arcade_welcome
 from community_chat.volunteer.credits import record_wallet_credit
 from community_chat.volunteer.services import contribution_total
 from organizations.models import Organization
@@ -26,6 +27,13 @@ API = "/api/v1/community-chat/arcade/rounds/"
 FLAGS = dict(COMMUNITY_CHAT_VOLUNTEER_COMMUNITY="arcade-tests",
              COMMUNITY_CHAT_VOLUNTEER_ONE_RECORD_ENABLED=True,
              COMMUNITY_CHAT_VOLUNTEER_AWARDS_ENABLED=False)
+
+
+def verified_sponsor():
+    """Treat the member's sponsor code as verified; verification has its own tests."""
+    decide = arcade_welcome.decide
+    return patch.object(arcade_welcome, "decide",
+                        side_effect=lambda *args, **kwargs: replace(decide(*args, **kwargs), eligible=True))
 
 
 class ArcadeOddsTests(SimpleTestCase):
@@ -86,8 +94,10 @@ class ArcadeTests(TestCase):
     def test_round_ownership_replay_and_acknowledgement(self):
         row = arcade.earn_pulse_round(self.member, 123)
         other = arcade.earn_pulse_round(self.other, 456)
-        self.assertEqual(self.client.get(API).data["rounds"],
-                         [{"id": str(row.pk), "trigger": "pulse", "prize": None}])
+        listed, = self.client.get(API).data["rounds"]
+        self.assertEqual({key: listed[key] for key in ("id", "trigger", "prize")},
+                         {"id": str(row.pk), "trigger": "pulse", "prize": None})
+        self.assertEqual(listed["policy"]["state"], "verification_needed")
         self.assertEqual(self.client.post(f"{API}{other.pk}/spin/").status_code, 404)
         self.assertEqual(self.client.post(f"{API}{row.pk}/acknowledge/").status_code, 409)
         with patch.object(arcade, "draw_prize", return_value=("roo_points", 5)) as draw:
@@ -227,8 +237,9 @@ class ArcadeTests(TestCase):
         record_wallet_credit(ledger)
         earned, = self.client.get(API).data["rounds"]
         self.assertEqual((earned["trigger"], earned["level"], earned["prize"]), ("level", 1, None))
+        earned.pop("policy")
         spin_url = f"{API}{earned['id']}/spin/"
-        with patch.object(arcade, "draw_prize", return_value=("codex_credits", 0)) as draw:
+        with patch.object(arcade, "draw_prize", return_value=("codex_credits", 0)) as draw, verified_sponsor():
             result = self.client.post(spin_url)
             self.assertEqual(result.data, {**earned, "prize": "codex_credits"})
             self.assertEqual(self.client.post(spin_url).data, result.data)
@@ -255,7 +266,7 @@ class ArcadeTests(TestCase):
                                   "eventName": "MLAI demo night", "eventUrl": "https://lu.ma/demo",
                                   "expiresAt": (timezone.now() + timedelta(days=7)).isoformat()})
         row = arcade.earn_pulse_round(self.member, 700)
-        with patch.object(arcade, "draw_prize", return_value=("event_ticket", 0)):
+        with patch.object(arcade, "draw_prize", return_value=("event_ticket", 0)), verified_sponsor():
             result = self.client.post(f"{API}{row.pk}/spin/")
             self.assertEqual(result.data["ticketCode"], "SYNTHETIC-HALF")
             self.assertEqual(result.data["eventUrl"], "https://lu.ma/demo")

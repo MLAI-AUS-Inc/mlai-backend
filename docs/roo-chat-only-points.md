@@ -177,10 +177,10 @@ Apply the approved `roo.0048_roo_points_channel` and
 `roo.0049_roo_points_mute_preference` migrations before enabling this rollout.
 Provision the channel with its fixed ID, enroll the dedicated ordinary Roo
 relay signer and install its hex key in the worker-only `.roo-points-worker.env`
-with mode 0600 on the backend host. Set the repository variables
-`ROO_POINTS_NATIVE_ACTIVE_FROM` and `ROO_POINTS_LEVEL_UP_ENABLED` to enable
-the worker through the normal backend release. The first is a Unix timestamp
-that remains fixed between releases.
+with mode 0600 on the backend host. Set the repository variable
+`ROO_POINTS_NATIVE_ACTIVE_FROM`; every backend release runs the worker and
+fails if the key or timestamp is missing. The timestamp is a Unix time that
+remains fixed between releases.
 
 ### Approval reactions in mirrored rooms
 

@@ -9479,8 +9479,8 @@ def _sync_content_factory_run_snapshot(*, run_id: str, data: dict, step_states: 
             data["domain"] = existing_run.domain
         # Worker observations may omit request fields. The known reader/offer
         # decision is immutable history, not a field a sparse callback can clear.
-        from .snapshot_meaning import merge_by_meaning_enabled, record_drift
-        drift = [] if merge_by_meaning_enabled() else None
+        from .snapshot_meaning import record_drift
+        drift = []
         data = merge_editorial_run_snapshot(
             {
                 "workflow": existing_run.workflow,

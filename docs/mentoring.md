@@ -327,7 +327,7 @@ edits never change past bookings; older sessions are shown from their four old f
 
 ## Mentor introduction videos
 
-The signed-in active mentor can create a private portrait film and publish it to the signed-in mentoring directory. A published film stays visible while its replacement is recorded, framed and reviewed. URLs expire and are minted for an exact object generation. Access requires both the existing mentoring flag and `MENTOR_INTRODUCTIONS_ENABLED`. The production deploy reads `MENTOR_INTRODUCTIONS_ENABLED` and `MENTOR_INTRO_WORKER_DRAIN` from GitHub Actions repository variables. Configure `MENTOR_INTRO_OWNER_IDS` and `MENTOR_INTRO_VIEWER_IDS` there as comma-separated account IDs for the pilot. Empty values include every eligible account. Use `none` to keep a cohort closed.
+The signed-in active mentor can create a private portrait film and publish it to the signed-in mentoring directory. A published film stays visible while its replacement is recorded, framed and reviewed. URLs expire and are minted for an exact object generation. Access requires the existing mentoring flag. The production deploy always runs the introduction worker. Configure `MENTOR_INTRO_OWNER_IDS` and `MENTOR_INTRO_VIEWER_IDS` there as comma-separated account IDs for the pilot. Empty values include every eligible account. Use `none` to keep a cohort closed.
 
 All routes are under `/api/v1/community-chat/` with trailing slashes. The directory envelope advertises `introductions_enabled` and includes a nullable per-mentor `introduction` summary with `version`, `duration_ms`, `poster_ref` and `preview_ref`. The owner profile separately advertises the owner capability.
 

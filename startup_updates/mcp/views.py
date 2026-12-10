@@ -154,7 +154,7 @@ class McpView(APIView):
         header = request.headers.get("Authorization", "")
         if not header.startswith("Bearer "):
             raise AuthenticationFailed(f"Connect this agent to {brand} first.")
-        if not type(self).unified and getattr(settings, "VALLEY_MCP_UNIFIED_ALIAS_ENABLED", False):
+        if not type(self).unified:
             principal = oauth.authenticate_token(header[7:].strip())
             if principal.grant.get("resource") not in {mcp_url(), mlai_url()}:
                 raise AuthenticationFailed("This token was issued for another MCP server.")

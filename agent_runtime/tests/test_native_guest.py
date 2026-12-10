@@ -14,7 +14,7 @@ from agent_runtime.tests.test_native_pilot import CHANNEL, COMMUNITY, CONFIG, NO
 GUEST = "c" * 64
 OTHER_CHANNEL = "33333333-3333-4333-8333-333333333333"
 FLAGS = dict(AGENT_RUNTIME_ENABLED=True, AGENT_RUNTIME_NATIVE_ENABLED=True, AGENT_RUNTIME_NATIVE_REPLIES_ENABLED=True,
-             AGENT_RUNTIME_PERSONAL_CONTEXT_ENABLED=True, AGENT_RUNTIME_NATIVE_GUEST_REPLY_ENABLED=True,
+             AGENT_RUNTIME_PERSONAL_CONTEXT_ENABLED=True,
              AGENT_RUNTIME_NATIVE_COMMUNITIES=CONFIG)
 
 
@@ -58,8 +58,7 @@ class GuestReplyTests(SimpleTestCase):
         return native_guest.answer_guest_mentions(now=NOW)
 
     def test_flags_default_off_and_require_personal_conversation_access(self):
-        for overrides in ({"AGENT_RUNTIME_NATIVE_GUEST_REPLY_ENABLED": False},
-                          {"AGENT_RUNTIME_PERSONAL_CONTEXT_ENABLED": False},
+        for overrides in ({"AGENT_RUNTIME_PERSONAL_CONTEXT_ENABLED": False},
                           {"AGENT_RUNTIME_NATIVE_REPLIES_ENABLED": False}):
             with self.subTest(overrides=overrides), override_settings(**overrides):
                 self.assertEqual(self.run_tick(), 0)

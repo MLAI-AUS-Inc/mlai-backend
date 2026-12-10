@@ -25,7 +25,6 @@ from .models import StartupMembership, StartupTeamInvitation, StartupTeamInviteD
 
 SETTINGS = dict(
     MY_STARTUP_EMAIL_INVITES_ENABLED=True,
-    MY_STARTUP_SHARED_ACCESS_ENABLED=True,
     MY_STARTUP_TEAM_ENABLED=True,
     COMMUNITY_CHAT_FRONTEND_URL="https://chat.synthetic.test",
     SYSTEM_EMAIL_RESEND_API_KEY="fixture-key",
