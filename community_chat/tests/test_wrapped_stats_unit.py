@@ -228,6 +228,7 @@ class WrappedPeopleTest(SimpleTestCase):
             ("hidden", True, {"mentee.done": "hidden", "pulse.streak": "hidden"}, ("", "")),
             ("unpublished", False, {"mentee.done": "shown", "pulse.first": "shown"}, ("", "")),
             ("no badge held", True, {}, ("", "")),
+            ("only a review badge shown", True, {"mentee.feedback": "shown"}, ("", "")),
         )
         for label, published, held, expected in cases:
             with self.subTest(label):

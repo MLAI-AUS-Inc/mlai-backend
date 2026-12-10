@@ -1004,7 +1004,7 @@ distinct Luma events with a CRM check-in, joined by account or account email.
 founder can ship several in one month. Mentoring counts completed sessions
 given and received. Monthly updates shipped and Mentoring sessions received
 repeat facts that the private monthly-update (`pulse.*`) and mentee
-(`mentee.*`) badges hold, so each shows only when the member published their
+(`mentee.done`, `mentee.booked` and `mentee.variety`) badges hold, so each shows only when the member published their
 profile and lets others see at least one badge of that family (a private
 badge they chose to show, never one they hid). Otherwise the cell is empty. Badges earned and Latest badge use only badges other
 members can see, for members who published their profile: private badges the
