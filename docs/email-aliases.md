@@ -68,3 +68,18 @@ Before deploying main, also preserve the coordinated article retry fix
 `eebebfb07a4c4a85141e85e6d57a2344905dc23c`, await its production handoff, and
 recheck the exact pending migration plan. No account-repair command is part of
 this release integration.
+
+## Linear and Plane people in the work-tracking import
+
+The Plane/Linear import into MLAI Chat attributes each person's history by email.
+When someone's Linear or Plane email differs from their MLAI email, add that address
+as a **verified** alias; unverified aliases do not count. The importer must resolve
+people with `community_chat.tracker_people.resolve_tracker_people`, which returns
+the account, its Chat profile ID and its verified device keys, never by comparing
+raw email columns. Before cutover run the read-only check:
+
+    python manage.py check_tracker_people --from-linear
+    python manage.py check_tracker_people --email someone@example.com
+
+It lists each person as ready, needs sign-in (account but no Chat device key yet),
+or unmatched (no account under that email or any verified alias).
