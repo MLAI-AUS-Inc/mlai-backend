@@ -3217,3 +3217,12 @@ KINDNESS_CREDITS_JSON = os.environ.get("KINDNESS_CREDITS_JSON", "")
 # The same content as URL-safe base64, which is how deploys carry it: raw JSON isn't safe
 # in a Docker Compose .env file ($ and " #" are interpreted). Used when the raw value is empty.
 KINDNESS_CREDITS_ENCODED = os.environ.get("KINDNESS_CREDITS_ENCODED", "")
+
+# Articles: let a founder's own agent (a ChatGPT Dot) reshape the tone of an
+# article while Content Factory writes it (content_factory/article_voice_reshape.py).
+# Off by default; when on, only organizations listed by id take part.
+ARTICLES_VOICE_RESHAPE_ENABLED = _env_is_true("ARTICLES_VOICE_RESHAPE_ENABLED", False)
+ARTICLES_VOICE_RESHAPE_ORGANIZATION_IDS = _env_list("ARTICLES_VOICE_RESHAPE_ORGANIZATION_IDS", [])
+# Content Factory's own key for the voice-reshape service endpoints. Narrower
+# than the shared service key, because these endpoints send text as a person.
+CONTENT_FACTORY_VOICE_RESHAPE_KEY = os.getenv("CONTENT_FACTORY_VOICE_RESHAPE_KEY", "")
