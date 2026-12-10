@@ -19,6 +19,7 @@ import logging
 import re
 import secrets
 import uuid
+from dataclasses import dataclass
 from math import ceil
 from urllib.parse import quote
 
@@ -38,8 +39,25 @@ cache = caches["dot_link"]
 METHOD = "bridge-signin-v1"
 TTL = 900
 MAX_RESPONSE_BYTES = 512 * 1024
-# app_id -> the bridge's login flow. A provider is listed only once its bridge is qualified.
-PROVIDERS = {"openai-dot": "cookies"}
+
+
+@dataclass(frozen=True)
+class Provider:
+    """How one provider's bridge signs in and names the accounts in a conversation room."""
+
+    name: str  # What the owner calls the provider, for sentences shown to them.
+    flow: str  # The bridge's login flow id.
+    ghost_prefix: str  # Start of every account the bridge creates on the private homeserver.
+    # The bridge names its ghosts from escaped network ids (":" becomes "=3a"). For ChatGPT,
+    # "dot:<account>:<dot>" is the Dot and "human:<account>:<user>" is the owner's own ChatGPT account
+    # (their messages sent from ChatGPT).
+    agent_ghost: str
+    self_ghost: str
+
+
+DEFAULT_PROVIDER = "openai-dot"
+# app_id -> its bridge. A provider is listed only once its bridge is qualified.
+PROVIDERS = {DEFAULT_PROVIDER: Provider("ChatGPT", "cookies", "@chatgpt-dots_", "dot=3a", "human=3a")}
 LINKED = "native.bridge.linked"
 UNLINKED = "native.bridge.unlinked"
 STATE = "native.bridge.state"
@@ -62,8 +80,43 @@ class SignInFailed(ValidationError):
 
 # Configuration ----------------------------------------------------------------
 
-def _provision_origin():
-    return dot_link.checked_url(str(getattr(settings, "AGENT_RUNTIME_BRIDGE_PROVISION_URL", "")), origin=True)
+def _bridge(app_id):
+    """One provider's bridge address and secret.
+
+    ``AGENT_RUNTIME_BRIDGES`` maps an app id to ``{"provision_url", "provision_secret", "ghost_prefix"}``.
+    The first bridge predates that setting and keeps its own three settings.
+    """
+    bridges = getattr(settings, "AGENT_RUNTIME_BRIDGES", None)
+    entry = bridges.get(app_id) if isinstance(bridges, dict) else None
+    if isinstance(entry, dict):
+        return entry
+    if app_id == DEFAULT_PROVIDER:
+        return {"provision_url": getattr(settings, "AGENT_RUNTIME_BRIDGE_PROVISION_URL", ""),
+                "provision_secret": getattr(settings, "AGENT_RUNTIME_BRIDGE_PROVISION_SECRET", ""),
+                "ghost_prefix": getattr(settings, "AGENT_RUNTIME_BRIDGE_GHOST_PREFIX", "")}
+    return {}
+
+
+def _provision_origin(app_id=DEFAULT_PROVIDER):
+    return dot_link.checked_url(str(_bridge(app_id).get("provision_url") or ""), origin=True)
+
+
+def _provision_secret(app_id=DEFAULT_PROVIDER):
+    return str(_bridge(app_id).get("provision_secret") or "")
+
+
+def _ghost_prefix(app_id=DEFAULT_PROVIDER):
+    configured_prefix = _bridge(app_id).get("ghost_prefix")
+    if isinstance(configured_prefix, str) and configured_prefix:
+        return configured_prefix
+    known = PROVIDERS.get(app_id)
+    return known.ghost_prefix if known else ""
+
+
+def provider_name(installation):
+    """The provider's name for sentences shown to the owner."""
+    known = PROVIDERS.get(getattr(installation, "app_id", None))
+    return known.name if known else "The provider"
 
 
 def _matrix_origin():
@@ -74,20 +127,23 @@ def _server():
     return str(getattr(settings, "AGENT_RUNTIME_BRIDGE_MATRIX_SERVER", ""))
 
 
-def configured():
-    return bool(_provision_origin() and _matrix_origin()
-                and len(str(getattr(settings, "AGENT_RUNTIME_BRIDGE_PROVISION_SECRET", ""))) >= 32
+def configured(app_id=DEFAULT_PROVIDER):
+    return bool(app_id in PROVIDERS and _provision_origin(app_id) and _matrix_origin()
+                and len(_provision_secret(app_id)) >= 32 and _ghost_prefix(app_id).startswith("@")
                 and len(str(getattr(settings, "AGENT_RUNTIME_BRIDGE_MATRIX_TOKEN", ""))) >= 32
                 and SERVER.fullmatch(_server()))
 
 
-def switched_on():
-    return bool(getattr(settings, "AGENT_RUNTIME_BRIDGE_SIGNIN_ENABLED", False)) and configured()
+def switched_on(app_id=DEFAULT_PROVIDER):
+    """Each provider is off unless the operator names it, beside the one switch for all of them."""
+    return bool(getattr(settings, "AGENT_RUNTIME_BRIDGE_SIGNIN_ENABLED", False)
+                and app_id in getattr(settings, "AGENT_RUNTIME_BRIDGE_SIGNIN_PROVIDERS", (DEFAULT_PROVIDER,))
+                and configured(app_id))
 
 
 def enabled_for(installation):
     """Off unless the operator switched it on and listed this owner."""
-    return bool(switched_on() and installation.app_id in PROVIDERS
+    return bool(switched_on(installation.app_id)
                 and str(installation.owner_id) in getattr(settings, "AGENT_RUNTIME_BRIDGE_SIGNIN_USERS", ()))
 
 
@@ -116,27 +172,33 @@ def _call(method, url, *, token, params=None, body=None):
         raise dot_matrix.BridgeUnavailable() from None
 
 
-def _refusal(result):
+def _taken(app_id):
+    return f"That {PROVIDERS[app_id].name} account is already connected to another MLAI member."
+
+
+def _refusal(result, app_id=DEFAULT_PROVIDER):
     message = result.get("error")
     if not isinstance(message, str) or not message.strip():
-        return "ChatGPT did not accept this sign-in. Please try again."
+        return f"{PROVIDERS[app_id].name} did not accept this sign-in. Please try again."
     if "already connected to another" in message:
         # The bridge words this for Beeper. One provider account serves one MLAI member.
-        return "That ChatGPT account is already connected to another MLAI member."
+        return _taken(app_id)
     return message.strip()[:300]
 
 
-def provision(method, path, user, *, body=None, params=None):
-    """Call the bridge provisioning API (v3, plain-text instructions) as one homeserver user."""
-    status, result = _call(method, f"{_provision_origin()}/_matrix/provision/{path}",
-                           token=settings.AGENT_RUNTIME_BRIDGE_PROVISION_SECRET,
+def provision(method, path, user, *, body=None, params=None, app_id=DEFAULT_PROVIDER):
+    """Call one bridge's provisioning API (v3, plain-text instructions) as one homeserver user."""
+    origin = _provision_origin(app_id)
+    if app_id not in PROVIDERS or not origin:
+        raise dot_matrix.BridgeUnavailable()
+    status, result = _call(method, f"{origin}/_matrix/provision/{path}", token=_provision_secret(app_id),
                            params={**(params or {}), "user_id": user}, body=body)
     if status == 200:
         return result
     if status == 404 and path.startswith("v3/login/"):
         raise SignInFailed(EXPIRED)
     if status in {400, 403, 409, 422}:
-        raise SignInFailed(_refusal(result))
+        raise SignInFailed(_refusal(result, app_id))
     raise dot_matrix.BridgeUnavailable()
 
 
@@ -157,9 +219,9 @@ def ensure_account(user):
         raise dot_matrix.BridgeUnavailable()
 
 
-def _logout(user, login):
+def _logout(user, login, app_id=DEFAULT_PROVIDER):
     try:
-        provision("POST", f"v3/logout/{quote(login, safe='')}", user)
+        provision("POST", f"v3/logout/{quote(login, safe='')}", user, app_id=app_id)
     except SignInFailed:
         # Already gone at the bridge.
         pass
@@ -224,11 +286,11 @@ def binding_for(installation):
     return linked_binding(linked)
 
 
-def _ghost_identity(mxid):
+def _ghost_identity(mxid, app_id=DEFAULT_PROVIDER):
     """Decode the BridgeV2 ghost's network identity using mautrix localpart escaping."""
-    prefix = str(getattr(settings, "AGENT_RUNTIME_BRIDGE_GHOST_PREFIX", "@chatgpt-dots_"))
+    prefix = _ghost_prefix(app_id)
     local, _, server = mxid.partition(":")
-    if server != _server() or not local.startswith(prefix):
+    if not prefix or server != _server() or not local.startswith(prefix):
         return ()
     encoded = local[len(prefix):]
     if not re.fullmatch(r"(?:[a-z0-9.\-]|=[0-9a-f]{2}|_[a-z_])+", encoded):
@@ -246,14 +308,24 @@ def _ghost_identity(mxid):
     return fields if len(fields) == 3 and all(fields) else ()
 
 
+def _link_provider(linked):
+    """The provider a link record was made for. Records from before other providers name none."""
+    app_id = linked.get("provider")
+    return app_id if app_id in PROVIDERS else DEFAULT_PROVIDER
+
+
 def _verified_provider_owner(linked):
-    dot = _ghost_identity(linked["dot"])
-    if not dot or dot[0] != "dot":
+    app_id = _link_provider(linked)
+    # The kind is the first field of the network id: the ghost marker without its escaped colon.
+    agent_kind, self_kind = (marker.removesuffix("=3a") for marker in
+                             (PROVIDERS[app_id].agent_ghost, PROVIDERS[app_id].self_ghost))
+    dot = _ghost_identity(linked["dot"], app_id)
+    if not dot or dot[0] != agent_kind:
         return ""
     matches = []
     for ghost in linked.get("service_users", []):
-        identity = _ghost_identity(ghost)
-        if identity and identity[0] == "human" and identity[1] == dot[1]:
+        identity = _ghost_identity(ghost, app_id)
+        if identity and identity[0] == self_kind and identity[1] == dot[1]:
             login = hashlib.sha256((identity[1] + "\0" + identity[2]).encode()).hexdigest()
             if secrets.compare_digest(login, linked["login"]):
                 matches.append(ghost)
@@ -291,7 +363,8 @@ def payload_fields(installation):
 def require_connected(installation):
     """Refuse new messages while the provider session has ended, so they never vanish silently."""
     if connection(installation) == "reconnect_required":
-        raise ValidationError("ChatGPT signed this connection out. Reconnect it in Apps & agents to send.",
+        raise ValidationError(
+            f"{provider_name(installation)} signed this connection out. Reconnect it in Apps & agents to send.",
                               code="reconnect_required")
 
 
@@ -320,7 +393,8 @@ def _cancel_pending(installation, user):
     cache.delete(_pending_key(installation))
     if isinstance(pending, dict) and isinstance(pending.get("login"), str):
         try:
-            provision("POST", f"v3/login/cancel/{quote(pending['login'], safe='')}", user)
+            provision("POST", f"v3/login/cancel/{quote(pending['login'], safe='')}", user,
+                      app_id=installation.app_id)
         except (SignInFailed, dot_matrix.BridgeUnavailable):
             pass
 
@@ -341,7 +415,8 @@ def start(installation, device_key=""):
     linked, _ = record(installation)
     # Signing in again reuses the bridge login, which keeps the same room and DM.
     params = {"login_id": linked["login"]} if linked and isinstance(linked.get("login"), str) else None
-    result = provision("POST", f"v3/login/start/{PROVIDERS[installation.app_id]}", user, params=params)
+    result = provision("POST", f"v3/login/start/{PROVIDERS[installation.app_id].flow}", user, params=params,
+                       app_id=installation.app_id)
     private, public = _step(result)
     cache.set(_pending_key(installation), {**private, "context": context, "device": device_key}, TTL)
     return {"method": METHOD, "step": public, "expires_in": TTL}
@@ -376,7 +451,7 @@ def submit(installation, data, device_key=""):
     path = "v3/login/step/{}/{}/{}".format(*(quote(pending[key], safe="") for key in ("login", "step", "type")))
     try:
         # txn_id lets the bridge recognise a retried submit instead of applying it twice.
-        result = provision("POST", path, user, body=body,
+        result = provision("POST", path, user, body=body, app_id=installation.app_id,
                            params={"txn_id": pending["txn"]} if pending.get("txn") else None)
     except SignInFailed:
         cache.delete(_pending_key(installation))
@@ -390,9 +465,9 @@ def submit(installation, data, device_key=""):
     if not isinstance(login, str) or not TOKEN.fullmatch(login):
         raise dot_matrix.BridgeUnavailable()
     if _bound_elsewhere(installation, login=login):
-        _logout(user, login)
+        _logout(user, login, installation.app_id)
         cache.delete(_pending_key(installation))
-        raise SignInFailed("That ChatGPT account is already connected to another MLAI member.")
+        raise SignInFailed(_taken(installation.app_id))
     cache.set(_pending_key(installation), {"context": context, "signed_in": login}, TTL)
     return status(installation)
 
@@ -410,15 +485,9 @@ def cancel(installation):
     return _public_state(installation)
 
 
-# The bridge names its ghosts from escaped network ids (":" becomes "=3a"): "dot:<account>:<dot>" is the Dot,
-# "human:<account>:<user>" stands for the owner's own ChatGPT account (their messages sent from ChatGPT).
-DOT_GHOST = "dot=3a"
-SELF_GHOST = "human=3a"
-
-
-def _find_room(user, bot):
-    """The one private room that holds the owner, one Dot ghost, and at most the bridge bot and the owner's own ghost."""
-    prefix = str(getattr(settings, "AGENT_RUNTIME_BRIDGE_GHOST_PREFIX", "@chatgpt-dots_"))
+def _find_room(user, bot, app_id=DEFAULT_PROVIDER):
+    """The one private room that holds the owner, one agent ghost, and at most the bridge bot and the owner's own ghost."""
+    prefix, known = _ghost_prefix(app_id), PROVIDERS[app_id]
     # Synapse answers an identical sync from a cache for a while, which would hide a just-sent invite.
     # A filter field that matches nothing makes every request distinct without changing the answer.
     _, synced = matrix("GET", "sync", user, params={"timeout": "0", "filter": json.dumps(
@@ -439,8 +508,8 @@ def _find_room(user, bot):
                    if isinstance(event, dict) and isinstance(event.get("content"), dict)
                    and event["content"].get("membership") in {"join", "invite"}}
         ghosts = {member for member in present if isinstance(member, str) and member.startswith(prefix)}
-        dots = [ghost for ghost in ghosts if ghost[len(prefix):].startswith(DOT_GHOST)]
-        selves = [ghost for ghost in ghosts if ghost[len(prefix):].startswith(SELF_GHOST)]
+        dots = [ghost for ghost in ghosts if ghost[len(prefix):].startswith(known.agent_ghost)]
+        selves = [ghost for ghost in ghosts if ghost[len(prefix):].startswith(known.self_ghost)]
         others = present - ghosts - {user, bot}
         if (len(dots) == 1 and len(selves) <= 1 and ghosts == set(dots) | set(selves) and user in present
                 and not others and all(MXID.fullmatch(ghost) for ghost in ghosts)):
@@ -458,10 +527,10 @@ def _public_state(installation):
 
 def _finish(installation, grant, login):
     user = owner_account(installation)
-    bot = provision("GET", "v3/whoami", user).get("bridge_bot")
+    bot = provision("GET", "v3/whoami", user, app_id=installation.app_id).get("bridge_bot")
     if not isinstance(bot, str) or not MXID.fullmatch(bot):
         raise dot_matrix.BridgeUnavailable()
-    found = _find_room(user, bot)
+    found = _find_room(user, bot, installation.app_id)
     if found is None:
         return False
     room, dot, services = found
@@ -584,21 +653,21 @@ def disconnect(installation):
     _cancel_pending(installation, user)
     linked, _ = record(installation)
     if linked is not None:
-        _logout(user, linked["login"])
+        _logout(user, linked["login"], installation.app_id)
         runtime.audit(UNLINKED, grant=grant, login=linked["login"], reason="owner")
     return {"linked": False, "state": "none"}
 
 
 def release(installation, *, reason):
     """Best effort for revoke and account removal: drop the bridge session while a grant still exists."""
-    if not switched_on() or installation.app_id not in PROVIDERS:
+    if not switched_on(installation.app_id):
         return False
     linked, _ = record(installation)
     if linked is None:
         return False
     row = _records(installation).filter(event_type=LINKED).order_by("-pk").first()
     try:
-        _logout(owner_account(installation), linked["login"])
+        _logout(owner_account(installation), linked["login"], installation.app_id)
     except dot_matrix.BridgeUnavailable:
         logger.warning("Bridge logout failed; the scheduler will retry.", extra={"installation_id": str(installation.pk)})
         return False
@@ -610,14 +679,15 @@ def release(installation, *, reason):
 
 def check_connections(*, limit=50):
     """Notice ended provider sessions so the owner sees Reconnect, and remove sessions of removed Dots."""
-    if not switched_on():
+    live = tuple(app_id for app_id in PROVIDERS if switched_on(app_id))
+    if not live:
         return 0
     # The scheduler ticks every few seconds; provider sessions need a look every five minutes.
     if not cache.add("bridge-signin:checked", 1, 300):
         return 0
     from .models import AgentInstallation
     changed = 0
-    linked_ids = (AgentAuditEvent.objects.filter(event_type=LINKED, metadata__provider__in=tuple(PROVIDERS))
+    linked_ids = (AgentAuditEvent.objects.filter(event_type=LINKED, metadata__provider__in=live)
                   .values_list("grant__installation_id", flat=True).distinct())
     rows = AgentInstallation.objects.filter(pk__in=linked_ids).order_by("updated_at")[:limit]
     allowed = set(map(str, getattr(settings, "AGENT_RUNTIME_BRIDGE_SIGNIN_USERS", ())))
@@ -630,7 +700,8 @@ def check_connections(*, limit=50):
                 # Revoked, removed or no longer allowed: the stored session must not outlive the Dot.
                 changed += int(release(installation, reason="inactive"))
                 continue
-            logins = provision("GET", "v3/whoami", owner_account(installation)).get("logins")
+            logins = provision("GET", "v3/whoami", owner_account(installation),
+                               app_id=installation.app_id).get("logins")
             current = next((item for item in logins or [] if isinstance(item, dict)
                             and item.get("id") == linked["login"]), None)
             event = ((current.get("state") or {}).get("state_event") if current else "LOGGED_OUT")

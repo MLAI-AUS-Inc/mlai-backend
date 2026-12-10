@@ -102,6 +102,8 @@ Whoever can read `/srv/agent-bridges/chatgpt-dots` can act as each connected mem
    | `AGENT_RUNTIME_BRIDGE_MATRIX_TOKEN` | `as_token` from `mlai-backend-registration.yaml` |
    | `AGENT_RUNTIME_BRIDGE_MATRIX_SERVER` | The Synapse server name |
    | `AGENT_RUNTIME_BRIDGE_GHOST_PREFIX` | Only if the bridge's `username_template` is not `chatgpt-dots_{{.}}` |
+   | `AGENT_RUNTIME_BRIDGES` | Only for a bridge added beside the first. JSON keyed by app id: `{"<app id>": {"provision_url", "provision_secret", "ghost_prefix"}}`. Each bridge has its own address and secret |
+   | `AGENT_RUNTIME_BRIDGE_SIGNIN_PROVIDERS` | Comma-separated app ids whose sign-in is on. Defaults to `openai-dot`; a further provider stays off until it is named here and has a record in `agent_runtime/bridge_signin.py` |
    | `AGENT_RUNTIME_BRIDGE_SIGNIN_USERS` | Comma-separated MLAI user ids allowed to connect. Empty means nobody |
    | `AGENT_RUNTIME_BRIDGE_SIGNIN_ENABLED` | `true`, last, once everything above is in place |
 

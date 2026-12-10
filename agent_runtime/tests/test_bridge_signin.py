@@ -610,3 +610,117 @@ class BridgeSignInTests(SimpleTestCase):
                 self.assertEqual(self.call("get", root + "picture/?publish=" + revision).status_code, 403)
                 self.assertEqual(self.call("post", root + "step/", fields).status_code, 403)
                 self.assertEqual(self.call("post", root + "cancel/").status_code, 403)
+
+
+# A second bridge, shaped as a link-approval provider would answer. No such provider is built in yet.
+SECOND = signin.Provider("Second", "link", "@second_", "bot=3a", "self=3a")
+SECOND_BOT = "@secondbot:bridge.invalid"
+SECOND_GHOST = "@second_bot=3aacct9=3ab-1:bridge.invalid"
+SECOND_SELF = "@second_self=3aacct9=3au-1:bridge.invalid"
+SECOND_ROOM = "!second:bridge.invalid"
+# The bridge login id is derived from the account and the owner's own user, as the first bridge derives it.
+SECOND_LOGIN = hashlib.sha256(b"acct9\0u-1").hexdigest()
+SECOND_SETTINGS = dict(
+    AGENT_RUNTIME_BRIDGES={"second-bot": {"provision_url": "https://second.bridge.invalid",
+                                          "provision_secret": "q" * 40}},
+    AGENT_RUNTIME_BRIDGE_SIGNIN_PROVIDERS=frozenset({"openai-dot", "second-bot"}),
+)
+
+
+class SecondBridge(FakeBridge):
+    def __init__(self):
+        super().__init__()
+        self.rooms = {SECOND_ROOM: {OWNER: "invite", SECOND_GHOST: "join", SECOND_SELF: "join", SECOND_BOT: "join"}}
+
+    def __call__(self, method, url, *, token, params=None, body=None):
+        parts = urlsplit(url)
+        path = unquote(parts.path)
+        self.calls.append((method, path, dict(params or {}), body, token))
+        if "/_matrix/provision/" in path:
+            # Each bridge is reached at its own address with its own secret.
+            assert (parts.netloc, token) == ("second.bridge.invalid", "q" * 40), (parts.netloc, token)
+            return self.provision(method, path.split("/_matrix/provision/", 1)[1], params or {}, body)
+        return self.homeserver(method, path.split("/_matrix/client/v3/", 1)[1], params or {})
+
+    def provision(self, method, path, params, body):
+        if path == "v3/login/start/link":
+            return 200, {"login_id": "proc2", "type": "display_and_wait", "step_id": "second.approve",
+                         "instructions": "Approve this sign-in in Second.",
+                         "display_and_wait": {"type": "code", "data": "https://second.invalid/approve/abc"}}
+        if path.startswith("v3/login/step/"):
+            if self.step_reply:
+                return self.step_reply
+            assert path == "v3/login/step/proc2/second.approve/display_and_wait" and body is None
+            self.logged_in.append(SECOND_LOGIN)
+            return 200, {"login_id": "proc2", "type": "complete", "step_id": "second.complete",
+                         "complete": {"user_login_id": SECOND_LOGIN}}
+        if path == "v3/whoami":
+            logins = [{"id": login, "state": {"state_event": self.login_state}} for login in self.logged_in]
+            return 200, {"bridge_bot": SECOND_BOT, "logins": logins}
+        return super().provision(method, path, params, body)
+
+    def homeserver(self, method, path, params):
+        if path == f"profile/{SECOND_GHOST}":
+            return 200, {"displayname": "Second bot"}
+        return super().homeserver(method, path, params)
+
+
+@override_settings(**SETTINGS, **SECOND_SETTINGS)
+class SecondProviderTests(SimpleTestCase):
+    """A bridge added beside the first differs only by its record and its settings."""
+
+    installation, audit = BridgeSignInTests.installation, BridgeSignInTests.audit
+
+    def setUp(self):
+        self.enterContext(patch.dict(signin.PROVIDERS, {"second-bot": SECOND}))
+        BridgeSignInTests.setUp(self)
+        self.row.app_id = "second-bot"
+        self.bridge = SecondBridge()
+        self.enterContext(patch.object(signin, "_call", side_effect=self.bridge))
+
+    def sign_in(self):
+        step = signin.start(self.row)["step"]
+        return signin.submit(self.row, {"step_id": step["step_id"]})
+
+    def test_each_provider_has_its_own_switch_address_and_secret(self):
+        self.assertTrue(signin.enabled_for(self.row))
+        for change in ({"AGENT_RUNTIME_BRIDGE_SIGNIN_PROVIDERS": frozenset({"openai-dot"})},
+                       {"AGENT_RUNTIME_BRIDGES": {}},
+                       {"AGENT_RUNTIME_BRIDGES": {"second-bot": {"provision_url": "https://second.bridge.invalid",
+                                                                 "provision_secret": "short"}}},
+                       {"AGENT_RUNTIME_BRIDGES": "not a mapping"}):
+            with self.subTest(change=change), override_settings(**change):
+                self.assertFalse(signin.enabled_for(self.row))
+                self.assertRaises(PermissionDenied, signin.start, self.row)
+                # The first bridge is untouched by the second one's settings.
+                self.assertTrue(signin.switched_on("openai-dot"))
+        self.assertEqual(self.bridge.calls, [])
+        # A provider with no record is never reachable, whatever the settings say.
+        with override_settings(AGENT_RUNTIME_BRIDGE_SIGNIN_PROVIDERS=frozenset({"unknown-bot"}),
+                               AGENT_RUNTIME_BRIDGES={"unknown-bot": SECOND_SETTINGS["AGENT_RUNTIME_BRIDGES"]["second-bot"]}):
+            self.assertFalse(signin.switched_on("unknown-bot"))
+            self.assertRaises(matrix.BridgeUnavailable, signin.provision, "GET", "v3/whoami", OWNER, app_id="unknown-bot")
+
+    def test_link_approval_sign_in_binds_the_second_bridges_room(self):
+        step = signin.start(self.row)["step"]
+        self.assertEqual((step["type"], step["display_and_wait"]["data"]),
+                         ("display_and_wait", "https://second.invalid/approve/abc"))
+        result = signin.submit(self.row, {"step_id": step["step_id"]})
+        self.assertTrue(result["linked"])
+        linked, _ = signin.record(self.row)
+        self.assertEqual((linked["provider"], linked["room"], linked["dot"], linked["login"]),
+                         ("second-bot", SECOND_ROOM, SECOND_GHOST, SECOND_LOGIN))
+        self.assertEqual(linked["service_users"], sorted([SECOND_BOT, SECOND_SELF]))
+        self.assertEqual(signin._verified_provider_owner(linked), SECOND_SELF)
+        # The first bridge's ghosts mean nothing in a second-bridge room.
+        self.assertFalse(signin._ghost_identity(GHOST, "second-bot"))
+        self.assertEqual(list(signin._ghost_identity(SECOND_GHOST, "second-bot")), ["bot", "acct9", "b-1"])
+
+    def test_wording_names_the_provider(self):
+        self.bridge.step_reply = (400, {"errcode": "M_BAD_STATE", "error": ""})
+        step = signin.start(self.row)["step"]
+        with self.assertRaises(signin.SignInFailed) as refused:
+            signin.submit(self.row, {"step_id": step["step_id"]})
+        self.assertIn("Second did not accept this sign-in", str(refused.exception))
+        self.assertEqual(signin.provider_name(self.row), "Second")
+        self.assertEqual(signin.provider_name(SimpleNamespace(app_id="unknown-bot")), "The provider")

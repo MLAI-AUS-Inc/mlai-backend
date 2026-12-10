@@ -2780,6 +2780,12 @@ AGENT_RUNTIME_BRIDGE_PROVISION_SECRET = os.getenv("AGENT_RUNTIME_BRIDGE_PROVISIO
 AGENT_RUNTIME_BRIDGE_MATRIX_TOKEN = os.getenv("AGENT_RUNTIME_BRIDGE_MATRIX_TOKEN", "")
 AGENT_RUNTIME_BRIDGE_MATRIX_SERVER = os.getenv("AGENT_RUNTIME_BRIDGE_MATRIX_SERVER", "")
 AGENT_RUNTIME_BRIDGE_GHOST_PREFIX = os.getenv("AGENT_RUNTIME_BRIDGE_GHOST_PREFIX", "@chatgpt-dots_")
+# Bridges added after the first one: {"<app id>": {"provision_url", "provision_secret", "ghost_prefix"}}.
+AGENT_RUNTIME_BRIDGES = json.loads(os.getenv("AGENT_RUNTIME_BRIDGES", "") or "{}")
+# App ids whose sign-in is on. Each further provider stays off until it is named here.
+AGENT_RUNTIME_BRIDGE_SIGNIN_PROVIDERS = frozenset(filter(None, (
+    item.strip() for item in os.getenv("AGENT_RUNTIME_BRIDGE_SIGNIN_PROVIDERS", "openai-dot").split(",")
+)))
 
 # Future Maek rollout controls: defaults preserve the current pilot.
 def _native_bounded_int(name, default, low, high):
