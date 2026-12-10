@@ -331,7 +331,8 @@ class ConcurrentArcadeTests(TransactionTestCase):
             finally:
                 connections.close_all()
 
-        with patch.object(arcade, "draw_prize", return_value=("codex_credits", 0)), ThreadPoolExecutor(2) as pool:
+        with patch.object(arcade, "draw_prize", return_value=("codex_credits", 0)), verified_sponsor(), \
+                ThreadPoolExecutor(2) as pool:
             draws = [pool.submit(pull, entry) for entry in entries]
             self.assertCountEqual([draw.result(timeout=15) for draw in draws], ["codex_credits", "roo_points"])
         self.assertEqual(stock_summary()["codex"], {"available": 1, "reserved": 1})
