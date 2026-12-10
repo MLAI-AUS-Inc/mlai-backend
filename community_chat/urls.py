@@ -1,6 +1,7 @@
 from .roo_command import RooCommandView
 from .roo_points_views import RooPointsMuteView
 from .channel_sections import ChannelSectionsView
+from .slack_channel_mirror import SlackChannelArchiveView, SlackChannelStatusView, SlackChannelsView
 from .slack_emoji_views import SlackEmojiDirectoryView
 from django.urls import include, path
 from .apple_iap_views import AppleIapView, AppleIapTransactionView, AppleIapNotificationView
@@ -273,6 +274,13 @@ urlpatterns = [
     path("account/", AccountView.as_view(), name="community_chat_account"),
     path("account/roo-points-mute/", RooPointsMuteView.as_view(), name="community_chat_roo_points_mute"),
     path("channel-sections/", ChannelSectionsView.as_view(), name="community_chat_channel_sections"),
+    path("slack-channels/", SlackChannelsView.as_view(), name="community_chat_slack_channels"),
+    path("slack-channels/archive/", SlackChannelArchiveView.as_view(), name="community_chat_slack_channel_archive"),
+    path(
+        "slack-channels/<str:slack_channel_id>/",
+        SlackChannelStatusView.as_view(),
+        name="community_chat_slack_channel_status",
+    ),
     path("account/devices/", AccountDevicesView.as_view(), name="community_chat_account_devices"),
     path("account/devices/<uuid:device_id>/", AccountDeviceView.as_view(), name="community_chat_account_device"),
     path(
