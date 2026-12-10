@@ -176,7 +176,8 @@ class MonthlyOwnerReadTests(SimpleTestCase):
         view.company = Obj(organization=Obj(pk=7))
         with patch.object(views, "get_object_or_404", return_value=old), patch.object(
             views.MonthlyUpdateDraft, "objects"
-        ) as drafts, patch.object(views, "update_payload", side_effect=lambda row, **kwargs: {"id": row.pk}):
+        ) as drafts, patch.object(views, "update_payload", side_effect=lambda row, **kwargs: {"id": row.pk}), \
+                patch.object(views, "attach_people", side_effect=lambda rows, values, **kwargs: values):
             siblings = drafts.filter.return_value.select_related.return_value
             siblings.exclude.return_value.exclude.return_value.order_by.return_value = [newer]
             response = view.get(Obj(query_params={}, user=Obj(pk=1)), update_id=12)

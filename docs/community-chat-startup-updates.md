@@ -53,6 +53,27 @@ of the metrics selected for sharing. Community and public projections never
 include the snapshot. Refreshing historical reporting evidence creates a separate
 private approved update, preserving shared revisions and approval receipts.
 
+## Written by and the team — 10 December 2026
+
+Signed-in MLAI Chat reads of shared updates (`community/`, `community/<id>/`,
+`community/startups/<org id>/`, `community/featured/`) and the founder's
+`communityPreview` carry two more fields, added by
+`community_chat/startups/people.py`:
+
+- `writtenBy`: `{name, avatarUrl, profileId, pubkey, founder}` or `null`. The person
+  who approved the revision being shown (`MonthlyUpdateApproval.actor`);
+  publications without an approval row, or whose approver is no longer active,
+  fall back to the startup's founder (its first active member, or the legacy
+  owner).
+- `team`: the startup's other active members in join order, same shape, at most
+  12. `founder` is true for the founding member.
+
+`avatarUrl` is kept only when it is `https`; `profileId` is the member's
+`community_chat_profile_id`; `pubkey` is the person's most recently used
+verified chat key (or `null`), which the apps use to open their profile. No email,
+role or membership date is sent. The public link page and emailed guest pages
+do not get these fields. No migration.
+
 ## Past months: queueing, liveness and honest retry — 4 December 2026
 
 From the Pulse past-month audit. No migration.
