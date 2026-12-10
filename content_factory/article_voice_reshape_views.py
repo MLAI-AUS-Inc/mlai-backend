@@ -92,5 +92,5 @@ class ArticleVoiceAgentView(APIView):
         except reshape.Refused as exc:
             detail = {"consent_required": "Agree to let MLAI send the paragraphs to your agent first.",
                       "agent_unavailable": "That agent is not connected to your account."}.get(exc.reason, exc.reason)
-            return Response({"detail": detail, "code": exc.reason}, status=exc.status)
+            return Response({"detail": detail}, status=exc.status)
         return Response(reshape.founder_payload(user=request.user, organization=context.organization), headers=NO_STORE)
