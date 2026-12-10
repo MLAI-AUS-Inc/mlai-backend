@@ -483,6 +483,53 @@ def remember_owned_approval(run, organization, revision, acknowledgement):
         run.result = current.result
 
 
+def remember_owner_consent(run, organization, revision):
+    """Save the exact preview the owner approved before anything else can lose it.
+
+    The owner's press is the consent. It used to be saved only after Content
+    Factory answered the approve, so a slow answer discarded it and no later
+    Publish could merge (mlai.au, 10 Dec 2026). The caller has already checked
+    the owner and the reviewed revision; this only records it for the preview
+    that is current under the row lock. Returns ``(saved, previous)`` so a
+    definite refusal can put the earlier value back.
+    """
+    from django.db import transaction
+    from organizations.models import Organization
+    from workflow_runs.models import ContentFactoryRun
+
+    with transaction.atomic():
+        org = Organization.objects.select_for_update(no_key=True).get(pk=organization.pk)
+        current = ContentFactoryRun.objects.select_for_update().get(pk=run.pk)
+        preview, _ = visual_for(current, org)
+        if not preview or preview["kind"] != "exact" or preview["revision"] != revision:
+            raise WebsiteAuthorityError("website_run_changed", "The website preview changed before approval.")
+        previous = mapping(current.result).get(APPROVED)
+        if previous != revision:
+            current.result = {**mapping(current.result), APPROVED: revision}
+            current.save(update_fields=["result"])
+        run.result = current.result
+        return True, previous
+
+
+def forget_owner_consent(run, revision, previous):
+    """Undo :func:`remember_owner_consent` after a definite refusal of that approve."""
+    from django.db import transaction
+    from workflow_runs.models import ContentFactoryRun
+
+    with transaction.atomic():
+        current = ContentFactoryRun.objects.select_for_update().get(pk=run.pk)
+        result = dict(mapping(current.result))
+        if result.get(APPROVED) != revision or previous == revision:
+            return
+        if previous is None:
+            result.pop(APPROVED, None)
+        else:
+            result[APPROVED] = previous
+        current.result = result
+        current.save(update_fields=["result"])
+        run.result = current.result
+
+
 def projection(run, context):
     if not _setup_run(run):
         return {}
