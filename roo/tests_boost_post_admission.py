@@ -413,19 +413,14 @@ class NativeOriginSlackBoostTests(APITestCase):
         self.assertEqual(self.spends().count(), 1)
 
     def test_native_mirror_without_a_charge_keeps_the_slack_charge(self):
-        # Flag on or off, no native ledger means the Slack root pays as before.
+        # No native ledger means the Slack root pays as before.
         self.link()
         self.pending_delivery()
-        for enabled in (False, True):
-            BoostPostAdmission.objects.all().delete()
-            Ledger.objects.filter(reference_type='BOOST_POST').delete()
-            with self.subTest(enabled=enabled), override_settings(
-                    COMMUNITY_CHAT_NATIVE_BOOST_ADMISSIONS_ENABLED=enabled):
-                response = self.client.post(self.url, self.payload, format='json')
-                self.assertEqual(response.status_code, status.HTTP_201_CREATED)
-                self.assertFalse(response.data['native_origin'])
-                self.assertEqual(response.data['charged_points'], 8)
-                self.assertEqual(self.spends().count(), 1)
+        response = self.client.post(self.url, self.payload, format='json')
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertFalse(response.data['native_origin'])
+        self.assertEqual(response.data['charged_points'], 8)
+        self.assertEqual(self.spends().count(), 1)
 
     def test_refunded_native_charge_does_not_make_the_slack_root_free(self):
         from roo.native_boost import NativeBoostPostAdmissionService

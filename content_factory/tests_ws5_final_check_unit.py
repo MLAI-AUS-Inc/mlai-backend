@@ -153,20 +153,15 @@ class AuthorBioCheckTests(TestCase):
         self.assertNotIn("decade", text)
         self.assertIn("founder of La Vie", text)
 
-    def test_warning_only_while_the_setting_is_on(self):
+    def test_unsupported_bio_phrases_are_a_warning(self):
         authors = [{"id": "gisele", "bio": "She leads our editorial team."}]
         fetch = mock.Mock(return_value=(ABOUT.encode(), {}))
-        with override_settings(ARTICLES_AUTHOR_BIO_CHECK_ENABLED=False):
-            self.assertIsNone(author_bio_warnings(authors, "lavie.example", fetch=fetch))
-        fetch.assert_not_called()
-        with override_settings(ARTICLES_AUTHOR_BIO_CHECK_ENABLED=True):
-            warning = author_bio_warnings(authors, "lavie.example", fetch=fetch)
+        warning = author_bio_warnings(authors, "lavie.example", fetch=fetch)
         self.assertEqual(warning["status"], "unsupported")
         self.assertEqual(warning["items"], [{"authorId": "gisele", "phrases": ["She leads our editorial team."]}])
 
     def test_an_unreadable_about_page_is_unchecked_not_an_error(self):
         def missing(url, domain):
             raise OSError("no route")
-        with override_settings(ARTICLES_AUTHOR_BIO_CHECK_ENABLED=True):
-            warning = author_bio_warnings([{"id": "a", "bio": "Writes about homes."}], "lavie.example", fetch=missing)
+        warning = author_bio_warnings([{"id": "a", "bio": "Writes about homes."}], "lavie.example", fetch=missing)
         self.assertEqual(warning["status"], "unchecked")

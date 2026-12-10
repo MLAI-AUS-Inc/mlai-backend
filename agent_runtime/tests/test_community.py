@@ -88,7 +88,8 @@ class CommunityIsolationTests(SimpleTestCase):
         self.assertEqual(directory["respond_to"], "anyone")
         self.assertEqual(json.loads(profiles[1]["tags"][0][1])["execution_mode"], "community")
         self.installation.app_id = "openai-dot"
-        personal = native_installations.profile_events(self.installation, self.grant, now=NOW)
+        with patch.object(native_installations, "dot_handle", return_value="owner-dot@chat.example"):
+            personal = native_installations.profile_events(self.installation, self.grant, now=NOW)
         self.assertEqual(json.loads(personal[1]["content"])["respond_to"], "owner-only")
         self.assertNotIn("execution_mode", json.loads(personal[1]["tags"][0][1]))
 

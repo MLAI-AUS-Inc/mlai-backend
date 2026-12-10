@@ -114,12 +114,9 @@ def limits(owner, community, *, now=None):
     limit = personal_limit()
     rows = AgentInstallation.objects.filter(owner=owner, community_id=community, app_id="openai-dot", is_active=True).exclude(
         state="revoked").exclude(state="awaiting_owner_proof", enrollments__expires_at__lte=now).distinct()
-    if renewal_enabled():
-        # A Dot past its renewal grace keeps its tombstone but frees the slot.
-        used = sum(1 for row in rows.only("pk", "app_id", "community_id", "state", "is_active")
-                   if not lapsed(row, now=now))
-    else:
-        used = rows.count()
+    # A Dot past its renewal grace keeps its tombstone but frees the slot.
+    used = sum(1 for row in rows.only("pk", "app_id", "community_id", "state", "is_active")
+               if not lapsed(row, now=now))
     return {"personal_limit": limit, "personal_used": used}
 
 
@@ -171,10 +168,6 @@ RENEWAL_GRACE = timedelta(days=14)
 ATTESTATION_LIFETIME = timedelta(days=30)
 
 
-def renewal_enabled():
-    return bool(getattr(settings, "AGENT_RUNTIME_NATIVE_RENEWAL_ENABLED", False))
-
-
 def is_renewal(enrollment):
     return str(enrollment.idempotency_key).startswith(RENEWAL_PREFIX)
 
@@ -194,14 +187,14 @@ def renewal_state(installation, grant, *, now):
     if grant is None or installation.app_id != "openai-dot" or installation.community_id is None:
         return {"renewable": False, "renew_by": None, "lapsed": False}
     renew_by = grant.expires_at + RENEWAL_GRACE
-    lapsed = renewal_enabled() and now >= renew_by
-    renewable = (renewal_enabled() and installation.is_active and installation.state in {"active", "paused"}
+    lapsed = now >= renew_by
+    renewable = (installation.is_active and installation.state in {"active", "paused"}
                  and grant.expires_at - RENEWAL_WINDOW <= now < renew_by)
     return {"renewable": renewable, "renew_by": renew_by.isoformat(), "lapsed": lapsed}
 
 
 def lapsed(installation, *, now):
-    if not renewal_enabled() or installation.state not in {"active", "paused", "provisioning"}:
+    if installation.state not in {"active", "paused", "provisioning"}:
         return False
     grant = latest_grant(installation)
     return grant is not None and renewal_state(installation, grant, now=now)["lapsed"]
@@ -216,7 +209,7 @@ def start_renewal(owner, installation_id, *, now=None):
     """
     now = now or timezone.now()
     native_sources.require_native()
-    if not renewal_enabled() or not dot_available():
+    if not dot_available():
         raise PermissionDenied("Renewal is not available yet.")
     current = runtime.locked(get_user_model().objects.all()).get(pk=owner.pk)
     installation = runtime.locked(AgentInstallation.objects.all()).select_related("owner_device").get(
@@ -271,7 +264,7 @@ def _extend_unified(grant, owner, until):
 
 
 def _confirm_renewal(current, installation, enrollment, *, event, auth_tag, now):
-    if not renewal_enabled() or not dot_available():
+    if not dot_available():
         raise PermissionDenied("Renewal is not available yet.")
     if (installation.app_id != "openai-dot" or not installation.is_active
             or installation.state not in {"active", "paused"} or installation.owner_device_id is None):
@@ -571,8 +564,8 @@ def _profile(installation, picture, *, handle=None):
 
 
 def profile_handle(installation):
-    """Personal Dots publish a handle and About panel when accounts are switched on."""
-    if installation.app_id != "openai-dot" or not getattr(settings, "AGENT_RUNTIME_DOT_ACCOUNTS_ENABLED", False):
+    """Personal Dots publish a handle and About panel."""
+    if installation.app_id != "openai-dot":
         return current_handle(installation)
     handle = dot_handle(installation)
     # The caller saves these with the re-signed profile; the database's unique

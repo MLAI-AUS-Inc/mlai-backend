@@ -105,13 +105,13 @@ def preview(actor, data, *, mentoring_access=False):
         "message": "When you have a moment, share your monthly progress in Pulse. You can save a draft and come back to it later.",
         "recipients": len({user_id for _, user_id in targets}),
         "results": [_response(org, user, reason) for org, _, user, reason in rows],
-        "canConfirm": settings.STARTUP_PORTFOLIO_REMINDERS_ENABLED and email.routes_to_resend(KEY)
+        "canConfirm": email.routes_to_resend(KEY)
         and actor.has_perm("founder_tools.add_portfolioreminder"),
     }
 
 
 def confirm(actor, token):
-    if not settings.STARTUP_PORTFOLIO_REMINDERS_ENABLED or not email.routes_to_resend(KEY):
+    if not email.routes_to_resend(KEY):
         return {"status": "disabled", "batch": None, "results": []}
     signed = signing.loads(token, salt=SALT, max_age=600)
     if signed["actor"] != actor.pk:
@@ -159,7 +159,7 @@ def _context(groups, month):
 
 def dispatch_queued(*, now=None):
     """The scheduler sends one message per batch recipient with final eligibility checks."""
-    if not settings.STARTUP_PORTFOLIO_REMINDERS_ENABLED or not email.routes_to_resend(KEY):
+    if not email.routes_to_resend(KEY):
         return {"status": "disabled"}
     now = now or timezone.now()
     _reconcile_sends(now)

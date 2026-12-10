@@ -110,12 +110,6 @@
       "expiry": "2027-02-28"
     },
     {
-      "name": "AGENT_RUNTIME_DOT_ACCOUNTS_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
       "name": "AGENT_RUNTIME_DOT_MEMBERS_ENABLED",
       "default": "false",
       "owner": "platform",
@@ -126,12 +120,6 @@
       "default": "false",
       "owner": "platform",
       "expiry": "2027-03-31"
-    },
-    {
-      "name": "AGENT_RUNTIME_DOT_MESSAGING_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
     },
     {
       "name": "AGENT_RUNTIME_ENABLED",
@@ -153,12 +141,6 @@
     },
     {
       "name": "AGENT_RUNTIME_NATIVE_GUEST_REPLY_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "AGENT_RUNTIME_NATIVE_RENEWAL_ENABLED",
       "default": "false",
       "owner": "platform",
       "expiry": "2027-02-28"
@@ -210,12 +192,6 @@
       "default": "false",
       "owner": "platform",
       "expiry": "2027-02-28"
-    },
-    {
-      "owner": "platform",
-      "expiry": "2027-02-28",
-      "name": "ARTICLES_AUTHOR_BIO_CHECK_ENABLED",
-      "default": "false"
     },
     {
       "name": "ARTICLES_AUTO_PAGE_ENABLED",
@@ -495,12 +471,6 @@
       "reason": "Operational setting (endpoint, credential, limit, timing or identity), not a rollout switch."
     },
     {
-      "name": "ARTICLES_HONEST_RETRY_STATUS_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
       "name": "ARTICLES_HOSTED_ATTESTATION_ENABLED",
       "default": "false",
       "owner": "platform",
@@ -714,12 +684,6 @@
       "owner": "platform",
       "expiry": "permanent",
       "reason": "Spend or volume ceiling; a guard the plan keeps, not a rollout switch."
-    },
-    {
-      "name": "ARTICLES_RUN_EVENTS_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
     },
     {
       "name": "ARTICLES_RUN_EVENT_AUTHORITY_ENABLED",
@@ -1049,12 +1013,6 @@
       "expiry": "2027-02-28"
     },
     {
-      "name": "COMMUNITY_CHAT_NATIVE_BOOST_ADMISSIONS_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-05-31"
-    },
-    {
       "name": "COMMUNITY_CHAT_ONE_STEP_JOIN_ENABLED",
       "default": "false",
       "owner": "platform",
@@ -1075,12 +1033,6 @@
     {
       "name": "COMMUNITY_CHAT_ROO_GROUP_DMS_ENABLED",
       "default": "(unset)",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "COMMUNITY_CHAT_ROO_PRIVATE_COMMANDS_ENABLED",
-      "default": "false",
       "owner": "platform",
       "expiry": "2027-02-28"
     },
@@ -1302,12 +1254,6 @@
       "reason": "Selects saved-content access for a backend connected to a read-only Content Factory instance."
     },
     {
-      "name": "CONTENT_FACTORY_PORTABLE_PREVIEW_REARM",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
       "name": "CONTENT_FACTORY_PREVIEW_BASE_URL",
       "default": "",
       "owner": "platform",
@@ -1472,12 +1418,6 @@
     },
     {
       "name": "CRM_SMS_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "CRM_SUBSTACK_ACTIVITY_ENABLED",
       "default": "false",
       "owner": "platform",
       "expiry": "2027-02-28"
@@ -1957,12 +1897,6 @@
       "expiry": "2027-02-28"
     },
     {
-      "name": "MY_STARTUP_WEBSITE_LEAD_REMINDERS_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
       "name": "MY_STARTUP_WEBSITE_PREFLIGHT_ENABLED",
       "default": "false",
       "owner": "platform",
@@ -2054,13 +1988,6 @@
       "expiry": "2027-02-28"
     },
     {
-      "name": "ROO_MANUAL_TIME_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28",
-      "reason": "Stages manual volunteer time requests and approvals while the Slack and MLAI Chat flows are verified."
-    },
-    {
       "name": "ROO_POINTS_LEVEL_UP_ENABLED",
       "default": "false",
       "owner": "platform",
@@ -2084,20 +2011,6 @@
       "default": "false",
       "owner": "platform",
       "expiry": "2027-02-28"
-    },
-    {
-      "name": "STARTUP_PORTFOLIO_REMINDERS_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "permanent",
-      "reason": "Operational kill switch for staff-confirmed Pulse email dispatch."
-    },
-    {
-      "name": "STARTUP_PORTFOLIO_SNAPSHOTS_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "permanent",
-      "reason": "Operational switch for recurring portfolio evidence snapshots."
     },
     {
       "name": "STARTUP_PROGRESS_ENABLED",

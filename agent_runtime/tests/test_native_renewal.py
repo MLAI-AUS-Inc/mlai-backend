@@ -20,7 +20,6 @@ COMMUNITY = "11111111-1111-4111-8111-111111111111"
 CHANNEL = "22222222-2222-4222-8222-222222222222"
 RESOURCE = f"community:{COMMUNITY}:channel:{CHANNEL}"
 LOCMEM = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "renewal-tests"}}
-ON = {"AGENT_RUNTIME_NATIVE_RENEWAL_ENABLED": True}
 
 
 def installation(**overrides):
@@ -37,18 +36,12 @@ def grant(expires_at, **overrides):
 
 
 class RenewalWindowTests(SimpleTestCase):
-    def test_flag_off_is_todays_behaviour(self):
-        state = ni.renewal_state(installation(), grant(NOW + timedelta(days=1)), now=NOW)
-        self.assertFalse(state["renewable"])
-        self.assertFalse(state["lapsed"])
 
-    @override_settings(**ON)
     def test_window_opens_seven_days_before_expiry(self):
         self.assertFalse(ni.renewal_state(installation(), grant(NOW + timedelta(days=8)), now=NOW)["renewable"])
         self.assertTrue(ni.renewal_state(installation(), grant(NOW + timedelta(days=7)), now=NOW)["renewable"])
         self.assertTrue(ni.renewal_state(installation(), grant(NOW + timedelta(hours=1)), now=NOW)["renewable"])
 
-    @override_settings(**ON)
     def test_grace_after_expiry_then_lapsed(self):
         inside = ni.renewal_state(installation(), grant(NOW - timedelta(days=13)), now=NOW)
         self.assertTrue(inside["renewable"])
@@ -58,7 +51,6 @@ class RenewalWindowTests(SimpleTestCase):
         self.assertTrue(after["lapsed"])
         self.assertEqual(after["renew_by"], NOW.isoformat())
 
-    @override_settings(**ON)
     def test_revoked_paused_and_other_apps(self):
         soon = grant(NOW + timedelta(days=1))
         self.assertFalse(ni.renewal_state(installation(state="revoked"), soon, now=NOW)["renewable"])
@@ -159,7 +151,7 @@ class RenewalFlowTests(SimpleTestCase):
         events = [{"id": "e1", "kind": 0}, {"id": "e2", "kind": 10100}]
         locked = MagicMock()
         locked.return_value.first.return_value = self.grant
-        with ExitStack() as stack, override_settings(**{**ON, **(settings_extra or {})}):
+        with ExitStack() as stack, override_settings(**(settings_extra or {})):
             stack.enter_context(patch.object(ni, "dot_available", return_value=True))
             stack.enter_context(patch.object(ni, "latest_grant", return_value=self.grant))
             stack.enter_context(patch.object(ni.runtime, "locked", locked))
@@ -201,10 +193,6 @@ class RenewalFlowTests(SimpleTestCase):
         with self.assertRaises(PermissionDenied):
             self.run_confirm()
 
-    def test_refuses_when_flag_off(self):
-        with self.assertRaises(PermissionDenied):
-            self.run_confirm(settings_extra={"AGENT_RUNTIME_NATIVE_RENEWAL_ENABLED": False})
-
     def test_refuses_channel_owner_lost(self):
         with self.assertRaises(PermissionDenied):
             self.run_confirm(sources=False)
@@ -229,13 +217,11 @@ class LimitsTests(SimpleTestCase):
         query.count.return_value = len(rows)
         return patch.object(ni.AgentInstallation.objects, "filter", return_value=query)
 
-    def test_lapsed_dot_frees_the_slot_only_with_renewal_on(self):
+    def test_lapsed_dot_frees_the_slot(self):
         rows = [installation(), installation()]
         lapsed = {rows[0].pk}
         with self._rows(rows), patch.object(ni, "lapsed", side_effect=lambda row, now: row.pk in lapsed):
-            self.assertEqual(ni.limits(SimpleNamespace(pk=7), COMMUNITY, now=NOW)["personal_used"], 2)
-            with override_settings(**ON):
-                self.assertEqual(ni.limits(SimpleNamespace(pk=7), COMMUNITY, now=NOW)["personal_used"], 1)
+            self.assertEqual(ni.limits(SimpleNamespace(pk=7), COMMUNITY, now=NOW)["personal_used"], 1)
 
 
 class RouteTests(SimpleTestCase):

@@ -16,7 +16,7 @@ from community_chat.volunteer.views import VolunteerView
 from core.models import User
 from core.permissions import HasStrictRooApiKey
 from .manual_time import (
-    SLACK_RECEIPT, SLACK_REVIEW, SLACK_STAGES, approve, enabled, profile_recipient,
+    SLACK_RECEIPT, SLACK_REVIEW, SLACK_STAGES, approve, profile_recipient,
     request_dto, requests_for, require_admin, submit, withdraw,
 )
 from .manual_time_rules import CATALOGUE, ManualTimeError
@@ -28,8 +28,6 @@ from .services import PointsService
 class ManualTimeErrors:
     def initial(self, request, *args, **kwargs):
         super().initial(request, *args, **kwargs)
-        if not enabled():
-            raise NotFound()
 
     def handle_exception(self, exc):
         if isinstance(exc, ManualTimeError):

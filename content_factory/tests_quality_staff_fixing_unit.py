@@ -101,16 +101,10 @@ class HonestRetryStatusTests(TestCase):
     def projected(self, quality):
         return founder_result(result_with(quality))["article_preview_quality"]
 
-    def test_flag_off_keeps_todays_payload(self):
-        with override_settings(ARTICLES_HONEST_RETRY_STATUS_ENABLED=False):
-            self.assertNotIn("retryable", self.projected(held(hold_owner="staff")))
-
-    @override_settings(ARTICLES_HONEST_RETRY_STATUS_ENABLED=True)
     def test_a_staff_hold_is_not_retryable_for_the_founder(self):
         projected = self.projected(held(hold_owner="staff"))
         self.assertEqual((projected["hold_owner"], projected["retryable"]), ("staff", False))
 
-    @override_settings(ARTICLES_HONEST_RETRY_STATUS_ENABLED=True)
     def test_a_founder_hold_keeps_its_recheck(self):
         claims = {"code": "visible_review_rejected", "errors": ["claim-001: unsupported"]}
         self.assertNotIn("retryable", self.projected(held(hold_owner="founder", visible_content_acceptance=claims)))
