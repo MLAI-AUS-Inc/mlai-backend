@@ -566,6 +566,7 @@ jobs:
           roo.tests_api.TaskViewSetTests \
           roo.tests_api.CoworkingViewSetTests \
           community_chat.tests.test_intro_welcome \
+          community_chat.tests.test_tracker_people \
           tests.test_coworking_snapshot \
           roo.tests.CoworkingBookingAdminSafetyTests \
           roo.tests_kimi_usage \
