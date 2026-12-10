@@ -127,7 +127,8 @@ class SlackChannelMirrorTests(TestCase):
     def test_taken_name_is_reported_without_a_reservation(self):
         response = self.create(self.member, {"name": "general"}, FakeSlack({"conversations.create": "name_taken"}))
         self.assertEqual((response.status_code, response.data["error"]), (409, "name_taken"))
-        self.assertFalse(CommunityBridgeChannel.objects.exists())
+        # Migration-seeded manifest rows exist; only this channel must not.
+        self.assertFalse(CommunityBridgeChannel.objects.filter(slack_channel_id="C0NEWROOM1").exists())
 
     def test_missing_bot_scope_says_so(self):
         response = self.create(self.member, {"name": "new-one"}, FakeSlack({"conversations.create": "missing_scope"}))
