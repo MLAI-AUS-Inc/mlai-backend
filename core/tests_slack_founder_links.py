@@ -3001,6 +3001,7 @@ class SlackFounderLinkApiTests(APITestCase):
 )
 class LinkedCoworkingEligibilityTests(APITestCase):
     def setUp(self):
+        self.enterContext(patch('roo.services.requires_committee_booking', return_value=False))
         from founder_tools.models import VibeRaisingCompany, VibeRaisingProfile
         from organizations.models import Organization
         from roo.models import PointsAccount, PointsAdmin

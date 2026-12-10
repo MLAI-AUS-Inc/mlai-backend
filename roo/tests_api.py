@@ -2,7 +2,7 @@ import hashlib
 import hmac
 import json
 import time
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone as datetime_timezone
 import threading
 from uuid import uuid4
 
@@ -2041,8 +2041,398 @@ class TaskViewSetTests(APITestCase):
         self.assertEqual(assignment.claimed_points_snapshot, 18)
 
 
+@override_settings(ROO_API_KEY='unit-test-roo-key')
+class CoworkingCommitteeCoverageTests(APITestCase):
+    def setUp(self):
+        self.enterContext(patch('roo.coworking_calendar.timezone.now', return_value=datetime(
+            2026, 12, 24, 13, 5, tzinfo=datetime_timezone.utc,
+        )))
+        self.client.credentials(HTTP_X_API_KEY='unit-test-roo-key')
+        self.member = self._member('UMEMBER')
+        self.committee = self._member('UCOMMITTEE')
+        self.admin = self._member('UADMIN')
+        PointsAdmin.objects.create(slack_user_id=self.admin.slack_id, role='admin')
+
+    def _member(self, slack_id):
+        user = User.objects.create_user(email=f'{slack_id.lower()}@example.com', slack_id=slack_id)
+        PointsService.award(
+            user=user, delta=50, source='MANUAL', description='Coverage test setup',
+            created_by_slack_id='UADMIN', idempotency_key=f'coverage-test:{slack_id}',
+        )
+        return user
+
+    def _book(self, user, day, **kwargs):
+        return self.client.post(reverse('coworking-book'), {
+            'slack_user_id': user.slack_id, 'date': day, **kwargs,
+        }, format='json')
+
+    def _batch(self, day, **kwargs):
+        return self.client.post(reverse('coworking-book-many'), {
+            'admin_slack_user_id': self.admin.slack_id,
+            'target_slack_user_ids': [self.member.slack_id, self.committee.slack_id],
+            'date': day,
+            **kwargs,
+        }, format='json')
+
+    def test_uncovered_weekend_and_holidays_refuse_without_taking_points(self):
+        for day in ('2026-12-25', '2026-12-26', '2026-12-27', '2026-12-28'):
+            with self.subTest(day=day):
+                response = self._book(self.member, day)
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.data['code'], 'committee_booking_required')
+                self.assertFalse(CoworkingBooking.objects.filter(date=day).exists())
+        self.assertFalse(Ledger.objects.filter(source='COWORKING').exists())
+        self.assertEqual(PointsAccount.objects.get(user=self.member).balance, 50)
+        normal_weekday = self._book(self.member, '2026-12-29')
+        self.assertEqual(normal_weekday.status_code, 201)
+        self.assertNotIn('committee_check_in_required', normal_weekday.data)
+
+    def test_committee_can_open_the_day_by_slack_or_linked_user(self):
+        for field_values, day in (
+            ({'slack_user_id': self.committee.slack_id}, '2026-12-26'),
+            ({'slack_user_id': 'UROSTER', 'user': self.committee}, '2026-12-25'),
+        ):
+            with self.subTest(day=day):
+                role = PointsAdmin.objects.create(role='committee', **field_values)
+                opener = self._book(self.committee, day)
+                self.assertEqual(opener.status_code, 201)
+                self.assertNotIn('committee_check_in_required', opener.data)
+
+                operation = {'operation_id': str(uuid4())}
+                confirmed = self._book(self.member, day, **operation)
+                self.assertEqual(confirmed.status_code, 201)
+                self.assertIs(confirmed.data['committee_check_in_required'], True)
+                role.delete()
+
+                replay = self._book(self.member, day, **operation)
+                self.assertEqual(replay.status_code, 200)
+                self.assertEqual(replay.data['id'], confirmed.data['id'])
+                self.assertIs(replay.data['committee_check_in_required'], True)
+                repeat = self._book(self.member, day)
+                self.assertEqual(repeat.status_code, 200)
+        self.assertEqual(Ledger.objects.filter(user=self.member, source='COWORKING').count(), 2)
+
+    def test_member_refused_first_can_book_after_committee_opens_same_day(self):
+        day = '2026-12-26'
+        PointsAdmin.objects.create(slack_user_id=self.committee.slack_id, role='committee')
+        operation = {'operation_id': str(uuid4())}
+
+        refused = self._book(self.member, day, **operation)
+        self.assertEqual(refused.status_code, 400)
+        self.assertEqual(refused.data['code'], 'committee_booking_required')
+        self.assertFalse(CoworkingBooking.objects.filter(user=self.member, date=day).exists())
+        self.assertEqual(PointsAccount.objects.get(user=self.member).balance, 50)
+
+        self.assertEqual(self._book(self.committee, day).status_code, 201)
+        confirmed = self._book(self.member, day, **operation)
+        self.assertEqual(confirmed.status_code, 201)
+        self.assertIs(confirmed.data['committee_check_in_required'], True)
+        self.assertEqual(PointsAccount.objects.get(user=self.member).balance, 42)
+
+    def test_disabled_only_opener_blocks_single_and_batch_without_debit(self):
+        day = '2026-12-26'
+        role = PointsAdmin.objects.create(slack_user_id=self.committee.slack_id, role='committee')
+        opener = self._book(self.committee, day)
+        self.assertEqual(opener.status_code, 201)
+        self.committee.is_active = False
+        self.committee.save(update_fields=['is_active'])
+
+        single = self._book(self.member, day)
+        batch = self._batch(day, target_slack_user_ids=[self.member.slack_id])
+        for endpoint, response in (('single', single), ('batch', batch)):
+            with self.subTest(endpoint=endpoint):
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.data['code'], 'committee_booking_required')
+        self.assertFalse(CoworkingBooking.objects.filter(user=self.member, date=day).exists())
+        self.assertFalse(Ledger.objects.filter(user=self.member, source='COWORKING').exists())
+        self.assertEqual(PointsAccount.objects.get(user=self.member).balance, 50)
+        self.assertTrue(PointsAdmin.objects.get(pk=role.pk).is_active)
+        self.assertEqual(CoworkingBooking.objects.get(pk=opener.data['id']).status, 'booked')
+
+    def test_default_availability_and_booking_agree_when_utc_is_still_yesterday(self):
+        now = datetime(2026, 12, 1, 23, 59, tzinfo=datetime_timezone.utc)
+        with patch('roo.coworking_calendar.timezone.now', return_value=now):
+            with patch('roo.views.date', wraps=date) as server_date:
+                server_date.today.return_value = now.date()
+                listing = self.client.get(reverse('coworking-availability'), {'days': 1})
+            self.assertEqual(listing.status_code, 200)
+            today = listing.data[0]['date']
+            self.assertEqual(today, '2026-12-02')
+            self.assertTrue(listing.data[0]['is_bookable'])
+
+            yesterday = now.date().isoformat()
+            single = self._book(self.member, yesterday)
+            batch = self._batch(yesterday, target_slack_user_ids=[self.committee.slack_id])
+            for response in (single, batch):
+                self.assertEqual(response.status_code, 400)
+                self.assertIn('in the past', response.data['error'])
+
+            self.assertEqual(self._book(self.member, today).status_code, 201)
+            self.assertEqual(
+                self._batch(today, target_slack_user_ids=[self.committee.slack_id]).status_code,
+                201,
+            )
+
+    @override_settings(COWORKING_BOOKING_ADVANCE_DAYS=1)
+    def test_availability_and_all_roo_booking_paths_use_configured_date_limit(self):
+        now = datetime(2026, 12, 1, 23, 59, tzinfo=datetime_timezone.utc)
+        with patch('roo.coworking_calendar.timezone.now', return_value=now):
+            listing = self.client.get(reverse('coworking-availability'), {
+                'date': '2026-12-01', 'days': 4,
+            })
+            self.assertEqual(listing.status_code, 200)
+            self.assertTrue(all(row['available_slots'] > 0 for row in listing.data))
+            self.assertEqual(
+                {row['date']: row['is_bookable'] for row in listing.data},
+                {
+                    '2026-12-01': False,
+                    '2026-12-02': True,
+                    '2026-12-03': True,
+                    '2026-12-04': False,
+                },
+            )
+            outside_window = '2026-12-04'
+            single = self._book(self.member, outside_window)
+            batch = self._batch(outside_window, target_slack_user_ids=[self.member.slack_id])
+            profile = self.client.post(reverse('coworking-book'), {
+                'admin_slack_user_id': self.admin.slack_id,
+                'target_profile_id': str(uuid4()),
+                'date': outside_window,
+            }, format='json')
+
+        for response in (single, batch):
+            self.assertEqual(response.status_code, 400)
+            self.assertIn('Max date is 2026-12-03', response.data['error'])
+        self.assertEqual(profile.status_code, 400)
+        self.assertEqual(profile.data['code'], 'booking_date_out_of_range')
+        self.assertFalse(Ledger.objects.filter(source='COWORKING').exists())
+
+    def test_missing_calendar_allows_a_normal_weekday_booking(self):
+        with (
+            patch('roo.coworking_calendar._holiday_calendar', return_value={}),
+            self.assertLogs('roo.coworking_calendar', level='WARNING'),
+        ):
+            response = self._book(self.member, '2026-12-29')
+        self.assertEqual(response.status_code, 201)
+        self.assertNotIn('committee_check_in_required', response.data)
+        self.assertTrue(CoworkingBooking.objects.filter(user=self.member, date='2026-12-29').exists())
+        self.assertEqual(PointsAccount.objects.get(user=self.member).balance, 42)
+
+    def test_inactive_other_role_cancelled_and_other_day_cannot_open_today(self):
+        role = PointsAdmin.objects.create(slack_user_id=self.committee.slack_id, role='committee')
+        self.assertEqual(self._book(self.committee, '2026-12-26').status_code, 201)
+        self.assertEqual(self._book(self.member, '2026-12-25').data['code'], 'committee_booking_required')
+        for updates in ({'is_active': False}, {'is_active': True, 'role': 'admin'}):
+            PointsAdmin.objects.filter(pk=role.pk).update(**updates)
+            self.assertEqual(self._book(self.member, '2026-12-26').data['code'], 'committee_booking_required')
+        PointsAdmin.objects.filter(pk=role.pk).update(role='committee')
+        CoworkingBooking.objects.filter(user=self.committee).update(status='cancelled')
+        self.assertEqual(self._book(self.member, '2026-12-26').data['code'], 'committee_booking_required')
+
+    def test_batch_counts_committee_attendee_and_persists_reminder_on_replay(self):
+        response = self._batch('2026-12-26')
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.data['code'], 'committee_booking_required')
+        PointsAdmin.objects.create(slack_user_id=self.committee.slack_id, role='committee')
+        member, committee = self.member.slack_id, self.committee.slack_id
+        for day, target_order in (
+            ('2026-12-26', [member, committee]),
+            ('2026-12-27', [committee, member]),
+        ):
+            with self.subTest(target_order=target_order):
+                operation_id = str(uuid4())
+                for status_code in (201, 200):
+                    response = self._batch(
+                        day, operation_id=operation_id, target_slack_user_ids=target_order,
+                    )
+                    self.assertEqual(response.status_code, status_code)
+                    rows = {row['slack_user_id']: row['booking'] for row in response.data['results']}
+                    self.assertIs(rows[member]['committee_check_in_required'], True)
+                    self.assertNotIn('committee_check_in_required', rows[committee])
+        self.assertEqual(Ledger.objects.filter(source='COWORKING').count(), 4)
+
+    def test_batch_rechecks_coverage_after_pricing(self):
+        day = '2026-12-26'
+        role = PointsAdmin.objects.create(slack_user_id=self.committee.slack_id, role='committee')
+        self.assertEqual(self._book(self.committee, day).status_code, 201)
+        get_cost = CoworkingService.get_coworking_cost
+
+        def price_after_role_revoked(**kwargs):
+            PointsAdmin.objects.filter(pk=role.pk).update(is_active=False)
+            return get_cost(**kwargs)
+
+        with patch.object(CoworkingService, 'get_coworking_cost', side_effect=price_after_role_revoked):
+            response = self._batch(day, target_slack_user_ids=[self.member.slack_id])
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.data['code'], 'committee_booking_required')
+        self.assertFalse(CoworkingBooking.objects.filter(user=self.member, date=day).exists())
+        self.assertEqual(PointsAccount.objects.get(user=self.member).balance, 50)
+
+    def _mixed_batch(self, linked, unlinked, **overrides):
+        profile_key = f'profile:{unlinked.community_chat_profile_id}'
+        return self.client.post(reverse('coworking-book-many'), {
+            'admin_slack_user_id': self.admin.slack_id,
+            'target_user_keys': [profile_key, linked.slack_id],
+            'date': '2026-12-26',
+            **overrides,
+        }, format='json')
+
+    def test_mixed_batch_counts_slackless_committee_opener_and_replays_without_charging(self):
+        PointsAdmin.objects.create(slack_user_id=self.committee.slack_id, user=self.committee, role='committee')
+        self.committee.slack_id = None
+        self.committee.save(update_fields=['slack_id'])
+        operation_id = str(uuid4())
+
+        response = self._mixed_batch(self.member, self.committee, operation_id=operation_id)
+        self.assertEqual(response.status_code, 201, response.data)
+        rows = response.data['results']
+        opener = next(row for row in rows if 'profile_id' in row)
+        member = next(row for row in rows if 'slack_user_id' in row)
+        self.assertEqual(opener['profile_id'], str(self.committee.community_chat_profile_id))
+        self.assertEqual(member['slack_user_id'], self.member.slack_id)
+        self.assertIs(member['booking']['committee_check_in_required'], True)
+        self.assertNotIn('committee_check_in_required', opener['booking'])
+
+        CoworkingBooking.objects.filter(pk=opener['booking']['id']).update(status='cancelled')
+        replay = self._mixed_batch(
+            self.member, self.committee, operation_id=operation_id,
+            target_user_keys=[self.member.slack_id, f"profile:{opener['profile_id']}"],
+        )
+        self.assertEqual(replay.status_code, 200, replay.data)
+        self.assertIs(replay.data['operation_replayed'], True)
+        replay_opener = next(row for row in replay.data['results'] if 'profile_id' in row)
+        self.assertEqual(replay_opener['profile_id'], opener['profile_id'])
+        self.assertEqual(replay_opener['booking']['id'], opener['booking']['id'])
+        self.assertEqual(replay_opener['booking']['operation_booking_current_status'], 'cancelled')
+        self.assertEqual(CoworkingBooking.objects.count(), 2)
+        self.assertEqual(Ledger.objects.filter(source='COWORKING').count(), 2)
+        for attendee in (self.member, self.committee):
+            self.assertEqual(PointsAccount.objects.get(user=attendee).balance, 42)
+
+    def test_mixed_batch_rolls_back_linked_opener_booking_and_debit_if_profile_write_fails(self):
+        PointsAdmin.objects.create(slack_user_id=self.committee.slack_id, role='committee')
+        self.member.slack_id = None
+        self.member.save(update_fields=['slack_id'])
+        spend = PointsService.spend
+
+        def fail_after_opener_writes(**kwargs):
+            if kwargs['user'] == self.member:
+                self.assertTrue(CoworkingBooking.objects.filter(user=self.committee).exists())
+                self.assertTrue(Ledger.objects.filter(source='COWORKING', user=self.committee).exists())
+                raise ValueError('Simulated failure after the opener write')
+            return spend(**kwargs)
+
+        with patch.object(PointsService, 'spend', side_effect=fail_after_opener_writes):
+            response = self._mixed_batch(self.committee, self.member, operation_id=str(uuid4()))
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertEqual(response.data['error'], 'Simulated failure after the opener write')
+        self.assertFalse(CoworkingBooking.objects.exists())
+        self.assertFalse(Ledger.objects.filter(source='COWORKING').exists())
+        for attendee in (self.member, self.committee):
+            self.assertEqual(PointsAccount.objects.get(user=attendee).balance, 50)
+
+    def test_linked_opener_and_unlinked_member_book_and_pay_together(self):
+        PointsAdmin.objects.create(slack_user_id=self.committee.slack_id, role='committee')
+        self.member.slack_id = None
+        self.member.save(update_fields=['slack_id'])
+        operation_id = str(uuid4())
+
+        response = self._mixed_batch(self.committee, self.member, operation_id=operation_id)
+
+        self.assertEqual(response.status_code, 201, response.data)
+        profile_row = next(row for row in response.data['results'] if 'profile_id' in row)
+        self.assertIs(profile_row['booking']['committee_check_in_required'], True)
+        self.assertEqual(response.data['created_count'], 2)
+        receipt = CoworkingBookingOperation.objects.get(pk=operation_id)
+        self.assertEqual(set(receipt.subjects.all()), {self.admin, self.committee, self.member})
+        self.assertFalse(any('profile_id' in row for row in receipt.response_payload['results']))
+        for attendee in (self.member, self.committee):
+            self.assertTrue(CoworkingBooking.objects.filter(user=attendee, status='booked').exists())
+            self.assertEqual(Ledger.objects.filter(source='COWORKING', user=attendee).count(), 1)
+            self.assertEqual(PointsAccount.objects.get(user=attendee).balance, 42)
+
+        changed = self._mixed_batch(
+            self.committee, self.member, operation_id=operation_id,
+            target_user_keys=[self.committee.slack_id, f'profile:{uuid4()}'],
+        )
+        self.assertEqual(changed.status_code, 409, changed.data)
+        self.assertEqual(Ledger.objects.filter(source='COWORKING').count(), 2)
+
+    def test_requesting_committee_admin_pays_once_when_attending_mixed_batch(self):
+        PointsAdmin.objects.create(slack_user_id=self.committee.slack_id, role='committee')
+        self.member.slack_id = None
+        self.member.save(update_fields=['slack_id'])
+        operation_id = str(uuid4())
+
+        request_options = {'admin_slack_user_id': self.committee.slack_id, 'operation_id': operation_id}
+        response = self._mixed_batch(self.committee, self.member, **request_options)
+        replay = self._mixed_batch(self.committee, self.member, **request_options)
+
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(replay.status_code, 200, replay.data)
+        self.assertIs(replay.data['operation_replayed'], True)
+        for attendee in (self.committee, self.member):
+            self.assertEqual(PointsAccount.objects.get(user=attendee).balance, 42)
+            self.assertEqual(Ledger.objects.filter(source='COWORKING', user=attendee).count(), 1)
+
+    def test_mixed_batch_errors_use_submitted_profile_even_if_it_has_a_slack_id(self):
+        PointsAdmin.objects.create(slack_user_id=self.committee.slack_id, role='committee')
+        profile_id = str(self.member.community_chat_profile_id)
+        for method, result, message in (
+            ('check_availability', (1, 1), 'Not enough availability'),
+            ('get_coworking_cost', 51, 'insufficient Roo Points'),
+        ):
+            with self.subTest(method=method):
+                with patch.object(CoworkingService, method, return_value=result):
+                    response = self._mixed_batch(self.committee, self.member)
+
+                self.assertEqual(response.status_code, 400, response.data)
+                self.assertIn(message, response.data['error'])
+                errors = response.data['errors']
+                self.assertEqual([row['profile_id'] for row in errors if 'profile_id' in row], [profile_id])
+                self.assertEqual(
+                    [row['slack_user_id'] for row in errors if 'slack_user_id' in row],
+                    [self.committee.slack_id],
+                )
+                self.assertNotIn(self.member.slack_id, response.content.decode())
+                self.assertTrue(all('user_id' not in row for row in errors))
+                self.assertFalse(CoworkingBooking.objects.exists())
+                self.assertFalse(Ledger.objects.filter(source='COWORKING').exists())
+                for attendee in (self.committee, self.member):
+                    self.assertEqual(PointsAccount.objects.get(user=attendee).balance, 50)
+
+    def test_mixed_batch_refuses_unknown_or_duplicate_account_without_writes(self):
+        PointsAdmin.objects.create(slack_user_id=self.committee.slack_id, role='committee')
+        for profile_id in (uuid4(), self.committee.community_chat_profile_id):
+            with self.subTest(profile_id=profile_id):
+                response = self._mixed_batch(self.committee, self.member,
+                                             target_user_keys=[self.committee.slack_id, f'profile:{profile_id}'])
+                self.assertEqual(response.status_code, 400, response.data)
+                self.assertFalse(CoworkingBooking.objects.exists())
+                self.assertFalse(Ledger.objects.filter(source='COWORKING').exists())
+
+    def test_member_failure_rolls_back_committee_booking_and_debit(self):
+        PointsAdmin.objects.create(slack_user_id=self.committee.slack_id, role='committee')
+        spend = PointsService.spend
+
+        def spend_then_fail_for_member(**kwargs):
+            if kwargs['user'] == self.member:
+                self.assertTrue(CoworkingBooking.objects.filter(user=self.committee).exists())
+                raise ValueError('Simulated failure after the committee write')
+            return spend(**kwargs)
+
+        with patch.object(PointsService, 'spend', side_effect=spend_then_fail_for_member):
+            response = self._batch('2026-12-26')
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(CoworkingBooking.objects.exists())
+        self.assertFalse(Ledger.objects.filter(source='COWORKING').exists())
+        self.assertEqual(PointsAccount.objects.get(user=self.committee).balance, 50)
+        self.assertEqual(PointsAccount.objects.get(user=self.member).balance, 50)
+
+
 class CoworkingViewSetTests(APITestCase):
     def setUp(self):
+        self.enterContext(patch('roo.services.requires_committee_booking', return_value=False))
         self.url = reverse('coworking-book')
         self.batch_url = reverse('coworking-book-many')
         self.admin_slack_id = 'UCOADMIN'
@@ -2785,13 +3175,26 @@ class CoworkingViewSetTests(APITestCase):
             'discounted-batch.book.example',
         )
 
-        response = self._post_batch(
-            [discounted_target.slack_id, standard_target.slack_id],
-            booking_date,
-        )
+        with (
+            patch.object(
+                CoworkingService, 'get_coworking_cost', wraps=CoworkingService.get_coworking_cost,
+            ) as get_cost,
+            patch.object(
+                CoworkingService, 'check_availability', wraps=CoworkingService.check_availability,
+            ) as check_availability,
+        ):
+            response = self._post_batch(
+                [discounted_target.slack_id, standard_target.slack_id],
+                booking_date,
+            )
 
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.assertEqual(response.data['created_count'], 2)
+        check_availability.assert_called_once_with(booking_date)
+        self.assertCountEqual(
+            [call.kwargs['user'].pk for call in get_cost.call_args_list],
+            [discounted_target.pk, standard_target.pk],
+        )
         by_slack_id = {row['slack_user_id']: row for row in response.data['results']}
         self.assertEqual(by_slack_id[discounted_target.slack_id]['points_cost'], 4)
         self.assertTrue(
@@ -2803,6 +3206,26 @@ class CoworkingViewSetTests(APITestCase):
         )
         self.assertEqual(PointsAccount.objects.get(user=discounted_target).balance, 0)
         self.assertEqual(PointsAccount.objects.get(user=standard_target).balance, 0)
+
+    @patch('core.permissions.HasStrictRooApiKey.has_permission', return_value=True)
+    def test_batch_booking_records_the_purchased_portion_of_its_debit(self, mock_permission):
+        target = self._create_member_with_points('UCOBATCHSPLIT', balance=5)
+        PointsService.credit_purchased_topup(
+            user=target, delta=3, description='Batch booking test top-up',
+            idempotency_key='coworking-batch-split',
+        )
+        booking_date = date.today() + timedelta(days=1)
+
+        response = self._post_batch([target.slack_id], booking_date)
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        booking = CoworkingBooking.objects.select_related('ledger_entry').get(
+            user=target, date=booking_date,
+        )
+        self.assertEqual(booking.ledger_entry.delta_microroo, -8_000_000)
+        self.assertEqual(booking.ledger_entry.purchased_delta_microroo, -3_000_000)
+        self.assertEqual(booking.purchased_points_cost_microroo, 3_000_000)
+        self.assertEqual(PointsAccount.objects.get(user=target).balance, 0)
 
     @patch('core.permissions.HasStrictRooApiKey.has_permission', return_value=True)
     def test_batch_existing_office_manager_booking_is_not_reported_as_discounted(
@@ -3086,19 +3509,22 @@ class CoworkingViewSetTests(APITestCase):
     @patch('core.permissions.HasStrictRooApiKey.has_permission', return_value=True)
     def test_batch_book_rejects_invalid_date_range(self, mock_permission):
         target = self._create_member_with_points('UCODATE', balance=10)
+        now = datetime(2026, 12, 1, 13, 5, tzinfo=datetime_timezone.utc)
 
-        past_response = self._post_batch(
-            [target.slack_id],
-            booking_date=date.today() - timedelta(days=1),
-        )
-        too_far_response = self._post_batch(
-            [target.slack_id],
-            booking_date=date.today() + timedelta(days=8),
-        )
+        # Melbourne is already on 2 December, so the last bookable day is 9 December.
+        with patch('roo.coworking_calendar.timezone.now', return_value=now):
+            past_response = self._post_batch([target.slack_id], date(2026, 12, 1))
+            too_far_response = self._post_batch([target.slack_id], date(2026, 12, 10))
 
-        self.assertEqual(past_response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertEqual(too_far_response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertFalse(CoworkingBooking.objects.filter(user=target).exists())
+            self.assertEqual(past_response.status_code, status.HTTP_400_BAD_REQUEST)
+            self.assertIn('in the past', past_response.data['error'])
+            self.assertEqual(too_far_response.status_code, status.HTTP_400_BAD_REQUEST)
+            self.assertIn('Max date is 2026-12-09', too_far_response.data['error'])
+            self.assertFalse(CoworkingBooking.objects.filter(user=target).exists())
+            self.assertEqual(PointsAccount.objects.get(user=target).balance, 10)
+
+            last_day_response = self._post_batch([target.slack_id], date(2026, 12, 9))
+        self.assertEqual(last_day_response.status_code, status.HTTP_201_CREATED)
 
     def _create_slackless_member(self, balance=10):
         user = User.objects.create_user(email='no-slack@example.com')
@@ -3129,6 +3555,10 @@ class CoworkingViewSetTests(APITestCase):
     def test_admin_books_member_without_slack_by_profile(self, mock_permission):
         member = self._create_slackless_member()
         operation_id = str(uuid4())
+        PointsService.award(
+            user=self.admin_user, delta=30, source='MANUAL', description='Admin balance setup',
+            created_by_slack_id=self.admin_slack_id, idempotency_key='coworking_profile_admin_setup',
+        )
 
         response = self._post_profile(member, operation_id=operation_id)
         replay = self._post_profile(member, operation_id=operation_id)
@@ -3143,6 +3573,8 @@ class CoworkingViewSetTests(APITestCase):
         self.assertNotIn('points_balance', replay.data)
         self.assertEqual(CoworkingBooking.objects.filter(user=member).count(), 1)
         self.assertEqual(PointsService.get_balance(member)['balance'], 2)
+        self.assertEqual(PointsService.get_balance(self.admin_user)['balance'], 30)
+        self.assertFalse(Ledger.objects.filter(source='COWORKING', user=self.admin_user).exists())
 
     @patch('core.permissions.HasAPIKey.has_permission', return_value=True)
     def test_profile_booking_requires_full_points_admin(self, mock_permission):

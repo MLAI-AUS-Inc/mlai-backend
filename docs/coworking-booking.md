@@ -26,6 +26,71 @@ The backend owns coworking capacity, pricing, points charging, and booking
 idempotency. Roo calls `POST /api/v1/points/coworking/book/` with the Slack
 member ID and requested date.
 
+## Melbourne weekend and public holiday coverage
+
+On Saturdays, Sundays, and full-day Melbourne public holidays, a member with
+an active MLAI account and an active committee role can book first. Other
+attendees can book once a member who meets both conditions has an active
+booking for that date. An admin batch can open the day by booking a committee
+attendee in the same atomic transaction. The rule runs before charging points
+and applies to the Slack APIs and MLAI Chat.
+
+When no date is supplied, `GET /api/v1/points/coworking/availability/` starts
+on the current Australia/Melbourne date. The listing and all Roo booking
+endpoints use the same inclusive window, from today through seven days ahead
+or the configured backend limit if it is shorter. Outside that window, the
+listing still returns capacity and sets `is_bookable` to false. A bookable
+date still requires available capacity, any applicable committee coverage,
+and enough points when the booking is made.
+
+The Slack booking endpoints return HTTP 400 with `code: committee_booking_required`
+and `error` when coverage is missing. On successful bookings that rely on
+committee coverage, `committee_check_in_required: true` appears on the single
+booking response or in the attendee's nested `booking` object in the admin
+batch. The existing operation receipt preserves the flag for retries.
+
+If the requested year is missing or the calendar file fails to load, the
+backend logs the problem. Weekends and fixed-date holidays (1 January,
+26 January, 25 April, 25 December, and 26 December) still require committee
+coverage. Other weekdays follow the usual booking rules. A weekday substitute
+or variable holiday can be missed while the fallback is active. The Django
+deployment check reports missing years and fails for an invalid or unreadable file.
+
+The [calendar refresh workflow](../.github/workflows/refresh-melbourne-holidays.yml)
+runs every 1 December at 9:17 am Melbourne time. It proposes changes to
+[`roo/melbourne_public_holidays.json`](../roo/melbourne_public_holidays.json)
+in one PR after validating the Victorian Government iCal feed. Repeated runs
+with identical dates leave the PR and branch as they are. To preview a refresh,
+select **Refresh Melbourne coworking holidays** in GitHub Actions and run it
+from the default branch with **publish** unchecked. Check **publish** to propose
+an update. The repository must allow GitHub Actions to create pull requests.
+
+Review the run summary for missing data, conflicts, and provisional AFL dates.
+Run the workflow again once a date is confirmed in the feed, or submit a
+calendar PR with the official source if the feed still differs. Keep the 2027
+AFL Grand Final holiday on Friday 1 October as published by the City of Melbourne.
+[Business Victoria 2026](https://business.vic.gov.au/business-information/public-holidays/victorian-public-holidays-2026) · [Business Victoria 2027](https://business.vic.gov.au/business-information/public-holidays/victorian-public-holidays-2027) · [City of Melbourne](https://whatson.melbourne.vic.gov.au/article/whats-open-on-the-grand-final-public-holiday-long-weekend)
+
+## Roo group check-ins
+
+`POST /api/v1/points/coworking/book-many/` accepts `target_user_keys` for
+groups that include verified MLAI Chat profiles. A key is either a Slack user
+ID or `profile:<MLAI profile UUID>`. Send this field on its own in place of
+`target_slack_user_ids`, which remains available to existing Slack-only clients.
+The endpoint requires Roo's service credential and a full Points Admin for a
+new group booking.
+
+The backend resolves every key to an active MLAI account before booking the
+group. Unknown accounts and two different keys for the same account reject the
+whole request. A committee attendee can open the day using either kind of key.
+Bookings, points debits, and the operation receipt commit together. Reuse the
+same `operation_id` and target list when retrying. Result rows and per-attendee
+errors use `slack_user_id` or `profile_id` according to the submitted key.
+
+Release the backend before Roo. This group API serves Roo commands, including
+commands in bridged MLAI Chat. The browser's **Book today** button continues to
+book the signed-in member individually.
+
 ## Slack account resolution
 
 The booking endpoint resolves identity in this order:
