@@ -15,8 +15,10 @@ other file as a typed file card.
 
 from __future__ import annotations
 
+import hashlib
 import math
 import re
+import time
 from dataclasses import dataclass
 
 import requests
@@ -62,6 +64,13 @@ STREAM_CHUNK_BYTES = 4 * 1024 * 1024
 STREAM_TOKEN_MAX_AGE_SECONDS = 6 * 60 * 60
 STREAM_TOKEN_SALT = "community-chat.slack-file-stream.v1"
 STREAM_REQUESTS_PER_MINUTE = 240
+# A fresh Slack share proof is reused for this long by the same member for the
+# same file, after a database-only re-check of the grant and requester.
+ACCESS_PROOF_SECONDS = 5 * 60
+ACCESS_PROOF_KEY = "community-chat-slack-file-proof-v1"
+# A person is waiting on these requests: wait this long for a shared Slack
+# budget slot inside the request before answering 503.
+FOREGROUND_WAIT_SECONDS = 2
 PREVIEW_TEXT_MAX_CHARS = 4000
 PREVIEW_TEXT_MAX_LINES = 60
 _RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
@@ -295,16 +304,80 @@ def allow_stream_request(session_id) -> bool:
         return True
 
 
-def authorize_slack_file(file_id: str, *, user) -> dict:
-    """Confirm current access to a streamable Slack file and return its metadata."""
+def _proof_key(user, file_id: str) -> str:
+    material = f"{getattr(user, 'pk', '')}:{file_id}"
+    return f"{ACCESS_PROOF_KEY}:{hashlib.sha256(material.encode()).hexdigest()}"
+
+
+def _remember_proof(user, file_id: str, authorized) -> None:
+    """Cache what a fresh proof established. Never the token."""
+    if authorized.grant_id is None or authorized.connection_id is None:
+        return
+    source, media = slack_stream_source(authorized.data)
+    if not source:
+        return
+    cache.set(_proof_key(user, file_id), {
+        "grant_id": authorized.grant_id,
+        "connection_id": authorized.connection_id,
+        "source": source,
+        "media": media,
+        "fallback_type": _mimetype(authorized.data),
+        "metadata": slack_file_metadata(authorized.data),
+    }, timeout=ACCESS_PROOF_SECONDS)
+
+
+def _forget_proof(user, file_id: str) -> None:
+    cache.delete(_proof_key(user, file_id))
+
+
+def _proven(user, file_id: str):
+    """``(proof, token)`` for a recent proof still current here, else ``None``."""
+    from integrations.services.slack_file_authority import proven_reader_token
+
+    proof = cache.get(_proof_key(user, file_id))
+    if not isinstance(proof, dict) or not proof.get("source"):
+        return None
+    token = proven_reader_token(proof.get("grant_id"), proof.get("connection_id"), user=user)
+    if not token:
+        _forget_proof(user, file_id)
+        return None
+    return proof, token
+
+
+def _with_foreground_wait(read):
+    """Retry once after a short shared-budget wait instead of failing the person."""
+    try:
+        return read()
+    except SlackFilePreviewDeferred as exc:
+        if exc.retry_after > FOREGROUND_WAIT_SECONDS:
+            raise
+        time.sleep(exc.retry_after)
+        return read()
+
+
+def _normalized_file_id(file_id) -> str:
     normalized = str(file_id or "").strip().upper()
     if not SLACK_FILE_ID_RE.fullmatch(normalized):
         raise SlackFilePreviewError("A valid Slack file is required.")
-    with _authorized_file(normalized, user=user) as authorized:
-        source, _media = slack_stream_source(authorized.data)
-        if not source:
-            raise SlackFilePreviewError("This Slack file can only be opened in Slack.")
-        return slack_file_metadata(authorized.data)
+    return normalized
+
+
+def authorize_slack_file(file_id: str, *, user) -> dict:
+    """Confirm current access to a streamable Slack file and return its metadata."""
+    normalized = _normalized_file_id(file_id)
+    proven = _proven(user, normalized)
+    if proven is not None:
+        return dict(proven[0]["metadata"])
+
+    def prove():
+        with _authorized_file(normalized, user=user) as authorized:
+            source, _media = slack_stream_source(authorized.data)
+            if not source:
+                raise SlackFilePreviewError("This Slack file can only be opened in Slack.")
+            _remember_proof(user, normalized, authorized)
+            return slack_file_metadata(authorized.data)
+
+    return _with_foreground_wait(prove)
 
 
 def parse_range(header: str) -> tuple[int | None, int | None]:
@@ -319,27 +392,49 @@ def parse_range(header: str) -> tuple[int | None, int | None]:
     return start, end
 
 
-def fetch_slack_file_range(file_id: str, *, user, range_header: str = "") -> SlackFileChunk:
-    """Read at most one bounded byte range of a Slack file for its member."""
-    normalized = str(file_id or "").strip().upper()
-    if not SLACK_FILE_ID_RE.fullmatch(normalized):
-        raise SlackFilePreviewError("A valid Slack file is required.")
+def _upstream_range(range_header):
     start, end = parse_range(range_header)
     if start is None:
-        upstream_range = f"bytes=-{min(end, STREAM_CHUNK_BYTES)}"
-    else:
-        last = start + STREAM_CHUNK_BYTES - 1
-        end = last if end is None else min(end, last)
-        upstream_range = f"bytes={start}-{end}"
-    with _authorized_file(normalized, user=user) as authorized:
-        file_data = authorized.data
-        source, media = slack_stream_source(file_data)
-        if not source:
-            raise SlackFilePreviewError("This Slack file can only be opened in Slack.")
-        if not authorized.access_token:
-            raise SlackFilePreviewError("Slack file access is not configured.")
-        return _read_range(source, authorized.access_token, upstream_range, start, end,
-                           media=media, fallback_type=_mimetype(file_data))
+        return f"bytes=-{min(end, STREAM_CHUNK_BYTES)}", start, end
+    last = start + STREAM_CHUNK_BYTES - 1
+    end = last if end is None else min(end, last)
+    return f"bytes={start}-{end}", start, end
+
+
+def fetch_slack_file_range(file_id: str, *, user, range_header: str = "") -> SlackFileChunk:
+    """Read at most one bounded byte range of a Slack file for its member.
+
+    Within ``ACCESS_PROOF_SECONDS`` of a fresh share proof, a range only
+    re-checks the grant and requester in the database before reading bytes.
+    Any refusal from Slack drops the proof and proves the share again.
+    """
+    normalized = _normalized_file_id(file_id)
+    upstream_range, start, end = _upstream_range(range_header)
+    proven = _proven(user, normalized)
+    if proven is not None:
+        proof, token = proven
+        try:
+            return _read_range(proof["source"], token, upstream_range, start, end,
+                               media=proof["media"], fallback_type=proof["fallback_type"])
+        except SlackFilePreviewDeferred:
+            raise
+        except SlackFilePreviewError:
+            _forget_proof(user, normalized)
+
+    def prove_and_read():
+        with _authorized_file(normalized, user=user) as authorized:
+            file_data = authorized.data
+            source, media = slack_stream_source(file_data)
+            if not source:
+                raise SlackFilePreviewError("This Slack file can only be opened in Slack.")
+            if not authorized.access_token:
+                raise SlackFilePreviewError("Slack file access is not configured.")
+            chunk = _read_range(source, authorized.access_token, upstream_range, start, end,
+                                media=media, fallback_type=_mimetype(file_data))
+            _remember_proof(user, normalized, authorized)
+            return chunk
+
+    return _with_foreground_wait(prove_and_read)
 
 
 def _served_type(upstream_type, *, media, fallback_type):
