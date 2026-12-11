@@ -147,8 +147,8 @@ def switched_on(app_id=DEFAULT_PROVIDER):
 
 
 def enabled_for_owner(app_id, owner_id):
-    """Each new bridge must name its own pilot members; the Dot keeps its existing allowlist."""
-    if (app_id == DEFAULT_PROVIDER and getattr(settings, "AGENT_RUNTIME_BRIDGE_SIGNIN_ALL_USERS", False)
+    """Apply the independent provider pilot lists or the explicit Dot member rollout."""
+    if (app_id == DEFAULT_PROVIDER and getattr(settings, "AGENT_RUNTIME_BRIDGE_SIGNIN_ALL_USERS_ENABLED", False)
             and str(owner_id).isascii() and str(owner_id).isdecimal() and int(owner_id) > 0):
         return switched_on(app_id)
     if app_id in SELECTABLE_PROVIDERS:
@@ -158,7 +158,7 @@ def enabled_for_owner(app_id, owner_id):
 
 
 def enabled_for(installation):
-    """Off unless the operator switched it on and listed this owner."""
+    """Return whether this installation owner is admitted to the hosted provider."""
     owner_id = getattr(installation, "owner_id", None)
     return owner_id is not None and enabled_for_owner(installation.app_id, owner_id)
 
@@ -194,10 +194,16 @@ def _taken(app_id):
 
 def _refusal(result, app_id=DEFAULT_PROVIDER):
     message = result.get("error")
-    if not isinstance(message, str) or not message.strip():
-        return f"{PROVIDERS[app_id].name} did not accept this sign-in. Please try again."
-    if "already connected to another" in message:
-        # The bridge words this for Beeper. One provider account serves one MLAI member.
+    if app_id == DEFAULT_PROVIDER:
+        # Only known response shapes select product copy. Never relay upstream text.
+        if result.get("errcode") == "FI.MAU.CHATGPT_DOTS.NO_DOT":
+            return "Create a Dot in ChatGPT, send it a message, then connect it here."
+        if result.get("errcode") == "M_BAD_STATE":
+            if message == "Send a message to your Dot in ChatGPT first, then connect again.":
+                return "Send your Dot a message in ChatGPT, then connect it here."
+            if message == "No Dot is selected in ChatGPT. Pick your Dot at chatgpt.com/dots, then connect again.":
+                return "Select your primary Dot in ChatGPT, send it a message, then connect it here."
+    if isinstance(message, str) and "already connected to another" in message:
         return _taken(app_id)
     # Upstream errors may include the submitted URL, code, cookie or token.
     return f"{PROVIDERS[app_id].name} did not accept this sign-in. Please try again."

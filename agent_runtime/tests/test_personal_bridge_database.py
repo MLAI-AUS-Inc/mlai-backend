@@ -1,6 +1,8 @@
 """Private agent enrollment and chat through the real owner API with synthetic upstream transports."""
 import hashlib
 import json
+from datetime import timedelta
+from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -8,6 +10,7 @@ from coincurve import PrivateKey
 from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
 from django.utils import timezone
+from rest_framework.exceptions import PermissionDenied
 
 from agent_runtime import native_crypto, native_installations, native_sources
 from agent_runtime.models import AgentEnrollment, AgentInstallation
@@ -25,6 +28,31 @@ class PersonalBridgeDatabaseTests(TestCase):
             user=self.owner, public_key=native_crypto.public_key(self.owner_key), status="verified", verified_at=timezone.now())
         self.membership = True
 
+    @override_settings(AGENT_RUNTIME_ENABLED=False)
+    def test_native_owner_chat_session_cannot_claim_a_sibling_device(self):
+        from django.urls import resolve
+        from rest_framework.test import APIRequestFactory
+        from community_chat.account_cookies import ACCESS_COOKIE
+        from community_chat.account_sessions import issue_account_session
+
+        sibling_key = native_crypto.public_key(PrivateKey())
+        CommunityChatDevice.objects.create(user=self.owner, public_key=sibling_key, status="verified", verified_at=timezone.now())
+        credential = issue_account_session(self.owner, SimpleNamespace(public_key=self.device.public_key,
+            client_id="mlai-chat-desktop", installation_id=uuid4(), origin="https://chat.example", platform="desktop", device_name="First"))
+        path = "/api/v1/agent-runtime/installations/"
+        view = resolve(path).func
+        factory = APIRequestFactory()
+        for mode in ("bearer", "cookie"):
+            for key, expected in ((self.device.public_key, 200), (sibling_key, 401), (None, 200)):
+                with self.subTest(auth=mode, device=key):
+                    headers = {"HTTP_X_MLAI_PUBLIC_KEY": key} if key is not None else {}
+                    if mode == "bearer":
+                        headers["HTTP_AUTHORIZATION"] = "Bearer " + credential.access_token
+                    request = factory.get(path, {"community": COMMUNITY}, **headers)
+                    if mode == "cookie":
+                        request.COOKIES[ACCESS_COOKIE] = credential.access_token
+                    self.assertEqual(view(request).status_code, expected)
+
     def private_owner_api(self, member, key):
         from django.urls import resolve
         from rest_framework.test import APIRequestFactory, force_authenticate
@@ -41,7 +69,7 @@ class PersonalBridgeDatabaseTests(TestCase):
 
         return call
 
-    def private_relay_fixture(self, keys, *, allow_mentions=False):
+    def private_relay_fixture(self, keys, *, allow_mentions=False, allow_dm=True):
         channels = {}
 
         def relay(_config, path, payload, **options):
@@ -54,6 +82,8 @@ class PersonalBridgeDatabaseTests(TestCase):
             if directive["operation"] == "mentions" and allow_mentions:
                 return {"cursor": {"epoch": str(uuid4()), "sequence": 0}}
             self.assertEqual((directive["operation"], directive["participants"]), ("open_dm", []))
+            if not allow_dm:
+                raise PermissionDenied("Private channel access denied by relay.")
             return {"channel_id": channels.setdefault(directive["installation_id"], str(uuid4()))}
 
         self.enterContext(patch.object(native_sources, "_request", side_effect=relay))
@@ -142,6 +172,43 @@ class PersonalBridgeDatabaseTests(TestCase):
                     self.assertEqual(native_installations.limits(self.owner, COMMUNITY)["personal_used"], 0)
                     self.assertEqual(fixture.logged_in, [])
 
+    def test_scheduler_finishes_logout_after_private_room_refusal(self):
+        from agent_runtime import bridge_selection, bridge_signin
+        from agent_runtime.tests.test_bridge_signin import PILOT_BRIDGES, SETTINGS, PersonalBridge
+
+        app_id = "meta-muse"
+        adapter = {**PILOT_BRIDGES[app_id], "users": [str(self.owner.pk)]}
+        self.enterContext(override_settings(**SETTINGS, AGENT_RUNTIME_BRIDGES={app_id: adapter},
+            AGENT_RUNTIME_BRIDGE_SIGNIN_PROVIDERS=(app_id,)))
+        bridge_signin.cache.clear()
+        call = self.private_owner_api(self.owner, self.device.public_key)
+        self.private_relay_fixture({self.device.public_key}, allow_dm=False)
+        auth = {"app_id": app_id, "community_id": COMMUNITY, "name": "Muse", "consent_version": "meta-muse-private-dm-v1",
+                "owner_public_key": self.device.public_key, "idempotency_key": uuid4().hex}
+        installation = self.prove_private_installation(call, self.owner_key, auth)
+        root = f"installations/{installation.pk}/link/"
+        fixture = PersonalBridge(app_id, owner_id=self.owner.pk)
+        logout_available = False
+
+        def upstream(method, url, **kwargs):
+            if "/v3/logout/" in url and not logout_available:
+                return 503, {}
+            return fixture(method, url, **kwargs)
+
+        with patch.object(bridge_signin, "_call", side_effect=upstream):
+            step = call("post", root, {"authorize_bridge": True}, status=201)["step"]
+            call("post", root + "step/", {"step_id": step["step_id"], "fields": {"code": "184217"}}, status=403)
+            self.assertEqual(fixture.logged_in, [fixture.login])
+            self.assertFalse(call("get", root)["linked"])
+            claims = bridge_selection._claims().filter(grant__installation=installation)
+            self.assertEqual(claims.count(), 1)
+            logout_available = True
+            when = timezone.now() + timedelta(seconds=bridge_signin.TTL + 1)
+            with patch.object(timezone, "now", return_value=when):
+                self.assertEqual(bridge_signin.check_connections(), 1)
+            self.assertEqual(claims.count(), 0)
+            self.assertEqual(fixture.logged_in, [])
+
     def test_two_members_connect_their_own_hosted_dot_without_an_openai_plugin(self):
         from agent_runtime import bridge_signin, dot_matrix
         from agent_runtime.tests.test_bridge_signin import ACCESS, SESSION, SETTINGS, PersonalBridge
@@ -151,7 +218,7 @@ class PersonalBridgeDatabaseTests(TestCase):
         other_device = CommunityChatDevice.objects.create(user=other, public_key=native_crypto.public_key(other_key),
             status="verified", verified_at=timezone.now())
         config = {**SETTINGS, "AGENT_RUNTIME_BRIDGE_SIGNIN_USERS": (),
-                  "AGENT_RUNTIME_BRIDGE_SIGNIN_ALL_USERS": True, "AGENT_RUNTIME_BRIDGE_SIGNIN_PROVIDERS": ("openai-dot",),
+                  "AGENT_RUNTIME_BRIDGE_SIGNIN_ALL_USERS_ENABLED": True, "AGENT_RUNTIME_BRIDGE_SIGNIN_PROVIDERS": ("openai-dot",),
                   "AGENT_RUNTIME_PERSONAL_CONTEXT_ENABLED": True, "AGENT_RUNTIME_DOT_MEMBERS_ENABLED": False,
                   "AGENT_RUNTIME_OAUTH_CLIENTS": {}, "AGENT_RUNTIME_DOT_SETUP_URL": "", "AGENT_RUNTIME_MCP_EVENTS_ENABLED": False}
         self.enterContext(override_settings(**config))
@@ -161,7 +228,7 @@ class PersonalBridgeDatabaseTests(TestCase):
         chats = []
         for member, key in ((self.owner, self.owner_key), (other, other_key)):
             call = self.private_owner_api(member, native_crypto.public_key(key))
-            with override_settings(AGENT_RUNTIME_BRIDGE_SIGNIN_ALL_USERS=False):
+            with override_settings(AGENT_RUNTIME_BRIDGE_SIGNIN_ALL_USERS_ENABLED=False):
                 disabled = call("get", "apps/", {"relay_url": "https://chat.example"})["apps"][0]
                 self.assertEqual(disabled["status"], "setup_required")
             available = call("get", "apps/", {"relay_url": "https://chat.example"})["apps"][0]
@@ -169,7 +236,7 @@ class PersonalBridgeDatabaseTests(TestCase):
             auth = {"app_id": "openai-dot", "community_id": COMMUNITY, "name": "Personal Dot",
                     "owner_public_key": native_crypto.public_key(key), "consent_version": available["registration_consent_version"],
                     "idempotency_key": uuid4().hex}
-            with override_settings(AGENT_RUNTIME_BRIDGE_SIGNIN_ALL_USERS=False):
+            with override_settings(AGENT_RUNTIME_BRIDGE_SIGNIN_ALL_USERS_ENABLED=False):
                 call("post", "enrollments/", auth, status=403)
             installation = self.prove_private_installation(call, key, auth)
             fixture = PersonalBridge("openai-dot", owner_id=member.pk, account=f"account{member.pk}", external_owner=f"person{member.pk}")

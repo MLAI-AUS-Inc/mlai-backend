@@ -116,7 +116,7 @@
       "expiry": "2027-02-28"
     },
     {
-      "name": "AGENT_RUNTIME_BRIDGE_SIGNIN_ALL_USERS",
+      "name": "AGENT_RUNTIME_BRIDGE_SIGNIN_ALL_USERS_ENABLED",
       "default": "false",
       "owner": "platform",
       "expiry": "2027-03-31"

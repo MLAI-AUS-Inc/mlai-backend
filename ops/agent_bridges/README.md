@@ -105,10 +105,10 @@ Whoever can read `/srv/agent-bridges/chatgpt-dots` can act as each connected mem
    | `AGENT_RUNTIME_BRIDGES` | Only for a bridge added beside the first. JSON keyed by app id: `{"<app id>": {"provision_url", "provision_secret", "ghost_prefix"}}`. Each bridge has its own address and secret. Grok and Muse also require a provider-specific `users` array of string MLAI owner IDs, and `sign_in_origins` lists exact HTTPS origins for link-based login |
    | `AGENT_RUNTIME_BRIDGE_SIGNIN_PROVIDERS` | Comma-separated app ids whose sign-in is on. Defaults to `openai-dot`; a further provider stays off until it is named here and has a record in `agent_runtime/bridge_signin.py` |
    | `AGENT_RUNTIME_BRIDGE_SIGNIN_USERS` | Comma-separated Dot pilot owner IDs when member rollout is off. Empty means nobody |
-   | `AGENT_RUNTIME_BRIDGE_SIGNIN_ALL_USERS` | Default false. Explicitly opens ChatGPT Dot sign-in to eligible signed-in community members. Requires a verified device and an active, owner-proven installation. Grok and Muse keep their own provider-specific pilot allowlists |
+   | `AGENT_RUNTIME_BRIDGE_SIGNIN_ALL_USERS_ENABLED` | Default false. Explicitly opens ChatGPT Dot sign-in to eligible signed-in community members. Requires a verified device and an active, owner-proven installation. Grok and Muse keep their own provider-specific pilot allowlists |
    | `AGENT_RUNTIME_BRIDGE_SIGNIN_ENABLED` | `true`, last, once everything above is in place |
 
-   The path also needs `AGENT_RUNTIME_NATIVE_ENABLED`, `AGENT_RUNTIME_PERSONAL_CONTEXT_ENABLED` and `AGENT_RUNTIME_DOT_MESSAGING_ENABLED`, which are already on in production.
+   Hosted Dot enrollment needs `AGENT_RUNTIME_ENABLED=true`, `AGENT_RUNTIME_NATIVE_ENABLED=true` and `AGENT_RUNTIME_PERSONAL_CONTEXT_ENABLED=true` on the backend. Opening the owner's DM also requires `BUZZ_AGENT_NATIVE_ENABLED=true` and `BUZZ_AGENT_PERSONAL_CONTEXT_ENABLED=true` on the community relay, with its gateway identity and backend registry configured.
 
 9. **Check from the backend host.** `sh ops/agent_bridges/smoke.sh` with the variables its header lists. It only reads. It prints the backend's homeserver identity and the login flows, which must include `cookies`.
 
@@ -130,11 +130,24 @@ The bridge logs a Cloudflare block. ChatGPT is refusing a data-centre address. T
 
 ## Opening Dot to eligible members
 
-Before enabling `AGENT_RUNTIME_BRIDGE_SIGNIN_ALL_USERS`, use two independent
+Before enabling `AGENT_RUNTIME_BRIDGE_SIGNIN_ALL_USERS_ENABLED`, use two independent
 pilot accounts and two distinct ChatGPT Dots. Confirm each owner’s private DM,
 send/retry receipts, a second verified device, cross-owner denials, and removal
 of one account while the other stays connected. Check the privacy disclosure
 and available capacity. Existing private pilot membership remains the default.
+
+Enrollment requires a signed challenge from the verified device. Later hosted
+requests check the active owner, verified device and current relay membership.
+For device-bound MLAI Chat sessions, a supplied device header must match the
+key on the session for both bearer and cookie authentication. Platform JWTs
+authenticate the account and rely on those endpoint checks. A device header
+alone does not prove possession of the signing key or protect a stolen platform token.
+
+A member with a new Dot must select it in ChatGPT and send one message there
+before connecting. The pinned connector requires a timestamped message to
+establish its history boundary. On the private host, leave Matrix double
+puppeting disabled so the bridge publishes both the owner’s provider ghost
+and the agent ghost as room members.
 
 The backend binds each Dot to the matching ChatGPT login. It verifies the SHA-256
 identity used by pinned upstream `login.go` from the provider-side owner and
@@ -155,6 +168,11 @@ claim for retry; the old binding no longer serves the DM.
 Both adapters are disabled in the shipped configuration. The tested services are
 private test doubles. Enabling a real provider requires a separately qualified
 member-authorized messaging service for the existing bot or Muse conversation.
+
+The community relay needs the same two relay switches as Dot and a build that
+recognizes the selected provider's registry ID. Its `open_dm` permission for
+Grok and Muse accepts an empty participant list to create just the owner/agent
+pair. Their private enrollment does not require the backend Dot personal-mentions switch.
 
 - A Grok adapter uses login flow `link` and a `display_and_wait` step. A Muse
   adapter uses flow `code` and may request declared fields through `user_input`.

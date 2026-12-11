@@ -117,6 +117,16 @@ class AgentAuthentication(BaseAuthentication):
 
 class OwnerAuthentication(BaseAuthentication):
     """Existing human sessions only; new UI has a configured same-origin fence."""
+    @staticmethod
+    def check_chat_device(request, session):
+        from community_chat.account_sessions import InvalidBrowserAccountBinding, validate_browser_account_binding
+        key = request.headers.get("X-MLAI-Public-Key")
+        if key is not None and session.public_key:
+            try:
+                validate_browser_account_binding(session, key)
+            except InvalidBrowserAccountBinding as exc:
+                raise AuthenticationFailed("Use the device that signed in to MLAI Chat.") from exc
+
     def authenticate(self, request):
         from urllib.parse import urlsplit
         from community_chat.authentication import CommunityChatAccountAuthentication
@@ -125,8 +135,11 @@ class OwnerAuthentication(BaseAuthentication):
         from core.authentication import CustomJWTAuthentication
         from rest_framework_simplejwt.exceptions import TokenError
         if request.headers.get("Authorization"):
-            return (CommunityChatAccountAuthentication().authenticate(request)
-                    or CustomJWTAuthentication().authenticate(request))
+            chat = CommunityChatAccountAuthentication().authenticate(request)
+            if chat is not None:
+                self.check_chat_device(request, chat[1])
+                return chat
+            return CustomJWTAuthentication().authenticate(request)
         platform_cookie = request.COOKIES.get("access_token")
         if platform_cookie:
             verifier = CustomJWTAuthentication()
@@ -149,6 +162,7 @@ class OwnerAuthentication(BaseAuthentication):
                 session = authenticate_access_token(raw)
             except InvalidAccountSession as exc:
                 raise AuthenticationFailed("Sign in to MLAI again.") from exc
+            self.check_chat_device(request, session)
             if request.method not in {"GET", "HEAD", "OPTIONS"}:
                 issuer = urlsplit(getattr(settings, "AGENT_RUNTIME_ISSUER", ""))
                 issuer_origin = f"{issuer.scheme}://{issuer.netloc}"

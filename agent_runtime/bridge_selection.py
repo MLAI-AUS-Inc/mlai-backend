@@ -21,6 +21,7 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from . import dot_link, dot_matrix, runtime
 from .models import AgentAuditEvent
+from .sources import SourceUnavailable
 
 CLAIMED = "native.bridge.selection_started"
 CLOSED = "native.bridge.selection_closed"
@@ -39,8 +40,12 @@ def _lock(namespace, key):
         yield
 
 
-class RejectedAccount(ValidationError):
-    """Sign-in completed for an unusable account; commit its cleanup before reporting refusal."""
+class RejectedAccount(Exception):
+    """Commit upstream session cleanup before returning the member-facing refusal."""
+
+    def __init__(self, error):
+        super().__init__(error)
+        self.error = error
 
 
 def serialized_attempt(function):
@@ -52,8 +57,8 @@ def serialized_attempt(function):
                 return function(installation, *args, **kwargs)
             except RejectedAccount as exc:
                 # Upstream already created a login. Keep its cleanup claim on a rejected reconnect.
-                rejection = exc
-        raise rejection
+                refusal = exc.error
+        raise refusal
     return wrapped
 
 
@@ -133,20 +138,25 @@ def signed_in(installation, login, context, device):
         attempt = secrets.token_hex(24)
         claim = runtime.audit(CLAIMED, grant=grant, provider=installation.app_id, login=login, attempt=attempt)
         if previous and previous["login"] != login:
+            rejection = ValidationError("Remove the existing connection before linking a different account.")
+        else:
+            pending = {"context": context, "device": device, "signed_in": login, "attempt": attempt,
+                       "deadline": time.time() + signin.TTL}
+            signin.cache.set(signin._pending_key(installation), pending, signin.TTL)
             try:
-                _end_claim(claim)
-            except dot_matrix.BridgeUnavailable:
-                pass  # The durable claim remains available to the cleanup worker.
-            signin.cache.delete(signin._pending_key(installation))
-            raise RejectedAccount("Remove the existing connection before linking a different account.")
-        pending = {"context": context, "device": device, "signed_in": login, "attempt": attempt,
-                   "deadline": time.time() + signin.TTL}
-        signin.cache.set(signin._pending_key(installation), pending, signin.TTL)
+                return resolve(installation, pending, grant)
+            except (dot_matrix.BridgeUnavailable, SourceUnavailable):
+                # The upstream login exists. Poll for a room once the relay or bridge recovers.
+                return {"linked": False, "state": "finishing"}
+            except (PermissionDenied, ValidationError) as exc:
+                rejection = exc
         try:
-            return resolve(installation, pending, grant)
+            _end_claim(claim)
         except dot_matrix.BridgeUnavailable:
-            # The session already exists upstream. Keep its claim even if discovery is interrupted.
-            return {"linked": False, "state": "finishing"}
+            pass  # Keep the durable claim for the cleanup worker.
+        signin.cache.delete(signin._pending_key(installation))
+    # Leave the account lock's savepoint normally so it retains the cleanup claim.
+    raise RejectedAccount(rejection)
 
 
 def _digest(*parts):

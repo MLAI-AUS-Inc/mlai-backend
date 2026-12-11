@@ -279,7 +279,7 @@ class BridgeSignInTests(SimpleTestCase):
     def test_dot_all_members_is_an_explicit_dot_only_setting(self):
         for owner_id in (11, 12):
             self.assertFalse(signin.enabled_for_owner("openai-dot", owner_id))
-        with override_settings(AGENT_RUNTIME_BRIDGE_SIGNIN_ALL_USERS=True):
+        with override_settings(AGENT_RUNTIME_BRIDGE_SIGNIN_ALL_USERS_ENABLED=True):
             for owner_id in (11, 12):
                 self.assertTrue(signin.enabled_for_owner("openai-dot", owner_id))
             for owner_id in (None, "anonymous", 0, "0", -1, "bad", "*"):
@@ -313,7 +313,7 @@ class BridgeSignInTests(SimpleTestCase):
         self.assertEqual(signin._refusal({"error": "untrusted " + ACCESS}), "ChatGPT did not accept this sign-in. Please try again.")
 
     def test_two_eligible_members_bind_only_their_own_dot_and_private_channel(self):
-        with override_settings(AGENT_RUNTIME_BRIDGE_SIGNIN_ALL_USERS=True):
+        with override_settings(AGENT_RUNTIME_BRIDGE_SIGNIN_ALL_USERS_ENABLED=True):
             fixtures = {}
             for owner_id, identifier in ((11, INSTALLATION), (12, OTHER)):
                 row = self.installation(identifier, owner_id=owner_id)
@@ -359,6 +359,23 @@ class BridgeSignInTests(SimpleTestCase):
         self.assertFalse(self.bridge.logged_in)
         self.assertFalse(self.claims().exists())
         self.assertTrue(any(e.event_type == bridge_selection.CLOSED for e in self.events))
+
+    def test_transient_dm_open_failure_keeps_the_claim_until_the_relay_recovers(self):
+        from agent_runtime.sources import SourceUnavailable
+        self.open_dm.side_effect = SourceUnavailable()
+        self.assertEqual(self.sign_in()["state"], "finishing")
+        self.assertTrue(self.claims().exists())
+        self.open_dm.side_effect = None
+        self.assertTrue(signin.status(self.row)["linked"])
+        self.assertFalse(self.claims().exists())
+
+    def test_rejected_private_dm_cleans_the_new_session(self):
+        self.open_dm.side_effect = PermissionDenied("Native relay rejected this agent's authority.")
+        with self.assertRaisesMessage(PermissionDenied, "relay rejected"):
+            self.sign_in()
+        self.assertFalse(self.bridge.logged_in)
+        self.assertFalse(self.claims().exists())
+        self.assertIsNone(caches["dot_link"].get(signin._pending_key(self.row)))
 
     def test_failed_dot_logout_blocks_local_access_and_preserves_a_retryable_cleanup(self):
         self.sign_in()
@@ -484,6 +501,20 @@ class BridgeSignInTests(SimpleTestCase):
         self.assertRaises(matrix.BridgeUnavailable, signin.start, self.row)
         self.bridge.start_status = 401
         self.assertRaises(matrix.BridgeUnavailable, signin.start, self.row)
+
+    def test_new_or_empty_dot_offers_safe_setup_instructions(self):
+        cases = [
+            ("FI.MAU.CHATGPT_DOTS.NO_DOT", ACCESS, "Create a Dot"),
+            ("M_BAD_STATE", "Send a message to your Dot in ChatGPT first, then connect again.", "Send your Dot a message"),
+            ("M_BAD_STATE", "No Dot is selected in ChatGPT. Pick your Dot at chatgpt.com/dots, then connect again.", "Select your primary Dot"),
+            ("M_BAD_STATE", "Send a message to your Dot in ChatGPT first, then connect again." + ACCESS, "did not accept"),
+        ]
+        for code, message, expected in cases:
+            self.bridge.step_reply = 400, {"errcode": code, "error": message}
+            with self.assertRaisesMessage(signin.SignInFailed, expected) as ctx:
+                self.sign_in()
+            self.assertNotIn(ACCESS, str(ctx.exception))
+            self.assertIsNone(signin.binding_for(self.row))
 
     def test_provider_account_already_linked_to_another_member_never_logs_out_the_owner(self):
         other = self.installation(OTHER, owner_id=8)
