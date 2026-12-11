@@ -1,0 +1,376 @@
+"""Pulse "Use <agent>": MLAI sends the request to the founder's Dot and saves its chat reply.
+
+Database-free. The Dot room, the ORM boundary and the transaction are faked;
+the parser, validation, save core and views run for real.
+"""
+import copy
+from contextlib import ExitStack, nullcontext
+from datetime import date, datetime, timezone as datetime_timezone
+from types import SimpleNamespace as Obj
+from unittest.mock import MagicMock, patch
+from uuid import UUID, uuid4
+
+from django.test import SimpleTestCase, override_settings
+from rest_framework.exceptions import NotFound, PermissionDenied
+from rest_framework.test import APIRequestFactory, force_authenticate
+
+from agent_runtime import dot_matrix, dot_reply
+from community_chat.startups import agent_connections
+from startup_updates.mcp import chat_reply, draft_task, tools
+from .test_pulse_own_ai import Drafts, account
+from .test_startup_mcp import COMPANY_ID, SETTINGS
+
+ON = {**SETTINGS, "MLAI_MCP_ENABLED": True, "PULSE_AGENT_CHAT_REPLY_SAVE_ENABLED": True}
+NOW = datetime(2026, 10, 20, 4, 0, tzinfo=datetime_timezone.utc)
+INSTALLATION = "5b0c1f43-2d5e-4c33-9a0e-6f4d8f0e1a11"
+CHANNEL = "9ff24666-30c0-4b13-a245-e0abe72d35ef"
+KEY = "a" * 64
+PROFILE = Obj(reporting_timezone="Australia/Melbourne", short_description="Synthetic test startup that helps cafes",
+    stage="Idea", problem_solved="Cafes waste milk", target_audience="Independent cafes")
+
+
+def reply_text(code, *, sections=None, end=True):
+    sections = sections if sections is not None else (
+        "[[SECTION summary]]\nWe signed two cafes.\n"
+        "[[SECTION highlights]]\n- Signed Bean There\n- Shipped the milk tracker\n"
+        "[[SECTION asks]]\n1. Intros to cafe owners in Fitzroy\n"
+        "[[SECTION sources]]\nLinear | Milk tracker shipped | https://linear.app/x/1 | 2026-10-03T10:00:00+11:00\n"
+        "Gmail | Bean There contract | not a link | yesterday\n"
+        "[[SECTION coverageNotes]]\nSearched Linear and Gmail only.\n")
+    return f"Here is your draft.\n**[[MLAI-DRAFT {code}]]**\n{sections}" + (f"**[[END {code}]]**" if end else "")
+
+
+class ParserTests(SimpleTestCase):
+    code = "1A2B3C4D"
+
+    def args(self, text, **identity):
+        return chat_reply.arguments_for(chat_reply.parse(chat_reply.draft_block(text, self.code)),
+            company_id=COMPANY_ID, month="2026-10", request_id=str(uuid4()), **identity)
+
+    def test_good_reply_becomes_save_narrative_draft_arguments(self):
+        arguments = self.args(reply_text(self.code), update_id=41, expected_revision=507)
+        self.assertEqual(arguments["narrative"], {"summary": "We signed two cafes.",
+            "highlights": "Signed Bean There\nShipped the milk tracker", "asks": "Intros to cafe owners in Fitzroy"})
+        self.assertEqual(arguments["sources"], [
+            {"provider": "Linear", "title": "Milk tracker shipped", "url": "https://linear.app/x/1", "occurredAt": "2026-10-03T10:00:00+11:00"},
+            {"provider": "Gmail", "title": "Bean There contract"}])
+        self.assertEqual(arguments["coverageNotes"], "Searched Linear and Gmail only.")
+        self.assertEqual((arguments["updateId"], arguments["expectedRevision"]), (41, 507))
+        tools.validate_save(arguments)
+
+    def test_template_placeholders_count_as_empty(self):
+        text = reply_text(self.code, sections="[[SECTION summary]]\nDone.\n[[SECTION learnings]]\n<one bullet per line>\n")
+        self.assertEqual(self.args(text)["narrative"], {"summary": "Done."})
+
+    def test_escaped_markdown_markers_are_read(self):
+        text = reply_text(self.code).replace("[[", "\\[\\[").replace("]]", "\\]\\]")
+        self.assertEqual(self.args(text)["narrative"]["summary"], "We signed two cafes.")
+
+    def test_missing_end_marker_means_still_writing(self):
+        self.assertIsNone(chat_reply.draft_block(reply_text(self.code, end=False), self.code))
+        # Another request's markers never end this one.
+        self.assertIsNone(chat_reply.draft_block(reply_text("FFFFFFFF"), self.code))
+
+    def test_truncated_or_malformed_replies_are_unreadable_with_a_reason(self):
+        cases = {
+            "no_start": f"[[SECTION summary]] x [[END {self.code}]]",
+            "no_sections": f"[[MLAI-DRAFT {self.code}]] just prose [[END {self.code}]]",
+            "no_summary": reply_text(self.code, sections="[[SECTION highlights]]\n- one\n"),
+            "unknown_section": reply_text(self.code, sections="[[SECTION summary]]\nok\n[[SECTION revenue]]\n$40k\n"),
+            "duplicate_section": reply_text(self.code, sections="[[SECTION summary]]\na\n[[SECTION summary]]\nb\n"),
+            "bad_source": reply_text(self.code, sections="[[SECTION summary]]\na\n[[SECTION sources]]\njust a title\n"),
+            "invalid": reply_text(self.code, sections="[[SECTION summary]]\n" + "x" * 20001 + "\n"),
+        }
+        for code, text in cases.items():
+            with self.subTest(code=code), self.assertRaises(chat_reply.Unreadable) as caught:
+                self.args(text)
+            self.assertEqual(caught.exception.code, code)
+            self.assertTrue(caught.exception.reason.endswith("."))
+
+    def test_financial_sections_are_refused(self):
+        for name in ("metrics", "revenue", "financial_performance", "cash"):
+            with self.subTest(name=name), self.assertRaises(chat_reply.Unreadable):
+                self.args(reply_text(self.code, sections=f"[[SECTION summary]]\nok\n[[SECTION {name}]]\n1\n"))
+
+
+@override_settings(**ON)
+class ChatRequestTests(SimpleTestCase):
+    company = Obj(pk=UUID(COMPANY_ID), name="Example Startup", organization=Obj(pk=8, domain="example.test"))
+
+    def task(self, profile=PROFILE, **changes):
+        return draft_task.build_chat_task(company=self.company, profile=profile, month="2026-10",
+            zone=draft_task.zone_for("Australia/Melbourne"), now=NOW, request_id="0b8e5d3c-7f0d-4c55-8d2c-2a7f2f1e7c11", **changes)
+
+    def test_tools_come_first_and_the_reply_format_follows(self):
+        task = self.task()
+        prompt = task["prompt"]
+        self.assertEqual(task["code"], draft_task.reply_code(task["requestId"]))
+        self.assertLess(prompt.index("save_narrative_draft"), prompt.index("[[MLAI-DRAFT"))
+        self.assertIn(f"[[MLAI-DRAFT {task['code']}]]", prompt)
+        self.assertIn(f"[[END {task['code']}]]", prompt)
+        for name in chat_reply.SECTION_ORDER:
+            self.assertIn(f"[[SECTION {name}]]", prompt)
+        self.assertIn("Cafes waste milk", prompt)
+        self.assertIn(tools.WRITING_RULES[0], prompt)
+        self.assertLessEqual(len(prompt.encode()), draft_task.CHAT_SEND_LIMIT)
+        self.assertFalse(prompt.lstrip().startswith("!"))
+
+    def test_the_largest_profile_still_fits_the_send_cap(self):
+        huge = Obj(short_description="é" * 5000, problem_solved="ü" * 5000, target_audience="ß" * 5000)
+        prompt = self.task(profile=huge, update=Obj(pk=41), expected_revision=507)["prompt"]
+        self.assertLessEqual(len(prompt.encode()), draft_task.CHAT_SEND_LIMIT)
+        self.assertIn("…", prompt)
+        self.assertLessEqual(len(self.task(profile=None)["prompt"].encode()), draft_task.CHAT_SEND_LIMIT)
+
+
+def binding():
+    return dot_matrix.Binding("https://matrix.invalid", CHANNEL, "!dot:matrix.invalid", "@human:matrix.invalid",
+        "@dot:matrix.invalid", 2000, "synthetic-token")
+
+
+@override_settings(**ON)
+class StatusTests(SimpleTestCase):
+    """status(): MCP save wins, then waiting / needs_you / unreadable / saved from the reply."""
+
+    def setUp(self):
+        self.user, _ = account()
+        self.company = Obj(pk=UUID(COMPANY_ID), name="Example Startup", organization=Obj(pk=8, domain="example.test", startup_profile=None),
+            membership_policy=0)
+        self.installation = Obj(pk=UUID(INSTALLATION), name="Maek")
+        self.request_id = str(uuid4())
+        self.code = draft_task.reply_code(self.request_id)
+        self.ticket = {"u": self.user.pk, "c": COMPANY_ID, "i": INSTALLATION, "ch": CHANNEL, "r": self.request_id,
+            "e": "$request", "m": "2026-10", "up": None, "x": None, "k": self.code}
+        self.drafts = Drafts()
+        self.audits = []
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.found = stack.enter_context(patch.object(chat_reply, "find_request", return_value=None))
+        self.room = stack.enter_context(patch.object(chat_reply, "owner_room", return_value=(self.installation, binding())))
+        self.reply = stack.enter_context(patch.object(dot_reply, "read_after"))
+        stack.enter_context(patch.object(chat_reply.transaction, "atomic", return_value=nullcontext()))
+        stack.enter_context(patch("django.contrib.auth.get_user_model"))
+        stack.enter_context(patch("startup_updates.mcp.oauth.company_for", return_value=self.company))
+        stack.enter_context(patch("agent_runtime.runtime.audit", side_effect=lambda kind, **meta: self.audits.append((kind, meta))))
+        stack.enter_context(patch.object(tools.timezone, "now", return_value=NOW))
+        profiles = stack.enter_context(patch.object(tools.StartupProfile, "objects"))
+        profiles.filter.return_value.first.return_value = PROFILE
+        stack.enter_context(patch.object(tools.MonthlyUpdateDraft, "objects", self.drafts))
+        stack.enter_context(patch.object(tools, "resolve_update", side_effect=self.resolve_update))
+        stack.enter_context(patch.object(tools, "capture_snapshot", return_value=Obj(payload={})))
+        stack.enter_context(patch.object(tools, "save_revision", side_effect=self.save_revision))
+
+    def resolve_update(self, organization, *, month, creation_key=None, update_date=None, update_id=None):
+        for row in self.drafts.rows:
+            if row.creation_key == creation_key:
+                return row, False
+        draft = Obj(pk=40 + len(self.drafts.rows), month=month, status="draft", title="", structured_memo={}, creation_key=creation_key,
+            current_revision=None, current_revision_id=None, published_revision_id=None, published_at=None,
+            groundedness_status="pending", updated_at=NOW, run=None, refresh_from_db=MagicMock(), save=MagicMock(), revisions=MagicMock())
+        draft.revisions.filter.return_value.order_by.return_value.first.return_value = None
+        self.drafts.rows.append(draft)
+        return draft, True
+
+    def save_revision(self, draft, memo, *, snapshot, audience, expected_revision, validation):
+        number = (draft.current_revision_id or 500) + 1
+        draft.current_revision = Obj(pk=number, content_hash=f"hash-{number}", structured_memo=copy.deepcopy(memo),
+            validation=validation, snapshot=snapshot)
+        draft.current_revision_id = number
+        return draft.current_revision
+
+    def status(self):
+        return chat_reply.status(user=self.user, company=self.company, ticket=self.ticket, public_key=KEY)
+
+    def test_waiting_until_the_end_marker(self):
+        self.reply.return_value = dot_reply.Reply(reply_text(self.code, end=False), None)
+        self.assertEqual(self.status()["state"], "waiting")
+        self.assertEqual(self.drafts.rows, [])
+
+    def test_needs_you_when_the_dot_asks_or_hands_off(self):
+        for blocked, words in (("approval", "asked you something"), ("handoff", "continue in ChatGPT"), ("task_failed", "waiting for you")):
+            with self.subTest(blocked=blocked):
+                self.reply.return_value = dot_reply.Reply("Let me check.", blocked)
+                result = self.status()
+                self.assertEqual((result["state"], result["code"]), ("needs_you", blocked))
+                self.assertIn("Maek", result["reason"])
+                self.assertIn(words, result["reason"])
+
+    def test_complete_reply_saves_a_private_needs_review_draft_once(self):
+        self.reply.return_value = dot_reply.Reply(reply_text(self.code), None)
+        result = self.status()
+        self.assertEqual((result["state"], result["via"], result["updateId"]), ("saved", "chat_reply", 40))
+        draft = self.drafts.rows[0]
+        memo = draft.current_revision.structured_memo
+        self.assertEqual(memo["_agent_provenance"]["kind"], "agent_supplied")
+        self.assertEqual((memo["_agent_provenance"]["client"], memo["_agent_provenance"]["via"]), ("Maek", "chat_reply"))
+        self.assertEqual(draft.current_revision.validation["groundedness_status"], "needs_review")
+        self.assertEqual(memo["highlights"], ["Signed Bean There", "Shipped the milk tracker"])
+        self.assertIn(self.request_id, memo["_agent_requests"])
+        # The own-AI bonus and the clients' watch read the same mark as an MCP save.
+        from startup_updates.update_quality import written_with
+        self.assertEqual(written_with(memo, has_run=False, source_providers=[]), ("own_ai", 15))
+        self.assertEqual([kind for kind, _ in self.audits], ["pulse_chat_reply_saved"])
+        # A second poll of the same reply replays the receipt; nothing new is saved.
+        self.assertEqual(self.status()["updateId"], 40)
+        self.assertEqual(draft.current_revision_id, 501)
+
+    def test_mcp_save_already_made_is_never_overwritten(self):
+        saved = Obj(pk=55, current_revision_id=900, current_revision=Obj(structured_memo={"_agent_provenance": {"kind": "agent_supplied"}}))
+        self.found.return_value = saved
+        self.reply.return_value = dot_reply.Reply(reply_text(self.code), None)
+        self.assertEqual(self.status(), {"state": "saved", "updateId": 55, "revisionId": 900, "via": "mcp", "reason": None, "code": None})
+        self.room.assert_not_called()
+        self.reply.assert_not_called()
+        self.assertEqual(self.drafts.rows, [])
+
+    def test_receipt_from_the_dots_own_save_wins_over_the_reply(self):
+        # The Dot saved (same requestId) between the lookup and the save.
+        draft, _ = self.resolve_update(None, month=date(2026, 10, 1), creation_key=self.request_id)
+        draft.structured_memo = {"_agent_requests": {self.request_id: {"hash": "other", "user_id": self.user.pk}}}
+        self.reply.return_value = dot_reply.Reply(reply_text(self.code), None)
+        result = self.status()
+        self.assertEqual((result["state"], result["via"]), ("saved", "mcp"))
+        self.assertIsNone(draft.current_revision)
+
+    def test_unreadable_replies(self):
+        self.reply.return_value = dot_reply.Reply(reply_text(self.code, sections="[[SECTION metrics]]\n$1\n"), None)
+        result = self.status()
+        self.assertEqual((result["state"], result["code"]), ("unreadable", "unknown_section"))
+        self.reply.side_effect = dot_reply.ReplyTooLong()
+        self.assertEqual(self.status()["code"], "too_long")
+        self.reply.side_effect = dot_reply.RequestMissing()
+        self.assertEqual(self.status()["code"], "request_missing")
+        self.assertEqual(self.drafts.rows, [])
+
+    def test_founder_edits_since_the_request_are_kept(self):
+        draft, _ = self.resolve_update(None, month=date(2026, 10, 1))
+        draft.current_revision_id = 700
+        draft.current_revision = Obj(pk=700, structured_memo={}, validation={}, snapshot={})
+        self.ticket.update(up=draft.pk, x=699)
+        self.reply.return_value = dot_reply.Reply(reply_text(self.code), None)
+        result = self.status()
+        self.assertEqual((result["state"], result["code"]), ("unreadable", "edited_since"))
+        self.assertEqual(draft.current_revision_id, 700)
+
+    def test_bridge_outage_is_retryable(self):
+        self.reply.side_effect = dot_matrix.BridgeUnavailable()
+        with self.assertRaises(dot_matrix.BridgeUnavailable) as caught:
+            self.status()
+        self.assertEqual(caught.exception.status_code, 503)
+
+
+class OwnerRoomTests(SimpleTestCase):
+    """Only the owner's own Dot, from a verified device, in its verified room."""
+
+    @override_settings(AGENT_RUNTIME_ENABLED=True, AGENT_RUNTIME_NATIVE_ENABLED=True)
+    def test_owner_device_and_room_checks(self):
+        user, _ = account()
+        installation = Obj(pk=UUID(INSTALLATION), name="Maek")
+        with patch("agent_runtime.models.AgentInstallation.objects") as rows, \
+                patch("agent_runtime.native_sources.current_device") as device, \
+                patch("agent_runtime.dot_matrix.available_room", return_value=binding()) as room, \
+                patch("agent_runtime.bridge_signin.require_connected") as connected:
+            rows.filter.return_value.first.return_value = None
+            with self.assertRaises(NotFound):  # someone else's Dot, or not a Dot
+                chat_reply.owner_room(user, INSTALLATION, CHANNEL, KEY)
+            self.assertEqual(rows.filter.call_args.kwargs, {"pk": UUID(INSTALLATION), "owner": user, "app_id": "openai-dot"})
+            with self.assertRaises(NotFound):
+                chat_reply.owner_room(user, "not-a-uuid", CHANNEL, KEY)
+            rows.filter.return_value.first.return_value = installation
+            for key in (None, "", "zz"):
+                with self.subTest(key=key), self.assertRaises(PermissionDenied):
+                    chat_reply.owner_room(user, INSTALLATION, CHANNEL, key)
+            device.side_effect = PermissionDenied("Connect a verified MLAI Chat device first.")
+            with self.assertRaises(PermissionDenied):
+                chat_reply.owner_room(user, INSTALLATION, CHANNEL, KEY)
+            device.side_effect = None
+            self.assertEqual(chat_reply.owner_room(user, INSTALLATION, CHANNEL, KEY), (installation, room.return_value))
+            device.assert_called_with(user, public_key=KEY)
+            room.assert_called_with(installation, CHANNEL)
+            connected.assert_called_with(installation)
+
+    @override_settings(AGENT_RUNTIME_ENABLED=False)
+    def test_native_access_off_refuses(self):
+        user, _ = account()
+        with self.assertRaises(PermissionDenied):
+            chat_reply.owner_room(user, INSTALLATION, CHANNEL, KEY)
+
+
+@override_settings(**ON)
+class EndpointTests(SimpleTestCase):
+    company = Obj(pk=UUID(COMPANY_ID), name="Example Startup", organization=Obj(pk=8, domain="example.test"))
+
+    def call(self, view, path, body):
+        user, session = account()
+        request = APIRequestFactory().post(f"/api/v1/community-chat/startups/{path}?company_id={COMPANY_ID}", body, format="json")
+        force_authenticate(request, user=user, token=session)
+        with patch("community_chat.startups.views.get_object_or_404", return_value=self.company), \
+                patch("community_chat.startups.views.companies_for_user"), \
+                patch("startup_updates.models.StartupProfile.objects") as profiles, \
+                patch("startup_updates.models.MonthlyUpdateDraft.objects", Drafts([])), \
+                patch("django.utils.timezone.now", return_value=NOW):
+            profiles.filter.return_value.first.return_value = PROFILE
+            return view.as_view()(request)
+
+    def send(self, body=None):
+        return self.call(agent_connections.AgentDraftReplyView, "agent-draft-reply/",
+            body or {"month": "2026-10", "installationId": INSTALLATION, "channelId": CHANNEL, "publicKey": KEY})
+
+    def test_flag_off_answers_404_so_clients_fall_back(self):
+        with override_settings(PULSE_AGENT_CHAT_REPLY_SAVE_ENABLED=False):
+            self.assertEqual(self.send().status_code, 404)
+            self.assertEqual(self.call(agent_connections.AgentDraftReplyStatusView, "agent-draft-reply/status/", {"ticket": "x"}).status_code, 404)
+
+    def test_send_goes_to_the_owners_room_and_returns_a_ticket(self):
+        room = binding()
+        sent = {}
+
+        def send_text(target, text, transaction_id):
+            sent.update(binding=target, text=text, transaction_id=transaction_id)
+            return {"event_id": "$sent"}
+
+        with patch.object(chat_reply, "owner_room", return_value=(Obj(pk=UUID(INSTALLATION), name="Maek"), room)) as owner, \
+                patch.object(dot_matrix, "send_text", side_effect=send_text), patch("agent_runtime.runtime.audit") as audit:
+            response = self.send()
+        self.assertEqual(response.status_code, 202, response.data)
+        self.assertEqual(owner.call_args.args[1:], (INSTALLATION, CHANNEL, KEY))
+        self.assertIs(sent["binding"], room)
+        self.assertEqual(sent["text"], response.data["prompt"])
+        self.assertIn(f"[[MLAI-DRAFT {draft_task.reply_code(response.data['requestId'])}]]", sent["text"])
+        self.assertEqual(response.data["agentName"], "Maek")
+        self.assertEqual(audit.call_args.args[0], "pulse_chat_reply_requested")
+        self.assertEqual(audit.call_args.kwargs["event_id"], "$sent")
+        user, _ = account()
+        ticket = chat_reply.read_ticket(response.data["ticket"], user=user, company=self.company)
+        self.assertEqual((ticket["e"], ticket["r"], ticket["i"]), ("$sent", response.data["requestId"], INSTALLATION))
+
+    def test_non_owner_and_unverified_device_are_refused_before_sending(self):
+        for problem, status in ((NotFound("This agent is unavailable."), 404), (PermissionDenied("Use a verified MLAI Chat device."), 403)):
+            with self.subTest(status=status), patch.object(chat_reply, "owner_room", side_effect=problem), \
+                    patch.object(dot_matrix, "send_text") as send_text:
+                self.assertEqual(self.send().status_code, status)
+                send_text.assert_not_called()
+
+    def test_status_refuses_a_ticket_for_another_account_or_startup(self):
+        user, _ = account()
+        other = Obj(pk=99)
+        from django.core import signing
+        forged = signing.dumps({"u": other.pk, "c": COMPANY_ID}, salt=chat_reply.TICKET_SALT, compress=True)
+        with patch.object(chat_reply, "status") as status:
+            self.assertEqual(self.call(agent_connections.AgentDraftReplyStatusView, "agent-draft-reply/status/",
+                {"ticket": forged, "publicKey": KEY}).status_code, 404)
+            self.assertEqual(self.call(agent_connections.AgentDraftReplyStatusView, "agent-draft-reply/status/",
+                {"ticket": "tampered", "publicKey": KEY}).status_code, 400)
+            status.assert_not_called()
+            good = signing.dumps({"u": user.pk, "c": COMPANY_ID}, salt=chat_reply.TICKET_SALT, compress=True)
+            status.return_value = {"state": "waiting"}
+            response = self.call(agent_connections.AgentDraftReplyStatusView, "agent-draft-reply/status/", {"ticket": good, "publicKey": KEY})
+        self.assertEqual((response.status_code, response.data), (200, {"state": "waiting"}))
+        self.assertEqual(status.call_args.kwargs["public_key"], KEY)
+
+    def test_routes_and_polling_budget(self):
+        from django.urls import resolve
+        self.assertIs(resolve("/api/v1/community-chat/startups/agent-draft-reply/").func.view_class, agent_connections.AgentDraftReplyView)
+        self.assertIs(resolve("/api/v1/community-chat/startups/agent-draft-reply/status/").func.view_class,
+            agent_connections.AgentDraftReplyStatusView)
+        self.assertEqual(agent_connections.AgentDraftReplyStatusView.startup_throttle_scope.fget(None), "my_startup_poll")
