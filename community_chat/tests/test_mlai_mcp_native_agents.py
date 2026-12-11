@@ -285,7 +285,11 @@ class NativeCatalogueBoundaryTests(SimpleTestCase):
         from startup_updates.mcp import articles, community, native_agents, tools
         value = oauth.Principal(Obj(pk=7), grant(
             resource=config.mlai_url(), scopes=sorted(config.ALL_SCOPES - DOT_SCOPES)))
-        definitions = [*registry.catalogue(value), *tools.TOOLS, *articles.TOOLS, *community.TOOLS,
+        listed = registry.catalogue(value)
+        self.assertTrue(listed)
+        for item in listed:
+            self.assertEqual(item["annotations"]["title"], item["title"])
+        definitions = [*listed, *tools.TOOLS, *articles.TOOLS, *community.TOOLS,
                        *native_agents.TOOLS, native_agents.ADD_ME_TOOL]
         names = {item["name"] for item in native_messaging.TOOLS}
         self.assertEqual(names - set(native_agents.TITLES), set())

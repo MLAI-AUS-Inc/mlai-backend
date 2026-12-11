@@ -51,6 +51,10 @@ def catalogue(principal):
     if principal.grant["resource"] == mlai_url():
         from .native_agents import available_tools
         result.extend(available_tools(principal))
+    for value in result:
+        # MCP allows the display name in either place; Claude's directory reads annotations.title.
+        if value.get("title"):
+            value.setdefault("annotations", {}).setdefault("title", value["title"])
     return result
 
 
