@@ -294,6 +294,7 @@ class LinearDeploymentWiringTests(unittest.TestCase):
             "MENTOR_INTRO_OWNER_IDS": "17,23",
             "MENTOR_INTRO_VIEWER_IDS": "none",
             "MENTOR_INTRO_WORKER_DRAIN": "false",
+            "COMMUNITY_CHAT_BOOST_RECAPS_ENABLED": "true",
             "COMMUNITY_CHAT_VOLUNTEER_GATES_ENABLED": "true",
             "COMMUNITY_CHAT_VOLUNTEER_RELAY_PROGRESS_ENABLED": "true",
             "POINTS_SUPER_ADMIN_SLACK_ID": "U05QPB483K9",
