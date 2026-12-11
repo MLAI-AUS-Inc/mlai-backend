@@ -1936,3 +1936,49 @@ class AuthorPhoto(models.Model):
     class Meta:
         db_table = "content_factory_author_photo"
         indexes = [models.Index(fields=["organization", "created_at"])]
+
+
+class ArticleVoiceReshape(models.Model):
+    """One request to let a founder's own agent reshape an article's tone.
+
+    Content Factory asks while the article is still being written; the
+    scheduler sends the paragraphs to the founder's agent and reads its reply.
+    The article itself is never stored or changed here. See
+    content_factory/article_voice_reshape.py.
+    """
+
+    ACTIVE_STATES = ("queued", "sending", "waiting")
+    STATE_CHOICES = [(value, value) for value in (
+        "queued", "sending", "waiting", "answered", "failed", "timed_out", "declined")]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    request_id = models.CharField(max_length=64, unique=True)
+    run_id = models.CharField(max_length=100, db_index=True)
+    organization = models.ForeignKey(Organization, null=True, blank=True, on_delete=models.CASCADE,
+                                     related_name="+")
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+                             related_name="+")
+    installation = models.ForeignKey("agent_runtime.AgentInstallation", null=True, blank=True,
+                                     on_delete=models.SET_NULL, related_name="+")
+    agent_name = models.CharField(max_length=120, blank=True, default="")
+    state = models.CharField(max_length=16, choices=STATE_CHOICES, default="queued")
+    reason = models.CharField(max_length=64, blank=True, default="")
+    parts = models.JSONField(default=list, blank=True)
+    current_part = models.PositiveIntegerField(default=0)
+    sent_event_ids = models.JSONField(default=list, blank=True)
+    replies = models.JSONField(default=dict, blank=True)
+    outcome = models.JSONField(default=dict, blank=True)
+    lease_token = models.UUIDField(null=True, blank=True)
+    lease_expires_at = models.DateTimeField(null=True, blank=True)
+    deadline_at = models.DateTimeField()
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "content_factory_article_voice_reshape"
+        indexes = [models.Index(fields=["state", "updated_at"])]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["installation"], condition=models.Q(state__in=("queued", "sending", "waiting")),
+                name="one_active_voice_reshape_per_agent"),
+        ]

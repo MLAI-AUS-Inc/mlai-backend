@@ -2186,6 +2186,25 @@
       "expiry": "2027-06-30"
     },
     {
+      "name": "ARTICLES_VOICE_RESHAPE_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-03-31"
+    },
+    {
+      "name": "ARTICLES_VOICE_RESHAPE_ORGANIZATION_IDS",
+      "default": "",
+      "owner": "platform",
+      "expiry": "2027-03-31"
+    },
+    {
+      "name": "CONTENT_FACTORY_VOICE_RESHAPE_KEY",
+      "default": "",
+      "owner": "platform",
+      "expiry": "permanent",
+      "reason": "Operational setting (endpoint, credential, limit, timing or identity), not a rollout switch."
+    },
+    {
       "name": "PULSE_AGENT_CHAT_REPLY_SAVE_ENABLED",
       "default": "false",
       "owner": "platform",
