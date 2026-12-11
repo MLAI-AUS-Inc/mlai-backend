@@ -38,6 +38,7 @@ CAUSES = {
     "waiting_for_founder_review": ("founder", "", "The preview is ready and the founder has not reviewed it."),
     "founder_action": ("founder", "", "Setup named one action for the founder."),
     "setup_approach_failed": ("us", "next_approach", "This way of setting up failed; another has not been tried."),
+    "stopped_on_passing_fault": ("us", "restart_setup", "Setup stopped for good on a fault that would have passed on a later try."),
     "unsupported": ("staff", "", "Setup stopped on something the code cannot fix."),
     "repeating_without_progress": ("us", "rediagnose", "The same step has repeated many times with no change."),
     "working": ("us", "", "Setup is running and has moved recently."),
@@ -49,6 +50,10 @@ STALE_AFTER = timedelta(minutes=30)
 AWAITING = {"awaiting_approval", "approval_required", "needs_review", "code_review_ready"}
 STOPPED = {"failed", "blocked", "stopped", "denied", "needs_attention"}
 OUR_CLASSES = {"strategy", "repairable"}
+# Actions that only ask the founder to open or press our own step again. A stop
+# that offers one of these is still ours: on 11 Dec 2026 five of ten startups
+# that were not Ready had sat for 9 to 43 days behind "open the run" or "retry".
+HANDBACK_ACTIONS = {"open_run", "retry", "restart", "inspect_goal", "prepare", "scan", "verify"}
 
 
 def _row(cause, facts):
@@ -79,12 +84,15 @@ def diagnose(facts: dict) -> dict:
             return _row("preview_out_of_date", facts)
         return _row("waiting_for_founder_review", facts)
     failure_class = facts.get("failure_class")
-    if facts.get("user_action") or failure_class == "needs_user":
+    action = facts.get("user_action")
+    if failure_class == "needs_user" or (action and action not in HANDBACK_ACTIONS):
         return _row("founder_action", facts)
     stopped = facts.get("operation_state") in STOPPED or (facts.get("run_status") in STOPPED and facts.get("operation_state") != "running")
     if stopped and failure_class in OUR_CLASSES:
         return _row("setup_approach_failed", facts)
-    if stopped and failure_class != "transient":
+    if stopped and failure_class == "transient":
+        return _row("stopped_on_passing_fault", facts)
+    if stopped:
         return _row("unsupported" if failure_class == "unsupported" else "unknown", facts)
     if facts.get("operation_state") in {"pending", "running"}:
         if (facts.get("attempts") or 0) >= REPEAT_ATTEMPTS:

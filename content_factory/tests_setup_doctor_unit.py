@@ -48,6 +48,19 @@ class SetupDoctorTests(SimpleTestCase):
         self.assertEqual(cause(operation_state="failed", failure_class="unsupported"), "unsupported")
         self.assertEqual(cause(operation_state="failed", failure_class=""), "unknown")
 
+    def test_open_the_run_and_retry_do_not_make_a_stop_the_founders(self):
+        # Production, 11 Dec 2026: Studio Narrm, Preforma, Examon, Rally Health and Dolra.
+        for code, failure_class, action in (("ARTICLE_DIRECTORY_AGENT_BUDGET", "strategy", "open_run"), ("UNCLASSIFIED", "repairable", "open_run"),
+                                            ("article_surface_unresolved", "repairable", "retry"), ("sandbox_authority_changed", "repairable", "open_run")):
+            verdict = doctor.diagnose({"operation_state": "needs_attention", "run_status": "failed", "failure_class": failure_class,
+                                       "stop_code": code, "user_action": action})
+            self.assertEqual((verdict["cause"], verdict["owner"]), ("setup_approach_failed", "us"), code)
+        self.assertEqual(cause(operation_state="stopped", failure_class="unsupported", user_action="choose_article_channel"), "founder_action")
+
+    def test_a_final_stop_on_a_passing_fault_is_restarted(self):
+        # Production, 11 Dec 2026: worker_unavailable left one startup stopped for 19 days.
+        self.assertEqual(cause(operation_state="needs_attention", run_status="blocked", failure_class="transient"), "stopped_on_passing_fault")
+
     def test_a_step_that_keeps_repeating_is_not_called_working(self):
         self.assertEqual(cause(operation_state="pending", attempts=3), "working")
         self.assertEqual(cause(operation_state="pending", attempts=10), "repeating_without_progress")
