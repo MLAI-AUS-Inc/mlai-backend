@@ -1205,7 +1205,7 @@ jobs:
       run: python manage.py test roo.tests_meeting_rooms --verbosity 2
 
     - name: Test member-owned assistant enrollment and private chat
-      run: python manage.py test agent_runtime.tests.test_personal_bridge_database --verbosity 2
+      run: python manage.py test agent_runtime.tests.test_personal_bridge_database agent_runtime.tests.test_grok_routine_transport --verbosity 2
 
     - name: Run Cybertest PostgreSQL payment concurrency tests
       run: python manage.py test roo.tests_cybertest_concurrency --verbosity 2
