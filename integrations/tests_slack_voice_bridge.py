@@ -568,7 +568,10 @@ class SlackFileBridgeTests(SimpleTestCase):
         self.assertEqual(whole.status_code, 200)
         self.assertEqual(whole["Content-Type"], "video/mp4")
         self.assertTrue(whole["Content-Disposition"].startswith('inline; filename="Launch day.mp4"'))
-        self.assertIn("sandbox", whole["Content-Security-Policy"])
+        # The browser's own player loads the file again from the page's origin;
+        # a sandbox would make that origin opaque and the video would never load.
+        self.assertNotIn("sandbox", whole["Content-Security-Policy"])
+        self.assertIn("default-src 'none'", whole["Content-Security-Policy"])
         self.assertEqual(part.status_code, 206)
         self.assertEqual(part.content, video[4:12])
         page = b"<html><script>alert(1)</script></html>"
@@ -577,4 +580,5 @@ class SlackFileBridgeTests(SimpleTestCase):
         self.assertEqual(html["Content-Type"], "application/octet-stream")
         self.assertTrue(html["Content-Disposition"].startswith('attachment; filename="a_b.html"'))
         self.assertEqual(html["X-Content-Type-Options"], "nosniff")
+        self.assertIn("sandbox", html["Content-Security-Policy"])
         self.assertEqual(view(RequestFactory().get("/x"), token="not-a-token").status_code, 404)
