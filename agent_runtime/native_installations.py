@@ -128,7 +128,7 @@ def limits(owner, community, *, now=None):
 
 
 def catalog(owner, *, relay_url):
-    from . import community as shared, personal_context
+    from . import community as shared, grok_routine_link, personal_context
     community, config = native_sources.community_for_relay(relay_url)
     hosted_dot = hosted_dot_available(owner.pk)
     enabled = dot_available() or hosted_dot
@@ -145,11 +145,14 @@ def catalog(owner, *, relay_url):
                   {"personal_limit": personal_limit(), "personal_used": 0},
         "channels": []}
     for app_id, product in native_providers.PRIVATE_AGENTS.items():
-        available = native_providers.private_dm_available(app_id, owner.pk)
+        available = native_providers.private_dm_available(app_id, owner.pk, community)
         app = {"id": app_id, "name": product.name, "provider": product.company,
                "status": "available" if available else "coming_soon", "setup_url": None,
                "instructions": product.description,
                "native_connection": {"availability": "available" if available else "unavailable"}}
+        if app_id == "grok-bot" and grok_routine_link.available_for_owner(owner.pk, community):
+            app["native_connection"]["mode"] = grok_routine_link.MODE
+            app["instructions"] = grok_routine_link.INSTRUCTIONS
         if available:
             app["registration_consent_version"] = product.consent_version
             result["enabled"] = True
@@ -220,7 +223,7 @@ def start_renewal(owner, installation_id, *, now=None):
     current = runtime.locked(get_user_model().objects.all()).get(pk=owner.pk)
     installation = runtime.locked(AgentInstallation.objects.all()).select_related("owner_device").get(
         pk=installation_id, owner=current)
-    if not _enrollment_available(installation.app_id, current.pk):
+    if not _enrollment_available(installation.app_id, current.pk, installation.community_id):
         raise PermissionDenied("Renewal is not available yet.")
     grant = latest_grant(installation)
     if not renewal_state(installation, grant, now=now)["renewable"] or installation.owner_device_id is None:
@@ -272,7 +275,7 @@ def _extend_unified(grant, owner, until):
 
 
 def _confirm_renewal(current, installation, enrollment, *, event, auth_tag, now):
-    if not _enrollment_available(installation.app_id, current.pk):
+    if not _enrollment_available(installation.app_id, current.pk, installation.community_id):
         raise PermissionDenied("Renewal is not available yet.")
     if (installation.app_id not in native_providers.PERSONAL_APP_IDS or not installation.is_active
             or installation.state not in {"active", "paused"} or installation.owner_device_id is None):
@@ -359,14 +362,14 @@ def enrollment_payload(enrollment, *, now=None):
             audience=settings.AGENT_RUNTIME_RESOURCE, now=now)}
 
 
-def _enrollment_available(app_id, owner_id, *, consent_version=None):
+def _enrollment_available(app_id, owner_id, community_id, *, consent_version=None):
     from . import community as shared
     if app_id == shared.APP_ID:
         return shared.available()
     if app_id == "openai-dot":
         return dot_available() or (consent_version in {None, PERSONAL_MENTIONS_CONSENT_VERSION}
                                    and hosted_dot_available(owner_id))
-    return native_providers.private_dm_available(app_id, owner_id)
+    return native_providers.private_dm_available(app_id, owner_id, community_id)
 
 
 def _requested_enrollment_resource(data):
@@ -404,10 +407,10 @@ def _enrollment_resource(owner, community, device, requested_resource):
 
 @transaction.atomic
 def enroll(owner, data, *, now=None):
-    from . import community as shared, personal_context
+    from . import community as shared, grok_routine_link, personal_context
     now = now or timezone.now()
     is_community = data["app_id"] == shared.APP_ID
-    if not _enrollment_available(data["app_id"], owner.pk, consent_version=data["consent_version"]):
+    if not _enrollment_available(data["app_id"], owner.pk, data.get("community_id"), consent_version=data["consent_version"]):
         raise PermissionDenied("This agent is unavailable for enrollment.")
     requested_resource = _requested_enrollment_resource(data)
     if data["app_id"] == "openai-dot" and requested_resource is None and not personal_context.enabled():
@@ -434,9 +437,10 @@ def enroll(owner, data, *, now=None):
             owner=current, community_id=community, app_id=shared.APP_ID, is_active=True).exclude(state="revoked").exists()):
         raise PermissionDenied("Use a distinct community name and only one community assistant per owner.")
     resource = _enrollment_resource(current, community, device, requested_resource)
+    cursor = grok_routine_link.enrollment_cursor(data["app_id"], current.pk, community)
     key = PrivateKey()
     installation = AgentInstallation.objects.create(owner=current, name=data["name"], runtime="external",
-        community_id=community, app_id=data["app_id"], state="awaiting_owner_proof", owner_device=device,
+        community_id=community, app_id=data["app_id"], state="awaiting_owner_proof", owner_device=device, native_cursor=cursor,
         public_key=native_crypto.public_key(key), sealed_signing_key=native_crypto.seal_key(key.secret.hex()))
     enrollment = AgentEnrollment.objects.create(installation=installation, idempotency_key=retry_key,
         resource=resource, consent_version=data["consent_version"], nonce=secrets.token_urlsafe(32),
@@ -457,7 +461,7 @@ def confirm(owner, enrollment_id, *, event, auth_tag, now=None):
     installation.owner = current
     if is_renewal(enrollment):
         return _confirm_renewal(current, installation, enrollment, event=event, auth_tag=auth_tag, now=now)
-    available = _enrollment_available(installation.app_id, current.pk, consent_version=enrollment.consent_version)
+    available = _enrollment_available(installation.app_id, current.pk, installation.community_id, consent_version=enrollment.consent_version)
     if not available or not installation.is_active or installation.state not in {"awaiting_owner_proof", "provisioning", "active"}:
         raise PermissionDenied("Installation is unavailable.")
     device = native_sources.current_device(current, public_key=installation.owner_device.public_key)
@@ -684,7 +688,7 @@ def provision_native_installations(*, limit=25, app_id="openai-dot"):
             if installation.state != "provisioning" or not installation.is_active or not installation.owner.is_active:
                 continue
             private_dm = app_id in native_providers.PRIVATE_AGENTS
-            if private_dm and (not native_providers.private_dm_available(app_id, installation.owner_id)
+            if private_dm and (not native_providers.private_dm_available(app_id, installation.owner_id, installation.community_id)
                                or set(grant.scopes) != {native_providers.PRIVATE_DM_SCOPE}):
                 continue
             try:
@@ -740,19 +744,21 @@ def sources_available(owner, resource, public_key):
 
 def _private_dm_payload(installation, *, now):
     """Expose only private-chat capabilities for a sign-in-only installation."""
-    from . import bridge_signin
+    from . import bridge_signin, grok_routine_link
     grant = latest_grant(installation)
     original = installation.enrollments.order_by("created_at", "pk").first()
     renewable = renewal_state(installation, grant, now=now)
-    available = native_providers.private_dm_available(installation.app_id, installation.owner_id)
+    available = native_providers.private_dm_available(installation.app_id, installation.owner_id, installation.community_id)
     valid_grant = grant is not None and grant.expires_at > now
-    fields = {}
+    is_routine = grok_routine_link.serves(installation)
+    fields = {"native_link_mode": grok_routine_link.MODE, "instructions": grok_routine_link.INSTRUCTIONS} if is_routine else {}
     status = installation.state
     if status == "active":
         if renewable["lapsed"]:
             status = "lapsed"
         elif available and valid_grant and installation.is_active:
-            fields = bridge_signin.payload_fields(installation) or {}
+            link = grok_routine_link if is_routine else bridge_signin
+            fields.update(link.payload_fields(installation) or {})
             state = fields.get("native_link_state")
             status = ("ready" if state == "connected" and fields.get("native_dm_channel_id") else
                       "reconnect_required" if state == "reconnect_required" else "needs_setup")
@@ -908,7 +914,10 @@ def change_state(owner, installation_id, state):
                 status="stopped_unknown", error_code="paused_after_ambiguous_send")
     installation.state = state
     if not durable:
-        installation.native_cursor = {}
+        from . import grok_routine_link
+        cursor = installation.native_cursor or {}
+        installation.native_cursor = ({grok_routine_link.KEY: cursor[grok_routine_link.KEY]}
+                                      if installation.app_id == "grok-bot" and grok_routine_link.KEY in cursor else {})
     elif state == "active":
         installation.native_cursor = {key: value for key, value in installation.native_cursor.items()
                                       if key not in {"gap_detected", "error_code"}}

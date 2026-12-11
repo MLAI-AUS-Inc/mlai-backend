@@ -25,9 +25,10 @@ NATIVE_APP_IDS = (*PERSONAL_APP_IDS, "mlai-community")
 PRIVATE_DM_SCOPE = "native:private-dm"
 
 
-def private_dm_available(app_id, owner_id):
+def private_dm_available(app_id, owner_id, community_id=None):
     """Require the native service and this owner's explicitly enabled provider bridge."""
-    from . import bridge_signin
+    from . import bridge_signin, grok_routine_link
     return (app_id in PRIVATE_AGENTS and getattr(settings, "AGENT_RUNTIME_ENABLED", False)
             and getattr(settings, "AGENT_RUNTIME_NATIVE_ENABLED", False)
-            and bridge_signin.enabled_for_owner(app_id, owner_id))
+            and (bridge_signin.enabled_for_owner(app_id, owner_id)
+                 or (app_id == "grok-bot" and grok_routine_link.available_for_owner(owner_id, community_id))))

@@ -68,7 +68,7 @@ def authority(installation, grant, *, now=None):
     """The owner proof and resource belong to this installation and community."""
     native_sources.require_native()
     from . import native_providers
-    private_dm = native_providers.private_dm_available(installation.app_id, installation.owner_id)
+    private_dm = native_providers.private_dm_available(installation.app_id, installation.owner_id, installation.community_id)
     if ((installation.app_id != "openai-dot" and not private_dm) or grant is None or not installation.owner_device_id
             or not installation.public_key or not installation.owner_attestation):
         raise PermissionDenied("Finish proving ownership of this Dot.")

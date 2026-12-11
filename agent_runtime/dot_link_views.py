@@ -8,7 +8,7 @@ from django.shortcuts import get_object_or_404
 from rest_framework.exceptions import MethodNotAllowed, PermissionDenied, ValidationError
 from rest_framework.response import Response
 
-from . import bridge_selection, bridge_signin, dot_link, dot_matrix, native_sources
+from . import bridge_selection, bridge_signin, dot_link, dot_matrix, grok_routine_link, native_sources
 from .authentication import require_service_key
 from .models import AgentInstallation
 from .native_views import NativeOwnerView, native_crypto_public_key
@@ -29,7 +29,7 @@ class OwnerDotLinkView(NativeOwnerView):
         if not native_crypto_public_key(key):
             raise PermissionDenied("Use a verified MLAI Chat device.")
         native_sources.current_device(request.user, public_key=key)
-        enabled = bridge_signin.enabled_for(row)
+        enabled = grok_routine_link.serves(row) or bridge_signin.enabled_for(row)
         if enabled and not cleanup:
             dot_link.require_membership(row)
         if row.app_id != bridge_signin.DEFAULT_PROVIDER and not enabled:
@@ -42,6 +42,8 @@ class OwnerDotLinkView(NativeOwnerView):
 
     def get(self, request, installation_id):
         row = self.owner_installation(request, installation_id)
+        if grok_routine_link.serves(row):
+            return Response(grok_routine_link.status(row, request.headers["X-MLAI-Public-Key"]))
         if bridge_signin.enabled_for(row):
             return Response(bridge_signin.status(row, request.headers["X-MLAI-Public-Key"]))
         dot_link.current(row)
@@ -54,6 +56,8 @@ class OwnerDotLinkView(NativeOwnerView):
         row = self.owner_installation(request, installation_id)
         if not isinstance(request.data, dict) or set(request.data) != {"authorize_bridge"} or request.data["authorize_bridge"] is not True:
             raise ValidationError("Approve connecting this agent first.")
+        if grok_routine_link.serves(row):
+            return Response(grok_routine_link.start(row, request.headers["X-MLAI-Public-Key"]), status=201)
         if bridge_signin.enabled_for(row):
             # The bridge holds the session for the owner's account, so any of their verified devices may start it.
             return Response(bridge_signin.start(row, request.headers["X-MLAI-Public-Key"]), status=201)
@@ -63,6 +67,8 @@ class OwnerDotLinkView(NativeOwnerView):
     def delete(self, request, installation_id):
         """Disconnect the provider session and stop serving the room."""
         row = self.owner_installation(request, installation_id, cleanup=True)
+        if grok_routine_link.serves(row):
+            return Response(grok_routine_link.disconnect(row))
         if not bridge_signin.enabled_for(row):
             raise PermissionDenied(bridge_signin.NOT_AVAILABLE)
         return Response(bridge_signin.disconnect(row))
@@ -79,6 +85,8 @@ class OwnerDotLinkStepView(OwnerDotLinkView):
 
     def post(self, request, installation_id):
         row = self.owner_installation(request, installation_id)
+        if grok_routine_link.serves(row):
+            return Response(grok_routine_link.submit(row, request.data, request.headers["X-MLAI-Public-Key"]))
         if not bridge_signin.enabled_for(row):
             raise PermissionDenied(bridge_signin.NOT_AVAILABLE)
         # Only the device that started this sign-in can finish it.
@@ -98,6 +106,8 @@ class OwnerDotLinkCancelView(OwnerDotLinkStepView):
 
     def post(self, request, installation_id):
         row = self.owner_installation(request, installation_id, cleanup=True)
+        if grok_routine_link.serves(row):
+            return Response(grok_routine_link.cancel(row, request.headers["X-MLAI-Public-Key"]))
         if not bridge_signin.enabled_for(row):
             raise PermissionDenied(bridge_signin.NOT_AVAILABLE)
         return Response(bridge_signin.cancel(row, request.headers["X-MLAI-Public-Key"]))

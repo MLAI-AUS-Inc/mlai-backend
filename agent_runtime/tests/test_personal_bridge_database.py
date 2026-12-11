@@ -260,3 +260,108 @@ class PersonalBridgeDatabaseTests(TestCase):
         self.assertNotEqual(chats[0][2], chats[1][2])
         chats[0][0]("get", chats[1][1], status=404)
         chats[1][0]("get", chats[0][1], status=404)
+
+    @override_settings(AGENT_RUNTIME_ENABLED=True, AGENT_RUNTIME_NATIVE_ENABLED=True,
+                     AGENT_RUNTIME_BRIDGE_SIGNIN_ENABLED=False, AGENT_RUNTIME_OAUTH_CLIENTS={})
+    def test_owner_grok_routine_enrollment_and_private_dm(self):
+        from django.urls import resolve
+        from rest_framework.test import APIRequestFactory
+        from agent_runtime import grok_routine_link, webhook_transport
+
+        config = {"owner_id": str(self.owner.pk), "community_id": COMMUNITY, "bot_id": "pilot-bot",
+                  "reply_token": "r" * 48}
+        self.enterContext(override_settings(AGENT_RUNTIME_GROK_ROUTINE_PILOT=config))
+        guest = get_user_model().objects.create(email="grok-guest@example.test", is_active=True)
+        sibling_key = native_crypto.public_key(PrivateKey())
+        CommunityChatDevice.objects.create(user=self.owner, public_key=sibling_key, status="verified", verified_at=timezone.now())
+        owner = self.private_owner_api(self.owner, self.device.public_key)
+        sibling = self.private_owner_api(self.owner, sibling_key)
+        channels = self.private_relay_fixture({self.device.public_key})
+        auth = {"app_id": "grok-bot", "community_id": COMMUNITY, "name": "My Grok",
+                "owner_public_key": self.device.public_key, "consent_version": "grok-bot-private-dm-v1",
+                "idempotency_key": uuid4().hex}
+        url = "/mcp/grok-routine"
+        callback = resolve(url).func
+        factory = APIRequestFactory()
+
+        def rpc(method, params=None, token=None):
+            request = factory.post(url, {"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}},
+                                   format="json", HTTP_AUTHORIZATION="Bearer " + (token or config["reply_token"]))
+            return callback(request)
+
+        def reply(request_id, text):
+            return rpc("tools/call", {"name": "reply_to_mlai_dm", "arguments": {"request_id": request_id, "text": text}}).data["result"]
+
+        self.assertEqual(rpc("tools/list", token="wrong").status_code, 401)
+        self.assertEqual(rpc("tools/list").data["result"]["tools"][0]["name"], "reply_to_mlai_dm")
+        self.assertTrue(reply("a" * 43, "premature")["isError"])
+        apps = {app["id"]: app for app in owner("get", "apps/", {"relay_url": "https://chat.example"})["apps"]}
+        self.assertEqual(apps["grok-bot"]["native_connection"]["mode"], "grok_routine")
+        self.assertIn("Approve the routine in Grok", apps["grok-bot"]["instructions"])
+        self.assertNotIn("mode", apps["meta-muse"]["native_connection"])
+        owner("post", "enrollments/", auth, user=guest, status=403)
+        owner("post", "enrollments/", {**auth, "community_id": str(uuid4())}, status=403)
+        installation = self.prove_private_installation(owner, self.owner_key, auth)
+        root = f"installations/{installation.pk}/"
+        self.assertEqual(native_installations.installation_payload(installation)["native_link_mode"], "grok_routine")
+        with override_settings(AGENT_RUNTIME_NATIVE_PERSONAL_LIMIT=5):
+            owner("post", "enrollments/", {**auth, "idempotency_key": uuid4().hex}, status=403)
+        owner("post", root + "link/", {"authorize_bridge": True}, status=403)
+        config = {**config, "installation_id": str(installation.pk), "webhook_host": "routine.example.test",
+                  "webhook_url": "https://routine.example.test/hooks/pilot", "webhook_secret": "w" * 48}
+        self.enterContext(override_settings(AGENT_RUNTIME_GROK_ROUTINE_PILOT=config))
+        with override_settings(AGENT_RUNTIME_GROK_ROUTINE_PILOT={**config, "webhook_url": "https://other.example.test/hooks/pilot"}):
+            owner("post", root + "link/", {"authorize_bridge": True}, status=403)
+        owner("post", root + "link/", {"authorize_bridge": False}, status=400)
+        step = owner("post", root + "link/", {"authorize_bridge": True}, status=201)["step"]["step_id"]
+        sibling("post", root + "link/step/", {"step_id": step}, status=403)
+        sibling("post", root + "link/cancel/", {}, status=403)
+        owner("post", root + "link/step/", {"step_id": step, "channel": str(uuid4())}, status=400)
+        linked = owner("post", root + "link/step/", {"step_id": step})
+        self.assertEqual(owner("post", root + "link/step/", {"step_id": step}), linked)
+        self.assertEqual(linked["native_dm_channel_id"], channels[str(installation.pk)])
+        channel = linked["native_dm_channel_id"]
+        path = root + f"conversation/{channel}/"
+        owner("get", path, user=guest, status=404)
+        owner("get", root + f"conversation/{uuid4()}/", status=404)
+        conversation = owner("get", path, {"presentation": "2"})
+        request = {"text": "private routine check", "transaction_id": uuid4().hex,
+                   "binding_revision": conversation["binding_revision"]}
+        owner("post", path, {**request, "binding_revision": "stale"}, status=409)
+        captured = {}
+
+        def webhook(url, body, headers, **kwargs):
+            self.assertEqual((url, headers.get("Authorization")), (config["webhook_url"], "Bearer " + config["webhook_secret"]))
+            captured.update(json.loads(body))
+            self.assertEqual(captured["message"], request["text"])
+            self.assertFalse(reply(captured["request_id"], "message received")["isError"])
+            return SimpleNamespace(status=200)
+
+        with patch.object(webhook_transport, "post_webhook", side_effect=webhook) as triggered:
+            first = owner("post", path, request, status=202)
+            self.assertEqual(first, owner("post", path, request, status=202))
+            triggered.assert_called_once()
+        rows = owner("get", path, {"presentation": "2"})["messages"]
+        self.assertEqual([(row["sender"], row["text"]) for row in rows],
+                         [("owner", request["text"]), ("dot", "message received")])
+        self.assertTrue(reply(captured["request_id"], "different second response")["isError"])
+        self.membership = False
+        owner("get", path, status=403)
+        self.assertTrue(reply(captured["request_id"], "message received")["isError"])
+        self.membership = True
+        channels[str(installation.pk)] = str(uuid4())
+        owner("get", path, status=403)
+        self.assertTrue(reply(captured["request_id"], "message received")["isError"])
+        channels[str(installation.pk)] = channel
+        with override_settings(AGENT_RUNTIME_GROK_ROUTINE_PILOT={**config, "bot_id": "different-bot"}):
+            self.assertEqual(owner("get", root + "link/")["state"], "reconnect_required")
+            owner("get", path, status=404)
+            self.assertTrue(reply(captured["request_id"], "message received")["isError"])
+        owner("post", root + "state/", {"state": "paused"})
+        self.assertTrue(reply(captured["request_id"], "message received")["isError"])
+        owner("post", root + "state/", {"state": "active"})
+        self.assertEqual(owner("get", path, {"presentation": "2"})["binding_revision"], request["binding_revision"])
+        owner("delete", root + "link/")
+        self.assertIsNone(grok_routine_link.callback_binding())
+        self.assertTrue(reply(captured["request_id"], "message received")["isError"])
+        self.assertEqual(native_installations.limits(self.owner, COMMUNITY)["personal_used"], 0)
