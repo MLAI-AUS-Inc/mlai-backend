@@ -306,7 +306,8 @@ OPERATION_FIELDS = ("id", "connection__organization_id", "action", "state", "att
                     "receipt__reason_code", "receipt__error_code", "receipt__failure__code", "receipt__code",
                     "receipt__last_error", "receipt__user_action__id", "receipt__status",
                     "receipt__setup_dispatch_run_ids", "receipt__scan_dispatches", "receipt__deployment_attempts",
-                    "receipt__staff_fixing__since", "receipt__staff_fixing__owner__user_id")
+                    "receipt__staff_fixing__since", "receipt__staff_fixing__owner__user_id",
+                    "receipt__doctor_repairs_v1")
 # Prepare records its code as reason_code (sometimes error_code or failure.code);
 # other operations use code or last_error. The first safe code wins.
 OPERATION_CODE_FIELDS = ("receipt__reason_code", "receipt__error_code", "receipt__failure__code", "receipt__code",
@@ -385,10 +386,31 @@ def _stuck_operations(*, now, scope) -> list[StuckCondition]:
         retired &= Q(updated_at__gte=now - scope.lookback)
     rows = _pages(_current_operations(scope=scope).filter(stopped | retrying | retired).values(*OPERATION_FIELDS), scope,
                   kind="operations", pk_field="id")
-    return [_operation_condition(row, kind="retrying", stuck_since=row["created_at"])
-            if row["state"] in RETRYING_OPERATION_STATES
-            else _operation_condition(row, kind="retired_ask", stuck_since=row["updated_at"]) if row["state"] == "needs_user"
-            else _operation_condition(row, kind="stopped", stuck_since=row["updated_at"]) for row in rows]
+    conditions = []
+    for row in rows:
+        if row["state"] in RETRYING_OPERATION_STATES:
+            reopened = _doctor_reopened_at(row)
+            if reopened is not None and reopened > now - OPERATION_PENDING_AFTER:
+                # The setup doctor re-opened this stop itself; it is a fresh try,
+                # not one that "keeps retrying" since the day it was created
+                # (four false "stuck for 43 days" alerts, 11 Dec 2026).
+                continue
+            conditions.append(_operation_condition(row, kind="retrying", stuck_since=reopened or row["created_at"]))
+        elif row["state"] == "needs_user":
+            conditions.append(_operation_condition(row, kind="retired_ask", stuck_since=row["updated_at"]))
+        else:
+            conditions.append(_operation_condition(row, kind="stopped", stuck_since=row["updated_at"]))
+    return conditions
+
+
+def _doctor_reopened_at(row):
+    """When the setup doctor last re-opened this operation, or None."""
+    from django.utils.dateparse import parse_datetime
+    history = row.get("receipt__doctor_repairs_v1")
+    stamps = [parse_datetime(str(entry.get("at") or "")) for entry in (history if isinstance(history, list) else [])
+              if isinstance(entry, dict) and entry.get("outcome") == "applied"]
+    stamps = [stamp for stamp in stamps if stamp is not None]
+    return max(stamps) if stamps else None
 
 
 def _failure_recorded() -> Q:

@@ -729,3 +729,21 @@ Chat can project `receipt.verification_recovery` with its stage, state and suppo
 `content_factory/website_setup_doctor.py` names one cause, one owner (`us`, `founder` or `staff`) and one repair for every connected startup whose readiness record is not `ready`. It reads what is true (setup merged, marker on the live page, target present, the stop's failure class and action) and not the step the Prepare chain is on. `python manage.py diagnose_stuck_setups [--live]` prints the report and changes nothing.
 
 `content_factory/website_setup_doctor_repairs.py` applies repairs, off unless `ARTICLES_SETUP_DOCTOR_REPAIRS_ENABLED` is true. A preparation that stopped on a failure of ours and offers only "open the run" or "retry" is re-opened from a fresh scan through the staff console's `reset_setup` and all of its guards, once per stop and at most twice per preparation; after that the cause is `repairs_exhausted` and staff own it. While such a stop is queued, `prepare_receipt` shows the founder no button. It never approves or merges a pull request.
+
+### Pacing and quiet alerts (11 Dec 2026)
+
+The first hours with repairs on re-opened five preparations in ten minutes.
+Their setup runs crowded Content Factory and every one failed on capacity, and
+each restart raised alerts of its own. Since then:
+
+- The sweep re-opens one preparation at a time: none while a preparation it
+  re-opened in the last two hours is still working, and never within 30
+  minutes of the last restart (`website_setup_doctor_repairs`).
+- A preparation the doctor re-opened is not reported as "keeps retrying"
+  for 48 hours, and after that its age counts from the restart, not from the
+  day it was created (`founder_stuck_alerts._doctor_reopened_at`).
+- Content Factory's late updates for a run that has already ended
+  (`website_operation_terminal` only) no longer raise the repeated-refusals
+  alert (`reconciliation._late_updates_after_the_run_ended`).
+- The Slack message for an existing articles directory says "You're all
+  set!" only when the website's readiness record is Ready.
