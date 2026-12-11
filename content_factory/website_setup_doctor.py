@@ -39,12 +39,15 @@ CAUSES = {
     "founder_action": ("founder", "", "Setup named one action for the founder."),
     "setup_approach_failed": ("us", "next_approach", "This way of setting up failed; another has not been tried."),
     "stopped_on_passing_fault": ("us", "restart_setup", "Setup stopped for good on a fault that would have passed on a later try."),
+    "repairs_exhausted": ("staff", "", "Our automatic repairs ran and setup still stops."),
     "unsupported": ("staff", "", "Setup stopped on something the code cannot fix."),
     "repeating_without_progress": ("us", "rediagnose", "The same step has repeated many times with no change."),
     "working": ("us", "", "Setup is running and has moved recently."),
     "unknown": ("staff", "", "No known cause matches."),
 }
 
+REPAIRS_KEY = "doctor_repairs_v1"
+MAX_REPAIRS = 2
 REPEAT_ATTEMPTS = 10
 STALE_AFTER = timedelta(minutes=30)
 AWAITING = {"awaiting_approval", "approval_required", "needs_review", "code_review_ready"}
@@ -88,6 +91,8 @@ def diagnose(facts: dict) -> dict:
     if failure_class == "needs_user" or (action and action not in HANDBACK_ACTIONS):
         return _row("founder_action", facts)
     stopped = facts.get("operation_state") in STOPPED or (facts.get("run_status") in STOPPED and facts.get("operation_state") != "running")
+    if stopped and failure_class in OUR_CLASSES | {"transient"} and (facts.get("repairs_applied") or 0) >= MAX_REPAIRS:
+        return _row("repairs_exhausted", facts)
     if stopped and failure_class in OUR_CLASSES:
         return _row("setup_approach_failed", facts)
     if stopped and failure_class == "transient":
@@ -99,6 +104,12 @@ def diagnose(facts: dict) -> dict:
             return _row("repeating_without_progress", facts)
         return _row("working", facts)
     return _row("unknown", facts)
+
+
+def repair_history(op) -> list:
+    """The doctor's own repair rows on ``op``'s receipt, oldest first."""
+    rows = mapping(getattr(op, "receipt", None)).get(REPAIRS_KEY)
+    return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
 
 
 def _latest_setup_run(connection):
@@ -145,6 +156,7 @@ def collect(connection, *, now=None, probe=None) -> dict:
         "stop_code": str(failure.get("code") or receipt.get("reason_code") or receipt.get("error_code") or "")[:128],
         "user_action": str(mapping(receipt.get("user_action")).get("id") or "")[:60],
         "staff_fixing": bool(op and staff.active(op)),
+        "repairs_applied": sum(1 for row in repair_history(op) if row.get("outcome") == "applied"),
         "run_status": run.status if run else "",
         "approved": bool(result.get(preview.APPROVED)) and not merged,
         "has_pull_request": bool(result.get("pr_url") or setup.get("pr_url") or result.get("pr_number") or setup.get("pr_number")),

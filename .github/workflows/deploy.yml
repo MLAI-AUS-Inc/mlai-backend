@@ -632,6 +632,7 @@ jobs:
           content_factory.tests_repository_selection_unit \
           content_factory.tests_setup_merge_proof \
           content_factory.tests_setup_doctor \
+          content_factory.tests_setup_doctor_repairs \
           content_factory.tests_callback_contract_from_run \
           content_factory.tests_connection_code_split \
           content_factory.tests_no_generic_stop \
@@ -1951,6 +1952,7 @@ jobs:
         STARTUP_PORTFOLIO_REVIEW_ORGANIZATION_IDS: ${{ vars.STARTUP_PORTFOLIO_REVIEW_ORGANIZATION_IDS || '' }}
         # Every other founder Articles switch; empty keeps the host value.
         ARTICLES_FOUNDER_STUCK_ALERTS_ENABLED: ${{ vars.ARTICLES_FOUNDER_STUCK_ALERTS_ENABLED || '' }}
+        ARTICLES_SETUP_DOCTOR_REPAIRS_ENABLED: ${{ vars.ARTICLES_SETUP_DOCTOR_REPAIRS_ENABLED || '' }}
         ARTICLES_FOUNDER_ALERT_THREADS_ENABLED: ${{ vars.ARTICLES_FOUNDER_ALERT_THREADS_ENABLED || '' }}
         ARTICLES_FOUNDER_ALERT_SUMMARY_ENABLED: ${{ vars.ARTICLES_FOUNDER_ALERT_SUMMARY_ENABLED || '' }}
         ARTICLES_REPO_HEALTH_ENABLED: ${{ vars.ARTICLES_REPO_HEALTH_ENABLED || '' }}
