@@ -362,6 +362,74 @@ class PersonalBridgeDatabaseTests(TestCase):
         owner("post", root + "state/", {"state": "active"})
         self.assertEqual(owner("get", path, {"presentation": "2"})["binding_revision"], request["binding_revision"])
         owner("delete", root + "link/")
-        self.assertIsNone(grok_routine_link.callback_binding())
+        self.assertIsNone(grok_routine_link.callback_binding(grok_routine_link.connector_scope(config["reply_token"].encode())))
         self.assertTrue(reply(captured["request_id"], "message received")["isError"])
         self.assertEqual(native_installations.limits(self.owner, COMMUNITY)["personal_used"], 0)
+
+    @override_settings(AGENT_RUNTIME_ENABLED=True, AGENT_RUNTIME_NATIVE_ENABLED=True,
+                       AGENT_RUNTIME_BRIDGE_SIGNIN_ENABLED=False, AGENT_RUNTIME_OAUTH_CLIENTS={})
+    def test_hosted_grok_owners_link_and_reply_independently(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from django.urls import resolve
+        from rest_framework.test import APIRequestFactory
+        from agent_runtime import grok_routine_link as link, webhook_transport
+
+        second = get_user_model().objects.create(email="second-grok@example.test", is_active=True)
+        second_key = PrivateKey()
+        second_public = native_crypto.public_key(second_key)
+        CommunityChatDevice.objects.create(user=second, public_key=second_public, status="verified", verified_at=timezone.now())
+        self.private_relay_fixture({self.device.public_key, second_public})
+        configs = [{"owner_id": str(user.pk), "community_id": COMMUNITY, "bot_id": str(uuid4()),
+                    "webhook_host": "routine.example.test", "webhook_url": "https://routine.example.test/" + uuid4().hex,
+                    "webhook_secret": uuid4().hex, "reply_token": uuid4().hex} for user in (self.owner, second)]
+        filename = Path(self.enterContext(TemporaryDirectory())) / "routines.json"
+        filename.write_text(json.dumps(configs))
+        self.enterContext(override_settings(AGENT_RUNTIME_GROK_ROUTINE_FILE=str(filename)))
+        rooms, turns = [], []
+        for user, key, config in zip((self.owner, second), (self.owner_key, second_key), configs):
+            public = native_crypto.public_key(key)
+            owner = self.private_owner_api(user, public)
+            installation = self.prove_private_installation(owner, key, {
+                "app_id": "grok-bot", "community_id": COMMUNITY, "name": "My Grok", "owner_public_key": public,
+                "consent_version": "grok-bot-private-dm-v1", "idempotency_key": uuid4().hex})
+            root = f"installations/{installation.pk}/"
+            step = owner("post", root + "link/", {"authorize_bridge": True}, status=201)["step"]
+            channel = owner("post", root + "link/step/", {"step_id": step["step_id"]})["native_dm_channel_id"]
+            path = root + f"conversation/{channel}/"
+            rooms.append((owner, path, root))
+            revision = owner("get", path, {"presentation": "2"})["binding_revision"]
+            with patch.object(webhook_transport, "post_webhook", return_value=SimpleNamespace(status=200)) as post:
+                owner("post", path, {"text": "question-" + config["bot_id"], "transaction_id": uuid4().hex,
+                                     "binding_revision": revision}, status=202)
+            url, body, headers = post.call_args.args
+            self.assertEqual((url, headers["Authorization"]), (config["webhook_url"], "Bearer " + config["webhook_secret"]))
+            turns.append(json.loads(body)["request_id"])
+
+        def callback(index, turn):
+            url = "/mcp/grok-routine"
+            packet = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "reply_to_mlai_dm",
+                      "arguments": {"request_id": turn, "text": "answer-" + configs[index]["bot_id"]}}}
+            request = APIRequestFactory().post(url, packet, format="json",
+                HTTP_AUTHORIZATION="Bearer " + configs[index]["reply_token"])
+            return resolve(url).func(request)
+
+        for i, (owner, path, _) in enumerate(rooms):
+            other = 1 - i
+            owner("get", rooms[other][1], status=404)
+            self.assertTrue(callback(other, turns[i]).data["result"]["isError"])
+            self.assertFalse(callback(i, turns[i]).data["result"]["isError"])
+            history = owner("get", path)["messages"]
+            self.assertEqual([m["text"] for m in history], [tag + configs[i]["bot_id"] for tag in ("question-", "answer-")])
+
+        stale_scope = link.connector_scope(configs[0]["reply_token"].encode())
+        rotated = [{**configs[0], "reply_token": uuid4().hex}, configs[1]]
+        filename.write_text(json.dumps(rotated))
+        self.assertIsNone(link.callback_binding(stale_scope))
+        self.assertEqual(callback(0, turns[0]).status_code, 401)
+        self.assertFalse(callback(1, turns[1]).data["result"]["isError"])
+        for field in ("reply_token", "webhook_url", "owner_id", "bot_id"):
+            filename.write_text(json.dumps([configs[0], {**configs[1], field: configs[0][field]}]))
+            self.assertEqual(callback(0, turns[0]).status_code, 401)
+        filename.unlink()
+        self.assertEqual(callback(1, turns[1]).status_code, 401)

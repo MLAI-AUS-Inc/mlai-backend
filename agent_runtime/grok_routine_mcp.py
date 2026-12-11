@@ -1,7 +1,6 @@
 """The dedicated, single-tool MCP connector for one private Grok routine."""
 
 import io
-import secrets
 
 from rest_framework.authentication import BaseAuthentication, get_authorization_header
 from rest_framework.exceptions import APIException, AuthenticationFailed, ParseError, PermissionDenied
@@ -39,12 +38,11 @@ class ConnectorAuthentication(BaseAuthentication):
     def authenticate(self, request):
         if request.headers.get("Origin"):
             raise PermissionDenied("Use the server-to-server connector.")
-        secret = grok_routine_link.reply_token()
         scheme, _, value = get_authorization_header(request).partition(b" ")
-        if (not secret or len(secret) < 32 or scheme.lower() != b"bearer" or len(value) > 4096
-                or not secrets.compare_digest(value, secret.encode("utf-8"))):
+        scope = grok_routine_link.connector_scope(value) if scheme.lower() == b"bearer" and len(value) <= 1024 else None
+        if scope is None:
             raise AuthenticationFailed("Routine authentication required.")
-        return None
+        return None, scope
 
     def authenticate_header(self, request):
         return "Bearer"
@@ -116,7 +114,7 @@ class GrokRoutineMCPView(APIView):
                     or set(arguments) != {"request_id", "text"}):
                 return _error(rpc_id, -32602, "Invalid tool or arguments")
             try:
-                grok_routine_transport.reply(arguments["request_id"], arguments["text"])
+                grok_routine_transport.reply(request.auth, arguments["request_id"], arguments["text"])
             except (APIException, AgentPermissionDenied):
                 result = {"isError": True, "content": [{"type": "text", "text": "Reply unavailable for this request."}]}
             else:

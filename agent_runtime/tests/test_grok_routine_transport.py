@@ -28,7 +28,8 @@ class PrivateRoutineTransportTests(TestCase):
         self.binding = link.Binding(SimpleNamespace(pk=uuid4()), SimpleNamespace(pk=uuid4()),
             str(uuid4()), "a" * 64, "test-bot", "https://example.invalid/hook", secrets.token_urlsafe(32), self.connector)
         self.capability = self.enterContext(patch.object(link, "callback_binding", return_value=self.binding))
-        self.enterContext(patch.object(link, "reply_token", return_value=self.connector))
+        self.enterContext(patch.object(link, "connector_scope", side_effect=lambda value:
+            ("1", str(self.binding.installation.pk)) if value == self.connector.encode() else None))
         self.check = self.enterContext(patch.object(link, "require_current"))
         self.posts = []
 
@@ -207,7 +208,7 @@ class PrivateRoutineConcurrencyTests(TransactionTestCase):
         self.assertEqual(len(outgoing), 1)
 
         def submit(index):
-            transport.reply(outgoing[0]["request_id"], f"reply {index}")
+            transport.reply(("1", binding.channel), outgoing[0]["request_id"], f"reply {index}")
             return True
 
         with patch.object(link, "callback_binding", return_value=binding):

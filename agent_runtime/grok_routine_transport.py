@@ -112,14 +112,14 @@ def send_text(binding, text, transaction_id):
     return _receipt(event)
 
 
-def reply(request_id, text):
+def reply(scope, request_id, text):
     """Deposit one reply against a live, authenticated, outstanding turn."""
     unavailable = "This message is unavailable for a reply."
     if not isinstance(request_id, str) or not TURN_ID.fullmatch(request_id):
         raise PermissionDenied(unavailable)
     _check_text(text)
     with transaction.atomic():
-        binding = grok_routine_link.callback_binding()
+        binding = grok_routine_link.callback_binding(scope)
         if not binding:
             raise PermissionDenied(unavailable)
         resource = _resource(binding)

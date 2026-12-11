@@ -104,6 +104,7 @@ services:
     logging: *default-logging
     command: sh /app/scripts/start-web.sh
     environment:
+      AGENT_RUNTIME_GROK_ROUTINE_FILE: /run/mlai/grok/routines.json
       APP_ENV: ${APP_ENV:-production}
       RUN_MIGRATIONS_ON_START: "0"
       JOBS_SCRAPE_HEADLESS: ${JOBS_SCRAPE_HEADLESS:-true}
@@ -113,6 +114,7 @@ services:
       - .env
     volumes:
       - ${STUDIO_REPORT_SOURCE_DIR:-./data/studio-report-source}:/app/studio-report-source
+      - ${AGENT_RUNTIME_GROK_ROUTINE_SECRET_DIR:-/etc/mlai/grok-routines}:/run/mlai/grok:ro
       - ${AGENT_RUNTIME_DOT_MATRIX_SECRET_DIR:-/etc/mlai/dot-matrix}:/run/mlai/dot-matrix:ro
     depends_on:
       - db
@@ -137,6 +139,7 @@ services:
     logging: *default-logging
     command: sh /app/scripts/start-web.sh
     environment:
+      AGENT_RUNTIME_GROK_ROUTINE_FILE: /run/mlai/grok/routines.json
       APP_ENV: ${APP_ENV:-production}
       RUN_MIGRATIONS_ON_START: "0"
       JOBS_SCRAPE_HEADLESS: ${JOBS_SCRAPE_HEADLESS:-true}
@@ -146,6 +149,7 @@ services:
       - .env
     volumes:
       - ${STUDIO_REPORT_SOURCE_DIR:-./data/studio-report-source}:/app/studio-report-source
+      - ${AGENT_RUNTIME_GROK_ROUTINE_SECRET_DIR:-/etc/mlai/grok-routines}:/run/mlai/grok:ro
       - ${AGENT_RUNTIME_DOT_MATRIX_SECRET_DIR:-/etc/mlai/dot-matrix}:/run/mlai/dot-matrix:ro
     restart: unless-stopped
     healthcheck:
