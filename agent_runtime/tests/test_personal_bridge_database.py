@@ -381,7 +381,7 @@ class PersonalBridgeDatabaseTests(TestCase):
         CommunityChatDevice.objects.create(user=second, public_key=second_public, status="verified", verified_at=timezone.now())
         self.private_relay_fixture({self.device.public_key, second_public})
         configs = [{"owner_id": str(user.pk), "community_id": COMMUNITY, "bot_id": str(uuid4()),
-                    "webhook_host": "routine.example.test", "webhook_url": "https://routine.example.test/" + uuid4().hex,
+                    "webhook_host": "api2.cursor.sh", "webhook_url": "https://api2.cursor.sh/automations/webhook/" + uuid4().hex,
                     "webhook_secret": uuid4().hex, "reply_token": uuid4().hex} for user in (self.owner, second)]
         filename = Path(self.enterContext(TemporaryDirectory())) / "routines.json"
         filename.write_text(json.dumps(configs))
@@ -422,6 +422,13 @@ class PersonalBridgeDatabaseTests(TestCase):
             history = owner("get", path)["messages"]
             self.assertEqual([m["text"] for m in history], [tag + configs[i]["bot_id"] for tag in ("question-", "answer-")])
 
+        with override_settings(AGENT_RUNTIME_GROK_ROUTINE_FILE="", AGENT_RUNTIME_GROK_ROUTINE_PILOT=configs[0]):
+            self.assertIsNone(link.callback_binding(link.connector_scope(configs[0]["reply_token"].encode())))
+        invalid_hook = {**configs[0], "webhook_host": "other.example.test",
+                        "webhook_url": "https://other.example.test/automations/webhook/example"}
+        filename.write_text(json.dumps([invalid_hook, configs[1]]))
+        self.assertTrue(callback(0, turns[0]).data["result"]["isError"])
+        filename.write_text(json.dumps(configs))
         stale_scope = link.connector_scope(configs[0]["reply_token"].encode())
         rotated = [{**configs[0], "reply_token": uuid4().hex}, configs[1]]
         filename.write_text(json.dumps(rotated))

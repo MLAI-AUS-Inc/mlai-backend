@@ -119,6 +119,14 @@ def _ready_config(config):
             or not all(isinstance(s, str) and re.fullmatch(r"[!-~]{32,1024}", s) for s in (secret, token))
             or secrets.compare_digest(secret, token)):
         return None
+    # Standalone pilots historically require an operator to confirm the installation ID.
+    # A hosted registry can instead admit the unique installation reserved by signed enrollment.
+    hosted = bool(getattr(settings, "AGENT_RUNTIME_GROK_ROUTINE_FILE", ""))
+    if not config.get("installation_id") and not hosted:
+        return None
+    if hosted and (host != "api2.cursor.sh" or not re.fullmatch(
+            r"https://api2\.cursor\.sh/automations/webhook/[A-Za-z0-9_-]+", url)):
+        return None
     try:
         parsed = urlsplit(url)
         if (parsed.scheme != "https" or parsed.netloc not in {host, host + ":443"} or parsed.path in {"", "/"}
