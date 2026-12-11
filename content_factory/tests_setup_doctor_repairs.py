@@ -101,3 +101,34 @@ class RepairSweepTests(Fixture):
         op.refresh_from_db()
         self.assertEqual(op.state, "needs_attention")
         self.assertNotIn(repairs.RECEIPT_KEY, op.receipt)
+
+
+class FounderViewTests(Fixture):
+    def test_without_the_switch_the_founder_still_gets_try_again(self):
+        from .website_operations import prepare_receipt
+        shown = prepare_receipt(self.stopped())
+        self.assertEqual(shown["user_action"]["id"], "retry")
+        self.assertNotIn("doctor_repair", shown)
+
+    @override_settings(**ON)
+    def test_a_queued_stop_shows_nothing_to_press_and_is_never_called_unsupported(self):
+        from .website_operations import prepare_receipt
+        op = self.stopped(failure_class="strategy", code="ARTICLE_DIRECTORY_AGENT_BUDGET", action="open_run",
+                          receipt={"failure": {"schema_version": 1, "code": "ARTICLE_DIRECTORY_AGENT_BUDGET", "failure_class": "strategy",
+                                               "retryable": True, "user_message": "Setup ran out of budget."}})
+        shown = prepare_receipt(op)
+        self.assertEqual((shown["owner_can_retry"], shown["retryable"], shown["failure_class"], shown["doctor_repair"]),
+                         (False, False, "repairable", "queued"))
+        self.assertNotIn("user_action", shown)
+        self.assertEqual((shown["failure"]["failure_class"], shown["failure"]["retryable"]), ("repairable", False))
+        self.assertEqual(shown["message"], repairs.FOUNDER_MESSAGE)
+        op.refresh_from_db()
+        self.assertEqual(op.receipt["failure"]["failure_class"], "strategy")  # the saved receipt is untouched
+
+    @override_settings(**ON)
+    def test_a_founders_own_action_and_a_held_cap_keep_their_wording(self):
+        from . import website_prepare_setup_cap as setup_cap
+        from .website_operations import prepare_receipt
+        self.assertNotIn("doctor_repair", prepare_receipt(self.stopped(action="authorize_github")))
+        WebsiteConnectionOperation.objects.all().delete()
+        self.assertNotIn("doctor_repair", prepare_receipt(self.stopped(receipt={setup_cap.HELD_KEY: {"at": "x"}})))

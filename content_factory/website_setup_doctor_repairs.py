@@ -45,6 +45,46 @@ def enabled_repairs() -> frozenset:
     return REOPEN_REPAIRS if getattr(settings, "ARTICLES_SETUP_DOCTOR_REPAIRS_ENABLED", False) is True else frozenset()
 
 
+FOUNDER_MESSAGE = "We're finishing your articles page setup. Nothing is needed from you."
+
+
+def queued_for(op, receipt) -> bool:
+    """Whether the next sweep will re-open this stopped preparation. Reads ``op`` and ``receipt`` only.
+
+    True means the founder is not asked to press anything: the stop is a
+    failure of ours, it offers nothing but our own button back, no cap holds
+    it, and this stop has not been repaired before.
+    """
+    from . import website_prepare_setup_cap as setup_cap
+    from .website_prepare_counters import at_cap
+
+    if not enabled_repairs() or op.action != "prepare" or op.state not in doctor.STOPPED:
+        return False
+    receipt = mapping(receipt)
+    failure = mapping(receipt.get("failure"))
+    failure_class = str(failure.get("failure_class") or receipt.get("failure_class") or "")
+    action = str(mapping(receipt.get("user_action")).get("id") or "")
+    if failure_class not in doctor.OUR_CLASSES | {"transient"} or (action and action not in doctor.HANDBACK_ACTIONS):
+        return False
+    if at_cap(receipt) or setup_cap.HELD_KEY in receipt or receipt.get("status") in {"staff_fixing", "cant_be_done_yet"}:
+        return False
+    applied = [row for row in doctor.repair_history(op) if row.get("outcome") == "applied"]
+    code = str(failure.get("code") or receipt.get("reason_code") or receipt.get("error_code") or "")
+    return len(applied) < MAX_PER_PREPARATION and not any(str(row.get("stop") or "").endswith(f":{code}") for row in applied)
+
+
+def founder_view(receipt) -> dict:
+    """The founder's copy of a queued stop: ours, in hand, and nothing to press."""
+    receipt = {key: value for key, value in mapping(receipt).items() if key != "user_action"}
+    failure = receipt.get("failure")
+    if isinstance(failure, dict):
+        receipt["failure"] = {**failure, "failure_class": "repairable", "retryable": False, "user_action": None,
+                              "user_message": FOUNDER_MESSAGE}
+    receipt.update(owner_can_retry=False, retryable=False, failure_class="repairable", status="needs_attention",
+                   message=FOUNDER_MESSAGE, doctor_repair="queued")
+    return receipt
+
+
 def _stop_key(verdict, facts) -> str:
     return f"{verdict['cause']}:{facts.get('stop_code') or ''}"[:200]
 
