@@ -260,8 +260,8 @@ class SlackBridgeFileView(APIView):
     Used when the file could not be uploaded to Slack. The token names one file
     on one signed Chat message in a linked channel; the bridge adapter re-checks
     all of that before returning the bytes. Video, audio and raster images play
-    inline; every other type downloads, and nothing may run scripts on this
-    origin.
+    inline (no script can run in them: fixed type, nosniff, no script
+    source); every other type downloads in a sandbox.
     """
 
     authentication_classes = []
@@ -291,7 +291,11 @@ class SlackBridgeFileView(APIView):
         response = _ranged_file_response(
             request, content, mime if inline else "application/octet-stream", disposition,
         )
-        response["Content-Security-Policy"] = "default-src 'none'; media-src 'self'; img-src 'self'; sandbox"
+        # A sandboxed page has no origin, so the browser's own player would ask
+        # this server for the file cross-origin and be refused: media and images
+        # keep their origin. Anything else downloads and stays sandboxed.
+        policy = "default-src 'none'; media-src 'self'; img-src 'self'"
+        response["Content-Security-Policy"] = policy if inline else f"{policy}; sandbox"
         return response
 
 
