@@ -116,6 +116,12 @@ class DecisionTests(VoiceReshapeTestCase):
         with on([self.org.pk + 1]):
             self.assertEqual(self.decline_reason(), "not_allowlisted")
 
+    def test_star_allows_every_startup(self):
+        self.assertTrue(reshape.organization_allowed(self.org.pk) is False)
+        with on(["*"]):
+            self.assertTrue(reshape.organization_allowed(self.org.pk))
+            self.assertFalse(reshape.organization_allowed(None))
+
     def test_not_an_article_run_declines(self):
         self.choose(self.agent)
         ContentFactoryRun.objects.filter(pk=self.run.pk).update(workflow="article_revision")

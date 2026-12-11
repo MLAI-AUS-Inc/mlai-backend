@@ -3075,7 +3075,7 @@ ARTICLES_READINESS_DOMAINS = os.getenv("ARTICLES_READINESS_DOMAINS", "talathrive
 
 # Articles: let a founder's own agent (a ChatGPT Dot) reshape the tone of an
 # article while Content Factory writes it (content_factory/article_voice_reshape.py).
-# Off by default; when on, only organizations listed by id take part.
+# Off by default; when on, only organizations listed by id take part ("*" = all).
 ARTICLES_VOICE_RESHAPE_ENABLED = _env_is_true("ARTICLES_VOICE_RESHAPE_ENABLED", False)
 ARTICLES_VOICE_RESHAPE_ORGANIZATION_IDS = _env_list("ARTICLES_VOICE_RESHAPE_ORGANIZATION_IDS", [])
 # Content Factory's own key for the voice-reshape service endpoints. Narrower

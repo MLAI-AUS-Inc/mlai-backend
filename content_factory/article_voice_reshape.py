@@ -54,8 +54,9 @@ def enabled():
 
 
 def organization_allowed(organization_id):
-    allowed = {str(item) for item in getattr(settings, "ARTICLES_VOICE_RESHAPE_ORGANIZATION_IDS", []) or []}
-    return organization_id is not None and str(organization_id) in allowed
+    """True for a listed organization id, or for every organization when "*" is listed."""
+    allowed = {str(item).strip() for item in getattr(settings, "ARTICLES_VOICE_RESHAPE_ORGANIZATION_IDS", []) or []}
+    return organization_id is not None and ("*" in allowed or str(organization_id) in allowed)
 
 
 def available_for(organization):
