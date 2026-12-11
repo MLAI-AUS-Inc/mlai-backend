@@ -13,6 +13,11 @@ or if Slack refuses the upload for a permanent reason, the message carries a
 signed backend link (``bridge/slack-voice/<token>``) that plays the recording
 in any browser. Either way Slack never gets the Chat ``/media/`` link it cannot
 open.
+
+Every other attachment (video, documents, WebP, audio files) follows the voice
+rules: a message with one such file uploads it as a native Slack file when the
+poster may upload; otherwise each file becomes a signed backend link
+(``bridge/slack-file/<token>``) that downloads or plays it.
 """
 
 import hashlib
@@ -52,6 +57,20 @@ MAX_BLOCKS = 50
 MAX_BYTES = 44 + 300 * 32_000
 DIGEST = re.compile(r"[0-9a-f]{64}")
 FILE_ID = re.compile(r"F[A-Z0-9]{1,99}")
+FILE_META = "buzz_file_attachments"
+FILE_TOKEN_SALT = "community-bridge-slack-file-v1"
+# Slack hosts uploads up to this size; the adapter and backend read the whole
+# file once to upload it.
+MAX_FILE_BYTES = 100 * 1024 * 1024
+# A signed link reads the file through the backend on every open, so only
+# files up to this size get one. Bigger files are named and kept in MLAI Chat.
+MAX_LINKED_FILE_BYTES = 25 * 1024 * 1024
+MAX_FILES = 10
+MIME = re.compile(r"[a-z]{1,64}/[a-z0-9.+-]{1,64}")
+EXTENSION = re.compile(r"[a-z0-9]{1,10}")
+# Types a browser may show inline from the signed link; anything else downloads.
+INLINE_FILE_PREFIXES = ("video/", "audio/")
+INLINE_FILE_TYPES = frozenset({"image/jpeg", "image/png", "image/gif", "image/webp"})
 ALLOCATE = "files_getUploadURLExternal"
 COMPLETE = "files_completeUploadExternal"
 METHODS = frozenset({ALLOCATE, COMPLETE})
@@ -143,6 +162,78 @@ def images_from_callback(event, raw):
     return images
 
 
+def _file_name(raw, mime, ext):
+    """A short, Slack-safe file name from the Chat ``filename`` imeta part."""
+    name = re.sub(r"[\x00-\x1f\x7f<>|*`\\/]+", " ", str(raw or "")).strip()
+    name = re.sub(r"\s+", " ", name)[:120].strip(" .")
+    if name:
+        return name
+    kind = mime.split("/", 1)[0]
+    stem = {"video": "Video", "audio": "Audio", "image": "Image"}.get(kind, "File")
+    return f"{stem}.{ext}"
+
+
+def files_from_callback(event, raw):
+    """Signed attachments that are neither the voice note nor a Slack image block.
+
+    Video, documents, WebP and audio files, in message order (at most
+    ``MAX_FILES``). Each must be a relay ``/media/<sha256>.<ext>`` URL that the
+    signed message text names, exactly as for voice and images.
+    """
+    if not _signed_create(event, raw):
+        return []
+    text = str(event.get("text") or "")
+    spoken = from_callback(event, raw)
+    files = []
+    seen = {spoken["sha256"]} if spoken else set()
+    for parts in _imeta(raw):
+        mime = parts.get("m", "")
+        digest = parts.get("x", "")
+        size = parts.get("size", "")
+        url = parts.get("url", "")
+        if mime in BLOCK_IMAGE_TYPES or digest in seen:
+            continue
+        try:
+            path = urlsplit(url).path
+        except ValueError:
+            continue
+        ext = path.rsplit(".", 1)[-1] if "." in path else ""
+        if (
+            DIGEST.fullmatch(digest)
+            and re.fullmatch(r"[0-9]{1,9}", size)
+            and 1 <= int(size) <= MAX_FILE_BYTES
+            and MIME.fullmatch(mime)
+            and EXTENSION.fullmatch(ext)
+            and path == f"/media/{digest}.{ext}"
+            and url in text
+        ):
+            seen.add(digest)
+            files.append({
+                "sha256": digest, "size": int(size), "url": url, "mime": mime, "ext": ext,
+                "name": _file_name(parts.get("filename"), mime, ext),
+            })
+            if len(files) == MAX_FILES:
+                break
+    return files
+
+
+def _valid_file(item):
+    return (
+        isinstance(item, dict)
+        and isinstance(item.get("mime"), str)
+        and MIME.fullmatch(item["mime"])
+        and isinstance(item.get("ext"), str)
+        and EXTENSION.fullmatch(item["ext"])
+        and isinstance(item.get("sha256"), str)
+        and DIGEST.fullmatch(item["sha256"])
+        and type(item.get("size")) is int
+        and 1 <= item["size"] <= MAX_FILE_BYTES
+        and isinstance(item.get("url"), str)
+        and isinstance(item.get("name"), str)
+        and 0 < len(item["name"]) <= 120
+    )
+
+
 def _valid_image(image):
     return (
         isinstance(image, dict)
@@ -209,6 +300,7 @@ def prepare(row, channel, client, wire):
                 if "voice_upload_scope_unavailable" not in str(error):
                     raise
         wire = _link_voice(row, channel, wire, voice)
+    wire = _prepare_files(row, channel, client, wire)
     return _prepare_images(row, channel, client, wire)
 
 
@@ -292,6 +384,202 @@ def _prepare_voice(row, channel, client, wire, voice):
         line for index, line in enumerate(kwargs["text"].split("\n")) if index not in own
     ).strip()
     return {**wire, "kwargs": kwargs, "text_hash": text_hash(kwargs["text"]), "voice_file_id": file_id}
+
+
+def _link_pattern(url):
+    """``[label](url)``, ``![alt](<url>)``, ``<url|label>``, ``<url>`` or the bare URL."""
+    quoted = re.escape(url)
+    return re.compile(
+        r"!?\[[^\]\n]*\]\(<?" + quoted + r">?\)|<" + quoted + r"(?:\|[^>\n]*)?>|" + quoted
+    )
+
+
+def _replace_link(text, url, replacement):
+    """Put ``replacement`` where the Chat link was (or append it), dropping empty lines."""
+    pattern = _link_pattern(url)
+    lines = []
+    found = False
+    for line in str(text or "").split("\n"):
+        if pattern.search(line):
+            found = True
+            line = pattern.sub(lambda _match: replacement, line).rstrip()
+            if not line.strip():
+                continue
+        lines.append(line)
+    if not found and replacement:
+        lines.append(replacement)
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+
+
+def _prepare_files(row, channel, client, wire):
+    """Upload a lone file natively when the poster may; otherwise sign links."""
+    files = ((row.payload or {}).get("metadata") or {}).get(FILE_META)
+    if not isinstance(files, list):
+        return wire
+    files = [item for item in files[:MAX_FILES] if _valid_file(item)]
+    if not files:
+        return wire
+    allowed = upload_channels()
+    if (
+        len(files) == 1
+        and not wire.get("voice_file_id")
+        and (allowed is None or channel.slack_channel_id in allowed)
+        and _can_upload(client)
+    ):
+        from slack_sdk.errors import SlackApiError
+
+        from .member_delivery import MemberDeliveryUnavailable
+
+        try:
+            return _upload_file(row, channel, client, wire, files[0])
+        except SlackApiError as error:
+            code = str((getattr(error, "response", None) or {}).get("error") or "")
+            if code not in PERMANENT_UPLOAD_ERRORS:
+                raise
+        except MemberDeliveryUnavailable as error:
+            if "voice_upload_scope_unavailable" not in str(error):
+                raise
+    return _link_files(row, channel, wire, files)
+
+
+def _file_icon(mime):
+    if mime.startswith("video/"):
+        return ":film_frames:"
+    if mime.startswith("audio/"):
+        return ":musical_note:"
+    if mime.startswith("image/"):
+        return ":frame_with_picture:"
+    return ":page_facing_up:"
+
+
+def _file_replacement(row, channel, item):
+    label = f"{_file_icon(item['mime'])} {item['name'].replace('&', '&amp;')}"
+    if item["size"] <= MAX_LINKED_FILE_BYTES:
+        return f"<{file_link(row, channel, item)}|{label}>"
+    return f"{label} (open it in MLAI Chat)"
+
+
+def _link_files(row, channel, wire, files):
+    from .member_delivery import text_hash
+
+    kwargs = dict(wire["kwargs"])
+    text = kwargs.get("text", "")
+    for item in files:
+        text = _replace_link(text, item["url"], _file_replacement(row, channel, item))
+    kwargs["text"] = text
+    return {**wire, "kwargs": kwargs, "text_hash": text_hash(text)}
+
+
+def private_media_from_callback(event, raw):
+    """Voice, images and files on an owner device's signed private create."""
+    media = {}
+    spoken = from_callback(event, raw)
+    if spoken:
+        media["voice"] = spoken
+    images = [image for image in images_from_callback(event, raw) if image["mime"] in BLOCK_IMAGE_TYPES]
+    if images:
+        media["images"] = images
+    files = files_from_callback(event, raw)
+    if files:
+        media["files"] = files
+    return media
+
+
+def link_private_media(text, media, *, chat_channel_id, slack_workspace_id, slack_conversation_id,
+                       event_id, author_id):
+    """Swap Chat-only media links in a private message for signed links.
+
+    The bridge bot is not in Slack DMs or private channels, so these links
+    are what lets the other people in the conversation open the files. The
+    adapter only exports a private room's file when its author is one of the
+    owner devices that room's registration allows.
+    """
+    from types import SimpleNamespace
+
+    if not isinstance(media, dict) or not media:
+        return text
+    row = SimpleNamespace(source_channel_id=chat_channel_id, source_message_id=event_id,
+                          payload={"source_author_id": author_id})
+    channel = SimpleNamespace(slack_workspace_id=slack_workspace_id, slack_channel_id=slack_conversation_id)
+    spoken = media.get("voice")
+    if _valid_voice(spoken):
+        text = _replace_link(text, spoken["url"], f"<{voice_link(row, channel, spoken)}|{VOICE_LINK_LABEL}>")
+    images = media.get("images")
+    for image in images[:MAX_IMAGES] if isinstance(images, list) else []:
+        if _valid_image(image) and image["mime"] in BLOCK_IMAGE_TYPES:
+            text = _replace_link(text, image["url"], f"<{image_link(row, channel, image)}|:frame_with_picture: Image>")
+    files = media.get("files")
+    for item in files[:MAX_FILES] if isinstance(files, list) else []:
+        if _valid_file(item):
+            text = _replace_link(text, item["url"], _file_replacement(row, channel, item))
+    return text
+
+
+def _upload_file(row, channel, client, wire, item):
+    from .member_delivery import MemberDeliveryRetry, text_hash
+
+    guard_delivery(row)
+    content = BuzzBridgeClient.read_file(
+        channel_id=row.source_channel_id,
+        slack_workspace_id=channel.slack_workspace_id,
+        slack_channel_id=channel.slack_channel_id,
+        event_id=row.source_message_id,
+        author_id=(row.payload or {}).get("source_author_id"),
+        sha256=item["sha256"], size=item["size"], mime=item["mime"], ext=item["ext"],
+    )
+    if len(content) != item["size"] or hashlib.sha256(content).hexdigest() != item["sha256"]:
+        raise MemberDeliveryRetry("file_integrity_failed")
+    file_id = _upload(row, client, item["name"], content)
+    guard_delivery(row)
+    kwargs = dict(wire["kwargs"])
+    kwargs["text"] = _replace_link(kwargs.get("text", ""), item["url"], "")
+    return {
+        **wire, "kwargs": kwargs, "text_hash": text_hash(kwargs["text"]),
+        "voice_file_id": file_id, "voice_file_title": item["name"],
+    }
+
+
+def file_link(row, channel, item):
+    """A signed, unguessable backend URL for one file on one signed Chat message."""
+    from django.core import signing
+
+    token = signing.dumps(
+        {
+            "c": str(row.source_channel_id), "w": channel.slack_workspace_id,
+            "sc": channel.slack_channel_id, "e": row.source_message_id,
+            "a": (row.payload or {}).get("source_author_id"),
+            "s": item["sha256"], "z": item["size"], "m": item["mime"], "x": item["ext"],
+            "n": item["name"],
+        },
+        salt=FILE_TOKEN_SALT,
+        compress=True,
+    )
+    base = str(getattr(settings, "DEFAULT_BACKEND_URL", "") or "").rstrip("/")
+    return f"{base}/api/v1/integrations/bridge/slack-file/{token}"
+
+
+def read_linked_file(token):
+    """``(bytes, mime, name)`` for a token minted by ``file_link``; raises on any mismatch."""
+    from django.core import signing
+
+    data = signing.loads(token, salt=FILE_TOKEN_SALT)
+    item = {"sha256": data.get("s"), "size": data.get("z"), "mime": data.get("m"),
+            "ext": data.get("x"), "name": data.get("n"), "url": ""}
+    if not _valid_file(item) or item["size"] > MAX_LINKED_FILE_BYTES:
+        raise signing.BadSignature("unsupported file reference")
+    content = BuzzBridgeClient.read_file(
+        channel_id=data["c"], slack_workspace_id=data["w"], slack_channel_id=data["sc"],
+        event_id=data["e"], author_id=data["a"], sha256=item["sha256"], size=item["size"],
+        mime=item["mime"], ext=item["ext"],
+    )
+    if len(content) != item["size"] or hashlib.sha256(content).hexdigest() != item["sha256"]:
+        raise BuzzBridgeError("MLAI Chat file did not match its message")
+    return content, item["mime"], item["name"]
+
+
+def shows_inline(mime):
+    """Only plain media may render on the backend origin; the rest downloads."""
+    return mime.startswith(INLINE_FILE_PREFIXES) or mime in INLINE_FILE_TYPES
 
 
 def _prepare_images(row, channel, client, wire):
@@ -404,7 +692,11 @@ CHAT_IMAGE_LINK = re.compile(
 
 
 def edit_kwargs(kwargs, row, channel):
-    """Keep an edited message's image blocks: Slack would otherwise show the old words."""
+    """Keep an edited message's files and image blocks as the create posted them.
+
+    Slack would otherwise show the old words, or the Chat-only file links the
+    create had replaced.
+    """
     from integrations.models import CommunityBridgeDelivery
 
     from .public_echo import _command
@@ -416,7 +708,22 @@ def edit_kwargs(kwargs, row, channel):
         ).order_by("-created_at").first()
     )
     command = _command(create.payload) if create is not None else None
-    blocks = ((command or {}).get("wire") or {}).get("kwargs", {}).get("blocks") if isinstance(command, dict) else None
+    wire = (command or {}).get("wire") if isinstance(command, dict) else None
+    wire = wire if isinstance(wire, dict) else {}
+    files = (((create.payload or {}).get("metadata") or {}).get(FILE_META)
+             if create is not None else None)
+    if isinstance(files, list):
+        text = kwargs.get("text", "")
+        uploaded = wire.get("voice_file_title")
+        for item in [item for item in files[:MAX_FILES] if _valid_file(item)]:
+            if uploaded and len(files) == 1:
+                replacement = ""
+            else:
+                replacement = _file_replacement(create, channel, item)
+            if _link_pattern(item["url"]).search(text):
+                text = _replace_link(text, item["url"], replacement)
+        kwargs = {**kwargs, "text": text}
+    blocks = wire.get("kwargs", {}).get("blocks") if isinstance(wire.get("kwargs"), dict) else None
     images = [block for block in blocks or [] if isinstance(block, dict) and block.get("type") == "image"]
     if not images:
         return kwargs
@@ -488,7 +795,7 @@ def is_audio_share(event):
 def share(client, wire):
     options = {
         "channel_id": wire["kwargs"]["channel"],
-        "files": [{"id": wire["voice_file_id"], "title": "Voice message.wav"}],
+        "files": [{"id": wire["voice_file_id"], "title": wire.get("voice_file_title") or "Voice message.wav"}],
     }
     if wire["kwargs"]["text"]:
         options["initial_comment"] = wire["kwargs"]["text"]

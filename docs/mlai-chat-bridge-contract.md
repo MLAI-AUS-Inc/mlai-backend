@@ -118,6 +118,29 @@ Use [the staging matrix](mlai-chat-bridge-staging.md) before enabling a channel.
   [account privacy controls](community-chat-account-privacy.md) for remaining
   downstream context and native-agent gates.
 
+### Video, documents and other files from MLAI Chat in linked Slack channels
+
+Every other signed attachment on a Chat message (video, PDF and other
+documents, WebP, audio files; up to 10, 100 MiB each) follows the voice rules.
+A message with exactly one such file, and no voice note, uploads it as a
+native Slack file under its Chat file name when the poster can upload, in the
+same channels `SLACK_VOICE_UPLOAD_CHANNELS` allows. Otherwise, or on the same
+permanent Slack refusals, each file's Chat link becomes a signed backend link,
+`/api/v1/integrations/bridge/slack-file/<token>`, which reads the file from the
+adapter's `POST /v1/file-media` after the same checks as voice and images.
+Video, audio and raster images open inline (with byte ranges); every other
+type downloads, under a sandboxing CSP. Files over 25 MiB get no link (the
+backend reads the whole file on each open) and are named with "open it in
+MLAI Chat". Edits keep the signed links. The adapter must ship `/v1/file-media`
+before this backend change.
+
+In Slack DMs and private channels mirrored through `slack_dm_mirror`, a voice
+note, JPEG/PNG/GIF image or other file from an owner device becomes the same
+kind of signed link (voice, image or file). The create records the signed media
+as `chat_media` on the delivery, so edits keep the links. The adapter exports a
+private room's file only when its author is one of the owner devices in that
+room's registration. Native uploads are not used there yet.
+
 ## Public Roo mentions from Chat
 
 Slack can attribute a mirrored Chat post to its verified member poster or to
