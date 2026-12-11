@@ -697,6 +697,7 @@ jobs:
           community_chat.tests_desktop_installs \
           core.tests_auth_throttles_rolling \
           community_chat.tests.test_link_previews \
+          community_chat.tests.test_slack_file_stream_proof \
           community_chat.tests.test_x_post_previews \
           community_chat.tests.test_message_references \
           community_chat.tests.test_preview_image_negotiation \
