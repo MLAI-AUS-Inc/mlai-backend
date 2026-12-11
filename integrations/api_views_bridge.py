@@ -147,7 +147,7 @@ class BuzzCommunityBridgeEventView(APIView):
         from integrations.services.community_bridge import voice
 
         source_metadata = {
-            key: value for key, value in source_metadata.items() if key not in {voice.META, voice.IMAGE_META}
+            key: value for key, value in source_metadata.items() if key not in {voice.META, voice.IMAGE_META, voice.FILE_META}
         }
         voice_attachment = voice.from_callback(normalized_event, raw_event)
         if voice_attachment:
@@ -155,6 +155,9 @@ class BuzzCommunityBridgeEventView(APIView):
         image_attachments = voice.images_from_callback(normalized_event, raw_event)
         if image_attachments:
             source_metadata[voice.IMAGE_META] = image_attachments
+        file_attachments = voice.files_from_callback(normalized_event, raw_event)
+        if file_attachments:
+            source_metadata[voice.FILE_META] = file_attachments
         normalized_event = {**normalized_event, "metadata": {
             **source_metadata, "mlai_mention_tags": person_tags,
             "mlai_mention_bindings": native_mention_bindings(
@@ -218,3 +221,104 @@ class SlackBridgeImageView(APIView):
         response["X-Content-Type-Options"] = "nosniff"
         response["Content-Disposition"] = "inline"
         return response
+
+
+def _ranged_file_response(request, content, content_type, disposition):
+    """The whole file, or one requested byte range so media players can seek."""
+    import re
+
+    from django.http import HttpResponse
+
+    total = len(content)
+    status_code, body, extra = 200, content, {}
+    match = re.fullmatch(r"bytes=(\d*)-(\d*)", request.headers.get("Range", "").strip())
+    if match and (match.group(1) or match.group(2)):
+        if match.group(1):
+            start = int(match.group(1))
+            end = min(int(match.group(2)) if match.group(2) else total - 1, total - 1)
+        else:
+            start, end = max(0, total - int(match.group(2))), total - 1
+        if start > end or start >= total:
+            response = HttpResponse(status=416)
+            response["Content-Range"] = f"bytes */{total}"
+            return response
+        status_code, body = 206, content[start:end + 1]
+        extra["Content-Range"] = f"bytes {start}-{end}/{total}"
+    response = HttpResponse(body, content_type=content_type, status=status_code)
+    for key, value in extra.items():
+        response[key] = value
+    response["Accept-Ranges"] = "bytes"
+    response["Cache-Control"] = "private, max-age=86400, immutable"
+    response["X-Content-Type-Options"] = "nosniff"
+    response["Content-Disposition"] = disposition
+    return response
+
+
+class SlackBridgeFileView(APIView):
+    """Open one MLAI Chat file (video, document, WebP, audio) from a Slack link.
+
+    Used when the file could not be uploaded to Slack. The token names one file
+    on one signed Chat message in a linked channel; the bridge adapter re-checks
+    all of that before returning the bytes. Video, audio and raster images play
+    inline; every other type downloads, and nothing may run scripts on this
+    origin.
+    """
+
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def get(self, request, token):
+        from urllib.parse import quote
+
+        from django.core import signing
+        from django.http import HttpResponse
+
+        from integrations.services.community_bridge import voice
+        from integrations.services.community_bridge.buzz import BuzzBridgeError, BuzzBridgePermanentError
+
+        try:
+            content, mime, name = voice.read_linked_file(token)
+        except (signing.BadSignature, KeyError, TypeError, BuzzBridgePermanentError):
+            return HttpResponse(status=404)
+        except BuzzBridgeError:
+            return HttpResponse(status=502)
+        inline = voice.shows_inline(mime)
+        ascii_name = "".join(char if 32 <= ord(char) < 127 and char not in '"\\' else "_" for char in name)
+        disposition = (
+            f'{"inline" if inline else "attachment"}; filename="{ascii_name}"; '
+            f"filename*=UTF-8''{quote(name, safe='')}"
+        )
+        response = _ranged_file_response(
+            request, content, mime if inline else "application/octet-stream", disposition,
+        )
+        response["Content-Security-Policy"] = "default-src 'none'; media-src 'self'; img-src 'self'; sandbox"
+        return response
+
+
+class SlackBridgeVoiceView(APIView):
+    """Play one MLAI Chat voice note from a Slack link.
+
+    Used when the voice note could not be uploaded to Slack as a file. The
+    token is signed by the backend when it posts the Slack message and names one
+    voice note on one signed Chat message in a linked channel; the bridge
+    adapter re-checks all of that before returning the bytes. Supports one byte
+    range so Safari's player can seek.
+    """
+
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def get(self, request, token):
+        from django.core import signing
+        from django.http import HttpResponse
+
+        from integrations.services.community_bridge import voice
+        from integrations.services.community_bridge.buzz import BuzzBridgeError, BuzzBridgePermanentError
+
+        try:
+            audio = voice.read_linked_voice(token)
+        except (signing.BadSignature, KeyError, TypeError, BuzzBridgePermanentError):
+            return HttpResponse(status=404)
+        except BuzzBridgeError:
+            return HttpResponse(status=502)
+        return _ranged_file_response(request, audio, "audio/wav", 'inline; filename="Voice message.wav"')

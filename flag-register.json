@@ -777,6 +777,12 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "ARTICLES_SETUP_DOCTOR_REPAIRS_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-03-31"
+    },
+    {
       "name": "ARTICLES_SETUP_EXAMPLE_AUTO_REMOVE_ENABLED",
       "default": "false",
       "owner": "platform",

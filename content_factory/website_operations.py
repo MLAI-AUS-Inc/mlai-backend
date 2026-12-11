@@ -448,6 +448,10 @@ def prepare_receipt(op):
     scheduled = op.state == "pending" and getattr(op, "next_attempt_at", None) is not None
     if scheduled:
         return receipt
+    from .website_setup_doctor_repairs import founder_view, queued_for
+    if queued_for(op, receipt):
+        # Setup doctor: a stop of ours that the next sweep re-opens is never the founder's to press.
+        return founder_view(receipt)
     # Beside ``retryable`` (the system retries by itself), never instead of it.
     receipt["owner_can_retry"] = owner_can_retry(op.state, receipt)
     retry_promise = r"will\s+(?:automatically\s+)?(?:retry|be retried)|retry\s+automatically|automatically\s+retry"

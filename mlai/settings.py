@@ -1369,6 +1369,9 @@ ARTICLES_STAFF_HOLD_ALERTS_ENABLED = os.getenv('ARTICLES_STAFF_HOLD_ALERTS_ENABL
 # run stopped with no next action. A kill switch that defaults on; the sweep runs at
 # most every 10 minutes with bounded, indexed queries.
 ARTICLES_FOUNDER_STUCK_ALERTS_ENABLED = _env_is_true('ARTICLES_FOUNDER_STUCK_ALERTS_ENABLED', True)
+# Setup doctor, stage 2 (11 Dec 2026): re-open a setup that stopped on a failure of ours,
+# once per stop, with the staff console's guards. Off until switched on.
+ARTICLES_SETUP_DOCTOR_REPAIRS_ENABLED = _env_is_true('ARTICLES_SETUP_DOCTOR_REPAIRS_ENABLED', False)
 # Plan F7: alerts about one startup's open problem with one product reply in that
 # problem's Slack thread, and a 9 am Melbourne summary lists every open problem
 # (content_factory/founder_alert_summary.py). A kill switch that defaults on.

@@ -88,6 +88,13 @@ def capabilities(user, company):
     }
 
 
+def _public_connection(item):
+    """Operator set-up notes (environment variable names) are not for a founder's AI."""
+    if item.get("configured") is False and item.get("warning"):
+        item["warning"] = "This connection is not available yet."
+    return item
+
+
 def account(user, company):
     """Expose account-owned connection readiness, never tokens or provider data."""
     from integrations.services.external_connectors import serialize_source_status
@@ -102,7 +109,7 @@ def account(user, company):
     return {
         "companyId": str(company.pk), "startup": {"name": company.name, "domain": context.organization.domain},
         "account": {"id": user.pk}, "rooBalancePoints": views._roo_points_balance_for_user(user),
-        "connections": [{key: item[key] for key in allowed if key in item} for item in sources],
+        "connections": [_public_connection({key: item[key] for key in allowed if key in item}) for item in sources],
         **capabilities(user, company),
         "connectionsUrl": settings.COMMUNITY_CHAT_FRONTEND_URL.rstrip("/") + "/my-startup/connections?" + urlencode({"company_id": str(company.pk)}),
     }
