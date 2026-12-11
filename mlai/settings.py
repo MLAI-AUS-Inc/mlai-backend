@@ -3073,6 +3073,15 @@ ARTICLES_READINESS_PIN_ENABLED = _env_is_true("ARTICLES_READINESS_PIN_ENABLED", 
 ARTICLES_READINESS_NIGHTLY_COMPARE_ENABLED = _env_is_true("ARTICLES_READINESS_NIGHTLY_COMPARE_ENABLED", True)
 ARTICLES_READINESS_DOMAINS = os.getenv("ARTICLES_READINESS_DOMAINS", "talathrive.com,la-vie.com.au,mlai.au")
 
+# Articles: let a founder's own agent (a ChatGPT Dot) reshape the tone of an
+# article while Content Factory writes it (content_factory/article_voice_reshape.py).
+# Off by default; when on, only organizations listed by id take part ("*" = all).
+ARTICLES_VOICE_RESHAPE_ENABLED = _env_is_true("ARTICLES_VOICE_RESHAPE_ENABLED", False)
+ARTICLES_VOICE_RESHAPE_ORGANIZATION_IDS = _env_list("ARTICLES_VOICE_RESHAPE_ORGANIZATION_IDS", [])
+# Content Factory's own key for the voice-reshape service endpoints. Narrower
+# than the shared service key, because these endpoints send text as a person.
+CONTENT_FACTORY_VOICE_RESHAPE_KEY = os.getenv("CONTENT_FACTORY_VOICE_RESHAPE_KEY", "")
+
 # P2 founder journey ("self-healing"). Every switch defaults off, so a deploy
 # alone changes nothing. New behaviour applies only to the P2 cohort
 # (content_factory.p2_foundation.p2_applies) unless the P2 contract names an
