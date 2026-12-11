@@ -523,7 +523,7 @@ SLACK_BRIDGE_BOT_USER_ID=U...
 BUZZ_BRIDGE_ADAPTER_URL=https://chat.mlai.au/_mlai/bridge
 BUZZ_BRIDGE_ADAPTER_TOKEN=...
 BUZZ_BRIDGE_CALLBACK_SECRET=...
-SLACK_OAUTH_USER_SCOPES=channels:history,channels:read,groups:history,groups:read,im:history,im:read,im:write,mpim:history,mpim:read,mpim:write,chat:write,team:read,users:read,reactions:read,reactions:write,files:read
+SLACK_OAUTH_USER_SCOPES=channels:history,channels:read,groups:history,groups:read,im:history,im:read,im:write,mpim:history,mpim:read,mpim:write,chat:write,team:read,users:read,reactions:read,reactions:write,files:read,files:write
 SLACK_DM_MIRROR_HISTORY_DAYS=30
 SLACK_DM_MIRROR_DELIVERY_BATCH_SIZE=20
 SLACK_DM_MIRROR_SHADOW_SECRET=replace-with-a-long-random-secret
@@ -533,8 +533,8 @@ For one-click chat linking, add `message.im`, `message.mpim`, `message.groups`, 
 and `reaction_removed` under **Subscribe to events on behalf of users** in the
 Slack app and keep the same signed request URL used by the bridge. Reauthorize
 existing users to add `mpim:write`, `reactions:read`, `reactions:write`, and
-`files:read`; file metadata and links are mirrored without requesting
-`files:write`. The OAuth callback marks DM discovery due after the new user
+`files:read`, and `files:write` (added 11 Dec 2026 so Chat voice notes upload to
+Slack as the member; optional, a grant without it posts a signed play link). The OAuth callback marks DM discovery due after the new user
 token is stored.
 
 Each linked member receives an independent, owner-controlled mirror of direct
