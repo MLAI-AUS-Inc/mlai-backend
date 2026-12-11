@@ -324,6 +324,24 @@ Applies to `/mcp/mlai` and `/mcp/valley` unless stated. No migration.
   with `{month, updateId?, timezone?}` returns
   `{prompt, month, windowStart, windowEnd, requestId, serviceName}`: the request
   a founder gives their AI, covering the whole chosen month in their timezone.
+- Chat-reply save (`PULSE_AGENT_CHAT_REPLY_SAVE_ENABLED`, default off; off, both
+  routes answer 404 and clients send the request from the device as before).
+  `POST agent-draft-reply/?company_id=` with `{month, installationId, channelId,
+  publicKey, updateId?, timezone?}` sends the request to the owner's own Dot
+  (owner, verified device and verified one-to-one room checked as the Dot DM
+  does) and answers 202 `{prompt, month, windowStart, windowEnd, requestId,
+  serviceName, agentName, ticket}`. The message asks for `save_narrative_draft`
+  first; without MLAI's tools the Dot replies between `[[MLAI-DRAFT <code>]]`
+  and `[[END <code>]]` with one `[[SECTION <field>]]` per narrative field plus
+  `sources` and `coverageNotes`. `POST agent-draft-reply/status/?company_id=`
+  with `{ticket, publicKey}` answers `{state, code, reason, updateId,
+  revisionId, via}`: `waiting`, `saved` (`via` `mcp` when the Dot saved with its
+  tools, else `chat_reply`), `needs_you` (approval poll, hand-off or stopped
+  task) or `unreadable` (a founder-facing `reason`); 503 means try again. Only
+  the Dot's own messages after the request are read (30 KB cap); the reply goes
+  through `validate_save` and is saved as a private needs_review revision with
+  `_agent_provenance.via = "chat_reply"`. Audit events:
+  `pulse_chat_reply_requested`, `_saved`, `_unreadable`.
 
 Tests: `python scripts/test_without_database.py community_chat.tests.test_pulse_own_ai`
 runs the whole journey (registration to a retried refresh) without a database.

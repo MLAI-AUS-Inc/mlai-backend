@@ -2718,6 +2718,12 @@ OFFER_PAGE_CHECK_MODEL = os.getenv("OFFER_PAGE_CHECK_MODEL", "gpt-5.6-luna")
 PULSE_QUALITY_MODEL_ENABLED = _env_is_true("PULSE_QUALITY_MODEL_ENABLED", False)
 PULSE_QUALITY_MODEL = os.getenv("PULSE_QUALITY_MODEL", "gpt-6.2-sol")
 
+# "Use <agent>" on Pulse: MLAI sends the draft request to the founder's own Dot
+# itself and saves the Dot's marked chat reply as a private needs_review draft
+# when the Dot cannot use MLAI's tools (startup_updates/mcp/chat_reply.py). Off,
+# the agent-draft-reply/ endpoints answer 404 and clients send the request as before.
+PULSE_AGENT_CHAT_REPLY_SAVE_ENABLED = _env_is_true("PULSE_AGENT_CHAT_REPLY_SAVE_ENABLED", False)
+
 # Enable after Chat startup routes and Roo link-origin configuration are deployed.
 ROO_FOUNDER_LINK_CHAT_ENABLED = _env_is_true("ROO_FOUNDER_LINK_CHAT_ENABLED", False)
 

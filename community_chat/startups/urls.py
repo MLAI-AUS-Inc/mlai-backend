@@ -1,7 +1,7 @@
 from django.urls import path
 from . import views
 from .blockers import PulseBlockerView
-from .agent_connections import AgentConnectionView, AgentAuthorizationView, AgentDraftTaskView
+from .agent_connections import AgentConnectionView, AgentAuthorizationView, AgentDraftTaskView, AgentDraftReplyView, AgentDraftReplyStatusView
 from .public_views import PublicUpdateView
 from .connections import ConnectView, DisconnectView, connect_browser
 from .runs import AcknowledgeRunView, RunsView
@@ -13,6 +13,8 @@ urlpatterns = [
     path("agent-connection/", AgentConnectionView.as_view(), name="chat_startups_agent_connection"),
     path("agent-connection/authorization/<str:request_id>/", AgentAuthorizationView.as_view(), name="chat_startups_agent_authorization"),
     path("agent-draft-task/", AgentDraftTaskView.as_view(), name="chat_startups_agent_draft_task"),
+    path("agent-draft-reply/", AgentDraftReplyView.as_view(), name="chat_startups_agent_draft_reply"),
+    path("agent-draft-reply/status/", AgentDraftReplyStatusView.as_view(), name="chat_startups_agent_draft_reply_status"),
     path("public/<int:update_id>/", PublicUpdateView.as_view(), name="chat_startups_public_update"),
     path("connect/browser/", connect_browser, name="chat_startups_connect_browser"),
     path("connect/<str:provider>/", ConnectView.as_view()),

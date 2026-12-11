@@ -2184,6 +2184,12 @@
       "default": "false",
       "owner": "platform",
       "expiry": "2027-06-30"
+    },
+    {
+      "name": "PULSE_AGENT_CHAT_REPLY_SAVE_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-06-30"
     }
   ]
 }
