@@ -307,3 +307,54 @@ class NativeBoostAdmissionAPITests(APITestCase):
         self.assertIsNone(verified_device_user(KEY))
         self.assertEqual(device_chat_role(KEY), "member")
         self.assertIsNone(verified_device_user("f" * 64))
+
+    @override_settings(COMMUNITY_CHAT_BOOST_RECAPS_ENABLED=True, COMMUNITY_CHAT_VOLUNTEER_ENABLED=True)
+    def test_native_recap_requires_review_and_awards_once_after_publication(self):
+        from community_chat.volunteer.models import VolunteerRecognition, VolunteerSourceReceipt
+        from community_chat.volunteer.services import decision
+        from roo.native_boost import native_boost_route
+        from roo.native_boost_recaps import ACTION, confirm_recap_publication
+
+        text = "Event recap: My photos from an MLAI meetup https://social.example/recap"
+        self.assertEqual(self.admit(recap_text=text, dry_run=True).data["status"], "recap_pending")
+        self.assertFalse(VolunteerRecognition.objects.filter(action_key=ACTION).exists())
+        self.assertEqual(self.admit(recap_text=text).data["status"], "recap_pending")
+        self.assertEqual(self.admit(recap_text=text).data["status"], "recap_pending")
+        self.assertEqual(self.balance(), 20)
+        record = VolunteerRecognition.objects.get(action_key=ACTION, user=self.user)
+        reviewer = User.objects.create_user(email="reviewer@example.com", is_superuser=True)
+        decision(record, reviewer, {
+            "decision": "approve", "version": record.version,
+            "note": "Verified the recent MLAI event and member's social post.",
+        })
+        self.assertEqual(self.admit(recap_text=text, dry_run=True).data["status"], "recap_approved")
+        self.assertFalse(VolunteerSourceReceipt.objects.filter(recognition=record).exists())
+        self.assertEqual(self.admit(recap_text=text).data["status"], "recap_approved")
+        self.assertEqual(self.admit(recap_text=text).data["status"], "recap_approved")
+        self.assertEqual(self.admit(recap_text=text, event_id="f" * 64).data["status"], "recap_used")
+        self.assertEqual(native_boost_route(EVENT), "recap")
+        self.assertFalse(self.charges().exists())
+        self.assertEqual(self.balance(), 20)
+
+        callback = {"event_id": EVENT, "channel_id": CHANNEL, "public_key": KEY, "content": text}
+        confirm_recap_publication(**{**callback, "content": "different content"})
+        self.assertEqual(self.balance(), 20)
+        confirm_recap_publication(**callback)
+        confirm_recap_publication(**callback)
+        self.assertEqual(self.balance(), 26)
+        record.refresh_from_db()
+        self.assertEqual(record.ledger.delta, 6)
+
+    @override_settings(COMMUNITY_CHAT_BOOST_RECAPS_ENABLED=True, COMMUNITY_CHAT_VOLUNTEER_ENABLED=True)
+    def test_failed_store_releases_the_approved_recap_for_a_fresh_event(self):
+        from community_chat.volunteer.models import VolunteerRecognition
+        from roo.native_boost_recaps import ACTION
+
+        text = "Event recap: My photos from an MLAI meetup https://social.example/recap"
+        self.assertEqual(self.admit(recap_text=text).data["status"], "recap_pending")
+        VolunteerRecognition.objects.filter(action_key=ACTION, user=self.user).update(status="approved")
+        self.assertEqual(self.admit(recap_text=text).data["status"], "recap_approved")
+        self.assertEqual(self.refund().data["status"], "refunded")
+        self.assertEqual(self.admit(recap_text=text).data["status"], "refunded")
+        self.assertEqual(self.admit(recap_text=text, event_id="f" * 64).data["status"], "recap_approved")
+        self.assertEqual(self.balance(), 20)

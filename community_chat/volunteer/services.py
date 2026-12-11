@@ -903,6 +903,9 @@ def revise_request(record, user, *, version, note=None, evidence=None, withdraw=
         ("pending", "needs_update") if withdraw else ("needs_update",)
     ):
         raise VolunteerError("conflict", 409)
+    from roo.native_boost_recaps import ACTION as BOOST_RECAP_ACTION
+    if not withdraw and record.action_key == BOOST_RECAP_ACTION:
+        raise VolunteerError("submit_updated_recap_in_channel", 409)
     if not withdraw and not (note or "").strip():
         raise VolunteerError("note_required")
     record.status = "withdrawn" if withdraw else "pending"

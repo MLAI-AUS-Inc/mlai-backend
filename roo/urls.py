@@ -1,7 +1,7 @@
 from django.urls import path, include
 from .manual_time_views import SlackManualTimeView
 from .event_discount_views import EventDiscountQuoteView, EventDiscountRedeemView, EventDiscountRedemptionsView
-from .native_boost_views import NativeBoostPostAdmissionView, NativeBoostPostRefundView
+from .native_boost_views import NativeBoostSlackRouteView, NativeBoostPostAdmissionView, NativeBoostPostRefundView
 from rest_framework.routers import DefaultRouter
 from .views import (
     PointsAdminViewSet, MinterViewSet, TaskViewSet, UserBalanceViewSet,
@@ -57,6 +57,8 @@ urlpatterns = [
     path('boost-posts/admissions/<int:admission_id>/mirror-removal/',
          BoostPostMirrorRemovalView.as_view(), name='boost-post-mirror-removal'),
     # The Chat relay posts to these exact paths; both keep the trailing slash.
+    path('boost-posts/native-slack-route/', NativeBoostSlackRouteView.as_view(),
+         name='native-boost-slack-route'),
     path('boost-posts/native-admissions/', NativeBoostPostAdmissionView.as_view(),
          name='native-boost-post-admission'),
     path('boost-posts/native-admissions/refund/', NativeBoostPostRefundView.as_view(),

@@ -5,9 +5,11 @@
 trailing slash). Both need ``Bearer COMMUNITY_CHAT_BOOST_SERVICE_TOKEN``.
 """
 
+import re
 from urllib.parse import urlparse
 
 from django.conf import settings
+from core.permissions import HasStrictRooApiKey
 from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -83,6 +85,9 @@ class NativeBoostPostAdmissionView(_RelayBoostView):
         dry_run = request.data.get("dry_run", False) if hasattr(request.data, "get") else False
         if not isinstance(dry_run, bool):
             return _invalid(event_id, "dry_run must be a boolean")
+        recap_text = request.data.get("recap_text") if hasattr(request.data, "get") else None
+        if recap_text is not None and not isinstance(recap_text, str):
+            return _invalid(event_id, "recap_text must be a string")
         if _relay_mismatch(request):
             return _invalid(event_id, "relay_url does not match this community")
         try:
@@ -91,12 +96,17 @@ class NativeBoostPostAdmissionView(_RelayBoostView):
                 public_key=_text(request, "public_key"),
                 channel_id=_text(request, "channel_id"),
                 dry_run=dry_run,
+                **({"recap_text": recap_text} if recap_text is not None else {}),
             )
         except InvalidNativeBoostError as exc:
             return _invalid(event_id, str(exc))
         except (NativeBoostConflictError, IdempotencyConflictError) as exc:
             return _invalid(event_id, str(exc), code="idempotency_conflict",
                             http_status=status.HTTP_409_CONFLICT)
+        if decision.status.startswith("recap_"):
+            return _response(
+                event_id, {"status": decision.status, "dry_run": dry_run}, status.HTTP_200_OK,
+            )
         if decision.status == "disabled":
             return _response(event_id, {"status": "disabled", "dry_run": decision.dry_run}, status.HTTP_200_OK)
         if decision.status in ("member_unlinked", "refunded", "voided"):
@@ -147,3 +157,33 @@ class NativeBoostPostRefundView(_RelayBoostView):
             return _invalid(event_id, str(exc), code="idempotency_conflict",
                             http_status=status.HTTP_409_CONFLICT)
         return _response(event_id, {"status": result}, status.HTTP_200_OK)
+
+
+class NativeBoostSlackRouteView(APIView):
+    """Read the existing native decision before Roo classifies a Slack root."""
+
+    authentication_classes = ()
+
+    permission_classes = (HasStrictRooApiKey,)
+
+    def get(self, request):
+        from integrations.models import CommunityBridgeChannel
+        from .native_boost import native_boost_route, native_origin_for_slack_root
+
+        workspace = request.query_params.get("workspace_id", "")
+        channel = request.query_params.get("channel_id", "")
+        ts = request.query_params.get("root_message_ts", "")
+        author = request.query_params.get("poster_slack_id", "")
+        if (not re.fullmatch(r"\d{8,}\.\d+", ts) or not re.fullmatch(r"U[A-Z0-9]+", author)
+                or not CommunityBridgeChannel.objects.filter(
+                    slack_workspace_id=workspace, slack_channel_id=channel, enabled=True,
+                    destination_platform="buzz",
+                    destination_channel_id=settings.COMMUNITY_CHAT_BOOST_CHANNEL_ID,
+                ).exists()):
+            return Response({"route": None}, headers={"Cache-Control": "no-store"})
+
+        event_id, pending = native_origin_for_slack_root(
+            channel_id=channel, root_message_ts=ts, poster_slack_id=author,
+        )
+        route = "pending" if pending else native_boost_route(event_id)
+        return Response({"route": route}, headers={"Cache-Control": "no-store"})

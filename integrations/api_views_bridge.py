@@ -171,6 +171,18 @@ class BuzzCommunityBridgeEventView(APIView):
             ],
         }}
 
+        if (normalized_event.get("delivery_type") == "create"
+                and not normalized_event.get("source_parent_message_id")
+                and payload.get("source_channel_id") == settings.COMMUNITY_CHAT_BOOST_CHANNEL_ID
+                and raw_event.get("event_id") == normalized_event.get("source_message_id")
+                and raw_event.get("kind") == 9):
+            from roo.native_boost_recaps import confirm_recap_publication
+
+            confirm_recap_publication(
+                event_id=raw_event["event_id"], public_key=raw_event.get("pubkey"),
+                channel_id=payload["source_channel_id"], content=normalized_event.get("text"),
+            )
+
         result = ingest_inbound_event(
             source_platform=CommunityBridgePlatform.BUZZ,
             receipt_key=str(payload.get("receipt_key") or ""),
