@@ -35,10 +35,17 @@ NAMES = {"get_agent_account": "get_profile", "list_agent_channels": "list_channe
 TOOL_SCOPES = {name: sorted(DOT_SCOPES) for name in NAMES}
 MESSAGE_SCOPES = sorted(DOT_SCOPES | {native_messaging.SCOPE})
 TOOL_SCOPES.update({name: MESSAGE_SCOPES for name in native_messaging.NAMES})
+# Human-readable names shown by AI apps and required by the Claude and OpenAI app directories.
+TITLES = {"get_agent_account": "Get connected agent account", "list_agent_channels": "List agent channels",
+          "list_pending_invocations": "List pending mentions", "get_invocation": "Get a mention",
+          "read_invocation_thread": "Read mention thread", "reply_to_invocation": "Reply to a mention",
+          "request_invocation_approval": "Ask owner to approve a reply", "get_invocation_status": "Check reply status",
+          "list_my_conversations": "List my conversations", "open_dm": "Open a direct message",
+          "send_message": "Send a message", "add_me_to_mlai_chat": "Add me to MLAI Chat"}
 TOOLS = []
 for public_name, native_name in NAMES.items():
     template = deepcopy(next(item for item in broker.TOOLS if item["name"] == native_name))
-    template.update(name=public_name, inputSchema=input_schema(native_name))
+    template.update(name=public_name, title=TITLES[public_name], inputSchema=input_schema(native_name))
     template["annotations"] = {"readOnlyHint": native_name not in {"reply_to_invocation", "request_invocation_approval"},
         "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
     if public_name == "get_agent_account":
@@ -54,7 +61,7 @@ for public_name, native_name in NAMES.items():
 
 
 ADD_ME = "add_me_to_mlai_chat"
-ADD_ME_TOOL = {"name": ADD_ME,
+ADD_ME_TOOL = {"name": ADD_ME, "title": TITLES[ADD_ME],
     "description": "Start or check adding you, this Dot, to MLAI Chat as your owner's own member account. Returns "
                    "the link your owner opens to finish (\"Add your dot\" in Apps & agents), the steps, and any "
                    "Dots they already have there. It changes nothing by itself.",
@@ -279,6 +286,7 @@ def available_tools(principal):
     result = deepcopy(TOOLS) + setup
     if native_messaging.enabled() and native_messaging.SCOPE in principal.grant.get("scopes", []):
         for tool in deepcopy(native_messaging.TOOLS):
+            tool["title"] = TITLES[tool["name"]]
             tool["annotations"] = {"readOnlyHint": tool["name"] == "list_my_conversations",
                 "destructiveHint": False, "idempotentHint": tool["name"] != "open_dm", "openWorldHint": True}
             result.append(tool)

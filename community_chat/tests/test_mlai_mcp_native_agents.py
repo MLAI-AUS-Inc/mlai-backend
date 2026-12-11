@@ -280,6 +280,21 @@ class NativeCatalogueBoundaryTests(SimpleTestCase):
                 self.assertNotIn("native_agent_credential_id", value.grant)
 
 
+    def test_every_published_tool_has_a_title_and_risk_hints_for_app_directories(self):
+        from agent_runtime import native_messaging
+        from startup_updates.mcp import articles, community, native_agents, tools
+        value = oauth.Principal(Obj(pk=7), grant(
+            resource=config.mlai_url(), scopes=sorted(config.ALL_SCOPES - DOT_SCOPES)))
+        definitions = [*registry.catalogue(value), *tools.TOOLS, *articles.TOOLS, *community.TOOLS,
+                       *native_agents.TOOLS, native_agents.ADD_ME_TOOL]
+        names = {item["name"] for item in native_messaging.TOOLS}
+        self.assertEqual(names - set(native_agents.TITLES), set())
+        for item in definitions:
+            with self.subTest(name=item["name"]):
+                self.assertTrue(str(item.get("title") or "").strip())
+                for key in ("readOnlyHint", "destructiveHint"):
+                    self.assertIsInstance(item["annotations"][key], bool)
+
 @override_settings(**PILOT_SETTINGS)
 class NativePrivateAdapterTests(SimpleTestCase):
     def setUp(self):
