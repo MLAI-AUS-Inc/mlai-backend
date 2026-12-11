@@ -45,6 +45,19 @@ files to Slack; member Slack grants have no `files:write`, so it always fell
 back.) WebP and any image that cannot be shown this way stay links. Edits keep
 the original image blocks.
 
+### Voice notes from MLAI Chat in linked Slack channels
+
+A Chat voice note used to reach Slack as `[Voice message](chat.mlai.au/media/...)`,
+which Slack members cannot open. Now, in every linked channel (unless
+`SLACK_VOICE_UPLOAD_CHANNELS` lists channels or is `off`), the backend uploads
+the WAV as a native Slack file when the poster can: the bridge bot, or a member
+whose Slack grant has `files:write`. Otherwise, or when Slack refuses the upload
+with `missing_scope`, `not_allowed_token_type`, `no_permission` or
+`restricted_action`, the voice line becomes a signed backend link,
+`/api/v1/integrations/bridge/slack-voice/<token>` ("Play voice message"), which
+streams the WAV from the adapter's `POST /v1/voice-media` after the same checks
+as images, with byte ranges for Safari. Other Slack errors still retry.
+
 Deploy the Chat adapter before the backend. Keep the backend workflow variable
 `SLACK_VOICE_UPLOAD_CHANNELS` empty for the first deployment. After the linked
 staging channel passes [voice acceptance](mlai-chat-bridge-staging.md#bidirectional-message-matrix),

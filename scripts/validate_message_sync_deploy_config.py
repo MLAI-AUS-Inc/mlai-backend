@@ -19,6 +19,8 @@ def validate(env):
         raise ValueError("SLACK_OWNER_INVENTORY_ENABLED requires MESSAGE_SYNC_ENABLED=true")
     for name in ("SLACK_MEMBER_CHANNEL_ALLOWED_IDS", "SLACK_VOICE_UPLOAD_CHANNELS"):
         channel_ids = env.get(name, "")
+        if name == "SLACK_VOICE_UPLOAD_CHANNELS" and channel_ids == "off":
+            continue  # voice notes stay signed links in every channel
         if (not isinstance(channel_ids, str) or len(channel_ids) > 25000
                 or re.fullmatch(r"[A-Z0-9, \t]*", channel_ids) is None
                 or channel_ids and (len(channel_ids.split(",")) > 1000 or not all(

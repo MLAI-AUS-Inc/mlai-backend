@@ -218,3 +218,56 @@ class SlackBridgeImageView(APIView):
         response["X-Content-Type-Options"] = "nosniff"
         response["Content-Disposition"] = "inline"
         return response
+
+
+class SlackBridgeVoiceView(APIView):
+    """Play one MLAI Chat voice note from a Slack link.
+
+    Used when the voice note could not be uploaded to Slack as a file. The
+    token is signed by the backend when it posts the Slack message and names one
+    voice note on one signed Chat message in a linked channel; the bridge
+    adapter re-checks all of that before returning the bytes. Supports one byte
+    range so Safari's player can seek.
+    """
+
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def get(self, request, token):
+        import re
+
+        from django.core import signing
+        from django.http import HttpResponse
+
+        from integrations.services.community_bridge import voice
+        from integrations.services.community_bridge.buzz import BuzzBridgeError, BuzzBridgePermanentError
+
+        try:
+            audio = voice.read_linked_voice(token)
+        except (signing.BadSignature, KeyError, TypeError, BuzzBridgePermanentError):
+            return HttpResponse(status=404)
+        except BuzzBridgeError:
+            return HttpResponse(status=502)
+        total = len(audio)
+        status, body, extra = 200, audio, {}
+        match = re.fullmatch(r"bytes=(\d*)-(\d*)", request.headers.get("Range", "").strip())
+        if match and (match.group(1) or match.group(2)):
+            if match.group(1):
+                start = int(match.group(1))
+                end = min(int(match.group(2)) if match.group(2) else total - 1, total - 1)
+            else:
+                start, end = max(0, total - int(match.group(2))), total - 1
+            if start > end or start >= total:
+                response = HttpResponse(status=416)
+                response["Content-Range"] = f"bytes */{total}"
+                return response
+            status, body = 206, audio[start:end + 1]
+            extra["Content-Range"] = f"bytes {start}-{end}/{total}"
+        response = HttpResponse(body, content_type="audio/wav", status=status)
+        for key, value in extra.items():
+            response[key] = value
+        response["Accept-Ranges"] = "bytes"
+        response["Cache-Control"] = "private, max-age=86400, immutable"
+        response["X-Content-Type-Options"] = "nosniff"
+        response["Content-Disposition"] = 'inline; filename="Voice message.wav"'
+        return response
