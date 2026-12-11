@@ -5,6 +5,8 @@ import hashlib
 import json
 import logging
 from types import SimpleNamespace
+from contextlib import nullcontext
+from datetime import timedelta
 from unittest.mock import patch
 from urllib.parse import unquote, urlsplit
 from uuid import UUID, uuid4
@@ -12,6 +14,7 @@ from uuid import UUID, uuid4
 from django.core.cache import caches
 from django.test import SimpleTestCase, override_settings
 from django.urls import resolve
+from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.test import APIRequestFactory, force_authenticate
 
@@ -31,6 +34,7 @@ ROOM = "!dot:bridge.invalid"
 # Synthetic values shaped like provider credentials; they must never leave the forwarding call.
 ACCESS = "synthetic-access-" + "a" * 40
 SESSION = "synthetic-session-" + "s" * 40
+DOT_LOGIN = hashlib.sha256(b"acct1\0user1").hexdigest()
 SETTINGS = dict(
     AGENT_RUNTIME_ENABLED=True, AGENT_RUNTIME_NATIVE_ENABLED=True,
     AGENT_RUNTIME_BRIDGE_SIGNIN_ENABLED=True, AGENT_RUNTIME_BRIDGE_SIGNIN_USERS=frozenset({"7"}),
@@ -51,13 +55,19 @@ class Query:
     def _value(row, key):
         if key.startswith("metadata__"):
             return row.metadata.get(key.split("__", 1)[1].removesuffix("__in"))
+        if key == "grant__installation__app_id__in":
+            return row.grant.installation.app_id
         if key.startswith("grant__installation_id"):
             return row.grant.installation_id
-        return getattr(row, key.removesuffix("__in"))
+        return getattr(row, key.removesuffix("__in").removesuffix("__lt"))
 
     def _match(self, row, lookups):
         for key, wanted in lookups.items():
             value = self._value(row, key)
+            if key.endswith("__lt"):
+                if value >= wanted:
+                    return False
+                continue
             if (value not in wanted) if key.endswith("__in") else (value != wanted):
                 return False
         return True
@@ -79,6 +89,9 @@ class Query:
 
     def distinct(self):
         return Query(dict.fromkeys(self.rows))
+
+    def exists(self):
+        return bool(self.rows)
 
     def first(self):
         return self.rows[0] if self.rows else None
@@ -127,9 +140,9 @@ class FakeBridge:
                 return self.step_reply
             if body != {"access_token": ACCESS, "session_token": SESSION}:
                 return 400, {"errcode": "M_BAD_STATE", "error": "ChatGPT sign-in didn't provide a renewable session."}
-            self.logged_in.append("login-1")
+            self.logged_in.append(DOT_LOGIN)
             return 200, {"login_id": "proc1", "type": "complete", "step_id": "chatgpt-dots.complete",
-                         "complete": {"user_login_id": "login-1"}}
+                         "complete": {"user_login_id": DOT_LOGIN}}
         if path == "v3/whoami":
             logins = [{"id": login, "state": {"state_event": self.login_state}} for login in self.logged_in]
             return 200, {"bridge_bot": BOT, "logins": logins}
@@ -152,7 +165,9 @@ class FakeBridge:
             return 200, {}
         rooms = self.rooms if self.room_ready else {}
         if path == "sync":
-            return 200, {"rooms": {"invite": {room: {} for room, people in rooms.items()
+            return 200, {"rooms": {"invite": {room: {"invite_state": {"events": [
+                {"type": "m.room.member", "sender": getattr(self, "bot", BOT), "state_key": user,
+                 "content": {"membership": "invite"}}]}} for room, people in rooms.items()
                                               if people.get(user) == "invite"}}}
         if path.startswith("rooms/") and path.endswith("/join"):
             self.rooms[path.split("/")[1]][user] = "join"
@@ -200,10 +215,16 @@ class BridgeSignInTests(SimpleTestCase):
     def setUp(self):
         caches["dot_link"].clear()
         self.events = []
+        from agent_runtime import bridge_selection
+        self.enterContext(patch.object(bridge_selection, "_lock", side_effect=lambda *args: nullcontext()))
+        self.enterContext(patch.object(bridge_selection, "_claims", side_effect=lambda: BridgeSignInTests.claims(self)))
+        self.enterContext(patch.object(signin, "DOT_EXTRACT_SHA256", hashlib.sha256(b"(async () => 1)()").hexdigest()))
+        self.enterContext(patch.object(signin.dot_link, "lock_current_grant", side_effect=lambda grant, _: grant))
+        self.membership = self.enterContext(patch("agent_runtime.native_installations.sources_available", return_value=True))
         self.owner = SimpleNamespace(pk=7, is_active=True, is_authenticated=True)
         self.device = SimpleNamespace(pk=2, public_key=KEY)
         self.row = self.installation(INSTALLATION, owner_id=7)
-        self.grant = SimpleNamespace(pk=uuid4(), installation=self.row, installation_id=self.row.pk)
+        self.grant = SimpleNamespace(pk=uuid4(), installation=self.row, installation_id=self.row.pk, resources=["synthetic-registration"])
         self.bridge = FakeBridge()
         self.enterContext(patch.object(signin, "_call", side_effect=self.bridge))
         self.enterContext(patch.object(signin.dot_link, "current", side_effect=lambda row: (self.grant, f"ctx-{row.pk}")))
@@ -220,10 +241,16 @@ class BridgeSignInTests(SimpleTestCase):
                                state="active", owner_device=self.device, owner_device_id=2)
 
     def audit(self, event_type, *, grant, **metadata):
-        row = SimpleNamespace(pk=len(self.events) + 1, event_type=event_type, metadata=json.loads(json.dumps(metadata)),
+        row = SimpleNamespace(pk=len(self.events) + 1, event_type=event_type, created_at=timezone.now(),
+                              metadata=json.loads(json.dumps(metadata)),
                               grant=grant)
         self.events.append(row)
         return row
+
+    def claims(self):
+        from agent_runtime import bridge_selection
+        closed = {e.metadata.get("attempt") for e in self.events if e.event_type == bridge_selection.CLOSED}
+        return Query(e for e in self.events if e.event_type == bridge_selection.CLAIMED and e.metadata["attempt"] not in closed)
 
     def sign_in(self):
         step = signin.start(self.row)["step"]
@@ -248,6 +275,104 @@ class BridgeSignInTests(SimpleTestCase):
         self.row.app_id = "grok-bot"
         self.assertFalse(signin.enabled_for(self.row))
         self.assertEqual(self.bridge.calls, [])
+
+    def test_dot_all_members_is_an_explicit_dot_only_setting(self):
+        for owner_id in (11, 12):
+            self.assertFalse(signin.enabled_for_owner("openai-dot", owner_id))
+        with override_settings(AGENT_RUNTIME_BRIDGE_SIGNIN_ALL_USERS=True):
+            for owner_id in (11, 12):
+                self.assertTrue(signin.enabled_for_owner("openai-dot", owner_id))
+            for owner_id in (None, "anonymous", 0, "0", -1, "bad", "*"):
+                self.assertFalse(signin.enabled_for_owner("openai-dot", owner_id))
+            for app_id in ("grok-bot", "meta-muse", "unknown"):
+                self.assertFalse(signin.enabled_for_owner(app_id, 11))
+            with override_settings(AGENT_RUNTIME_BRIDGE_SIGNIN_ENABLED=False):
+                self.assertFalse(signin.enabled_for_owner("openai-dot", 11))
+            with override_settings(AGENT_RUNTIME_BRIDGE_PROVISION_SECRET=""):
+                self.assertFalse(signin.enabled_for_owner("openai-dot", 11))
+
+    def test_restarted_dot_attempt_rejects_the_previous_provider_step(self):
+        first = signin.start(self.row, KEY)["step"]
+        self.assertRaises(PermissionDenied, signin.start, self.row, "other-verified-device")
+        current = signin.start(self.row, KEY)["step"]
+        self.assertNotEqual(first["step_id"], current["step_id"])
+        fields = {"access_token": ACCESS, "session_token": SESSION}
+        self.assertRaises(PermissionDenied, signin.submit, self.row, {"step_id": first["step_id"], "fields": fields}, KEY)
+        self.assertFalse(any("/login/step/" in c[1] for c in self.bridge.calls))
+        self.assertTrue(signin.submit(self.row, {"step_id": current["step_id"], "fields": fields}, KEY)["linked"])
+
+    def test_dot_extractor_requires_the_reviewed_script_and_exact_first_party_login_page(self):
+        original = self.bridge.provision("POST", "v3/login/start/cookies", {}, None)[1]
+        for url in ("https://chatgpt.com.invalid/auth/login", "https://member@chatgpt.com/auth/login",
+                    "https://chatgpt.com:444/auth/login", "http://chatgpt.com/auth/login", "https://chatgpt.com/other"):
+            candidate = {**original, "cookies": {**original["cookies"], "url": url}}
+            self.assertRaises(matrix.BridgeUnavailable, signin._step, candidate)
+        altered = {**original, "cookies": {**original["cookies"], "extract_js": "synthetic-other-script"}}
+        self.assertRaises(matrix.BridgeUnavailable, signin._step, altered)
+        self.assertEqual(signin._step(original)[1]["type"], "cookies")
+        self.assertEqual(signin._refusal({"error": "untrusted " + ACCESS}), "ChatGPT did not accept this sign-in. Please try again.")
+
+    def test_two_eligible_members_bind_only_their_own_dot_and_private_channel(self):
+        with override_settings(AGENT_RUNTIME_BRIDGE_SIGNIN_ALL_USERS=True):
+            fixtures = {}
+            for owner_id, identifier in ((11, INSTALLATION), (12, OTHER)):
+                row = self.installation(identifier, owner_id=owner_id)
+                grant = SimpleNamespace(pk=uuid4(), installation=row, installation_id=identifier)
+                account = "acct" + str(owner_id)
+                adapter = PersonalBridge("openai-dot", owner_id, account, "user" + str(owner_id))
+                channel = str(uuid4())
+                fixtures[owner_id] = (row, adapter, channel)
+                self.grant = grant
+                self.open_dm.return_value = channel
+                with patch.object(signin, "_call", side_effect=adapter):
+                    start = signin.start(row, KEY)
+                    submit = {"step_id": start["step"]["step_id"], "fields": {"access_token": ACCESS, "session_token": SESSION}}
+                    self.assertRaises(PermissionDenied, signin.cancel, row, "another-device")
+                    self.assertRaises(PermissionDenied, signin.submit, row, submit, "another-device")
+                    self.assertEqual(signin.submit(row, submit, KEY)["native_dm_channel_id"], channel)
+            first, first_adapter, first_dm = fixtures[11]
+            second, second_adapter, second_dm = fixtures[12]
+            self.assertNotEqual(first_dm, second_dm)
+            for row, adapter, channel in fixtures.values():
+                binding = signin.binding_for(row)
+                self.assertEqual((binding.channel, binding.provider_owner, binding.human),
+                                 (channel, adapter.self_ghost, adapter.owner))
+            self.grant = SimpleNamespace(pk=uuid4(), installation=second, installation_id=second.pk)
+            with patch.object(signin, "_call", side_effect=second_adapter):
+                signin.disconnect(second)
+            self.assertFalse(second_adapter.logged_in)
+            self.assertTrue(first_adapter.logged_in)
+            self.assertEqual(signin.binding_for(first).channel, first_dm)
+            self.assertIsNone(signin.binding_for(second))
+
+    def test_dot_requires_matching_account_and_cleans_expired_session_even_after_shutdown(self):
+        from agent_runtime import bridge_selection
+        del self.bridge.rooms[ROOM][SELF]
+        self.bridge.rooms[ROOM][SELF.replace("user1", "a-different-owner")] = "join"
+        self.assertEqual(self.sign_in()["state"], "finishing")
+        self.assertIsNone(signin.binding_for(self.row))
+        [claim] = list(self.claims())
+        claim.created_at -= timedelta(seconds=signin.TTL + 1)
+        with override_settings(AGENT_RUNTIME_BRIDGE_SIGNIN_ENABLED=False), patch.object(
+                models.AgentInstallation, "objects", SimpleNamespace(filter=lambda **_: Query([self.row]))):
+            self.assertEqual(signin.check_connections(), 1)
+        self.assertFalse(self.bridge.logged_in)
+        self.assertFalse(self.claims().exists())
+        self.assertTrue(any(e.event_type == bridge_selection.CLOSED for e in self.events))
+
+    def test_failed_dot_logout_blocks_local_access_and_preserves_a_retryable_cleanup(self):
+        self.sign_in()
+        original = self.bridge.provision
+        def unavailable(method, path, params, body):
+            return (403, {"error": "synthetic provider refused logout"}) if path.startswith("v3/logout/") else original(method, path, params, body)
+        with patch.object(self.bridge, "provision", side_effect=unavailable):
+            self.assertEqual(signin.disconnect(self.row)["session_cleanup"], "pending")
+        self.assertIsNone(signin.binding_for(self.row))
+        [claim] = list(self.claims())
+        claim.created_at -= timedelta(seconds=signin.TTL + 1)
+        with patch.object(models.AgentInstallation, "objects", SimpleNamespace(filter=lambda **_: Query([self.row]))):
+            self.assertEqual(signin.check_connections(), 1)
+        self.assertFalse(self.bridge.logged_in)
 
     # Sign-in -------------------------------------------------------------
 
@@ -281,7 +406,7 @@ class BridgeSignInTests(SimpleTestCase):
         linked = [event for event in self.events if event.event_type == signin.LINKED]
         self.assertEqual(len(linked), 1)
         self.assertEqual({key: linked[0].metadata[key] for key in ("room", "channel", "human", "dot", "login")},
-                         {"room": ROOM, "channel": CHANNEL, "human": OWNER, "dot": GHOST, "login": "login-1"})
+                         {"room": ROOM, "channel": CHANNEL, "human": OWNER, "dot": GHOST, "login": DOT_LOGIN})
         self.assertEqual(linked[0].metadata["service_users"], sorted([BOT, SELF]))
         everything = json.dumps([event.metadata for event in self.events]) + "\n".join(captured.output)
         everything += repr(caches["dot_link"].get(signin._pending_key(self.row)))
@@ -299,9 +424,6 @@ class BridgeSignInTests(SimpleTestCase):
         self.assertEqual(self.sign_in(), {"linked": False, "state": "finishing"})
         self.assertEqual(signin.status(self.row), {"linked": False, "state": "finishing"})
         self.bridge.room_ready = True
-        caches["dot_link"].add(f"{signin._pending_key(self.row)}:finishing", 1, 30)
-        self.assertEqual(signin.status(self.row)["state"], "finishing")
-        caches["dot_link"].delete(f"{signin._pending_key(self.row)}:finishing")
         self.assertTrue(signin.status(self.row)["linked"])
         self.assertTrue(signin.status(self.row)["linked"])
         self.assertEqual(sum(event.event_type == signin.LINKED for event in self.events), 1)
@@ -346,7 +468,7 @@ class BridgeSignInTests(SimpleTestCase):
 
     def test_bridge_refusals_are_shown_and_end_the_attempt(self):
         step = signin.start(self.row)["step"]
-        with self.assertRaisesMessage(signin.SignInFailed, "renewable session"):
+        with self.assertRaisesMessage(signin.SignInFailed, "ChatGPT did not accept this sign-in"):
             signin.submit(self.row, {"step_id": step["step_id"], "fields": {"access_token": "x", "session_token": "y"}})
         self.assertIsNone(caches["dot_link"].get(signin._pending_key(self.row)))
         step = signin.start(self.row)["step"]
@@ -363,14 +485,14 @@ class BridgeSignInTests(SimpleTestCase):
         self.bridge.start_status = 401
         self.assertRaises(matrix.BridgeUnavailable, signin.start, self.row)
 
-    def test_provider_account_already_linked_to_another_member_is_logged_out_again(self):
+    def test_provider_account_already_linked_to_another_member_never_logs_out_the_owner(self):
         other = self.installation(OTHER, owner_id=8)
         other_grant = SimpleNamespace(pk=uuid4(), installation=other, installation_id=OTHER)
-        self.audit(signin.LINKED, grant=other_grant, login="login-1", room="!else:bridge.invalid",
+        self.audit(signin.LINKED, grant=other_grant, login=DOT_LOGIN, room="!else:bridge.invalid",
                    channel=str(uuid4()), human="@mlai-u8:bridge.invalid", dot=GHOST, since_ms=5)
         with self.assertRaisesMessage(signin.SignInFailed, "another MLAI member"):
             self.sign_in()
-        self.assertEqual(self.bridge.logged_in, [])
+        self.assertFalse(any("/v3/logout/" in call[1] for call in self.bridge.calls))
         self.assertIsNone(signin.binding_for(self.row))
 
     def test_closing_the_window_cancels_the_bridge_login(self):
@@ -399,12 +521,36 @@ class BridgeSignInTests(SimpleTestCase):
         self.bridge.logged_in = []
         self.sign_in()
         start = next(call for call in reversed(self.bridge.calls) if call[1].endswith("/login/start/cookies"))
-        self.assertEqual(start[2]["login_id"], "login-1")
+        self.assertEqual(start[2]["login_id"], DOT_LOGIN)
         latest = [event for event in self.events if event.event_type == signin.LINKED][-1].metadata
         self.assertEqual((latest["channel"], latest["since_ms"]), (first["channel"], first["since_ms"]))
         self.assertEqual(self.open_dm.call_count, 1)
         self.assertEqual(signin.connection(self.row), "connected")
         signin.require_connected(self.row)
+
+    def test_unknown_bridge_state_denies_send_and_resumes_only_when_connected(self):
+        self.sign_in()
+        self.bridge.login_state = "UPSTREAM-SENTINEL"
+        with patch.object(models.AgentInstallation, "objects", SimpleNamespace(filter=lambda **_: Query([self.row]))):
+            self.assertEqual(signin.check_connections(), 1)
+            self.assertRaises(ValidationError, signin.require_connected, self.row)
+            self.assertNotIn("UPSTREAM-SENTINEL", str(self.events[-1].metadata))
+            for event in (None, {}, "CONNECTED"):
+                self.bridge.login_state = event
+                caches["dot_link"].delete("bridge-signin:checked")
+                self.assertEqual(signin.check_connections(), int(event == "CONNECTED"))
+            signin.require_connected(self.row)
+
+    def test_scheduler_ignores_health_of_superseded_link(self):
+        self.sign_in()
+        original = signin._latest_binding(signin._records(self.row))
+        self.audit(signin.LINKED, grant=self.grant, **original.metadata)
+        self.assertEqual(signin._store_health(self.row, original, "BAD_CREDENTIALS"), 0)
+        self.assertEqual(signin.connection(self.row), "connected")
+        replacement = signin._latest_binding(signin._records(self.row))
+        signin.disconnect(self.row)
+        self.assertEqual(signin._store_health(self.row, replacement, "CONNECTED"), 0)
+        self.assertIsNone(signin.binding_for(self.row))
 
     def test_disconnect_deletes_the_bridge_session_and_stops_serving_the_room(self):
         self.sign_in()
@@ -421,7 +567,7 @@ class BridgeSignInTests(SimpleTestCase):
                           SimpleNamespace(filter=lambda **lookups: Query([self.row]))):
             self.assertEqual(signin.check_connections(), 1)
         self.assertEqual(self.bridge.logged_in, [])
-        self.assertEqual(self.events[-1].event_type, signin.UNLINKED)
+        self.assertIsNone(signin.record(self.row)[0])
         self.row.is_active = True
         self.sign_in()
         self.assertTrue(signin.release(self.row, reason="revoked"))
@@ -676,6 +822,7 @@ class SecondProviderTests(SimpleTestCase):
         BridgeSignInTests.setUp(self)
         self.row.app_id = "second-bot"
         self.bridge = SecondBridge()
+        self.bridge.bot = SECOND_BOT
         self.enterContext(patch.object(signin, "_call", side_effect=self.bridge))
 
     def sign_in(self):
@@ -724,3 +871,267 @@ class SecondProviderTests(SimpleTestCase):
         self.assertIn("Second did not accept this sign-in", str(refused.exception))
         self.assertEqual(signin.provider_name(self.row), "Second")
         self.assertEqual(signin.provider_name(SimpleNamespace(app_id="unknown-bot")), "The provider")
+
+
+PILOT_BRIDGES = {app_id: {"users": ["7"], "provision_url": "https://provision.bridge.invalid",
+                          "provision_secret": "p" * 40, "sign_in_origins": ["https://login.provider.invalid"]}
+                 for app_id in ("grok-bot", "meta-muse")}
+
+
+VERIFY_MATRIX_ROOM = matrix.Binding.verify_room
+
+
+class PersonalBridge(FakeBridge):
+    """A private provisioning service with two same-named bots or a single Muse main chat."""
+
+    def __init__(self, app_id, owner_id=7, account="acct9", external_owner="owner7"):
+        super().__init__()
+        self.app_id = app_id
+        self.events_by_room = {}
+        self.receipts = {}
+        self.provider = signin.PROVIDERS[app_id]
+        self.bot = "@fixture-bot:bridge.invalid"
+        self.login = hashlib.sha256((account + "\0" + external_owner).encode()).hexdigest()
+        self.owner = f"@mlai-u{owner_id}:bridge.invalid"
+        self.self_ghost = self.provider.ghost_prefix + self.provider.self_ghost + f"{account}=3a{external_owner}:bridge.invalid"
+        ids = ("alpha", "beta") if app_id == "grok-bot" else ("muse",) if app_id == "meta-muse" else (account,)
+        self.rooms = {f"!{name}:bridge.invalid": {
+            self.owner: "invite", self.bot: "join", self.self_ghost: "join",
+            self.provider.ghost_prefix + self.provider.agent_ghost + f"{account}=3a{name}:bridge.invalid": "join"}
+            for name in ids}
+
+    def provision(self, method, path, params, body):
+        if path == "v3/login/start/" + self.provider.flow:
+            if self.app_id == "openai-dot":
+                return super().provision(method, path, params, body)
+            step = {"login_id": "fixture1", "step_id": "authorize", "instructions": "Authorize the test account."}
+            if self.app_id == "grok-bot":
+                return 200, {**step, "type": "display_and_wait",
+                             "display_and_wait": {"type": "url", "data": "https://login.provider.invalid/start"}}
+            return 200, {**step, "type": "user_input", "user_input": {"fields": [
+                {"type": "2fa_code", "name": "Verification code", "id": "code"}]}}
+        if path.startswith("v3/login/step/"):
+            expected = {"openai-dot": {"access_token": ACCESS, "session_token": SESSION}, "grok-bot": None,
+                        "meta-muse": {"code": "184217"}}[self.app_id]
+            assert body == expected
+            if self.login not in self.logged_in:
+                self.logged_in.append(self.login)
+            return 200, {"type": "complete", "complete": {"user_login_id": self.login}}
+        if path == "v3/whoami":
+            return 200, {"bridge_bot": self.bot,
+                         "logins": [{"id": login, "state": {"state_event": self.login_state}} for login in self.logged_in]}
+        return super().provision(method, path, params, body)
+
+    def homeserver(self, method, path, params):
+        if path.startswith("profile/"):
+            return 200, {"displayname": "Personal assistant"}
+        status, reply = super().homeserver(method, path, params)
+        if path == "sync":
+            for invitation in reply["rooms"]["invite"].values():
+                invitation["invite_state"] = {"events": [{"type": "m.room.member", "state_key": params["user_id"],
+                    "sender": self.bot, "content": {"membership": "invite"}}]}
+        return status, reply
+
+    def exchange(self, binding, method, path, *, body=None, **options):
+        """The private adapter's Matrix DM, including deterministic echo and stable transaction receipts."""
+        if path == "account/whoami":
+            return {"user_id": binding.human}
+        prefix = f"rooms/{binding.room}/"
+        path = unquote(path)
+        assert path.startswith(prefix)
+        suffix = path[len(prefix):]
+        if suffix == "members":
+            return self.homeserver("GET", path, {"user_id": binding.human})[1]
+        if suffix == "state/m.room.join_rules":
+            return {"join_rule": "invite"}
+        if suffix == "state/m.room.history_visibility":
+            return {"history_visibility": "joined"}
+        if suffix == "state/m.room.encryption":
+            return None
+        events = self.events_by_room.setdefault(binding.room, [])
+        if suffix == "messages":
+            return {"chunk": list(reversed(events))}
+        if method == "PUT" and suffix.startswith("send/m.room.message/"):
+            key = (binding.room, suffix)
+            if key not in self.receipts:
+                for sender, content in ((binding.human, body), (binding.dot, {
+                        "msgtype": "m.text", "body": "Received " + body["body"]})):
+                    event_id = "$event-" + str(len(events) + 1)
+                    events.append({"sender": sender, "event_id": event_id, "room_id": binding.room,
+                                   "origin_server_ts": binding.since_ms + len(events) + 1,
+                                   "type": "m.room.message", "content": content})
+                    if sender == binding.human:
+                        self.receipts[key] = event_id
+            return {"event_id": self.receipts[key]}
+        raise AssertionError("Unexpected fixture route " + suffix)
+
+
+@override_settings(**SETTINGS, AGENT_RUNTIME_BRIDGES=PILOT_BRIDGES,
+                   AGENT_RUNTIME_BRIDGE_SIGNIN_PROVIDERS=frozenset(PILOT_BRIDGES))
+class PersonalProviderLinkTests(SimpleTestCase):
+    installation, audit, call = BridgeSignInTests.installation, BridgeSignInTests.audit, BridgeSignInTests.call
+
+    def setUp(self):
+        BridgeSignInTests.setUp(self)
+        self.enterContext(patch.object(views, "installation", side_effect=lambda *_, **kw: self.row))
+        self.enterContext(patch.object(views.native_sources, "require_native"))
+        self.enterContext(patch.object(views.native_sources, "current_device", return_value=self.device))
+        self.root = f"/api/v1/agent-runtime/installations/{INSTALLATION}/link/"
+
+    def adapter(self, app_id):
+        self.row.app_id = app_id
+        self.bridge = PersonalBridge(app_id)
+        self.enterContext(patch.object(signin, "_call", side_effect=self.bridge))
+
+    def login_step(self):
+        started = self.call("post", self.root, {"authorize_bridge": True})
+        self.assertEqual(started.status_code, 201)
+        return started.data["step"]
+
+    def complete(self):
+        step = self.login_step()
+        data = {"step_id": step["step_id"]}
+        if step["type"] == "user_input":
+            data["fields"] = {"code": "184217"}
+        return self.call("post", self.root + "step/", data)
+
+    def test_grok_choice_is_device_bound_and_retry_returns_the_original_dm(self):
+        self.adapter("grok-bot")
+        result = self.complete().data
+        self.assertEqual(result["state"], "choose_agent")
+        first, second = sorted(result["choices"], key=lambda c: c["description"])
+        self.assertEqual(first["name"], second["name"])
+        self.assertNotEqual(first["handle"], second["handle"])
+        self.assertNotIn("bridge.invalid", json.dumps(result))
+        self.assertEqual(self.call("get", self.root, key="f"*64).data["state"], "signing_in")
+        choose = self.root + "choose/"
+        self.assertEqual(self.call("post", choose, {"handle": first["handle"]}, key="f"*64).status_code, 403)
+        self.assertEqual(self.call("post", choose, {"handle": "a"*64}).status_code, 403)
+        picked = {"handle": first["handle"]}
+        self.assertEqual(self.call("post", choose, picked).data["native_dm_channel_id"], CHANNEL)
+        self.assertEqual(self.call("post", choose, picked).data["native_dm_channel_id"], CHANNEL)
+        self.assertEqual(self.call("post", choose, {"handle": second["handle"]}).status_code, 403)
+        self.assertEqual(len([e for e in self.events if e.event_type == signin.LINKED]), 1)
+        bound = signin.binding_for(self.row)
+        self.assertEqual((bound.app_id, bound.room, bound.provider_owner),
+                         ("grok-bot", "!alpha:bridge.invalid", self.bridge.self_ghost))
+
+    def test_choice_rechecks_room_membership_and_login_identity(self):
+        self.adapter("grok-bot")
+        choice = next(c for c in self.complete().data["choices"] if c["description"] == "alpha")
+        alpha = self.bridge.rooms["!alpha:bridge.invalid"]
+        alpha["@visitor:bridge.invalid"] = "invite"
+        self.assertEqual(self.call("post", self.root + "choose/", {"handle": choice["handle"]}).status_code, 403)
+        self.assertEqual(self.call("get", self.root).data["state"], "choose_agent")
+        del alpha["@visitor:bridge.invalid"]
+        del alpha[self.bridge.self_ghost]
+        alpha["@grok-bot_self=3aacct9=3aanother:bridge.invalid"] = "join"
+        self.assertEqual(self.call("post", self.root + "choose/", {"handle": choice["handle"]}).status_code, 403)
+        self.assertIsNone(signin.binding_for(self.row))
+
+    def test_sibling_bot_reuses_login_and_removing_one_preserves_the_other(self):
+        self.adapter("grok-bot")
+        choice = next(c for c in self.complete().data["choices"] if c["description"] == "alpha")
+        self.call("post", self.root + "choose/", {"handle": choice["handle"]})
+        first = self.row
+        self.row = self.installation(OTHER, owner_id=7)
+        self.row.app_id = "grok-bot"
+        self.grant = SimpleNamespace(pk=uuid4(), installation=self.row, installation_id=OTHER, resources=["synthetic-registration"])
+        second_dm = str(uuid4())
+        self.open_dm.return_value = second_dm
+        step = self.login_step()
+        self.assertEqual(step["display_and_wait"], {"type": "nothing"})
+        self.assertEqual(self.call("post", self.root + "cancel/").data["state"], "none")
+        self.assertTrue(self.bridge.logged_in)
+        self.assertEqual(self.complete().data["native_dm_channel_id"], second_dm)
+        self.assertEqual(signin.binding_for(self.row).room, "!beta:bridge.invalid")
+        self.assertTrue(signin.release(first, reason="revoked"))
+        self.assertTrue(self.bridge.logged_in)
+        self.assertEqual(signin.binding_for(self.row).channel, second_dm)
+        self.assertTrue(signin.release(self.row, reason="revoked"))
+        self.assertEqual(self.bridge.logged_in, [])
+
+    def test_cancel_ends_unclaimed_session_and_invalidates_handles(self):
+        self.adapter("grok-bot")
+        choice = self.complete().data["choices"][0]
+        self.assertEqual(self.call("post", self.root + "cancel/", key="f"*64).status_code, 403)
+        self.assertEqual(self.call("post", self.root + "cancel/").data["state"], "none")
+        self.assertFalse(self.bridge.logged_in)
+        self.assertEqual(self.call("post", self.root + "choose/", {"handle": choice["handle"]}).status_code, 403)
+
+    def test_muse_code_single_main_conversation_and_reconnect(self):
+        self.adapter("meta-muse")
+        step = self.login_step()
+        extra = {"step_id": step["step_id"], "fields": {"code": "184217", "unrequested": "extra"}}
+        self.assertEqual(self.call("post", self.root + "step/", extra).status_code, 400)
+        self.assertEqual(self.complete().data["native_dm_channel_id"], CHANNEL)
+        first = signin.binding_for(self.row)
+        self.bridge.rooms["!replacement:bridge.invalid"] = self.bridge.rooms.pop(first.room)
+        self.assertEqual(self.complete().data["native_dm_channel_id"], CHANNEL)
+        current = signin.binding_for(self.row)
+        self.assertEqual((current.room, current.since_ms, current.dot), ("!replacement:bridge.invalid", first.since_ms, first.dot))
+        self.assertNotIn("184217", json.dumps([e.metadata for e in self.events]))
+        self.assertEqual(self.open_dm.call_count, 1)
+
+    def test_foreign_login_claim_refused_without_logging_out_the_holder(self):
+        self.adapter("grok-bot")
+        other = self.installation(OTHER, owner_id=8)
+        other.app_id = self.row.app_id
+        other_grant = SimpleNamespace(pk=uuid4(), installation=other, installation_id=OTHER)
+        self.audit(signin.LINKED, grant=other_grant, provider=other.app_id, login=self.bridge.login,
+                   human="@mlai-u8:bridge.invalid")
+        self.assertEqual(self.complete().status_code, 400)
+        self.assertFalse(any("/v3/logout/" in c[1] for c in self.bridge.calls))
+        self.assertIsNone(signin.binding_for(self.row))
+
+    def test_private_chat_round_trip_through_the_link_and_conversation_routes(self):
+        from django.http import Http404
+        from agent_runtime import native_views
+
+        def owner_row(_query, *, pk, owner, **kwargs):
+            if pk != self.row.pk or owner.pk != self.row.owner_id or self.row.app_id not in kwargs["app_id__in"]:
+                raise Http404()
+            return self.row
+
+        self.enterContext(patch.object(native_views, "get_object_or_404", side_effect=owner_row))
+        self.enterContext(patch.object(matrix.Binding, "verify_room", VERIFY_MATRIX_ROOM))
+        for app_id in ("grok-bot", "meta-muse"):
+            with self.subTest(provider=app_id):
+                caches["dot_link"].clear()
+                self.events.clear()
+                self.adapter(app_id)
+                with patch.object(matrix.Binding, "request", autospec=True, side_effect=self.bridge.exchange):
+                    result = self.complete().data
+                    if app_id == "grok-bot":
+                        result = self.call("post", self.root + "choose/",
+                                           {"handle": result["choices"][0]["handle"]}).data
+                    path = f"/api/v1/agent-runtime/installations/{INSTALLATION}/conversation/{result['native_dm_channel_id']}/"
+
+                    def conversation(method, data=None, user=None):
+                        factory = APIRequestFactory()
+                        request = getattr(factory, method)(path + "?presentation=2", data, format="json",
+                                                           HTTP_X_MLAI_PUBLIC_KEY=KEY)
+                        force_authenticate(request, user=user or self.owner)
+                        route = resolve(path)
+                        return route.func(request, **route.kwargs)
+
+                    timeline = conversation("get")
+                    self.assertEqual(timeline.status_code, 200)
+                    request = {"text": "Private marker", "transaction_id": "fixture-message-1431",
+                               "binding_revision": timeline.data["binding_revision"]}
+                    self.assertEqual(conversation("post", request).status_code, 202)
+                    self.assertEqual(conversation("post", request).data, {"event_id": "$event-1"})
+                    rows = conversation("get").data["messages"]
+                    self.assertEqual([(r["sender"], r["text"]) for r in rows],
+                                     [("owner", "Private marker"), ("dot", "Received Private marker")])
+                    self.assertEqual(conversation("post", {**request, "binding_revision": "old"}).status_code, 409)
+                    guest = SimpleNamespace(pk=8, is_active=True, is_authenticated=True)
+                    self.assertEqual(conversation("get", user=guest).status_code, 404)
+                    self.assertEqual(len(self.bridge.receipts), 1)
+
+    def test_each_new_provider_requires_its_own_allowlist_and_signin_origins(self):
+        self.adapter("grok-bot")
+        with override_settings(AGENT_RUNTIME_BRIDGES={"grok-bot": {**PILOT_BRIDGES["grok-bot"], "users": []}}):
+            self.assertEqual(self.call("post", self.root, {"authorize_bridge": True}).status_code, 403)
+        with override_settings(AGENT_RUNTIME_BRIDGES={"grok-bot": {**PILOT_BRIDGES["grok-bot"], "sign_in_origins": []}}):
+            self.assertEqual(self.call("post", self.root, {"authorize_bridge": True}).status_code, 503)

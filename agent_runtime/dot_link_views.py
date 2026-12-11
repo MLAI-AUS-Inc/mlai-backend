@@ -8,7 +8,7 @@ from django.shortcuts import get_object_or_404
 from rest_framework.exceptions import MethodNotAllowed, PermissionDenied, ValidationError
 from rest_framework.response import Response
 
-from . import bridge_signin, dot_link, dot_matrix, native_sources
+from . import bridge_selection, bridge_signin, dot_link, dot_matrix, native_sources
 from .authentication import require_service_key
 from .models import AgentInstallation
 from .native_views import NativeOwnerView, native_crypto_public_key
@@ -17,17 +17,23 @@ from .views import RuntimeView
 
 def installation(installation_id, **scope):
     return get_object_or_404(AgentInstallation.objects.select_related("owner", "owner_device"), pk=installation_id,
-        app_id="openai-dot", is_active=True, state="active", **scope)
+        app_id__in=tuple(bridge_signin.PROVIDERS) if "owner" in scope else ("openai-dot",),
+        is_active=True, state="active", **scope)
 
 
 class OwnerDotLinkView(NativeOwnerView):
-    def owner_installation(self, request, installation_id):
+    def owner_installation(self, request, installation_id, *, cleanup=False):
         native_sources.require_native()
         row = installation(installation_id, owner=request.user)
         key = request.headers.get("X-MLAI-Public-Key", "")
         if not native_crypto_public_key(key):
             raise PermissionDenied("Use a verified MLAI Chat device.")
         native_sources.current_device(request.user, public_key=key)
+        enabled = bridge_signin.enabled_for(row)
+        if enabled and not cleanup:
+            dot_link.require_membership(row)
+        if row.app_id != bridge_signin.DEFAULT_PROVIDER and not enabled:
+            raise PermissionDenied(bridge_signin.NOT_AVAILABLE)
         return row
 
     def enrolling_device(self, request, row):
@@ -37,7 +43,7 @@ class OwnerDotLinkView(NativeOwnerView):
     def get(self, request, installation_id):
         row = self.owner_installation(request, installation_id)
         if bridge_signin.enabled_for(row):
-            return Response(bridge_signin.status(row))
+            return Response(bridge_signin.status(row, request.headers["X-MLAI-Public-Key"]))
         dot_link.current(row)
         binding = dot_matrix.configured_binding(row)
         if binding is not None:
@@ -47,7 +53,7 @@ class OwnerDotLinkView(NativeOwnerView):
     def post(self, request, installation_id):
         row = self.owner_installation(request, installation_id)
         if not isinstance(request.data, dict) or set(request.data) != {"authorize_bridge"} or request.data["authorize_bridge"] is not True:
-            raise ValidationError("Approve connecting this Dot first.")
+            raise ValidationError("Approve connecting this agent first.")
         if bridge_signin.enabled_for(row):
             # The bridge holds the session for the owner's account, so any of their verified devices may start it.
             return Response(bridge_signin.start(row, request.headers["X-MLAI-Public-Key"]), status=201)
@@ -55,8 +61,8 @@ class OwnerDotLinkView(NativeOwnerView):
         return Response(dot_link.start(row), status=201)
 
     def delete(self, request, installation_id):
-        """Disconnect: the bridge deletes the provider session and the room stops being served."""
-        row = self.owner_installation(request, installation_id)
+        """Disconnect the provider session and stop serving the room."""
+        row = self.owner_installation(request, installation_id, cleanup=True)
         if not bridge_signin.enabled_for(row):
             raise PermissionDenied(bridge_signin.NOT_AVAILABLE)
         return Response(bridge_signin.disconnect(row))
@@ -79,14 +85,22 @@ class OwnerDotLinkStepView(OwnerDotLinkView):
         return Response(bridge_signin.submit(row, request.data, request.headers["X-MLAI-Public-Key"]))
 
 
+class OwnerBridgeChoiceView(OwnerDotLinkStepView):
+    """Bind an eligible provider conversation selected by the device that signed in."""
+
+    def post(self, request, installation_id):
+        row = self.owner_installation(request, installation_id)
+        return Response(bridge_selection.choose(row, request.data, request.headers["X-MLAI-Public-Key"]))
+
+
 class OwnerDotLinkCancelView(OwnerDotLinkStepView):
     """The owner closed the sign-in window before it finished."""
 
     def post(self, request, installation_id):
-        row = self.owner_installation(request, installation_id)
+        row = self.owner_installation(request, installation_id, cleanup=True)
         if not bridge_signin.enabled_for(row):
             raise PermissionDenied(bridge_signin.NOT_AVAILABLE)
-        return Response(bridge_signin.cancel(row))
+        return Response(bridge_signin.cancel(row, request.headers["X-MLAI-Public-Key"]))
 
 
 class OwnerConnectedProfileView(OwnerDotLinkStepView):

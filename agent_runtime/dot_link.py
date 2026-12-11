@@ -36,7 +36,9 @@ AUTH_METHOD = "native-provider-redirect-v1"
 
 
 def pilot(installation):
-    return installation.app_id == "openai-dot" and str(installation.pk) in settings.AGENT_RUNTIME_DOT_LINK_INSTALLATIONS
+    from . import bridge_signin
+    return (installation.app_id == "openai-dot" and str(installation.pk) in settings.AGENT_RUNTIME_DOT_LINK_INSTALLATIONS
+            and not bridge_signin.has_link_history(installation))
 
 
 def checked_url(raw, *, origin=False):
@@ -65,18 +67,21 @@ def configured():
 def authority(installation, grant, *, now=None):
     """The owner proof and resource belong to this installation and community."""
     native_sources.require_native()
-    if (installation.app_id != "openai-dot" or grant is None or not installation.owner_device_id
+    from . import native_providers
+    private_dm = native_providers.private_dm_available(installation.app_id, installation.owner_id)
+    if ((installation.app_id != "openai-dot" and not private_dm) or grant is None or not installation.owner_device_id
             or not installation.public_key or not installation.owner_attestation):
         raise PermissionDenied("Finish proving ownership of this Dot.")
     validate_grant_base(grant, now=now)
     community, _ = native_sources.community_config(installation.community_id)
-    if (grant.installation_id != installation.pk or set(grant.scopes) != set(native_installations.DOT_SCOPES)
+    scopes = {native_providers.PRIVATE_DM_SCOPE} if private_dm else set(native_installations.DOT_SCOPES)
+    if (grant.installation_id != installation.pk or set(grant.scopes) != scopes
             or len(grant.resources) != 1 or native_sources.parse_resource(grant.resources[0])[0] != community):
         raise PermissionDenied("The Dot enrollment has changed.")
     device = native_sources.current_device(installation.owner, public_key=installation.owner_device.public_key)
     if device.pk != installation.owner_device_id:
         raise PermissionDenied("The enrolling device is no longer verified.")
-    return canonical_hash([str(installation.pk), str(installation.owner_id), str(installation.organization_id),
+    return canonical_hash(([installation.app_id] if private_dm else []) + [str(installation.pk), str(installation.owner_id), str(installation.organization_id),
         community, str(device.pk), device.public_key, installation.public_key, str(grant.pk), grant.generation,
         grant.resources[0], installation.owner_attestation])
 
@@ -84,6 +89,15 @@ def authority(installation, grant, *, now=None):
 def current(installation):
     grant = native_installations.latest_grant(installation)
     return grant, authority(installation, grant)
+
+
+def require_membership(installation):
+    """Check the signed grant and the enrolling device's current access to its relay resource."""
+    grant, context = current(installation)
+    if not native_installations.sources_available(
+            installation.owner, grant.resources[0], installation.owner_device.public_key):
+        raise PermissionDenied("You no longer have access to this agent's registration channel.")
+    return grant, context
 
 
 def heartbeat_key(context):

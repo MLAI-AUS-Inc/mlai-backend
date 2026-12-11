@@ -16,7 +16,7 @@ from django.db import transaction
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
-from . import native_crypto, native_sources, runtime
+from . import native_crypto, native_providers, native_sources, runtime
 from .models import AgentEnrollment, AgentGrant, AgentInstallation, AgentInvocation, AgentInvocationReply, AgentSubscription
 from .policy import idempotency_key
 
@@ -98,6 +98,13 @@ def dot_available():
         and getattr(settings, "AGENT_RUNTIME_MCP_EVENTS_ENABLED", False) and registered and setup_url())
 
 
+def hosted_dot_available(owner_id):
+    """Allow an eligible verified member to connect via Matrix independently of the OpenAI plugin."""
+    from . import bridge_signin, personal_context
+    return (getattr(settings, "AGENT_RUNTIME_ENABLED", False) and getattr(settings, "AGENT_RUNTIME_NATIVE_ENABLED", False)
+            and personal_context.enabled() and bridge_signin.enabled_for_owner("openai-dot", owner_id))
+
+
 MEMBER_DOT_LIMIT = 3
 
 
@@ -112,7 +119,7 @@ def personal_limit():
 def limits(owner, community, *, now=None):
     now = now or timezone.now()
     limit = personal_limit()
-    rows = AgentInstallation.objects.filter(owner=owner, community_id=community, app_id="openai-dot", is_active=True).exclude(
+    rows = AgentInstallation.objects.filter(owner=owner, community_id=community, app_id__in=native_providers.PERSONAL_APP_IDS, is_active=True).exclude(
         state="revoked").exclude(state="awaiting_owner_proof", enrollments__expires_at__lte=now).distinct()
     # A Dot past its renewal grace keeps its tombstone but frees the slot.
     used = sum(1 for row in rows.only("pk", "app_id", "community_id", "state", "is_active")
@@ -123,7 +130,8 @@ def limits(owner, community, *, now=None):
 def catalog(owner, *, relay_url):
     from . import community as shared, personal_context
     community, config = native_sources.community_for_relay(relay_url)
-    enabled = dot_available()
+    hosted_dot = hosted_dot_available(owner.pk)
+    enabled = dot_available() or hosted_dot
     shared_enabled = shared.available()
     result = {"community_id": community, "relay_url": config["relay_url"], "enabled": enabled or shared_enabled,
         "detail": "Connect your personal Dot to reply where you mention it." if enabled else
@@ -131,10 +139,23 @@ def catalog(owner, *, relay_url):
         "apps": [{"id": "openai-dot", "name": "OpenAI Dot", "provider": "OpenAI",
             "status": "available" if enabled else "setup_required", "setup_url": setup_url(),
             "registration_consent_version": PERSONAL_MENTIONS_CONSENT_VERSION if enabled and personal_context.enabled() else None,
-            "instructions": SETUP_INSTRUCTIONS}],
+            "instructions": ("Sign in to ChatGPT to connect your existing Dot and its private conversation."
+                             if hosted_dot else SETUP_INSTRUCTIONS)}],
         "limits": limits(owner, community) if getattr(settings, "AGENT_RUNTIME_ENABLED", False) else
                   {"personal_limit": personal_limit(), "personal_used": 0},
         "channels": []}
+    for app_id, product in native_providers.PRIVATE_AGENTS.items():
+        available = native_providers.private_dm_available(app_id, owner.pk)
+        app = {"id": app_id, "name": product.name, "provider": product.company,
+               "status": "available" if available else "coming_soon", "setup_url": None,
+               "instructions": product.description,
+               "native_connection": {"availability": "available" if available else "unavailable"}}
+        if available:
+            app["registration_consent_version"] = product.consent_version
+            result["enabled"] = True
+            if not enabled:
+                result["detail"] = "Connect your personal agent to chat in a private conversation."
+        result["apps"].append(app)
     if enabled or shared_enabled:
         try:
             result["channels"] = native_sources.eligible_channels(owner, community, timeout=3)
@@ -146,19 +167,6 @@ def catalog(owner, *, relay_url):
         result["apps"].append({"id": shared.APP_ID, "name": "Maek · community", "provider": "MLAI",
             "status": "available" if shared_enabled else "setup_required", "setup_url": None,
             "instructions": "An independent assistant for members in your selected public channel. It can read only the mentioned thread and has no access to your personal Dot, connectors or private memory."})
-    # Discovery alone must never grant enrollment or conversation access.
-    result["apps"].extend({
-        "id": app_id,
-        "name": name,
-        "provider": provider,
-        "status": "coming_soon",
-        "setup_url": None,
-        "instructions": description,
-        "native_connection": {"availability": "unavailable"},
-    } for app_id, name, provider, description in (
-        ("grok-bot", "Grok Bot", "SpaceX", "Your existing Grok bots, each in its own chat."),
-        ("meta-muse", "Muse", "Meta", "Your existing Muse conversation and side chats."),
-    ))
     return result
 
 
@@ -184,7 +192,7 @@ def renewal_state(installation, grant, *, now):
     fourteen days after. Later it is lapsed: it keeps its key and tombstone but
     no longer holds the owner's slot, so the owner can connect again.
     """
-    if grant is None or installation.app_id != "openai-dot" or installation.community_id is None:
+    if grant is None or installation.app_id not in native_providers.PERSONAL_APP_IDS or installation.community_id is None:
         return {"renewable": False, "renew_by": None, "lapsed": False}
     renew_by = grant.expires_at + RENEWAL_GRACE
     lapsed = now >= renew_by
@@ -209,14 +217,14 @@ def start_renewal(owner, installation_id, *, now=None):
     """
     now = now or timezone.now()
     native_sources.require_native()
-    if not dot_available():
-        raise PermissionDenied("Renewal is not available yet.")
     current = runtime.locked(get_user_model().objects.all()).get(pk=owner.pk)
     installation = runtime.locked(AgentInstallation.objects.all()).select_related("owner_device").get(
         pk=installation_id, owner=current)
+    if not _enrollment_available(installation.app_id, current.pk):
+        raise PermissionDenied("Renewal is not available yet.")
     grant = latest_grant(installation)
     if not renewal_state(installation, grant, now=now)["renewable"] or installation.owner_device_id is None:
-        raise PermissionDenied("This Dot cannot be renewed now. Connect it again instead.")
+        raise PermissionDenied("This agent cannot be renewed now. Connect it again instead.")
     native_sources.current_device(current, public_key=installation.owner_device.public_key)
     pending = installation.enrollments.filter(idempotency_key__startswith=RENEWAL_PREFIX, confirmed_at__isnull=True,
         expires_at__gt=now + timedelta(minutes=2)).order_by("-created_at").first()
@@ -264,9 +272,9 @@ def _extend_unified(grant, owner, until):
 
 
 def _confirm_renewal(current, installation, enrollment, *, event, auth_tag, now):
-    if not dot_available():
+    if not _enrollment_available(installation.app_id, current.pk):
         raise PermissionDenied("Renewal is not available yet.")
-    if (installation.app_id != "openai-dot" or not installation.is_active
+    if (installation.app_id not in native_providers.PERSONAL_APP_IDS or not installation.is_active
             or installation.state not in {"active", "paused"} or installation.owner_device_id is None):
         raise PermissionDenied("Installation is unavailable.")
     device = native_sources.current_device(current, public_key=installation.owner_device.public_key)
@@ -289,17 +297,21 @@ def _confirm_renewal(current, installation, enrollment, *, event, auth_tag, now)
         if sources_available(current, resource, device.public_key) is not True:
             raise PermissionDenied("Channel is no longer available.")
     signed_until = timezone.datetime.fromtimestamp(int(enrollment.auth_conditions.split("<")[1]), tz=now.tzinfo)
-    expiry, reconnect = _extend_unified(grant, current, signed_until)
+    private_dm = installation.app_id in native_providers.PRIVATE_AGENTS
+    if private_dm and set(grant.scopes) != {native_providers.PRIVATE_DM_SCOPE}:
+        raise PermissionDenied("The private conversation grant changed.")
+    expiry, reconnect = (signed_until, False) if private_dm else _extend_unified(grant, current, signed_until)
     previous = grant.expires_at
     if expiry > previous:
         grant.expires_at = expiry
         grant.save(update_fields=("expires_at", "updated_at"))
-        _extend_leases(grant, previous, expiry)
-        # Only an already-activated private adapter follows the grant forward.
-        for credential in grant.credentials.filter(kind="access", generation=grant.generation, revoked_at__isnull=True):
-            if credential.expires_at > credential.created_at and credential.expires_at < expiry:
-                credential.expires_at = expiry
-                credential.save(update_fields=("expires_at",))
+        if not private_dm:
+            _extend_leases(grant, previous, expiry)
+            # Only an already-activated Dot adapter follows the grant forward.
+            for credential in grant.credentials.filter(kind="access", generation=grant.generation, revoked_at__isnull=True):
+                if credential.expires_at > credential.created_at and credential.expires_at < expiry:
+                    credential.expires_at = expiry
+                    credential.save(update_fields=("expires_at",))
     installation.owner_attestation = attestation
     events = profile_events(installation, grant, now=now)
     for row in events:
@@ -347,8 +359,23 @@ def enrollment_payload(enrollment, *, now=None):
             audience=settings.AGENT_RUNTIME_RESOURCE, now=now)}
 
 
+def _enrollment_available(app_id, owner_id, *, consent_version=None):
+    from . import community as shared
+    if app_id == shared.APP_ID:
+        return shared.available()
+    if app_id == "openai-dot":
+        return dot_available() or (consent_version in {None, PERSONAL_MENTIONS_CONSENT_VERSION}
+                                   and hosted_dot_available(owner_id))
+    return native_providers.private_dm_available(app_id, owner_id)
+
+
 def _requested_enrollment_resource(data):
     from . import community as shared
+    product = native_providers.PRIVATE_AGENTS.get(data["app_id"])
+    if product:
+        if data["consent_version"] != product.consent_version or "resource" in data:
+            raise ValidationError("Consent must authorize this provider's private conversation.")
+        return None
     if data["app_id"] == "openai-dot" and data["consent_version"] == PERSONAL_MENTIONS_CONSENT_VERSION:
         if "resource" in data:
             raise ValidationError("MLAI chooses the registration channel for a personal Dot.")
@@ -367,7 +394,7 @@ def _enrollment_resource(owner, community, device, requested_resource):
     channels = native_sources.eligible_channels(owner, community, owner_public_key=device.public_key)
     if requested_resource is None:
         if not channels:
-            raise PermissionDenied("Personal Dot registration is unavailable in this community.")
+            raise PermissionDenied("Personal agent registration is unavailable in this community.")
         # The relay returns accessible resources in the operator's configured order.
         return channels[0]["resource"]
     if not any(row["resource"] == requested_resource for row in channels):
@@ -380,10 +407,10 @@ def enroll(owner, data, *, now=None):
     from . import community as shared, personal_context
     now = now or timezone.now()
     is_community = data["app_id"] == shared.APP_ID
-    if not (shared.available() if is_community else dot_available()):
-        raise PermissionDenied("The Dot pilot is not ready for enrollment.")
+    if not _enrollment_available(data["app_id"], owner.pk, consent_version=data["consent_version"]):
+        raise PermissionDenied("This agent is unavailable for enrollment.")
     requested_resource = _requested_enrollment_resource(data)
-    if requested_resource is None and not personal_context.enabled():
+    if data["app_id"] == "openai-dot" and requested_resource is None and not personal_context.enabled():
         raise PermissionDenied("Personal Dot registration is unavailable in this community.")
     community = str(data["community_id"])
     retry_key = idempotency_key(data["idempotency_key"])
@@ -421,7 +448,6 @@ def enroll(owner, data, *, now=None):
 
 @transaction.atomic
 def confirm(owner, enrollment_id, *, event, auth_tag, now=None):
-    from . import community as shared
     now = now or timezone.now()
     current = runtime.locked(get_user_model().objects.all()).get(pk=owner.pk)
     identity = AgentEnrollment.objects.select_related("installation").get(pk=enrollment_id, installation__owner=current)
@@ -431,7 +457,7 @@ def confirm(owner, enrollment_id, *, event, auth_tag, now=None):
     installation.owner = current
     if is_renewal(enrollment):
         return _confirm_renewal(current, installation, enrollment, event=event, auth_tag=auth_tag, now=now)
-    available = shared.available() if installation.app_id == shared.APP_ID else dot_available()
+    available = _enrollment_available(installation.app_id, current.pk, consent_version=enrollment.consent_version)
     if not available or not installation.is_active or installation.state not in {"awaiting_owner_proof", "provisioning", "active"}:
         raise PermissionDenied("Installation is unavailable.")
     device = native_sources.current_device(current, public_key=installation.owner_device.public_key)
@@ -448,7 +474,8 @@ def confirm(owner, enrollment_id, *, event, auth_tag, now=None):
     if sources_available(current, enrollment.resource, device.public_key) is not True:
         raise PermissionDenied("Channel is no longer available.")
     expiry = timezone.datetime.fromtimestamp(int(enrollment.auth_conditions.split("<")[1]), tz=now.tzinfo)
-    grant = AgentGrant.objects.create(installation=installation, scopes=DOT_SCOPES,
+    scopes = [native_providers.PRIVATE_DM_SCOPE] if installation.app_id in native_providers.PRIVATE_AGENTS else DOT_SCOPES
+    grant = AgentGrant.objects.create(installation=installation, scopes=scopes,
         resources=[enrollment.resource], expires_at=expiry)
     installation.owner_attestation = attestation
     installation.profile_events = profile_events(installation, grant, now=now)
@@ -546,6 +573,9 @@ def about_text(installation):
     owner = getattr(installation, "owner", None)
     person = " ".join(f"{getattr(owner, 'first_name', '')} {getattr(owner, 'last_name', '')}".split())[:80] or "its owner"
     name = " ".join(str(installation.name or "").split())[:80] or "This Dot"
+    product = native_providers.PRIVATE_AGENTS.get(getattr(installation, "app_id", None))
+    if product:
+        return f"{name} is {person}'s personal {product.name} assistant. {person} can message it privately."
     return (f"{name} is {person}'s personal OpenAI dot. It answers {person} only; anyone else gets a short "
             f"automatic reply. What it can do: answer questions, use {person}'s connected apps and take on longer "
             f"tasks. Get started: {person} can message it directly, mention it in a channel, or add it to a group "
@@ -565,7 +595,7 @@ def _profile(installation, picture, *, handle=None):
 
 def profile_handle(installation):
     """Personal Dots publish a handle and About panel."""
-    if installation.app_id != "openai-dot":
+    if installation.app_id not in native_providers.PERSONAL_APP_IDS:
         return current_handle(installation)
     handle = dot_handle(installation)
     # The caller saves these with the re-signed profile; the database's unique
@@ -633,7 +663,7 @@ def set_picture(owner, installation_id, picture, *, now=None, expected_profile=N
 
 def provision_native_installations(*, limit=25, app_id="openai-dot"):
     from . import community as shared
-    if app_id not in {"openai-dot", shared.APP_ID} or app_id == shared.APP_ID and not shared.available():
+    if app_id not in native_providers.NATIVE_APP_IDS or app_id == shared.APP_ID and not shared.available():
         return 0
     from .policy import AgentPermissionDenied
     try:
@@ -653,6 +683,10 @@ def provision_native_installations(*, limit=25, app_id="openai-dot"):
             installation = grant.installation
             if installation.state != "provisioning" or not installation.is_active or not installation.owner.is_active:
                 continue
+            private_dm = app_id in native_providers.PRIVATE_AGENTS
+            if private_dm and (not native_providers.private_dm_available(app_id, installation.owner_id)
+                               or set(grant.scopes) != {native_providers.PRIVATE_DM_SCOPE}):
+                continue
             try:
                 device = native_sources.current_device(installation.owner, public_key=installation.owner_device.public_key)
                 if device.pk != installation.owner_device_id or len(grant.resources) != 1:
@@ -664,15 +698,16 @@ def provision_native_installations(*, limit=25, app_id="openai-dot"):
                     result = native_sources._request(config, "/events", event)
                     if result.get("event_id") != event["id"] or result.get("accepted") is not True:
                         raise native_sources.SourceUnavailable("Profile receipt is unavailable.")
-                baseline = native_sources.query(installation.owner, grant.resources[0], "mentions",
-                    owner_public_key=device.public_key, bot_pubkey=installation.public_key,
-                    installation_id=str(installation.pk), grant_generation=grant.generation,
-                    **({"execution_mode": "community"} if app_id == shared.APP_ID else {}))
-                cursor = baseline.get("cursor")
-                if not isinstance(cursor, dict) or set(cursor) != {"epoch", "sequence"} or type(cursor["sequence"]) is not int:
-                    raise native_sources.SourceUnavailable("Native baseline is unavailable.")
-                UUID(cursor["epoch"])
-                installation.native_cursor = cursor
+                if not private_dm:
+                    baseline = native_sources.query(installation.owner, grant.resources[0], "mentions",
+                        owner_public_key=device.public_key, bot_pubkey=installation.public_key,
+                        installation_id=str(installation.pk), grant_generation=grant.generation,
+                        **({"execution_mode": "community"} if app_id == shared.APP_ID else {}))
+                    cursor = baseline.get("cursor")
+                    if not isinstance(cursor, dict) or set(cursor) != {"epoch", "sequence"} or type(cursor["sequence"]) is not int:
+                        raise native_sources.SourceUnavailable("Native baseline is unavailable.")
+                    UUID(cursor["epoch"])
+                    installation.native_cursor = cursor
                 installation.state = "active"
                 installation.save(update_fields=("native_cursor", "state", "updated_at"))
                 runtime.audit("native.installation.provisioned", grant=grant)
@@ -703,8 +738,42 @@ def sources_available(owner, resource, public_key):
     return any(row["id"] == channel for row in native_sources.eligible_channels(owner, community, owner_public_key=public_key))
 
 
+def _private_dm_payload(installation, *, now):
+    """Expose only private-chat capabilities for a sign-in-only installation."""
+    from . import bridge_signin
+    grant = latest_grant(installation)
+    original = installation.enrollments.order_by("created_at", "pk").first()
+    renewable = renewal_state(installation, grant, now=now)
+    available = native_providers.private_dm_available(installation.app_id, installation.owner_id)
+    valid_grant = grant is not None and grant.expires_at > now
+    fields = {}
+    status = installation.state
+    if status == "active":
+        if renewable["lapsed"]:
+            status = "lapsed"
+        elif available and valid_grant and installation.is_active:
+            fields = bridge_signin.payload_fields(installation) or {}
+            state = fields.get("native_link_state")
+            status = ("ready" if state == "connected" and fields.get("native_dm_channel_id") else
+                      "reconnect_required" if state == "reconnect_required" else "needs_setup")
+        else:
+            status = "unavailable"
+    return {"installation_id": str(installation.pk), "app_id": installation.app_id, "name": installation.name,
+            "community_id": str(installation.community_id), "public_key": installation.public_key,
+            "status": status, "handle": current_handle(installation), "picture": current_picture(installation),
+            "consent_version": original.consent_version if original else None,
+            "enrollment_id": str(original.pk) if original and status == "awaiting_owner_proof" and original.expires_at > now else None,
+            "resources": grant.resources if valid_grant else [], "resource": original.resource if original else None,
+            "expires_at": grant.expires_at.isoformat() if grant else None,
+            "renewable": renewable["renewable"] and available, "renew_by": renewable["renew_by"],
+            "subscription_active": False, "test_completed": False, "last_reply_at": None,
+            "setup_url": None, "instructions": "", **fields}
+
+
 def installation_payload(installation, *, now=None):
     from . import dot_link, dot_matrix
+    if installation.app_id in native_providers.PRIVATE_AGENTS:
+        return _private_dm_payload(installation, now=now or timezone.now())
     matrix_binding = None
     if installation.state in {"active", "paused"} and installation.is_active:
         try:
@@ -796,8 +865,11 @@ def installation_payload(installation, *, now=None):
               "wake_prompt": WAKE_PROMPT, "schedule_prompt": SCHEDULE_PROMPT})
     if matrix_binding and installation.state == "active":
         status = "ready"
-    if bridge_fields and bridge_fields["native_link_state"] == "reconnect_required" and installation.state == "active":
-        status = "reconnect_required"
+    if bridge_fields and installation.state == "active" and grant and not renewal["lapsed"]:
+        if bridge_fields["native_link_state"] == "reconnect_required":
+            status = "reconnect_required"
+        elif status == "unavailable" and hosted_dot_available(installation.owner_id):
+            status = "needs_setup"
     return {"installation_id": str(installation.pk), "app_id": installation.app_id, "name": installation.name,
         "consent_version": original.consent_version if original else None,
         "renewable": renewal["renewable"], "renew_by": renewal["renew_by"],

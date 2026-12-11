@@ -2772,6 +2772,8 @@ AGENT_RUNTIME_DOT_MATRIX_CA_FILE = os.getenv("AGENT_RUNTIME_DOT_MATRIX_CA_FILE",
 # One-click provider sign-in through the private agent bridge host (ops/agent_bridges/).
 # Off by default; when on, only the listed MLAI user ids can connect.
 AGENT_RUNTIME_BRIDGE_SIGNIN_ENABLED = _env_is_true("AGENT_RUNTIME_BRIDGE_SIGNIN_ENABLED", False)
+# Dot member rollout only. Enrollment, community and verified-device checks remain mandatory.
+AGENT_RUNTIME_BRIDGE_SIGNIN_ALL_USERS = _env_is_true("AGENT_RUNTIME_BRIDGE_SIGNIN_ALL_USERS", False)
 AGENT_RUNTIME_BRIDGE_SIGNIN_USERS = frozenset(filter(None, (
     item.strip() for item in os.getenv("AGENT_RUNTIME_BRIDGE_SIGNIN_USERS", "").split(",")
 )))

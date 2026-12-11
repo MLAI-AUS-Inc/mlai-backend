@@ -78,7 +78,10 @@ def _require(native):
 
 def _directive(native, operation, *, now, **extra):
     installation = _require(native)
-    grant = native.grant
+    return _owner_directive(installation, native.grant, operation, now=now, **extra)
+
+
+def _owner_directive(installation, grant, operation, *, now, **extra):
     community, config = native_sources.community_config(str(installation.community_id))
     device = native_sources.current_device(installation.owner, public_key=installation.owner_device.public_key)
     directive = {"operation": operation, "execution_mode": "personal_context", "community_id": community,
@@ -229,8 +232,16 @@ def welcome_text(installation):
 
 def owner_dm_channel(installation, grant, *, now=None):
     """Open (or find) the owner's one-to-one DM with their Dot through the relay."""
-    native = type("Native", (), {"grant": grant})()
-    _, config, directive = _directive(native, "open_dm", now=now or timezone.now(), participants=[])
+    from . import dot_link, native_providers
+    now = now or timezone.now()
+    if installation.app_id in native_providers.PRIVATE_AGENTS:
+        # A private-DM grant can open precisely this owner/agent pair. The generic
+        # provider-facing list/post/open tools continue to require Dot authority.
+        dot_link.authority(installation, grant, now=now)
+        _, config, directive = _owner_directive(installation, grant, "open_dm", now=now, participants=[])
+    else:
+        native = type("Native", (), {"grant": grant})()
+        _, config, directive = _directive(native, "open_dm", now=now, participants=[])
     opened = native_sources._request(config, "/query", [{"native_agent": directive}])
     try:
         return str(uuid.UUID(str(opened.get("channel_id"))))

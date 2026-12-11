@@ -2,6 +2,17 @@
 
 These operator checks exercise the providers directly with synthetic messages. Each result identifies the step it proves. Customer linking stays disabled until the existing agent replies in MLAI, the owner can handle its approvals, and the separate guest check passes.
 
+## Hosted connection qualification, 11 December 2026
+
+The implementation in backend PR #1575 and Chat PR #938 uses the same private Matrix conversation and sign-in path as the connected OpenAI Dot. The integration tests use simulated upstream services. The new providers have independent operator configuration and member allowlists.
+
+| Provider | Observed | Evidence still needed for real member access |
+| --- | --- | --- |
+| Grok Bot | The prior spare-account experiment reported discovery, a sent message, a reply read by polling and a pending approval. The new MLAI fixtures exercise sign-in, choice between same-named bots, a private DM and retries. | An eligible hosted interface for an existing bot, member-delegated authorization, stable IDs, native ingress and reply correlation, confirmed approval decisions, and renewal/revocation. Grok staff acknowledged the companion API request. A routine or a model API key does not establish these permissions. [Grok staff response](https://forum.cursor.com/t/grok-bot-official-api-to-create-bots-and-send-receive-chat-for-companion-uis/170985/6) |
+| Muse | The MLAI fixtures exercise a typed sign-in step, private main-conversation binding and an independently scoped DM. Meta documents a personal paired-device experiment. | Authorization to host the connection for members, verified main-chat identity, bidirectional native turns, pending decisions and their receipts, wake, renewal and revocation. A personal gadget token has separate conditions. [Linux gadget SDK](https://github.com/facebookincubator/muse-gadget-sdk/blob/main/linux/README.md) · [SDK token terms](https://gadgets.muse.ai/sdk-terms) |
+
+For a future real adapter, record the documentation or partner integration identifier, eligible account type, region, delegated scopes, limits and the result of each real native round trip. Keep credentials, private transcript content and raw provider account identifiers out of the record.
+
 ## Muse on a paired Linux device
 
 Use the owner's own Muse account for a personal, noncommercial device experiment covered by Meta's SDK token terms. A member-facing or commercial deployment needs applicable permission. The paired gadget grants Muse command and file access as its local service account. Use a dedicated device account for this test. [Token terms](https://gadgets.muse.ai/sdk-terms) · [Linux SDK setup](https://github.com/facebookincubator/muse-gadget-sdk/blob/14aa2e13e94944892bc989ac9f9499643220455a/linux/README.md)
