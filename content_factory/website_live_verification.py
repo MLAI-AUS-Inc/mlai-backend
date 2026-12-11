@@ -100,6 +100,30 @@ def build_proof(target) -> bool:
         and proof.get("source_sha") and proof.get("source_sha") == target.source_sha)
 
 
+def listing_route(contract) -> str:
+    """The public listing route a target contract names, or ``""``.
+
+    Registry and recipe targets record ``route_path`` (or ``public_path``). A
+    native React article target (``react_component``, written by Content
+    Factory's scan) records only its detail ``route_template``, such as
+    ``/articles/{category}/{slug}``; its listing is the fixed part before the
+    first placeholder. MLAI's own setup (run 3d5f4aaa, 10 Dec 2026) merged a
+    target of that shape and its merge proof was never carried, because only
+    ``route_path`` was read.
+    """
+    contract = mapping(contract)
+    route = str(contract.get("route_path") or contract.get("public_path") or "").strip()
+    if route:
+        return route
+    template = str(contract.get("route_template") or "").strip()
+    if "{" not in template:
+        return ""
+    prefix = template.split("{", 1)[0]
+    if not prefix.startswith("/") or prefix.startswith("//"):
+        return ""
+    return prefix.rstrip("/") or "/"
+
+
 def live_proof(target) -> dict:
     """The live-URL proof stored beside the target's build proof, or ``{}``."""
     return mapping(mapping(getattr(target, "contract", None)).get(PROOF_KEY))

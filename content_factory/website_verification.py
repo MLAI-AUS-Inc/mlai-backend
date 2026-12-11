@@ -525,7 +525,7 @@ def verify_live_url_deployment(config, target, *, setup_run_id="", renew=True):
         raise WebsiteAuthorityError("verified_target_required", "Waiting for articles build and render proof.", retryable=True)
     source_sha = str(target.source_sha or "")
     contract = dict(target.contract or {})
-    route = str(contract.get("route_path") or contract.get("public_path") or "")
+    route = live.listing_route(contract)
     digest = live.artifact_digest(contract)
     if not SHA_PATTERN.fullmatch(source_sha):
         raise WebsiteAuthorityError("verified_target_required", "Waiting for articles build and render proof.", retryable=True)

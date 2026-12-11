@@ -3,7 +3,7 @@ from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from django.test import TestCase, override_settings
+from django.test import SimpleTestCase, TestCase, override_settings
 from django.utils import timezone
 
 from workflow_runs.models import ContentFactoryRun
@@ -524,3 +524,15 @@ class AllCohortsNoWorkflowTests(LiveUrlFixture, TestCase):
         built = make_named_legacy_org("pawshare")
         self.assertTrue(selected(built.organization))
         self.assertFalse(new_journey_selected(built.organization))
+
+
+class ListingRouteTests(SimpleTestCase):
+    def test_listing_route_reads_route_path_then_the_fixed_part_of_the_detail_template(self):
+        from .website_live_verification import listing_route
+        self.assertEqual(listing_route({"route_path": "/blog", "route_template": "/articles/{slug}"}), "/blog")
+        self.assertEqual(listing_route({"public_path": "/news"}), "/news")
+        self.assertEqual(listing_route({"route_template": "/articles/{category}/{slug}"}), "/articles")
+        self.assertEqual(listing_route({"route_template": "/{slug}"}), "/")
+        self.assertEqual(listing_route({"route_template": "/articles/static"}), "")
+        self.assertEqual(listing_route({"route_template": "//evil/{slug}"}), "")
+        self.assertEqual(listing_route({}), "")
