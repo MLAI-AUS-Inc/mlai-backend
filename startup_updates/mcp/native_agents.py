@@ -277,11 +277,7 @@ def principal_for(principal):
 
 def _dot_capable(principal):
     """Dots are ChatGPT agents; Claude has none, so its tool list leaves the Dot set-up tool out."""
-    try:
-        name = str(oauth.client_for(principal.grant.get("client_id") or "").get("client_name") or "")
-    except oauth.OAuthError:
-        return True
-    return not any(word in name.lower() for word in ("claude", "anthropic"))
+    return not oauth.client_is_claude(principal.grant)
 
 
 def available_tools(principal):

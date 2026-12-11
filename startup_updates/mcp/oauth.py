@@ -177,6 +177,15 @@ def client_for(client_id):
     return client
 
 
+def client_is_claude(grant):
+    """True when the connected AI app registered itself as Claude (Anthropic's directory rules apply)."""
+    try:
+        name = str(client_for(grant.get("client_id") or "").get("client_name") or "")
+    except OAuthError:
+        return False
+    return any(word in name.lower() for word in ("claude", "anthropic"))
+
+
 def create_intent(query):
     client_id = str(query.get("client_id") or "")
     client = client_for(client_id)

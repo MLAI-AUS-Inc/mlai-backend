@@ -31,15 +31,26 @@ def effective_scope(module, name, principal):
     return scopes_for(module)[name]
 
 
+# Anthropic's directory does not accept connectors that generate images with AI, and a generated
+# article comes with AI hero images, so Claude is not offered article generation.
+CLAUDE_HIDDEN = frozenset({"generate_article"})
+
+
+def hidden_names(principal):
+    from .oauth import client_is_claude
+    return CLAUDE_HIDDEN if client_is_claude(principal.grant) else frozenset()
+
+
 def catalogue(principal):
     """Return granted tools with portable OAuth security metadata."""
     result = []
+    hidden = hidden_names(principal)
     for module in modules(principal.grant["resource"]):
         mapping = scopes_for(module)
         for item in module.TOOLS:
             scope = effective_scope(module, item["name"], principal)
             required = [scope] if isinstance(scope, str) else list(scope)
-            if not set(required) <= set(principal.grant["scopes"]):
+            if not set(required) <= set(principal.grant["scopes"]) or item["name"] in hidden:
                 continue
             value = deepcopy(item)
             if module is tools:
@@ -62,6 +73,8 @@ def call(principal, name, arguments):
     """Dispatch only within the token audience and recheck grants in the adapter."""
     if not isinstance(name, str):
         raise ValidationError("Use a supported tool name.")
+    if name in hidden_names(principal):
+        raise ValidationError("Article generation is not available from this AI app. Start it in MLAI Chat.")
     if principal.grant["resource"] == mlai_url():
         from . import native_agents
         if name in native_agents.TOOL_SCOPES:
