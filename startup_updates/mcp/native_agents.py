@@ -275,8 +275,17 @@ def principal_for(principal):
     return _private(principal)
 
 
+def _dot_capable(principal):
+    """Dots are ChatGPT agents; Claude has none, so its tool list leaves the Dot set-up tool out."""
+    try:
+        name = str(oauth.client_for(principal.grant.get("client_id") or "").get("client_name") or "")
+    except oauth.OAuthError:
+        return True
+    return not any(word in name.lower() for word in ("claude", "anthropic"))
+
+
 def available_tools(principal):
-    setup = [deepcopy(ADD_ME_TOOL)] if members_enabled() else []
+    setup = [deepcopy(ADD_ME_TOOL)] if members_enabled() and _dot_capable(principal) else []
     if not principal.grant.get("native_agent_grant_id") or not principal.grant.get("native_agent_credential_id") or not enabled():
         return setup
     try:

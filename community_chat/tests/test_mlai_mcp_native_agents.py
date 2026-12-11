@@ -299,6 +299,25 @@ class NativeCatalogueBoundaryTests(SimpleTestCase):
                 for key in ("readOnlyHint", "destructiveHint"):
                     self.assertIsInstance(item["annotations"][key], bool)
 
+    def test_dot_setup_tool_is_left_out_for_claude_and_descriptions_do_not_direct_other_tools(self):
+        from startup_updates.mcp import native_agents, tools
+        value = oauth.Principal(Obj(pk=7), grant(resource=config.mlai_url(), scopes=["community:read"]))
+        for name, expected in (("Claude", False), ("ChatGPT", True)):
+            with self.subTest(client=name), patch.object(oauth, "client_for", return_value={"client_name": name}):
+                self.assertEqual(native_agents._dot_capable(value), expected)
+        with patch.object(oauth, "client_for", side_effect=oauth.OAuthError("invalid_client")):
+            self.assertTrue(native_agents._dot_capable(value))
+        for item in tools.TOOLS:
+            self.assertNotIn("Search the user", item["description"])
+
+    def test_startup_account_hides_operator_setup_notes(self):
+        from content_factory import mcp_operations
+        hidden = mcp_operations._public_connection(
+            {"key": "bank_feed", "configured": False, "warning": "Bank Feed OAuth is not configured. Set BASIQ_API_KEY for Basiq."})
+        self.assertEqual(hidden["warning"], "This connection is not available yet.")
+        kept = mcp_operations._public_connection({"key": "github", "configured": True, "warning": "Checking your saved GitHub access."})
+        self.assertEqual(kept["warning"], "Checking your saved GitHub access.")
+
 @override_settings(**PILOT_SETTINGS)
 class NativePrivateAdapterTests(SimpleTestCase):
     def setUp(self):
