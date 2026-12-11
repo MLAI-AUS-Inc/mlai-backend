@@ -42,7 +42,7 @@ ACTIVITY_WINDOW = {**object_schema({
 TOOLS = [
     {"name": "list_startups", "title": "List authorised startups", "description": "List startups this account has explicitly authorised this agent to access.",
         "inputSchema": object_schema({}, []), "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}},
-    {"name": "get_monthly_update_brief", "title": "Get monthly update brief", "description": "Get startup context, reporting dates and the drafts already saved for this month (existingDrafts). Search the user's already-connected sources for these dates; save a narrative draft with citations. Financial charts are attached by Valley from the founder's connected Xero and Stripe.",
+    {"name": "get_monthly_update_brief", "title": "Get monthly update brief", "description": "Get startup context, reporting dates and the drafts already saved for this month (existingDrafts). Returns the date window the narrative should cover and writing guidance for a cited private draft. Financial charts are attached by Valley from the founder's connected Xero and Stripe.",
         "inputSchema": object_schema({"companyId": COMPANY, "month": MONTH, "activityWindow": ACTIVITY_WINDOW}, ["companyId", "month"]), "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}},
     {"name": "save_narrative_draft", "title": "Save a private narrative draft", "description": "Save a private monthly update for founder review. Only narrative and source references are accepted. Financial metrics and publishing cannot be changed. New update: omit updateId and expectedRevision. Revise an existing draft: pass its updateId and, as expectedRevision, the revisionId last returned for it (by this tool, get_draft_status or the brief's existingDrafts), with a new requestId. Retry an uncertain save using the same requestId and identical content.",
         "inputSchema": object_schema({"companyId": COMPANY, "month": MONTH,
@@ -201,7 +201,7 @@ def _brief(company, month, activity_window=None, *, existing=(), brand="Valley")
         "existingDrafts": list(existing),
         "sections": list(NARRATIVE_FIELDS), "instructions": [
             *WRITING_RULES,
-            "Search the user's already-connected sources within activityWindow: include startInclusive and exclude endExclusive. This is the narrative source window; reportingPeriod remains the calendar financial period.",
+            "Draw on the founder's notes and the sources the founder has connected for you, within activityWindow: include startInclusive and exclude endExclusive. This is the narrative source window; reportingPeriod remains the calendar financial period.",
             "Distinguish completed work from plans; include source links and dated evidence when available.",
             f"Record the narrative source window in coverageNotes as startInclusive={window['startInclusive']}; endExclusive={window['endExclusive']}. These dates describe agent-supplied coverage, not verified financial evidence.",
             "Describe unavailable sources and incomplete coverage in coverageNotes; exclude unrelated personal information.",
