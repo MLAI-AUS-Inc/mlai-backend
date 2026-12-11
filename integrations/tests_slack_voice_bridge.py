@@ -252,3 +252,144 @@ class SlackImageBridgeTests(SimpleTestCase):
         url = "https://chat.example/media/" + "d" * 64 + ".jpg"
         self.assertEqual(voice.strip_image_links(f"see ![pic]({url}) here", [url]), "see  here")
         self.assertEqual(voice.strip_image_links(f"Edited\n![image]({url})", [url]), "Edited")
+
+
+@override_settings(DEFAULT_BACKEND_URL="https://api.example", SECRET_KEY="voice-link-test",
+                   SLACK_VOICE_UPLOAD_CHANNELS="")
+class SlackVoiceLinkFallbackTests(SimpleTestCase):
+    """A voice note always reaches Slack playable: a native file, or a signed link."""
+
+    def _voice(self, *, linked_form=False):
+        audio = sample_audio()
+        digest = hashlib.sha256(audio).hexdigest()
+        url = f"https://chat.example/media/{digest}.wav"
+        line = f"[Voice message](<{url}>)" if linked_form else f"[Voice message]({url})"
+        body = f"*Sam (MLAI Chat)*\nListen to this\n{line}"
+        event_id, author = "b" * 64, "a" * 64
+        attachment = {"url": url, "sha256": digest, "size": len(audio)}
+        row = SimpleNamespace(
+            delivery_type="create", source_platform="buzz", source_channel_id="chat-room",
+            source_message_id=event_id,
+            payload={"source_author_id": author, "text": body, "metadata": {voice.META: attachment}},
+        )
+        channel = SimpleNamespace(slack_channel_id="CANY", slack_workspace_id="TVOICE")
+        wire = {"kwargs": {"channel": "CANY", "client_msg_id": "stable", "text": body}, "parent": ""}
+        return audio, digest, row, channel, wire
+
+    def _token(self, wire):
+        text = wire["kwargs"]["text"]
+        start = text.index("<https://api.example/api/v1/integrations/bridge/slack-voice/") + 1
+        link = text[start:text.index("|", start)]
+        return link.rsplit("/", 1)[1]
+
+    def test_member_without_files_write_gets_a_signed_playable_link(self):
+        for linked_form in (False, True):
+            with self.subTest(linked_form=linked_form):
+                audio, digest, row, channel, wire = self._voice(linked_form=linked_form)
+                client = Mock(spec=["voice_call", "can_upload_files"])
+                client.can_upload_files.return_value = False
+                wire = voice.prepare(row, channel, client, wire)
+                client.voice_call.assert_not_called()
+                self.assertNotIn("voice_file_id", wire)
+                text = wire["kwargs"]["text"]
+                self.assertNotIn("chat.example/media", text)
+                self.assertTrue(text.startswith("*Sam (MLAI Chat)*\nListen to this\n<https://api.example/"))
+                self.assertTrue(text.endswith(f"|{voice.VOICE_LINK_LABEL}>"))
+                self.assertNotIn(digest, text)
+                self.assertEqual(wire["text_hash"], member_delivery.text_hash(text))
+
+                token = self._token(wire)
+                with patch.object(voice.BuzzBridgeClient, "read_voice", return_value=audio) as read:
+                    self.assertEqual(voice.read_linked_voice(token), audio)
+                self.assertEqual(read.call_args.kwargs, {
+                    "channel_id": "chat-room", "slack_workspace_id": "TVOICE", "slack_channel_id": "CANY",
+                    "event_id": "b" * 64, "author_id": "a" * 64, "sha256": digest, "size": len(audio),
+                })
+                from django.core import signing
+
+                with self.assertRaises(signing.BadSignature):
+                    voice.read_linked_voice(token[:-2] + "xx")
+                with patch.object(voice.BuzzBridgeClient, "read_voice", return_value=b"tampered" * 10):
+                    with self.assertRaises(voice.BuzzBridgeError):
+                        voice.read_linked_voice(token)
+
+    def test_every_channel_uploads_by_default_and_off_turns_uploads_off(self):
+        with override_settings(SLACK_VOICE_UPLOAD_CHANNELS=""):
+            self.assertIsNone(voice.upload_channels())
+        with override_settings(SLACK_VOICE_UPLOAD_CHANNELS="C1, C2"):
+            self.assertEqual(voice.upload_channels(), {"C1", "C2"})
+        with override_settings(SLACK_VOICE_UPLOAD_CHANNELS="off"):
+            self.assertEqual(voice.upload_channels(), frozenset())
+            _, _, row, channel, wire = self._voice()
+            client = Mock(spec=["voice_call", "can_upload_files"])
+            client.can_upload_files.return_value = True
+            wire = voice.prepare(row, channel, client, wire)
+            client.voice_call.assert_not_called()
+            self.assertIn("/bridge/slack-voice/", wire["kwargs"]["text"])
+
+    def test_uploader_in_any_channel_gets_a_native_file(self):
+        audio, _, row, channel, wire = self._voice()
+        client = Mock(spec=["voice_call", "can_upload_files"])
+        client.can_upload_files.return_value = True
+        client.voice_call.return_value = {"ok": True, "file_id": "FVOICE",
+                                          "upload_url": "https://files.slack.com/upload/v1/test"}
+        upload = Mock()
+        upload.__enter__ = Mock(return_value=SimpleNamespace(status_code=200))
+        upload.__exit__ = Mock(return_value=False)
+        with (
+            patch.object(voice, "guard_delivery"),
+            patch.object(voice.BuzzBridgeClient, "read_voice", return_value=audio),
+            patch.object(voice.requests, "post", return_value=upload),
+        ):
+            wire = voice.prepare(row, channel, client, wire)
+        self.assertEqual(wire["voice_file_id"], "FVOICE")
+        self.assertEqual(wire["kwargs"]["text"], "*Sam (MLAI Chat)*\nListen to this")
+
+    def test_permanent_slack_refusal_falls_back_to_the_link_and_transient_errors_retry(self):
+        from slack_sdk.errors import SlackApiError
+
+        audio, _, row, channel, wire = self._voice()
+        client = Mock(spec=["voice_call", "can_upload_files"])
+        client.can_upload_files.return_value = True
+        client.voice_call.side_effect = SlackApiError("refused", {"ok": False, "error": "missing_scope"})
+        with (
+            patch.object(voice, "guard_delivery"),
+            patch.object(voice.BuzzBridgeClient, "read_voice", return_value=audio),
+        ):
+            linked = voice.prepare(row, channel, client, dict(wire))
+            self.assertNotIn("voice_file_id", linked)
+            self.assertIn("/bridge/slack-voice/", linked["kwargs"]["text"])
+            client.voice_call.side_effect = SlackApiError("slow down", {"ok": False, "error": "ratelimited"})
+            with self.assertRaises(SlackApiError):
+                voice.prepare(row, channel, client, dict(wire))
+
+    def test_member_client_reports_its_files_write_scope(self):
+        client = member_delivery._Client(None, None, SimpleNamespace(scopes=("chat:write",)), None)
+        self.assertFalse(client.can_upload_files())
+        client.authority = SimpleNamespace(scopes=("chat:write", "files:write"))
+        self.assertTrue(client.can_upload_files())
+        client.read_only = True
+        self.assertFalse(client.can_upload_files())
+
+    def test_voice_view_plays_whole_file_and_byte_ranges(self):
+        from django.test import RequestFactory
+
+        from integrations.api_views_bridge import SlackBridgeVoiceView
+
+        audio = sample_audio()
+        view = SlackBridgeVoiceView.as_view()
+        with patch.object(voice, "read_linked_voice", return_value=audio):
+            whole = view(RequestFactory().get("/x"), token="good")
+            part = view(RequestFactory().get("/x", HTTP_RANGE="bytes=0-43"), token="good")
+            tail = view(RequestFactory().get("/x", HTTP_RANGE="bytes=-10"), token="good")
+            beyond = view(RequestFactory().get("/x", HTTP_RANGE=f"bytes={len(audio)}-"), token="good")
+        self.assertEqual(whole.status_code, 200)
+        self.assertEqual(whole["Content-Type"], "audio/wav")
+        self.assertEqual(whole["Accept-Ranges"], "bytes")
+        self.assertEqual(whole.content, audio)
+        self.assertEqual(part.status_code, 206)
+        self.assertEqual(part.content, audio[:44])
+        self.assertEqual(part["Content-Range"], f"bytes 0-43/{len(audio)}")
+        self.assertEqual(tail.content, audio[-10:])
+        self.assertEqual(beyond.status_code, 416)
+        self.assertEqual(view(RequestFactory().get("/x"), token="not-a-token").status_code, 404)

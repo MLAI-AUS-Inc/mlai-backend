@@ -6,6 +6,13 @@ text. For images, the backend posts Slack image blocks whose URL is a signed
 backend link (``bridge/slack-image/<token>``); that view reads the signed bytes
 through the bridge adapter, so Slack can show the preview without member auth
 and without any extra Slack scope.
+
+Voice notes upload to Slack as a native audio file when the poster may upload
+(the bridge bot, or a member whose Slack grant has ``files:write``). Otherwise,
+or if Slack refuses the upload for a permanent reason, the message carries a
+signed backend link (``bridge/slack-voice/<token>``) that plays the recording
+in any browser. Either way Slack never gets the Chat ``/media/`` link it cannot
+open.
 """
 
 import hashlib
@@ -34,6 +41,12 @@ BLOCK_IMAGE_TYPES = frozenset({"image/jpeg", "image/png", "image/gif"})
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 MAX_IMAGES = 10
 IMAGE_TOKEN_SALT = "community-bridge-slack-image-v1"
+VOICE_TOKEN_SALT = "community-bridge-slack-voice-v1"
+VOICE_LINK_LABEL = ":studio_microphone: Play voice message"
+# Slack refusals that will not change on retry: post the signed link instead.
+PERMANENT_UPLOAD_ERRORS = frozenset({
+    "missing_scope", "not_allowed_token_type", "no_permission", "restricted_action",
+})
 SECTION_LIMIT = 3000  # Slack section text limit
 MAX_BLOCKS = 50
 MAX_BYTES = 44 + 300 * 32_000
@@ -143,15 +156,117 @@ def _valid_image(image):
     )
 
 
+def upload_channels():
+    """Slack channels where voice notes upload as native files.
+
+    ``SLACK_VOICE_UPLOAD_CHANNELS`` empty means every linked channel, a comma
+    list limits uploads to those channels, and ``off`` turns uploads off. Channels without uploads still get the signed playable link.
+    Returns ``None`` for "every channel".
+    """
+    raw = str(getattr(settings, "SLACK_VOICE_UPLOAD_CHANNELS", "") or "").strip()
+    if raw.lower() == "off":
+        return frozenset()
+    if not raw:
+        return None
+    return frozenset(value.strip() for value in raw.split(",") if value.strip())
+
+
+def _can_upload(client):
+    check = getattr(client, "can_upload_files", None)
+    return bool(check()) if callable(check) else False
+
+
+def _valid_voice(voice):
+    return (
+        isinstance(voice, dict)
+        and isinstance(voice.get("sha256"), str)
+        and DIGEST.fullmatch(voice["sha256"])
+        and type(voice.get("size")) is int
+        and 46 <= voice["size"] <= MAX_BYTES
+        and isinstance(voice.get("url"), str)
+    )
+
+
 def prepare(row, channel, client, wire):
     """Freeze the provider's file ID before the worker arms the channel share."""
     if row.source_platform != "buzz" or row.delivery_type != "create":
         return wire
-    enabled = {value.strip() for value in getattr(settings, "SLACK_VOICE_UPLOAD_CHANNELS", "").split(",")}
     voice = ((row.payload or {}).get("metadata") or {}).get(META)
-    if voice and channel.slack_channel_id in enabled:
-        return _prepare_voice(row, channel, client, wire, voice)
+    if _valid_voice(voice):
+        allowed = upload_channels()
+        if (allowed is None or channel.slack_channel_id in allowed) and _can_upload(client):
+            from slack_sdk.errors import SlackApiError
+
+            from .member_delivery import MemberDeliveryUnavailable
+
+            try:
+                return _prepare_voice(row, channel, client, wire, voice)
+            except SlackApiError as error:
+                code = str((getattr(error, "response", None) or {}).get("error") or "")
+                if code not in PERMANENT_UPLOAD_ERRORS:
+                    raise
+            except MemberDeliveryUnavailable as error:
+                if "voice_upload_scope_unavailable" not in str(error):
+                    raise
+        wire = _link_voice(row, channel, wire, voice)
     return _prepare_images(row, channel, client, wire)
+
+
+def _voice_lines(text, url):
+    """Indexes of the lines that are only this voice note's Chat link."""
+    pattern = re.compile(r"\[Voice message\]\(<?" + re.escape(url) + r">?\)|<?" + re.escape(url) + r">?")
+    return [index for index, line in enumerate(str(text or "").split("\n")) if pattern.fullmatch(line.strip())]
+
+
+def _link_voice(row, channel, wire, voice):
+    """Swap the Chat-only voice link for a signed link Slack members can play."""
+    from .member_delivery import text_hash
+
+    kwargs = dict(wire["kwargs"])
+    lines = str(kwargs.get("text") or "").split("\n")
+    own = set(_voice_lines(kwargs.get("text"), voice["url"]))
+    link = f"<{voice_link(row, channel, voice)}|{VOICE_LINK_LABEL}>"
+    if own:
+        lines = [link if index in own else line for index, line in enumerate(lines)]
+    else:
+        lines.append(link)
+    kwargs["text"] = "\n".join(lines).strip()
+    return {**wire, "kwargs": kwargs, "text_hash": text_hash(kwargs["text"])}
+
+
+def voice_link(row, channel, voice):
+    """A signed, unguessable backend URL for the voice note on one signed Chat message."""
+    from django.core import signing
+
+    token = signing.dumps(
+        {
+            "c": str(row.source_channel_id), "w": channel.slack_workspace_id,
+            "sc": channel.slack_channel_id, "e": row.source_message_id,
+            "a": (row.payload or {}).get("source_author_id"),
+            "s": voice["sha256"], "z": voice["size"],
+        },
+        salt=VOICE_TOKEN_SALT,
+        compress=True,
+    )
+    base = str(getattr(settings, "DEFAULT_BACKEND_URL", "") or "").rstrip("/")
+    return f"{base}/api/v1/integrations/bridge/slack-voice/{token}"
+
+
+def read_linked_voice(token):
+    """WAV bytes for a token minted by ``voice_link``; raises on any mismatch."""
+    from django.core import signing
+
+    data = signing.loads(token, salt=VOICE_TOKEN_SALT)
+    voice = {"sha256": data.get("s"), "size": data.get("z"), "url": ""}
+    if not _valid_voice(voice):
+        raise signing.BadSignature("unsupported voice reference")
+    audio = BuzzBridgeClient.read_voice(
+        channel_id=data["c"], slack_workspace_id=data["w"], slack_channel_id=data["sc"],
+        event_id=data["e"], author_id=data["a"], sha256=voice["sha256"], size=voice["size"],
+    )
+    if len(audio) != voice["size"] or hashlib.sha256(audio).hexdigest() != voice["sha256"]:
+        raise BuzzBridgeError("MLAI Chat voice note did not match its message")
+    return audio
 
 
 def _prepare_voice(row, channel, client, wire, voice):
@@ -172,10 +287,9 @@ def _prepare_voice(row, channel, client, wire, voice):
     file_id = _upload(row, client, "Voice message.wav", audio)
     guard_delivery(row)
     kwargs = dict(wire["kwargs"])
-    url = voice["url"]
-    own_lines = {url, f"[Voice message]({url})"}
+    own = set(_voice_lines(kwargs["text"], voice["url"]))
     kwargs["text"] = "\n".join(
-        line for line in kwargs["text"].split("\n") if line.strip() not in own_lines
+        line for index, line in enumerate(kwargs["text"].split("\n")) if index not in own
     ).strip()
     return {**wire, "kwargs": kwargs, "text_hash": text_hash(kwargs["text"]), "voice_file_id": file_id}
 
