@@ -180,10 +180,17 @@ def client_for(client_id):
 def client_is_claude(grant):
     """True when the connected AI app registered itself as Claude (Anthropic's directory rules apply)."""
     try:
-        name = str(client_for(grant.get("client_id") or "").get("client_name") or "")
+        return name_is_claude(client_for(grant.get("client_id") or "").get("client_name"))
     except OAuthError:
         return False
-    return any(word in name.lower() for word in ("claude", "anthropic"))
+
+
+def name_is_claude(name):
+    return any(word in str(name or "").lower() for word in ("claude", "anthropic"))
+
+
+# Permissions Claude is never offered: its tools are hidden there (registry.CLAUDE_HIDDEN).
+CLAUDE_WITHHELD_SCOPES = frozenset({"article:generate"})
 
 
 def create_intent(query):
@@ -214,6 +221,8 @@ def create_intent(query):
     # Hosts may add generic scopes such as offline_access. Ignore what this
     # resource does not offer; a request with nothing supported still fails.
     scopes = set(str(query.get("scope") or " ".join(sorted(default))).split()) & supported
+    if name_is_claude(client.get("client_name")):
+        scopes -= CLAUDE_WITHHELD_SCOPES
     if not scopes:
         raise OAuthError("invalid_scope")
     state = str(query.get("state") or "")

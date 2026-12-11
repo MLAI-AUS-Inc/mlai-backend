@@ -13,7 +13,7 @@ from rest_framework.throttling import AnonRateThrottle
 from rest_framework.views import APIView
 
 from . import oauth, tools, registry
-from .config import PROTOCOL_VERSIONS, SCOPES, ALL_SCOPES, availability, mcp_url, mlai_url, public_base
+from .config import PROTOCOL_VERSIONS, SCOPES, ALL_SCOPES, DOT_MESSAGES_SCOPE, DOT_SCOPES, availability, mcp_url, mlai_url, public_base
 
 MAX_BODY = 256 * 1024
 
@@ -38,9 +38,13 @@ def rpc_error(request_id, code, message, status=200):
     return response({"jsonrpc": "2.0", "id": request_id, "error": {"code": code, "message": message}}, status)
 
 
-# What a first connection should ask for. Without it hosts request every
-# advertised scope, and the founder faces nine choices to draft one update.
+# What a first connection should ask for. Hosts such as Claude request exactly
+# this list and never step up later, so the MLAI server names every permission
+# a founder can grant from an AI app. The consent screen still ticks only Pulse
+# by default. Dot permissions are left out: they need a Dot chosen in Apps &
+# agents and are linked from there. The legacy Valley server stays Pulse only.
 PULSE_SCOPE = " ".join(sorted(SCOPES))
+MLAI_SCOPE = " ".join(sorted(ALL_SCOPES - DOT_SCOPES - {DOT_MESSAGES_SCOPE}))
 
 
 def bearer_failure(exc, *, insufficient=False, resource=None):
@@ -49,7 +53,7 @@ def bearer_failure(exc, *, insufficient=False, resource=None):
     description = "Reconnect with the required permission for this capability." if insufficient else "Connect or reconnect this account to MLAI."
     value["WWW-Authenticate"] = f'Bearer resource_metadata="{metadata_url}", error="{"insufficient_scope" if insufficient else "invalid_token"}", error_description="{description}"'
     if not insufficient:
-        value["WWW-Authenticate"] += f', scope="{PULSE_SCOPE}"'
+        value["WWW-Authenticate"] += f', scope="{MLAI_SCOPE if resource == mlai_url() else PULSE_SCOPE}"'
     return value
 
 

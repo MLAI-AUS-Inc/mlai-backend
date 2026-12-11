@@ -971,6 +971,12 @@
       "expiry": "2027-03-31"
     },
     {
+      "name": "COMMUNITY_CHAT_BOOST_RECAPS_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
       "name": "COMMUNITY_CHAT_CRM_ENABLED",
       "default": "false",
       "owner": "platform",
