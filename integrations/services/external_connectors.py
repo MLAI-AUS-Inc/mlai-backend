@@ -477,6 +477,10 @@ def _slack_oauth_user_scope_list() -> list[str]:
             "reactions:write",
             "emoji:read",
             "files:read",
+            # Voice notes from MLAI Chat upload to Slack as the member, so
+            # Slack shows its own player. Optional: grants without it still
+            # work and post a signed "Play voice message" link instead.
+            "files:write",
         ]
     )
 
