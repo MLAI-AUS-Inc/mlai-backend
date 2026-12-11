@@ -192,7 +192,7 @@ jobs:
 
     - name: Check personal agent gateway without database access
       # SQL suites skip here; they require the separately reviewed disposable runner.
-      run: python scripts/test_without_database.py agent_runtime.tests.test_dot_matrix agent_runtime.tests.test_dot_presentation agent_runtime.tests.test_dot_option_picker agent_runtime.tests.test_dot_matrix_shared agent_runtime.tests.test_dot_link agent_runtime.tests.test_bridge_signin agent_runtime.tests.test_desktop_permit agent_runtime.tests.test_personal_context agent_runtime.tests.test_native_guest agent_runtime.tests.test_mention_directory agent_runtime.tests.test_community agent_runtime.tests.test_core agent_runtime.tests.test_interface agent_runtime.tests.test_event_webhooks agent_runtime.tests.test_dot_protocol agent_runtime.tests.test_native_pilot agent_runtime.tests.test_native_safety agent_runtime.tests.test_native_queue agent_runtime.tests.test_native_watch agent_runtime.tests.test_model_budget agent_runtime.tests.test_model_proxy agent_runtime.tests.test_model_transport agent_runtime.tests.test_native_database agent_runtime.tests.test_unified_bridge_database agent_runtime.tests.test_native_renewal agent_runtime.tests.test_dot_accounts agent_runtime.tests.test_native_messaging agent_runtime.tests.test_native_admin
+      run: python scripts/test_without_database.py agent_runtime.tests.test_dot_matrix agent_runtime.tests.test_dot_presentation agent_runtime.tests.test_dot_option_picker agent_runtime.tests.test_dot_matrix_shared agent_runtime.tests.test_dot_reply agent_runtime.tests.test_dot_link agent_runtime.tests.test_bridge_signin agent_runtime.tests.test_desktop_permit agent_runtime.tests.test_personal_context agent_runtime.tests.test_native_guest agent_runtime.tests.test_mention_directory agent_runtime.tests.test_community agent_runtime.tests.test_core agent_runtime.tests.test_interface agent_runtime.tests.test_event_webhooks agent_runtime.tests.test_dot_protocol agent_runtime.tests.test_native_pilot agent_runtime.tests.test_native_safety agent_runtime.tests.test_native_queue agent_runtime.tests.test_native_watch agent_runtime.tests.test_model_budget agent_runtime.tests.test_model_proxy agent_runtime.tests.test_model_transport agent_runtime.tests.test_native_database agent_runtime.tests.test_unified_bridge_database agent_runtime.tests.test_native_renewal agent_runtime.tests.test_dot_accounts agent_runtime.tests.test_native_messaging agent_runtime.tests.test_native_admin
 
     - name: Check inbox account bindings without database access
       run: python scripts/test_without_database.py community_chat.tests.test_inbox_accounts community_chat.tests.test_inbox_erasure integrations.tests_inbox_activity integrations.tests_inbox_targeted_selection integrations.tests_inbox_own_hints integrations.tests_inbox_coverage integrations.tests_read_coverage integrations.tests_inbox_exports integrations.tests_inbox_observations integrations.tests_inbox_mentions integrations.tests_inbox_relay_counts community_chat.tests.test_adapter
@@ -252,6 +252,7 @@ jobs:
           community_chat.tests.test_startup_mcp \
           community_chat.tests.test_startup_mcp_readability \
           community_chat.tests.test_pulse_own_ai \
+          community_chat.tests.test_pulse_chat_reply \
           community_chat.tests.test_startup_readability \
           community_chat.tests.test_mlai_mcp \
           community_chat.tests.test_mlai_mcp_native_agents \
@@ -464,13 +465,13 @@ jobs:
           tests.test_bootstrap_setup_merge_fact
 
     - name: Run draft ready and copy tests
-      run: python manage.py test content_factory.tests_founder_draft_export content_factory.tests_article_preview_recovery content_factory.tests_reviewed_article_pr content_factory.tests_founder_draft_tools content_factory.tests_founder_notification_outbox --noinput --verbosity 2
+      run: python manage.py test content_factory.tests_founder_draft_export content_factory.tests_article_preview_recovery content_factory.tests_reviewed_article_pr content_factory.tests_founder_draft_tools content_factory.tests_founder_notification_outbox content_factory.tests_article_voice_reshape --noinput --verbosity 2
 
     - name: Check chat background retries and preview failure caches without database access
       run: python scripts/test_without_database.py integrations.tests_community_bridge_backoff integrations.tests_slack_voice_bridge community_chat.tests.test_preview_failure_cache
 
     - name: Run copy-ready start tests
-      run: python manage.py test content_factory.tests_copy_ready_before_verification content_factory.tests_founder_staff_view content_factory.tests_no_website_articles content_factory.tests_setup_owner_click_hooks content_factory.tests_setup_owner_consent --noinput --verbosity 2
+      run: python manage.py test content_factory.tests_copy_ready_before_verification content_factory.tests_founder_staff_view content_factory.tests_no_website_articles content_factory.tests_setup_owner_click_hooks content_factory.tests_setup_owner_consent content_factory.tests_setup_publish_end_to_end --noinput --verbosity 2
 
     - name: Check current API contracts without database access
       run: |
@@ -697,6 +698,7 @@ jobs:
           community_chat.tests_desktop_installs \
           core.tests_auth_throttles_rolling \
           community_chat.tests.test_link_previews \
+          community_chat.tests.test_slack_file_stream_proof \
           community_chat.tests.test_x_post_previews \
           community_chat.tests.test_message_references \
           community_chat.tests.test_preview_image_negotiation \
@@ -892,6 +894,7 @@ jobs:
           vibe_raising.tests_company_registration \
           vibe_raising.tests_transaction_retry \
           community_chat.tests.test_startup_updates \
+          community_chat.tests.test_startup_update_people \
           community_chat.tests.test_startup_updates_database \
           community_chat.tests.test_startup_private_sharing_database \
           community_chat.tests.test_startup_portfolio_database \
@@ -1962,6 +1965,7 @@ jobs:
         ARTICLES_READINESS_RECHECK_RULES_ENABLED: ${{ vars.ARTICLES_READINESS_RECHECK_RULES_ENABLED || '' }}
         ARTICLES_READINESS_PIN_ENABLED: ${{ vars.ARTICLES_READINESS_PIN_ENABLED || '' }}
         ARTICLES_READINESS_NIGHTLY_COMPARE_ENABLED: ${{ vars.ARTICLES_READINESS_NIGHTLY_COMPARE_ENABLED || '' }}
+        ARTICLES_VOICE_RESHAPE_ENABLED: ${{ vars.ARTICLES_VOICE_RESHAPE_ENABLED || '' }}
         ARTICLES_READINESS_DOMAINS: ${{ vars.ARTICLES_READINESS_DOMAINS || '' }}
         ARTICLES_REPOSITORY_IDENTITY_REFRESH_ENABLED: ${{ vars.ARTICLES_REPOSITORY_IDENTITY_REFRESH_ENABLED || '' }}
         MY_STARTUP_GITHUB_CALLBACK_RETURN_FOR_ALL_ENABLED: ${{ vars.MY_STARTUP_GITHUB_CALLBACK_RETURN_FOR_ALL_ENABLED || '' }}

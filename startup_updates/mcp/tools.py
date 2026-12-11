@@ -175,6 +175,17 @@ def existing_drafts(company, month):
         for row in rows]
 
 
+# How a monthly update reads, for the brief and for a Dot drafting without tools.
+WRITING_RULES = (
+    "Write for both the founder's team and a community reader who has never heard of this startup. Use simple conversational language, not jargon or unexplained acronyms.",
+    "Start with startupOverview: one or two short sentences describing what the startup does, who it helps and the problem it solves, using only the supplied startup description, problemSolved and targetAudience. Leave it blank if this context is missing; do not guess.",
+    "Keep the monthly summary to one or two bullets and each other section to at most four bullets, with one or two short sentences per bullet. Combine related activity and do not repeat the same fact across sections or write a commit log.",
+    "Keep material uncertainty, risks and limitations beside the claims they qualify, in plain language. Put retrieval, source-coverage and writing-workflow notes only in coverageNotes, not in the reader-facing update.",
+    "Make each bullet self-contained: explain what happened and why it matters. Briefly explain unfamiliar names or necessary technical terms. Keep useful facts and distinctions between completed work, tests, plans and uncertainty; do not exaggerate progress.",
+    "For each ask, use the source's actual request and explain who could help and what they can do. Include timing or an introduction target only if supplied; do not invent needs, deadlines or contact details.",
+)
+
+
 def _brief(company, month, activity_window=None, *, existing=(), brand="Valley"):
     profile = StartupProfile.objects.filter(organization=company.organization).first()
     zone = getattr(profile, "reporting_timezone", "UTC") or "UTC"
@@ -189,12 +200,7 @@ def _brief(company, month, activity_window=None, *, existing=(), brand="Valley")
         "month": month.isoformat()[:7], "reportingPeriod": period, "activityWindow": window,
         "existingDrafts": list(existing),
         "sections": list(NARRATIVE_FIELDS), "instructions": [
-            "Write for both the founder's team and a community reader who has never heard of this startup. Use simple conversational language, not jargon or unexplained acronyms.",
-            "Start with startupOverview: one or two short sentences describing what the startup does, who it helps and the problem it solves, using only the supplied startup description, problemSolved and targetAudience. Leave it blank if this context is missing; do not guess.",
-            "Keep the monthly summary to one or two bullets and each other section to at most four bullets, with one or two short sentences per bullet. Combine related activity and do not repeat the same fact across sections or write a commit log.",
-            "Keep material uncertainty, risks and limitations beside the claims they qualify, in plain language. Put retrieval, source-coverage and writing-workflow notes only in coverageNotes, not in the reader-facing update.",
-            "Make each bullet self-contained: explain what happened and why it matters. Briefly explain unfamiliar names or necessary technical terms. Keep useful facts and distinctions between completed work, tests, plans and uncertainty; do not exaggerate progress.",
-            "For each ask, use the source's actual request and explain who could help and what they can do. Include timing or an introduction target only if supplied; do not invent needs, deadlines or contact details.",
+            *WRITING_RULES,
             "Search the user's already-connected sources within activityWindow: include startInclusive and exclude endExclusive. This is the narrative source window; reportingPeriod remains the calendar financial period.",
             "Distinguish completed work from plans; include source links and dated evidence when available.",
             f"Record the narrative source window in coverageNotes as startInclusive={window['startInclusive']}; endExclusive={window['endExclusive']}. These dates describe agent-supplied coverage, not verified financial evidence.",
@@ -213,6 +219,30 @@ def save_draft(principal, arguments):
     get_user_model().objects.select_for_update().get(pk=principal.user.pk)
     principal = valid_grant(principal.grant["id"], scope="startup:draft:write")
     company = company_for(principal.user, arguments["companyId"], principal.grant)
+    return save_agent_draft(company, principal.user, arguments, month=month, request_id=request_id,
+        client=principal.grant["clientName"])
+
+
+def find_request(company, month, request_id, update_id=None):
+    """The update a save with this requestId already went into, or None."""
+    drafts = MonthlyUpdateDraft.objects.select_related("current_revision").filter(organization=company.organization, month=month)
+    if update_id:
+        drafts = drafts.filter(pk=update_id)
+    return (drafts.filter(Q(structured_memo___agent_requests__has_key=request_id)
+        | Q(revisions__structured_memo___agent_requests__has_key=request_id)).distinct().order_by("-pk").first())
+
+
+def save_agent_draft(company, user, arguments, *, month, request_id, client, via=None, replay_any=False):
+    """Store validated agent text as a private needs_review revision.
+
+    The caller runs it in a transaction, has validated ``arguments``
+    (validate_save), holds the account row lock and has checked that ``user`` may write to ``company``: the MCP
+    tool through its OAuth grant, an owner-authenticated MLAI path through the
+    signed-in owner. ``client`` names the agent in the provenance and ``via``
+    says how its text arrived when that was not the agent's own tool call.
+    With ``replay_any`` an existing receipt for the requestId ends the save
+    whatever it holds, because the agent already saved that request itself.
+    """
     _brief(company, month)
     update_id = arguments.get("updateId")
     payload_hash = content_hash(arguments)
@@ -236,7 +266,7 @@ def save_draft(principal, arguments):
         historical = draft.revisions.filter(structured_memo___agent_requests__has_key=request_id).order_by("-number").first()
         receipt = ((historical.structured_memo.get("_agent_requests") or {}).get(request_id)) if historical else None
     if receipt:
-        if receipt["hash"] != payload_hash or receipt["user_id"] != principal.user.pk:
+        if receipt["user_id"] != user.pk or (receipt["hash"] != payload_hash and not replay_any):
             raise RevisionConflict("This requestId was already used for different content.")
         return {**status_payload(company, draft), "replayed": True}
     if draft.current_revision_id and arguments.get("expectedRevision") != draft.current_revision_id:
@@ -276,12 +306,14 @@ def save_draft(principal, arguments):
             value = arguments["narrative"][incoming].strip()
             memo[field] = value if field in {"summary", "startupOverview"} else [line.strip() for line in value.splitlines() if line.strip()]
     memo["_agent_sources"] = copy.deepcopy(arguments.get("sources", []))
-    memo["_agent_provenance"] = {"kind": "agent_supplied", "client": principal.grant["clientName"],
+    memo["_agent_provenance"] = {"kind": "agent_supplied", "client": client,
         "submitted_at": timezone.now().isoformat(), "coverage_notes": arguments.get("coverageNotes", "")}
+    if via:
+        memo["_agent_provenance"]["via"] = via
     receipts = memo.setdefault("_agent_requests", {})
     if len(receipts) >= 100:
         raise ValidationError("This draft has reached its import limit. Create another draft.")
-    receipts[request_id] = {"hash": payload_hash, "user_id": principal.user.pk}
+    receipts[request_id] = {"hash": payload_hash, "user_id": user.pk}
     snapshot = draft.current_revision.snapshot if draft.current_revision_id else capture_snapshot(company.organization, month)
     save_revision(draft, memo, snapshot=snapshot, audience="private", expected_revision=arguments.get("expectedRevision"),
         validation=validation)

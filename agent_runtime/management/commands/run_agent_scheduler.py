@@ -61,6 +61,8 @@ def tick(*, schedule=False, fanout=False, deliver=False, webhooks=False, native=
                     limit=limit, app_id=provider))
         stage("native_invocations", lambda: poll_native_mentions(limit=limit))
         stage("native_matrix", lambda: dispatch_matrix(limit=limit))
+        from content_factory.article_voice_reshape_worker import dispatch as dispatch_voice_reshapes
+        stage("article_voice_reshapes", lambda: dispatch_voice_reshapes())
         stage("native_replies", lambda: dispatch_native_replies(limit=limit))
         stage("native_expired", lambda: expire_native_invocations(limit=limit))
         from agent_runtime.native_guest import answer_guest_mentions

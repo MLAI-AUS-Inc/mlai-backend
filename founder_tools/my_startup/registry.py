@@ -7,6 +7,7 @@ The API aliases keep serializers, permissions, throttles and domain services.
 MARKETING_VIEWS = frozenset(
     (
         "WebsiteMetricsView",
+        "ArticleVoiceAgentView",
         "CompanyBillingView",
         "WebsiteConnectionView",
         "WebsiteConnectionActionView",

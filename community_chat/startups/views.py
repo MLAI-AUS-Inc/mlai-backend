@@ -23,6 +23,7 @@ from startup_updates.models import MonthlyUpdateDraft
 from startup_updates.monthly_groups import requested_month
 from vibe_raising import views as founder
 from workflow_runs.models import ContentFactoryRun
+from .people import attach_people
 from .presentation import update_payload
 from .publication import approved_updates, community_feed_order
 from .lifecycle import delete_update, pulse_source_visible, source_capabilities, validate_generation_sources
@@ -171,6 +172,8 @@ class UpdateView(ChatStartupAccess, APIView):
         if published and approved_updates("public").filter(pk=draft.pk).exists():
             value["publicUrl"] = request.build_absolute_uri(reverse("chat_startups_public_update", kwargs={"update_id": draft.pk}))
         preview = update_payload(draft, published=published, community=True)
+        # The founder's preview shows the same "Written by" and team readers will see.
+        attach_people([draft], [preview], published=published)
         from startup_updates import update_quality
         # How this update would rank for Featured startups, shown only to its founders.
         value["quality"] = update_quality.score_draft(draft, preview, published=published)
@@ -250,7 +253,7 @@ class CommunityView(ChatStartupAccess, APIView):
         # Approval must still refer to the same hash and audience as the publication.
         rows, shared_with_you = readable_updates(getattr(request, "user", None))
         page = list(community_feed_order(rows)[offset:offset + 51])
-        return Response({"updates": [shared_row(row, shared_with_you) for row in page[:50]],
+        return Response({"updates": shared_rows(page[:50], shared_with_you),
             "nextOffset": offset + 50 if len(page) > 50 else None})
 
 
@@ -273,12 +276,15 @@ class FeaturedView(ChatStartupAccess, APIView):
             month__gte=update_quality.featured_since(timezone.localdate())))[:FEATURED_CANDIDATES]
         rows = list(rows)
         marks = stored_quality.stored_marks([row.published_revision_id for row in rows])
-        scored = []
+        scored, sources = [], {}
         for row in rows:
             value = update_payload(row, published=True, community=True)
             report = update_quality.score_draft(row, value, marks=marks.get(row.published_revision_id))
             scored.append((row.organization_id, row.month, report, value))
+            sources[id(value)] = row
         picked = update_quality.pick_featured(scored)
+        attach_people([sources[id(value)] for _organization_id, value in picked],
+            [value for _organization_id, value in picked])
         counts = dict(shared.filter(organization_id__in=[organization_id for organization_id, _value in picked])
             .values_list("organization_id").annotate(total=Count("pk"))) if picked else {}
         return Response({"startups": [startup_card(organization_id, value, counts.get(organization_id, 1))
@@ -304,7 +310,7 @@ class StartupUpdatesView(ChatStartupAccess, APIView):
         page = list(community_feed_order(rows.filter(organization_id=organization_id))[:STARTUP_PAGE_UPDATES])
         if not page:
             raise NotFound("Startup not found.")
-        updates = [shared_row(row, shared_with_you) for row in page]
+        updates = shared_rows(page, shared_with_you)
         return Response({"startup": startup_card(organization_id, updates[0], len(updates)), "updates": updates})
 
 
@@ -317,7 +323,7 @@ class CommunityUpdateView(ChatStartupAccess, APIView):
         row = rows.filter(pk=update_id).first()
         if row is None:
             raise NotFound("Update not found.")
-        return Response({"update": shared_row(row, shared_with_you)})
+        return Response({"update": shared_rows([row], shared_with_you)[0]})
 
 
 def readable_updates(user):
@@ -332,6 +338,12 @@ def readable_updates(user):
     if not organizations:
         return shared, set()
     return shared | approved_private(organization_ids=organizations), organizations
+
+
+def shared_rows(rows, shared_with_you):
+    """Community payloads for signed-in readers, with who wrote each and the team."""
+    rows = list(rows)
+    return attach_people(rows, [shared_row(row, shared_with_you) for row in rows])
 
 
 def shared_row(row, shared_with_you):

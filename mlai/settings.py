@@ -2718,6 +2718,12 @@ OFFER_PAGE_CHECK_MODEL = os.getenv("OFFER_PAGE_CHECK_MODEL", "gpt-5.6-luna")
 PULSE_QUALITY_MODEL_ENABLED = _env_is_true("PULSE_QUALITY_MODEL_ENABLED", False)
 PULSE_QUALITY_MODEL = os.getenv("PULSE_QUALITY_MODEL", "gpt-6.2-sol")
 
+# "Use <agent>" on Pulse: MLAI sends the draft request to the founder's own Dot
+# itself and saves the Dot's marked chat reply as a private needs_review draft
+# when the Dot cannot use MLAI's tools (startup_updates/mcp/chat_reply.py). Off,
+# the agent-draft-reply/ endpoints answer 404 and clients send the request as before.
+PULSE_AGENT_CHAT_REPLY_SAVE_ENABLED = _env_is_true("PULSE_AGENT_CHAT_REPLY_SAVE_ENABLED", False)
+
 # Enable after Chat startup routes and Roo link-origin configuration are deployed.
 ROO_FOUNDER_LINK_CHAT_ENABLED = _env_is_true("ROO_FOUNDER_LINK_CHAT_ENABLED", False)
 
@@ -3080,6 +3086,15 @@ ARTICLES_READINESS_RECHECK_RULES_ENABLED = _env_is_true("ARTICLES_READINESS_RECH
 ARTICLES_READINESS_PIN_ENABLED = _env_is_true("ARTICLES_READINESS_PIN_ENABLED", False)
 ARTICLES_READINESS_NIGHTLY_COMPARE_ENABLED = _env_is_true("ARTICLES_READINESS_NIGHTLY_COMPARE_ENABLED", True)
 ARTICLES_READINESS_DOMAINS = os.getenv("ARTICLES_READINESS_DOMAINS", "talathrive.com,la-vie.com.au,mlai.au")
+
+# Articles: let a founder's own agent (a ChatGPT Dot) reshape the tone of an
+# article while Content Factory writes it (content_factory/article_voice_reshape.py).
+# Off by default; when on, only organizations listed by id take part ("*" = all).
+ARTICLES_VOICE_RESHAPE_ENABLED = _env_is_true("ARTICLES_VOICE_RESHAPE_ENABLED", False)
+ARTICLES_VOICE_RESHAPE_ORGANIZATION_IDS = _env_list("ARTICLES_VOICE_RESHAPE_ORGANIZATION_IDS", [])
+# Content Factory's own key for the voice-reshape service endpoints. Narrower
+# than the shared service key, because these endpoints send text as a person.
+CONTENT_FACTORY_VOICE_RESHAPE_KEY = os.getenv("CONTENT_FACTORY_VOICE_RESHAPE_KEY", "")
 
 # P2 founder journey ("self-healing"). Every switch defaults off, so a deploy
 # alone changes nothing. New behaviour applies only to the P2 cohort
