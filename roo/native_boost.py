@@ -1,9 +1,9 @@
-"""Charge native MLAI Chat root posts in the boost channel exactly like Slack.
+"""Admit paid boosts and reviewed recaps from the native MLAI Chat relay.
 
 The Chat relay asks ``NativeBoostPostAdmissionService.admit`` before it stores
 a native top-level post in the boost channel, and calls ``refund`` when the
 store then fails. The charge is one ``Ledger`` row keyed by the Nostr event id,
-so a retried publish is charged once. No model or migration is involved.
+so a retried publish is charged once. Recaps reuse the Volunteer review and source receipt tables.
 
 Prices come from ``BoostPostAdmissionService.price_for``: 8 Roo, or 4 with a
 ready monthly update. There is no admin or owner exemption, the same as Slack.
@@ -90,6 +90,19 @@ class NativeBoostDecision:
     ledger_entry_id: int | None = None
     idempotent_replay: bool = False
     dry_run: bool = False
+
+
+def native_boost_route(event_id):
+    """Return the durable route of an admitted native root."""
+    from .native_boost_recaps import live_native_recap
+
+    if not isinstance(event_id, str) or not HEX64.fullmatch(event_id):
+        return None
+    if live_native_charge(event_id):
+        return "paid"
+    if live_native_recap(event_id):
+        return "recap"
+    return None
 
 
 def live_native_charge(event_id: str):
@@ -191,7 +204,10 @@ def native_origin_for_slack_root(
         source="TOOLS",
         service_refunds__isnull=True,
     ).exists()
-    return None, charged
+    if charged:
+        return None, True
+    from .native_boost_recaps import live_native_recap
+    return None, any(live_native_recap(event_id) for event_id in pending)
 
 
 def _refund_lock_candidates(key, public_key):
@@ -233,7 +249,10 @@ class NativeBoostPostAdmissionService:
 
     @classmethod
     @transaction.atomic
-    def admit(cls, *, event_id: str, public_key: str, channel_id: str, dry_run: bool = False) -> NativeBoostDecision:
+    def admit(
+        cls, *, event_id: str, public_key: str, channel_id: str,
+        dry_run: bool = False, recap_text: str | None = None,
+    ) -> NativeBoostDecision:
         """Charge one native root post once, or say why it may not be stored.
 
         ``dry_run`` returns the same decision and writes nothing. A replay of
@@ -272,6 +291,14 @@ class NativeBoostPostAdmissionService:
         if cache.get(_void_cache_key(event_id)):
             return NativeBoostDecision(status="voided", base_cost_points=base,
                                        discount_cost_points=discount, dry_run=dry_run)
+
+        if recap_text is not None:
+            from .native_boost_recaps import recap_decision
+
+            decision = recap_decision(
+                user=user, event_id=event_id, channel_id=channel_id, text=recap_text, dry_run=dry_run,
+            )
+            return NativeBoostDecision(status=decision, dry_run=dry_run)
 
         price, discount_applied = BoostPostAdmissionService.price_for(user)
         if dry_run:
@@ -341,6 +368,11 @@ class NativeBoostPostAdmissionService:
             list(User.objects.select_for_update().filter(pk__in=owner_ids).order_by("pk").values_list("pk"))
         original = Ledger.objects.filter(idempotency_key=key).first()
         if original is None:
+            from .native_boost_recaps import void_recap
+
+            recap = void_recap(event_id, owner_ids)
+            if recap is not None:
+                return recap
             cache.add(_void_cache_key(event_id), 1, VOID_TOMBSTONE_SECONDS)
             return "no_charge"
         if original.user_id not in owner_ids:

@@ -176,6 +176,8 @@ def contribution_dto(record, viewer):
             recognition=record, ledger__isnull=False
         ).select_related("ledger")
     )
+    from roo.native_boost_recaps import ACTION as BOOST_RECAP_ACTION
+
     return dict(
         id=str(record.pk),
         record_type="contribution",
@@ -207,7 +209,8 @@ def contribution_dto(record, viewer):
         updated_at=record.updated_at.isoformat(),
         version=record.version,
         review_history=history,
-        can_resubmit=record.user_id == viewer.pk and record.status == "needs_update",
+        can_resubmit=(record.user_id == viewer.pk and record.status == "needs_update"
+                      and record.action_key != BOOST_RECAP_ACTION),
         can_withdraw=record.user_id == viewer.pk
         and record.status in ("pending", "needs_update"),
         can_review=capabilities(viewer)["can_review"]
