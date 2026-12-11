@@ -67,9 +67,15 @@ def _entries():
                           ("webhook_url", hooks), ("installation_id", installations)):
             if key in config:
                 item = config[key]
-                if not isinstance(item, str) or not item or item in seen:
+                if not isinstance(item, str) or not item:
+                    if path:
+                        continue  # _ready_config excludes incomplete hosted entries below.
+                    return ()
+                if item in seen:
                     return ()
                 seen.add(item)
+    if path:
+        return [config for config in entries if _ready_config(config)]
     return entries
 
 
@@ -161,9 +167,10 @@ def _for_installation(row):
 def _context(row, *, check_membership=False):
     config = _for_installation(row)
     grant, context = dot_link.require_membership(row) if check_membership else dot_link.current(row)
-    # Rotate the binding whenever a credential, provider destination, bot or signed grant changes.
-    return grant, canonical_hash([context, config["bot_id"], config["webhook_url"],
-                                  config["webhook_secret"], config["reply_token"]])
+    # The credentials used for delivery must come from the same registry read as this digest.
+    digest = canonical_hash([context, config["bot_id"], config["webhook_url"],
+                             config["webhook_secret"], config["reply_token"]])
+    return grant, digest, config
 
 
 def _record(row):
@@ -188,7 +195,7 @@ def _state(row, context):
 def payload_fields(installation):
     """Return the existing native client contract without exposing routine credentials."""
     try:
-        _, context = _context(installation)
+        _, context, _ = _context(installation)
     except (PermissionDenied, ValidationError, AgentPermissionDenied):
         return {}
     state = _state(installation, context)
@@ -200,7 +207,7 @@ def payload_fields(installation):
 
 
 def status(row, device_key):
-    _, context = _context(row)
+    _, context, _ = _context(row)
     return _state(row, context)
 
 
@@ -211,7 +218,7 @@ def _locked(row):
 @transaction.atomic
 def start(row, device_key):
     row = _locked(row)
-    grant, context = _context(row)
+    grant, context, _ = _context(row)
     if bridge_signin.has_link_history(row):
         raise PermissionDenied("Use a separate installation for this Grok routine.")
     record = _record(row)
@@ -242,14 +249,14 @@ def submit(row, data, device_key):
     if (not isinstance(data, dict) or set(data) != {"step_id"} or not isinstance(data["step_id"], str)
             or not re.fullmatch("[0-9a-f]{64}", data["step_id"])):
         raise ValidationError("Use the pending Grok connection step.")
-    grant, context = _context(row)
+    grant, context, _ = _context(row)
     record = _attempt(row, context, device_key, data["step_id"])
     if record.get("channel"):
         return _state(row, context)
     channel = native_messaging.owner_dm_channel(row, grant)
     with transaction.atomic():
         row = _locked(row)
-        grant, context = _context(row)
+        grant, context, _ = _context(row)
         record = _attempt(row, context, device_key, data["step_id"])
         if not record.get("channel"):
             _save(row, {**record, "channel": channel})
@@ -289,13 +296,12 @@ class Binding:
 
 
 def _binding(installation, channel, *, verify_relay):
-    grant, context = _context(installation, check_membership=verify_relay)
+    grant, context, config = _context(installation, check_membership=verify_relay)
     record = _record(installation)
     if not channel or record.get("channel") != str(channel) or record.get("context") != context:
         raise NotFound("This private conversation is unavailable.")
     if verify_relay and native_messaging.owner_dm_channel(installation, grant) != record["channel"]:
         raise PermissionDenied("The private conversation has changed.")
-    config = _for_installation(installation)
     revision = canonical_hash([context, str(channel), record["nonce"]])
     return Binding(installation, grant, str(channel), revision, config["bot_id"], config["webhook_url"],
                    config["webhook_secret"], config["reply_token"])

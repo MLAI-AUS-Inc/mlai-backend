@@ -426,12 +426,32 @@ class PersonalBridgeDatabaseTests(TestCase):
             self.assertIsNone(link.callback_binding(link.connector_scope(configs[0]["reply_token"].encode())))
         invalid_hook = {**configs[0], "webhook_host": "other.example.test",
                         "webhook_url": "https://other.example.test/automations/webhook/example"}
-        filename.write_text(json.dumps([invalid_hook, configs[1]]))
-        self.assertTrue(callback(0, turns[0]).data["result"]["isError"])
+        missing_url = {key: value for key, value in configs[0].items() if key != "webhook_url"}
+        for invalid in (invalid_hook, {**configs[0], "webhook_secret": ""}, missing_url):
+            filename.write_text(json.dumps([invalid, configs[1]]))
+            self.assertFalse(link.available_for_owner(self.owner.pk, COMMUNITY))
+            self.assertEqual(callback(0, turns[0]).status_code, 401)
+            self.assertTrue(link.available_for_owner(second.pk, COMMUNITY))
+            self.assertFalse(callback(1, turns[1]).data["result"]["isError"])
         filename.write_text(json.dumps(configs))
         stale_scope = link.connector_scope(configs[0]["reply_token"].encode())
         rotated = [{**configs[0], "reply_token": uuid4().hex}, configs[1]]
-        filename.write_text(json.dumps(rotated))
+        installation = AgentInstallation.objects.get(owner=self.owner, app_id="grok-bot")
+        channel = link.status(installation, self.device.public_key)["native_dm_channel_id"]
+        original = link.binding(installation, channel)
+
+        def rotate_during_membership_check(*args):
+            filename.write_text(json.dumps(rotated))
+            return channel
+
+        with patch.object(link.native_messaging, "owner_dm_channel", side_effect=rotate_during_membership_check):
+            snapshot = link.binding(installation, channel)
+        self.assertEqual(snapshot, original)
+        with patch.object(webhook_transport, "post_webhook") as post:
+            owner, path, _ = rooms[0]
+            owner("post", path, {"text": "after rotation", "transaction_id": uuid4().hex,
+                                 "binding_revision": original.revision}, status=404)
+            post.assert_not_called()
         self.assertIsNone(link.callback_binding(stale_scope))
         self.assertEqual(callback(0, turns[0]).status_code, 401)
         self.assertFalse(callback(1, turns[1]).data["result"]["isError"])
