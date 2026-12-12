@@ -36,7 +36,15 @@ RECEIPT_KEY = doctor.REPAIRS_KEY
 MAX_PER_PREPARATION = doctor.MAX_REPAIRS
 SWEEP_INTERVAL_SECONDS = 600
 THROTTLE_KEY = "setup_doctor_repairs:last_sweep"
-MAX_PER_SWEEP = 3
+# One restart at a time. On 11 Dec 2026 the first passes re-opened five
+# preparations in ten minutes; their setup runs crowded Content Factory's
+# small server and every one failed on capacity (sandbox expired, sandbox
+# unavailable, verification queue busy). The next is re-opened only when the
+# last one has stopped or finished, and never sooner than ``REPAIR_SPACING``.
+MAX_PER_SWEEP = 1
+REPAIR_SPACING_SECONDS = 30 * 60
+IN_FLIGHT_FOR = 2 * 60 * 60
+LAST_APPLIED_KEY = "setup_doctor_repairs:last_applied"
 REOPEN_REPAIRS = frozenset({"next_approach", "restart_setup"})
 HISTORY_LIMIT = 10
 
@@ -144,6 +152,25 @@ def apply(connection, verdict, facts, *, now=None) -> dict:
     return {"outcome": "applied", "operationId": str(reopened.pk)}
 
 
+def _restart_in_flight(now) -> bool:
+    """Whether a preparation this doctor re-opened in the last two hours is still working."""
+    from datetime import timedelta
+    from django.db.models import F
+    from django.utils.dateparse import parse_datetime
+    from .website_models import WebsiteConnectionOperation
+
+    working = (WebsiteConnectionOperation.objects
+               .filter(action="prepare", generation=F("connection__generation"), state__in=("pending", "running"),
+                       receipt__has_key=RECEIPT_KEY, updated_at__gte=now - timedelta(seconds=IN_FLIGHT_FOR))
+               .values_list("receipt", flat=True)[:50])
+    for receipt in working:
+        for row in mapping(receipt).get(RECEIPT_KEY) or []:
+            stamp = parse_datetime(str(row.get("at") or "")) if isinstance(row, dict) and row.get("outcome") == "applied" else None
+            if stamp is not None and (now - stamp).total_seconds() < IN_FLIGHT_FOR:
+                return True
+    return False
+
+
 def run_setup_doctor_repair_sweep(now=None) -> dict:
     """One bounded pass: repair up to ``MAX_PER_SWEEP`` stale stops that are ours. Never raises."""
     from .website_models import WebsiteConnection
@@ -156,6 +183,8 @@ def run_setup_doctor_repair_sweep(now=None) -> dict:
     now = now or timezone.now()
     counts = {"applied": 0, "refused": 0, "skipped": 0}
     try:
+        if cache.get(LAST_APPLIED_KEY) or _restart_in_flight(now):
+            return {"status": "paced", **counts}
         report = doctor.report(limit=200, now=now)
         for row in report["startups"]:
             if counts["applied"] >= MAX_PER_SWEEP:
@@ -175,6 +204,8 @@ def run_setup_doctor_repair_sweep(now=None) -> dict:
                 logger.exception("setup_doctor_repair_failed connection=%s", connection.pk)
                 outcome = "refused"
             counts[outcome] += 1
+            if outcome == "applied":
+                cache.set(LAST_APPLIED_KEY, "1", REPAIR_SPACING_SECONDS)
     except Exception:
         logger.exception("setup_doctor_repair_sweep_failed")
         return {"status": "failed", **counts}

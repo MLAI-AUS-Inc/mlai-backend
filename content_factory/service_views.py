@@ -6910,6 +6910,15 @@ class ContentFactoryCallbackView(APIView):
                         f"{detail_suffix}"
                         f"🔄 *Resuming your article request automatically!* You'll get a notification shortly."
                     )
+                elif _website_setup_unfinished(normalized_domain):
+                    # A setup run can find the folder and still stop before the
+                    # website is Ready (mlai.au, 11 Dec 2026: two failed runs
+                    # each announced "You're all set!").
+                    _send(
+                        f"📁 Found the existing articles directory for *{domain}*.\n\n"
+                        f"{detail_suffix}"
+                        f"Setup is still finishing. I'll tell you when it's ready for your first article."
+                    )
                 else:
                     _send(
                         f"📁 Articles directory already exists for *{domain}*.\n\n"
@@ -10169,3 +10178,17 @@ class ContentFactoryRunControlView(APIView):
             },
             status=status.HTTP_200_OK,
         )
+
+
+def _website_setup_unfinished(normalized_domain) -> bool:
+    """True when this domain's website has a readiness record that is not Ready. No record means the old flow: False."""
+    try:
+        from django.db.models import F
+        from .website_models import WebsiteReadiness
+        state = (WebsiteReadiness.objects
+                 .filter(connection__organization__content_config__website_connection_id=F("connection_id"),
+                         connection__organization__domain=normalized_domain)
+                 .values_list("state", flat=True).first()) if normalized_domain else None
+    except Exception:
+        return False
+    return state is not None and state != "ready"

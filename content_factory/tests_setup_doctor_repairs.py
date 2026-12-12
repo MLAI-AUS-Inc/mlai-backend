@@ -132,3 +132,73 @@ class FounderViewTests(Fixture):
         self.assertNotIn("doctor_repair", prepare_receipt(self.stopped(action="authorize_github")))
         WebsiteConnectionOperation.objects.all().delete()
         self.assertNotIn("doctor_repair", prepare_receipt(self.stopped(receipt={setup_cap.HELD_KEY: {"at": "x"}})))
+
+
+class RepairPacingTests(Fixture):
+    """Production, 11 Dec 2026: five restarts in ten minutes crowded Content Factory and all failed on capacity."""
+
+    @override_settings(**ON)
+    def test_no_second_restart_while_the_last_one_is_still_working_or_too_recent(self):
+        self.stopped()
+        self.assertEqual(repairs.run_setup_doctor_repair_sweep()["applied"], 1)
+        cache.delete(repairs.THROTTLE_KEY)
+        with patch.object(doctor, "report", side_effect=AssertionError("paced: no second pass")):
+            self.assertEqual(repairs.run_setup_doctor_repair_sweep()["status"], "paced")
+            # The spacing has passed, but the re-opened preparation is still working.
+            cache.delete(repairs.THROTTLE_KEY)
+            cache.delete(repairs.LAST_APPLIED_KEY)
+            self.assertEqual(repairs.run_setup_doctor_repair_sweep()["status"], "paced")
+
+    @override_settings(**ON)
+    def test_the_next_restart_goes_ahead_once_the_last_one_has_stopped(self):
+        self.stopped()
+        self.assertEqual(repairs.run_setup_doctor_repair_sweep()["applied"], 1)
+        reopened = self.newest()
+        WebsiteConnectionOperation.objects.filter(pk=reopened.pk).update(state="needs_attention")
+        cache.delete(repairs.THROTTLE_KEY)
+        cache.delete(repairs.LAST_APPLIED_KEY)
+        self.assertEqual(repairs.run_setup_doctor_repair_sweep()["status"], "ran")
+
+    @override_settings(**ON)
+    def test_a_restarted_preparation_is_not_reported_as_stuck_since_it_was_created(self):
+        from django.utils import timezone
+        from . import founder_stuck_alerts as stuck
+
+        op = self.stopped()
+        WebsiteConnectionOperation.objects.filter(pk=op.pk).update(created_at=timezone.now() - timedelta(days=43), attempts=42)
+        self.assertEqual(repairs.run_setup_doctor_repair_sweep()["applied"], 1)
+        reopened = self.newest()
+        WebsiteConnectionOperation.objects.filter(pk=reopened.pk).update(created_at=timezone.now() - timedelta(days=43), attempts=42)
+        now = timezone.now()
+        kinds = [c.kind for c in stuck.stuck_conditions_by_organization([self.org.pk], now=now).get(self.org.pk, [])]
+        self.assertNotIn("operation_retrying", kinds)
+        # Still working two days on: now it is stuck, measured from the restart.
+        later = now + stuck.OPERATION_PENDING_AFTER + timedelta(hours=1)
+        found = [c for c in stuck.stuck_conditions_by_organization([self.org.pk], now=later).get(self.org.pk, [])
+                 if c.kind == "operation_retrying"]
+        self.assertEqual(len(found), 1)
+        self.assertLess(later - found[0].stuck_since, timedelta(days=3))
+
+
+class QuietAfterAFailedRunTests(Fixture):
+    def test_late_updates_for_an_ended_run_are_not_an_incident(self):
+        from types import SimpleNamespace
+        from .reconciliation import _late_updates_after_the_run_ended as late
+
+        refused = [{"code": "website_operation_terminal"}] * 4
+        self.assertTrue(late(SimpleNamespace(status="failed"), refused))
+        self.assertFalse(late(SimpleNamespace(status="running"), refused))
+        self.assertFalse(late(SimpleNamespace(status="failed"), [*refused, {"code": "website_generation_changed"}]))
+        self.assertFalse(late(SimpleNamespace(status="failed"), []))
+
+    def test_all_set_is_only_said_when_the_website_is_ready(self):
+        from .service_views import _website_setup_unfinished as unfinished
+        from .website_models import WebsiteReadiness
+
+        domain = self.org.domain
+        self.assertFalse(unfinished(""))
+        WebsiteReadiness.objects.update_or_create(connection=self.connection, defaults={
+            "generation": self.connection.generation, "state": "not_set_up"})
+        self.assertTrue(unfinished(domain))
+        WebsiteReadiness.objects.filter(connection=self.connection).update(state="ready")
+        self.assertFalse(unfinished(domain))
