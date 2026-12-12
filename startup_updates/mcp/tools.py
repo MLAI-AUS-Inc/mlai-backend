@@ -32,7 +32,7 @@ def object_schema(properties, required):
     return {"type": "object", "properties": properties, "required": required, "additionalProperties": False}
 
 
-COMPANY = {"type": "string", "format": "uuid", "description": "Startup company UUID from list_startups."}
+COMPANY = {"type": "string", "format": "uuid", "description": "The UUID of a startup this connection is authorised for."}
 MONTH = {"type": "string", "pattern": r"^\d{4}-\d{2}$", "description": "Calendar reporting month YYYY-MM."}
 ACTIVITY_WINDOW = {**object_schema({
     "startInclusive": {"type": "string", "format": "date-time"},
@@ -44,17 +44,17 @@ TOOLS = [
         "inputSchema": object_schema({}, []), "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}},
     {"name": "get_monthly_update_brief", "title": "Get monthly update brief", "description": "Get startup context, reporting dates and the drafts already saved for this month (existingDrafts). Returns the date window the narrative should cover and writing guidance for a cited private draft. Financial charts are attached by Valley from the founder's connected Xero and Stripe.",
         "inputSchema": object_schema({"companyId": COMPANY, "month": MONTH, "activityWindow": ACTIVITY_WINDOW}, ["companyId", "month"]), "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}},
-    {"name": "save_narrative_draft", "title": "Save a private narrative draft", "description": "Save a private monthly update for founder review. Only narrative and source references are accepted. Financial metrics and publishing cannot be changed. New update: omit updateId and expectedRevision. Revise an existing draft: pass its updateId and, as expectedRevision, the revisionId last returned for it (by this tool, get_draft_status or the brief's existingDrafts), with a new requestId. Retry an uncertain save using the same requestId and identical content.",
+    {"name": "save_narrative_draft", "title": "Save a private narrative draft", "description": "Save a private monthly update for founder review. Only narrative and source references are accepted; financial metrics and publishing cannot be changed. A new update has no updateId or expectedRevision. Revising an existing draft takes its updateId, its latest revisionId as expectedRevision and a new requestId. Repeating a save with the same requestId and identical content does not create a duplicate.",
         "inputSchema": object_schema({"companyId": COMPANY, "month": MONTH,
             "requestId": {"type": "string", "format": "uuid", "description": "A UUID you generate for each distinct save. Reuse it only to retry the identical save; it stops a retry creating a duplicate."},
-            "updateId": {"type": "integer", "minimum": 1, "description": "The existing update to revise, from the brief's existingDrafts or an earlier result. Omit to create a new update for the month."},
+            "updateId": {"type": "integer", "minimum": 1, "description": "The existing update to revise. Omit to create a new update for the month."},
             "expectedRevision": {"type": ["integer", "null"], "description": "With updateId: the revisionId you last saw for that update. The save is refused if the founder changed it since, so their edits are never overwritten. Omit or null for a new update, or for an update that has no revisionId yet."},
             "narrative": object_schema({field: {"type": "string", "maxLength": 2000 if field == "startupOverview" else 20000} for field in NARRATIVE_FIELDS}, ["summary"]),
             "sources": {"type": "array", "maxItems": 100, "items": object_schema({field: {"type": "string"} for field in SOURCE_FIELDS}, ["provider", "title"])},
             "coverageNotes": {"type": "string", "maxLength": 10000}}, ["companyId", "month", "requestId", "narrative"]),
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}},
-    {"name": "get_draft_status", "title": "Check draft status", "description": "Check the saved revision and open its private review link. The returned revisionId is the expectedRevision for the next revise.",
-        "inputSchema": object_schema({"companyId": COMPANY, "updateId": {"type": "integer", "minimum": 1, "description": "The updateId returned by save_narrative_draft or listed in the brief's existingDrafts."}}, ["companyId", "updateId"]),
+    {"name": "get_draft_status", "title": "Check draft status", "description": "Read a saved draft's current revision and its private review link.",
+        "inputSchema": object_schema({"companyId": COMPANY, "updateId": {"type": "integer", "minimum": 1, "description": "The saved update to check."}}, ["companyId", "updateId"]),
         "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}},
 ]
 
