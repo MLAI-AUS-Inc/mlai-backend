@@ -95,15 +95,19 @@ def deliver_ready():
         client = SlackService.get_client()
         channel, actor = alert_destination(client)
         marker = "Incident " + hashlib.sha256(work.key.encode()).hexdigest()[:16]
-        provider_ts = None
-        if work.attempts > 1:
+        resolution = work.data.get("resolution")
+        text = f"Boost moderation · {_reference(work.data)} · {work.data['reason'].replace('_', ' ')}"
+        if resolution:
+            text += f"\nResolved · {resolution}"
+        text += f"\n{marker}"
+        provider_ts = work.data.get("notification_id")
+        if not provider_ts and work.attempts > 1:
             provider_ts = _find_sent(client, channel, actor, marker, str(work.created_at.timestamp()))
-        if not provider_ts:
+        if provider_ts and resolution:
+            client.chat_update(channel=channel, ts=provider_ts, text=text)
+        elif not provider_ts:
             provider_ts = client.chat_postMessage(
-                channel=channel,
-                text=(f"Boost moderation · {_reference(work.data)} · {work.data['reason'].replace('_', ' ')}"
-                      f"\n{marker}"),
-                unfurl_links=False, unfurl_media=False,
+                channel=channel, text=text, unfurl_links=False, unfurl_media=False,
             ).get("ts")
         if not provider_ts:
             raise ValueError("Slack did not confirm alert delivery")
@@ -111,4 +115,10 @@ def deliver_ready():
         logger.warning("Boost alert delivery pending id=%s error=%s", work.pk, type(error).__name__)
         guard.update(due_at=timezone.now() + timedelta(seconds=min(900, 30 * work.attempts)))
         return
-    guard.update(state="delivered", data={**work.data, "notification_id": provider_ts})
+    with transaction.atomic():
+        current = guard.select_for_update().first()
+        if current is not None:
+            current.data = {**current.data, "notification_id": provider_ts}
+            current.state = "pending" if current.data.get("resolution") != resolution else "delivered"
+            current.due_at = timezone.now()
+            current.save(update_fields=["state", "data", "due_at", "updated_at"])

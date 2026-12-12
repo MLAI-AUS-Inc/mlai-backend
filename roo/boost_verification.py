@@ -42,14 +42,27 @@ def record_attempt(event_id, public_key):
     )
 
 
-def record_alert(source, reference, reason):
+def record_alert(source, reference, reason, *, resolution=None):
     BoostModerationWork.objects.get_or_create(
         key=f"alert:{ROOM}:{source}:{reference}:{reason}",
         defaults={
             "kind": "alert", "state": "pending",
-            "data": {"source": source, "reference": reference, "reason": reason},
+            "data": {"source": source, "reference": reference, "reason": reason, "resolution": resolution},
         },
     )
+
+
+def resolve_alert(source, reference, reason, resolution):
+    work = BoostModerationWork.objects.select_for_update().filter(
+        key=f"alert:{ROOM}:{source}:{reference}:{reason}", kind="alert",
+    ).first()
+    if work is None or work.data.get("resolution") == resolution:
+        return
+    work.data = {**work.data, "resolution": resolution}
+    if work.state == "delivered":
+        work.state = "pending"
+        work.due_at = timezone.now()
+    work.save(update_fields=["state", "data", "due_at", "updated_at"])
 
 
 def _native_decision(event_id, public_key, mapping, *, recap):
@@ -89,7 +102,7 @@ def _native_decision(event_id, public_key, mapping, *, recap):
         if not charge or slack.ledger_entry_id != charge.pk:
             return "duplicate_debit", None
     if review:
-        return "recap", review.pk
+        return "recap", str(review.pk)
     if charge:
         return "paid", charge.pk
     if slack and slack.ledger_entry_id:
@@ -145,8 +158,11 @@ def verify_publication(*, event_id, public_key, channel, sequence, epoch, recap,
     work.state = state
     work.data = {**work.data, "epoch": epoch, "sequence": sequence, "decision_id": decision_id}
     work.save(update_fields=["state", "data", "updated_at"])
-    if state not in {"paid", "recap"}:
-        record_alert("chat", event_id, "missing_admission" if state == "recovered_paid" else state)
+    resolve_alert("chat", event_id, "publication_unconfirmed", "publication confirmed")
+    if state == "recovered_paid":
+        record_alert("chat", event_id, "missing_admission", resolution="paid")
+    elif state not in {"paid", "recap"}:
+        record_alert("chat", event_id, state)
     return state
 
 
@@ -206,6 +222,7 @@ def pending_slack_removals():
             # New creates for this source are fenced by mirror_create_decision.
             work.state = "removed"
             work.data = {**work.data, "slack_absent": True}
+            resolve_alert("chat", event_id, "removal_pending", "Chat removed and Slack copy absent")
         else:
             record_alert("chat", event_id, "slack_removal_unverified")
         work.due_at = timezone.now() + timedelta(seconds=30)
@@ -226,4 +243,6 @@ def confirm_slack_removal(event_id, timestamp):
     work.state = "removed"
     work.data = {**work.data, "slack_removed_ts": timestamp}
     work.save(update_fields=["state", "data", "updated_at"])
+    resolve_alert("chat", event_id, "removal_pending", "removed from Chat and Slack")
+    resolve_alert("chat", event_id, "slack_removal_unverified", "Slack removal verified")
     return True
