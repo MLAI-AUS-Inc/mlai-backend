@@ -85,10 +85,9 @@ def approve_locked_request(request, user, *, admin_slack_id=None, admin=None, re
         return ledger
     native = request.native_channel_id is not None
     bridge = None
-    level_ups = getattr(settings, "ROO_POINTS_LEVEL_UP_ENABLED", False)
-    if not native and (recover_slack or level_ups):
+    if not native:
         bridge = bridge_channel(request.slack_channel_id)
-    capture = native or (level_ups and bridge is not None)
+    capture = native or bridge is not None
     state = state_for(user) if capture else None
     before = public_position(contribution_total(user, state)) if capture else None
     ledger, _ = PointsService.award(
@@ -113,8 +112,6 @@ def approve_locked_request(request, user, *, admin_slack_id=None, admin=None, re
                 f"{label} received {request.points} points.\nReason: {request.reason}",
                 sorted(set(keys + approver_keys)))
 
-    if not getattr(settings, "ROO_POINTS_LEVEL_UP_ENABLED", False):
-        return ledger
     state.refresh_from_db()
     after = public_position(contribution_total(user, state))
     if not keys or before is None or after is None or after["level"] <= before["level"]:

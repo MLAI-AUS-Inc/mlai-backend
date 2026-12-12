@@ -160,8 +160,6 @@ def advance(identifier, *, now=None):
         op.save(update_fields=["next_attempt_at", "attempts", "updated_at"])
     receipt, state, delay = op.receipt, "pending", timedelta(minutes=2)
     try:
-        if not pr.enabled():
-            raise pr.Unavailable("delivery_disabled", 503)
         if receipt.get("status") == "pending":
             if now - op.created_at > timedelta(hours=6):
                 raise pr.Unavailable("confirmation_delayed")
