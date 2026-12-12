@@ -195,8 +195,11 @@ def name_is_openai(name):
 
 
 def name_is_directory_app(name):
-    """AI apps whose public app directories list MLAI, so their listing rules apply."""
-    return name_is_claude(name) or name_is_openai(name)
+    """AI apps whose directory listings leave out article generation (ChatGPT, Codex).
+
+    Claude is offered generation: articles it starts use stock photos only, never AI images.
+    """
+    return name_is_openai(name)
 
 
 def client_is_directory_app(grant):
@@ -206,7 +209,7 @@ def client_is_directory_app(grant):
         return False
 
 
-# Permissions Claude and ChatGPT are never offered: their tools are hidden there (registry.DIRECTORY_HIDDEN).
+# Permissions ChatGPT and Codex are never offered: their tools are hidden there (registry.DIRECTORY_HIDDEN).
 DIRECTORY_WITHHELD_SCOPES = frozenset({"article:generate"})
 
 

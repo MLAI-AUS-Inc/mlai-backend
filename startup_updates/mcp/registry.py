@@ -31,9 +31,9 @@ def effective_scope(module, name, principal):
     return scopes_for(module)[name]
 
 
-# Anthropic's directory does not accept connectors that generate images with AI, and a generated
-# article comes with AI hero images, so Claude is not offered article generation. ChatGPT and
-# Codex match it, so both app directory listings describe the same tools.
+# ChatGPT and Codex listings leave out article generation (articles come with AI hero images).
+# Claude is offered it: articles Claude starts use stock photos only (content-factory
+# image_source="stock"), which meets Anthropic's no AI image generation rule.
 DIRECTORY_HIDDEN = frozenset({"generate_article"})
 
 

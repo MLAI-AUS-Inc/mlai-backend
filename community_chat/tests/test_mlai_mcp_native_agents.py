@@ -308,8 +308,13 @@ class NativeCatalogueBoundaryTests(SimpleTestCase):
         with patch.object(oauth, "client_for", side_effect=oauth.OAuthError("invalid_client")):
             self.assertTrue(native_agents._dot_capable(value))
         full = oauth.Principal(Obj(pk=7), grant(resource=config.mlai_url(), scopes=sorted(config.ALL_SCOPES - DOT_SCOPES)))
-        # Both app directories list MLAI without article generation (AI hero images).
-        for name in ("Claude", "ChatGPT", "OpenAI Codex"):
+        with patch.object(oauth, "client_for", return_value={"client_name": "Claude"}):
+            # Claude-started articles use stock photos only, so generation is offered there.
+            names = {item["name"] for item in registry.catalogue(full)}
+            self.assertIn("generate_article", names)
+            self.assertIn("revise_article_draft", names)
+        # The OpenAI app directory listing leaves article generation out (AI hero images).
+        for name in ("ChatGPT", "OpenAI Codex"):
             with self.subTest(directory_app=name), patch.object(oauth, "client_for", return_value={"client_name": name}):
                 names = {item["name"] for item in registry.catalogue(full)}
                 self.assertNotIn("generate_article", names)

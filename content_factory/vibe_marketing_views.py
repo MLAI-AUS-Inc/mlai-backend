@@ -19411,6 +19411,9 @@ def start_article_generation(*, user, context, data, request_hash=None, website_
         payload.update(website_contract)
     if request_hash:
         payload["mcp_request_hash"] = request_hash
+    if _request_value(command.data, "image_source", default=None) == "stock":
+        # Started from an AI app that forbids AI images (Claude): stock photos only.
+        payload["image_source"] = "stock"
     billing_kwargs = {"context": context, "payload": payload}
     # Preserve the ordinary charging seam for all non-goal callers. The private
     # goal selector is only meaningful to the internal controller and must not
