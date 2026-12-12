@@ -813,14 +813,25 @@ class BriefAndSchemaTests(SimpleTestCase):
         for field in ("requestId", "updateId", "expectedRevision"):
             self.assertGreater(len(properties[field]["description"]), 40, field)
         self.assertIn("revisionId", properties["expectedRevision"]["description"])
-        self.assertIn("omit updateId and expectedRevision", save["description"])
-        self.assertIn("Revise an existing draft", save["description"])
+        self.assertIn("A new update has no updateId or expectedRevision", save["description"])
+        self.assertIn("Revising an existing draft takes its updateId", save["description"])
         self.assertEqual(save["inputSchema"]["required"], ["companyId", "month", "requestId", "narrative"])
         self.assertIn("existingDrafts", next(item for item in tools.TOOLS if item["name"] == "get_monthly_update_brief")["description"])
         # Financial metric fields remain refused.
         with self.assertRaises(ValidationError):
             tools.validate_save({"companyId": COMPANY_ID, "month": "2026-10", "requestId": str(uuid4()),
                 "narrative": {"summary": "Up"}, "metrics": {"revenue": 1}})
+
+    def test_tool_descriptions_never_direct_the_model_or_name_other_tools(self):
+        from startup_updates.mcp import articles
+        catalogue = list(tools.TOOLS) + [item for item in articles.TOOLS if item["name"] not in ("generate_article", "research_article_topics")]
+        names = {item["name"] for item in catalogue}
+        for item in catalogue:
+            with self.subTest(tool=item["name"]):
+                text = item["description"] + " ".join(str(field.get("description", "")) for field in item["inputSchema"]["properties"].values())
+                self.assertFalse({name for name in names - {item["name"]} if name in text})
+                for phrase in ("Retain ", "wait between", "not instructions", "Search the user", "generate images"):
+                    self.assertNotIn(phrase, text)
 
     def test_brief_text_names_the_installed_service_and_explains_existing_drafts(self):
         company = Obj(pk=UUID(COMPANY_ID), name="Example", organization=Obj(pk=8, domain="example.test"), membership_policy=0)
