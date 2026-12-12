@@ -41,6 +41,10 @@ class ArticleOperationError(APIException):
         super().__init__(payload)
 
 
+CLOSED_RUN_STATUSES = frozenset({"cancelled", "failed", "denied"})
+CLOSED_RUN_DRAFT_DETAIL = "This article run stopped before its draft was saved. Start a new article to get a draft."
+
+
 def result_payload(result):
     """Unwrap domain responses without dropping price or setup refusal details."""
     if isinstance(result, Response):
@@ -168,7 +172,13 @@ def draft(user, company, run_id):
     context = context_for(user, company)
     run = owned_run(context, run_id, articles_only=True)
     latest = views._latest_review_ready_component_revision(run, context)
-    snapshot = result_payload(remote_review(run))
+    try:
+        snapshot = result_payload(remote_review(run))
+    except ArticleOperationError as exc:
+        # A stopped run never finishes its draft, so "still being prepared" would mislead.
+        if exc.status_code == 409 and run.status in CLOSED_RUN_STATUSES:
+            raise ArticleOperationError({"detail": CLOSED_RUN_DRAFT_DETAIL, "runStatus": run.status}, 409) from exc
+        raise
     return {"companyId": str(company.pk), "runId": run.run_id,
             "revision": snapshot.get("revision"), "previewPending": snapshot.get("previewPending"),
             "fields": snapshot.get("fields", []),
