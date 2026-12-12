@@ -13,7 +13,7 @@ from .website_contract import WebsiteAuthorityError
 from .website_models import WebsiteConnection
 
 
-@override_settings(ARTICLES_SETUP_LADDER_ENABLED=True, ROO_API_KEY="fixture-service")
+@override_settings(ROO_API_KEY="fixture-service")
 class StaticReviewTests(TestCase):
     def setUp(self):
         self.org = Organization.objects.create(name="Fixture", domain="fixture.example.test")

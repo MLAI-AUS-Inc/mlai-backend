@@ -5,9 +5,8 @@ This integration adds personal-agent permissions to `/mcp/mlai`. It preserves
 `/mcp/oauth/register`. No second plugin, provider bearer token or static OAuth
 client ID is required. A plugin/app identifier is not an OAuth client ID.
 
-The existing OpenAI draft has an immutable `/mcp/valley` transport URL. The
-explicit `VALLEY_MCP_UNIFIED_ALIAS_ENABLED` switch permits that transport to
-serve freshly consented `/mcp/mlai` tokens without changing their logical OAuth
+The existing OpenAI draft has an immutable `/mcp/valley` transport URL. That
+transport also serves freshly consented `/mcp/mlai` tokens without changing their logical OAuth
 audience. The package explicitly supplies the MLAI OAuth resource and issuer
 URLs. Dispatch chooses its context only from the validated token's exact
 Valley/MLAI audience. Older Valley tokens keep their four tools and cannot use
@@ -182,7 +181,6 @@ remains `24h`. Changing these defaults is a separate owner deployment action.
 | `AGENT_RUNTIME_NATIVE_BACKLOG_REPLAY` | `false` | true / false |
 | `AGENT_RUNTIME_MCP_EVENTS_LEASE_POLICY` | `24h` | 24h / grant |
 | `AGENT_RUNTIME_NATIVE_DURABLE_WATCH` | `false` | true / false |
-| `AGENT_RUNTIME_NATIVE_GUEST_REPLY_ENABLED` | `false` | true / false (requires personal conversation access) |
 | `AGENT_RUNTIME_NATIVE_DENIAL_GRACE_SECONDS` | `600` | 60–86400 |
 | `AGENT_RUNTIME_NATIVE_UNIFIED_GRACE_SECONDS` | `86400` | 600–604800 |
 | `AGENT_RUNTIME_NATIVE_RENEWAL_ENABLED` | `false` | true / false |
@@ -488,8 +486,8 @@ this agent.” MLAI generates the notice locally and never reads the mention tex
 or contacts the provider. The worker checks all current verified device
 bindings for the owner before treating the author as a guest.
 
-- Switch: `AGENT_RUNTIME_NATIVE_GUEST_REPLY_ENABLED` (default `false`). It
-  requires `AGENT_RUNTIME_PERSONAL_CONTEXT_ENABLED` here and the relay's
+- Guest replies are on whenever `AGENT_RUNTIME_PERSONAL_CONTEXT_ENABLED` is on
+  here. They also need the relay's
   personal-conversation capability (`MLAI_CHAT_AGENT_PERSONAL_CONTEXT_ENABLED`),
   and a relay with the `guest_mentions` / `guest_reply` operations.
 - Each tick scans the last 30 minutes of mentions. The relay returns

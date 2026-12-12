@@ -46,17 +46,16 @@ class ArticlePreviewLeaseView(APIView):
 
     def post(self, request, run_id):
         from . import article_preview_recovery as recovery
-        if recovery.enabled():
-            context,error = views._resolve_context_or_response(request,require_domain=False)
-            if error is not None:
-                return error
-            run=views.get_object_or_404(views.ContentFactoryRun,run_id=run_id)
-            if not views._run_belongs_to_context(run,context):
-                return Response({"detail":"Run not found."},status=404)
-            op=recovery.readable(run)
-            if op:
-                grant={"recovery_operation":str(op.pk),"review_revision":op.payload["wire"]["revision"]}
-                return self._issue(request,run,context,grant=grant)
+        context,error = views._resolve_context_or_response(request,require_domain=False)
+        if error is not None:
+            return error
+        run=views.get_object_or_404(views.ContentFactoryRun,run_id=run_id)
+        if not views._run_belongs_to_context(run,context):
+            return Response({"detail":"Run not found."},status=404)
+        op=recovery.readable(run)
+        if op:
+            grant={"recovery_operation":str(op.pk),"review_revision":op.payload["wire"]["revision"]}
+            return self._issue(request,run,context,grant=grant)
         return self._standard(request,run_id)
 
     @views.guarded_owner_operation("preview", run_operation=True)
@@ -125,7 +124,7 @@ class ArticlePreviewLeaseProxyView(views.VibeMarketingRunLivePreviewProxyView):
             if not recovery.readable(run,operation_id=grant["recovery_operation"],revision=grant.get("review_revision")):
                 return None,None,Response({"detail":"Preview access expired."},status=409)
             return context,run,None
-        if recovery.enabled() and run.status in {"denied","cancelled"}:
+        if run.status in {"denied","cancelled"}:
             return None,None,Response({"detail":"Preview access expired."},status=409)
         if grant.get("portable") is True:
             if not original_portable_run(run) or grant.get("intent_digest") != evidence_digest({key: (run.run_request or {}).get(key) for key in ("delivery_mode", "delivery_mode_confirmed", "source_run_id")}):

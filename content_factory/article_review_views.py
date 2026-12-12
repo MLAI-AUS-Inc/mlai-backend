@@ -103,9 +103,8 @@ def remote_review(run, *, payload=None, child_operation=False, include_content_f
             # settled through the existing definite-rejection path.
             return Response({"detail": "The current article permission or execution changed."}, status=409)
     if payload is not None and payload.get("action") in {"editText","editTextBatch","applyUpdate","applyReview","chooseImage","undo","discardImage"}:
-        from .article_preview_recovery import enabled as recovery_enabled, observed_edit
-        if recovery_enabled():
-            observed_edit(run,payload.get("expectedRevision"))
+        from .article_preview_recovery import observed_edit
+        observed_edit(run,payload.get("expectedRevision"))
     try:
         response = views.http_client.request(
             "GET" if payload is None else "POST", url,
