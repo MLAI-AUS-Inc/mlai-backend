@@ -41,15 +41,10 @@ class Refused(ValueError):
         super().__init__(reason)
 
 
-def enabled():
-    return getattr(settings, "ARTICLES_SAVED_PREVIEW_RECOVERY_ENABLED", False) is True
-
-
 def enabled_for(run):
     domains = getattr(settings, "ARTICLES_SAVED_PREVIEW_RECOVERY_DOMAINS", "mlai.au")
     return (
-        enabled()
-        and isinstance(domains, str)
+        isinstance(domains, str)
         and run.domain.casefold().rstrip(".")
         in {domain.strip().casefold().rstrip(".") for domain in domains.split(",") if domain.strip()}
     )
@@ -157,7 +152,7 @@ def _principal(run, user):
 
 def retained_private_draft(run, user):
     """Private download uses current founder ownership and no website credential."""
-    if not enabled() or run.status not in {"denied", "failed", "blocked"}:
+    if run.status not in {"denied", "failed", "blocked"}:
         return False
     try:
         _safe_parent(run)
@@ -481,7 +476,7 @@ def settle(op, reason):
 
 @contextmanager
 def authority(run_id, wire):
-    if not enabled() or not isinstance(wire, dict):
+    if not isinstance(wire, dict):
         raise Refused()
     try:
         op = WebsiteConnectionOperation.objects.select_related("connection").get(
@@ -514,8 +509,7 @@ def authority(run_id, wire):
         locked = current(run, lock=True)
         deadline = instant(wire.get("expires_at"))
         if (
-            not enabled()
-            or not locked
+            not locked
             or locked.pk != op.pk
             or locked.state != "pending"
             or not deadline
@@ -671,7 +665,7 @@ def observed_edit(run, expected=None):
 
 def readable(run, *, operation_id=None, revision=None):
     """Use only the latest, current, independently read ready artifact."""
-    if not enabled() or not getattr(run, "organization_id", None):
+    if not getattr(run, "organization_id", None):
         return None
     op = current(run)
     if not op or op.receipt.get("status") != "ready":
@@ -715,7 +709,7 @@ def applies(run, snapshot):
         and raw.get("state") in ("ready", "building", "unavailable", "settled", "validation_pending")
     ):
         return True
-    return enabled() and current(run) is not None
+    return current(run) is not None
 
 
 def remember_review(run, snapshot, started):
@@ -793,9 +787,9 @@ def run_view(run, *, viewer=None):
     if not getattr(run, "organization_id", None):
         return None
     raw = mapping(mapping(run.result).get("previewRecovery"))
-    if (not terminal(run) and not raw and not enabled()) or not getattr(run, "github_repo", ""):
+    if not getattr(run, "github_repo", ""):
         return None
-    op = current(run) if enabled() else None
+    op = current(run)
     if op:
         proof = mapping(op.receipt.get("proof"))
         snapshot = {"revision": op.payload["wire"]["revision"], **proof}
@@ -809,7 +803,7 @@ def run_view(run, *, viewer=None):
                 if action not in {"edit_draft", "confirm_destination", "rebuild_preview"}
             ]
         return view
-    if enabled() and getattr(run, "pk", None):
+    if getattr(run, "pk", None):
         record = WebsiteConnectionOperation.objects.filter(
             idempotency_key=f"preview-review-observation:{run.pk}",
             connection__organization_id=run.organization_id,

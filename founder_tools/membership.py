@@ -82,8 +82,6 @@ def admit(company, user, *, source, actor=None, now=None, member_id=None):
 
 def activate_new_company(company, creator):
     """Make an unambiguous new saved workspace and its creator shareable atomically."""
-    if not getattr(settings, "MY_STARTUP_SHARED_ACCESS_ENABLED", False):
-        return
     from .startup_team import _locked
 
     with _locked(company.organization):

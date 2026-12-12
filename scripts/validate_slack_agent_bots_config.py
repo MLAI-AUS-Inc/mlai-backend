@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate SLACK_AGENT_BOTS / SLACK_AGENT_BOTS_ENABLED without Django or host settings.
+"""Validate SLACK_AGENT_BOTS without Django or host settings.
 
 Usage: printf '%s' "$value" | python3 scripts/validate_slack_agent_bots_config.py --stdin KEY
 """
@@ -18,10 +18,6 @@ ALLOWED = {"workspace_id", "bot_user_id", "owner_user_id", "name", "bot_id", "ap
 
 
 def validate(key, value):
-    if key == "SLACK_AGENT_BOTS_ENABLED":
-        if value not in {"true", "false"}:
-            raise SystemExit("SLACK_AGENT_BOTS_ENABLED must be true or false")
-        return
     if key != "SLACK_AGENT_BOTS":
         raise SystemExit("Unsupported key")
     if not value.strip():

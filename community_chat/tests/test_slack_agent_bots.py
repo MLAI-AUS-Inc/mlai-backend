@@ -24,7 +24,6 @@ MAEK = {
     "name": "Maek",
 }
 ON = dict(
-    SLACK_AGENT_BOTS_ENABLED=True,
     SLACK_AGENT_BOTS=[MAEK],
     COMMUNITY_CHAT_RELAY_URL="wss://chat.mlai.au",
     COMMUNITY_CHAT_ROO_SLACK_WORKSPACE_ID="TMLAI",
@@ -53,10 +52,6 @@ def normalize(event, workspace="TMLAI", allow_channels=False):
 
 @override_settings(**ON)
 class SlackAgentBotConfigurationTests(SimpleTestCase):
-    def test_disabled_flag_hides_every_configured_bot(self):
-        with override_settings(SLACK_AGENT_BOTS_ENABLED=False):
-            self.assertEqual(bots.configured_bots(), ())
-            self.assertIsNone(normalize(message()))
 
     def test_json_string_configuration_is_accepted(self):
         with override_settings(SLACK_AGENT_BOTS=json.dumps([MAEK])):
@@ -182,6 +177,6 @@ class SlackAgentBotChannelTargetTests(SimpleTestCase):
     def test_bot_that_is_not_a_member_is_not_offered(self):
         conversation = conversation_fixture()
         self.assertEqual([t["slack_user_id"] for t in roo_channel_targets(conversation)], ["UROO"])
-        with override_settings(SLACK_AGENT_BOTS_ENABLED=False):
+        with override_settings(SLACK_AGENT_BOTS=[]):
             conversation.participant_slack_ids = ["UONE", "UMAEK"]
             self.assertEqual(roo_channel_targets(conversation), [])

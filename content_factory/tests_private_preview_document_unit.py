@@ -88,7 +88,8 @@ class PrivatePreviewDocumentTests(SimpleTestCase):
         with patch('content_factory.website_views._context', return_value=(context, object(), None)), \
                 patch('workflow_runs.models.ContentFactoryRun.objects.filter') as runs, \
                 patch('content_factory.article_preview_lease.views._resolve_context_or_response', return_value=(context, None)), \
-                patch('content_factory.article_preview_lease.views.get_object_or_404', return_value=run):
+                patch('content_factory.article_preview_lease.views.get_object_or_404', return_value=run), \
+                patch('content_factory.article_preview_recovery.readable', return_value=None):
             runs.return_value.first.return_value = run
             response = ArticlePreviewLeaseView().post(request, run.run_id)
         self.assertEqual(response.status_code, 200)

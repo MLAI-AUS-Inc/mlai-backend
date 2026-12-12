@@ -33,16 +33,6 @@ class Decision:
     business: ArcadeBusiness | None = None
 
 
-def protection_enabled():
-    """Return whether sponsor-code verification is being enforced."""
-    return settings.MLAI_ARCADE_SPONSOR_VERIFICATION_ENABLED
-
-
-def tracking_enabled():
-    """Keep history while disabled once tracking is turned on for launch."""
-    return protection_enabled() or settings.MLAI_ARCADE_WELCOME_TRACKING_ENABLED or settings.MLAI_ARCADE_WELCOME_SHADOW
-
-
 def address_digest(user, domain=""):
     """Bind approval to the reviewed address without duplicating it in policy rows."""
     return salted_hmac("mlai-arcade-address", f"{user.email.casefold()}\0{domain}", algorithm="sha256").hexdigest()
@@ -233,7 +223,7 @@ def record_play(decision, *, welcome):
 
 def preview(row):
     """Return only safe member-facing policy and eligibility fields."""
-    if not tracking_enabled() or row.status != "ready":
+    if row.status != "ready":
         return None
     decision = decide(row.actor, row)
     can_request = decision.scope is not None and can_verify(row.actor)
@@ -242,7 +232,7 @@ def preview(row):
     state = "welcome" if decision.welcome else "standard" if decision.eligible else "verification_needed"
     return {
         "version": POLICY, "state": state, "earlyPlay": decision.played < MAX_PLAYS,
-        "previewOnly": not protection_enabled(),
+        "previewOnly": False,
         "canRequest": can_request,
         "welcomeOdds": {"codex": 20, "ticket": 12}, "standardOdds": {"codex": 1, "ticket": 8},
     }

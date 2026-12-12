@@ -21,7 +21,6 @@ from .website_contract import WebsiteAuthorityError
 
 
 @override_settings(
-    ARTICLES_SAVED_PREVIEW_RECOVERY_ENABLED=True,
     ARTICLES_SAVED_PREVIEW_RECOVERY_DOMAINS="fixture-preview.example.com",
     ROO_API_KEY="fixture-service",
     CONTENT_FACTORY_URL="http://factory.test",
@@ -475,15 +474,6 @@ class SavedPreviewRecoveryTests(TestCase):
                 self.assertEqual(response.status_code, 409)
                 self.assertNotIn("github_token", response.json())
                 revoke.assert_called_once()
-
-    def test_feature_off_preserves_private_review_and_refuses_new_work(self):
-        with self.settings(ARTICLES_SAVED_PREVIEW_RECOVERY_ENABLED=False):
-            view = self.get()["previewRecovery"]
-            self.assertIsNone(view["pollAfterMs"])
-            command = {"action": "recoverPreview", "expectedRevision": self.review["revision"]}
-            response = self.client.post(self.url + "&preview_recovery=1", command, format="json")
-            self.assertEqual(response.status_code, 409)
-            self.assertFalse(self.site.operations.filter(action=recovery.ACTION).exists())
 
     def test_retained_draft_download_remains_private_when_the_selected_website_is_gone(self):
         from io import BytesIO
