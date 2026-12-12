@@ -642,9 +642,9 @@ class RealReasonTests(SimpleTestCase):
         self.assertIn('error="insufficient_scope"', result["_meta"]["mcp/www_authenticate"][0])
         self.assertIn('scope="startup:draft:write"', result["_meta"]["mcp/www_authenticate"][0])
 
-    def test_only_claude_is_never_offered_article_generation(self):
+    def test_directory_apps_are_never_offered_article_generation(self):
         everything = "article:generate article:read startup:brief:read startup:draft:write"
-        for name, offered in (("Claude", False), ("ChatGPT", True)):
+        for name, offered in (("Claude", False), ("ChatGPT", False), ("Codex", False), ("Cursor", True)):
             with self.subTest(client=name):
                 registered = views.RegisterView.as_view(throttle_classes=())(self.factory.post("/mcp/oauth/register", {
                     "client_name": name, "redirect_uris": ["https://claude.ai/api/mcp/auth_callback"],
