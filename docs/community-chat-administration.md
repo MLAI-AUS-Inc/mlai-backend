@@ -115,8 +115,7 @@ trailing slash; a POST without it is not redirected.
 - `POST boost-posts/native-admissions/`: body `{"event_id", "public_key",
   "channel_id", "relay_url", "dry_run"}`. `channel_id` must equal
   `COMMUNITY_CHAT_BOOST_CHANNEL_ID`. Answers: 201 `approved` (200 on a replay
-  of the same event, which is charged once), 200 `disabled` while
-  `COMMUNITY_CHAT_NATIVE_BOOST_ADMISSIONS_ENABLED` is off (the default), 402
+  of the same event, which is charged once), 402
   `insufficient_points` with the Slack message text, 404 `member_unlinked`, 409
   `refunded`, `voided` or `idempotency_conflict`, 400 `invalid_post`.
   `dry_run: true` writes nothing. Every answer echoes `event_id` and
