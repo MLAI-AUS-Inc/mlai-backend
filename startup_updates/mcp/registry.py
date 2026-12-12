@@ -37,8 +37,10 @@ CLAUDE_HIDDEN = frozenset({"generate_article"})
 
 
 def hidden_names(principal):
+    from . import catch_up
     from .oauth import client_is_claude
-    return CLAUDE_HIDDEN if client_is_claude(principal.grant) else frozenset()
+    hidden = CLAUDE_HIDDEN if client_is_claude(principal.grant) else frozenset()
+    return hidden if catch_up.enabled() else hidden | catch_up.NAMES
 
 
 def catalogue(principal):
@@ -74,7 +76,9 @@ def call(principal, name, arguments):
     if not isinstance(name, str):
         raise ValidationError("Use a supported tool name.")
     if name in hidden_names(principal):
-        raise ValidationError("Article generation is not available from this AI app. Start it in MLAI Chat.")
+        if name in CLAUDE_HIDDEN:
+            raise ValidationError("Article generation is not available from this AI app. Start it in MLAI Chat.")
+        raise ValidationError("This MLAI tool is not switched on yet.")
     if principal.grant["resource"] == mlai_url():
         from . import native_agents
         if name in native_agents.TOOL_SCOPES:

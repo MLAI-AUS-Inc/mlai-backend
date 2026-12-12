@@ -262,6 +262,7 @@ jobs:
           content_factory.tests_research_dispatch_unit \
           content_factory.tests_research_authority_contract \
           community_chat.tests.test_mlai_mcp_community \
+          community_chat.tests.test_mlai_mcp_catch_up \
           community_chat.tests.test_startup_publication \
           community_chat.tests.test_startup_private_sharing_unit \
           startup_updates.tests_month_scope \
@@ -2070,6 +2071,7 @@ jobs:
         MLAI_MCP_ENABLED: ${{ vars.MLAI_MCP_ENABLED || 'false' }}
         VALLEY_MCP_UNIFIED_ALIAS_ENABLED: ${{ vars.VALLEY_MCP_UNIFIED_ALIAS_ENABLED || 'false' }}
         MLAI_MCP_COMMUNITY_ENABLED: ${{ vars.MLAI_MCP_COMMUNITY_ENABLED || 'false' }}
+        MLAI_MCP_CATCH_UP_ENABLED: ${{ vars.MLAI_MCP_CATCH_UP_ENABLED || 'false' }}
         MLAI_MCP_COMMUNITY_RELAY_URL: ${{ vars.MLAI_MCP_COMMUNITY_RELAY_URL || '' }}
         MLAI_MCP_COMMUNITY_SECRET: ${{ secrets.MLAI_MCP_COMMUNITY_SECRET || '' }}
         MLAI_MCP_CLIENT_INSTALL_URLS: ${{ vars.MLAI_MCP_CLIENT_INSTALL_URLS || '' }}

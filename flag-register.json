@@ -1707,6 +1707,12 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "MLAI_MCP_CATCH_UP_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
       "name": "MLAI_MCP_COMMUNITY_ENABLED",
       "default": "false",
       "owner": "platform",
