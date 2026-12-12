@@ -40,6 +40,26 @@ class ArticleMCPServiceTests(SimpleTestCase):
         dispatch_patch.start()
         self.addCleanup(dispatch_patch.stop)
 
+    def test_stopped_run_draft_says_it_stopped_not_still_preparing(self):
+        """A cancelled run's 409 names the stop; a live run's 409 passes through unchanged."""
+        pending = Response({"detail": "The article is still being prepared."}, status=409)
+        for status, closed in (("cancelled", True), ("failed", True), ("running", False)):
+            with self.subTest(status=status):
+                run = SimpleNamespace(**{**vars(self.run), "status": status})
+                with patch.object(operations, "owned_run", return_value=run), \
+                        patch.object(operations.views, "_latest_review_ready_component_revision", return_value=None), \
+                        patch("content_factory.article_review_views.remote_review", return_value=pending), \
+                        self.assertRaises(operations.ArticleOperationError) as caught:
+                    operations.draft(self.user, self.company, "article-1")
+                detail = caught.exception.detail
+                self.assertEqual(caught.exception.status_code, 409)
+                if closed:
+                    self.assertEqual(detail["code"], "article_run_closed")
+                    self.assertEqual(detail["runStatus"], status)
+                    self.assertNotIn("still being prepared", str(detail["detail"]))
+                else:
+                    self.assertIn("still being prepared", str(detail["detail"]))
+
     def test_nonfounder_and_changed_owner_never_reach_remote(self):
         for field, value in (("user_id", 8), ("role", "investor")):
             with self.subTest(field=field):
