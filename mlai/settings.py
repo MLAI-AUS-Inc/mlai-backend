@@ -2783,6 +2783,8 @@ AGENT_RUNTIME_DOT_MATRIX_CA_FILE = os.getenv("AGENT_RUNTIME_DOT_MATRIX_CA_FILE",
 # One-click provider sign-in through the private agent bridge host (ops/agent_bridges/).
 # Off by default; when on, only the listed MLAI user ids can connect.
 AGENT_RUNTIME_BRIDGE_SIGNIN_ENABLED = _env_is_true("AGENT_RUNTIME_BRIDGE_SIGNIN_ENABLED", False)
+# Dot member rollout only. Enrollment, community and verified-device checks remain mandatory.
+AGENT_RUNTIME_BRIDGE_SIGNIN_ALL_USERS_ENABLED = _env_is_true("AGENT_RUNTIME_BRIDGE_SIGNIN_ALL_USERS_ENABLED", False)
 AGENT_RUNTIME_BRIDGE_SIGNIN_USERS = frozenset(filter(None, (
     item.strip() for item in os.getenv("AGENT_RUNTIME_BRIDGE_SIGNIN_USERS", "").split(",")
 )))
@@ -2791,6 +2793,19 @@ AGENT_RUNTIME_BRIDGE_PROVISION_SECRET = os.getenv("AGENT_RUNTIME_BRIDGE_PROVISIO
 AGENT_RUNTIME_BRIDGE_MATRIX_TOKEN = os.getenv("AGENT_RUNTIME_BRIDGE_MATRIX_TOKEN", "")
 AGENT_RUNTIME_BRIDGE_MATRIX_SERVER = os.getenv("AGENT_RUNTIME_BRIDGE_MATRIX_SERVER", "")
 AGENT_RUNTIME_BRIDGE_GHOST_PREFIX = os.getenv("AGENT_RUNTIME_BRIDGE_GHOST_PREFIX", "@chatgpt-dots_")
+# Hosted API reads the private registry on demand. A single-owner JSON setting supports existing pilots.
+AGENT_RUNTIME_GROK_ROUTINE_FILE = os.getenv("AGENT_RUNTIME_GROK_ROUTINE_FILE", "")
+try:
+    AGENT_RUNTIME_GROK_ROUTINE_PILOT = json.loads(os.getenv("AGENT_RUNTIME_GROK_ROUTINE_PILOT") or "{}")
+except ValueError:
+    AGENT_RUNTIME_GROK_ROUTINE_PILOT = {}
+
+# Bridges added after the first one: {"<app id>": {"provision_url", "provision_secret", "ghost_prefix"}}.
+AGENT_RUNTIME_BRIDGES = json.loads(os.getenv("AGENT_RUNTIME_BRIDGES", "") or "{}")
+# App ids whose sign-in is on. Each further provider stays off until it is named here.
+AGENT_RUNTIME_BRIDGE_SIGNIN_PROVIDERS = frozenset(filter(None, (
+    item.strip() for item in os.getenv("AGENT_RUNTIME_BRIDGE_SIGNIN_PROVIDERS", "openai-dot").split(",")
+)))
 
 # Future Maek rollout controls: defaults preserve the current pilot.
 def _native_bounded_int(name, default, low, high):

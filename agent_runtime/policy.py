@@ -9,7 +9,11 @@ from datetime import datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 
+from .native_providers import PRIVATE_DM_SCOPE
+
+
 SCOPES = frozenset({
+    PRIVATE_DM_SCOPE,
     "tasks:read", "tasks:write", "responsibilities:read", "responsibilities:write",
     "events:read", "messages:read", "messages:write", "messages:reply", "artifacts:read",
     "artifacts:write", "actions:propose", "web:access",

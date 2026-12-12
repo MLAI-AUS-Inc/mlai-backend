@@ -79,6 +79,22 @@ def _scrub_url(value: str) -> str:
     return f"{base}{parts.path}?{scrubbed}"
 
 
+def _private_agent_route(event):
+    request = event.get("request") or {}
+    path = urlsplit(request.get("url", "")).path
+    return path.rstrip("/") == "/mcp/grok-routine" or (
+        path.startswith("/api/v1/agent-runtime/installations/") and
+        ("/conversation/" in path or "/link/" in path))
+
+
+def _before_send_transaction(event, _hint):
+    # Provider URL paths and request IDs can appear in traced outbound calls.
+    try:
+        return None if _private_agent_route(event) else event
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+
 def _before_send(event: dict, _hint: dict) -> Optional[dict]:
     """Strip credentials from an event immediately before transmission.
 
@@ -86,6 +102,11 @@ def _before_send(event: dict, _hint: dict) -> Optional[dict]:
     an exception here would be raised inside Sentry's own send path.
     """
     try:
+        # Native conversation and linking frames can contain message text, sign-in
+        # challenges and connector secrets in locals or breadcrumbs. Request
+        # metadata remains in first-party logs for these routes.
+        if _private_agent_route(event):
+            return None
         request = event.get("request")
         if isinstance(request, dict):
             if isinstance(request.get("query_string"), str):
@@ -144,6 +165,7 @@ def init_sentry(*, environment: str, release: str) -> bool:
             # Never attach usernames/emails/IPs automatically. See module docstring.
             send_default_pii=False,
             before_send=_before_send,
+            before_send_transaction=_before_send_transaction,
         )
     except Exception:
         logger.exception("sentry_init_failed")
