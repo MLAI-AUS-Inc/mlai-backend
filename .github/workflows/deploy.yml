@@ -201,7 +201,7 @@ jobs:
       run: python scripts/test_without_database.py community_chat.tests.test_unified_dm_directory_unit
 
     - name: Check Chat Roo identity and broadcast permissions without database access
-      run: python scripts/test_without_database.py community_chat.tests.test_roo_readiness_unit community_chat.tests.test_coworking_announcement_unit integrations.tests_bridge_roo_actor integrations.tests_private_roo_actor integrations.tests_bridge_link_love roo.tests_system_rewards_unit integrations.tests_bridge_native_mentions integrations.test_broadcast_mentions_unit
+      run: python scripts/test_without_database.py community_chat.tests.test_roo_readiness_unit community_chat.tests.test_coworking_announcement_unit integrations.tests_bridge_roo_actor integrations.tests_private_roo_actor integrations.tests_bridge_link_love roo.tests_system_rewards_unit roo.tests_boost_mirror_unit roo.tests_boost_verification_unit integrations.tests_bridge_native_mentions integrations.test_broadcast_mentions_unit
 
     - name: Check Slack conversation opening without database access
       run: python scripts/test_without_database.py tests.test_slack_catalog_cors tests.test_desktop_agent_runtime_cors community_chat.tests.test_slack_inventory_openable community_chat.tests.test_slack_open_requests community_chat.tests.test_slack_open_recovery integrations.tests_slack_progressive_presentation integrations.tests_slack_unread_prefetch
@@ -1685,6 +1685,9 @@ jobs:
         COMMUNITY_CHAT_ADAPTER_TOKEN: ${{ secrets.COMMUNITY_CHAT_ADAPTER_TOKEN }}
         COMMUNITY_CHAT_ROLE_SERVICE_TOKEN: ${{ secrets.COMMUNITY_CHAT_ROLE_SERVICE_TOKEN || '' }}
         COMMUNITY_CHAT_BOOST_RECAPS_ENABLED: ${{ vars.COMMUNITY_CHAT_BOOST_RECAPS_ENABLED || 'false' }}
+        COMMUNITY_CHAT_BOOST_VERIFICATION_ENABLED: ${{ vars.COMMUNITY_CHAT_BOOST_VERIFICATION_ENABLED || 'false' }}
+        COMMUNITY_CHAT_BOOST_VERIFY_FROM: ${{ vars.COMMUNITY_CHAT_BOOST_VERIFY_FROM || '0' }}
+        BOOST_MODERATION_ALERT_SLACK_CHANNEL_ID: ${{ vars.BOOST_MODERATION_ALERT_SLACK_CHANNEL_ID || '' }}
         COMMUNITY_CHAT_BOOST_SERVICE_TOKEN: ${{ secrets.COMMUNITY_CHAT_BOOST_SERVICE_TOKEN || '' }}
         COMMUNITY_CHAT_VOLUNTEER_GATES_ENABLED: ${{ vars.COMMUNITY_CHAT_VOLUNTEER_GATES_ENABLED || 'false' }}
         COMMUNITY_CHAT_VOLUNTEER_RELAY_PROGRESS_ENABLED: ${{ vars.COMMUNITY_CHAT_VOLUNTEER_RELAY_PROGRESS_ENABLED || 'false' }}

@@ -97,6 +97,37 @@ class NativeBoostAdmissionAPITests(APITestCase):
     def charges(self):
         return Ledger.objects.filter(reference_type="BOOST_POST", kind="SPEND")
 
+    @override_settings(COMMUNITY_CHAT_BOOST_VERIFICATION_ENABLED=True)
+    def test_committed_unchecked_root_recovers_once_or_queues_removal(self):
+        from integrations.models import CommunityBridgeChannel
+        from roo.models import BoostModerationWork
+
+        CommunityBridgeChannel.objects.create(
+            slack_workspace_id="T05N9C1QSJC", slack_channel_id="C09BQAWJ66R",
+            destination_platform="buzz", destination_channel_id=CHANNEL,
+            slack_visibility="public", audience="community", enabled=True,
+        )
+        url = reverse("native-boost-verification")
+        body = {
+            **self.payload, "kind": 9, "sequence": 11, "epoch": "406d7c68-db38-4f2f-8038-e2d73a16d03b",
+            "recap": False, "deleted": False, "first_seen": True, "agent": False,
+        }
+        first = self.client.post(url, body, format="json")
+        self.assertEqual(first.data["status"], "recovered_paid")
+        again = self.client.post(url, body, format="json")
+        self.assertEqual(again.data["status"], "recovered_paid")
+        self.assertEqual(self.charges().count(), 1)
+        self.assertEqual(self.balance(), 12)
+        self.assertEqual(BoostModerationWork.objects.filter(kind="alert").count(), 1)
+
+        PointsAccount.objects.filter(user=self.user).update(balance=0, earned_balance=0)
+        unpaid = {**body, "event_id": "b" * 64, "sequence": 12}
+        self.assertEqual(self.client.post(url, unpaid, format="json").data["status"], "removal_pending")
+        self.assertEqual(self.charges().count(), 1)
+        deleted = {**unpaid, "deleted": True, "sequence": 13}
+        self.assertEqual(self.client.post(url, deleted, format="json").data["status"], "slack_removal_pending")
+        self.assertEqual(self.charges().count(), 1)
+
     def test_urls_keep_the_trailing_slash(self):
         self.assertEqual(self.url, "/api/v1/points/boost-posts/native-admissions/")
         self.assertEqual(self.refund_url, "/api/v1/points/boost-posts/native-admissions/refund/")

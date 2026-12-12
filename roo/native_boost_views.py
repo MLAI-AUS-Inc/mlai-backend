@@ -8,13 +8,17 @@ trailing slash). Both need ``Bearer COMMUNITY_CHAT_BOOST_SERVICE_TOKEN``.
 import re
 from urllib.parse import urlparse
 
+from uuid import UUID
+
 from django.conf import settings
+from django.db import transaction
 from core.permissions import HasStrictRooApiKey
 from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from .native_boost import (
+    HEX64,
     InvalidNativeBoostError,
     NativeBoostConflictError,
     NativeBoostPostAdmissionService,
@@ -90,14 +94,20 @@ class NativeBoostPostAdmissionView(_RelayBoostView):
             return _invalid(event_id, "recap_text must be a string")
         if _relay_mismatch(request):
             return _invalid(event_id, "relay_url does not match this community")
+        from .boost_verification import moderation_enabled, record_attempt
+
+        public_key = _text(request, "public_key")
         try:
-            decision = NativeBoostPostAdmissionService.admit(
-                event_id=event_id,
-                public_key=_text(request, "public_key"),
-                channel_id=_text(request, "channel_id"),
-                dry_run=dry_run,
-                **({"recap_text": recap_text} if recap_text is not None else {}),
-            )
+            with transaction.atomic():
+                decision = NativeBoostPostAdmissionService.admit(
+                    event_id=event_id,
+                    public_key=public_key,
+                    channel_id=_text(request, "channel_id"),
+                    dry_run=dry_run,
+                    **({"recap_text": recap_text} if recap_text is not None else {}),
+                )
+                if moderation_enabled() and not dry_run and decision.status in {"approved", "recap_approved"}:
+                    record_attempt(event_id, public_key)
         except InvalidNativeBoostError as exc:
             return _invalid(event_id, str(exc))
         except (NativeBoostConflictError, IdempotencyConflictError) as exc:
@@ -145,18 +155,104 @@ class NativeBoostPostRefundView(_RelayBoostView):
         event_id = _text(request, "event_id")
         if _relay_mismatch(request):
             return _invalid(event_id, "relay_url does not match this community")
+        from .boost_verification import moderation_enabled, native_work
+
         try:
-            result = NativeBoostPostAdmissionService.refund(
-                event_id=event_id,
-                public_key=_text(request, "public_key"),
-                reason=_text(request, "reason"),
-            )
+            with transaction.atomic():
+                result = NativeBoostPostAdmissionService.refund(
+                    event_id=event_id,
+                    public_key=_text(request, "public_key"),
+                    reason=_text(request, "reason"),
+                )
+                if moderation_enabled():
+                    native_work(event_id).filter(state="awaiting_event").update(state="refunded")
         except InvalidNativeBoostError as exc:
             return _invalid(event_id, str(exc))
         except (NativeBoostConflictError, IdempotencyConflictError) as exc:
             return _invalid(event_id, str(exc), code="idempotency_conflict",
                             http_status=status.HTTP_409_CONFLICT)
         return _response(event_id, {"status": result}, status.HTTP_200_OK)
+
+
+class NativeBoostVerificationView(_RelayBoostView):
+    """Acknowledge a committed source independently of the Slack bridge."""
+
+    def post(self, request):
+        from .boost_verification import KINDS, ROOM, moderation_enabled, verify_publication
+
+        event_id = _text(request, "event_id")
+        if not moderation_enabled():
+            return _response(event_id, {"status": "unavailable"}, status.HTTP_503_SERVICE_UNAVAILABLE)
+        if not hasattr(request.data, "get"):
+            return _invalid(event_id, "invalid committed boost reference")
+        public_key = _text(request, "public_key")
+        channel = _text(request, "channel_id")
+        sequence, kind = request.data.get("sequence"), request.data.get("kind")
+        recap, deleted, first_seen, agent = (
+            request.data.get(key) for key in ("recap", "deleted", "first_seen", "agent")
+        )
+        try:
+            epoch = str(UUID(_text(request, "epoch")))
+        except ValueError:
+            return _invalid(event_id, "epoch is invalid")
+        if (
+            not HEX64.fullmatch(event_id) or not HEX64.fullmatch(public_key)
+            or channel != ROOM or channel != settings.COMMUNITY_CHAT_BOOST_CHANNEL_ID
+            or not _text(request, "relay_url") or _relay_mismatch(request)
+            or type(sequence) is not int or not 0 < sequence < 2**63
+            or type(kind) is not int or kind not in KINDS
+            or any(type(value) is not bool for value in (recap, deleted, first_seen, agent))
+        ):
+            return _invalid(event_id, "invalid committed boost reference")
+        result = verify_publication(
+            event_id=event_id, public_key=public_key, channel=channel, sequence=sequence,
+            epoch=epoch, recap=recap, deleted=deleted, first_seen=first_seen, agent=agent,
+        )
+        http_status = status.HTTP_503_SERVICE_UNAVAILABLE if result == "mapping_unavailable" else status.HTTP_200_OK
+        return _response(event_id, {"status": result}, http_status)
+
+
+class NativeBoostSlackRemovalView(APIView):
+    """Provide Roo one exact Slack target after the original is gone in Chat."""
+
+    authentication_classes = ()
+    permission_classes = (HasStrictRooApiKey,)
+
+    def post(self, request):
+        from .boost_verification import confirm_slack_removal, moderation_enabled, pending_slack_removals
+
+        if _text(request, "operation") == "claim":
+            return Response({"jobs": pending_slack_removals() if moderation_enabled() else []})
+        event_id = _text(request, "event_id")
+        timestamp = _text(request, "slack_ts")
+        if not moderation_enabled() or not HEX64.fullmatch(event_id) or not re.fullmatch(r"\d{8,}\.\d+", timestamp):
+            return Response({"status": "invalid"}, status=400)
+        if not confirm_slack_removal(event_id, timestamp):
+            return Response({"status": "unverified"}, status=409)
+        return Response({"status": "confirmed"})
+
+
+class BoostModerationAlertView(APIView):
+    """Queue a private alert for a verified Slack moderation outcome."""
+
+    authentication_classes = ()
+    permission_classes = (HasStrictRooApiKey,)
+
+    def post(self, request):
+        from .boost_verification import SLACK_ROOM, WORKSPACE, moderation_enabled, record_alert
+
+        reason = _text(request, "reason")
+        reference = _text(request, "root_message_ts")
+        if (
+            _text(request, "channel_id") != SLACK_ROOM or _text(request, "workspace_id") != WORKSPACE
+            or not re.fullmatch(r"\d{8,}\.\d+", reference)
+            or reason not in {"blocked", "delete_failed", "mirror_removal_pending"}
+        ):
+            return Response({"status": "invalid"}, status=400)
+        if not moderation_enabled():
+            return Response({"status": "unavailable"}, status=503)
+        record_alert("slack", reference, reason)
+        return Response({"status": "queued"})
 
 
 class NativeBoostSlackRouteView(APIView):

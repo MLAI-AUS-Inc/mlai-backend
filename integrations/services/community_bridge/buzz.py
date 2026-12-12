@@ -843,9 +843,9 @@ class BuzzBridgeClient:
             result = response.json()
         except ValueError as exc:
             raise BuzzBridgeError("MLAI Chat adapter lookup returned invalid JSON") from exc
-        if str(result.get("channel_id") or "").strip() != str(channel_id).strip():
+        if not isinstance(result, dict) or str(result.get("channel_id") or "").strip() != str(channel_id).strip():
             raise BuzzBridgeError("MLAI Chat adapter lookup returned the wrong channel")
-        matches = result.get("matches") or []
+        matches = result.get("matches")
         if not isinstance(matches, list) or len(matches) > 500:
             raise BuzzBridgeError("MLAI Chat adapter lookup returned invalid matches")
         validated = []
