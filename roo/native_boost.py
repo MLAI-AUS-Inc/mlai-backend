@@ -150,6 +150,10 @@ def native_origin_for_slack_root(
     exact_link = room_links.filter(destination_message_id=root_message_ts).order_by("id")
     event_id = exact_link.values_list("source_message_id", flat=True).first()
     if event_id is not None:
+        from .boost_verification import moderation_enabled, native_work
+
+        if moderation_enabled() and not native_boost_route(event_id) and native_work(event_id).exists():
+            return event_id, True
         return event_id, False
     # For a root already classified as ambiguous, keep the original delivery
     # candidates when they age out. An unlinked charge still needs reconciliation.
