@@ -276,6 +276,7 @@ class LinearDeploymentWiringTests(unittest.TestCase):
             "LINEAR_CHANNEL_ISSUE_WRITES_ENABLED": "false",
             "MLAI_MCP_ENABLED": "false",
             "MLAI_MCP_COMMUNITY_ENABLED": "false",
+            "MLAI_MCP_CATCH_UP_ENABLED": "false",
             "VALLEY_MCP_ENABLED": "false",
             "VALLEY_MCP_UNIFIED_ALIAS_ENABLED": "false",
             "VALLEY_MCP_PUBLIC_BASE_URL": "https://api.mlai.au",

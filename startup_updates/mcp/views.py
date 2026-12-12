@@ -45,6 +45,14 @@ def rpc_error(request_id, code, message, status=200):
 # agents and are linked from there. The legacy Valley server stays Pulse only.
 PULSE_SCOPE = " ".join(sorted(SCOPES))
 MLAI_SCOPE = " ".join(sorted(ALL_SCOPES - DOT_SCOPES - {DOT_MESSAGES_SCOPE}))
+# Named only while the catch up switch is on, so a challenge never asks for a
+# permission that consent would then leave out.
+MLAI_SCOPE_WITHOUT_CATCH_UP = " ".join(sorted(ALL_SCOPES - DOT_SCOPES - {DOT_MESSAGES_SCOPE, "community:read-state"}))
+
+
+def mlai_scope():
+    from django.conf import settings
+    return MLAI_SCOPE if getattr(settings, "MLAI_MCP_CATCH_UP_ENABLED", False) else MLAI_SCOPE_WITHOUT_CATCH_UP
 
 
 def bearer_failure(exc, *, insufficient=False, resource=None):
@@ -53,7 +61,7 @@ def bearer_failure(exc, *, insufficient=False, resource=None):
     description = "Reconnect with the required permission for this capability." if insufficient else "Connect or reconnect this account to MLAI."
     value["WWW-Authenticate"] = f'Bearer resource_metadata="{metadata_url}", error="{"insufficient_scope" if insufficient else "invalid_token"}", error_description="{description}"'
     if not insufficient:
-        value["WWW-Authenticate"] += f', scope="{MLAI_SCOPE if resource == mlai_url() else PULSE_SCOPE}"'
+        value["WWW-Authenticate"] += f', scope="{mlai_scope() if resource == mlai_url() else PULSE_SCOPE}"'
     return value
 
 
