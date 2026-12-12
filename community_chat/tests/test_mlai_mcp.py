@@ -124,6 +124,17 @@ class UnifiedOAuthTests(SimpleTestCase):
         self.assertTrue(all(item["config"]["url"] == config.mlai_url() for item in rows))
         self.assertNotIn("Valley", json.dumps(rows))
 
+    def test_claude_opens_the_published_directory_listing(self):
+        claude = next(item for item in config.client_catalog() if item["id"] == "claude")
+        self.assertEqual(claude["installUrl"], config.CLAUDE_DIRECTORY_URL)
+        self.assertEqual(claude["method"], "directory")
+        self.assertIn("connector directory", claude["instructions"][0])
+        self.assertNotIn("custom connector", json.dumps(claude).lower())
+        override = "https://claude.ai/directory/other-listing"
+        with override_settings(MLAI_MCP_CLIENT_INSTALL_URLS={"claude": override}):
+            claude = next(item for item in config.client_catalog() if item["id"] == "claude")
+        self.assertEqual(claude["installUrl"], override)
+
     def test_canonical_endpoint_remains_independently_disabled(self):
         with override_settings(MLAI_MCP_ENABLED=False):
             with self.assertRaises(oauth.OAuthError):
