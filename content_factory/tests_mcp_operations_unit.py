@@ -75,6 +75,17 @@ class ArticleMCPServiceTests(SimpleTestCase):
         self.assertEqual(payload["website_connection_id"], self.args["websiteConnection"]["website_connection_id"])
         self.assertEqual(len(start.call_args.kwargs["request_hash"]), 64)
         self.assertLessEqual(len(payload["clientRequestId"]), 100)
+        self.assertNotIn("image_source", payload)
+        self.assertNotIn("imageSource", result)
+
+    def test_claude_started_generation_asks_content_factory_for_stock_images_only(self):
+        with patch.object(operations.views, "ContentFactoryRun", self.model), patch.object(operations, "_request_lock", return_value=nullcontext()), \
+             patch.object(operations.views, "_get_config", return_value=self.config), patch.object(operations, "authority_guard", return_value=nullcontext()), \
+             patch.object(operations, "owner_operation_scope", return_value=nullcontext()), \
+             patch.object(operations.views, "start_article_generation", return_value=Response({"runId": "new-1", "status": "queued"}, status=202)) as start:
+            result = operations.start(self.user, self.company, self.args, stock_images_only=True)
+        self.assertEqual(start.call_args.kwargs["data"]["image_source"], "stock")
+        self.assertEqual(result["imageSource"], "stock")
 
     def test_research_needs_no_website_and_keeps_bounded_quote_and_identity(self):
         value = {"companyId": str(self.company.pk), "topic": "Synthetic", "requestedTopicCount": 3, "expectedCostPoints": 3, "idempotencyKey": str(uuid4())}

@@ -166,13 +166,13 @@ class OwnAiJourneyTests(SimpleTestCase):
         request_id = parse_qs(location.query)["mcpAuthorization"][0]
 
         # 3. The permission screen: Pulse first, the other choices beside it.
-        # Claude is never offered article generation (its tool is hidden there).
+        # Claude is offered article generation too: its articles use stock photos only.
         with patch("startup_updates.mcp.community.consent_channels", return_value=[]):
             screen = self.consent(request_id)
         self.assertEqual(screen.status_code, 200)
         self.assertEqual(screen.data["eligibility"], {"ok": True, "reason": None, "code": None})
         self.assertEqual([item["id"] for item in screen.data["capabilities"]],
-            ["pulse", "articles-read", "articles-edit", "articles-publish", "community-read", "community-write"])
+            ["pulse", "articles-read", "articles-generate", "articles-edit", "articles-publish", "community-read", "community-write"])
         self.assertEqual(screen.data["companies"], [{"id": COMPANY_ID, "name": "Example Startup"}])
         self.assertEqual(screen.data["unavailableCompanies"], [])
 
@@ -642,9 +642,9 @@ class RealReasonTests(SimpleTestCase):
         self.assertIn('error="insufficient_scope"', result["_meta"]["mcp/www_authenticate"][0])
         self.assertIn('scope="startup:draft:write"', result["_meta"]["mcp/www_authenticate"][0])
 
-    def test_only_claude_is_never_offered_article_generation(self):
+    def test_every_ai_app_including_claude_is_offered_article_generation(self):
         everything = "article:generate article:read startup:brief:read startup:draft:write"
-        for name, offered in (("Claude", False), ("ChatGPT", True)):
+        for name, offered in (("Claude", True), ("ChatGPT", True)):
             with self.subTest(client=name):
                 registered = views.RegisterView.as_view(throttle_classes=())(self.factory.post("/mcp/oauth/register", {
                     "client_name": name, "redirect_uris": ["https://claude.ai/api/mcp/auth_callback"],

@@ -213,7 +213,7 @@ def _dispatch_payload(row, company, *, replayed):
             "replayed": replayed, "reviewUrl": review_url(company, run_id)}
 
 
-def start(user, company, arguments, *, research=False):
+def start(user, company, arguments, *, research=False, stock_images_only=False):
     """Reuse one scoped paid run, preserving quote, billing and dispatch fences."""
     from content_factory.service_capabilities import require_writable
     require_writable()
@@ -255,11 +255,14 @@ def start(user, company, arguments, *, research=False):
             with authority_guard(payload, action="read"):
                 pass
             data.update(expected)
+            if stock_images_only:
+                data["image_source"] = "stock"
             with owner_operation_scope(payload):
                 result = views.start_article_generation(user=user, context=context, data=data, request_hash=request_hash, website_contract=expected)
         response = result_payload(result)
         run_id = response.get("runId") or response.get("run_id")
-        return {"companyId": str(company.pk), **response, "replayed": False, "reviewUrl": review_url(company, run_id)}
+        extra = {"imageSource": "stock"} if stock_images_only and not research else {}
+        return {"companyId": str(company.pk), **response, **extra, "replayed": False, "reviewUrl": review_url(company, run_id)}
 
 
 def revise(user, company, arguments):
