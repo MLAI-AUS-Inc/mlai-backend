@@ -153,13 +153,20 @@ def check(provider, community, installation, owner, guest, *, send_probe=False, 
     except ValueError:
         raise CheckFailed("The installation returned an invalid native DM ID.") from None
     path = f"installations/{installation}/conversation/{channel}/"
-    previous = items(owner("GET", path), "messages")
+    rich = provider in ("meta-muse", "grok-bot")
+    routine = provider == "grok-bot" and row.get("native_link_mode") == "grok_routine"
+    timeline_path = path + "?presentation=2" if rich else path
+    page = owner("GET", timeline_path)
+    previous = items(page, "messages")
+    revision = page.get("binding_revision")
+    if rich and (not isinstance(revision, str) or not re.fullmatch("[0-9a-f]{64}", revision)):
+        raise CheckFailed("The native timeline has no valid binding revision.")
     previous_ids = {row["id"] for row in previous if isinstance(row.get("id"), str) and row["id"]}
     if len(previous_ids) != len(previous):
         raise CheckFailed("The native timeline contains missing or duplicate event IDs.")
     if any(row.get("installation_id") == installation for row in installation_rows(guest, community)):
         raise CheckFailed("The guest inventory contains the owner's installation.")
-    guest("GET", path, expected=404)
+    guest("GET", timeline_path, expected=404)
     if not send_probe and not verify_tools:
         return "owner_dm_readable_and_hidden_from_guest"
 
@@ -168,13 +175,20 @@ def check(provider, community, installation, owner, guest, *, send_probe=False, 
     if verify_tools:
         prompt, evidence = tool_challenge(marker, previous)
     else:
-        prompt = f"Reply with exactly {marker}. Please use no tools."
+        if routine:
+            prompt = (f"Reply with exactly {marker}. Use only reply_to_mlai_dm to return it "
+                      "with the request_id from the triggering webhook.")
+        else:
+            prompt = f"Reply with exactly {marker}. Please use no tools."
 
         def evidence(text):
             if text == marker:
-                return "native_echo_observed_and_dm_hidden_from_guest"
+                return ("routine_reply_observed_and_dm_hidden_from_guest" if routine else
+                        "native_echo_observed_and_dm_hidden_from_guest")
             return None
     payload = {"text": prompt, "transaction_id": transaction_id}
+    if rich:
+        payload["binding_revision"] = revision
     receipt = owner("POST", path, expected=202, payload=payload).get("event_id")
     if not isinstance(receipt, str) or not receipt or receipt in previous_ids:
         raise CheckFailed("The native send returned no new event receipt.")
@@ -184,11 +198,15 @@ def check(provider, community, installation, owner, guest, *, send_probe=False, 
 
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        messages = items(owner("GET", path), "messages")
+        page = owner("GET", timeline_path)
+        if rich and page.get("binding_revision") != revision:
+            raise CheckFailed("The private conversation binding changed during the probe.")
+        messages = items(page, "messages")
         requests = [row for row in messages if row.get("sender") == "owner" and row.get("text") == prompt]
         replies = []
         for row in messages:
-            if row.get("sender") == "dot" and isinstance(row.get("text"), str) and "choices" not in row:
+            if (row.get("sender") == "dot" and isinstance(row.get("text"), str) and "choices" not in row
+                    and (not rich or row.get("kind") == "text")):
                 result = evidence(row["text"])
                 if result is not None:
                     replies.append((row, result))
@@ -199,6 +217,7 @@ def check(provider, community, installation, owner, guest, *, send_probe=False, 
             reply_id = reply.get("id")
             if (requests[0].get("id") != receipt or not isinstance(reply_id, str) or not reply_id
                     or reply_id == receipt or reply_id in previous_ids
+                    or (rich and (routine or "reply_to" in reply) and reply.get("reply_to") != receipt)
                     or messages.index(reply) <= messages.index(requests[0])):
                 raise CheckFailed("The native conversation did not match the send and reply receipts.")
             return result
@@ -212,7 +231,7 @@ def main():
     parser.add_argument("--community", required=True, type=UUID)
     parser.add_argument("--installation", type=UUID, help="the precise installation for the DM test; omit for inventory only")
     sends = parser.add_mutually_exclusive_group()
-    sends.add_argument("--send-probe", action="store_true", help="send a unique, tool-free message in this private QA DM")
+    sends.add_argument("--send-probe", action="store_true", help="send a unique echo marker in this private QA DM")
     sends.add_argument("--verify-tools", action="store_true",
                        help="ask the private Dot to read two dedicated Gmail and Calendar fixtures")
     args = parser.parse_args()

@@ -15,10 +15,12 @@ Including another URLconf
 """
 from django.contrib import admin
 from django.urls import path, include
+from agent_runtime.grok_routine_mcp import GrokRoutineMCPView
 from .views import health_check, health_live, health_points, health_ready
 from startup_updates import data_views as startup_data_views
 
 urlpatterns = [
+    path('mcp/grok-routine', GrokRoutineMCPView.as_view(), name='grok_routine_mcp'),
     path('', include('startup_updates.mcp.urls')),
     path('api/v1/agent-runtime/', include('agent_runtime.native_setup_urls')),
     path('', health_check, name='health_check'),

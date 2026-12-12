@@ -10,10 +10,22 @@ from unittest import mock
 from django.test import SimpleTestCase
 
 from core.middleware import SENSITIVE_QUERY_PARAMETERS
-from core.observability import _before_send, _env_float, init_sentry
+from core.observability import _before_send, _before_send_transaction, _env_float, init_sentry
 
 
 class BeforeSendScrubbingTests(SimpleTestCase):
+    def test_private_connector_and_dm_errors_and_traces_stay_local(self):
+        for path in ("/mcp/grok-routine", "/api/v1/agent-runtime/installations/id/conversation/channel/",
+                     "/api/v1/agent-runtime/installations/id/link/step/"):
+            with self.subTest(path=path):
+                event = {"request": {"url": "https://api.example" + path},
+                         "breadcrumbs": {"values": [{"message": "provider callback path"}]},
+                         "extra": {"request_id": "private correlation"}}
+                self.assertIsNone(_before_send(event, {}))
+                self.assertIsNone(_before_send_transaction(event, {}))
+        public = {"request": {"url": "https://api.example/healthz/ready"}}
+        self.assertIs(_before_send_transaction(public, {}), public)
+
     def test_redacts_sensitive_query_string_params(self):
         event = {
             "request": {

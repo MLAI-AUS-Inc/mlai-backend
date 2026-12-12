@@ -11,6 +11,8 @@ INSTALL = "5fa42eae-d2f9-4949-9b7b-e5a315ce77e1"
 DM = "d754ec20-6965-4132-abbb-3abc9b21d9e1"
 PATH = f"installations/{INSTALL}/conversation/{DM}/"
 LIST = f"installations/?community={COMMUNITY}"
+RICH_PATH = PATH + "?presentation=2"
+REVISION = "c" * 64
 
 
 class DirectPilotTests(unittest.TestCase):
@@ -29,11 +31,13 @@ class DirectPilotTests(unittest.TestCase):
     def test_default_reads_exact_owner_room_and_denies_authenticated_guest(self):
         for provider in ("meta-muse", "grok-bot", "openai-dot"):
             with self.subTest(provider=provider):
-                owner = Mock(side_effect=[self.inventory({**self.row, "app_id": provider}), {"messages": []}])
+                owner = Mock(side_effect=[self.inventory({**self.row, "app_id": provider}),
+                                          {"messages": [], "binding_revision": REVISION}])
                 guest = Mock(side_effect=[self.inventory(), None])
                 self.assertEqual(check(provider, COMMUNITY, INSTALL, owner, guest), "owner_dm_readable_and_hidden_from_guest")
-                self.assertEqual(owner.call_args_list, [call("GET", LIST), call("GET", PATH)])
-                self.assertEqual(guest.call_args_list, [call("GET", LIST), call("GET", PATH, expected=404)])
+                path = PATH if provider == "openai-dot" else RICH_PATH
+                self.assertEqual(owner.call_args_list, [call("GET", LIST), call("GET", path)])
+                self.assertEqual(guest.call_args_list, [call("GET", LIST), call("GET", path, expected=404)])
 
     def test_no_known_binding_is_reported_without_accessing_the_guest_or_any_room(self):
         for install, rows in ((None, []), (None, [self.row]), (INSTALL, []),
@@ -53,7 +57,7 @@ class DirectPilotTests(unittest.TestCase):
                 self.owner.return_value = self.inventory(*rows)
                 self.run_check(send_probe=True)
         self.guest.assert_not_called()
-        self.owner.side_effect = [self.inventory(self.row), {"messages": []}]
+        self.owner.side_effect = [self.inventory(self.row), {"messages": [], "binding_revision": REVISION}]
         self.guest.side_effect = [self.inventory(self.row)]
         with self.assertRaisesRegex(CheckFailed, "guest inventory"):
             self.run_check(send_probe=True)
@@ -63,19 +67,67 @@ class DirectPilotTests(unittest.TestCase):
     def test_retry_uses_the_same_transaction_and_reply_proves_new_agent_authorship(self, _):
         prompt = "Reply with exactly MLAI-PILOT-unique. Please use no tools."
         sent = {"id": "$owner", "sender": "owner", "text": prompt}
-        reply = {"id": "$reply", "sender": "dot", "text": "MLAI-PILOT-unique"}
-        self.owner.side_effect = [self.inventory(self.row), {"messages": [{"id": "$old", "text": "private"}]},
-                                  {"event_id": "$owner"}, {"event_id": "$owner"}, {"messages": [sent, reply]}]
+        reply = {"id": "$reply", "sender": "dot", "text": "MLAI-PILOT-unique", "kind": "text"}
+        self.owner.side_effect = [self.inventory(self.row), {"binding_revision": REVISION, "messages": [{"id": "$old", "text": "private"}]},
+                                  {"event_id": "$owner"}, {"event_id": "$owner"}, {"binding_revision": REVISION, "messages": [sent, reply]}]
         result = self.run_check(send_probe=True)
         self.assertEqual(result, "native_echo_observed_and_dm_hidden_from_guest")
         self.assertNotIn("private", result)
         sends = [call for call in self.owner.call_args_list if call.args[0] == "POST"]
         self.assertEqual(len(sends), 2)
         self.assertEqual(sends[0], sends[1])
+        self.assertEqual(sends[0].args, ("POST", PATH))
+        self.assertEqual(sends[0].kwargs["payload"]["binding_revision"], REVISION)
+
+    def test_grok_routine_accepts_only_a_separate_reply_to_the_current_send(self):
+        for parent, expected in (("$owner", True), (None, False), ("$someone-else", False)):
+            with self.subTest(parent=parent), patch("scripts.check_direct_agent_pilot.secrets.token_hex", return_value="new"):
+                payloads = []
+
+                def owner(method, path, **kwargs):
+                    if path == LIST:
+                        return self.inventory({**self.row, "app_id": "grok-bot", "native_link_mode": "grok_routine"})
+                    if method == "POST":
+                        self.assertEqual(path, PATH)
+                        payloads.append(kwargs["payload"])
+                        return {"event_id": "$owner"}
+                    self.assertEqual(path, RICH_PATH)
+                    messages = []
+                    if payloads:
+                        reply = {"id": "$bot", "sender": "dot", "kind": "text", "text": "MLAI-PILOT-new"}
+                        if parent is not None:
+                            reply["reply_to"] = parent
+                        messages = [{"id": "$owner", "sender": "owner", "text": payloads[0]["text"]}, reply]
+                    return {"messages": messages, "binding_revision": REVISION}
+
+                guest = Mock(side_effect=[self.inventory(), None])
+                args = ("grok-bot", COMMUNITY, INSTALL, owner, guest)
+                if expected:
+                    self.assertEqual(check(*args, send_probe=True), "routine_reply_observed_and_dm_hidden_from_guest")
+                else:
+                    with self.assertRaisesRegex(CheckFailed, "send and reply receipts"):
+                        check(*args, send_probe=True)
+                self.assertEqual(payloads[0], payloads[1])
+                self.assertEqual(payloads[0]["binding_revision"], REVISION)
+                self.assertIn("Use only reply_to_mlai_dm", payloads[0]["text"])
+                self.assertNotIn("no tools", payloads[0]["text"])
+                self.assertEqual(guest.call_args_list, [call("GET", LIST), call("GET", RICH_PATH, expected=404)])
+
+    def test_missing_or_changed_revision_prevents_success(self):
+        for bad in (None, {}, "", "invalid"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(CheckFailed, "valid binding revision"):
+                self.owner.side_effect = [self.inventory(self.row), {"messages": [], "binding_revision": bad}]
+                self.run_check(send_probe=True)
+        self.guest.assert_not_called()
+        self.owner.side_effect = [self.inventory(self.row), {"messages": [], "binding_revision": REVISION},
+                                  {"event_id": "$sent"}, {"event_id": "$sent"},
+                                  {"messages": [], "binding_revision": "b" * 64}]
+        with self.assertRaisesRegex(CheckFailed, "binding changed"):
+            self.run_check(send_probe=True)
 
     def test_stale_reversed_duplicate_and_local_replies_do_not_pass(self):
         sent = {"id": "$sent", "sender": "owner", "text": "Reply with exactly MLAI-PILOT-t. Please use no tools."}
-        reply = {"id": "$new", "sender": "dot", "text": "MLAI-PILOT-t"}
+        reply = {"id": "$new", "sender": "dot", "text": "MLAI-PILOT-t", "kind": "text"}
         for previous, messages in [([reply], [sent, reply]), ([], [reply, sent]), ([], [sent, reply, reply]),
                                    ([], [sent, {**reply, "sender": "owner"}]), ([], [sent, {**reply, "id": "$sent"}]),
                                    ([], [sent, {**reply, "choices": [{"id": "confirm"}]}])]:
@@ -83,13 +135,13 @@ class DirectPilotTests(unittest.TestCase):
                     patch("scripts.check_direct_agent_pilot.secrets.token_hex", return_value="t"), \
                     patch("scripts.check_direct_agent_pilot.time.monotonic", side_effect=[0, 0, 1, 2]), \
                     patch("scripts.check_direct_agent_pilot.time.sleep"):
-                self.owner.side_effect = [self.inventory(self.row), {"messages": previous}, {"event_id": "$sent"},
-                                          {"event_id": "$sent"}, {"messages": messages}]
+                self.owner.side_effect = [self.inventory(self.row), {"messages": previous, "binding_revision": REVISION}, {"event_id": "$sent"},
+                                          {"event_id": "$sent"}, {"messages": messages, "binding_revision": REVISION}]
                 self.guest.side_effect = [self.inventory(), None]
                 self.run_check(send_probe=True, timeout=1)
 
     def test_different_retry_receipt_aborts(self):
-        self.owner.side_effect = [self.inventory(self.row), {"messages": []}, {"event_id": "$one"}, {"event_id": "$two"}]
+        self.owner.side_effect = [self.inventory(self.row), {"messages": [], "binding_revision": REVISION}, {"event_id": "$one"}, {"event_id": "$two"}]
         with self.assertRaisesRegex(CheckFailed, "different receipt"):
             self.run_check(send_probe=True)
 

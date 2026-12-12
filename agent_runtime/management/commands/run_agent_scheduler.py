@@ -54,6 +54,11 @@ def tick(*, schedule=False, fanout=False, deliver=False, webhooks=False, native=
         from agent_runtime.native_invocations import poll_native_mentions, dispatch_native_replies, expire_native_invocations
         from agent_runtime.dot_matrix_shared import dispatch as dispatch_matrix
         stage("native_provisioned", lambda: provision_native_installations(limit=limit))
+        from agent_runtime import bridge_signin, grok_routine_link, native_providers
+        for app_id in native_providers.PRIVATE_AGENTS:
+            if bridge_signin.switched_on(app_id) or (app_id == "grok-bot" and grok_routine_link.configured()):
+                stage(f"native_provisioned_{app_id}", lambda provider=app_id: provision_native_installations(
+                    limit=limit, app_id=provider))
         stage("native_invocations", lambda: poll_native_mentions(limit=limit))
         stage("native_matrix", lambda: dispatch_matrix(limit=limit))
         from content_factory.article_voice_reshape_worker import dispatch as dispatch_voice_reshapes

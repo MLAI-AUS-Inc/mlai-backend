@@ -1,5 +1,7 @@
 """Bounded input contracts; unknown fields are rejected."""
 from rest_framework import serializers
+
+from .native_providers import NATIVE_APP_IDS, PRIVATE_AGENTS
 from .sources import parse_resource
 
 
@@ -67,12 +69,13 @@ class InvocationReplySerializer(InvocationSerializer):
 
 class EnrollmentSerializer(StrictSerializer):
     community_id = serializers.UUIDField()
-    app_id = serializers.ChoiceField(choices=("openai-dot", "mlai-community"))
+    app_id = serializers.ChoiceField(choices=NATIVE_APP_IDS)
     name = serializers.CharField(max_length=100)
     resource = serializers.CharField(max_length=300, required=False)
     idempotency_key = serializers.CharField(max_length=160)
     owner_public_key = serializers.RegexField(r"^[0-9a-f]{64}$")
-    consent_version = serializers.ChoiceField(choices=("dot-public-thread-v1", "dot-personal-mentions-v2", "community-public-thread-v1"))
+    consent_version = serializers.ChoiceField(choices=("dot-public-thread-v1", "dot-personal-mentions-v2", "community-public-thread-v1",
+                                                      *(product.consent_version for product in PRIVATE_AGENTS.values())))
 
     def validate_name(self, value):
         if len(value.encode("utf-8")) > 100 or "\x00" in value:

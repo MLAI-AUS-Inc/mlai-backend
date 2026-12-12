@@ -102,6 +102,11 @@ class OAuthTests(SimpleTestCase):
             with self.assertRaises(ValidationError):
                 oauth.validate_authorization(invalid)
 
+    def test_private_native_conversation_cannot_receive_an_oauth_token(self):
+        for actions in (True, False):
+            with self.subTest(actions=actions), override_settings(AGENT_RUNTIME_ACTIONS_ENABLED=actions):
+                self.assertNotIn("native:private-dm", oauth.permitted_scopes())
+
     def test_refresh_replay_revokes_family_before_error(self):
         credential = authority()
         credential.kind = "refresh"
