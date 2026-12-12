@@ -12,7 +12,6 @@ import re
 from datetime import timedelta
 from uuid import UUID
 
-from django.conf import settings
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
@@ -31,7 +30,7 @@ REPLIED = "native.guest.replied"
 
 
 def enabled():
-    return bool(getattr(settings, "AGENT_RUNTIME_NATIVE_GUEST_REPLY_ENABLED", False)) and personal_context.enabled()
+    return personal_context.enabled()
 
 
 def reply_text(installation):

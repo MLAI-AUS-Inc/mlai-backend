@@ -8,7 +8,7 @@ from rest_framework.exceptions import ValidationError
 
 from content_factory import mcp_operations as operations
 from content_factory.website_contract import WebsiteAuthorityError
-from .oauth import company_for, valid_grant
+from .oauth import client_is_claude, company_for, valid_grant
 
 
 def object_schema(properties, required):
@@ -139,7 +139,10 @@ def _call_tool(principal, name, arguments):
     if name == "get_article_draft":
         return operations.draft(principal.user, company, arguments["runId"])
     if name in {"research_article_topics", "generate_article"}:
-        return operations.start(principal.user, company, arguments, research=name == "research_article_topics")
+        # Anthropic's directory forbids AI image generation, so an article Claude
+        # starts uses stock photos only (content-factory image_source="stock").
+        return operations.start(principal.user, company, arguments, research=name == "research_article_topics",
+                                stock_images_only=client_is_claude(principal.grant))
     if name == "revise_article_draft":
         return operations.revise(principal.user, company, arguments)
     if name == "prepare_article_publication":

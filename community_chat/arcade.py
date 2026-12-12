@@ -153,16 +153,15 @@ def spin(user, round_id):
             from .level_up import preserve_level_before_legacy_action
 
             preserve_level_before_legacy_action(member)
-        decision = policy.decide(member, row, lock=True) if policy.tracking_enabled() else None
-        enforce = policy.protection_enabled()
-        welcome = bool(enforce and decision.welcome)
+        decision = policy.decide(member, row, lock=True)
+        welcome = bool(decision.welcome)
         bucket = secrets.randbelow(100) if settings.MLAI_ARCADE_WELCOME_SHADOW else None
-        prize, points = draw_prize(welcome=welcome, bucket=bucket) if decision else draw_prize()
+        prize, points = draw_prize(welcome=welcome, bucket=bucket)
         candidate = prize
         fallback = ""
         result = {}
         if prize in ("codex_credits", "event_ticket"):
-            can_reserve = not enforce or decision.eligible
+            can_reserve = decision.eligible
             stock = reserve_prize(row, prize, timezone.now()) if can_reserve else None
             if stock is None:
                 fallback = "unavailable" if can_reserve else "verification"
@@ -179,21 +178,20 @@ def spin(user, round_id):
                 reference_type="MLAI_ARCADE", reference_id=str(row.pk),
             )
             result.update(points=points, ledgerId=ledger.pk)
-        if decision:
-            policy.record_play(decision, welcome=welcome)
-            result["arcade_policy"] = {
-                "version": policy.POLICY,
-                "play": min(3, decision.played + 1),
-                "table": "welcome" if welcome else "standard",
-                "candidate": candidate, "fallback": fallback,
-                "revealedAt": timezone.now().isoformat(),
+        policy.record_play(decision, welcome=welcome)
+        result["arcade_policy"] = {
+            "version": policy.POLICY,
+            "play": min(3, decision.played + 1),
+            "table": "welcome" if welcome else "standard",
+            "candidate": candidate, "fallback": fallback,
+            "revealedAt": timezone.now().isoformat(),
+        }
+        if bucket is not None:
+            result["arcade_policy"]["shadow"] = {
+                "bucket": bucket, "eligible": decision.eligible,
+                "business": decision.business.pk if decision.business else None,
+                "participant": decision.participant.pk,
             }
-            if bucket is not None:
-                result["arcade_policy"]["shadow"] = {
-                    "bucket": bucket, "eligible": decision.eligible,
-                    "business": decision.business.pk if decision.business else None,
-                    "participant": decision.participant.pk,
-                }
         row.metadata = {**row.metadata, **result, "prize": prize}
         row.status = "revealed"
         row.save(update_fields=("metadata", "status", "updated_at"))

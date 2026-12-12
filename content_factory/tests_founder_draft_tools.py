@@ -320,7 +320,7 @@ class DraftToolTests(TestCase):
 
     # -- zip ----------------------------------------------------------------
 
-    @override_settings(**{**FLAGS, "ARTICLES_SETUP_LADDER_ENABLED": True})
+    @override_settings(**FLAGS)
     def test_approved_download_contains_extractable_wiring_structured_data_and_exact_images(self, _latest):
         data = b"approved PNG fixture"
         review = snapshot(self.run.run_id, pending=False)
@@ -362,10 +362,6 @@ class DraftToolTests(TestCase):
             with self.subTest(key=key), mock.patch.object(tools, "fetch_image") as fetch:
                 self.assertEqual(self.call("get", "article/download", review=invalid).status_code, 409)
                 fetch.assert_not_called()
-        with override_settings(ARTICLES_SETUP_LADDER_ENABLED=False), mock.patch.object(tools, "fetch_image", return_value=(data, "png")):
-            previous = self.call("get", "article/download", review=review)
-        with zipfile.ZipFile(io.BytesIO(previous.content)) as archive:
-            self.assertEqual(set(archive.namelist()), {"article.md", "article.html", "images/1.png", "images/README.txt"})
         self.run.refresh_from_db()
         self.assertEqual((self.run.status, self.run.approval_state, self.run.result, Ledger.objects.count()), before)
 

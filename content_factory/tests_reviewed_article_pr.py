@@ -23,7 +23,7 @@ from .website_operations import validate_operation
 from .website_contract import WebsiteAuthorityError
 
 
-@override_settings(ARTICLES_SETUP_LADDER_ENABLED=True, ROO_API_KEY="fixture-service",
+@override_settings(ROO_API_KEY="fixture-service",
                    CONTENT_FACTORY_URL="http://factory.test", CONTENT_FACTORY_API_KEY="fixture-worker")
 class ReviewedArticlePRTests(TestCase):
     def setUp(self):
@@ -252,8 +252,6 @@ class ReviewedArticlePRTests(TestCase):
                               "connection_generation": self.site.generation + 1, "repository_id": self.site.repository_id}
         self.run.save()
         self.assertFalse(self.offer()["available"])
-        with override_settings(ARTICLES_SETUP_LADDER_ENABLED=False):
-            self.assertEqual(self.client.get(self.url).status_code,404)
         self.git_head.assert_not_called()
         self.transport.assert_not_called()
 

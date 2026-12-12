@@ -2,9 +2,8 @@
 
 Content Factory reports whole run snapshots and the backend compared them byte
 for byte, so a spelling difference ("" for null, "2" for 2, an upper-case
-repository owner) refused the snapshot and stopped the run. Behind
-ARTICLES_SNAPSHOT_MERGE_BY_MEANING_ENABLED every snapshot comparison uses the
-one normalisation below. A rail still refuses a real mismatch. Any other
+repository owner) refused the snapshot and stopped the run. Every snapshot
+comparison now uses the one normalisation below. A rail still refuses a real mismatch. Any other
 compared field keeps its owner's saved value and records the drift on the run.
 """
 from decimal import Decimal, InvalidOperation
@@ -12,7 +11,6 @@ import json
 import logging
 import re
 
-from django.conf import settings
 from django.utils import timezone
 
 logger = logging.getLogger(__name__)
@@ -48,17 +46,13 @@ SET_LIKE_FIELDS = frozenset({"acceptance_criteria"})
 _NUMBER = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)")
 
 
-def merge_by_meaning_enabled():
-    return getattr(settings, "ARTICLES_SNAPSHOT_MERGE_BY_MEANING_ENABLED", False) is True
-
-
 def final_refusal():
-    """``retryable: False`` for a coded 409, only behind the flag.
+    """``retryable: False`` for a coded 409.
 
-    The worker blocks a run on a non-retryable refusal that carries a code, so
-    the hint ships with the merge that makes such a refusal a real rail change.
+    The worker blocks a run on a non-retryable refusal that carries a code; with
+    merge by meaning such a refusal is a real rail change.
     """
-    return {"retryable": False} if merge_by_meaning_enabled() else {}
+    return {"retryable": False}
 
 
 def is_rail(field):

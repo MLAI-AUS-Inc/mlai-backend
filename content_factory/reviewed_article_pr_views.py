@@ -14,8 +14,6 @@ class FounderReviewedArticlePRView(APIView):
     """Show the selected destination, then accept an explicit approval for these bytes."""
 
     def _resolve(self, request, run_id):
-        if not reviewed.enabled():
-            raise reviewed.Unavailable("not_found", 404)
         ctx, error = views._resolve_context_or_response(request, require_domain=False)
         if error is not None:
             return None, None, error

@@ -189,8 +189,28 @@ def name_is_claude(name):
     return any(word in str(name or "").lower() for word in ("claude", "anthropic"))
 
 
-# Permissions Claude is never offered: its tools are hidden there (registry.CLAUDE_HIDDEN).
-CLAUDE_WITHHELD_SCOPES = frozenset({"article:generate"})
+def name_is_openai(name):
+    """ChatGPT and Codex register themselves under these names; OpenAI's app directory rules apply."""
+    return any(word in str(name or "").lower() for word in ("chatgpt", "openai", "codex"))
+
+
+def name_is_directory_app(name):
+    """AI apps whose directory listings leave out article generation (ChatGPT, Codex).
+
+    Claude is offered generation: articles it starts use stock photos only, never AI images.
+    """
+    return name_is_openai(name)
+
+
+def client_is_directory_app(grant):
+    try:
+        return name_is_directory_app(client_for(grant.get("client_id") or "").get("client_name"))
+    except OAuthError:
+        return False
+
+
+# Permissions ChatGPT and Codex are never offered: their tools are hidden there (registry.DIRECTORY_HIDDEN).
+DIRECTORY_WITHHELD_SCOPES = frozenset({"article:generate"})
 
 
 def create_intent(query):
@@ -221,8 +241,8 @@ def create_intent(query):
     # Hosts may add generic scopes such as offline_access. Ignore what this
     # resource does not offer; a request with nothing supported still fails.
     scopes = set(str(query.get("scope") or " ".join(sorted(default))).split()) & supported
-    if name_is_claude(client.get("client_name")):
-        scopes -= CLAUDE_WITHHELD_SCOPES
+    if name_is_directory_app(client.get("client_name")):
+        scopes -= DIRECTORY_WITHHELD_SCOPES
     if not getattr(settings, "MLAI_MCP_CATCH_UP_ENABLED", False):
         scopes.discard("community:read-state")
     if not scopes:

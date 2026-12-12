@@ -31,15 +31,16 @@ def effective_scope(module, name, principal):
     return scopes_for(module)[name]
 
 
-# Anthropic's directory does not accept connectors that generate images with AI, and a generated
-# article comes with AI hero images, so Claude is not offered article generation.
-CLAUDE_HIDDEN = frozenset({"generate_article"})
+# ChatGPT and Codex listings leave out article generation (articles come with AI hero images).
+# Claude is offered it: articles Claude starts use stock photos only (content-factory
+# image_source="stock"), which meets Anthropic's no AI image generation rule.
+DIRECTORY_HIDDEN = frozenset({"generate_article"})
 
 
 def hidden_names(principal):
     from . import catch_up
-    from .oauth import client_is_claude
-    hidden = CLAUDE_HIDDEN if client_is_claude(principal.grant) else frozenset()
+    from .oauth import client_is_directory_app
+    hidden = DIRECTORY_HIDDEN if client_is_directory_app(principal.grant) else frozenset()
     return hidden if catch_up.enabled() else hidden | catch_up.NAMES
 
 
@@ -76,7 +77,7 @@ def call(principal, name, arguments):
     if not isinstance(name, str):
         raise ValidationError("Use a supported tool name.")
     if name in hidden_names(principal):
-        if name in CLAUDE_HIDDEN:
+        if name in DIRECTORY_HIDDEN:
             raise ValidationError("Article generation is not available from this AI app. Start it in MLAI Chat.")
         raise ValidationError("This MLAI tool is not switched on yet.")
     if principal.grant["resource"] == mlai_url():
