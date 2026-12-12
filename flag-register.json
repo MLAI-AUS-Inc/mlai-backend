@@ -116,6 +116,12 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "AGENT_RUNTIME_BRIDGE_SIGNIN_ALL_USERS_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-03-31"
+    },
+    {
       "name": "AGENT_RUNTIME_BRIDGE_SIGNIN_ENABLED",
       "default": "false",
       "owner": "platform",
@@ -759,6 +765,12 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "ARTICLES_SETUP_DOCTOR_REPAIRS_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-03-31"
+    },
+    {
       "name": "ARTICLES_SETUP_EXAMPLE_AUTO_REMOVE_ENABLED",
       "default": "false",
       "owner": "platform",
@@ -933,6 +945,12 @@
       "default": "false",
       "owner": "platform",
       "expiry": "2027-03-31"
+    },
+    {
+      "name": "COMMUNITY_CHAT_BOOST_RECAPS_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-02-28"
     },
     {
       "name": "COMMUNITY_CHAT_CRM_ENABLED",
@@ -1651,6 +1669,12 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "MLAI_MCP_CATCH_UP_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
       "name": "MLAI_MCP_COMMUNITY_ENABLED",
       "default": "false",
       "owner": "platform",
@@ -2112,6 +2136,31 @@
     },
     {
       "name": "STARTUP_GRANTS_DM_NON_MEMBERS_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-06-30"
+    },
+    {
+      "name": "ARTICLES_VOICE_RESHAPE_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-03-31"
+    },
+    {
+      "name": "ARTICLES_VOICE_RESHAPE_ORGANIZATION_IDS",
+      "default": "",
+      "owner": "platform",
+      "expiry": "2027-03-31"
+    },
+    {
+      "name": "CONTENT_FACTORY_VOICE_RESHAPE_KEY",
+      "default": "",
+      "owner": "platform",
+      "expiry": "permanent",
+      "reason": "Operational setting (endpoint, credential, limit, timing or identity), not a rollout switch."
+    },
+    {
+      "name": "PULSE_AGENT_CHAT_REPLY_SAVE_ENABLED",
       "default": "false",
       "owner": "platform",
       "expiry": "2027-06-30"

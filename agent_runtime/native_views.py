@@ -5,14 +5,14 @@ from urllib.parse import urlsplit
 
 from django.conf import settings
 from django.shortcuts import get_object_or_404
-from rest_framework.exceptions import AuthenticationFailed, PermissionDenied, ValidationError
+from rest_framework.exceptions import AuthenticationFailed, NotFound, PermissionDenied, ValidationError
 from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
 from .authentication import OwnerAuthentication, bearer_value
 from .models import AgentEnrollment, AgentInstallation
-from . import bridge_signin, dot_matrix, native_installations, native_sources, serializers as schema
+from . import bridge_signin, dot_matrix, grok_routine_link, native_installations, native_providers, native_sources, serializers as schema
 from .views import RuntimeView
 
 
@@ -42,7 +42,7 @@ class NativeInstallationsView(NativeOwnerView):
                 "limits": {"personal_limit": native_installations.personal_limit(),
                            "personal_used": 0}})
         rows = AgentInstallation.objects.filter(owner=request.user, community_id=community,
-            app_id__in=("openai-dot", "mlai-community")).select_related("owner_device").order_by("-created_at")
+            app_id__in=native_providers.NATIVE_APP_IDS).select_related("owner_device").order_by("-created_at")
         # Revoked public identities remain owner-visible tombstones so search
         # results cannot mistake them for ordinary users when directory data is absent.
         return Response({"community_id": community,
@@ -152,7 +152,7 @@ class NativePersonalMentionView(NativeOwnerView):
 
 # Only a qualified transport can reach the native conversation route.
 # Catalog entries alone confer no access.
-NATIVE_CONVERSATION_TRANSPORTS = {"openai-dot": dot_matrix}
+NATIVE_CONVERSATION_TRANSPORTS = dict.fromkeys(native_providers.PERSONAL_APP_IDS, dot_matrix)
 
 
 class NativeConversationView(NativeOwnerView):
@@ -164,15 +164,24 @@ class NativeConversationView(NativeOwnerView):
             AgentInstallation,
             pk=installation_id,
             owner=request.user,
-            app_id__in=tuple(NATIVE_CONVERSATION_TRANSPORTS),
+            app_id__in=tuple(app_id for app_id in NATIVE_CONVERSATION_TRANSPORTS
+                             if app_id == "openai-dot" or native_providers.private_dm_available(app_id, request.user.pk)
+                             or (app_id == "grok-bot" and grok_routine_link.candidate_owner(request.user.pk))),
         )
+        if (installation.app_id != "openai-dot" and not native_providers.private_dm_available(
+                installation.app_id, request.user.pk, getattr(installation, "community_id", None))):
+            raise NotFound()
         # Bind the authenticated MLAI account to one of its verified devices.
         key = request.headers.get("X-MLAI-Public-Key", "")
         if not native_crypto_public_key(key):
             raise PermissionDenied("Use a verified MLAI Chat device.")
         native_sources.current_device(request.user, public_key=key)
-        transport = NATIVE_CONVERSATION_TRANSPORTS[installation.app_id]
         self.installation = installation
+        self.routine = grok_routine_link.serves(installation)
+        if self.routine:
+            from . import grok_routine_transport
+            return grok_routine_transport, grok_routine_link.binding(installation, channel_id)
+        transport = NATIVE_CONVERSATION_TRANSPORTS[installation.app_id]
         return transport, transport.available_room(installation, channel_id)
 
     def get(self, request, installation_id, channel_id):
@@ -182,7 +191,7 @@ class NativeConversationView(NativeOwnerView):
         if before is not None and not rich:
             raise ValidationError("Use the paginated conversation format.")
         result = transport.recent_messages(binding, before, rich=True) if rich else transport.recent_messages(binding)
-        state = bridge_signin.connection(self.installation)
+        state = "connected" if self.routine else bridge_signin.connection(self.installation)
         if state is not None:
             # Lets the DM show "disconnected" and Reconnect instead of silence.
             result["connection"] = state
@@ -193,12 +202,15 @@ class NativeConversationView(NativeOwnerView):
         if not isinstance(data, dict) or set(data) - {"binding_revision"} not in ({"text", "transaction_id"}, {"event_id", "choice"}):
             raise ValidationError("Choose a message or an approval.")
         transport, binding = self.conversation(request, installation_id, channel_id)
-        if "binding_revision" in data:
-            dot_matrix.require_revision(binding, data["binding_revision"])
-        bridge_signin.require_connected(self.installation)
+        if self.installation.app_id in native_providers.PRIVATE_AGENTS or "binding_revision" in data:
+            dot_matrix.require_revision(binding, data.get("binding_revision"))
+        if not self.routine:
+            bridge_signin.require_connected(self.installation)
         if "text" in data:
             result = transport.send_text(binding, data["text"], data["transaction_id"])
         else:
+            if self.routine:
+                raise ValidationError("Grok routine messages support text only.")
             result = transport.vote(binding, data["event_id"], data["choice"], binding_revision=data.get("binding_revision"))
         return Response(result, status=202)
 
@@ -211,6 +223,8 @@ class NativeConversationMediaView(NativeConversationView):
         from . import dot_assets
         _, binding = self.conversation(request, installation_id, channel_id)
         dot_matrix.require_revision(binding, request.query_params.get("binding_revision"))
+        if self.routine:
+            raise NotFound()
         return dot_assets.serve(binding, request.query_params.get("event_id"), request.headers.get("Range"))
 
 
@@ -243,7 +257,7 @@ class NativeRegistryView(APIView):
         registered = AgentInstallation.objects.filter(public_key=public_key, community_id__isnull=False).exists()
         response = Response({"public_key": public_key, "relay_url": relay, "registered": registered})
         installation = AgentInstallation.objects.filter(public_key=public_key, community_id__isnull=False).first() if registered else None
-        if getattr(installation, "app_id", None) in {"openai-dot", "mlai-community"}:
+        if getattr(installation, "app_id", None) in native_providers.NATIVE_APP_IDS:
             response.data["app_id"] = installation.app_id
         response["Cache-Control"] = "no-store"
         return response

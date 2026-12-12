@@ -631,6 +631,8 @@ COMMUNITY_CHAT_ROLE_SERVICE_TOKEN = os.getenv('COMMUNITY_CHAT_ROLE_SERVICE_TOKEN
 # Native MLAI Chat boost posts: the relay asks the backend to charge each
 # top-level post in the boost room before storing it (roo/native_boost.py).
 # The service token is debit-capable and must differ from the role token.
+# First-party review uses the existing Volunteer Points Admin queue.
+COMMUNITY_CHAT_BOOST_RECAPS_ENABLED = _env_is_true('COMMUNITY_CHAT_BOOST_RECAPS_ENABLED', False)
 COMMUNITY_CHAT_BOOST_SERVICE_TOKEN = os.getenv('COMMUNITY_CHAT_BOOST_SERVICE_TOKEN', '')
 COMMUNITY_CHAT_BOOST_CHANNEL_ID = os.getenv('COMMUNITY_CHAT_BOOST_CHANNEL_ID', '1d9af6d1-0b19-5bc1-9246-c85110cf5c8d')
 # Volunteer is a separate, read-first rollout. No UI preference enables awards.
@@ -1366,6 +1368,9 @@ ARTICLES_STAFF_HOLD_ALERTS_ENABLED = os.getenv('ARTICLES_STAFF_HOLD_ALERTS_ENABL
 # run stopped with no next action. A kill switch that defaults on; the sweep runs at
 # most every 10 minutes with bounded, indexed queries.
 ARTICLES_FOUNDER_STUCK_ALERTS_ENABLED = _env_is_true('ARTICLES_FOUNDER_STUCK_ALERTS_ENABLED', True)
+# Setup doctor, stage 2 (11 Dec 2026): re-open a setup that stopped on a failure of ours,
+# once per stop, with the staff console's guards. Off until switched on.
+ARTICLES_SETUP_DOCTOR_REPAIRS_ENABLED = _env_is_true('ARTICLES_SETUP_DOCTOR_REPAIRS_ENABLED', False)
 # Plan F7: alerts about one startup's open problem with one product reply in that
 # problem's Slack thread, and a 9 am Melbourne summary lists every open problem
 # (content_factory/founder_alert_summary.py). A kill switch that defaults on.
@@ -2713,6 +2718,12 @@ OFFER_PAGE_CHECK_MODEL = os.getenv("OFFER_PAGE_CHECK_MODEL", "gpt-5.6-luna")
 PULSE_QUALITY_MODEL_ENABLED = _env_is_true("PULSE_QUALITY_MODEL_ENABLED", False)
 PULSE_QUALITY_MODEL = os.getenv("PULSE_QUALITY_MODEL", "gpt-6.2-sol")
 
+# "Use <agent>" on Pulse: MLAI sends the draft request to the founder's own Dot
+# itself and saves the Dot's marked chat reply as a private needs_review draft
+# when the Dot cannot use MLAI's tools (startup_updates/mcp/chat_reply.py). Off,
+# the agent-draft-reply/ endpoints answer 404 and clients send the request as before.
+PULSE_AGENT_CHAT_REPLY_SAVE_ENABLED = _env_is_true("PULSE_AGENT_CHAT_REPLY_SAVE_ENABLED", False)
+
 # Enable after Chat startup routes and Roo link-origin configuration are deployed.
 ROO_FOUNDER_LINK_CHAT_ENABLED = _env_is_true("ROO_FOUNDER_LINK_CHAT_ENABLED", False)
 
@@ -2728,6 +2739,9 @@ MLAI_MCP_ENABLED = _env_is_true("MLAI_MCP_ENABLED", False)
 MLAI_MCP_COMMUNITY_ENABLED = _env_is_true("MLAI_MCP_COMMUNITY_ENABLED", False)
 MLAI_MCP_COMMUNITY_RELAY_URL = os.getenv("MLAI_MCP_COMMUNITY_RELAY_URL", "")
 MLAI_MCP_COMMUNITY_SECRET = os.getenv("MLAI_MCP_COMMUNITY_SECRET", "")
+# Catch up tools (get_catch_up, mark_channels_read, undo_mark_read) and the
+# "Mark channels read for me" consent box. Needs the community relay above.
+MLAI_MCP_CATCH_UP_ENABLED = _env_is_true("MLAI_MCP_CATCH_UP_ENABLED", False)
 MLAI_MCP_CLIENT_INSTALL_URLS = json.loads(os.getenv("MLAI_MCP_CLIENT_INSTALL_URLS", "{}"))
 VALLEY_MCP_ENABLED = _env_is_true("VALLEY_MCP_ENABLED", False)
 VALLEY_MCP_PUBLIC_BASE_URL = os.getenv("VALLEY_MCP_PUBLIC_BASE_URL", "")
@@ -2766,6 +2780,8 @@ AGENT_RUNTIME_DOT_MATRIX_CA_FILE = os.getenv("AGENT_RUNTIME_DOT_MATRIX_CA_FILE",
 # One-click provider sign-in through the private agent bridge host (ops/agent_bridges/).
 # Off by default; when on, only the listed MLAI user ids can connect.
 AGENT_RUNTIME_BRIDGE_SIGNIN_ENABLED = _env_is_true("AGENT_RUNTIME_BRIDGE_SIGNIN_ENABLED", False)
+# Dot member rollout only. Enrollment, community and verified-device checks remain mandatory.
+AGENT_RUNTIME_BRIDGE_SIGNIN_ALL_USERS_ENABLED = _env_is_true("AGENT_RUNTIME_BRIDGE_SIGNIN_ALL_USERS_ENABLED", False)
 AGENT_RUNTIME_BRIDGE_SIGNIN_USERS = frozenset(filter(None, (
     item.strip() for item in os.getenv("AGENT_RUNTIME_BRIDGE_SIGNIN_USERS", "").split(",")
 )))
@@ -2774,6 +2790,19 @@ AGENT_RUNTIME_BRIDGE_PROVISION_SECRET = os.getenv("AGENT_RUNTIME_BRIDGE_PROVISIO
 AGENT_RUNTIME_BRIDGE_MATRIX_TOKEN = os.getenv("AGENT_RUNTIME_BRIDGE_MATRIX_TOKEN", "")
 AGENT_RUNTIME_BRIDGE_MATRIX_SERVER = os.getenv("AGENT_RUNTIME_BRIDGE_MATRIX_SERVER", "")
 AGENT_RUNTIME_BRIDGE_GHOST_PREFIX = os.getenv("AGENT_RUNTIME_BRIDGE_GHOST_PREFIX", "@chatgpt-dots_")
+# Hosted API reads the private registry on demand. A single-owner JSON setting supports existing pilots.
+AGENT_RUNTIME_GROK_ROUTINE_FILE = os.getenv("AGENT_RUNTIME_GROK_ROUTINE_FILE", "")
+try:
+    AGENT_RUNTIME_GROK_ROUTINE_PILOT = json.loads(os.getenv("AGENT_RUNTIME_GROK_ROUTINE_PILOT") or "{}")
+except ValueError:
+    AGENT_RUNTIME_GROK_ROUTINE_PILOT = {}
+
+# Bridges added after the first one: {"<app id>": {"provision_url", "provision_secret", "ghost_prefix"}}.
+AGENT_RUNTIME_BRIDGES = json.loads(os.getenv("AGENT_RUNTIME_BRIDGES", "") or "{}")
+# App ids whose sign-in is on. Each further provider stays off until it is named here.
+AGENT_RUNTIME_BRIDGE_SIGNIN_PROVIDERS = frozenset(filter(None, (
+    item.strip() for item in os.getenv("AGENT_RUNTIME_BRIDGE_SIGNIN_PROVIDERS", "openai-dot").split(",")
+)))
 
 # Future Maek rollout controls: defaults preserve the current pilot.
 def _native_bounded_int(name, default, low, high):
@@ -3061,6 +3090,15 @@ ARTICLES_READINESS_RECHECK_RULES_ENABLED = _env_is_true("ARTICLES_READINESS_RECH
 ARTICLES_READINESS_PIN_ENABLED = _env_is_true("ARTICLES_READINESS_PIN_ENABLED", False)
 ARTICLES_READINESS_NIGHTLY_COMPARE_ENABLED = _env_is_true("ARTICLES_READINESS_NIGHTLY_COMPARE_ENABLED", True)
 ARTICLES_READINESS_DOMAINS = os.getenv("ARTICLES_READINESS_DOMAINS", "talathrive.com,la-vie.com.au,mlai.au")
+
+# Articles: let a founder's own agent (a ChatGPT Dot) reshape the tone of an
+# article while Content Factory writes it (content_factory/article_voice_reshape.py).
+# Off by default; when on, only organizations listed by id take part ("*" = all).
+ARTICLES_VOICE_RESHAPE_ENABLED = _env_is_true("ARTICLES_VOICE_RESHAPE_ENABLED", False)
+ARTICLES_VOICE_RESHAPE_ORGANIZATION_IDS = _env_list("ARTICLES_VOICE_RESHAPE_ORGANIZATION_IDS", [])
+# Content Factory's own key for the voice-reshape service endpoints. Narrower
+# than the shared service key, because these endpoints send text as a person.
+CONTENT_FACTORY_VOICE_RESHAPE_KEY = os.getenv("CONTENT_FACTORY_VOICE_RESHAPE_KEY", "")
 
 # P2 founder journey ("self-healing"). Every switch defaults off, so a deploy
 # alone changes nothing. New behaviour applies only to the P2 cohort

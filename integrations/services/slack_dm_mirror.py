@@ -4150,6 +4150,59 @@ def ingest_slack_dm_event(payload: dict[str, Any]) -> dict[str, Any] | None:
     return {"status": "duplicate" if duplicates else "ignored", "count": duplicates}
 
 
+def _link_private_chat_media(
+    conversation,
+    grant,
+    *,
+    operation: str,
+    normalized: dict[str, Any],
+    raw_payload: Any,
+    message_id: str,
+    author_pubkey: str,
+    text: str,
+    delivery_metadata: dict[str, Any],
+) -> str:
+    """Give the Slack side signed links for voice, images and files.
+
+    A Chat ``/media/`` link needs a signed-in MLAI Chat member, so in a Slack
+    DM or private channel it was dead. The create records its signed media;
+    an edit reuses the create's record so the links survive edits.
+    """
+    from integrations.services.community_bridge import voice as bridge_media
+
+    event_id, event_author = message_id, author_pubkey
+    if operation == CommunityBridgeDeliveryType.CREATE:
+        media = bridge_media.private_media_from_callback(
+            normalized, raw_payload if isinstance(raw_payload, dict) else {}
+        )
+    else:
+        create = (
+            SlackDmMirrorDelivery.objects.filter(
+                conversation=conversation,
+                source_platform=CommunityBridgePlatform.BUZZ,
+                operation=CommunityBridgeDeliveryType.CREATE,
+                metadata__source_event_id=message_id,
+            )
+            .order_by("-pk")
+            .first()
+        )
+        media = (create.metadata or {}).get("chat_media") if create is not None else None
+        if create is not None:
+            event_author = str(create.source_author_id or "").strip().lower()
+    if not isinstance(media, dict) or not media:
+        return text
+    delivery_metadata["chat_media"] = media
+    return bridge_media.link_private_media(
+        text,
+        media,
+        chat_channel_id=conversation.mlai_channel_id,
+        slack_workspace_id=grant.slack_workspace_id,
+        slack_conversation_id=conversation.slack_conversation_id,
+        event_id=event_id,
+        author_id=event_author,
+    )
+
+
 def ingest_mlai_dm_event(payload: dict[str, Any]) -> dict[str, Any] | None:
     """Queue one owner-authored MLAI private operation for Slack."""
 
@@ -4296,6 +4349,17 @@ def ingest_mlai_dm_event(payload: dict[str, Any]) -> dict[str, Any] | None:
                 return {"status": "rejected", "error": "slack_mention_unavailable"}
             if mention_ids:
                 delivery_metadata["slack_mention_ids"] = mention_ids
+            queued_text = _link_private_chat_media(
+                conversation,
+                grant,
+                operation=operation,
+                normalized=normalized,
+                raw_payload=raw_payload,
+                message_id=message_id,
+                author_pubkey=author_pubkey,
+                text=queued_text,
+                delivery_metadata=delivery_metadata,
+            )
         # Bind the callback to the room/audience we just locked and authorized.
         # Outgoing roots and mutations must retain this for later target/echo
         # resolution; a completed row from an earlier room is not a target.

@@ -271,6 +271,7 @@ class FeaturedViewTests(SimpleTestCase):
                 patch.object(quality, "score_draft", side_effect=lambda row, value, marks: quality.score_update(
                     value, marks=marks)) as score, \
                 patch.object(stored, "stored_marks", return_value={31: TOP}) as marks, \
+                patch.object(views, "attach_people", side_effect=lambda rows, values, **kwargs: values) as people, \
                 patch.object(views.timezone, "localdate", return_value=date(2026, 12, 9)):
             order.return_value.__getitem__.return_value = rows
             shared = lookup.return_value
@@ -283,6 +284,8 @@ class FeaturedViewTests(SimpleTestCase):
         shared.filter.assert_any_call(month__gte=date(2026, 9, 1))
         shared.filter.assert_any_call(organization_id__in=[1])
         [card] = response.data["startups"]
+        # Who wrote it is read for the picked update only, the one the card shows.
+        self.assertEqual([row.name for row in people.call_args.args[0]], ["strong"])
         self.assertEqual({key: card[key] for key in ("id", "name", "updateCount", "overview")},
             {"id": 1, "name": "HealthLoop", "updateCount": 5, "overview": STRONG["startupOverview"]})
         self.assertEqual(card["latest"]["id"], 1)
@@ -296,6 +299,7 @@ class FeaturedViewTests(SimpleTestCase):
         readable = Obj(filter=lambda **kwargs: kwargs)
         with patch.object(views, "readable_updates", return_value=(readable, {4})) as access, \
                 patch.object(views, "community_feed_order") as order, \
+                patch.object(views, "attach_people", side_effect=lambda rows, values, **kwargs: values), \
                 patch.object(views, "shared_row", side_effect=lambda row, shared: {
                     "id": row.name, "startup": {"id": 4, "name": "Acme"}, "startupOverview": "We help."}) as shared:
             order.return_value.__getitem__.return_value = rows

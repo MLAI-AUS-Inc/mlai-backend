@@ -640,6 +640,11 @@ class BuzzBridgeClient:
         return cls._read_attachment("v1/image-media", reference["mime"], "image", reference)
 
     @classmethod
+    def read_file(cls, **reference) -> bytes:
+        """Read one signed video, document or other file through the adapter export."""
+        return cls._read_attachment("v1/file-media", reference["mime"], "file", reference)
+
+    @classmethod
     def _read_attachment(cls, path: str, content_type: str, label: str, reference: dict) -> bytes:
         api_token = cls._api_token()
         if not api_token:

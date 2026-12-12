@@ -7178,7 +7178,8 @@ def _setup_pr_changes_outcome(*, run, context, config, pull, pr_number, checks, 
     return {"outcome": "waiting", "detail": SETUP_PR_CHECKING_DETAIL, "checks": checks, "run": run}
 
 
-def _attempt_setup_publish_merge(*, run, context, automatic=False, owner_publish=False, hosted_publish=None):
+def _attempt_setup_publish_merge(*, run, context, automatic=False, owner_publish=False, hosted_publish=None,
+                                 owner_consented=False):
     from .p2_foundation import run_merge_policy, BACKEND_WORKER
     from .website_nested_review import publication_enabled
 
@@ -7189,6 +7190,8 @@ def _attempt_setup_publish_merge(*, run, context, automatic=False, owner_publish
     owner_intent = {"owner_publish": True} if nested_publish or hosted_publish else {}
     if hosted_publish:
         owner_intent["hosted_publish"] = hosted_publish
+    if owner_consented:
+        owner_intent["owner_consented"] = True
     outcome = _attempt_setup_publish_merge_authorized(run=run, context=context, automatic=automatic, **owner_intent)
     if outcome.get("outcome") == "merged":
         outcome["run"] = _maybe_verify_merged_setup_for_blocked_articles(run=outcome["run"], context=context)
@@ -7197,7 +7200,7 @@ def _attempt_setup_publish_merge(*, run, context, automatic=False, owner_publish
 
 @guarded_backend_run_action("setup")
 def _attempt_setup_publish_merge_authorized(*, run, context, automatic=False, owner_publish=False,
-                                          hosted_publish=None):
+                                          hosted_publish=None, owner_consented=False):
     """Merge the setup PR under current consent and an exact GitHub head fence.
 
     Protected pull requests remain available for review and an explicit retry.
@@ -7341,7 +7344,8 @@ def _attempt_setup_publish_merge_authorized(*, run, context, automatic=False, ow
             return {"outcome": "manual_required", "detail": detail, "checks": checks, "run": run}
     policy = setup_merge_policy(config.website_connection, pull, token=token, checks=checks,
         requires_review=automatic and bool(config.requires_review),
-        **({"reviews_satisfied": reviewed} if hosted_approved else {}))
+        **({"reviews_satisfied": reviewed} if hosted_approved else {}),
+        **({"owner_consented": True} if owner_consented and not hosted_approved else {}))
     if policy["decision"] == "wait":
         if hosted_approved:
             hosted.persist_waiting(run, hosted_approved, hosted_user)
@@ -7395,13 +7399,20 @@ def _attempt_setup_publish_merge_authorized(*, run, context, automatic=False, ow
         "checks": {"state": "manual_merge_required", "ready": False, "message": refusal["reason"]}, "run": run}
 
 
-def _merge_setup_pr_for_run(*, run, context, owner_publish=False):
+def _merge_setup_pr_for_run(*, run, context, owner_publish=False, owner_consented=False):
     """Manual 'Publish' action wrapper around _attempt_setup_publish_merge. Returns
     (run, None) when merged or publishing (native auto-merge enabled), else
     (None, error Response)."""
-    outcome = _attempt_setup_publish_merge(run=run, context=context, **({"owner_publish": True} if owner_publish else {}))
+    outcome = _attempt_setup_publish_merge(run=run, context=context, **({"owner_publish": True} if owner_publish else {}),
+        **({"owner_consented": True} if owner_consented else {}))
     kind = outcome.get("outcome")
-    if kind in ("merged", "auto_merge_pending", "waiting"):
+    if kind == "waiting":
+        # Nothing merged yet. Tell the client what it is waiting for, so the
+        # press never looks as if nothing happened.
+        waiting_run = outcome.get("run") or run
+        waiting_run.setup_publish_waiting_reason = str(outcome.get("detail") or "Waiting for GitHub.")
+        return waiting_run, None
+    if kind in ("merged", "auto_merge_pending"):
         return outcome.get("run") or run, None
     if kind == "no_repo":
         return None, Response({"detail": outcome.get("detail")}, status=status.HTTP_400_BAD_REQUEST)
@@ -7447,8 +7458,11 @@ def _maybe_auto_publish_setup(*, run, context):
     if owner_approval is not None and owner_approval.may_merge_setup(organization=context.organization, run=run) is False:
         logger.info("vibe_marketing_setup_auto_publish_waits_for_owner run_id=%s", run.run_id)
         return
+    owner_clicked = owner_approval is not None and owner_approval.may_merge_setup(
+        organization=context.organization, run=run) is True
     try:
-        outcome = _attempt_setup_publish_merge(run=run, context=context, automatic=True)
+        outcome = _attempt_setup_publish_merge(run=run, context=context, automatic=True,
+            **({"owner_consented": True} if owner_clicked else {}))
         logger.info("vibe_marketing_setup_auto_publish run_id=%s outcome=%s", run.run_id, outcome.get("outcome"))
     except Exception as exc:
         logger.warning("vibe_marketing_setup_auto_publish_failed run_id=%s error=%s", run.run_id, exc)
@@ -16055,6 +16069,8 @@ def _call_content_factory_run_action(
                 "error": str(exc),
                 "errors": [str(exc)],
                 "content_factory_transport_error": True,
+                # No connection was made, so Content Factory never saw this request.
+                **({"content_factory_request_unsent": True} if isinstance(exc, http_client.ConnectTimeout) else {}),
                 "retryable": True,
                 "diagnostics": _content_factory_diagnostics(
                     remote_config,
@@ -21223,12 +21239,33 @@ def control_article_run(*, user, context, run, action, data, run_id=None, goal_o
                 return Response({**body, "setupPublicationOutcome": hosted.WAITING if outcome == "waiting" else "merged"})
             return Response({"detail": result.get("detail") or "The directory could not be published."}, status=409)
         nested = bool(site and scope_for(site))
-        if nested and not user_may_use_organization(user, context.organization):
+        owner = user_may_use_organization(user, context.organization)
+        if nested and not owner:
             return Response({"detail": "Only the startup owner can publish this website setup."}, status=403)
-        merged_run, merge_error = _merge_setup_pr_for_run(run=run, context=context, **({"owner_publish": True} if nested else {}))
+        from . import website_setup_preview as setup_visual
+        revision = payload.get("setup_preview_revision")
+        if (owner and isinstance(revision, str) and revision and setup_visual.required(run)
+                and run.approval_state == ContentFactoryApprovalState.APPROVED
+                and _run_mapping(run.result).get(setup_visual.APPROVED) is None):
+            # An approved setup whose approval was never saved (its answer was
+            # lost) must not be a dead end: the owner's Publish of the same
+            # preview restores it. A different saved approval is never replaced.
+            try:
+                setup_visual.require_reviewed_revision(run, context.organization, revision, verify_source=True)
+                setup_visual.remember_owner_consent(run, context.organization, revision)
+                logger.info("founder_setup_publish_consent org=%s run=%s", context.organization.pk, run.run_id)
+            except WebsiteAuthorityError as error:
+                # Say why in the founder's words (a moved website needs a restart, not a second approval).
+                blocker = (setup_visual.founder_preview(run, context.organization) or {}).get("approval_blocked_reason")
+                return Response({**error.as_dict(), **({"detail": blocker} if blocker else {})}, status=error.status)
+        merged_run, merge_error = _merge_setup_pr_for_run(run=run, context=context,
+            **({"owner_publish": True} if nested else {}), **({"owner_consented": True} if owner else {}))
         if merge_error:
             return merge_error
-        return Response(_serialize_run(merged_run or run, context=context), status=status.HTTP_200_OK)
+        waiting = getattr(merged_run, "setup_publish_waiting_reason", None)
+        return Response({**_serialize_run(merged_run or run, context=context),
+            **({"setupPublishWaiting": waiting} if waiting else {})},
+            status=status.HTTP_200_OK)
 
     remote_run = run
     admitted_publish_child = None
@@ -21347,6 +21384,16 @@ def control_article_run(*, user, context, run, action, data, run_id=None, goal_o
             if setup_owner_approval is not None:
                 logger.info("founder_setup_owner_click org=%s run=%s merge=%s", context.organization.pk, run.run_id,
                             setup_owner_approval.get("merge"))
+    # A setup approve opens the pull request inside this call, which can take
+    # longer than a short wait. Its answer may be lost; the owner's consent may not.
+    setup_approve = action == "approve" and run.workflow == "article_system_setup"
+    owner_consent = None
+    if reviewed_visual and action == "approve":
+        try:
+            owner_consent = (reviewed_visual["revision"],
+                setup_visual.remember_owner_consent(run, context.organization, reviewed_visual["revision"])[1])
+        except WebsiteAuthorityError as exc:
+            return Response(exc.as_dict(), status=exc.status)
     remote_data = _call_content_factory_run_action(
         run_id=remote_run.run_id,
         action=action,
@@ -21356,21 +21403,35 @@ def control_article_run(*, user, context, run, action, data, run_id=None, goal_o
            if staff_setup_recovery is not None and action == "resume" else {}),
         # Wait for the worker's durable publication acknowledgement so its exact-review
         # receipt is saved, including an explicit worker rejection.
-        timeout=(3, 45) if approval_requires_receipt else (
+        timeout=(3, 45) if approval_requires_receipt or setup_approve else (
             (3, 20) if action in {"promote-bundle", "publish-pr"} else (3, 15)
         ),
-        transport_errors_are_pending=action in {"promote-bundle", "publish-pr"},
+        transport_errors_are_pending=action in {"promote-bundle", "publish-pr"} or setup_approve,
         **({"control_user": command.user} if action in {"promote-bundle", "publish-pr"} else {}),
         **({"control_user": command.user, "control_command_key": next((command.data.get(key) for key in
             ("_backend_control_command_key", "idempotency_key", "idempotencyKey", "clientRequestId")
             if command.data.get(key)), None)} if action == "resume" else {}),
     )
+    from .website_views import setup_approve_outcome_unknown, setup_approve_rejected
+    setup_approve_unknown = setup_approve and setup_approve_outcome_unknown(remote_data)
     if setup_owner_approval is not None:
-        # The owner click counts only for an approve Content Factory accepted.
-        from .website_views import restore_setup_owner_approval, setup_approve_rejected
+        # The owner click counts for an approve Content Factory accepted, and
+        # stands while the answer is unknown. Only a refusal reverts it.
+        from .website_views import restore_setup_owner_approval
         if setup_approve_rejected(remote_data):
             restore_setup_owner_approval(context.organization, owner_approval_snapshot)
             logger.info("founder_setup_owner_click_reverted org=%s run=%s", context.organization.pk, run.run_id)
+    if owner_consent is not None and not setup_approve_unknown and setup_approve_rejected(remote_data):
+        setup_visual.forget_owner_consent(run, *owner_consent)
+    if setup_approve_unknown:
+        # Content Factory may still be opening the pull request. Answer "in
+        # progress"; the run's status reads show the pull request when it exists.
+        logger.info("founder_setup_approve_pending org=%s run=%s status_code=%s", context.organization.pk, run.run_id,
+                    remote_data.get("content_factory_status_code") or 0)
+        run = ContentFactoryRun.objects.prefetch_related("steps").get(pk=run.pk)
+        return Response({**_serialize_run(run, context=context), "approvalPending": True,
+            "detail": "We're still adding this to your website. This page updates on its own."},
+            status=status.HTTP_202_ACCEPTED)
 
     from .run_owned_controls import owned_control_response
     owned_response = owned_control_response(run=run, remote_run=remote_run, user=command.user, context=context,

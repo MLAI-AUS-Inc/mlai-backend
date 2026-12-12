@@ -31,15 +31,28 @@ def effective_scope(module, name, principal):
     return scopes_for(module)[name]
 
 
+# Anthropic's directory does not accept connectors that generate images with AI, and a generated
+# article comes with AI hero images, so Claude is not offered article generation.
+CLAUDE_HIDDEN = frozenset({"generate_article"})
+
+
+def hidden_names(principal):
+    from . import catch_up
+    from .oauth import client_is_claude
+    hidden = CLAUDE_HIDDEN if client_is_claude(principal.grant) else frozenset()
+    return hidden if catch_up.enabled() else hidden | catch_up.NAMES
+
+
 def catalogue(principal):
     """Return granted tools with portable OAuth security metadata."""
     result = []
+    hidden = hidden_names(principal)
     for module in modules(principal.grant["resource"]):
         mapping = scopes_for(module)
         for item in module.TOOLS:
             scope = effective_scope(module, item["name"], principal)
             required = [scope] if isinstance(scope, str) else list(scope)
-            if not set(required) <= set(principal.grant["scopes"]):
+            if not set(required) <= set(principal.grant["scopes"]) or item["name"] in hidden:
                 continue
             value = deepcopy(item)
             if module is tools:
@@ -51,6 +64,10 @@ def catalogue(principal):
     if principal.grant["resource"] == mlai_url():
         from .native_agents import available_tools
         result.extend(available_tools(principal))
+    for value in result:
+        # MCP allows the display name in either place; Claude's directory reads annotations.title.
+        if value.get("title"):
+            value.setdefault("annotations", {}).setdefault("title", value["title"])
     return result
 
 
@@ -58,6 +75,10 @@ def call(principal, name, arguments):
     """Dispatch only within the token audience and recheck grants in the adapter."""
     if not isinstance(name, str):
         raise ValidationError("Use a supported tool name.")
+    if name in hidden_names(principal):
+        if name in CLAUDE_HIDDEN:
+            raise ValidationError("Article generation is not available from this AI app. Start it in MLAI Chat.")
+        raise ValidationError("This MLAI tool is not switched on yet.")
     if principal.grant["resource"] == mlai_url():
         from . import native_agents
         if name in native_agents.TOOL_SCOPES:

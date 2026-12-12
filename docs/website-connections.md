@@ -723,3 +723,9 @@ With `ARTICLES_HOSTED_VERIFIER_MEMORY_LARGE_ENABLED`, confirmed resource exhaust
 For verified GitHub access failures, the same preparation waits for its founder to authorize the selected repository. The existing prepare recheck reserves one verification of the saved candidate. Revocation, a changed source or candidate, and late outcomes from earlier jobs cannot authorize a new candidate.
 
 Chat can project `receipt.verification_recovery` with its stage, state and support reference. Saved diagnostic evidence stays on the server. Valid post-merge verification clears the diagnostic from the founder's operation.
+
+## Setup doctor
+
+`content_factory/website_setup_doctor.py` names one cause, one owner (`us`, `founder` or `staff`) and one repair for every connected startup whose readiness record is not `ready`. It reads what is true (setup merged, marker on the live page, target present, the stop's failure class and action) and not the step the Prepare chain is on. `python manage.py diagnose_stuck_setups [--live]` prints the report and changes nothing.
+
+`content_factory/website_setup_doctor_repairs.py` applies repairs, off unless `ARTICLES_SETUP_DOCTOR_REPAIRS_ENABLED` is true. A preparation that stopped on a failure of ours and offers only "open the run" or "retry" is re-opened from a fresh scan through the staff console's `reset_setup` and all of its guards, once per stop and at most twice per preparation; after that the cause is `repairs_exhausted` and staff own it. While such a stop is queued, `prepare_receipt` shows the founder no button. It never approves or merges a pull request.

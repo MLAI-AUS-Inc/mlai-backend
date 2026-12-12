@@ -67,7 +67,11 @@ from .vibe_marketing_views import (
 
 from .reviewed_article_pr_views import FounderReviewedArticlePRView
 
+from .article_voice_reshape_views import ArticleVoiceAgentView
+
 urlpatterns = [
+    path("article-voice-agent/", ArticleVoiceAgentView.as_view(), name="article-voice-agent"),
+    path("article-voice-agent", ArticleVoiceAgentView.as_view()),
     path("runs/<str:run_id>/article/reviewed-pr", FounderReviewedArticlePRView.as_view()),
     path("runs/<str:run_id>/article/reviewed-pr/", FounderReviewedArticlePRView.as_view(), name="founder-reviewed-article-pr"),
     path("website-metrics", WebsiteMetricsView.as_view()),

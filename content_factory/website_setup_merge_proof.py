@@ -1,5 +1,7 @@
 """Carry a verified setup preview to the identical tree on the selected branch."""
 
+import logging
+
 from django.utils import timezone
 from workflow_runs.models import ContentFactoryRun
 
@@ -19,6 +21,8 @@ from .website_models import WebsiteConnectionTarget
 from .website_operations import deletion_epoch
 from .website_publishing_inputs import has_candidate
 from .website_reconciliation import commit_tree_sha
+
+logger = logging.getLogger(__name__)
 
 
 def _reviewed_target(run, website, selected_key):
@@ -50,9 +54,10 @@ def _reviewed_target(run, website, selected_key):
     if len(matches) != 1:
         return None
     contract = matches[0]
-    route = contract.get("route_path")
-    if (not isinstance(route, str) or not route.startswith("/") or route.startswith("//")
-            or route != result.get("route_path") or not sealed_contract(contract)
+    route = live.listing_route(contract)
+    reviewed_route = result.get("route_path")
+    if (not route.startswith("/") or route.startswith("//") or not isinstance(reviewed_route, str)
+            or route.rstrip("/") != reviewed_route.rstrip("/") or not sealed_contract(contract)
             or has_candidate(contract) or contract.get("supported") is False
             or contract.get("publish_capability") not in {"direct", "hook"}
             or not contract.get("delivery_adapter") or contract["delivery_adapter"] == "custom_contract_v1"
@@ -122,6 +127,18 @@ def carry_setup_merge_proof(op, config, target):
         raise github_failure(exc, legacy_code="github_source_unavailable",
             legacy_message="GitHub could not verify the merged setup files.", legacy_retryable=True, source=True) from exc
 
+    missing = missing_target_files(website, merge, contract)
+    if missing:
+        # The reviewed target would publish into files the merged source does
+        # not have (MLAI setup 3d5f4aaa, 11 Dec 2026: a connect-existing setup
+        # that only edited the listing was given app/registry.ts and
+        # app/{slug}.tsx; the site's registry is app/articles/registry.ts).
+        # Carrying it would mark the website Ready and the first article would
+        # be written to the wrong files, so the proof is not carried.
+        logger.warning("setup_merge_carry_refused website=%s run=%s reason=target_files_missing missing=%s",
+            website.pk, run_id, ",".join(missing[:5]))
+        return target
+
     binding = {**contract_for(website), "expected_source_sha": merge,
         "configuration_revision": website.configuration_version, "operation_id": str(op.pk),
         "operation_attempt": op.payload.get("attempt", 1), "deletion_epoch": deletion_epoch(website)}
@@ -150,6 +167,44 @@ def carry_setup_merge_proof(op, config, target):
         locked.capabilities = {"publishingReady": True}
         locked.save()
         return locked
+
+
+# Files a React/registry target edits on every publish. Each must exist at the
+# merged source before a setup's target may be carried there.
+SUPPORT_FILE_FIELDS = ("registry_path", "seo_config_path", "author_registry_path", "author_alias_path")
+
+
+def target_support_files(contract):
+    """The fixed repository files ``contract`` writes into on publish (registry, SEO config, authors)."""
+    registration = mapping(mapping(contract).get("registration_strategy"))
+    paths = {str(registration.get(field) or "").strip().strip("/") for field in SUPPORT_FILE_FIELDS}
+    return sorted(path for path in paths if path and "{" not in path and ".." not in path.split("/"))
+
+
+def missing_target_files(website, sha, contract):
+    """The support files of ``contract`` absent from ``sha``'s tree, or ``[]``.
+
+    One recursive tree read of the exact merged commit. A tree GitHub reports
+    as truncated cannot prove absence, so it returns ``[]`` and the earlier
+    checks stand; an unreadable tree raises the usual transient GitHub failure.
+    """
+    paths = target_support_files(contract)
+    if not paths:
+        return []
+    from integrations.services.github_connections import read_bound_repository
+    require_unlocked_remote_call()
+    try:
+        response = read_bound_repository(website, f"https://api.github.com/repos/{website.github_repo}/git/trees/{sha}?recursive=1")
+        response.raise_for_status()
+        data = response.json()
+    except Exception as exc:
+        from .website_github_failure import github_failure
+        raise github_failure(exc, legacy_code="github_source_unavailable",
+            legacy_message="GitHub could not verify the merged setup files.", legacy_retryable=True, source=True) from exc
+    if not isinstance(data, dict) or data.get("truncated") is not False or not isinstance(data.get("tree"), list):
+        return []
+    present = {str(item.get("path")) for item in data["tree"] if isinstance(item, dict) and item.get("type") == "blob"}
+    return [path for path in paths if path not in present]
 
 
 def _row_current(website, target):

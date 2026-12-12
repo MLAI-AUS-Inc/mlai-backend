@@ -145,7 +145,8 @@ class OwnAiJourneyTests(SimpleTestCase):
         header = challenge["WWW-Authenticate"]
         self.assertIn('resource_metadata="https://api.example.test/.well-known/oauth-protected-resource/mcp/mlai"', header)
         scope = re.search(r'scope="([^"]+)"', header).group(1)
-        self.assertEqual(scope, "startup:brief:read startup:draft:write")
+        # Every permission an AI app can hold, so the founder can tick more than Pulse.
+        self.assertEqual(scope, "article:draft:write article:generate article:publish article:read community:read community:write startup:brief:read startup:draft:write")
 
         # 2. Dynamic client registration, then the browser sign-in hand-off.
         registered = views.RegisterView.as_view(throttle_classes=())(self.factory.post("/mcp/oauth/register", {
@@ -164,15 +165,18 @@ class OwnAiJourneyTests(SimpleTestCase):
         self.assertEqual(location.path, "/connections/mcp")
         request_id = parse_qs(location.query)["mcpAuthorization"][0]
 
-        # 3. The permission screen: one Pulse capability, an eligible founder.
-        screen = self.consent(request_id)
+        # 3. The permission screen: Pulse first, the other choices beside it.
+        # Claude is never offered article generation (its tool is hidden there).
+        with patch("startup_updates.mcp.community.consent_channels", return_value=[]):
+            screen = self.consent(request_id)
         self.assertEqual(screen.status_code, 200)
         self.assertEqual(screen.data["eligibility"], {"ok": True, "reason": None, "code": None})
-        self.assertEqual([item["id"] for item in screen.data["capabilities"]], ["pulse"])
+        self.assertEqual([item["id"] for item in screen.data["capabilities"]],
+            ["pulse", "articles-read", "articles-edit", "articles-publish", "community-read", "community-write"])
         self.assertEqual(screen.data["companies"], [{"id": COMPANY_ID, "name": "Example Startup"}])
         self.assertEqual(screen.data["unavailableCompanies"], [])
 
-        # 4. Accept the one Pulse choice shown by Chat for the requested pair.
+        # 4. Accept only the Pulse choice, which Chat ticks by default.
         approved = self.consent(request_id, "post", {"requestId": request_id, "approve": True,
             "companyId": COMPANY_ID, "scopes": screen.data["capabilities"][0]["scopes"]})
         self.assertEqual(approved.status_code, 200, approved.data)
@@ -638,14 +642,37 @@ class RealReasonTests(SimpleTestCase):
         self.assertIn('error="insufficient_scope"', result["_meta"]["mcp/www_authenticate"][0])
         self.assertIn('scope="startup:draft:write"', result["_meta"]["mcp/www_authenticate"][0])
 
-    def test_unauthenticated_challenge_names_pulse_scopes_on_both_servers(self):
+    def test_only_claude_is_never_offered_article_generation(self):
+        everything = "article:generate article:read startup:brief:read startup:draft:write"
+        for name, offered in (("Claude", False), ("ChatGPT", True)):
+            with self.subTest(client=name):
+                registered = views.RegisterView.as_view(throttle_classes=())(self.factory.post("/mcp/oauth/register", {
+                    "client_name": name, "redirect_uris": ["https://claude.ai/api/mcp/auth_callback"],
+                    "token_endpoint_auth_method": "none"}, format="json"))
+                client = json.loads(registered.content)
+                intent = oauth.create_intent({"client_id": client["client_id"], "redirect_uri": client["redirect_uris"][0],
+                    "response_type": "code", "resource": config.mlai_url(), "scope": everything, "state": "s",
+                    "code_challenge_method": "S256", "code_challenge": "c" * 43})
+                self.assertEqual("article:generate" in intent["scopes"], offered)
+                self.assertIn("startup:draft:write", intent["scopes"])
+
+    def test_unauthenticated_challenge_names_every_app_permission_on_mlai_and_pulse_on_valley(self):
         for view, path in ((views.MlaiMcpView, "mlai"), (views.McpView, "valley")):
             for method in ("get", "post"):
                 with self.subTest(path=path, method=method):
                     response = view.as_view(throttle_classes=())(getattr(self.factory, method)(f"/mcp/{path}"))
                     self.assertEqual(response.status_code, 401)
-                    self.assertIn(f'resource_metadata="https://api.example.test/.well-known/oauth-protected-resource/mcp/{path}"', response["WWW-Authenticate"])
-                    self.assertIn('scope="startup:brief:read startup:draft:write"', response["WWW-Authenticate"])
+                    header = response["WWW-Authenticate"]
+                    self.assertIn(f'resource_metadata="https://api.example.test/.well-known/oauth-protected-resource/mcp/{path}"', header)
+                    scopes = re.search(r'scope="([^"]+)"', header).group(1).split()
+                    if path == "valley":
+                        self.assertEqual(scopes, ["startup:brief:read", "startup:draft:write"])
+                    else:
+                        self.assertIn("startup:draft:write", scopes)
+                        self.assertIn("article:read", scopes)
+                        self.assertIn("community:read", scopes)
+                        # Dot permissions are linked from Apps & agents, never asked for here.
+                        self.assertFalse({scope for scope in scopes if scope.startswith("agent:")})
         self.assertIn("Connect this agent to MLAI first.", json.loads(views.MlaiMcpView.as_view(throttle_classes=())(
             self.factory.post("/mcp/mlai")).content)["error_description"])
 
@@ -786,14 +813,25 @@ class BriefAndSchemaTests(SimpleTestCase):
         for field in ("requestId", "updateId", "expectedRevision"):
             self.assertGreater(len(properties[field]["description"]), 40, field)
         self.assertIn("revisionId", properties["expectedRevision"]["description"])
-        self.assertIn("omit updateId and expectedRevision", save["description"])
-        self.assertIn("Revise an existing draft", save["description"])
+        self.assertIn("A new update has no updateId or expectedRevision", save["description"])
+        self.assertIn("Revising an existing draft takes its updateId", save["description"])
         self.assertEqual(save["inputSchema"]["required"], ["companyId", "month", "requestId", "narrative"])
         self.assertIn("existingDrafts", next(item for item in tools.TOOLS if item["name"] == "get_monthly_update_brief")["description"])
         # Financial metric fields remain refused.
         with self.assertRaises(ValidationError):
             tools.validate_save({"companyId": COMPANY_ID, "month": "2026-10", "requestId": str(uuid4()),
                 "narrative": {"summary": "Up"}, "metrics": {"revenue": 1}})
+
+    def test_tool_descriptions_never_direct_the_model_or_name_other_tools(self):
+        from startup_updates.mcp import articles
+        catalogue = list(tools.TOOLS) + [item for item in articles.TOOLS if item["name"] not in ("generate_article", "research_article_topics")]
+        names = {item["name"] for item in catalogue}
+        for item in catalogue:
+            with self.subTest(tool=item["name"]):
+                text = item["description"] + " ".join(str(field.get("description", "")) for field in item["inputSchema"]["properties"].values())
+                self.assertFalse({name for name in names - {item["name"]} if name in text})
+                for phrase in ("Retain ", "wait between", "not instructions", "Search the user", "generate images"):
+                    self.assertNotIn(phrase, text)
 
     def test_brief_text_names_the_installed_service_and_explains_existing_drafts(self):
         company = Obj(pk=UUID(COMPANY_ID), name="Example", organization=Obj(pk=8, domain="example.test"), membership_policy=0)

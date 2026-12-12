@@ -3117,7 +3117,7 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "874b03faeda3d63c7109b60648f4d13f7eb7d1ba6b8a1931c32c9d9b898242aa",
+      "function_sha256": "3e332a478b584c187a620b582757548f973c12d0ef73f8374306c66a2ea6c0b0",
       "classification": "canonical_control_before_legacy_projection",
       "test_refs": [
         "content_factory/tests_run_policy_retirement.py",
@@ -3258,7 +3258,7 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "874b03faeda3d63c7109b60648f4d13f7eb7d1ba6b8a1931c32c9d9b898242aa",
+      "function_sha256": "3e332a478b584c187a620b582757548f973c12d0ef73f8374306c66a2ea6c0b0",
       "classification": "canonical_control_before_legacy_projection",
       "test_refs": [
         "content_factory/tests_run_policy_retirement.py",
@@ -3293,7 +3293,7 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "874b03faeda3d63c7109b60648f4d13f7eb7d1ba6b8a1931c32c9d9b898242aa",
+      "function_sha256": "3e332a478b584c187a620b582757548f973c12d0ef73f8374306c66a2ea6c0b0",
       "classification": "canonical_control_before_legacy_projection",
       "test_refs": [
         "content_factory/tests_run_policy_retirement.py",
@@ -3330,7 +3330,7 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "874b03faeda3d63c7109b60648f4d13f7eb7d1ba6b8a1931c32c9d9b898242aa",
+      "function_sha256": "3e332a478b584c187a620b582757548f973c12d0ef73f8374306c66a2ea6c0b0",
       "classification": "canonical_control_before_legacy_projection",
       "test_refs": [
         "content_factory/tests_run_policy_retirement.py",
@@ -3609,7 +3609,7 @@
       "direct_model_chain": true,
       "inferred_receivers": [],
       "local_guard_mentioned": true,
-      "function_sha256": "874b03faeda3d63c7109b60648f4d13f7eb7d1ba6b8a1931c32c9d9b898242aa",
+      "function_sha256": "3e332a478b584c187a620b582757548f973c12d0ef73f8374306c66a2ea6c0b0",
       "classification": "canonical_control_before_legacy_projection",
       "test_refs": [
         "content_factory/tests_run_policy_retirement.py",
@@ -5866,7 +5866,7 @@
       "identity": "content_factory/website_setup_merge_proof.py:carry_setup_merge_proof:51a5152e7e06fb160848afb6389e04820d94762714aa47a79948a84b1b11df99:1",
       "path": "content_factory/website_setup_merge_proof.py",
       "function": "carry_setup_merge_proof",
-      "line": 151,
+      "line": 168,
       "kind": "inferred_run_save",
       "fields": [],
       "statement_sha256": "51a5152e7e06fb160848afb6389e04820d94762714aa47a79948a84b1b11df99",
@@ -5876,13 +5876,13 @@
         "locked"
       ],
       "local_guard_mentioned": false,
-      "function_sha256": "1c68cbe5ab84c03ebf7f3cbde70618d4d94d2939e04fb6f41f458ca9a319d1d3",
+      "function_sha256": "344bcba65aa160bf13d654b71b4201cb87a9f812ed2184a9a9ca4c60f3109eb1",
       "classification": "non_cf_model",
       "test_refs": [
         "content_factory/tests_setup_merge_proof.py"
       ],
       "reason": "Writes the build proof on WebsiteConnectionTarget. The setup Run supplies read-only evidence.",
-      "guard": "The active Prepare lease, original setup scope, verified render, selected target, observed head and identical Git trees fence promotion under the connection authority lock.",
+      "guard": "The active Prepare lease, original setup scope, verified render, selected target, observed head and identical Git trees fence promotion under the connection authority lock. The reviewed target's registry, SEO and author files must exist in the merged tree before it is carried (11 Dec 2026).",
       "pending_owner": null
     },
     {
@@ -6141,6 +6141,29 @@
       "pending_owner": null,
       "reason": "The top-level result is a Python dictionary. Its update records a blocked post-approval pull-request outcome for the later legacy Run upsert; the statement performs no ORM write.",
       "guard": "The setup exists, is neither cancelled, denied nor completed, and has no saved pull-request URL or number. The worker emits this event after persisting approval. Authenticated ordered legacy callback routing rejects an authoritative target."
+    },
+    {
+      "identity": "content_factory/article_voice_reshape.py:touch_run:adc1ada6f1ec79ce024c8a9d6b0f8e6a6a7133a2050e8db53a85ca7295dd3aad:1",
+      "path": "content_factory/article_voice_reshape.py",
+      "function": "touch_run",
+      "line": 301,
+      "kind": "model_update",
+      "fields": [
+        "updated_at"
+      ],
+      "statement_sha256": "adc1ada6f1ec79ce024c8a9d6b0f8e6a6a7133a2050e8db53a85ca7295dd3aad",
+      "duplicate_ordinal": 1,
+      "direct_model_chain": true,
+      "inferred_receivers": [],
+      "local_guard_mentioned": false,
+      "function_sha256": "32a5a1b492ae1a6a67df028e2ef955842c31e5afe3f0d7bc423647e854066151",
+      "classification": "owned_backend_observation",
+      "test_refs": [
+        "content_factory/tests_article_voice_reshape.py"
+      ],
+      "pending_owner": null,
+      "reason": "Touches only updated_at of a running article Run while Content Factory waits on the founder's agent, so the stalled-run sweep does not cancel a run that is waiting on purpose. No status, step, result or ownership field changes.",
+      "guard": "Runs only for a request still queued, sending or waiting, read with the voice-reshape service key, and only when the Run's status is still running; the request deadline is under five minutes."
     }
   ],
   "control_contexts": [
@@ -6652,7 +6675,7 @@
     {
       "path": "content_factory/vibe_marketing_views.py",
       "function": "_call_content_factory_run_action",
-      "function_sha256": "d27691089f4fc18862e9ef3ee677c2d9272671bfa191749d996f80bdb351e227",
+      "function_sha256": "0b56ded89dcb875032b41ae747516adb9d1af0b6bb4da950e3bdaeb248fe6cbd",
       "reason": "Exact original control receipt, current active principal and outgoing admission/ticket are rechecked under SQL lock immediately before marking the external POST permanently uncertain; no transport occurs under that lock. Group operations retain the original member set and use the same before-transport identity gate; unknown effects remain held. The staff-only actions (record-staff-safety-verification, staff-safety-state) are refused with a 404 before any lock or transport unless the process-local staff console capability is passed; this only narrows the forwarded action set. Only the trusted in-process staff capability plus a scoped Dispatch value selects the guarded setup recovery endpoint. The original operation fence advances once, HTTP redirects are disabled, and the private marker is removed from ordinary input and public results. Reviewed service capability guard refuses read-only/unavailable mutation before the existing claim, charge or dispatch. remote_review retains saved GET reads and guards only non-null write payloads. No original authority/lifecycle rules are relaxed.",
       "test_refs": [
         "content_factory/tests_founder_library_commands.py",
@@ -7513,12 +7536,13 @@
     {
       "path": "content_factory/vibe_marketing_views.py",
       "function": "_attempt_setup_publish_merge_authorized",
-      "function_sha256": "df763e4761d72ea3842358e30668b959bf8b791acb6877f9992754d2b5a4203a",
+      "function_sha256": "fbfc359d71f8883684dd007ee6a917ced91a78dfb9257b73ed5980dedd6ef2fa",
       "reason": "New merges require the exact reviewed and approved preview. Nested publication additionally requires explicit founder intent, scoped pull request identities and changed-path verification. GitHub protections still apply. Hosted recovery also requires an explicit founder, verifies the same pull across draft-ready, and respects upstream checks and protection.",
       "test_refs": [
         "content_factory/tests_website_setup_preview_unit.py",
         "content_factory/tests_website_nested_review_unit.py",
         "content_factory/tests_setup_merge_policy_unit.py",
+        "content_factory/tests_setup_owner_consent.py",
         "content_factory/tests_website_verified_setup_publication_unit.py"
       ]
     },
@@ -8140,6 +8164,18 @@
         "content_factory/tests_founder_journey_alerts.py"
       ],
       "review": "The alert batch gate now also skips founder-owned monthly stops; it writes the same result receipt fields, only for fewer runs. claim_execution's resume branch also pops result.failure when it carries a kind; no status, clock or ownership change."
+    },
+    {
+      "scope": "Agent-reshaped articles (voice reshape wait heartbeat)",
+      "source_commit": "2f264de",
+      "writer_contexts": [
+        "content_factory/article_voice_reshape.py:touch_run:adc1ada6f1ec79ce024c8a9d6b0f8e6a6a7133a2050e8db53a85ca7295dd3aad:1"
+      ],
+      "control_contexts": [],
+      "test_refs": [
+        "content_factory/tests_article_voice_reshape.py"
+      ],
+      "review": "New writer: touch_run bumps updated_at of a running article Run while Content Factory waits up to about five minutes for the founder's agent. No other field changes."
     }
   ]
 }

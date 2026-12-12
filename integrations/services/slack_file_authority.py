@@ -143,6 +143,39 @@ def _record_rejected_token(authority, error):
             access.record_reader_failure(grant, error, channel_id="", authority=authority, purpose="info")
 
 
+def proven_reader_token(grant_id, connection_id, *, user):
+    """Re-check, from the database only, a reader that recently passed ``authorized_file``.
+
+    Playback reads one Slack file as many byte ranges. Proving the file's
+    share with Slack again for every range doubled the Slack calls per range
+    and made most multi-range videos fail on the shared budget. A caller may
+    reuse a fresh proof for a few minutes, but only while the same grant,
+    connection, consent and requester are still current here. Returns the
+    current access token, or "" when the proof can no longer be reused.
+    """
+    if (user is None or not getattr(user, "is_authenticated", False)
+            or not getattr(user, "is_active", False) or not access.enabled()):
+        return ""
+    grant = (SlackDmMirrorGrant.objects.select_related("connection", "user")
+             .filter(pk=grant_id, connection_id=connection_id, status="active",
+                     revoked_at__isnull=True, user__is_active=True).first())
+    if grant is None or "files:read" not in (grant.connection.scopes or []):
+        return ""
+    connection = grant.connection
+    if (not grant.consented_at
+            or grant.consent_version not in dm.PRIVATE_CHANNEL_CONSENTS | {SlackDmMirrorGrant.CONSENT_VERSION}
+            or connection.token_expires_at and connection.token_expires_at <= timezone.now()):
+        return ""
+    if grant.user_id != user.pk:
+        try:
+            require_community_access(user)
+        except Exception:  # PermissionDenied and any membership lookup failure
+            return ""
+        if not access.public_reader_enabled(grant):
+            return ""
+    return str(connection.access_token or "").strip()
+
+
 @contextmanager
 def authorized_file(file_id, *, user, load):
     """Require fresh file-share proof even when image bytes are already cached."""
@@ -185,7 +218,7 @@ def authorized_file(file_id, *, user, load):
             raise
         try:
             with stack:
-                yield data, str(connection.access_token), scope
+                yield data, str(connection.access_token), scope, authority
                 validate()
         except dm.SlackDmMirrorError as error:
             raise SlackFilePreviewError("Current Slack file access is required.") from error

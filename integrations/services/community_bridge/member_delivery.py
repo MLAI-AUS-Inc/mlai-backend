@@ -562,6 +562,10 @@ class _Client:
         self.mutation_started = False
         self.read_only = read_only
 
+    def can_upload_files(self):
+        """Whether this member's Slack grant may upload a voice note as a file."""
+        return not self.read_only and "files:write" in (self.authority.scopes or ())
+
     def voice_call(self, method, **kwargs):
         from . import voice
 

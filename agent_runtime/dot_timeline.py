@@ -8,6 +8,7 @@ from rest_framework.exceptions import ValidationError
 
 from . import dot_matrix as matrix
 from .dot_assets import describe_asset
+from .native_providers import PRIVATE_AGENTS
 
 PROVIDER_HOME = "https://chatgpt.com/dots/home"
 PRESENTATION = "au.mlai.dot.presentation"
@@ -15,6 +16,16 @@ CURSOR_SALT = "agent_runtime.dot_timeline.before.v1"
 LEGACY_PAGE_SIZE = 75
 PAGE_SIZE = 24
 TASK_STATES = {"thinking", "inProgress", "needsInput", "completed", "failed", "interrupted", "unavailable"}
+
+
+def provider_name(binding):
+    product = PRIVATE_AGENTS.get(binding.app_id)
+    return product.name if product else "ChatGPT"
+
+
+def _provider_home(binding):
+    product = PRIVATE_AGENTS.get(binding.app_id)
+    return product.home if product else PROVIDER_HOME
 
 
 def presentation(content):
@@ -56,7 +67,7 @@ def _original_picker_relation(event):
 def _beeper_option_picker(binding, event):
     """Recognize the pinned Beeper converter's plain option_picker wire format."""
     content = event["content"]
-    if (binding is None or binding.act_as != binding.human or event.get("sender") != binding.dot
+    if (binding is None or binding.app_id != "openai-dot" or binding.act_as != binding.human or event.get("sender") != binding.dot
             or "state_key" in event or PRESENTATION in content or event.get("type") != matrix.POLL_START or content.get("msgtype") != "m.text"
             or "m.new_content" in content or not _original_picker_relation(event)):
         return False
@@ -125,18 +136,18 @@ def related_decisions(binding, event_id, *, check_edits=False):
 def _poll(binding, event, recent, rich, decisions):
     parsed = matrix.poll_choices(event)
     kind = interaction_kind(event, picker_binding=binding if rich else None)
-    item = {"kind": "poll", "interaction_kind": kind, "text": "Review this request in ChatGPT."}
+    item = {"kind": "poll", "interaction_kind": kind, "text": f"Review this request in {provider_name(binding)}."}
     if parsed is None:
-        return {**item, "poll_state": "unavailable", "closed": True, "provider_url": PROVIDER_HOME}
+        return {**item, "poll_state": "unavailable", "closed": True, "provider_url": _provider_home(binding)}
     item.update(parsed)
     state = "open" if kind == "question" else "unavailable"
     if kind != "question":
-        item["provider_url"] = PROVIDER_HOME
+        item["provider_url"] = _provider_home(binding)
     # Matrix relation events and the poll start need not appear in the same history page.
     # Never enable a vote based only on the absence of a close event in a local window.
     if decisions is None:
         decisions, state = [], "unavailable"
-        item["provider_url"] = PROVIDER_HOME
+        item["provider_url"] = _provider_home(binding)
     decisions = {d["event_id"]: d for d in (*recent, *decisions)
                  if matrix.referenced_event(d) == event["event_id"] and matrix.poll_inactive(binding, d)}
     votes = [d for d in decisions.values() if d["type"] == matrix.POLL_RESPONSE]
@@ -156,7 +167,7 @@ def _poll(binding, event, recent, rich, decisions):
             item["closure_text"] = reason[:2000]
     item.update(poll_state=state, closed=state != "open")
     if not rich and kind != "question":
-        item["text"] += "\n" + "\n".join(c["label"] for c in item.pop("choices")) + "\n" + PROVIDER_HOME
+        item["text"] += "\n" + "\n".join(c["label"] for c in item.pop("choices")) + "\n" + _provider_home(binding)
     return item
 
 
@@ -216,20 +227,20 @@ def _room_message(binding, event, latest):
     if meta.get("kind") == "task" and msgtype == "m.notice":
         title, status = meta.get("title"), meta.get("status")
         if isinstance(title, str) and isinstance(status, str) and status in TASK_STATES:
-            return {**item, "kind": "task", "text": text or title or "ChatGPT task",
-                    "task": {"title": title.strip()[:1024] or "ChatGPT task", "status": status}}
+            return {**item, "kind": "task", "text": text or title or f"{provider_name(binding)} task",
+                    "task": {"title": title.strip()[:1024] or f"{provider_name(binding)} task", "status": status}}
     if meta.get("kind") == "handoff":
-        return {**item, "kind": "unsupported", "text": text or "Review in ChatGPT.", "provider_url": PROVIDER_HOME}
+        return {**item, "kind": "unsupported", "text": text or f"Review in {provider_name(binding)}.", "provider_url": _provider_home(binding)}
     if msgtype in ("m.image", "m.file", "m.audio", "m.video"):
         # The media endpoint validates the referenced event and bytes again when opened.
         asset = describe_asset(binding, content)
         if asset:
             return {**item, "kind": "asset", "text": text or asset["name"], "asset": asset}
-        return {**item, "kind": "unsupported", "text": text or "Attachment unavailable.", "provider_url": PROVIDER_HOME}
+        return {**item, "kind": "unsupported", "text": text or "Attachment unavailable.", "provider_url": _provider_home(binding)}
     if msgtype in ("m.text", "m.notice") and text:
         return {**item, "kind": "notice" if msgtype == "m.notice" else "text", "text": text}
-    return {**item, "kind": "unsupported", "text": text or "This message can be viewed in ChatGPT.",
-            "provider_url": PROVIDER_HOME}
+    return {**item, "kind": "unsupported", "text": text or f"This message can be viewed in {provider_name(binding)}.",
+            "provider_url": _provider_home(binding)}
 
 
 def _poll_states(binding, events, rich):

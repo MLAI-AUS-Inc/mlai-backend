@@ -195,3 +195,26 @@ Approval uses the current full Points Admin role (admin, committee or portfolio
 lead), including a Slack-keyed grant and an account granted the role before it
 connected Slack. A partner role remains report-only. Public Roo delivers the
 thread confirmation independently of level-up celebrations.
+
+
+## Native boosts and event recaps
+
+The Chat relay authenticates native root admissions with its boost service
+token. Regular boosts cost 8 Roo Points or 4 with an approved monthly update.
+The signed event ID remains the payment key. Replies are free.
+
+With `COMMUNITY_CHAT_BOOST_RECAPS_ENABLED` and Volunteer enabled, a member
+starts a new message with `Event recap:` and includes a link to their own
+social post. Submission puts the exact draft in the first-party Volunteer
+review queue. An active Points Admin checks that the draft is a first-person
+recap of an MLAI-hosted event from the past 60 days. The reviewer sees the text
+in Volunteer. The member sends the same text after approval, within seven days.
+Only the first admitted publish is free. The relay's authenticated callback
+awards 6 Roo Points once Chat stores the post. If publication fails and the
+relay confirms the post was never stored, the member can retry their approved
+draft with a new event ID.
+
+Enable the Roo native Slack-route lookup before enforcing native admissions.
+The existing consent checks still decide whether Chat can mirror a post into
+Slack. The read-only route API gives Roo the source decision for an exact Slack
+root or tells Roo to wait for an outstanding bridge link.

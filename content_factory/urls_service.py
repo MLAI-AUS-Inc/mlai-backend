@@ -12,8 +12,12 @@ from .run_execution_control_views import RunExecutionTicketView
 from .reviewed_article_pr_views import ReviewedArticlePRAuthorityView
 
 from .article_preview_recovery_views import PreviewRecoveryServiceView
+from .article_voice_reshape_views import VoiceReshapeRequestView, VoiceReshapeStatusView
 
 urlpatterns = [
+    path("runs/<str:run_id>/voice-reshape", VoiceReshapeRequestView.as_view()),
+    path("runs/<str:run_id>/voice-reshape/<str:request_id>", VoiceReshapeStatusView.as_view()),
+    path("runs/<str:run_id>/voice-reshape/<str:request_id>/outcome", VoiceReshapeStatusView.as_view(outcome=True)),
     path("runs/<str:run_id>/preview-recovery/authorize", PreviewRecoveryServiceView.as_view()),
     path("runs/<str:run_id>/preview-recovery/token", PreviewRecoveryServiceView.as_view(operation="token")),
     path("runs/<str:run_id>/preview-recovery/result", PreviewRecoveryServiceView.as_view(operation="result")),

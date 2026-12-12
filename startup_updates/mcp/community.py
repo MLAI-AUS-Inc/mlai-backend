@@ -13,6 +13,7 @@ from django.db import transaction
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from community_chat import mcp_relay as relay
+from . import catch_up
 from .oauth import key, lock, valid_grant
 
 
@@ -48,6 +49,8 @@ TOOLS = [
         {**SEND, "eventId": EVENT}, ["channelId", "requestId", "content", "eventId"], True),
 ]
 TOOL_SCOPES = {item["name"]: "community:write" if item["annotations"]["destructiveHint"] else "community:read" for item in TOOLS}
+TOOLS.extend(catch_up.TOOLS)
+TOOL_SCOPES.update(catch_up.TOOL_SCOPES)
 
 
 def _uuid(value, field):
@@ -178,6 +181,8 @@ def _call_tool(principal, name, arguments):
         raise ValidationError("Provide the required supported community arguments only.")
     principal = valid_grant(principal.grant["id"], scope=TOOL_SCOPES[name])
     resources, owner = _resources(principal)
+    if name in catch_up.NAMES:
+        return catch_up.call(principal, name, arguments, resources, owner)
     if name == "list_community_channels":
         session, _ = relay.session_for(principal)
         live = {item["id"] for item in relay.consent_channels(principal.user, session)}

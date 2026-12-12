@@ -25,6 +25,18 @@ def active():
 
 
 class NativeAgentDeployConfigTests(unittest.TestCase):
+    def test_grok_registry_is_read_only_for_web_and_native_provisioning(self):
+        import yaml
+
+        services = yaml.safe_load((ROOT / "docker-compose.yml").read_text())["services"]
+        expected = {"web", "web-candidate", "native-agent-worker"}
+        path = "/run/mlai/grok/routines.json"
+        mount = "${AGENT_RUNTIME_GROK_ROUTINE_SECRET_DIR:-/etc/mlai/grok-routines}:/run/mlai/grok:ro"
+        self.assertEqual({name for name, service in services.items()
+                          if mount in service.get("volumes", [])}, expected)
+        self.assertEqual({name for name, service in services.items()
+                          if service.get("environment", {}).get("AGENT_RUNTIME_GROK_ROUTINE_FILE") == path}, expected)
+
     def test_personal_context_is_explicit_and_needs_the_existing_gateway(self):
         validate({})
         validate({**active(), "AGENT_RUNTIME_PERSONAL_CONTEXT_ENABLED": "true"})
