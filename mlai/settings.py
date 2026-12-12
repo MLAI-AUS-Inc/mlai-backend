@@ -633,6 +633,9 @@ COMMUNITY_CHAT_ROLE_SERVICE_TOKEN = os.getenv('COMMUNITY_CHAT_ROLE_SERVICE_TOKEN
 # The service token is debit-capable and must differ from the role token.
 # First-party review uses the existing Volunteer Points Admin queue.
 COMMUNITY_CHAT_BOOST_RECAPS_ENABLED = _env_is_true('COMMUNITY_CHAT_BOOST_RECAPS_ENABLED', False)
+COMMUNITY_CHAT_BOOST_VERIFICATION_ENABLED = _env_is_true('COMMUNITY_CHAT_BOOST_VERIFICATION_ENABLED', False)
+COMMUNITY_CHAT_BOOST_VERIFY_FROM = int(os.getenv('COMMUNITY_CHAT_BOOST_VERIFY_FROM') or '0')
+BOOST_MODERATION_ALERT_SLACK_CHANNEL_ID = os.getenv('BOOST_MODERATION_ALERT_SLACK_CHANNEL_ID', '').strip()
 COMMUNITY_CHAT_BOOST_SERVICE_TOKEN = os.getenv('COMMUNITY_CHAT_BOOST_SERVICE_TOKEN', '')
 COMMUNITY_CHAT_BOOST_CHANNEL_ID = os.getenv('COMMUNITY_CHAT_BOOST_CHANNEL_ID', '1d9af6d1-0b19-5bc1-9246-c85110cf5c8d')
 # Volunteer is a separate, read-first rollout. No UI preference enables awards.
