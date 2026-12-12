@@ -102,7 +102,22 @@ class PersonalBridgeDatabaseTests(TestCase):
         tag = json.dumps(["auth", native_crypto.public_key(key), enrollment["auth_conditions"], key.sign_schnorr(digest).hex()])
         result = call("post", f"enrollments/{db_enrollment.pk}/confirm/", {"event": event, "auth_tag": tag})
         installation = AgentInstallation.objects.get(pk=result["installation_id"])
-        self.assertEqual(native_installations.provision_native_installations(app_id=auth["app_id"]), 1)
+        if auth["app_id"] == "grok-bot":
+            # A routine can be the only configured Grok transport. Exercise the actual
+            # worker dispatch, including its provider checks, after signed confirmation.
+            from agent_runtime.management.commands.run_agent_scheduler import tick
+            with (patch("agent_runtime.native_invocations.poll_native_mentions", return_value=0),
+                  patch("agent_runtime.native_invocations.dispatch_native_replies", return_value=0),
+                  patch("agent_runtime.native_invocations.expire_native_invocations", return_value=0),
+                  patch("agent_runtime.native_guest.answer_guest_mentions", return_value=0),
+                  patch("agent_runtime.dot_matrix_shared.dispatch", return_value=0),
+                  patch("content_factory.article_voice_reshape_worker.dispatch", return_value=0),
+                  patch("agent_runtime.bridge_signin.check_connections", return_value=0)):
+                result = tick(native=True)
+            self.assertEqual(result["errors"], {})
+            self.assertEqual(result.get("native_provisioned_grok-bot"), 1)
+        else:
+            self.assertEqual(native_installations.provision_native_installations(app_id=auth["app_id"]), 1)
         return installation
 
     def test_personal_provider_private_dm_from_signed_enrollment(self):

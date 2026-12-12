@@ -497,10 +497,12 @@ services:
         exec python manage.py run_agent_scheduler --native --webhooks --interval 5 --limit 50 --health-file /tmp/native-agent-heartbeat
       '
     environment:
+      AGENT_RUNTIME_GROK_ROUTINE_FILE: /run/mlai/grok/routines.json
       APP_ENV: ${APP_ENV:-production}
     env_file:
       - .env
     volumes:
+      - ${AGENT_RUNTIME_GROK_ROUTINE_SECRET_DIR:-/etc/mlai/grok-routines}:/run/mlai/grok:ro
       - ${AGENT_RUNTIME_DOT_MATRIX_SECRET_DIR:-/etc/mlai/dot-matrix}:/run/mlai/dot-matrix:ro
     depends_on:
       - db

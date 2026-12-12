@@ -163,6 +163,14 @@ the private provisioning service and credentials available until its scheduler
 has drained those sessions. An unavailable upstream logout leaves a cleanup
 claim for retry; the old binding no longer serves the DM.
 
+## Existing Grok Bot via an approved routine
+
+Follow the [private Grok pilot runbook](../../docs/muse-grok-direct-pilots.md#connect-an-existing-grok-bot-on-the-hosted-backend) for a member with a webhook routine.
+The web process and native worker need the same read-only registry. The worker
+checks the member and community again before publishing the signed profile.
+This path uses the private DM and signed enrollment without enabling a Matrix
+adapter for Grok. Routine replies are limited to the outstanding message.
+
 ## Grok Bot and Muse adapter contract
 
 Both adapters are disabled in the shipped configuration. The tested services are

@@ -79,6 +79,11 @@ def _entries():
     return entries
 
 
+def configured():
+    """Wake the native provisioner for routine pilots independently of Matrix sign-in."""
+    return bool(_entries())
+
+
 def _config(owner_id, community_id):
     return next((entry for entry in _entries() if str(entry["owner_id"]) == str(owner_id)
                  and entry["community_id"] == str(community_id)), {})
