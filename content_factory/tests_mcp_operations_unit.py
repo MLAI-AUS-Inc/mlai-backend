@@ -54,7 +54,6 @@ class ArticleMCPServiceTests(SimpleTestCase):
                 detail = caught.exception.detail
                 self.assertEqual(caught.exception.status_code, 409)
                 if closed:
-                    self.assertEqual(detail["code"], "article_run_closed")
                     self.assertEqual(detail["runStatus"], status)
                     self.assertNotIn("still being prepared", str(detail["detail"]))
                 else:

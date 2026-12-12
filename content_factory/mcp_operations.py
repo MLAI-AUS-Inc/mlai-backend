@@ -177,8 +177,7 @@ def draft(user, company, run_id):
     except ArticleOperationError as exc:
         # A stopped run never finishes its draft, so "still being prepared" would mislead.
         if exc.status_code == 409 and run.status in CLOSED_RUN_STATUSES:
-            raise ArticleOperationError({"detail": CLOSED_RUN_DRAFT_DETAIL, "code": "article_run_closed",
-                                         "runStatus": run.status}, 409) from exc
+            raise ArticleOperationError({"detail": CLOSED_RUN_DRAFT_DETAIL, "runStatus": run.status}, 409) from exc
         raise
     return {"companyId": str(company.pk), "runId": run.run_id,
             "revision": snapshot.get("revision"), "previewPending": snapshot.get("previewPending"),
