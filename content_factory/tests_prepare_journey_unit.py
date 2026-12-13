@@ -171,6 +171,40 @@ class PrepareJourneyReplayTests(SimpleTestCase):
         self.assertEqual(self.op.state, "pending")
         self.assertEqual(self.op.receipt["setup_run_id"], "setup-child")
 
+    @staticmethod
+    def source_facts_unchanged():
+        """The forced re-read of the source finds the inventory it already had."""
+        return patch.object(prepare, "_cleanup_retry_journey", side_effect=lambda op, context, config, journey: journey)
+
+    def test_a_restart_that_dropped_its_scan_scans_before_setup(self):
+        # mlai.au, 13 Dec 2026: the stored inventory matched the branch head, so a
+        # restart told to re-read its source went straight to setup with no scan.
+        self.op.payload["source_reverify"] = True
+        self.op.receipt.pop("scan_run_id", None)
+        scan, setup = Mock(return_value={"run_id": "scan-child"}), Mock(return_value={"run_id": "setup-child"})
+        with self.source_facts_unchanged():
+            self.advance({"scan": scan, "setup": setup})
+        scan.assert_called_once()
+        setup.assert_not_called()
+        self.assertEqual((self.op.receipt["current_step"], self.op.receipt["scan_run_id"]), ("scan", "scan-child"))
+
+    def test_a_restart_with_its_scan_sets_up_from_that_scan(self):
+        self.op.payload["source_reverify"] = True
+        self.op.receipt["scan_run_id"] = "fresh-scan"
+        captured, scan = [], Mock(return_value={"run_id": "scan-child"})
+        self.advance({"scan": scan, "setup": self.setup_handler(captured)})
+        scan.assert_not_called()
+        self.assertEqual(captured[0]["source_scan_run_id"], "fresh-scan")
+
+    def test_an_example_cleanup_retry_still_sets_up_without_a_new_scan(self):
+        self.op.payload.update(source_reverify=True, manual_setup_example_cleanup_retry=True)
+        self.op.receipt.pop("scan_run_id", None)
+        scan, setup = Mock(return_value={"run_id": "scan-child"}), Mock(return_value={"run_id": "setup-child"})
+        with self.source_facts_unchanged():
+            self.advance({"scan": scan, "setup": setup})
+        scan.assert_not_called()
+        setup.assert_called_once()
+
     def test_stale_hosted_capabilities_offer_repository_setup(self):
         caps = {"repositoryAccessVerified": True, "repositoryWriteVerified": True, "accountAccessVerified": True,
                 "canPublishHostedArticle": True, "hostedSite": {"state": "active", "baseUrl": "https://fixture.test/blog/"}}

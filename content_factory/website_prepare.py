@@ -910,6 +910,35 @@ def _chosen_existing_page(run):
     return None
 
 
+def _setup_scan_run_id(op, config):
+    """The scan this preparation's setup request names; empty when it names none."""
+    pending = (config.article_system or {}).get("pending_article_system_setup") or {}
+    connection = getattr(config, "website_connection", None)
+    if (op.payload.get("manual_setup_example_cleanup_retry") or op.payload.get("source_reverify")
+            or (getattr(connection, "app_root", "") and op.receipt.get("scan_run_id"))):
+        pending = {**pending, "source_scan_run_id": op.receipt.get("scan_run_id") or ""}
+    return pending.get("source_scan_run_id") or op.receipt.get("scan_run_id") or ""
+
+
+def _setup_needs_scan_first(op, config):
+    """A preparation told to re-read its source scans before it sets up.
+
+    A restart after a merge or a staff reset drops the saved scan and marks
+    the preparation ``source_reverify``. When the stored inventory already
+    matched the branch head, the journey went straight to setup and the
+    request named no scan. Content Factory then planned from the saved
+    settings (no publish target): a full repository-editing setup for a site
+    that only needed connecting, which ran out of its model budget (mlai.au,
+    27651b77 and 78e11d62, 13 Dec 2026). The owner's example-cleanup retry
+    re-reads its own source facts, and a goal-owned preparation's scans stay
+    with the goal runner.
+    """
+    if not op.payload.get("source_reverify") or op.payload.get("manual_setup_example_cleanup_retry"):
+        return False
+    from .website_goal_runner import owns_goal
+    return not owns_goal(op) and not _setup_scan_run_id(op, config)
+
+
 def _owner_request(op, context, config, step, *, user, journey=None):
     """Call existing guarded owner handlers with a complete POST request shape."""
     connection = config.website_connection
@@ -955,12 +984,8 @@ def _owner_request(op, context, config, step, *, user, journey=None):
         if choice:
             # Shown in website settings and the setup preview; the founder can change it.
             op.receipt["article_page_choice"] = choice
-        pending = (config.article_system or {}).get("pending_article_system_setup") or {}
-        if (op.payload.get("manual_setup_example_cleanup_retry") or op.payload.get("source_reverify")
-                or (getattr(connection, "app_root", "") and op.receipt.get("scan_run_id"))):
-            pending = {**pending, "source_scan_run_id": op.receipt.get("scan_run_id") or ""}
         data.update(article_surface_mode=mode, article_surface_url=surface,
-            source_scan_run_id=pending.get("source_scan_run_id") or op.receipt.get("scan_run_id") or "")
+            source_scan_run_id=_setup_scan_run_id(op, config))
     return SimpleNamespace(user=user, data=data, method="POST", META={},
         query_params={"company_id": str(context.company.pk)}, headers={"Idempotency-Key": data["idempotency_key"]},
         _website_prepare_dispatch=True)
@@ -1462,6 +1487,8 @@ def _advance_claimed_prepare(op, *, now, handlers):
                     # Another setup on this head would re-stamp its marker and open
                     # another PR. Wait for the branch's own CI proof instead.
                     step = "ci-attestation"
+            if step == "setup" and _setup_needs_scan_first(op, config):
+                step = "scan"
             digest = evidence_digest({"prerequisites": journey.get("prerequisites"), "capabilities": journey.get("capabilities")})
             if op.receipt.get("last_completed") == {"step": step, "facts_digest": digest}:
                 raise WebsiteAuthorityError("prepare_no_progress", blocked.get("reason") or next_action.get("label") or "Website preparation needs attention.", retryable=False)
