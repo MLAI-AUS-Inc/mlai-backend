@@ -597,6 +597,7 @@ REST_FRAMEWORK = {
         # try a few close spellings, so it has its own per-account budget.
         'founder_website_preflight': os.getenv('FOUNDER_WEBSITE_PREFLIGHT_RATE', '20/minute'),
         'community_chat_roo_points_mute': '120/minute',
+        'community_chat_theme_adoptions': '12/minute',
         'community_chat_channel_sections': os.getenv('COMMUNITY_CHAT_CHANNEL_SECTIONS_RATE', '120/minute'),
         'community_chat_slack_channels': os.getenv('COMMUNITY_CHAT_SLACK_CHANNELS_RATE', '30/minute'),
         'community_chat_upcoming_events': os.getenv('COMMUNITY_CHAT_UPCOMING_EVENTS_RATE', '60/minute'),

@@ -1,5 +1,6 @@
 from .roo_command import RooCommandView
 from .roo_points_views import RooPointsMuteView
+from .theme_views import ThemeAcceptanceView, ThemeAdoptionView
 from .channel_sections import ChannelSectionsView
 from .slack_channel_mirror import SlackChannelArchiveView, SlackChannelStatusView, SlackChannelsView
 from .slack_emoji_views import SlackEmojiDirectoryView
@@ -209,6 +210,7 @@ urlpatterns = [
     path("crm/", include("community_chat.crm.urls")),
     # MLAI Chat's Admin area; not Django's /admin/ site or the relay's /api/admin/v1.
     path("admin/access/", AdminAccessView.as_view(), name="community_chat_admin_access"),
+    path("admin/themes/<slug:theme_id>/accept/", ThemeAcceptanceView.as_view(), name="community_chat_theme_acceptance"),
     path("admin/member-progress/", AdminMemberProgressView.as_view(), name="community_chat_admin_member_progress"),
     path("admin/wrapped-stats/", AdminWrappedStatsView.as_view(), name="community_chat_admin_wrapped_stats"),
     path("admin/team/", AdminTeamView.as_view(), name="community_chat_admin_team"),
@@ -275,6 +277,7 @@ urlpatterns = [
     path("auth/session/entry/", member_entry_status, name="community_chat_member_entry_status"),
     path("account/", AccountView.as_view(), name="community_chat_account"),
     path("account/roo-points-mute/", RooPointsMuteView.as_view(), name="community_chat_roo_points_mute"),
+    path("account/theme-adoptions/", ThemeAdoptionView.as_view(), name="community_chat_theme_adoption"),
     path("channel-sections/", ChannelSectionsView.as_view(), name="community_chat_channel_sections"),
     path("slack-channels/", SlackChannelsView.as_view(), name="community_chat_slack_channels"),
     path("slack-channels/archive/", SlackChannelArchiveView.as_view(), name="community_chat_slack_channel_archive"),

@@ -107,6 +107,7 @@ subsystem-specific contracts and runbooks.
 - [`community-chat-home.md`](community-chat-home.md)
 - [`community-chat-roo-dm.md`](community-chat-roo-dm.md) — owner-scoped Slack Roo chat
 - [`community-chat-coworking.md`](community-chat-coworking.md) — signed booking handoff to Public Roo
+- [Community theme creator rewards](community-chat-theme-rewards.md) — manual review, verified adoption, wallet receipts and recovery
 - [Roo avatar account contract](community-chat-roo-avatar.md) — persistent outfits, fur colour and current verified rank unlocks
 - [Shared training programmes](training.md) — scoped courses, assessments, progress and certificates; default-off schema/pilot boundaries
 - [Volunteer training adapter](volunteer-training.md) — Volunteer policy, availability, roster and restricted event briefing authority

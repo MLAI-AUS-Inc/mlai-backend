@@ -200,6 +200,9 @@ jobs:
     - name: Check unified DM directory without database access
       run: python scripts/test_without_database.py community_chat.tests.test_unified_dm_directory_unit
 
+    - name: Check Chat theme reviews and creator credits without database access
+      run: python scripts/test_without_database.py community_chat.tests.test_theme_rewards_unit
+
     - name: Check Chat Roo identity and broadcast permissions without database access
       run: python scripts/test_without_database.py community_chat.tests.test_roo_readiness_unit community_chat.tests.test_coworking_announcement_unit integrations.tests_bridge_roo_actor integrations.tests_private_roo_actor integrations.tests_bridge_link_love roo.tests_system_rewards_unit roo.tests_boost_mirror_unit roo.tests_boost_verification_unit integrations.tests_bridge_native_mentions integrations.test_broadcast_mentions_unit
 
