@@ -1,4 +1,5 @@
 from .roo_command import RooCommandView
+from .project_report_views import ProjectReportView
 from .roo_points_views import RooPointsMuteView
 from .theme_views import ThemeAcceptanceView, ThemeAdoptionView
 from .channel_sections import ChannelSectionsView
@@ -194,6 +195,7 @@ urlpatterns = [
     path("account/deletion/", AccountDeletionView.as_view(), name="community_chat_account_deletion"),
     path("account/ai-consent/", AiConsentView.as_view(), name="community_chat_ai_consent"),
     path("startups/", include("community_chat.startups.urls")),
+    path("projects/report/", ProjectReportView.as_view(), name="community_chat_project_report"),
     path("permissions/", ChatPermissionsView.as_view(), name="community_chat_permissions"),
     path("admins/<str:public_key>/", ChatAdminView.as_view(), name="community_chat_admin"),
     path("member-roles/", ChatMemberRolesView.as_view(), name="community_chat_member_roles"),
