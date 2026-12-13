@@ -124,7 +124,7 @@ class ProjectSlack:
             "Missing, inactive, guest, external or non-human Slack account. Review before granting access.",
         )
 
-    def _members(self, channel):
+    def _members(self, channel, *, former=frozenset()):
         info = self._call("conversations_info", channel=channel)["channel"]
         require(
             info.get("id") == channel
@@ -157,7 +157,7 @@ class ProjectSlack:
             require(isinstance(members, list))
             for member in members:
                 require(
-                    slack_id(member, "UW") in self.wanted and member not in current,
+                    slack_id(member, "UW") in self.wanted | former and member not in current,
                     "Unexpected Slack member. Review before changing the channel.",
                 )
                 current.add(member)
@@ -192,31 +192,39 @@ class ProjectSlack:
         with lock_receipts(self.directory):
             self._check()
             self._verify_workspace()
-            channel = self._channel(create=True)
-            current = self._members(channel)
-            added = 0
-            while current != self.wanted:
-                batch = sorted(self.wanted - current)[:100]
-                self._check()
-                self._call("conversations_invite", channel=channel, users=batch)
-                updated = self._members(channel)
-                require(updated == current | set(batch), "Partial Slack invitation. Reconcile before retry.")
-                added += len(batch)
-                current = updated
+            return self._provision(self._channel(create=True))
+
+    def _provision(self, channel, *, approved_invites=None):
+        """Invite missing members while holding the receipt lock."""
+        current = self._members(channel)
+        if approved_invites is not None:
+            require(self.wanted - current == set(approved_invites), "Roster changed since preview.")
+        added = 0
+        while current != self.wanted:
+            batch = sorted(self.wanted - current)[:100]
             self._check()
-            receipt = self.directory / f"{self.key}.{self.approval.digest}.members.json"
-            result = {
-                "identity": self.identity,
-                "channel": channel,
-                "members": sorted(current),
-                "approval": self.approval.digest,
-                "MANAGED_CHANNEL_SLACK_SECTIONS": {self.approval.workspace: {channel: "project"}},
-            }
-            if receipt.exists():
-                require(decoded(private_file(receipt, 1024 * 1024)) == result)
-            else:
-                write_private(receipt, result)
-            return {"verified_people": len(current) - 1, "added": added}
+            if approved_invites is not None:
+                for member in batch:
+                    self._human(member)
+            self._call("conversations_invite", channel=channel, users=batch)
+            updated = self._members(channel)
+            require(updated == current | set(batch), "Partial Slack invitation. Reconcile before retry.")
+            added += len(batch)
+            current = updated
+        self._check()
+        receipt = self.directory / f"{self.key}.{self.approval.digest}.members.json"
+        result = {
+            "identity": self.identity,
+            "channel": channel,
+            "members": sorted(current),
+            "approval": self.approval.digest,
+            "MANAGED_CHANNEL_SLACK_SECTIONS": {self.approval.workspace: {channel: "project"}},
+        }
+        if receipt.exists():
+            require(decoded(private_file(receipt, 1024 * 1024)) == result)
+        else:
+            write_private(receipt, result)
+        return {"verified_people": len(current) - 1, "added": added}
 
     def notify(self, event_id):
         """A report is a request, never financial data. Only the exact approved lead receives this DM."""

@@ -169,6 +169,9 @@ jobs:
     - name: Check Roo Points GST and Xero capture contracts without database access
       run: python scripts/test_without_database.py roo.tests_native_boost_recaps_unit roo.tests_purchase_tax_unit roo.tests_purchase_authentication_unit vibe_raising.tests_update_media_unit roo.tests_startup_update_benefits_unit tests.test_xero_capture_backoff_unit
 
+    - name: Verify project role approvals and private Slack reconciliation without database access
+      run: python scripts/test_without_database.py integrations.tests_project_memberships
+
     - name: Check event discount provider and worker boundaries without database access
       run: python scripts/test_without_database.py tests.test_luma_event_discounts_unit tests.test_event_discount_worker
 

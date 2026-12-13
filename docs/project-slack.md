@@ -1,5 +1,7 @@
 # Private Slack channels for Chat Projects
 
+For imported teams on the hosted relay, use [project membership](project-membership.md) for signed admission and separately approved Slack changes. This page describes the loopback pilot.
+
 The [operator command](../integrations/services/chat_projects/slack.py) handles one explicitly approved native project at a time. The default preview reads only the [signed loopback trial](chat-projects-trial.md). It needs no Slack token or database. A separate, disabled-by-default apply can create a new private channel and invite the project's verified members, or send **one** report request to its lead. No worker, webhook or production routing is enabled. Existing conversations stay independent.
 
 ## Review the roster
