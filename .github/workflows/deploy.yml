@@ -158,7 +158,7 @@ jobs:
       run: python scripts/test_without_database.py integrations.tests_studio_report_source
 
     - name: Test MLAI Projects chat and Slack tools without database access
-      run: python scripts/test_without_database.py integrations.tests_chat_projects integrations.tests_project_slack
+      run: python scripts/test_without_database.py integrations.tests_chat_projects integrations.tests_project_slack community_chat.tests.test_project_reports
 
     - name: Test Studio invoice and calendar source boundaries without database access
       run: python scripts/test_without_database.py integrations.test_studio_payment_rules integrations.test_studio_treasury_sources
