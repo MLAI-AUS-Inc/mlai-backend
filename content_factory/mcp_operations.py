@@ -317,7 +317,14 @@ def _draft_snapshot(run, *, private_only, latest):
         if exc.status_code == 409 and run.status in CLOSED_RUN_STATUSES:
             raise ArticleOperationError({"detail": CLOSED_RUN_DRAFT_DETAIL, "runStatus": run.status}, 409) from exc
         raise
-    export = article_export(snapshot, run_id=run.run_id, latest_run_id=latest.run_id if latest else None)
+    # The canonical markdown of a portable draft can already be saved while
+    # its visual preview rebuilds. Match the founder copy policy. Never infer
+    # saved text from a pending command or relax the revision/run checks.
+    from .founder_draft_views import copy_without_preview_enabled, is_delivered_content_only
+    allow_pending = (private_only and snapshot.get("previewPending") is True
+                     and copy_without_preview_enabled() and is_delivered_content_only(run))
+    export = article_export(snapshot, run_id=run.run_id, latest_run_id=latest.run_id if latest else None,
+                            allow_preview_pending=allow_pending)
     fields = snapshot.get("fields", [])
     if private_only:
         if (export["status"] != "ready" or snapshot.get("articleId", run.run_id) != run.run_id

@@ -196,6 +196,27 @@ class ArticleMCPServiceTests(SimpleTestCase):
             update.assert_called_once()
             self.assertEqual(update.call_args.kwargs["data"]["textEdits"], args["textEdits"])
 
+    @override_settings(ARTICLES_COPY_WITHOUT_PREVIEW_ENABLED=True)
+    def test_saved_portable_markdown_remains_readable_while_preview_rebuilds(self):
+        article = self._packaged_article()
+        with self._private_reviews(written=[article]) as (remote, update, args):
+            remote.return_value["previewPending"] = True
+            remote.return_value["fields"][0]["protected"] = True
+            current = operations.draft(self.user, self.company, self.run.run_id, private_only=True)
+            self.assertTrue(current["previewPending"])
+            self.assertEqual(current["articleExport"]["markdown"], "# Original")
+            self.assertEqual(current["fields"], [])
+            with self.assertRaises(operations.ArticleOperationError):
+                operations.revise(self.user, self.company, args, private_only=True)
+            update.assert_not_called()
+            with self.settings(ARTICLES_COPY_WITHOUT_PREVIEW_ENABLED=False):
+                self._assert_private_unavailable(args)
+            for change in ({"revision": "r0"}, {"runId": "foreign"}, {"status": "unavailable"}):
+                with self.subTest(change=change), patch.dict(remote.return_value["articleExport"], change):
+                    self._assert_private_unavailable(args)
+            remote.return_value["pendingUpdate"] = True
+            self._assert_private_unavailable(args)
+
     def test_portable_writing_record_refuses_approval_publication_and_ambiguous_sources(self):
         cases = {
             "approved": {"run": {"approval_state": "approved"}},
