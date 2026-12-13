@@ -283,13 +283,18 @@ def sse_completion(result):
 @api_view(["POST"])
 @authentication_classes([])
 @permission_classes([])
-def model_chat_completions(request):
+def model_chat_completions(request, *, hermes_only=False):
     from .authentication import require_task_principal
 
     if not getattr(settings, "AGENT_RUNTIME_ENABLED", False):
         return JsonResponse({"error": "not_found"}, status=404)
     try:
-        principal = require_task_principal(request, audience="agent-model")
+        if hermes_only:
+            from .hermes_policy import MODEL_AUDIENCE, require_task
+            principal = require_task_principal(request, audience=MODEL_AUDIENCE)
+            require_task(principal.task, principal.grant)
+        else:
+            principal = require_task_principal(request, audience="agent-model")
         maximum = int(getattr(settings, "AGENT_RUNTIME_MODEL_MAX_REQUEST_BYTES", 262144))
         if len(request.body) > maximum:
             raise ModelProxyError("model_input_too_large", 413)
@@ -300,7 +305,11 @@ def model_chat_completions(request):
         reservation = reserve_budget(principal, tokens, output_tokens)
         result = upstream_completion(payload)
         settle_budget(reservation, result.get("usage"))
-        require_task_principal(request, audience="agent-model")
+        if hermes_only:
+            current = require_task_principal(request, audience=MODEL_AUDIENCE)
+            require_task(current.task, current.grant)
+        else:
+            require_task_principal(request, audience="agent-model")
         response = StreamingHttpResponse(sse_completion(result), content_type="text/event-stream") if streaming else JsonResponse(result)
         response["Cache-Control"] = "no-store"
         response["X-Content-Type-Options"] = "nosniff"

@@ -13,6 +13,7 @@ Including another URLconf
     1. Import the include() function: from django.urls import include, path
     2. Add a URL to urlpatterns:  path('blog/', include('blog.urls'))
 """
+from django.conf import settings
 from django.contrib import admin
 from django.urls import path, include
 from agent_runtime.grok_routine_mcp import GrokRoutineMCPView
@@ -72,6 +73,9 @@ urlpatterns = [
     ),
     path('api/v1/users/', include('core.urls_users')),
 ]
+
+if settings.AGENT_RUNTIME_ENABLED and settings.AGENT_RUNTIME_HERMES_TASKS_ENABLED:
+    urlpatterns.append(path('api/v1/agent-runtime/', include('agent_runtime.hermes_urls')))
 
 # P2 (IF-P2-25): the source re-pin endpoint. It sits just before the
 # content-factory include, whose fenced runs/<run_id>/<action> route would

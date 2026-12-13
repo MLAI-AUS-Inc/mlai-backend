@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 from .native_providers import PRIVATE_DM_SCOPE
 
 
+HERMES_APP_ID = "roo-hermes-text"
 SCOPES = frozenset({
     PRIVATE_DM_SCOPE,
     "tasks:read", "tasks:write", "responsibilities:read", "responsibilities:write",
@@ -106,6 +107,9 @@ def authorize(grant, scope, resource=None, *, expected_generation=None, access_c
         validate_resource(resource)
         if resource not in grant.resources:
             raise AgentPermissionDenied("resource_denied")
+        if getattr(grant.installation, "app_id", "") == HERMES_APP_ID:
+            from .hermes_policy import require_binding
+            require_binding(grant, resource)
         try:
             allowed = access_checker is not None and access_checker(grant.installation.owner, scope, resource) is True
         except Exception as exc:
