@@ -294,6 +294,7 @@ medhack_backend/hospital/Eval_Labels.csv
 
 # Maintained Vibe Security phased purchase and settlement contract.
 !/docs/cybertest-two-phase.md
+!/docs/agent-runtime-worker.md
 
 # Dedicated Roo Points worker signing key
 .roo-points-worker.env

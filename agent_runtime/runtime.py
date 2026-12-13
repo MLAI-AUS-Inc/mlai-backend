@@ -287,6 +287,9 @@ def complete_task(task_id, *, lease_token, lease_epoch, result,
     task.result = {**result, "_completion": completion}
     task.actual_cost_microunits = max(task.actual_cost_microunits, actual_cost_microunits)
     task.status, task.finished_at = AgentTask.Status.COMPLETED, now
+    # An earlier attempt may have left its failure here (a lapsed lease, a
+    # retryable error). A completed task must not still report it.
+    task.error_code = ""
     _clear_lease(task)
     task.save()
     AgentCredential.objects.filter(task=task, revoked_at__isnull=True).update(revoked_at=now)
