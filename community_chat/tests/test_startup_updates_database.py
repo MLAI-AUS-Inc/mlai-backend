@@ -3,6 +3,7 @@ from datetime import timedelta
 import uuid
 from unittest.mock import patch
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
 from django.test import TestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
@@ -17,6 +18,10 @@ ORIGIN = 'https://chat.example'
 @override_settings(COMMUNITY_CHAT_STARTUP_UPDATES_ENABLED=True, COMMUNITY_CHAT_ALLOWED_ORIGINS=[ORIGIN])
 class ChatStartupJourneyTests(TestCase):
     def setUp(self):
+        # TestCase rolls back users and reuses IDs, but cached throttle counts
+        # otherwise accumulate across independent founder journeys on SQLite.
+        cache.clear()
+        self.addCleanup(cache.clear)
         self.user = get_user_model().objects.create_user(email='startup-chat@example.invalid', first_name='Founder')
         challenge = CommunityChatEmailCodeChallenge.objects.create(
             user=self.user, email_digest='a' * 64, code_digest='b' * 64,
