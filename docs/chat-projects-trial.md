@@ -1,6 +1,6 @@
 # Chat Projects backend rehearsal
 
-The [adapter](../integrations/services/chat_projects/) is a standalone Python 3.11 module for an isolated trial. It contacts only `http://127.0.0.1:55930` and uses the existing `coincurve` and `requests` dependencies. Web, workers, OAuth, Slack, Linear, Plane and MCP behavior stays unchanged. The module never starts Django, opens a database, applies migrations, delivers messages or calls financial services.
+The [adapter](../integrations/services/chat_projects/) is a standalone Python 3.11 module for an isolated trial. It contacts only `http://127.0.0.1:55930` and uses the existing `coincurve` and `requests` dependencies. Web, workers, OAuth, Slack, Linear, Plane and MCP behavior stays unchanged. This rehearsal command never starts Django, opens a database, applies migrations, delivers messages or calls financial services. The [separate Slack operator command](project-slack.md) requires its own approval to provision a private channel or notify a lead.
 
 ## Access and setup
 

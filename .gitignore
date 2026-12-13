@@ -78,6 +78,7 @@ cookies.txt
 /docs/*.md
 /docs/**/*.md
 !/docs/chat-projects-trial.md
+!/docs/project-slack.md
 !/docs/crm-deliverability-implementation.md
 !/docs/crm-deliverability-phase-2-schema.md
 !/docs/crm-deliverability-phase-3-schema.md

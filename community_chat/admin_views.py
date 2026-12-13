@@ -12,6 +12,8 @@ from rest_framework.views import APIView
 
 from core.authentication import CustomJWTAuthentication
 
+from roo.permissions import mlai_admin_role
+
 from .admin_access import AdminError, admin_sections, is_mlai_admin_request
 from .authentication import CommunityChatAccountAuthentication
 from .throttles import CommunityChatScopedThrottle
@@ -56,7 +58,11 @@ class AdminAccessView(MlaiAdminView):
     def get(self, request):
         if not is_mlai_admin_request(request):
             return Response({"is_admin": False, "sections": []})
-        return Response({"is_admin": True, "sections": admin_sections(request)})
+        return Response({
+            "is_admin": True,
+            "sections": admin_sections(request),
+            "can_access_projects": mlai_admin_role(request.user) in {"admin", "superuser"},
+        })
 
 
 class AdminTeamView(MlaiAdminView):

@@ -53,7 +53,9 @@ class AdminAccessMatrixDatabaseTests(CrmApiMixin, TestCase):
             sections.append("member_progress")
         if locations:
             sections.append("member_progress_locations")
-        self.assertEqual((access.status_code, access.json()), (200, {"is_admin": True, "sections": sections}))
+        self.assertEqual((access.status_code, access.json()), (200, {
+            "is_admin": True, "sections": sections, "can_access_projects": progress,
+        }))
 
     def assert_refused(self, client):
         overview, preview, access = self.requests(client)
@@ -129,7 +131,7 @@ class AdminAccessMatrixDatabaseTests(CrmApiMixin, TestCase):
             member_access = self.member_client.get(ADMIN_ACCESS).json()
         self.assertEqual((admin.status_code, admin.json()["error"]), (404, "crm_disabled"))
         self.assertEqual((member.status_code, member.json()["error"]), (403, "not_authorised"))
-        self.assertEqual(admin_access, {"is_admin": True, "sections": ["team"]})
+        self.assertEqual(admin_access, {"is_admin": True, "sections": ["team"], "can_access_projects": False})
         self.assertEqual(member_access, {"is_admin": False, "sections": []})
 
 
