@@ -131,9 +131,13 @@ class AdminGateTests(SimpleTestCase):
     @override_settings(COMMUNITY_CHAT_CRM_ENABLED=True)
     def test_admin_access_lists_sections_for_admins_only(self, _throttle):
         device, role = admin_gate()
-        with device, role, patch("community_chat.admin_access.mlai_admin_role", return_value="committee"):
+        with device, role, patch("community_chat.admin_access.mlai_admin_role", return_value="committee"), patch(
+            "community_chat.admin_views.mlai_admin_role", return_value="committee",
+        ):
             response = self.call(AdminAccessView, signed_in())
-        self.assertEqual((response.status_code, response.data), (200, {"is_admin": True, "sections": ["crm", "team"]}))
+        self.assertEqual((response.status_code, response.data), (200, {
+            "is_admin": True, "sections": ["crm", "team"], "can_access_projects": False,
+        }))
         self.assertEqual(response["Cache-Control"], "no-store")
 
         device, role = admin_gate(False)
@@ -149,10 +153,14 @@ class AdminGateTests(SimpleTestCase):
         device, role = admin_gate()
         with device, role, patch(
             "community_chat.admin_access.mlai_admin_role", return_value="admin",
+        ), patch(
+            "community_chat.admin_views.mlai_admin_role", return_value="admin",
         ), patch("community_chat.admin_access.CommitteePortfolioMembership.objects.filter") as committee:
             committee.return_value.exists.return_value = False
             response = self.call(AdminAccessView, signed_in(pk=123))
-        self.assertEqual(response.data, {"is_admin": True, "sections": ["team", "member_progress"]})
+        self.assertEqual(response.data, {
+            "is_admin": True, "sections": ["team", "member_progress"], "can_access_projects": True,
+        })
 
 
 class MlaiAdminRoleUnitTests(SimpleTestCase):
