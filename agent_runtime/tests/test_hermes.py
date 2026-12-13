@@ -372,6 +372,25 @@ class PrivateReviews(SimpleTestCase):
             self.assertEqual(response.status_code, 403)
             self.assertEqual(upstream.call_count, 2)
 
+    @override_settings(AGENT_RUNTIME_MODEL_NAME="gpt-5.4-mini")
+    def test_gpt5_budget_matches_exact_completion_cap(self):
+        principal = authentication.AgentPrincipal(self.grant, NS(), self.task)
+        with patch.object(authentication, "require_task_principal", return_value=principal), \
+                patch.object(model_proxy, "reserve_budget") as reserve, patch.object(model_proxy, "settle_budget"), \
+                patch.object(model_proxy, "upstream_completion", return_value={"choices": []}) as upstream:
+            data = {"model": "gpt-5.4-mini", "messages": [{"role": "user", "content": "Review"}]}
+            for cap, expected in [({}, 4096), ({"max_tokens": 101}, 101), ({"max_completion_tokens": 327}, 327)]:
+                response = self.post("model/v1/chat/completions", {**data, **cap})
+                self.assertEqual(response.status_code, 200)
+                payload = upstream.call_args.args[0]
+                self.assertNotIn("max_tokens", payload)
+                self.assertEqual(payload["max_completion_tokens"], expected)
+                self.assertEqual(reserve.call_args.args[2], expected)
+            response = self.post("model/v1/chat/completions", {**data, "max_tokens": 1, "max_completion_tokens": 2})
+            self.assertEqual(response.status_code, 400)
+            self.assertEqual(upstream.call_count, 3)
+            self.assertEqual(reserve.call_count, 3)
+
     def test_template_does_not_execute_model_text(self):
         html = render_to_string("agent_runtime/hermes.html", {"agents":[self.grant], "schedules":True})
         self.assertNotIn("innerHTML", html)

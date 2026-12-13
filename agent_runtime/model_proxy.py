@@ -301,6 +301,10 @@ def model_chat_completions(request, *, hermes_only=False):
         payload, streaming, tokens = prepare_request(
             json.loads(request.body), str(getattr(settings, "AGENT_RUNTIME_MODEL_NAME", "")), max_bytes=maximum,
         )
+        # The pinned ACP client may supply the legacy token cap or omit it.
+        # Keep the same validated limit for billing and the GPT-5 request.
+        if hermes_only and payload["model"].startswith("gpt-5") and "max_tokens" in payload:
+            payload["max_completion_tokens"] = payload.pop("max_tokens")
         output_tokens = payload.get("max_completion_tokens", payload.get("max_tokens", 4096))
         reservation = reserve_budget(principal, tokens, output_tokens)
         result = upstream_completion(payload)
