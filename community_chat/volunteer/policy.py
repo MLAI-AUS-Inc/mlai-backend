@@ -66,6 +66,18 @@ def period_bounds(occurred_at, period):
     return start, end
 
 
+def startup_update_description(points=MONTHLY_POINTS):
+    """Explain Pulse rewards on the member dashboard and volunteer catalogue."""
+    return (
+        "You can publish without an ABN. For points, verify your ABN and describe this month’s progress. "
+        "The limit is one reward per ABN per Melbourne calendar month across all profiles. "
+        f"The reward is {points} Roo points if you share publicly or with the MLAI community "
+        "and we verify your registration, name and website. "
+        f"Otherwise it’s {STANDARD_POINTS} Roo points, including for private updates. "
+        "Only shared updates unlock discounts for 30 days from first approval."
+    )
+
+
 def catalogue(monthly_reward=20):
     """Return current templates; configured monthly reward remains authoritative."""
     rows = (
@@ -124,10 +136,7 @@ def catalogue(monthly_reward=20):
         (
             "monthly_startup_update",
             "Share a monthly startup update",
-            "Share how your startup is doing in Pulse. "
-            f"Your startup's first approved update each Melbourne month can earn {MONTHLY_POINTS} Roo points "
-            "if shared publicly or with the MLAI community and its registration, name and website "
-            f"are verified. Other approved updates earn {STANDARD_POINTS} points. Edits earn no additional points.",
+            startup_update_description(),
             MONTHLY_POINTS,
             MONTHLY_POINTS,
             False,
@@ -297,7 +306,10 @@ def catalogue(monthly_reward=20):
             verification=verification,
             channel_key=channel,
             repeat_label=(
-                "Once per person per question" if key == "helpful_answer" else "Once per member" if period == "once" else "Once per post" if period == "post" else f"Up to {cap} per {period}"
+                "Once per verified ABN per month" if key == "monthly_startup_update" else
+                "Once per person per question" if key == "helpful_answer" else
+                "Once per member" if period == "once" else
+                "Once per post" if period == "post" else f"Up to {cap} per {period}"
             ),
         )
         for key, title, description, reward, maximum, attendance, period, cap, group, verification, channel in rows

@@ -918,7 +918,7 @@ class VolunteerTests(TestCase):
         with self.assertRaisesMessage(VolunteerError, "not_authorised"):
             self.approve(record)
 
-    def company(self, suffix="one"):
+    def company(self, suffix="one", *, abn="89000000019"):
         from organizations.models import Organization
         from founder_tools.models import VibeRaisingCompany, VibeRaisingProfile
 
@@ -933,37 +933,38 @@ class VolunteerTests(TestCase):
             organization=organisation,
             name=f"Synthetic {suffix} Pty Ltd",
             registered=True,
-            abn="89000000019",
-            acn="000000019", entity_type_code="PRV",
+            abn=abn,
+            acn=abn[-9:], entity_type_code="PRV",
             abr_verified_at=timezone.now(),
         )
 
     def complete_startup(self, company, month):
-        from startup_updates.models import (
-            MonthlyUpdateApproval, MonthlyUpdateDraft, MonthlyUpdateRevision, MonthlyEvidenceSnapshot,
-        )
+        from community_chat.volunteer.policy import MELBOURNE
         from roo.services import StartupUpdateRewardService
-        from unittest.mock import patch
-        from uuid import uuid4
-        now = timezone.now()
+        from startup_updates.evidence_contract import content_hash
+        from startup_updates.models import MonthlyUpdateDraft, MonthlyEvidenceSnapshot
+        from startup_updates.revisions import approve_and_publish, save_revision
+
         draft, created = MonthlyUpdateDraft.objects.get_or_create(organization=company.organization,
-            month=month, defaults={"published_at": now, "first_published_at": now, "ready_at": now})
+            month=month)
         if created:
-            digest = uuid4().hex * 2
+            payload = {"period": {"timezone": MELBOURNE.key}, "metrics": [], "events": []}
             snapshot = MonthlyEvidenceSnapshot.objects.create(organization=company.organization,
-                month=month, content_hash=digest, payload={})
-            revision = MonthlyUpdateRevision.objects.create(draft=draft, snapshot=snapshot,
-                number=1, audience="community", content_hash=digest)
-            MonthlyUpdateApproval.objects.create(revision=revision, actor=self.member,
-                content_hash=digest, audience_visibility=["community"])
-            draft.current_revision = draft.published_revision = revision
-            draft.save(update_fields=["current_revision", "published_revision"])
-        with patch("startup_updates.reward_eligibility.startup_reward_eligibility", return_value={"eligible": True}):
+                month=month, content_hash=content_hash(payload), payload=payload)
+            revision = save_revision(
+                draft, {"highlights": [f"{company.name} shipped the dashboard and onboarded three pilot customers."]},
+                snapshot=snapshot, audience="community", validation={"groundedness_status": "founder_asserted"},
+            )
+            draft = approve_and_publish(
+                draft, actor=self.member, revision_id=revision.pk, revision_hash=revision.content_hash,
+                audience_visibility=["community"],
+            )
+        with patch("startup_updates.reward_eligibility.startup_reward_eligibility",
+                   return_value={"eligible": True, "abn": company.abn}):
             return StartupUpdateRewardService.award_monthly_update_completion(
                 self.member, company, month, draft, newly_approved=created, strict=True)
 
     def test_each_startup_gets_twenty_with_one_shared_personal_ranking_slot(self):
-        from roo.services import StartupUpdateRewardService
         from community_chat.volunteer.policy import MELBOURNE
 
         month = timezone.now().astimezone(MELBOURNE).date().replace(day=1)
@@ -975,7 +976,7 @@ class VolunteerTests(TestCase):
             self.complete_startup(company, month)
         )
         self.assertTrue(
-            self.complete_startup(self.company("two"), month)
+            self.complete_startup(self.company("two", abn="91000000028"), month)
         )
         self.assertEqual(
             Ledger.objects.filter(user=self.member, source="STARTUP_UPDATE").count(), 2
@@ -990,8 +991,18 @@ class VolunteerTests(TestCase):
         self.assertEqual(list(rounds.filter(source__trigger="level").values_list("source", flat=True)),
                          [{"trigger": "level", "level": 1}])
 
+    def test_second_registration_for_same_company_cannot_earn_another_credit_or_round(self):
+        from community_chat.volunteer.policy import MELBOURNE
+
+        month = timezone.localdate(timezone=MELBOURNE).replace(day=1)
+        self.assertTrue(self.complete_startup(self.company(), month))
+        self.assertFalse(self.complete_startup(self.company("rebranded"), month))
+        self.assertEqual(Ledger.objects.filter(user=self.member, source="STARTUP_UPDATE").count(), 1)
+        self.assertEqual(PointsService.get_available_microroo(self.member), microroo("20"))
+        self.assertEqual(arcade.rounds_for(self.member).filter(source__trigger="pulse").count(), 1)
+        self.assertEqual(contribution_total(self.member), microroo("20"))
+
     def test_pending_learning_request_converges_with_verified_startup_update(self):
-        from roo.services import StartupUpdateRewardService
         from community_chat.volunteer.policy import MELBOURNE
 
         source = self.receipt(key="learning", channel="monthly")

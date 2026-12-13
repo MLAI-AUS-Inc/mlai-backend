@@ -470,21 +470,22 @@ on 16 November 2026 are described in
 
 The editor sends `displayConfig.coverImage`: watercolor artwork IDs, minimal month numbers (1–12), or a cropped HTTP(S) upload URL. Twelve watercolor designs are the default collection. Selections are validated, frozen with the reviewed revision, retained by older clients and regeneration, and included in owner and shared projections. No schema migration is required. Existing server-receipted `coverImage` assets continue to be supported.
 
-## Startup Pulse rewards — 5 October 2026
+## Startup Pulse rewards
 
-Approval credits the approving founder's Roo wallet once per update. Eligible
-Australian startups earn 20 points for their first completed update in each
-Australia/Melbourne calendar month when approved for public or community sharing;
-private approvals, subsequent updates and startups that cannot be verified earn 5 points. Reporting-month selection, later edits and reapproval
-do not reset the allowance. Existing ledger records prevent duplicate credits,
-including older awards made under company/month keys. Deleted updates retain
-their ledger history and cannot reopen the monthly bonus.
+Any startup may publish. One substantive current-month approval can earn points
+per verified ABN and organisation per Melbourne month, across profiles and
+accounts. A shared approval meeting the business identity and website checks
+earns 20. Other qualifying approvals, including private ones, earn 5. Only a
+paid update grants a Pulse Arcade round. Saving, editing and approving again
+earn no new reward. Approval and the wallet credit share one transaction. A
+wallet failure returns 503 and leaves approval unsaved so retry is safe.
 
-Only an approved public or community revision qualifies for new discounts and
-the 20-point tier. Private approvals earn 5 points and no new discount. Saving or
-generating a draft earns no completion points. Approval and the wallet credit share one transaction: a wallet failure
-returns 503 and leaves approval unsaved so retry is safe. Missing or inconclusive
-registration/website evidence uses the five-point tier without blocking approval.
+A successful publication without a reward returns zero points with status
+`unavailable` and a reason of `registration_required`, `reporting_month`,
+`update_content`, `monthly_limit` or `previously_approved`. A fully reversed
+credit reads as zero with reason `reversed`. The original ledger remains
+authoritative for replay prevention. Owner reads without a ledger return null.
+See [Shared update benefits](shared-update-benefits.md) for eligibility and discounts.
 
 Approval responses contain `reward` both at the top level and within `update`:
 `{points, awarded, status, month, tier, creditedToCurrentUser}`. `awarded` is true
@@ -510,15 +511,10 @@ is a lightweight consistency check, not comprehensive semantic or fraud verifica
 Website retrieval has bounded DNS and read deadlines and rejects non-public
 addresses. Positive results are cached for six hours, inconclusive results for
 60 seconds, with every checked profile input included in the cache key.
-Unavailable or inconclusive checks select five points and do not display a
-registration error in the approval flow. The monthly allowance is scoped to the
-existing startup organisation identity, not a global ABN registry of claims.
-
-Validation uses the database-free runner for approval, receipt, reward amount,
-calendar-boundary, retry and Volunteer-cap regressions. Database-backed wallet
-and concurrency tests have been updated but not run: `AGENTS.md` requires separate
-approval before a runner constructs a database from migration state. No migration
-was created or applied, and this document does not claim deployment.
+If these additional live checks are inconclusive, a business with a verified
+ABN on file can still earn the five-point tier. A missing or invalid stored
+verification earns zero. The monthly limit follows both the organisation and
+the verified ABN across all registrations.
 
 ## Multiple accounts (November 2026)
 

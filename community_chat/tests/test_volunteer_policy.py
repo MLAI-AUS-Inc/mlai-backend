@@ -19,8 +19,10 @@ class VolunteerPolicyTests(unittest.TestCase):
         actions = catalogue(7)
         update = actions["monthly_startup_update"]
         self.assertEqual(update["reward_roo"], str(MONTHLY_POINTS))
-        self.assertIn("first approved update", update["description"])
-        self.assertIn("5 points", update["description"])
+        self.assertEqual(update["repeat_label"], "Once per verified ABN per month")
+        self.assertIn("describe this month’s progress", update["description"])
+        self.assertIn("one reward per ABN per Melbourne calendar month across all profiles", update["description"])
+        self.assertIn("5 Roo points, including for private updates", update["description"])
 
     def test_helpful_answer_is_two_points_once_per_person_per_question(self):
         action = catalogue()["helpful_answer"]

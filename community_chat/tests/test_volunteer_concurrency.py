@@ -342,15 +342,25 @@ class VolunteerConcurrencyTests(TransactionTestCase):
         )
         self.assertEqual(sorted(grants.values_list("metadata__badge_id", flat=True)), ["event.crew", "hello.attend"])
 
-    def test_two_startups_are_paid_once_each_but_share_monthly_ranking_cap(self):
+    def race_startup_approvals(self, *, same_business):
         from founder_tools.models import VibeRaisingCompany, VibeRaisingProfile
         from organizations.models import Organization
+        from startup_updates.evidence_contract import content_hash
+        from startup_updates.models import MonthlyUpdateDraft, MonthlyEvidenceSnapshot
+        from startup_updates.revisions import approve_and_publish, save_revision
 
-        profile = VibeRaisingProfile.objects.create(
-            user=self.member, role=VibeRaisingProfile.ROLE_FOUNDER
-        )
         company_ids = []
-        for name in ("first", "second"):
+        # A second account for the same business must contend on the business
+        # identity, even when the organisation and user locks are independent.
+        second_owner = self.reviewer if same_business else self.member
+        second_abn = "89000000019" if same_business else "91000000028"
+        for name, owner, abn in (
+            ("first", self.member, "89000000019"),
+            ("second", second_owner, second_abn),
+        ):
+            profile, _ = VibeRaisingProfile.objects.get_or_create(
+                user=owner, defaults={"role": VibeRaisingProfile.ROLE_FOUNDER}
+            )
             organization = Organization.objects.create(
                 name=f"Synthetic {name}", domain=f"{name}.example.test"
             )
@@ -360,41 +370,54 @@ class VolunteerConcurrencyTests(TransactionTestCase):
                     organization=organization,
                     name=f"Synthetic {name} Pty Ltd",
                     registered=True,
-                    abn="89000000019",
-                    acn="000000019", entity_type_code="PRV",
+                    abn=abn,
+                    acn=abn[-9:], entity_type_code="PRV",
                     abr_verified_at=timezone.now(),
                 ).pk
             )
         month = timezone.now().astimezone(MELBOURNE).date().replace(day=1)
 
         def award(company_id):
+            @transaction.atomic
             def perform(user, reviewer):
                 company = VibeRaisingCompany.objects.get(pk=company_id)
-                from startup_updates.models import (
-                    MonthlyUpdateApproval, MonthlyUpdateDraft, MonthlyUpdateRevision, MonthlyEvidenceSnapshot,
-                )
-                from uuid import uuid4
-                now = timezone.now()
-                draft = MonthlyUpdateDraft.objects.create(organization=company.organization, month=month,
-                    published_at=now, first_published_at=now, ready_at=now)
-                digest = uuid4().hex * 2
+                actor = reviewer if company.profile.user_id == reviewer.pk else user
+                draft = MonthlyUpdateDraft.objects.create(organization=company.organization, month=month)
+                payload = {"period": {"timezone": MELBOURNE.key}, "metrics": [], "events": []}
                 snapshot = MonthlyEvidenceSnapshot.objects.create(organization=company.organization,
-                    month=month, content_hash=digest, payload={})
-                revision = MonthlyUpdateRevision.objects.create(draft=draft, snapshot=snapshot,
-                    number=1, audience="community", content_hash=digest)
-                MonthlyUpdateApproval.objects.create(revision=revision, actor=user,
-                    content_hash=digest, audience_visibility=["community"])
-                draft.current_revision = draft.published_revision = revision
-                draft.save(update_fields=["current_revision", "published_revision"])
+                    month=month, content_hash=content_hash(payload), payload=payload)
+                revision = save_revision(
+                    draft, {"highlights": [f"{company.name} completed the rollout to five partner schools."]},
+                    snapshot=snapshot, audience="community", validation={"groundedness_status": "founder_asserted"},
+                )
+                draft = approve_and_publish(
+                    draft, actor=actor, revision_id=revision.pk, revision_hash=revision.content_hash,
+                    audience_visibility=["community"],
+                )
                 return StartupUpdateRewardService.award_monthly_update_completion(
-                    user, company, month, draft, newly_approved=True, strict=True
+                    actor, company, month, draft, newly_approved=True, strict=True
                 )
 
             return perform
 
         from unittest.mock import patch
-        with patch("startup_updates.reward_eligibility.startup_reward_eligibility", return_value={"eligible": True}):
-            outcomes = self.race(award(company_ids[0]), award(company_ids[1]))
+        with patch("startup_updates.reward_eligibility.startup_reward_eligibility",
+                   side_effect=lambda company: {"eligible": True, "abn": company.abn}):
+            return self.race(award(company_ids[0]), award(company_ids[1]))
+
+    def test_racing_accounts_for_one_business_share_one_reward_and_round(self):
+        from community_chat.arcade import rounds_for
+
+        outcomes = self.race_startup_approvals(same_business=True)
+        self.assertEqual(sum(outcomes), 1)
+        self.assertEqual(Ledger.objects.filter(source="STARTUP_UPDATE").count(), 1)
+        self.assertEqual(VolunteerRecognition.objects.filter(status="approved").count(), 1)
+        actors = (self.member, self.reviewer)
+        self.assertEqual(sum(PointsService.get_available_microroo(actor) for actor in actors), microroo("20"))
+        self.assertEqual(sum(rounds_for(actor).filter(source__trigger="pulse").count() for actor in actors), 1)
+
+    def test_two_startups_are_paid_once_each_but_share_monthly_ranking_cap(self):
+        outcomes = self.race_startup_approvals(same_business=False)
         self.assertEqual(sum(outcomes), 2)
         self.assertEqual(
             Ledger.objects.filter(user=self.member, source="STARTUP_UPDATE").count(), 2

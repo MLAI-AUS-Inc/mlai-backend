@@ -3,7 +3,7 @@
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from datetime import date, timedelta
+from datetime import timedelta
 from threading import Barrier
 from unittest import skipUnless
 from unittest.mock import patch
@@ -54,15 +54,36 @@ class ArcadeTests(TestCase):
         self.client.force_authenticate(self.member)
 
     def test_new_publication_once_and_only_for_its_author(self):
+        from community_chat.volunteer.policy import MELBOURNE
+        from founder_tools.models import VibeRaisingCompany, VibeRaisingProfile
+        from startup_updates.evidence_contract import content_hash
+        from startup_updates.models import MonthlyEvidenceSnapshot
+        from startup_updates.revisions import approve_and_publish, save_revision
+
         org = Organization.objects.create(name="Arcade startup", domain="arcade.example.test")
-        draft = MonthlyUpdateDraft.objects.create(organization=org, month=date(2026, 9, 1))
-        company = type("OwnedCompany", (), {"organization_id": org.pk})()
+        profile = VibeRaisingProfile.objects.create(user=self.member, role="founder")
+        company = VibeRaisingCompany.objects.create(
+            profile=profile, organization=org, name=org.name, domain=org.domain,
+            registered=True, abn="89000000019", entity_type_code="OIE", abr_verified_at=timezone.now(),
+        )
+        month = timezone.localdate(timezone=MELBOURNE).replace(day=1)
+        draft = MonthlyUpdateDraft.objects.create(organization=org, month=month)
         with self.assertRaises(ValueError):
             award_completion(self.member, company, draft, newly_approved=True)
         self.assertFalse(arcade.rounds_for(self.member).exists())
-        draft.published_at = draft.first_published_at = timezone.now()
-        draft.save(update_fields=["published_at", "first_published_at"])
-        award_completion(self.member, company, draft, newly_approved=True)
+        payload = {"period": {"timezone": MELBOURNE.key}, "metrics": [], "events": []}
+        snapshot = MonthlyEvidenceSnapshot.objects.create(
+            organization=org, month=month, payload=payload, content_hash=content_hash(payload),
+        )
+        revision = save_revision(
+            draft, {"highlights": ["Three schools completed their first teacher training sessions."]},
+            snapshot=snapshot, validation={"groundedness_status": "founder_asserted"},
+        )
+        draft = approve_and_publish(
+            draft, actor=self.member, revision_id=revision.pk, revision_hash=revision.content_hash,
+            audience_visibility=["just_me"],
+        )
+        self.assertTrue(award_completion(self.member, company, draft, newly_approved=True)["awarded"])
         award_completion(self.other, company, draft, newly_approved=False)
         self.assertEqual(arcade.rounds_for(self.member).get().source, {"trigger": "pulse"})
         self.assertFalse(arcade.rounds_for(self.other).exists())

@@ -70,6 +70,20 @@ class ChatStartupJourneyTests(TestCase):
         self.assertNotIn('evidenceSnapshot', community)
         self.assertNotIn('PRIVATE SOURCE NOTES', str(community))
 
+    def test_unverified_startup_can_publish_current_update_without_earning(self):
+        from roo.models import Ledger
+        from startup_updates.rewards import MELBOURNE
+
+        today = timezone.localdate(timezone=MELBOURNE)
+        update = self.save(month=today.strftime("%B"), year=today.year,
+                           summary="Three local schools started classroom trials with us.")
+        response = self.approve(update)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertIsNotNone(MonthlyUpdateDraft.objects.get(pk=update["id"]).published_at)
+        self.assertEqual(response.data["reward"]["points"], 0)
+        self.assertEqual(response.data["reward"]["reason"], "registration_required")
+        self.assertFalse(Ledger.objects.filter(user=self.user, source="STARTUP_UPDATE").exists())
+
     def test_blank_update_cannot_be_approved(self):
         update = self.save(summary='')
         response = self.approve(update)

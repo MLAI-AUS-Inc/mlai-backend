@@ -15,7 +15,7 @@ The benefit expires exactly 30 days after the first immutable human approval tim
 
 ## Roo chat
 
-One day before expiry, Public Roo sends the founder a direct message with the exact due time, the 20-point monthly reward, the 30-day 4-point coworking benefit, and a company-scoped `COMMUNITY_CHAT_FRONTEND_URL/pulse?startup=<company_uuid>&startupView=new` link that opens the selected startup’s monthly-update composer. It uses the existing private Slack mirror. The owner must have an active grant and connected Slack account; disconnected/paused/revoked owners are skipped. There is no email-based identity matching or fallback to a different recipient.
+One day before expiry, Public Roo sends the founder a direct message with the exact due time, the [single monthly reward per verified ABN](shared-update-benefits.md) of up to 20 points, the 30-day 4-point coworking benefit, and a company-scoped `COMMUNITY_CHAT_FRONTEND_URL/pulse?startup=<company_uuid>&startupView=new` link that opens the selected startup’s monthly-update composer. It uses the existing private Slack mirror. The owner must have an active grant and connected Slack account; disconnected/paused/revoked owners are skipped. There is no email-based identity matching or fallback to a different recipient.
 
 The scheduler verifies the bot token with Slack `auth.test` against the configured Public Roo workspace/user identity before posting. The Slack mirror continues to enforce its normal owner and conversation privacy boundaries. No new Roo service or native bot identity is needed. Customer.io credentials/templates are not required for chat, and `MONTHLY_UPDATE_REMINDERS_QUEUE_DRAFT` applies only to email.
 
