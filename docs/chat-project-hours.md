@@ -30,7 +30,9 @@ With empty `readers`, **only a full MLAI admin or superuser who also owns or adm
 
 ## Request and controls
 
-The body has exactly `team`, `project`, `version`, `type` (`hours` or `breakdown`), `proof`, and optionally both `start` and `end` as inclusive Melbourne calendar dates. Omit the pair for the available manifest period. The backend requires a verified active account installation and a fresh kind 27235 signature by that device over a single fixed POST to `https://chat.mlai.au/query`. Use a fresh UUID nonce, empty content, and the SHA-256 of these compact UTF-8 bytes, retaining property order.
+The project overview uses a signed `type: "availability"` request without dates. It verifies the same access and returns only the matching identifiers, version and `available: true` without reading work. Each report checks access again with a new proof.
+
+The report body has exactly `team`, `project`, `version`, `type` (`hours` or `breakdown`), `proof`, and optionally both `start` and `end` as inclusive Melbourne calendar dates. Omit the pair for the available manifest period. The backend requires a verified active account installation and a fresh kind 27235 signature by that device over a single fixed POST to `https://chat.mlai.au/query`. Use a fresh UUID nonce, empty content, and the SHA-256 of these compact UTF-8 bytes, retaining property order.
 
 ```json
 [{"kinds":[39000,39002],"#d":["<team>"],"authors":["<relay>"],"limit":3},{"kinds":[39101],"#h":["<team>"],"#d":["<project>"],"authors":["<relay>"],"limit":2}]

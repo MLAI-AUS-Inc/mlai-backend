@@ -128,9 +128,9 @@ class ProjectReportView(APIView):
                                          {"team", "project", "version", "type", "proof", "start", "end"}))
             team, project = uuid(payload["team"]), uuid(payload["project"])
             version = payload["version"]
-            require(type(version) is int and version > 0 and payload["type"] in {"hours", "breakdown"})
+            require(type(version) is int and version > 0 and payload["type"] in {"hours", "breakdown", "availability"})
             start, end = (day(payload["start"]), day(payload["end"])) if "start" in payload else (None, None)
-            require(not start or start <= end)
+            require(not start or (payload["type"] != "availability" and start <= end))
         except (TypeError, ValueError, ReviewRequired):
             return Response({"error": "invalid_project_report"}, status=400)
 
@@ -154,6 +154,9 @@ class ProjectReportView(APIView):
             # signatures, unavailable sources and revoked account grants.
             return Response({"error": "project_report_unavailable"}, status=403)
 
+        if payload["type"] == "availability":
+            # A scoped button hint only. Every report repeats proof and authorization.
+            return Response({"team": team, "project": project, "version": version, "available": True})
         try:
             report = project_hours(load_work(source), source, owner, original,
                                    start=start, end=end, breakdown=payload["type"] == "breakdown")

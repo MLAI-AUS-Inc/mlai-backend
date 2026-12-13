@@ -119,6 +119,20 @@ class ProjectReportTests(SimpleTestCase):
         self.assertIn("no-store", response["Cache-Control"])
         return response
 
+    def test_availability_is_a_current_scope_check_without_accessing_work(self):
+        # Shared test vector with the browser and native signing client.
+        self.assertEqual(hashlib.sha256(views.query_bytes("team", "project", "relay")).hexdigest(),
+                         "348ac377dfc7ee198d7b4cc054b4a2fee887f3d222320296c3f025a62566a541")
+        with patch.object(views, "load_work", side_effect=AssertionError):
+            response = self.post(type="availability")
+            self.assertEqual(response.data, {
+                "team": self.team, "project": self.project, "version": 1, "available": True,
+            })
+            self.assertEqual(self.post(type="availability", start="2025-01-01", end="2025-01-02").status_code, 400)
+            self.mapping["readers"] = []
+            self.assertEqual(self.post(type="availability").status_code, 403)
+            self.assertEqual(self.post().status_code, 403)
+
     def test_project_only_approved_hours_preserve_every_microhour_and_hide_private_fields(self):
         response = self.post()
         self.assertEqual(response.status_code, 200)
