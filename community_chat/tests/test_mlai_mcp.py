@@ -10,7 +10,7 @@ from django.test import SimpleTestCase, override_settings
 from rest_framework.exceptions import AuthenticationFailed, PermissionDenied, ValidationError
 from rest_framework.test import APIRequestFactory
 
-from startup_updates.mcp import config, oauth, registry, views
+from startup_updates.mcp import config, oauth, private_drafts, registry, views
 from .test_startup_mcp import COMPANY_ID, SETTINGS, grant
 
 
@@ -33,6 +33,80 @@ class UnifiedOAuthTests(SimpleTestCase):
             oauth.create_intent({**self.query, "resource": config.mcp_url(), "scope": "article:publish"})
         self.assertEqual(set(oauth.create_intent({**self.query, "scope": "article:read community:read"})["scopes"]),
                          {"article:read", "community:read"})
+
+    def test_private_registration_bounds_requested_permissions_and_respects_valley(self):
+        for name, callback in (("Codex", "https://example.test/callback"),
+                               ("ChatGPT", "https://example.test/chat"),
+                               ("MLAI", "https://chatgpt.com/connector/oauth/plugin-id"),
+                               ("Agent", "https://platform.openai.com/review")):
+            client = oauth.register_client({"client_name": name, "redirect_uris": [callback]})
+            query = {**self.query, "client_id": client["client_id"], "redirect_uri": callback}
+            with self.subTest(name=name):
+                for extra in ({}, {"scope": " ".join(config.ALL_SCOPES)}):
+                    intent = oauth.create_intent({**query, **extra})
+                    self.assertTrue(intent["privateDraftsOnly"])
+                    self.assertEqual(set(intent["scopes"]), private_drafts.SCOPES)
+                for forbidden in ("article:publish community:read article:generate", "article:draft:write",
+                                  "startup:draft:write", " ".join(config.DOT_SCOPES)):
+                    with self.assertRaises(oauth.OAuthError):
+                        oauth.create_intent({**query, "scope": forbidden})
+                minimal = oauth.create_intent({**query, "scope": "article:read startup:draft:write"})
+                self.assertEqual(minimal["scopes"], ["article:read"])
+                legacy = oauth.create_intent({**query, "resource": config.mcp_url()})
+                self.assertFalse(legacy["privateDraftsOnly"])
+                self.assertEqual(set(legacy["scopes"]), config.SCOPES)
+        self.assertFalse(oauth.client_is_directory_app(grant(resource=config.mlai_url(),
+            redirectOrigin="https://chatgpt.com.example.test")))
+
+    def test_pre_profile_consent_and_grants_cannot_keep_broader_permissions(self):
+        client = oauth.register_client({"client_name": "ChatGPT", "redirect_uris": [self.query["redirect_uri"]]})
+        intent = oauth.create_intent({**self.query, "client_id": client["client_id"]})
+        intent.pop("privateDraftsOnly")
+        intent["scopes"].append("article:publish")
+        cache.set(oauth.key("intent", intent["requestId"]), intent)
+        with self.assertRaises(ValidationError):
+            oauth.intent_for(intent["requestId"])
+        for former in (["article:read", "article:publish"], sorted(config.DOT_SCOPES)):
+            old = grant(resource=config.mlai_url(), client_id=client["client_id"], clientName="MLAI", scopes=former)
+            cache.set(oauth.key("grant", old["id"]), old)
+            with self.assertRaisesMessage(AuthenticationFailed, "Reconnect MLAI"):
+                oauth.valid_grant(old["id"])
+
+    def test_only_preexisting_native_only_bindings_keep_their_own_audience(self):
+        old = grant(resource=config.mlai_url(), clientName="ChatGPT", company_id=None,
+                    redirectOrigin="https://chatgpt.com", native_agent_grant_id="existing-binding",
+                    native_agent_credential_id="existing-credential", scopes=sorted(config.DOT_SCOPES))
+        self.assertFalse(oauth.client_is_directory_app(old))
+        self.assertFalse(oauth.client_is_directory_app({**old, "scopes": [*old["scopes"], config.DOT_MESSAGES_SCOPE]}))
+        for extra in ({"privateDraftsOnly": True}, {"privateDraftsOnly": False},
+                      {"company_id": COMPANY_ID}, {"native_agent_grant_id": None},
+                      {"native_agent_credential_id": None}, {"scopes": [*old["scopes"], "article:read"]}):
+            with self.subTest(extra=extra):
+                self.assertTrue(oauth.client_is_directory_app({**old, **extra}))
+
+    def test_directory_tool_allowlist_is_independent_of_wider_scopes_and_native_flags(self):
+        value = oauth.Principal(Obj(pk=7), grant(resource=config.mlai_url(), scopes=sorted(config.ALL_SCOPES),
+                                               clientName="ChatGPT", privateDraftsOnly=True))
+        with self.settings(MLAI_MCP_CATCH_UP_ENABLED=True), patch("startup_updates.mcp.native_agents.available_tools") as native:
+            self.assertEqual({tool["name"] for tool in registry.catalogue(value)}, private_drafts.TOOLS)
+            native.assert_not_called()
+            for name in ("add_me_to_mlai_chat", "publish_article", "get_article_run", "get_agent_account"):
+                with self.assertRaises(ValidationError):
+                    registry.call(value, name, {})
+                self.assertEqual(registry.required_scopes(config.mlai_url(), name, private=True), [])
+
+    def test_directory_metadata_is_scoped_and_leaves_ordinary_discovery_intact(self):
+        ordinary = oauth.Principal(Obj(pk=7), grant(resource=config.mlai_url(), scopes=sorted(private_drafts.SCOPES)))
+        private = oauth.Principal(Obj(pk=7), {**ordinary.grant, "privateDraftsOnly": True})
+        before = registry.catalogue(ordinary)
+        tools = {item["name"]: item for item in registry.catalogue(private)}
+        for name, read, write in (("save_narrative_draft", "startup:brief:read", "startup:draft:write"),
+                                  ("revise_article_draft", "article:read", "article:draft:write")):
+            self.assertTrue(tools[name]["annotations"]["destructiveHint"])
+            self.assertEqual(tools[name]["securitySchemes"], [{"type": "oauth2", "scopes": [read, write]}])
+            self.assertEqual(tools[name]["_meta"]["securitySchemes"], tools[name]["securitySchemes"])
+            self.assertEqual(registry.required_scopes(config.mlai_url(), name, private=True), [read, write])
+        self.assertEqual(before, registry.catalogue(ordinary))
 
     def test_downscoping_consent_cannot_expand_the_requested_permissions(self):
         intent = oauth.create_intent({**self.query, "scope": "startup:brief:read article:read"})

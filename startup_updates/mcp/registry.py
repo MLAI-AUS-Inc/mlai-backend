@@ -3,7 +3,7 @@ from copy import deepcopy
 
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
-from . import tools
+from . import oauth, private_drafts, tools
 from .config import STARTUP_IDENTITY_SCOPES, mcp_url, mlai_url
 
 
@@ -31,38 +31,43 @@ def effective_scope(module, name, principal):
     return scopes_for(module)[name]
 
 
-# ChatGPT and Codex listings leave out article generation (articles come with AI hero images).
-# Claude is offered it: articles Claude starts use stock photos only (content-factory
-# image_source="stock"), which meets Anthropic's no AI image generation rule.
-DIRECTORY_HIDDEN = frozenset({"generate_article"})
+def _required(scope, private):
+    """Use the same permission set for discovery, direct calls and reauthorisation."""
+    if isinstance(scope, str):
+        if private and scope in private_drafts.WRITE_REQUIRES:
+            return [private_drafts.WRITE_REQUIRES[scope], scope]
+        return [scope]
+    return sorted(scope)
 
 
 def hidden_names(principal):
+    """Apply the same product limits to discovery and direct calls."""
     from . import catch_up
-    from .oauth import client_is_directory_app
-    hidden = DIRECTORY_HIDDEN if client_is_directory_app(principal.grant) else frozenset()
-    return hidden if catch_up.enabled() else hidden | catch_up.NAMES
+    return frozenset() if catch_up.enabled() else catch_up.NAMES
 
 
 def catalogue(principal):
     """Return granted tools with portable OAuth security metadata."""
     result = []
+    private = oauth.client_is_directory_app(principal.grant)
     hidden = hidden_names(principal)
     for module in modules(principal.grant["resource"]):
         mapping = scopes_for(module)
         for item in module.TOOLS:
+            if private and item["name"] not in private_drafts.TOOLS:
+                continue
             scope = effective_scope(module, item["name"], principal)
-            required = [scope] if isinstance(scope, str) else list(scope)
+            required = _required(scope, private)
             if not set(required) <= set(principal.grant["scopes"]) or item["name"] in hidden:
                 continue
-            value = deepcopy(item)
+            value = private_drafts.definition(item) if private else deepcopy(item)
             if module is tools:
                 value["description"] = tools.branded(value["description"], principal.grant["resource"])
             security = [{"type": "oauth2", "scopes": required}]
             value["securitySchemes"] = security
             value.setdefault("_meta", {})["securitySchemes"] = deepcopy(security)
             result.append(value)
-    if principal.grant["resource"] == mlai_url():
+    if not private and principal.grant["resource"] == mlai_url():
         from .native_agents import available_tools
         result.extend(available_tools(principal))
     for value in result:
@@ -76,9 +81,10 @@ def call(principal, name, arguments):
     """Dispatch only within the token audience and recheck grants in the adapter."""
     if not isinstance(name, str):
         raise ValidationError("Use a supported tool name.")
+    private = oauth.client_is_directory_app(principal.grant)
+    if private and name not in private_drafts.TOOLS:
+        raise ValidationError("This connection supports private Pulse and article drafts only.")
     if name in hidden_names(principal):
-        if name in DIRECTORY_HIDDEN:
-            raise ValidationError("Article generation is not available from this AI app. Start it in MLAI Chat.")
         raise ValidationError("This MLAI tool is not switched on yet.")
     if principal.grant["resource"] == mlai_url():
         from . import native_agents
@@ -87,17 +93,16 @@ def call(principal, name, arguments):
     for module in modules(principal.grant["resource"]):
         mapping = scopes_for(module)
         if name in mapping:
-            required = effective_scope(module, name, principal)
-            required = {required} if isinstance(required, str) else set(required)
+            required = set(_required(effective_scope(module, name, principal), private))
             if not required <= set(principal.grant["scopes"]):
                 raise PermissionDenied("Reconnect MLAI with permission for this capability.")
             return module.call_tool(principal, name, arguments)
     raise ValidationError("Unknown MCP tool for this connection.")
 
 
-def required_scopes(resource, name):
+def required_scopes(resource, name, *, private=False):
     """Expose a tool's requested scopes for standards-based step-up challenges."""
-    if not isinstance(name, str):
+    if not isinstance(name, str) or (private and name not in private_drafts.TOOLS):
         return []
     if resource == mlai_url():
         from .native_agents import TOOL_SCOPES
@@ -106,5 +111,5 @@ def required_scopes(resource, name):
     for module in modules(resource):
         scope = scopes_for(module).get(name)
         if scope:
-            return sorted([scope] if isinstance(scope, str) else scope)
+            return _required(scope, private)
     return []

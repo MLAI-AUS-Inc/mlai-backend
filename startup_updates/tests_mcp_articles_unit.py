@@ -5,7 +5,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from django.test import SimpleTestCase
-from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
 
 from startup_updates.mcp import articles
 
@@ -81,6 +81,48 @@ class ArticleMCPBoundaryTests(SimpleTestCase):
         for extra in ({"waivedComments": []}, {"action": "approve"}, {"commentIds": [str(uuid4())]}, {"regenerateImage": True}):
             with self.subTest(extra=extra), self.assertRaises(ValidationError):
                 articles.call_tool(self.principal, "revise_article_draft", {**value, **extra})
+
+    def test_private_tool_routes_use_restricted_services_and_return_only_draft_data(self):
+        identity = {"companyId": self.company_id, "runId": "run-1"}
+        args = {**identity, "expectedRevision": "r1", "idempotencyKey": str(uuid4()),
+                "textEdits": [{"fieldId": "title", "originalValue": "Before", "value": "After"}]}
+        snapshot = {**identity, "revision": "r1", "workerState": "private", "reviewUrl": "https://example.test/review",
+                    "articleExport": {"markdown": "# Before", "status": "ready", "media": ["private"]},
+                    "fields": [{"id": "title", "kind": "text", "value": "Before", "path": "private"},
+                               {"id": "private", "kind": "text", "protected": True}]}
+        with (patch.object(articles, "client_is_directory_app", return_value=True),
+              patch.object(articles, "valid_grant", return_value=self.principal),
+              patch.object(articles, "company_for", return_value=self.company),
+              patch.object(articles.operations, "private_article_drafts", return_value={"drafts": []}) as listing,
+              patch.object(articles.operations, "draft", return_value=snapshot) as read,
+              patch.object(articles.operations, "revise", return_value={**snapshot, "revision": "r2"}) as save):
+            articles.call_tool(self.principal, "list_articles", {"companyId": self.company_id, "limit": 1})
+            listing.assert_called_once_with(self.principal.user, self.company, limit=1)
+            draft = articles.call_tool(self.principal, "get_article_draft", identity)
+            read.assert_called_once_with(self.principal.user, self.company, "run-1", private_only=True)
+            self.assertEqual(draft, {**identity, "revision": "r1", "reviewUrl": snapshot["reviewUrl"],
+                "articleExport": {"markdown": "# Before", "status": "ready"},
+                "fields": [{"id": "title", "value": "Before"}]})
+            result = articles.call_tool(self.principal, "revise_article_draft", args)
+            save.assert_called_once_with(self.principal.user, self.company, args, private_only=True)
+            self.assertEqual(result, {**identity, "revision": "r2", "reviewUrl": snapshot["reviewUrl"]})
+
+    def test_private_worker_errors_redact_operation_details_without_masking_authentication(self):
+        args = {"companyId": self.company_id, "runId": "run-1"}
+        diagnostic = {"detail": "private", "review": {"workerSecret": "private"}}
+        with (patch.object(articles, "client_is_directory_app", return_value=True),
+              patch.object(articles, "valid_grant", return_value=self.principal),
+              patch.object(articles, "company_for", return_value=self.company),
+              patch.object(articles.operations, "draft") as read):
+            for error in (articles.operations.ArticleOperationError(diagnostic), APIException(diagnostic),
+                          ValidationError(diagnostic), ValueError("private workerSecret")):
+                with self.subTest(error=type(error)), self.assertRaises(APIException) as caught:
+                    read.side_effect = error
+                    articles.call_tool(self.principal, "get_article_draft", args)
+                self.assertNotIn("workerSecret", str(caught.exception.detail))
+            read.side_effect = PermissionDenied("No longer an owning founder.")
+            with self.assertRaises(PermissionDenied):
+                articles.call_tool(self.principal, "get_article_draft", args)
 
     def test_start_passes_only_current_principal_and_owned_company_to_service(self):
         fresh = SimpleNamespace(user=SimpleNamespace(pk=2), grant=self.principal.grant)

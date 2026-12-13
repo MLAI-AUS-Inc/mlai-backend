@@ -1,8 +1,7 @@
 # MLAI remote MCP
 
-The unified, separately enabled `https://api.mlai.au/mcp/mlai` resource exposes
-Pulse, article workflows and native community messages to ChatGPT, Claude and
-Cursor. Each platform reviews and publishes its own package/listing. A built
+The unified `https://api.mlai.au/mcp/mlai` resource offers private Pulse and article
+drafts to ChatGPT and Codex. Other clients can request more capabilities. Each platform reviews and publishes its own package/listing. A built
 package or merged implementation does not establish store approval or a live
 release. Store packages and reviewer instructions live in `mlai-chat/tools/mlai-plugin`.
 
@@ -14,8 +13,8 @@ remain `startup:brief:read` and `startup:draft:write`. Its tokens cannot authent
 at `/mcp/mlai`, and refresh cannot change audience or permissions. Existing
 connections never gain Article or Community authority through an upgrade.
 
-Personal Dot permissions are an additional explicit opt-in on this same
-connection. They begin unchecked, require a signed owned installation, and do
+For clients outside the OpenAI directory profile, personal Dot permissions
+are an additional explicit opt-in on this same connection. They begin unchecked, require a signed owned installation, and do
 not expand earlier grants or refresh tokens. See [Personal Dot on MLAI MCP](mlai-mcp-native-dot.md)
 for invocation-bound events, replies and disabled-by-default rollout.
 
@@ -25,12 +24,70 @@ and token exchange. A new consent requires a nonempty, explicit `scopes` list
 that is a subset of the host's requested permissions. An absent OAuth `scope`
 allows the new capability catalogue to be offered on the consent screen, because
 Claude/Cursor native configurations do not document a requested-scope field.
-Chat groups the two requested Pulse scopes into one preselected choice.
-The server grants only the scopes the founder approves. The 401 challenge asks hosts for
-the Pulse scopes only (see [Own-AI connections that last](valley-mcp.md#own-ai-connections-that-last--16-november-2026)). An explicit host scope constrains the
-available choices. This fallback never expands an existing grant or refresh. Canonical OAuth resumes at the account-only `/connections/mcp` route; the legacy founder route remains unchanged. The browser displays requested capability
-groups and lets the member opt in separately. Article and Pulse grants bind one
-currently owned startup; a Community-only grant may omit the startup.
+For general clients, Chat groups both requested Pulse scopes into one choice.
+The anonymous MLAI challenge advertises the shared scope set before the client
+is known. Valley only advertises its original Pulse scopes. After registration,
+the server intersects the client's request with the applicable policy. Explicit
+consent can only narrow it further. OAuth resumes at `/connections/mcp`.
+Article and Pulse grants bind one startup. A Community-only grant can omit it.
+
+## OpenAI private drafts
+
+The registered redirect must match exactly. For the unified resource, callbacks
+on `chatgpt.com`, `chat.openai.com` and `platform.openai.com` select the restricted
+profile, including clients with generic display names. ChatGPT, OpenAI or Codex
+in the registered client name also selects it for native callbacks. Names can
+only narrow the offer. Persist `privateDraftsOnly` from intent to grant and
+honour it across refresh. Never use an HTTP User-Agent to give a client access.
+
+An approved member chooses one eligible startup and opts into individual
+permissions. Article access also requires the owning founder. The only available
+operations at full consent are these eight.
+
+| Required permissions | Tools |
+| --- | --- |
+| Either read permission | `list_startups` returns the selected startup only |
+| `startup:brief:read` | `get_startup_account` returns source readiness only, plus `get_monthly_update_brief` and `get_draft_status` |
+| `startup:brief:read` and `startup:draft:write` | `save_narrative_draft` |
+| `article:read` | `list_articles`, `get_article_draft` |
+| `article:read` and `article:draft:write` | `revise_article_draft` |
+
+The private profile uses the same checks for discovery, calls and permission
+challenges. It has no Community, Dot, events, publishing, generation or purchase
+operations. Check the current revision before changing private text. New article
+edits require a successful worker review read. Refuse uneditable fields and
+stale, deleted, approved or published drafts. A changed article can have a
+pending preview. Read the saved text back before claiming it is visible.
+
+**Compatibility.** Older mixed OpenAI grants require reconnection for private
+draft permissions. Existing agent-only grants with both server-side native
+bindings, no startup and no profile marker keep their prior authority subject
+to all existing native ownership, expiry and revocation checks. Fresh OpenAI
+consent cannot create a native grant. New native connections will need a
+separate reviewed registration. A new display name alone is insufficient.
+The separate ChatGPT Dot bridge and existing Valley grants are unaffected.
+
+Release compatible consent clients first. Verify the real ChatGPT and Codex
+registrations, including any loopback client, resolve to this restricted
+profile before submitting. An unknown client name on an unrecognised origin
+will otherwise receive the general offer. Inspect the signed-in scope set,
+the issuer, resource and callback, and confirm both writes require their
+matching read. Run the following against a JSON export of full-consent
+`tools/list` containing definitions only. Keep credentials and real draft
+content out of evidence.
+
+```sh
+python3 scripts/verify_openai_discovery.py --self-test
+python3 scripts/verify_openai_discovery.py tools-list.json
+```
+
+In [startup connections](https://chat.mlai.au/my-startup/connections), choose
+the startup, open **Connect your AI** and choose **Disconnect AI** for the
+target grant. Verify both its access and refresh tokens stop working while a
+second grant remains usable. For account-only grants, use
+[account connections](https://chat.mlai.au/connections/mcp).
+
+## Other clients
 
 If native channel discovery is unavailable, consent keeps Pulse and Articles
 available and explains why Community cannot be selected. Authentication failures
@@ -41,10 +98,10 @@ backend obtains their relay, community, channel type and verified member identit
 from the trusted live relay; clients cannot choose a relay origin, owner or
 wildcard. Device/session revocation, account auth-version changes, startup
 ownership loss and disconnection are rechecked on calls. Owner-scoped connection
-DELETE supports `grantId` to revoke one grant, or revokes the selected startup's
-grants when omitted. Account-only connections use no `companyId`.
+DELETE accepts `grantId` to revoke one grant. An empty body retains the legacy
+bulk disconnect. Malformed grant identifiers fail without a bulk disconnect. Account-only connections use no `companyId`.
 
-## Tools and permissions
+## General catalogue for other clients
 
 | Scope | Tools / authority |
 | --- | --- |
@@ -137,6 +194,7 @@ Use the database-free runner with explicit suites:
 
 ```sh
 python scripts/test_without_database.py \
+  community_chat.tests.test_pulse_own_ai \
   community_chat.tests.test_startup_mcp \
   community_chat.tests.test_mlai_mcp \
   startup_updates.tests_mcp_articles_unit \

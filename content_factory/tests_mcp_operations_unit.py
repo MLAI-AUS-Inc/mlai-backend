@@ -1,7 +1,7 @@
 """Database-free article MCP service admission, replay and founder-review tests."""
 import hashlib
 import json
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
@@ -80,6 +80,121 @@ class ArticleMCPServiceTests(SimpleTestCase):
             remote.assert_not_called()
             for key, value in previous.items():
                 setattr(self.run, key, value)
+
+    @contextmanager
+    def _private_reviews(self, *, extra_runs=(), revisions=(), written=()):
+        self.run.domain = self.company.organization.domain
+        self.run.current_step = "await_review"
+        self.run.acceptance_summary = {}
+        self.run.steps = Mock()
+        self.run.steps.all.return_value = []
+        self.run.updated_at = self.run.created_at = None
+        self.run.resume_available = False
+        self.run.run_request["topic"] = "Private article"
+        self.manager.prefetch_related.return_value.filter.return_value.first.return_value = self.run
+        self.manager.filter.return_value.only.return_value.iterator.return_value = revisions
+        candidates = [*extra_runs, self.run]
+        with (patch.object(operations.views, "ContentFactoryRun", self.model),
+              patch.object(operations.views, "WrittenArticle") as articles,
+              patch.object(operations.views, "_written_article_identity_keys", return_value={}),
+              patch.object(operations.views, "_article_draft_run_window", return_value=(candidates, candidates)),
+              patch("content_factory.article_review_views.remote_review") as remote,
+              patch("content_factory.article_review_views.apply_article_review_update") as update):
+            articles.objects.filter.return_value.values_list.return_value = written
+            remote.return_value = {"articleId": self.run.run_id, "revision": "r1", "previewPending": False,
+                "articleExport": {"version": 1, "status": "ready", "runId": self.run.run_id, "revision": "r1",
+                                  "format": "markdown", "markdown": "# Original"},
+                "fields": [{"kind": "text", "id": "title", "value": "Original", "capabilities": ["editText"]},
+                           {"kind": "text", "id": "protected", "value": "Original", "protected": True},
+                           {"kind": "text", "id": "comments", "value": "Original", "capabilities": ["comment"]},
+                           {"kind": "image", "id": "hero", "value": "Original"}]}
+            update.return_value = Response({"revision": "r2", "previewPending": True, "workerSecret": "redact",
+                                            "companyId": "foreign", "runId": "foreign"})
+            arguments = {"runId": self.run.run_id, "idempotencyKey": str(uuid4()), "expectedRevision": "r1",
+                         "textEdits": [{"fieldId": "title", "originalValue": "Original", "value": "Changed"}]}
+            yield remote, update, arguments
+
+    def _assert_private_unavailable(self, arguments):
+        with self.assertRaises((operations.ArticleOperationError, PermissionDenied)):
+            operations.draft(self.user, self.company, arguments["runId"], private_only=True)
+        with self.assertRaises((operations.ArticleOperationError, PermissionDenied)):
+            operations.revise(self.user, self.company, arguments, private_only=True)
+
+    def test_private_list_read_and_edit_share_closed_approved_and_public_exclusions(self):
+        original = deepcopy(self.run)
+        cases = [
+            *({"status": value} for value in ("running", "queued", "failed", "blocked", "denied", "cancelled")),
+            {"approval_state": "approved"}, {"approval_state": "denied"},
+            {"result": {"article_review_approval": {"status": "approved"}}},
+            {"run_request": {RECEIPT_KEY: {"action": "approve"}}},
+            {"result": {"publish_handoff_pending": True}}, {"result": {"pr_url": "https://example.test/pull/1"}},
+            {"status": "completed", "result": {"draft_deleted_at": "2026-01-01"}},
+            {"organization_id": 2}, {"workflow": "article_system_setup"},
+        ]
+        for change in cases:
+            self.run = deepcopy(original)
+            vars(self.run).update(change)
+            with self.subTest(change=change), self._private_reviews() as (remote, update, args):
+                self.assertEqual(operations.private_article_drafts(self.user, self.company, limit=10)["drafts"], [])
+                self._assert_private_unavailable(args)
+                remote.assert_not_called()
+                update.assert_not_called()
+
+    def test_private_drafts_reject_written_sources_and_superseded_ancestors_beyond_card_window(self):
+        middle = SimpleNamespace(**{**vars(self.run), "run_id": "middle", "workflow": "article_revision",
+            "status": "failed", "run_request": {"source_run_id": self.run.run_id}})
+        child = SimpleNamespace(**{**vars(middle), "run_id": "latest", "status": "completed",
+            "result": {"status": "revision_ready"}, "run_request": {"source_run_id": middle.run_id}})
+        for exclusion in ({"written": [self.run.run_id]}, {"revisions": [child, middle]}):
+            with self.subTest(exclusion=exclusion), self._private_reviews(**exclusion) as (remote, update, args):
+                self.assertEqual(operations.private_article_drafts(self.user, self.company, limit=1)["drafts"], [])
+                self._assert_private_unavailable(args)
+                remote.assert_not_called()
+                update.assert_not_called()
+
+    def test_private_draft_exposes_and_edits_only_ready_owned_fields_and_preserves_replay(self):
+        foreign = SimpleNamespace(**{**vars(self.run), "organization_id": 2, "run_id": "foreign",
+            "run_request": {"topic": "Private article"}})
+        with self._private_reviews(extra_runs=[foreign]) as (remote, update, args):
+            listed = operations.private_article_drafts(self.user, self.company, limit=1)
+            self.assertEqual(listed["drafts"], [{"runId": self.run.run_id, "title": "Private article",
+                "status": "awaiting_approval", "updatedAt": None}])
+            remote.assert_not_called()
+            read = operations.draft(self.user, self.company, self.run.run_id, private_only=True)
+            self.assertEqual([row["id"] for row in read["fields"]], ["title"])
+            for edit in ({"fieldId": "hero"}, {"fieldId": "protected"}, {"fieldId": "comments"}, {"originalValue": "Other"}):
+                with self.subTest(edit=edit), self.assertRaises(operations.ArticleOperationError):
+                    operations.revise(self.user, self.company, {**args, "textEdits": [{**args["textEdits"][0], **edit}]},
+                                      private_only=True)
+            with self.assertRaises(operations.ArticleOperationError):
+                operations.revise(self.user, self.company, {**args, "expectedRevision": "old"}, private_only=True)
+            update.assert_not_called()
+            saved = operations.revise(self.user, self.company, args, private_only=True)
+            self.assertNotIn("workerSecret", saved)
+            self.assertEqual((saved["companyId"], saved["runId"], saved["revision"]), (str(self.company.pk), self.run.run_id, "r2"))
+            self.assertEqual(update.call_args.kwargs["data"]["textEdits"], args["textEdits"])
+            self.run.result["article_review_updates"] = {args["idempotencyKey"]: {"status": "accepted"}}
+            remote.reset_mock()
+            self.assertEqual(operations.revise(self.user, self.company, args, private_only=True), saved)
+            remote.assert_not_called()
+
+    def test_private_draft_rejects_mismatched_or_unavailable_worker_snapshot(self):
+        for change in ({"articleId": "other"}, {"latestRunId": "superseded"}, {"revision": "wrong"},
+                       {"approved": True}, {"readOnly": True}, {"previewPending": True}, {"pendingUpdate": True}):
+            with self.subTest(change=change), self._private_reviews() as (remote, update, args):
+                remote.return_value.update(change)
+                self._assert_private_unavailable(args)
+                update.assert_not_called()
+
+    def test_general_profile_keeps_its_review_contract(self):
+        with self._private_reviews() as (remote, update, args), \
+                patch.object(operations.views, "_latest_review_ready_component_revision", return_value=None):
+            result = operations.draft(self.user, self.company, self.run.run_id)
+            self.assertEqual(result["fields"], remote.return_value["fields"])
+            remote.reset_mock()
+            operations.revise(self.user, self.company, args)
+            remote.assert_not_called()
+            update.assert_called_once()
 
     def test_generation_uses_shared_service_and_immutable_website_tuple(self):
         with patch.object(operations.views, "ContentFactoryRun", self.model), patch.object(operations, "_request_lock", return_value=nullcontext()), \
