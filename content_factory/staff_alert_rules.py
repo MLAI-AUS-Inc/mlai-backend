@@ -26,6 +26,7 @@ from .founder_journey_alerts import (
 from .models import OrganizationContentConfig
 from .no_generic_stop import GENERIC_CODES
 from .registry_policy import is_registered
+from .run_read_projection import iter_staff_alert_runs
 from startup_updates.failure_kinds import STARTUP_UPDATE_WORKFLOW, failure_kind
 
 logger = logging.getLogger(__name__)
@@ -192,12 +193,16 @@ def run_alert_rule_sweep(now=None, limit=None):
     # workflows are left to SQL, and history before the alert start date is
     # never replayed. Only a run that raises an incident stays in memory.
     from .founder_journey_alerts import alerts_since, founder_run_q
-    runs = (ContentFactoryRun.objects.filter(founder_run_q(), organization_id__in=by_org, created_at__gte=alerts_since())
+    # Even small batches of Pulse checkpoints can expand substantially during
+    # JSON decoding. Keep draft and evidence payloads on the database side.
+    runs = iter_staff_alert_runs(
+        ContentFactoryRun.objects.filter(founder_run_q(), organization_id__in=by_org, created_at__gte=alerts_since())
         .filter(
-        Q(status__in=TERMINAL | {"queued", "pending", "starting"}) | Q(created_at__gte=day_start)
-        | Q(result__article_preview_quality__self_heal_exhausted=True))
-        .only("run_id", "organization_id", "status", "workflow", "created_at", "result", "run_request", "error")
-        .order_by("organization_id", "pk").iterator(chunk_size=50))
+            Q(status__in=TERMINAL | {"queued", "pending", "starting"}) | Q(created_at__gte=day_start)
+            | Q(result__article_preview_quality__self_heal_exhausted=True)
+        )
+        .order_by("organization_id", "pk")
+    )
     queued = 0
     incidents = []
     setup = {}

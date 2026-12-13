@@ -55,6 +55,19 @@ the managed API vhost points anywhere other than the normal `web` slot. It
 rechecks that the release SHA is current `main` before starting the candidate,
 before changing the route, and before replacing the normal web container.
 
+Before starting the second slot, [the memory check](../scripts/check_handoff_memory.py)
+reads Linux `/proc/meminfo`. The check budgets 1.25 GiB for the
+extra slot and 768 MiB for scheduler and startup work. It requires 1 GiB of
+available RAM and 2 GiB of available RAM plus free swap in total. No swap is
+required when available RAM covers the full budget.
+
+If capacity is low, deployment waits up to 60 seconds and checks again every
+five seconds. Missing or malformed metrics stop deployment immediately.
+Failure leaves the existing web slot serving. Inspect host memory, recent
+kernel OOM records and worker restarts before retrying. The deploy rechecks
+`main` after the wait. A passing snapshot cannot guarantee later peak usage.
+This gate only applies to two-slot code releases.
+
 The candidate must answer `/healthz/ready` on loopback with the exact new
 release. Nginx then reloads to the candidate. The script checks the active
 route and waits for the previous Nginx workers to finish requests against the

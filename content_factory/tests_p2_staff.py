@@ -273,14 +273,34 @@ class StaffTests(TestCase):
             self.assertEqual(rules.run_alert_rule_sweep()["queued"], 1)
 
     def test_sweep_streams_only_the_columns_the_rules_read(self):
-        self.new_run(result={})
-        with CaptureQueriesContext(connection) as queries:
+        other = make_p2_org().organization
+        first = self.new_run(result={})
+        middle = make_stamped_run(other, status="queued")
+        last = self.new_run(status="queued")
+        stream = rules.iter_staff_alert_runs
+        seen = []
+
+        def observe(queryset):
+            # Django can render values() ordering as column positions. Verify
+            # the actual fields and the row order, including the tie-breaker.
+            self.assertEqual(queryset.query.order_by, ("organization_id", "pk"))
+            for run in stream(queryset):
+                seen.append(run.pk)
+                yield run
+
+        with patch.object(rules, "iter_staff_alert_runs", observe), CaptureQueriesContext(connection) as queries:
             rules.run_alert_rule_sweep()
-        # The batch scan orders by startup; an incident's own run is re-read whole, one at a time.
-        scans = [q["sql"] for q in queries if 'FROM "content_factory_run"' in q["sql"] and '"organization_id" ASC' in q["sql"]]
+        self.assertEqual(seen, [first.pk, last.pk, middle.pk])
+        # The scan projects the request. Incident writes re-read full model instances.
+        scans = [q["sql"] for q in queries if 'FROM "content_factory_run"' in q["sql"] and ' AS "run_request"' in q["sql"]]
         self.assertEqual(len(scans), 1, [q["sql"][:200] for q in queries])
+        projection = scans[0].split(" FROM ")[0]
         for heavy in ("verification_summary", "acceptance_summary", "step_order", "selection_data"):
-            self.assertNotIn(heavy, scans[0].split(" FROM ")[0])
+            self.assertNotIn(heavy, projection)
+        if connection.vendor == "postgresql":
+            self.assertIn('."result" - ', projection)
+            self.assertIn(' AS "_projected_result"', projection)
+            self.assertNotIn('."result" AS "result"', projection)
 
     def test_rules_off_do_no_queries_or_effects(self):
         with override_settings(ARTICLES_STAFF_ALERT_RULES_ENABLED=False), self.assertNumQueries(0):
