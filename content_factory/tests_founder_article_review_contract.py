@@ -1,7 +1,10 @@
 """Actual scoped review HTTP preserves old success data and current access."""
 from copy import deepcopy
+from types import SimpleNamespace
 from unittest.mock import patch
-from django.test import TransactionTestCase, override_settings
+
+from django.db import connection, transaction
+from django.test import TransactionTestCase, override_settings, skipUnlessDBFeature
 from rest_framework.response import Response
 from workflow_runs.models import ContentFactoryRun
 from . import tests_run_current_review as paired
@@ -66,6 +69,34 @@ class FounderReviewContractTests(TransactionTestCase):
         envelope['review']['revision'] = 'mutated-private-copy'
         self.assertEqual(value.data['revision'], originals[0]['revision'])
         self.assertEqual(ContentFactoryRun.objects.values().get(pk=self.run.pk), before)
+
+    @skipUnlessDBFeature('has_select_for_update_skip_locked')
+    def test_worker_lock_keeps_saved_response_readable_then_restores_current_access(self):
+        self.prepared()
+        context = SimpleNamespace(organization=self.org, company=self.company)
+        snapshot = deepcopy(self.fixture['article_review_response'])
+
+        def project():
+            return scoped_review_response(Response(deepcopy(snapshot), status=202),
+                                          context=context, run=self.run, user=self.user)
+
+        worker = connection.copy()
+        try:
+            worker.set_autocommit(False)
+            with worker.cursor() as cursor:
+                table = worker.ops.quote_name(ContentFactoryRun._meta.db_table)
+                cursor.execute(f'SELECT id FROM {table} WHERE id = %s FOR UPDATE', [self.run.pk])
+                self.assertEqual(cursor.fetchone()[0], self.run.pk)
+            with transaction.atomic(), connection.cursor() as cursor:
+                cursor.execute("SET LOCAL lock_timeout = '2s'")
+                saved = project()
+                self.assertEqual(saved.status_code, 202)
+                self.assertEqual(saved.data['articleReview']['review'], snapshot)
+                self.assertEqual(saved.data['articleReview']['access'], {'canEdit': False, 'canApprove': False})
+        finally:
+            worker.rollback()
+            worker.close()
+        self.assertEqual(project().data['articleReview']['access'], {'canEdit': True, 'canApprove': True})
 
     def test_frozen_and_stopped_review_stays_readable_without_edit_or_consent_access(self):
         self.prepared()

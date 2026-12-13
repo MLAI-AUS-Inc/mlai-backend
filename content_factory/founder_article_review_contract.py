@@ -60,7 +60,10 @@ def _current_access(run, *, user, organization, review, latest_run=None):
     try:
         _principal(user)
         with startup_team._locked(organization) as (_, roster):
-            current = ContentFactoryRun.objects.select_for_update(of=('self',)).filter(
+            # A worker can hold the run and need this startup's locks. This
+            # projection must never wait on it after a successful remote save.
+            # A busy row leaves both actions disabled until the next read.
+            current = ContentFactoryRun.objects.select_for_update(of=('self',), skip_locked=True).filter(
                 pk=run.pk, organization_id=organization.pk).first()
             if current is None:
                 return access

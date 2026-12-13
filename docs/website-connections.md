@@ -684,6 +684,13 @@ dispatch if one exists. Staff can request verified recovery after the hosted res
 editor capture are complete. Without an exact export, staff must prepare a fresh preview.
 Older session-expiry records use `sandbox_authority_changed` and the explicit SDK expiry message.
 
+### Read the saved article while the preview rebuilds
+
+While a worker holds the article run during a preview rebuild, a successful
+review response retains its saved text and revision. The access check can
+temporarily return both `canEdit` and `canApprove` as false. Read the current
+review again at `pollAfterMs`. Do not repeat a save to refresh permissions.
+
 ### Directory review updates
 
 The scoped review endpoint returns the latest directory update in `componentFeedback.latestBatch`, including text-only submissions. Chat follows `revisionRunId` for the child’s actual progress. A definite rejection before dispatch returns the selected comments to drafts and exposes a failed batch. An uncertain dispatch retains its identity for reconciliation. Existing verified previews use the saved source and candidate revisions when reserving an edit, including for connections created before run admission.

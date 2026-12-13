@@ -134,6 +134,26 @@ class ArticleReviewUpdateTests(SimpleTestCase):
         self.assertNotIn("article_review_updates", self.run.result)
         self.remote.assert_called_once()
 
+    def test_busy_review_run_returns_saved_revision_without_command_access(self):
+        from .founder_article_review_contract import scoped_review_response
+        context = SimpleNamespace(organization=self.org, company=SimpleNamespace(pk=2))
+        response = Response(dict(self.snapshot), status=202)
+        self.locked_runs.filter.return_value.first.return_value = None
+        with (patch('content_factory.p2_foundation.p2_applies', return_value=True),
+              patch('content_factory.run_revision_child_admission._principal'),
+              patch('founder_tools.startup_team._locked', return_value=nullcontext((None, None))),
+              patch('content_factory.founder_article_preferences.review_preferences', return_value={}),
+              patch('workflow_runs.models.ContentFactoryRun.objects.select_for_update',
+                    return_value=self.locked_runs) as lock):
+            result = scoped_review_response(response, context=context, run=self.run, user=SimpleNamespace(pk=9))
+        lock.assert_called_once_with(of=('self',), skip_locked=True)
+        self.locked_runs.filter.assert_called_once_with(pk=self.run.pk, organization_id=self.org.pk)
+        self.assertEqual(result.status_code, 202)
+        self.assertEqual(result.data['articleReview']['review'], self.snapshot)
+        self.assertEqual(result.data['articleReview']['access'], {'canEdit': False, 'canApprove': False})
+        self.assertEqual(result.data['articleReview']['pollAfterMs'], 2000)
+        self.remote.assert_not_called()
+
     def test_foreign_run_cannot_reach_remote_or_comments(self):
         self.view._resolve_run.return_value = (None, None, Response({"detail": "Not found"}, status=404))
         self.assertEqual(self.post().status_code, 404)
