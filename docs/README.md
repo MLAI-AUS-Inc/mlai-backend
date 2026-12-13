@@ -118,6 +118,7 @@ subsystem-specific contracts and runbooks.
 ## MLAI Chat bridge
 
 - [Projects rehearsal](chat-projects-trial.md) covers the local signed adapter, read and write grants, original identifiers, replay, and remaining Linear dependencies.
+- [Project membership](project-membership.md) covers scoped Chat admission, private channel provisioning and reviewed Slack removals.
 - [Private project Slack channels](project-slack.md) covers approved member invitations, personal sections and optional lead-only report requests.
 
 The bridge contract describes the live MLAI Chat integration. Dated staging and

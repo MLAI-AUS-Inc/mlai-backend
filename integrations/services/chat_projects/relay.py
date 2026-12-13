@@ -48,7 +48,9 @@ def verify(event, binding: Binding, kinds, *, relay_only=True):
                     isinstance(row, list) and row and all(isinstance(v, str) for v in row)
                     for row in event["tags"]
                 ))
-        require(tag(event, "h") == binding.channel_id)
+        # Group discovery events carry the address in d, not h.
+        field = "d" if event["kind"] in (39000, 39002) else "h"
+        require(tag(event, field) == binding.channel_id)
         signer = hex_id(event["pubkey"])
         require(not relay_only or signer == binding.relay)
         expected = digest(event)
@@ -69,8 +71,11 @@ class Relay:
     def _post(self, path, data):
         binding = self.binding
         binding.check(binding.organization, binding.actor, "write" if path == "/events" else "read")
+        return self._send(ORIGIN + path, data)
+
+    def _send(self, url, data):
+        """Shared transport, called only with a pinned URL after authorization."""
         body = encoded(data)
-        url = ORIGIN + path
         auth = sign(self._key, 27235, [
             ["u", url], ["method", "POST"], ["payload", hashlib.sha256(body).hexdigest()],
             ["nonce", secrets.token_hex(16)],
@@ -84,14 +89,14 @@ class Relay:
                 session.trust_env = False
                 with session.post(url, data=body, headers=headers, stream=True, timeout=(3, 30),
                                   allow_redirects=False) as response:
-                    require(response.status_code == 200, "Trial request denied or unavailable.")
+                    require(response.status_code == 200, "Projects request denied or unavailable.")
                     result = bytearray()
                     for chunk in response.iter_content(65536):
                         require(len(result) + len(chunk) <= MAX_RESPONSE)
                         result.extend(chunk)
                     return decoded(result)
         except requests.RequestException:
-            raise ReviewRequired("Trial relay unavailable. Check receipts before any retry.") from None
+            raise ReviewRequired("Projects relay unavailable. Check receipts before any retry.") from None
 
     def events(self, kinds):
         """Read one signed team, including same-second page boundaries."""

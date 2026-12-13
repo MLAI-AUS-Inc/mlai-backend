@@ -33,6 +33,17 @@ def _directory():
     return {"resolve": verified_identity_for_buzz, "account": community_account_for_key}
 
 
+def _client(token_file):
+    token = private_file(token_file, 4096).decode("ascii").strip()
+    require(
+        token.startswith("xoxb-") and not any(char.isspace() for char in token),
+        "Use a dedicated Slack bot credential.",
+    )
+    logger = logging.getLogger("projects.operator")
+    logger.disabled = True
+    return WebClient(token=token, timeout=15, retry_handlers=[], logger=logger)
+
+
 def run(args):
     binding = Binding.load(args.binding)
     binding.check(args.organization, args.actor, "rooms")
@@ -56,14 +67,7 @@ def run(args):
         and args.token_file,
         "Slack disabled, missing private files or approval digest changed.",
     )
-    token = private_file(args.token_file, 4096).decode("ascii").strip()
-    require(
-        token.startswith("xoxb-") and not any(char.isspace() for char in token),
-        "Use a dedicated Slack bot credential.",
-    )
-    logger = logging.getLogger("projects.operator")
-    logger.disabled = True
-    client = WebClient(token=token, timeout=15, retry_handlers=[], logger=logger)
+    client = _client(args.token_file)
     try:
         service = ProjectSlack(reader, approval, client, args.receipts, **_directory())
         return service.notify(args.report_id) if args.report_id is not None else service.provision()
