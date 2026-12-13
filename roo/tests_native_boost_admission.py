@@ -25,7 +25,7 @@ EVENT = "e" * 64
 KEY = "a" * 64
 
 
-def give_ready_monthly_update(user):
+def give_ready_monthly_update(user, *, summary="We launched our pilot with six local schools."):
     """Bind ``user`` to a verified startup with an approved update this month."""
     from founder_tools.models import VibeRaisingCompany, VibeRaisingProfile
     from organizations.models import Organization
@@ -53,8 +53,10 @@ def give_ready_monthly_update(user):
     )
     snapshot = MonthlyEvidenceSnapshot.objects.create(organization=organization, month=draft.month,
                                                       content_hash="a" * 64, payload={})
-    revision = MonthlyUpdateRevision.objects.create(draft=draft, snapshot=snapshot, number=1,
-                                                    content_hash="b" * 64, audience="community")
+    revision = MonthlyUpdateRevision.objects.create(
+        draft=draft, snapshot=snapshot, number=1, content_hash="b" * 64, audience="community",
+        structured_memo={"summary": summary},
+    )
     approval = MonthlyUpdateApproval.objects.create(revision=revision, actor=user,
                                                     content_hash=revision.content_hash,
                                                     audience_visibility=["community"])
@@ -172,6 +174,14 @@ class NativeBoostAdmissionAPITests(APITestCase):
         from community_chat.models import ChatRole
         ChatRole.objects.create(user=self.user, role="owner")
         self.assertEqual(self.admit().data["charged_points"], 8)
+
+    def test_blank_monthly_update_does_not_discount_a_boost(self):
+        give_ready_monthly_update(self.user, summary="")
+        response = self.admit()
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response.data["charged_points"], 8)
+        self.assertFalse(response.data["discount_applied"])
+        self.assertEqual(self.balance(), 12)
 
     def test_ready_monthly_update_halves_the_price(self):
         give_ready_monthly_update(self.user)
