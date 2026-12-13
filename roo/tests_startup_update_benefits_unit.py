@@ -153,13 +153,15 @@ class SharedApprovalBenefitTests(SimpleTestCase):
         self.benefits = benefits
         self.draft = SimpleNamespace(pk=41, published_revision_id=101, ready_at=None, published_at=None)
         self.anchor = NOW - timedelta(days=29)
+        self.draft.month = self.anchor.date().replace(day=1)
 
     def approval(self, audience="private", *, legacy=False, visibility=None, digest="reviewed"):
         return SimpleNamespace(
             requires_shared_update=not legacy,
             audience_visibility=visibility if visibility is not None else [audience if audience != "private" else "just_me"],
             content_hash=digest,
-            revision=SimpleNamespace(audience=audience, content_hash="reviewed"),
+            revision=SimpleNamespace(audience=audience, content_hash="reviewed",
+                structured_memo={"summary": "We launched our pilot with six local schools."}),
         )
 
     def anchor_for(self, approvals):
@@ -195,6 +197,22 @@ class SharedApprovalBenefitTests(SimpleTestCase):
     def test_return_to_private_preserves_already_earned_window(self):
         self.assertEqual(self.anchor_for([self.approval("community"), self.approval()]), self.anchor)
 
+    @patch("startup_updates.rewards.update_ledger", return_value=None)
+    def test_filler_or_backdated_shared_approval_has_no_discount(self, ledger):
+        approval = self.approval("community")
+        approval.revision.structured_memo = {"highlights": ["sf", "fs", "as"]}
+        self.assertIsNone(self.anchor_for([approval]))
+        self.draft.month = date(2022, 1, 1)
+        self.assertIsNone(self.anchor_for([self.approval("public")]))
+
+    @patch("startup_updates.rewards.update_ledger")
+    def test_old_paid_shared_update_keeps_only_its_existing_window(self, ledger):
+        self.draft.month = date(2026, 7, 1)
+        ledger.return_value = SimpleNamespace(idempotency_key="legacy", reversed_credit=False)
+        self.assertEqual(self.anchor_for([self.approval("public")]), self.anchor)
+        ledger.return_value.reversed_credit = True
+        self.assertIsNone(self.anchor_for([self.approval("public")]))
+
     def test_old_private_approval_keeps_original_window(self):
         self.assertEqual(self.anchor_for([self.approval(legacy=True), self.approval()]), self.anchor)
 
@@ -229,7 +247,7 @@ class MonthlyRewardTests(SimpleTestCase):
         self.user = SimpleNamespace(pk=23, id=23, slack_id="")
         self.company = verified_company()
         self.draft = SimpleNamespace(
-            pk=41, id=41, organization_id=7, month=date(2026, 8, 1),
+            pk=41, id=41, organization_id=7, month=date(2026, 9, 1),
             published_at=NOW, ready_at=NOW, first_published_at=NOW,
         )
         self.ledger = SimpleNamespace(pk=99, user_id=23, delta_microroo=20000000, created_at=NOW, idempotency_key="legacy")
@@ -244,7 +262,9 @@ class MonthlyRewardTests(SimpleTestCase):
             patch.object(rewards, "update_ledger", self.existing),
             patch.object(rewards, "has_monthly_completion", self.has_previous),
             patch("startup_updates.reward_eligibility.startup_reward_eligibility", self.eligibility),
-            patch("startup_updates.benefits.published_update_is_shared", self.shared),
+            patch("startup_updates.benefits.approval_is_shared", self.shared),
+            patch.object(rewards, "reward_approval", return_value=Mock()),
+            patch.object(rewards, "locked_business", return_value=(self.company, "test-business")),
             patch("roo.services.PointsService.award", self.award),
             patch("community_chat.arcade.earn_pulse_round", self.earn_round),
             patch.object(rewards.Organization.objects, "select_for_update", self.org_lock),
@@ -298,13 +318,15 @@ class MonthlyRewardTests(SimpleTestCase):
         self.shared.assert_not_called()
         self.award.assert_not_called()
 
-    def test_second_new_update_in_month_gets_five(self):
+    def test_second_new_update_in_month_gets_nothing(self):
         self.has_previous.return_value = True
         self.draft.pk = 42
-        self.assertEqual(self.complete()["points"], 5)
+        self.assertEqual(self.complete()["points"], 0)
+        self.earn_round.assert_not_called()
+        self.award.assert_not_called()
         self.eligibility.assert_not_called()
 
-    def test_unverified_startup_gets_five_without_blocking_approval(self):
+    def test_verified_abn_without_website_match_earns_standard_amount(self):
         self.eligibility.return_value = {"eligible": False}
         self.assertEqual(self.complete()["points"], 5)
 
@@ -328,10 +350,12 @@ class MonthlyRewardTests(SimpleTestCase):
         self.draft.month = date(2026, 1, 1)
         self.assertEqual(self.rewards.reward_key(self.draft), key)
 
-    def test_backdated_reporting_period_does_not_change_calendar_bucket(self):
+    def test_backdated_reporting_period_earns_nothing(self):
         self.draft.month = date(2025, 1, 1)
-        self.complete()
-        self.assertEqual(self.has_previous.call_args.args[1].date(), date(2026, 9, 1))
+        self.assertEqual(self.complete()["reason"], "reporting_month")
+        self.has_previous.assert_not_called()
+        self.award.assert_not_called()
+        self.earn_round.assert_not_called()
 
     def test_old_unpaid_reapproval_cannot_mint_points(self):
         result = self.rewards.award_completion.__wrapped__(self.user, self.company, self.draft)
@@ -408,8 +432,16 @@ class MonthlyRewardTests(SimpleTestCase):
         self.award.assert_not_called()
 
     @override_settings(COMMUNITY_CHAT_VOLUNTEER_ENABLED=True, COMMUNITY_CHAT_VOLUNTEER_AWARDS_ENABLED=True)
-    def test_volunteer_feature_flag_uses_same_five_point_amount(self):
+    def test_volunteer_feature_flag_respects_the_same_limit(self):
         self.has_previous.return_value = True
+        with patch("community_chat.volunteer.receipts.award_startup_update") as volunteer:
+            self.assertEqual(self.complete()["reason"], "monthly_limit")
+        volunteer.assert_not_called()
+        self.earn_round.assert_not_called()
+
+    @override_settings(COMMUNITY_CHAT_VOLUNTEER_ENABLED=True, COMMUNITY_CHAT_VOLUNTEER_AWARDS_ENABLED=True)
+    def test_volunteer_feature_flag_uses_same_five_point_amount(self):
+        self.eligibility.return_value = {"eligible": False}
         self.ledger.delta_microroo = 5000000
         self.existing.side_effect = [None, self.ledger]
         with patch("community_chat.volunteer.receipts.award_startup_update", return_value=True) as volunteer:
@@ -418,6 +450,24 @@ class MonthlyRewardTests(SimpleTestCase):
         self.assertEqual(volunteer.call_args.kwargs["reward_amount"], 5)
         self.assertEqual(volunteer.call_args.kwargs["occurred_at"], NOW)
         self.award.assert_not_called()
+
+
+class RewardContentTests(SimpleTestCase):
+    def test_only_actual_narrative_counts(self):
+        from startup_updates.reward_guard import substantive_update
+        for memo in (None, {}, {"startupOverview": "We launched a pilot with six schools."},
+                     {"highlights": ["sf", "fs", "as", "sf", "as"]},
+                     {"asks": ["test test test test test test"]},
+                     {"learnings": ["https://example.com/we/shipped/three/new/products/this/month"]},
+                     {"summary": "Empty", "next_30_days": ["nothing"]},
+                     {"kpi_snapshot": {"text": "We have over fifty new accounts this month."}},
+                     {"highlights": ["{{metric:revenue}} {{metric:monthlyCosts}} {{metric:activeUsers}}"]}):
+            with self.subTest(memo=memo):
+                self.assertFalse(substantive_update(memo))
+        self.assertTrue(substantive_update({
+            "highlights": [{"text": "We launched our pilot."}],
+            "learnings": ["Schools requested training."],
+        }))
 
 
 class FirstApprovalClockTests(SimpleTestCase):

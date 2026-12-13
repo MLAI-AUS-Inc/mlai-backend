@@ -10,14 +10,35 @@ Roo), and renewal reminder targeting through one shared benefit predicate.
 Existing founder/director binding and verified Australian registration checks
 continue to apply.
 
-New private approvals earn 5 Roo points and no discount. The existing first
-completion per startup per Melbourne calendar month can earn 20 only if shared
-and registration/name/website verification succeeds; all other approvals earn 5.
-A private approval still occupies the existing first-completion allowance.
-Sharing a paid private update later does not award additional points. Reads,
-edits, reapproval, duplicate requests, and another founder cannot pay it again.
-Both direct and volunteer-ledger paths use the same amount. Existing ledgers
-are retained verbatim.
+### Pulse points and Arcade rounds
+
+Any startup may publish. Earning a reward requires a persisted, verified ABN,
+an open registration and the exact approved revision, audience, hash and actor.
+The reporting month must equal the Melbourne calendar month of first approval.
+The first qualifying approval per ABN and organisation earns 20 Roo if shared
+with the community or publicly and the registration, business name and website
+checks pass. A qualifying private approval or a shared approval without a
+website or identity match earns 5. That payment uses the entire monthly
+allowance. An eligible payment also earns one Pulse Arcade round.
+
+Both rewards and new shared discounts require a substantive narrative. The
+minimum is five distinct words totalling at least 20 characters, excluding common
+placeholders, links, metric tokens, the startup overview and non-narrative
+fields. This is a basic filter and cannot establish whether the claims are true.
+A backdated or placeholder submission does not use the monthly reward slot.
+Edits and reapprovals never mint a credit. A founder can approve a new qualifying
+update if there was no payment.
+
+The approver's organisation and registration rows are locked. A PostgreSQL
+transaction advisory lock also serializes approvals for the normalized ABN
+across profiles, users and organisations. A business fingerprint and Melbourne
+month in each new ledger key retain the limit through rebranding, deletion and
+registration changes. Older ledger keys are matched through current and closed
+registrations. A previously removed historical registration may have no
+recoverable ABN link. Full corrections remain in the audit trail and cannot
+reopen a reward slot. Direct and Volunteer paths apply the same gate. Distinct
+verified businesses keep independent allowances and the member's Volunteer
+ranking cap is unchanged.
 
 The original first human approval anchors the fixed 30-day window. Sharing an
 already-approved private update unlocks only the remaining window. Earned
@@ -58,7 +79,7 @@ changing these files does not update the remote service. No message is sent by
 this implementation task. Existing billing reservations and recorded booking
 prices retain their historical receipts.
 
-## Verification
+## Earlier sharing-policy verification
 
 199 database-free backend tests pass, including article pricing, exact
 approval/disclosure receipts, first-approval clocks, expiry/advance booking/DST,

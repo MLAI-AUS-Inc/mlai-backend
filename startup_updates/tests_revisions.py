@@ -1,6 +1,7 @@
 """Database integration tests. Run only after the repository's migration approval."""
 from datetime import date, timedelta
 from unittest.mock import patch
+from zoneinfo import ZoneInfo
 from django.contrib.auth import get_user_model
 from django.test import TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
@@ -63,15 +64,19 @@ class MonthlyRevisionTests(TestCase):
     def setUp(self):
         self.organization = Organization.objects.create(name="Example", domain="example.invalid")
         self.actor = get_user_model().objects.create_user(email="founder@example.invalid", password="test-only")
-        self.month = date(2026, 1, 1)
+        self.month = timezone.localdate(timezone=ZoneInfo("Australia/Melbourne")).replace(day=1)
         self.draft = MonthlyUpdateDraft.objects.create(organization=self.organization, month=self.month)
-        payload = {"metrics": [{"key": "revenue", "label": "Revenue", "value": "100", "display_value": "AUD 100", "unit": "AUD", "quality": "source_reported"}], "events": [], "charts": {"performance": []}}
+        payload = {"period": {"timezone": "Australia/Melbourne"},
+                   "metrics": [{"key": "revenue", "label": "Revenue", "value": "100", "display_value": "AUD 100", "unit": "AUD", "quality": "source_reported"}], "events": [], "charts": {"performance": []}}
         self.snapshot = MonthlyEvidenceSnapshot.objects.create(organization=self.organization, month=self.month, content_hash=content_hash(payload), payload=payload)
 
     def save(self, memo=None, **kwargs):
         self.draft.refresh_from_db()
         kwargs.setdefault("validation", {"groundedness_status": "founder_asserted"})
-        return save_revision(self.draft, memo or {"highlights": ["Revenue was {{metric:revenue}}."]}, snapshot=self.snapshot, **kwargs)
+        return save_revision(self.draft, memo or {
+            "highlights": ["Revenue was {{metric:revenue}}."],
+            "learnings": ["Three pilot schools requested training for their new teachers."],
+        }, snapshot=self.snapshot, **kwargs)
 
     def publish(self, revision, audience=None):
         return approve_and_publish(self.draft, actor=self.actor, revision_id=revision.pk, revision_hash=revision.content_hash, audience_visibility=audience or ["just_me"])
@@ -144,7 +149,6 @@ class MonthlyRevisionTests(TestCase):
     def benefit_prices(self):
         from content_factory.billing import get_content_factory_article_cost_points
         from roo.services import CoworkingService
-        from zoneinfo import ZoneInfo
         return (
             CoworkingService.get_coworking_cost(self.actor, timezone.localdate(timezone=ZoneInfo("Australia/Melbourne"))),
             get_content_factory_article_cost_points(self.organization.domain, user=self.actor),
@@ -183,7 +187,8 @@ class MonthlyRevisionTests(TestCase):
         company = self.benefit_company()
         revision = self.save(audience=audience)
         draft = self.publish(revision, [audience])
-        with patch("startup_updates.reward_eligibility.startup_reward_eligibility", return_value={"eligible": True}):
+        with patch("startup_updates.reward_eligibility.startup_reward_eligibility",
+                   return_value={"eligible": True, "abn": company.abn}):
             receipt = award_completion(self.actor, company, draft, newly_approved=True)
         self.assertEqual(receipt["points"], 20)
         self.assertEqual(self.benefit_prices(), (4, 6))

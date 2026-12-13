@@ -100,6 +100,19 @@ def discount_approved_update_at(draft):
         legacy_anchor = (getattr(draft, "first_published_at", None)
             or draft.ready_at or draft.published_at)
         return min(anchor, legacy_anchor) if legacy_anchor is not None else anchor
-    if any(approval_is_shared(approval) for approval in approvals):
+    from startup_updates.reward_guard import substantive_update
+    from startup_updates.rewards import reward_month_bounds, update_ledger
+
+    shared = [approval for approval in approvals if approval_is_shared(approval)]
+    if not shared:
+        return None
+    if draft.month == reward_month_bounds(anchor)[0].date() and any(
+        substantive_update(approval.revision.structured_memo) for approval in shared
+    ):
+        return anchor
+    # Keep the original expiry for shared updates already paid under the
+    # previous rules. No new payment can be created without a business key.
+    prior = update_ledger(draft)
+    if prior and not prior.reversed_credit and ":business:" not in (prior.idempotency_key or ""):
         return anchor
     return None

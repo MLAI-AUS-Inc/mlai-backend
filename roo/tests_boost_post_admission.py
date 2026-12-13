@@ -104,7 +104,8 @@ class BoostPostAdmissionAPITests(APITestCase):
         snapshot = MonthlyEvidenceSnapshot.objects.create(organization=organization,
             month=draft.month, content_hash='a' * 64, payload={})
         revision = MonthlyUpdateRevision.objects.create(draft=draft, snapshot=snapshot,
-            number=1, content_hash='b' * 64, audience='community')
+            number=1, content_hash='b' * 64, audience='community',
+            structured_memo={'summary': 'We launched our pilot with six local schools.'})
         approval = MonthlyUpdateApproval.objects.create(revision=revision, actor=self.user,
             content_hash=revision.content_hash, audience_visibility=['community'])
         draft.current_revision = draft.published_revision = revision

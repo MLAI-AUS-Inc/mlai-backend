@@ -2,7 +2,7 @@
 
 import re
 
-from .volunteer.policy import catalogue
+from .volunteer.policy import catalogue, startup_update_description
 
 from django.conf import settings
 from django.db.models import Q
@@ -89,14 +89,7 @@ class CommunityHomeView(APIView):
                 {
                     "id": "monthly_update",
                     "name": "Approve and share your monthly startup update",
-                    "description": (
-                        "Private approvals earn 5 Roo points and do not unlock discounts. "
-                        "Your startup's first approved update each Melbourne month can earn "
-                        f"{monthly_update_points} Roo points if shared publicly or with the MLAI community and its "
-                        "registration, name and website are verified; otherwise 5. "
-                        "Shared approvals unlock eligible founder discounts for 30 days "
-                        "from first approval; edits and reapproval do not extend them."
-                    ),
+                    "description": startup_update_description(monthly_update_points),
                     "points": monthly_update_points,
                 }
             )

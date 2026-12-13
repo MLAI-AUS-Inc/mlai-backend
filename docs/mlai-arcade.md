@@ -1,7 +1,7 @@
 # MLAI Arcade
 
-Publishing a Pulse update for the first time earns its publisher a pull, regardless
-of the update's audience. A saved draft, a republished edit or a teammate viewing
+The first [rewarded Pulse update](shared-update-benefits.md) per verified ABN
+and organisation each Melbourne month earns its publisher one pull. A saved draft, a republished edit or a teammate viewing
 the same update does not earn another pull. Each newly crossed level on the
 member-facing Roo ladder earns another pull, including when one contribution
 crosses several thresholds. Wallet prizes do not count toward this ladder.

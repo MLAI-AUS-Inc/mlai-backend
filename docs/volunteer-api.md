@@ -235,11 +235,11 @@ retain a durable pending receipt. Source replay conflicts fail closed.
 
 `retry_volunteer_receipts --limit 100` processes pending receipt rows. The
 startup-update award calls the canonical member/month coordinator only when
-awards are enabled. Both flag states credit the same amount per new approved
-update: 20 for a verified startup's first completion in a Melbourne calendar
-month, otherwise 5. Volunteer recognition keeps its personal monthly cap, but
-the cap never suppresses an update's wallet credit. Existing company/month
-ledger records are recognized by update reference and never credited twice.
+awards are enabled. Both flag states use the same
+[Pulse reward rules](shared-update-benefits.md). At most one substantive
+current-month update per verified ABN and organisation earns a wallet credit
+and Arcade round each Melbourne month. Distinct verified businesses may earn
+separately while Volunteer recognition retains its personal monthly cap.
 
 `sync_volunteer_attendance --event-id ...` uses the existing Luma client and
 requires attendance enablement. It maps verified account emails and linked
