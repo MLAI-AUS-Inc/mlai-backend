@@ -1,12 +1,20 @@
 # Personal Dot on the existing MLAI MCP connection
 
+**Scope of this guide.** This describes the native OAuth pilot for compatible
+clients. The [OpenAI private-draft profile](mlai-mcp.md#openai-private-drafts)
+excludes native tools, event subscriptions and agent-only requests. Previously
+bound agent-only grants retain their separate authority. Mixed OpenAI grants
+require reconnection. Fresh native OAuth enrolment needs separate review. The separate direct-message bridge has
+its own authentication and is outside this guide.
+
 This integration adds personal-agent permissions to `/mcp/mlai`. It preserves
 `/mcp/valley`, the existing OAuth issuer and dynamic client registration route
 `/mcp/oauth/register`. No second plugin, provider bearer token or static OAuth
 client ID is required. A plugin/app identifier is not an OAuth client ID.
 
-The existing OpenAI draft has an immutable `/mcp/valley` transport URL. That
-transport also serves freshly consented `/mcp/mlai` tokens without changing their logical OAuth
+The original draft displayed the legacy `/mcp/valley` URL. The private-draft
+candidate requires a separate check of the saved `/mcp/mlai` URL and OAuth
+configuration on the same listing. For compatibility the old transport also serves freshly consented `/mcp/mlai` tokens without changing their logical OAuth
 audience. The package explicitly supplies the MLAI OAuth resource and issuer
 URLs. Dispatch chooses its context only from the validated token's exact
 Valley/MLAI audience. Older Valley tokens keep their four tools and cannot use

@@ -403,7 +403,7 @@ def _review_dispatch_contract(run, payload, *, user=None):
         return Response({"detail": "Reload the current verified setup preview before updating it."}, status=409)
 
 
-def apply_article_review_update(*, user, context, run, data):
+def apply_article_review_update(*, user, context, run, data, portable_text_batch=False):
     """Apply the same exact-revision update from an owned HTTP or MCP command."""
     from .commands import ContentCommand
     command = ContentCommand(user=user, data=data)
@@ -421,6 +421,14 @@ def apply_article_review_update(*, user, context, run, data):
         if isinstance(result, Response):
             return result
         return Response({**result, "revisionRunId": existing.get("revisionRunId")})
+    if portable_text_batch:
+        from .founder_draft_views import copy_without_preview_enabled, is_delivered_content_only
+        if (not copy_without_preview_enabled() or run.status != "completed" or not is_delivered_content_only(run)
+                or payload["commentIds"] or payload.get("restoredSentences")):
+            return Response({"detail": "Only saved portable draft text can be edited here."}, status=409)
+        if len(payload["textEdits"]) > 20 or sum(len(edit["value"]) for edit in payload["textEdits"]) > 100000:
+            return Response({"detail": "Use at most 20 fields and 100,000 characters while the preview is pending."},
+                            status=400)
     batch = (run.result or {}).get("component_feedback_latest_batch") or {}
     if (run.workflow == "article_system_setup" and batch.get("sourceRunId") == run.run_id
             and batch.get("id") != payload["operationId"] and batch.get("revisionRunId")):
@@ -494,6 +502,17 @@ def apply_article_review_update(*, user, context, run, data):
             organization=context.organization, run=run, comments=comments,
             batch_id=payload["operationId"],
         )
+    if portable_text_batch:
+        # Keep the full originalValue batch in the receipt hash. The worker's
+        # direct editor checks the revision digest (fields and protections)
+        # under its run lock and refuses writes while actually rebuilding.
+        if child_operation or remote_payload.get("child_dispatch_v1") or remote_payload["comments"]:
+            _revert_update_submission(run, payload["operationId"], request_hash, payload["commentIds"])
+            return Response({"detail": "A portable edit cannot start a revision."}, status=409)
+        remote_payload = {**contract, "action": "editTextBatch", "operationId": payload["operationId"],
+                          "expectedRevision": payload["expectedRevision"],
+                          "edits": [{"fieldId": edit["fieldId"], "value": edit["value"]}
+                                    for edit in payload["textEdits"]]}
     result = remote_review(run, payload=remote_payload, child_operation=child_operation)
     definitive_rejection = isinstance(result, Response) and result.status_code in {400, 404, 409, 422}
     if definitive_rejection:

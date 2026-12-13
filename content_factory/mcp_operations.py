@@ -22,10 +22,12 @@ from founder_tools.services import FounderCompanyContext
 from . import vibe_marketing_views as views
 from .article_export import article_export
 from .article_publish_approval import (
-    RECEIPT_KEY, article_publish_approval_receipt_matches, article_review_identity,
+    RECEIPT_KEY, article_publish_approval_receipt, article_publish_approval_receipt_matches, article_review_identity,
     article_review_identity_is_complete,
 )
 from .dispatch_models import ContentFactoryDispatchOutbox
+from .run_cancellation import hidden_by_draft_delete
+from .run_ownership import user_stop_intent
 from .website_connections import authority_guard, owner_operation_scope, scoped_run_contract
 from .website_contract import WebsiteAuthorityError, connection_contract
 
@@ -99,6 +101,138 @@ def _public_connection(item):
     return item
 
 
+def private_startup_readiness(user, company):
+    """Return only Pulse readiness for the selected startup, without billing or repository lookups."""
+    from integrations.services.external_connectors import serialize_source_status
+    from community_chat.startups.lifecycle import UPDATE_PROVIDERS, HIDDEN_PULSE_PROVIDERS, source_capabilities
+    # company_for has already checked Pulse access, including current shared
+    # membership. Do not request the separate founder-only Articles context.
+    state = serialize_source_status(user, organization=company.organization)
+    connections = []
+    for item in state.get("sources", []):
+        provider = item.get("provider") or item.get("key")
+        if provider in UPDATE_PROVIDERS and provider not in HIDDEN_PULSE_PROVIDERS:
+            connections.append({"provider": provider, "usableForUpdates": source_capabilities(item)["usableForUpdates"]})
+    return {"companyId": str(company.pk), "startup": {"name": company.name}, "connections": connections}
+
+
+def _superseded_article_ids(context):
+    """Batch the review-ready descendant check across the entire owned revision chain."""
+    parents, pending = {}, []
+    revisions = views.ContentFactoryRun.objects.filter(
+        domain=context.organization.domain, workflow="article_revision",
+    ).only("run_id", "organization_id", "workflow", "domain", "status", "approval_state", "run_request", "result")
+    for child in revisions.iterator(chunk_size=20):
+        if views._run_belongs_to_context(child, context):
+            parents[child.run_id] = views._run_source_run_id(child)
+            if views._component_revision_is_review_ready(child):
+                pending.append(parents[child.run_id])
+    superseded = set()
+    while pending:
+        source = pending.pop()
+        if source and source not in superseded:
+            superseded.add(source)
+            pending.append(parents.get(source))
+    return superseded
+
+
+_PUBLICATION_FIELDS = (
+    "pr_url", "pr_number", "pr_merged_at", "merge_commit_sha", "on_main_verified_at",
+    "on_main_commit_sha", "live_url", "live_verified_at",
+)
+
+
+def _private_packages(context, runs, records):
+    """Identify completed portable drafts with storage receipts but no release activity."""
+    from .founder_draft_views import is_delivered_content_only, posted_record
+
+    # Packaging a copy-ready article also writes WrittenArticle.published_at.
+    # Only the exact writing run can qualify. A matching slug alone never does.
+    possible = {}
+    for run in runs:
+        matched = records.get(run.run_id, ())
+        if (len(matched) != 1 or run.status != "completed"
+                or run.organization_id != context.organization.id or not is_delivered_content_only(run)):
+            continue
+        article = matched[0]
+        if (article.publish_status != views.ArticlePublishStatus.WRITTEN
+                or any(getattr(article, field) for field in _PUBLICATION_FIELDS)):
+            continue
+        possible[run.run_id] = run
+    if not possible:
+        return set()
+
+    # A publish child can exist before its ID is reflected on the parent.
+    child_ids = {views._deterministic_publish_child_run_id(source): source for source in possible}
+    for child in views.ContentFactoryRun.objects.filter(run_id__in=list(child_ids)).values_list("run_id", flat=True):
+        possible.pop(child_ids[child], None)
+    config = views.OrganizationContentConfig.objects.filter(organization=context.organization).only("pillar_strategy").first()
+    for source in list(possible):
+        receipt = posted_record(config, source)
+        if any(receipt.get(key) for key in ("url", "postedAt", "postedLinkOperations")):
+            del possible[source]
+
+    # Keep collisions with any *other* written article blocked, even if the
+    # original dashboard window did not reach that older article.
+    if possible:
+        identities = views.WrittenArticle.objects.filter(organization=context.organization).only(
+            "source_run_id", "title", "slug", "primary_keyword", "analytics_id")
+        for article in identities.iterator(chunk_size=250):
+            keys = views._written_article_identity_keys_for_article(article)
+            for source, run in list(possible.items()):
+                if source != article.source_run_id and views._article_draft_matches_written(run, keys):
+                    del possible[source]
+            if not possible:
+                break
+    return set(possible)
+
+
+def _private_draft_runs(context, runs, written):
+    """Use the same founder, lifecycle and publication checks for discovery and direct IDs."""
+    eligible = [run for run in runs if (
+        run.workflow in views.ARTICLE_WORKFLOWS and views._run_belongs_to_context(run, context)
+        and run.domain == context.organization.domain
+        and run.status in views._REVIEW_READY_REVISION_RUN_STATUSES
+        and run.approval_state in {views.ContentFactoryApprovalState.NOT_REQUIRED, views.ContentFactoryApprovalState.APPROVAL_REQUIRED}
+        and not hidden_by_draft_delete(run.status, run.result) and not user_stop_intent(run)
+        and not (run.result or {}).get("article_review_approval")
+        and not article_publish_approval_receipt(run)
+        and not views._run_has_external_publish_evidence(run)
+    )]
+    if not eligible:
+        return []
+    records = {}
+    for article in views.WrittenArticle.objects.filter(
+        organization=context.organization, source_run_id__in=[run.run_id for run in eligible],
+    ).only("source_run_id", "publish_status", *_PUBLICATION_FIELDS):
+        records.setdefault(article.source_run_id, []).append(article)
+    private = _private_packages(context, eligible, records)
+    excluded = _superseded_article_ids(context)
+    return [run for run in eligible if run.run_id not in excluded and (
+        run.run_id in private or (
+            run.run_id not in records and not views._article_draft_matches_written(run, written)
+        )
+    )]
+
+
+def private_article_drafts(user, company, *, limit):
+    """Filter private candidates before collapsing related attempts into draft cards."""
+    from .bootstrap_run_lifetime import release_projection_runs
+    context = context_for(user, company)
+    written = views._written_article_identity_keys(context.organization)
+    runs, owned = views._article_draft_run_window(context.organization, scan_limit=50)
+    try:
+        eligible = _private_draft_runs(context, runs, written)
+        # The private filter above has already resolved written identities.
+        # Dashboard rules alone would hide every completed portable package.
+        cards = views._article_draft_cards(eligible, written_keys={}, limit=limit)
+    finally:
+        release_projection_runs(owned)
+    return {"companyId": str(company.pk),
+            "drafts": [{key: item[key] for key in ("runId", "title", "status", "updatedAt") if key in item}
+                       for item in cards], "reviewUrl": review_url(company)}
+
+
 def account(user, company):
     """Expose account-owned connection readiness, never tokens or provider data."""
     from integrations.services.external_connectors import serialize_source_status
@@ -166,12 +300,16 @@ def run_status(user, company, run_id):
             "reviewUrl": review_url(company, run.run_id)}
 
 
-def draft(user, company, run_id):
-    """Read only the exact canonical markdown snapshot and current review fields."""
+def _require_private_draft(context, run, run_id):
+    """Refuse stale direct identifiers and internal dispatch aliases before a worker read."""
+    if run_id != run.run_id or not _private_draft_runs(
+            context, [run], views._written_article_identity_keys(context.organization)):
+        raise ArticleOperationError({"detail": "This private draft is unavailable."})
+
+
+def _draft_snapshot(run, *, private_only, latest):
+    """Require the canonical current review before sharing or editing private text."""
     from .article_review_views import remote_review
-    context = context_for(user, company)
-    run = owned_run(context, run_id, articles_only=True)
-    latest = views._latest_review_ready_component_revision(run, context)
     try:
         snapshot = result_payload(remote_review(run))
     except ArticleOperationError as exc:
@@ -179,10 +317,40 @@ def draft(user, company, run_id):
         if exc.status_code == 409 and run.status in CLOSED_RUN_STATUSES:
             raise ArticleOperationError({"detail": CLOSED_RUN_DRAFT_DETAIL, "runStatus": run.status}, 409) from exc
         raise
+    # The canonical markdown of a portable draft can already be saved while
+    # its visual preview rebuilds. Match the founder copy policy. Never infer
+    # saved text from a pending command or relax the revision/run checks.
+    from .founder_draft_views import copy_without_preview_enabled, is_delivered_content_only
+    allow_pending = (private_only and snapshot.get("previewPending") is True
+                     and copy_without_preview_enabled() and is_delivered_content_only(run))
+    export = article_export(snapshot, run_id=run.run_id, latest_run_id=latest.run_id if latest else None,
+                            allow_preview_pending=allow_pending)
+    fields = snapshot.get("fields", [])
+    if private_only:
+        if (export["status"] != "ready" or snapshot.get("articleId", run.run_id) != run.run_id
+                or any(snapshot.get(key) for key in ("approved", "readOnly", "readonly", "pendingUpdate", "revisionRunId"))
+                or not isinstance(fields, list)):
+            raise ArticleOperationError({"detail": "This private draft is unavailable."})
+        fields = [field for field in fields if isinstance(field, dict) and field.get("kind") == "text"
+                  and not field.get("protected") and isinstance(field.get("id"), str)
+                  and isinstance(field.get("value"), str) and isinstance(field.get("label", ""), str)
+                  and isinstance(field.get("required", False), bool)
+                  and ("capabilities" not in field or
+                       (isinstance(field["capabilities"], list) and "editText" in field["capabilities"]))]
+    return snapshot, export, fields
+
+
+def draft(user, company, run_id, *, private_only=False):
+    """Read only the exact canonical markdown snapshot and current review fields."""
+    context = context_for(user, company)
+    run = owned_run(context, run_id, articles_only=True)
+    if private_only:
+        _require_private_draft(context, run, run_id)
+    latest = None if private_only else views._latest_review_ready_component_revision(run, context)
+    snapshot, export, fields = _draft_snapshot(run, private_only=private_only, latest=latest)
     return {"companyId": str(company.pk), "runId": run.run_id,
             "revision": snapshot.get("revision"), "previewPending": snapshot.get("previewPending"),
-            "fields": snapshot.get("fields", []),
-            "articleExport": article_export(snapshot, run_id=run.run_id, latest_run_id=latest.run_id if latest else None),
+            "fields": fields, "articleExport": export,
             "latestRunId": latest.run_id if latest else None, "reviewUrl": review_url(company, run.run_id)}
 
 
@@ -275,18 +443,43 @@ def start(user, company, arguments, *, research=False, stock_images_only=False):
         return {"companyId": str(company.pk), **response, **extra, "replayed": False, "reviewUrl": review_url(company, run_id)}
 
 
-def revise(user, company, arguments):
+def revise(user, company, arguments, *, private_only=False):
     """Apply deterministic exact-revision edits with canonical replay protection."""
     from content_factory.service_capabilities import require_writable
     require_writable()
     from .article_review_views import apply_article_review_update
     context = context_for(user, company)
     run = owned_run(context, arguments["runId"], articles_only=True)
-    if views._run_has_external_publish_evidence(run):
+    operation_id = str(UUID(arguments["idempotencyKey"]))
+    portable_text_batch = False
+    if private_only:
+        _require_private_draft(context, run, arguments["runId"])
+        # An accepted replay only checks the request hash and reads the result.
+        # Its original revision and field values have already been replaced.
+        prior = ((run.result or {}).get("article_review_updates") or {}).get(operation_id) or {}
+        if prior.get("status") != "accepted":
+            snapshot, export, fields = _draft_snapshot(run, private_only=True, latest=None)
+            editable = {field["id"]: field["value"] for field in fields}
+            if (snapshot["revision"] != arguments["expectedRevision"]
+                    or any(editable.get(edit["fieldId"]) != edit["originalValue"] for edit in arguments["textEdits"])):
+                raise ArticleOperationError({"detail": "Read the current editable text before saving."})
+            # A verified copy-only export can outlive its visual preview.
+            # Never treat a pending content change as a pending preview.
+            if export.get("previewPending"):
+                if (run.status != "completed" or snapshot.get("pendingUpdate") is not False
+                        or snapshot.get("refreshError") or snapshot.get("pendingResourceRefresh")
+                        or snapshot.get("approved") is not False or snapshot.get("articleId") != run.run_id):
+                    raise ArticleOperationError({"detail": "Wait for the current draft update to finish."})
+                portable_text_batch = True
+    elif views._run_has_external_publish_evidence(run):
         raise ArticleOperationError({"detail": "This article has entered publication. Create a new draft revision."})
-    payload = {"action": "applyUpdate", "operationId": str(UUID(arguments["idempotencyKey"])),
+    payload = {"action": "applyUpdate", "operationId": operation_id,
                "expectedRevision": arguments["expectedRevision"], "textEdits": arguments["textEdits"], "commentIds": []}
-    result = result_payload(apply_article_review_update(user=user, context=context, run=run, data=payload))
+    result = result_payload(apply_article_review_update(
+        user=user, context=context, run=run, data=payload, portable_text_batch=portable_text_batch))
+    if private_only:
+        result = {key: result[key] for key, kind in (("revision", str), ("previewPending", bool), ("pendingUpdate", bool))
+                  if isinstance(result.get(key), kind)}
     return {"companyId": str(company.pk), "runId": run.run_id, **result, "reviewUrl": review_url(company, run.run_id)}
 
 

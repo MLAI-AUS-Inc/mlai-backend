@@ -749,6 +749,13 @@ class ConnectionConfigurationTests(SimpleTestCase):
                 steps = " ".join(row["instructions"])
                 self.assertIn(row["name"], steps)
                 self.assertIn("sign in to MLAI", steps.replace("Sign in", "sign in"))
+                # Keep ChatGPT's exact button and authentication option labels
+                # visible. Explanatory copy should still use plain language.
+                if row["id"] == "chatgpt" and not row["installUrl"]:
+                    for label in ("Add custom MCP server", "choose OAuth"):
+                        self.assertIn(label, steps)
+                        steps = steps.replace(label, "")
+                    self.assertIn("owning founder", steps)
                 for jargon in ("MCP", "server URL", "remote", "OAuth", "→"):
                     self.assertNotIn(jargon, steps, (row["id"], jargon))
                 self.assertTrue(row["config"]["url"])

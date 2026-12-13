@@ -4,11 +4,12 @@ from __future__ import annotations
 import re
 from uuid import UUID
 
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import APIException, AuthenticationFailed, PermissionDenied, ValidationError
 
 from content_factory import mcp_operations as operations
 from content_factory.website_contract import WebsiteAuthorityError
-from .oauth import client_is_claude, company_for, valid_grant
+from .oauth import client_is_claude, client_is_directory_app, company_for, valid_grant
+from . import private_drafts
 
 
 def object_schema(properties, required):
@@ -118,6 +119,29 @@ def validate_input(value, schema, *, path="arguments"):
                 raise ValidationError(f"{path} must be a UUID.") from exc
 
 
+def _private_tool(user, company, name, arguments):
+    """Project worker results and errors only after checking consent and validating the input."""
+    try:
+        if name == "get_startup_account":
+            return operations.private_startup_readiness(user, company)
+        if name == "list_articles":
+            return operations.private_article_drafts(user, company, limit=arguments.get("limit", 20))
+        if name == "get_article_draft":
+            return private_drafts.article_result(operations.draft(user, company, arguments["runId"], private_only=True))
+        if name == "revise_article_draft":
+            return private_drafts.article_result(operations.revise(user, company, arguments, private_only=True), saved=True)
+    except (AuthenticationFailed, PermissionDenied):
+        raise
+    except APIException as exc:
+        # Configuration errors and worker refusals can include full review snapshots.
+        detail = ("The draft changed or is not ready. Read the current private draft before editing."
+                  if exc.status_code == 409 else "Could not complete this private draft request. Check the draft in MLAI Chat.")
+        raise operations.ArticleOperationError({"detail": detail}, exc.status_code) from exc
+    except (WebsiteAuthorityError, ValueError) as exc:
+        raise ValidationError("Check the draft and the requested edits in MLAI Chat.") from exc
+    raise ValidationError("This article operation is not available on a private draft connection.")
+
+
 def _call_tool(principal, name, arguments):
     """Revalidate the current grant and founder-company scope on every operation."""
     tool = next((tool for tool in TOOLS if tool["name"] == name), None)
@@ -128,6 +152,8 @@ def _call_tool(principal, name, arguments):
         raise ValidationError("Audience selection requires its current editorial catalog version.")
     principal = valid_grant(principal.grant["id"], scope=TOOL_SCOPES[name])
     company = company_for(principal.user, arguments["companyId"], principal.grant)
+    if client_is_directory_app(principal.grant):
+        return _private_tool(principal.user, company, name, arguments)
     if name == "get_startup_account":
         return operations.account(principal.user, company)
     if name == "get_article_capabilities":

@@ -138,6 +138,170 @@ class OwnAiJourneyTests(SimpleTestCase):
         force_authenticate(request, user=self.user, token=self.session)
         return agent_connections.AgentAuthorizationView.as_view()(request, request_id=request_id)
 
+    def private_connection(self, scopes, *, callback="https://chatgpt.com/connector_platform_oauth_redirect"):
+        # Use a generic DCR display name. The registered callback must still select the restricted client.
+        from startup_updates.mcp import private_drafts
+        client = oauth.register_client({"client_name": "MLAI", "redirect_uris": [callback]})
+        verifier = "v" * 64
+        intent = oauth.create_intent({"client_id": client["client_id"], "redirect_uri": callback, "state": "state",
+            "response_type": "code", "resource": config.mlai_url(), "code_challenge_method": "S256",
+            "code_challenge": base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()})
+        request_id = intent["requestId"]
+        screen = self.consent(request_id).data
+        self.assertTrue(screen["privateDraftsOnly"])
+        self.assertEqual(set(screen["scopes"]), private_drafts.SCOPES)
+        self.assertEqual([item["id"] for item in screen["capabilities"]], ["pulse", "pulse-edit", "articles-read", "articles-edit"])
+        self.assertTrue(all(len(item["scopes"]) == 1 for item in screen["capabilities"]))
+        self.assertNotIn("Roo", json.dumps(screen))
+        post = {"requestId": request_id, "companyId": COMPANY_ID, "approve": True}
+        for invalid in (["article:draft:write"], ["startup:draft:write"], ["article:publish"], ["community:read"]):
+            self.assertEqual(self.consent(request_id, "post", {**post, "scopes": invalid}).status_code, 400)
+        self.company.profile = Obj(user_id=9, role="founder", ROLE_FOUNDER="founder")
+        self.assertEqual(self.consent(request_id, "post", {**post, "scopes": ["article:read"]}).status_code, 400)
+        self.company.profile.user_id = self.user.pk
+        approval = self.consent(request_id, "post", {**post, "scopes": sorted(scopes)})
+        self.assertEqual(approval.status_code, 200, approval.data)
+        params = parse_qs(urlsplit(approval.data["redirectUrl"]).query)
+        self.assertEqual(params["iss"], [config.public_base()])
+        status, tokens = self.token(grant_type="authorization_code", code=params["code"][0],
+            client_id=client["client_id"], redirect_uri=callback, code_verifier=verifier, resource=config.mlai_url())
+        self.assertEqual(status, 200, tokens)
+        self.assertEqual(tokens["scope"].split(), sorted(scopes))
+        return client["client_id"], tokens
+
+    def test_private_drafts_registration_discovery_edits_refresh_and_revocation(self):
+        from scripts.verify_openai_discovery import verify
+        from startup_updates.mcp import private_drafts
+        client_id, tokens = self.private_connection(private_drafts.SCOPES)
+        access = tokens["access_token"]
+        initialized = json.loads(self.rpc(access, "initialize", {"protocolVersion": "2025-06-18",
+            "capabilities": {}, "clientInfo": {"name": "client"}}).content)["result"]
+        self.assertNotIn("Roo", initialized["instructions"])
+        with patch("startup_updates.mcp.native_agents.members_enabled", return_value=True):
+            listed = self.rpc(access, "tools/list").content
+            verify(listed)
+            self.assertNotIn(b"Roo", listed)
+        self.assertEqual(self.tool(access, "list_startups", {})["startups"], [{"id": COMPANY_ID, "name": self.company.name}])
+        with patch("integrations.services.external_connectors.serialize_source_status", return_value={"sources": [
+            {"provider": "stripe", "status": "connected", "connectionId": "private", "warning": "not public"},
+            {"provider": "other", "status": "ready"}]}):
+            self.assertEqual(self.tool(access, "get_startup_account", {"companyId": COMPANY_ID}),
+                {"companyId": COMPANY_ID, "startup": {"name": self.company.name},
+                 "connections": [{"provider": "stripe", "usableForUpdates": True}]})
+        for name in ("get_article_run", "get_article_capabilities", "publish_article", "prepare_article_publication",
+                     "add_me_to_mlai_chat", "generate_article", "research_article_topics", "post_community_message"):
+            with self.subTest(name=name):
+                result = json.loads(self.rpc(access, "tools/call", {"name": name, "arguments": {}}).content)["result"]
+                self.assertTrue(result["isError"])
+                self.assertNotIn("_meta", result)
+        args = {"companyId": COMPANY_ID, "month": "2026-10", "requestId": str(uuid4()), "narrative": {"summary": "First"}}
+        created = self.tool(access, "save_narrative_draft", args)
+        edit = {**args, "updateId": created["updateId"], "expectedRevision": created["revisionId"],
+                "requestId": str(uuid4()), "narrative": {"summary": "Five café trials finished."}}
+        saved = self.tool(access, "save_narrative_draft", edit)
+        self.assertTrue(self.tool(access, "save_narrative_draft", edit)["replayed"])
+        self.assertEqual(len(self.drafts.rows), 1)
+        for invalid in ({**edit, "requestId": str(uuid4())}, {**edit, "narrative": {"summary": "Changed"}},
+                        {**edit, "revenue": 500000}, {**edit, "companyId": str(uuid4())}):
+            result = json.loads(self.rpc(access, "tools/call", {"name": "save_narrative_draft",
+                "arguments": invalid}).content)["result"]
+            self.assertTrue(result["isError"])
+        self.assertEqual(self.drafts.rows[0].current_revision_id, saved["revisionId"])
+        code, rotated = self.token(grant_type="refresh_token", refresh_token=tokens["refresh_token"],
+            client_id=client_id, scope="article:publish article:generate community:read")
+        self.assertEqual(code, 200)
+        self.assertEqual(rotated["scope"], tokens["scope"])
+        verify(self.rpc(rotated["access_token"], "tools/list").content)
+        oauth.revoke_grant(cache.get(oauth.key("access", access))["grant_id"])
+        self.assertEqual(self.rpc(rotated["access_token"], "tools/list").status_code, 401)
+
+    def test_disconnect_one_private_connection_keeps_the_other_and_its_refresh_live(self):
+        from rest_framework.exceptions import NotFound
+        first_client, first = self.private_connection(PULSE)
+        second_client, second = self.private_connection(PULSE)
+        selected = cache.get(oauth.key("access", first["access_token"]))["grant_id"]
+        other = cache.get(oauth.key("access", second["access_token"]))["grant_id"]
+        view = agent_connections.AgentConnectionView()
+        view.company = self.company
+        request = Obj(user=self.user)
+        for bad in ({"grantId": ""}, {"grantId": None}, {"grantId": []}, {"grant": selected}):
+            request.data = bad
+            with self.assertRaises(ValidationError):
+                view.delete(request)
+        request.data = {"grantId": selected}
+        with self.assertRaises(NotFound):
+            view.delete(Obj(user=Obj(pk=42), data=request.data))
+        view.company = Obj(pk=uuid4())
+        with self.assertRaises(NotFound):
+            view.delete(request)
+        view.company = self.company
+        self.assertEqual(self.rpc(first["access_token"], "tools/list").status_code, 200)
+        response = view.delete(request)
+        self.assertEqual([g["id"] for g in response.data["connection"]["grants"]], [other])
+        self.assertEqual(self.rpc(first["access_token"], "tools/list").status_code, 401)
+        self.assertEqual(self.rpc(second["access_token"], "tools/list").status_code, 200)
+        for client, tokens, expected in ((first_client, first, 400), (second_client, second, 200)):
+            status, _ = self.token(grant_type="refresh_token", client_id=client, refresh_token=tokens["refresh_token"])
+            self.assertEqual(status, expected)
+
+    def test_read_only_pulse_brief_does_not_instruct_a_save(self):
+        _, tokens = self.private_connection(["startup:brief:read"])
+        access = tokens["access_token"]
+        brief = self.tool(access, "get_monthly_update_brief", {"companyId": COMPANY_ID, "month": "2026-10"})
+        text = " ".join(brief["instructions"])
+        self.assertIn("read-only Pulse", text)
+        self.assertNotIn("save_narrative_draft", text)
+        self.assertNotIn("Xero", text)
+        self.assertNotIn("save_narrative_draft", self.rpc(access, "tools/list").content.decode())
+
+    def test_private_edit_preserves_references_and_refuses_a_fully_published_update(self):
+        _, tokens = self.private_connection(PULSE)
+        access = tokens["access_token"]
+        base = {"companyId": COMPANY_ID, "month": "2026-10", "requestId": str(uuid4()),
+                "narrative": {"summary": "First", "asks": "Two mentors"}}
+        reference = {"provider": "notes", "title": "Private orchard notes"}
+        saved = self.tool(access, "save_narrative_draft", {**base, "sources": [reference], "coverageNotes": "Limited data"})
+        edit = {**base, "requestId": str(uuid4()), "updateId": saved["updateId"],
+                "expectedRevision": saved["revisionId"], "narrative": {"summary": "Second"}}
+        saved = self.tool(access, "save_narrative_draft", edit)
+        row = self.drafts.rows[0]
+        memo = row.current_revision.structured_memo
+        self.assertEqual(memo["asks"], ["Two mentors"])
+        self.assertEqual(memo["_agent_sources"], [reference])
+        self.assertEqual(memo["_agent_provenance"]["coverage_notes"], "Limited data")
+        row.published_at, row.published_revision_id = NOW, row.current_revision_id
+        status = {"companyId": COMPANY_ID, "updateId": saved["updateId"]}
+        change = {**edit, "expectedRevision": saved["revisionId"], "requestId": str(uuid4())}
+        for name, args in (("get_draft_status", status), ("save_narrative_draft", change)):
+            result = json.loads(self.rpc(access, "tools/call", {"name": name, "arguments": args}).content)["result"]
+            self.assertTrue(result["isError"])
+            self.assertNotIn("_meta", result)
+        self.assertEqual(row.current_revision_id, row.published_revision_id)
+
+    def test_article_object_denials_never_prompt_for_more_scopes(self):
+        from content_factory import mcp_operations as operations
+        _, tokens = self.private_connection(["article:read"])
+        access = tokens["access_token"]
+        params = {"name": "get_article_draft", "arguments": {"companyId": COMPANY_ID, "runId": "run-1"}}
+        with patch.object(operations, "owned_run", side_effect=PermissionDenied("Unavailable")) as lookup:
+            result = json.loads(self.rpc(access, "tools/call", params).content)["result"]
+            lookup.assert_called_once()
+            self.assertTrue(result["isError"])
+            self.assertNotIn("_meta", result)
+            self.company.profile.user_id = 99
+            lost = json.loads(self.rpc(access, "tools/call", params).content)["result"]
+            self.assertTrue(lost["isError"])
+            self.assertNotIn("_meta", lost)
+            lookup.assert_called_once()
+
+    def test_article_read_only_discovery_and_step_up(self):
+        _, tokens = self.private_connection(["article:read"], callback="https://chatgpt.com/connector/oauth/test-id")
+        access = tokens["access_token"]
+        listed = json.loads(self.rpc(access, "tools/list").content)["result"]["tools"]
+        self.assertEqual({item["name"] for item in listed}, {"list_startups", "list_articles", "get_article_draft"})
+        result = json.loads(self.rpc(access, "tools/call", {"name": "revise_article_draft", "arguments": {}}).content)["result"]
+        self.assertIn('scope="article:read article:draft:write"', result["_meta"]["mcp/www_authenticate"][0])
+
     def test_first_time_connection_with_default_approval_drafts_and_survives_a_retried_refresh(self):
         # 1. The AI app is pointed at the server and is told what to ask for.
         challenge = self.rpc(None, "initialize")
@@ -636,9 +800,11 @@ class RealReasonTests(SimpleTestCase):
         self.assertNotIn("_meta", result)
 
     def test_a_missing_permission_still_gets_the_step_up_challenge(self):
-        with patch.object(registry, "call", side_effect=PermissionDenied("Reconnect MLAI with permission for this capability.")):
-            result = json.loads(self.post({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
-                "name": "save_narrative_draft", "arguments": {}}}).content)["result"]
+        record = cache.get(oauth.key("grant", "grant"))
+        record["scopes"] = ["startup:brief:read"]
+        cache.set(oauth.key("grant", "grant"), record)
+        result = json.loads(self.post({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": "save_narrative_draft", "arguments": {}}}).content)["result"]
         self.assertIn('error="insufficient_scope"', result["_meta"]["mcp/www_authenticate"][0])
         self.assertIn('scope="startup:draft:write"', result["_meta"]["mcp/www_authenticate"][0])
 

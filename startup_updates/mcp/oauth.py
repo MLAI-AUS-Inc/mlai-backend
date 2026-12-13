@@ -33,6 +33,7 @@ from community_chat.models import CommunityChatAccountSession, CommunityChatDevi
 from community_chat.onboarding import require_community_access
 from founder_tools.membership import active_memberships, companies_for_user
 from founder_tools.models import VibeRaisingCompany
+from . import private_drafts
 from .config import ALL_SCOPES, DOT_MESSAGES_SCOPE, DOT_SCOPES, SCOPES, availability, mcp_url, mlai_url, public_base, resource_scopes
 
 CODE_TTL = 300
@@ -194,23 +195,34 @@ def name_is_openai(name):
     return any(word in str(name or "").lower() for word in ("chatgpt", "openai", "codex"))
 
 
-def name_is_directory_app(name):
-    """AI apps whose directory listings leave out article generation (ChatGPT, Codex).
-
-    Claude is offered generation: articles it starts use stock photos only, never AI images.
-    """
-    return name_is_openai(name)
+def _private_client(name, origin):
+    # Only narrow permissions. The registered callback is checked for an
+    # exact match before this classification. Names never confer authority.
+    return (name_is_openai(name) or
+            urlsplit(origin or "").hostname in {"chatgpt.com", "chat.openai.com", "platform.openai.com"})
 
 
 def client_is_directory_app(grant):
+    """Keep the policy selected at consent, including across token rotation."""
+    if not grant.get("resource") or grant["resource"] != mlai_url():
+        return False
+    # Preserve only pre-rollout, independently bound personal-agent grants.
+    # No fresh intent has these server-side bindings. Native authentication
+    # still validates the owner, credential, installation, expiry and consent.
+    if ("privateDraftsOnly" not in grant and not grant.get("company_id")
+            and grant.get("native_agent_grant_id") and grant.get("native_agent_credential_id")
+            and set(grant.get("scopes", [])) in (DOT_SCOPES, DOT_SCOPES | {DOT_MESSAGES_SCOPE})):
+        return False
+    if grant.get("privateDraftsOnly") or _private_client(grant.get("clientName"), grant.get("redirectOrigin")):
+        return True
+    if "privateDraftsOnly" in grant:
+        return False
+    # Legacy grants predate the profile marker. Keep the original restriction
+    # when the registration is more specific than the cached display name.
     try:
-        return name_is_directory_app(client_for(grant.get("client_id") or "").get("client_name"))
+        return name_is_openai(client_for(grant.get("client_id") or "").get("client_name"))
     except OAuthError:
         return False
-
-
-# Permissions ChatGPT and Codex are never offered: their tools are hidden there (registry.DIRECTORY_HIDDEN).
-DIRECTORY_WITHHELD_SCOPES = frozenset({"article:generate"})
 
 
 def create_intent(query):
@@ -241,8 +253,12 @@ def create_intent(query):
     # Hosts may add generic scopes such as offline_access. Ignore what this
     # resource does not offer; a request with nothing supported still fails.
     scopes = set(str(query.get("scope") or " ".join(sorted(default))).split()) & supported
-    if name_is_directory_app(client.get("client_name")):
-        scopes -= DIRECTORY_WITHHELD_SCOPES
+    private = resource == mlai_url() and _private_client(client.get("client_name"), callback_origin(callback))
+    if private:
+        scopes &= private_drafts.SCOPES
+        for write, read in private_drafts.WRITE_REQUIRES.items():
+            if read not in scopes:
+                scopes.discard(write)
     if not getattr(settings, "MLAI_MCP_CATCH_UP_ENABLED", False):
         scopes.discard("community:read-state")
     if not scopes:
@@ -252,7 +268,7 @@ def create_intent(query):
         raise OAuthError("invalid_request", "An OAuth state value is required.")
     request_id = secrets.token_urlsafe(32)
     value = {"requestId": request_id, "client_id": client_id, "clientName": str(client.get("client_name") or "Your AI agent"),
-        "redirect_uri": callback, "redirectOrigin": callback_origin(callback), "state": state, "code_challenge": challenge,
+        "privateDraftsOnly": private, "redirect_uri": callback, "redirectOrigin": callback_origin(callback), "state": state, "code_challenge": challenge,
         "scopes": sorted(scopes), "resource": resource, "expiresAt": int(time.time()) + INTENT_TTL}
     cache.set(key("intent", request_id), value, timeout=INTENT_TTL)
     return value
@@ -267,6 +283,11 @@ def intent_for(request_id):
     client = client_for(value["client_id"])
     if value["redirect_uri"] not in client.get("redirect_uris", []) or not resource_scopes(value["resource"]) or set(value["scopes"]) - resource_scopes(value["resource"]):
         raise ValidationError("This agent connection is no longer available.")
+    if value["resource"] == mlai_url() and (value.get("privateDraftsOnly") or
+            _private_client(client.get("client_name"), callback_origin(value["redirect_uri"]))):
+        if not private_drafts.valid_selection(value["scopes"]):
+            raise ValidationError("The available permissions changed. Start a new connection.")
+        value["privateDraftsOnly"] = True
     return value
 
 
@@ -372,6 +393,8 @@ def approve_intent(request_id, *, user, session, company_id, approve, scopes=Non
         selected = set(intent["scopes"] if scopes is None else scopes)
         if not selected or selected - set(intent["scopes"]):
             raise ValidationError("Choose only permissions requested by this agent.")
+        if intent.get("privateDraftsOnly") and not private_drafts.valid_selection(selected):
+            raise ValidationError("Select the matching read permission before enabling draft edits.")
         legacy = intent["resource"] == mcp_url()
         if legacy and selected != set(intent["scopes"]):
             raise ValidationError("Reconnect Valley to change its permissions.")
@@ -384,6 +407,10 @@ def approve_intent(request_id, *, user, session, company_id, approve, scopes=Non
             raise ValidationError("Select personal agent permissions before letting the agent message people.")
         needs_company = legacy or any(scope.startswith(("startup:", "article:")) for scope in selected)
         company = company_for(user, company_id) if needs_company or (company_id and not native) else None
+        if intent.get("privateDraftsOnly") and "article:read" in selected:
+            profile = company.profile
+            if profile.user_id != user.pk or profile.role != profile.ROLE_FOUNDER:
+                raise ValidationError("Only the owning founder can access articles. Choose Pulse only or another startup.")
         channels = []
         if "community:read-state" in selected and "community:read" not in selected:
             raise ValidationError("Select Read community messages before letting your agent mark channels read.")
@@ -395,6 +422,7 @@ def approve_intent(request_id, *, user, session, company_id, approve, scopes=Non
         grant_id = secrets.token_urlsafe(32)
         value = {"id": grant_id, "user_id": user.pk, "auth_version": user.auth_version,
             "session_id": str(session.pk), "company_id": str(company.pk) if company else None, "client_id": intent["client_id"],
+            "privateDraftsOnly": bool(intent.get("privateDraftsOnly")),
             "clientName": intent["clientName"], "redirectOrigin": intent["redirectOrigin"], "scopes": sorted(selected), "resource": intent["resource"], "community_channels": channels,
             "createdAt": timezone.now().isoformat(), "expiresAt": int(time.time()) + (GRANT_TTL if native else grant_idle_ttl()), "revoked": False,
             **({} if session_bound(selected) else account_binding(session)),
@@ -444,6 +472,10 @@ def valid_grant(grant_id, *, scope=None):
         raise AuthenticationFailed("Agent authorisation expired or was revoked.")
     if grant["resource"] == mlai_url() and not availability(grant["resource"])[0]:
         raise AuthenticationFailed("MLAI agent connections are not enabled yet.")
+    if client_is_directory_app(grant):
+        if not private_drafts.valid_selection(grant["scopes"]):
+            raise AuthenticationFailed("Reconnect MLAI to choose private draft permissions.")
+        grant["privateDraftsOnly"] = True
     current_epoch = cache.get(key("epoch", f"{grant['user_id']}:{grant_subject(grant.get('company_id'))}")) or ""
     if grant.get("revocation_epoch", "") != current_epoch:
         raise AuthenticationFailed("This startup agent connection was disconnected.")

@@ -120,9 +120,9 @@ def client_catalog():
         # protocol words; the link itself is in "config".
         instructions = {
             "chatgpt": [
-                "Open ChatGPT, go to Settings, then Apps, then Advanced settings, and turn on Developer mode.",
-                "Back in Apps, choose Create, name it MLAI, and paste the MLAI connection link.",
-                "Sign in to MLAI, choose your startup, then choose what ChatGPT can do and which community channels it can use.",
+                "In ChatGPT Plugins, choose + then Add custom MCP server if your workspace allows it.",
+                "Name it MLAI, paste the connection link, choose OAuth and install the custom plugin.",
+                "Sign in to MLAI as an approved member and choose one startup. Select read access and any draft edits you need. Only the owning founder can access articles.",
                 "In each new chat that should use MLAI, choose + and turn on MLAI.",
             ],
             "claude": [
@@ -140,6 +140,9 @@ def client_catalog():
                 "Save, restart Codex if it asks, then choose Authenticate to sign in to MLAI and choose your startup.",
             ],
         }[key]
+        if key == "chatgpt" and install:
+            instructions = ["Open MLAI’s listing in ChatGPT and choose Connect.",
+                "Sign in to MLAI as an approved member and choose one startup. Select read access and any draft edits you need. Only the owning founder can access articles."]
         if key == "codex" and install:
             instructions = ["Open Valley's listing in Codex and choose Install.", "Sign in to MLAI and choose your startup."]
         instructions = [item.replace("Valley", brand) for item in instructions]

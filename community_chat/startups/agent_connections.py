@@ -7,7 +7,7 @@ from community_chat.authentication import CommunityChatOnboardingAuthentication
 from community_chat.onboarding import has_community_access
 from founder_tools.membership import companies_for_user
 from founder_tools.models import VibeRaisingCompany
-from startup_updates.mcp import draft_task, oauth
+from startup_updates.mcp import draft_task, oauth, private_drafts
 from startup_updates.mcp.config import DOT_SCOPES, availability, capability_catalog, client_catalog, mcp_url, mlai_url, public_base
 from .views import ChatStartupAccess
 from django.conf import settings
@@ -65,8 +65,14 @@ class AgentConnectionView(ChatStartupAccess, APIView):
 
     def delete(self, request):
         data = getattr(request, "data", {})
-        grant_id = data.get("grantId") if hasattr(data, "get") else None
-        if grant_id:
+        # Preserve the original empty-body disconnect-all call. A malformed
+        # single-connection request must never fall through to that operation.
+        if data and (not hasattr(data, "get") or "grantId" not in data):
+            raise ValidationError("Choose the connection to disconnect.")
+        if data:
+            grant_id = data.get("grantId")
+            if not isinstance(grant_id, str) or not grant_id.strip() or len(grant_id) > 255:
+                raise ValidationError("Choose the connection to disconnect.")
             grant = oauth.cache.get(oauth.key("grant", grant_id))
             if not grant or grant["user_id"] != request.user.pk or (self.company and str(grant.get("company_id")) != str(self.company.pk)):
                 raise NotFound("This agent connection is unavailable.")
@@ -116,7 +122,9 @@ class AgentAuthorizationView(ChatStartupAccess, APIView):
                 # has no verified native device, the separate gate is off, or
                 # the native relay cannot currently return channel metadata.
                 community_reason = str(exc.detail)
-        return Response({"resource": intent["resource"], "capabilities": capability_catalog(intent["scopes"]),
+        private = bool(intent.get("privateDraftsOnly"))
+        capabilities = private_drafts.capabilities(intent["scopes"]) if private else capability_catalog(intent["scopes"])
+        return Response({"resource": intent["resource"], "capabilities": capabilities, "privateDraftsOnly": private,
             "nativeInstallations": native_installations, "nativeInstallationReason": native_reason,
             "communityChannels": channels, "communityReason": community_reason, "requestId": intent["requestId"], "clientName": intent["clientName"],
             "scopes": intent["scopes"], "redirectOrigin": intent["redirectOrigin"], "expiresAt": intent["expiresAt"],
