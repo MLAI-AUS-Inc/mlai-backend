@@ -117,6 +117,8 @@ subsystem-specific contracts and runbooks.
 
 ## MLAI Chat bridge
 
+- [Projects rehearsal](chat-projects-trial.md) covers the local signed adapter, read and write grants, original identifiers, replay, and remaining Linear dependencies.
+
 The bridge contract describes the live MLAI Chat integration. Dated staging and
 release evidence may describe earlier deployment stages; verify current runtime
 state when using those operational documents.
