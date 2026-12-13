@@ -6477,8 +6477,8 @@
     {
       "path": "content_factory/founder_article_review_contract.py",
       "function": "_current_access",
-      "function_sha256": "b5d590f5c1724111cf94c777b6b872aeade8e3204fdcf4a78b1bacb79521a4f7",
-      "reason": "Presentation-only review edit/consent access uses actual current rights and mutable source, stop/settlement/current review proof; no provider call or effect authority. Open private claim annotations can only remove an approval capability.",
+      "function_sha256": "85a5a93e1c1e68bbd294e2e4b2a72abe045717f290e1e34bd32f4f470b68fe57",
+      "reason": "Review controls check current rights, source, stop, settlement and review proof. A worker-locked run denies both actions until a fresh read. Open claim annotations can only remove approval. This projection grants no execution authority and never calls the provider or repeats a command.",
       "test_refs": [
         "content_factory.tests_founder_article_review_contract",
         "content_factory/tests_founder_article_review_contract.py"
