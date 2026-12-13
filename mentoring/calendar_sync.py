@@ -96,7 +96,7 @@ def sync_session(session_id):
                     change['end'] + timedelta(minutes=initial.buffer_after_minutes))
             if change['link'] != initial.meet_link and (
                     required(initial) or initial.meeting_provisioning.get('repair')):
-                capture = client.configure_capture(change['link'])
+                capture = calendars.attempt_capture(c, client, change['link'])
         # Fence provider edits made during our conflict/capture checks.
         latest = client.read_booking_change(calendar_id, initial.pk)
         if (latest.get('etag', '') != change['etag']
@@ -126,8 +126,10 @@ def sync_session(session_id):
                         defaults={'starts_at': start, 'ends_at': end, 'active': True})
                 live.starts_at, live.ends_at, live.meet_link = change['start'], change['end'], change['link']
                 if capture:
-                    live.meeting_provisioning = {**live.meeting_provisioning, **capture,
-                                                'verified_at': timezone.now().isoformat()}
+                    live.meeting_provisioning = {**live.meeting_provisioning, **capture}
+                    if not capture.get('verified'):
+                        live.meeting_provisioning.pop('verified_at', None)
+                        live.meeting_provisioning.pop('space_name', None)
                 live.save(update_fields=['starts_at', 'ends_at', 'meet_link', 'meeting_provisioning', 'updated_at'])
             _save_state(live, {'status': 'synced', 'checked_at': timezone.now().isoformat(),
                               'etag': change['etag'], 'next_check': (timezone.now()+timedelta(minutes=1)).isoformat()})

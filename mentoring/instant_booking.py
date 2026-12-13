@@ -134,7 +134,9 @@ def make_quote(*, founder, mentor_id, starts_at, expected_price):
         'buffer_after_minutes': profile.buffer_after_minutes, 'calendar_fingerprint': _json_digest(target),
     }
     public = {key: terms[key] for key in ('mentor_id', 'starts_at', 'price_roo', 'session_minutes', 'location_type', 'buffer_before_minutes', 'buffer_after_minutes')}
-    return {**public, 'capture_required': profile.location_type == 'video' and bool(profile.meeting_artifact_policy), 'quote': signing.dumps(terms, salt=QUOTE_SALT, compress=True),
+    from .calendars.service import profile_capture_support
+    return {**public, 'capture_required': profile.location_type == 'video' and bool(profile.meeting_artifact_policy),
+            'capture_support': profile_capture_support(profile), 'quote': signing.dumps(terms, salt=QUOTE_SALT, compress=True),
             'expires_at': (timezone.now() + timedelta(seconds=QUOTE_MAX_AGE)).isoformat()}
 
 
@@ -435,11 +437,9 @@ def process_attempt(attempt_id):
                 _record_event_observed(attempt.pk)
             if result and result.get('status') == 'created':
                 from .meeting_policy import required
+                # Best effort: a meeting without transcription/notes still books.
                 capture = provider.configure_capture(session, result, target=session.calendar_snapshot) if required(session) else {}
-                if required(session) and not (isinstance(capture, dict) and capture.get('verified') is True):
-                    from .calendars.errors import CalendarError
-                    raise CalendarError('capture_not_verified')
-                result['capture'] = capture
+                result['capture'] = capture if isinstance(capture, dict) else {}
                 provider.verify_booking(session, target=session.calendar_snapshot)
         with transaction.atomic():
             _lock_users(*_principals(session))
@@ -491,7 +491,7 @@ def process_attempt(attempt_id):
             if live.lease_token != token or live.generation != generation:
                 _requeue_late_cleanup(live)
                 return
-            hard_codes = {'slot_unavailable', 'permission', 'invalid_request', 'conference_unavailable', 'conference_failed', 'calendar_conflict', 'reconnect_required', 'calendar_not_configured', 'meet_reconnect_required', 'invalid_meeting_policy', 'invalid_meeting_identity'}
+            hard_codes = {'slot_unavailable', 'permission', 'invalid_request', 'conference_unavailable', 'conference_failed', 'calendar_conflict', 'reconnect_required', 'calendar_not_configured', 'invalid_meeting_policy', 'invalid_meeting_identity'}
             if getattr(exc, 'code', '') in hard_codes and not getattr(exc, 'uncertain', False) and live.status not in TERMINAL:
                 _cancel_local(live, code=getattr(exc, 'code', 'booking_failed'))
             elif live.status == 'confirmed':

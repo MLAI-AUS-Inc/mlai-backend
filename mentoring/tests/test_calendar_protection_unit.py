@@ -126,6 +126,44 @@ class MeetCaptureTests(unittest.TestCase):
         self.assertIn(google.MEET_SETTINGS_SCOPE, google.SCOPES)
         self.assertNotIn(google.MEET_SETTINGS_SCOPE, google.CALENDAR_SCOPES)
 
+    def test_capture_failure_is_recorded_instead_of_raised(self):
+        connection = SimpleNamespace(pk=1, scopes={google.MEET_SETTINGS_SCOPE})
+        client = MagicMock()
+        client.configure_capture.side_effect = CalendarError('permission')
+        with patch.object(service, '_access_token'):
+            self.assertEqual(service.attempt_capture(connection, client, self.link),
+                             {'verified': False, 'capture_error': 'permission'})
+
+    def test_missing_meet_permission_skips_capture_without_failing(self):
+        connection = SimpleNamespace(pk=1, scopes=set())
+        client = MagicMock()
+        with patch.object(service, '_access_token'):
+            self.assertEqual(service.attempt_capture(connection, client, self.link),
+                             {'verified': False, 'capture_error': 'meet_reconnect_required'})
+        client.configure_capture.assert_not_called()
+
+    def support(self, *, email='mentor@workspace.example', scopes=None, attempts=()):
+        connection = SimpleNamespace(pk=7, user_id=3, email=email,
+            scopes={google.MEET_SETTINGS_SCOPE} if scopes is None else scopes)
+        with patch('mentoring.models.MentorSession.objects') as sessions:
+            sessions.filter.return_value.order_by.return_value.values_list.return_value = list(attempts)
+            return service.capture_support(connection)
+
+    def test_capture_support_follows_latest_meaningful_attempt(self):
+        self.assertEqual(self.support(), 'unknown')
+        self.assertEqual(self.support(attempts=[{'verified': True}]), 'available')
+        self.assertEqual(self.support(attempts=[{'verified': False, 'capture_error': 'permission'}]), 'unavailable')
+        # A passing outage says nothing about the account, so older evidence decides.
+        self.assertEqual(self.support(attempts=[{'verified': False, 'capture_error': 'network'},
+                                                {'verified': True}]), 'available')
+        self.assertEqual(self.support(attempts=[{'verified': False, 'capture_error': 'meet_reconnect_required'}]), 'unknown')
+
+    def test_personal_or_unpermitted_accounts_are_unavailable_up_front(self):
+        self.assertEqual(self.support(email='mentor@gmail.com', attempts=[{'verified': True}]), 'unavailable')
+        self.assertEqual(self.support(email='Mentor@GoogleMail.com'), 'unavailable')
+        self.assertEqual(self.support(scopes=set()), 'unavailable')
+        self.assertEqual(service.capture_support(None), 'unknown')
+
     def test_unknown_policy_cannot_silently_disable_required_capture(self):
         with self.assertRaises(MentoringError):
             meeting_policy.validate_policy({'version': 2})
