@@ -151,7 +151,7 @@ def draw_prize(*, welcome=False, passes=False, bucket=None) -> tuple[str, int]:
 
 
 @transaction.atomic
-def spin(user, round_id, *, passes=True):
+def spin(user, round_id, *, passes=False):
     """Persist the draw, stock reservation or wallet credit in the same transaction."""
     from .arcade_inventory import reserve_prize
     from . import arcade_welcome as policy
