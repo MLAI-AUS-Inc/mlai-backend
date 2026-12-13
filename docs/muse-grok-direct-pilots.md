@@ -1,5 +1,7 @@
 # Test an existing Muse or Grok Bot
 
+For hosted Muse and Claude Duet text delivery, use the [private connector runbook](private-agent-inboxes.md). The paired-device experiment below is separate.
+
 These operator checks exercise the providers directly with synthetic messages. Each result identifies the step it proves. Customer linking stays disabled until the existing agent replies in MLAI, the owner can handle its approvals, and the separate guest check passes.
 
 ## Hosted connection qualification, 11 December 2026

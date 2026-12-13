@@ -16,10 +16,13 @@ Including another URLconf
 from django.contrib import admin
 from django.urls import path, include
 from agent_runtime.grok_routine_mcp import GrokRoutineMCPView
+from agent_runtime.private_inbox_mcp import PrivateInboxMCPView
 from .views import health_check, health_live, health_points, health_ready
 from startup_updates import data_views as startup_data_views
 
 urlpatterns = [
+    path('mcp/claude-duet', PrivateInboxMCPView.as_view(app_id="claude-duet"), name="duet_dm_mcp"),
+    path('mcp/meta-muse', PrivateInboxMCPView.as_view(app_id="meta-muse"), name="muse_dm_mcp"),
     path('mcp/grok-routine', GrokRoutineMCPView.as_view(), name='grok_routine_mcp'),
     path('', include('startup_updates.mcp.urls')),
     path('api/v1/agent-runtime/', include('agent_runtime.native_setup_urls')),
