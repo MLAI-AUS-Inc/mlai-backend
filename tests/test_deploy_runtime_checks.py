@@ -449,3 +449,52 @@ class WebsiteDeploymentConfigTests(unittest.TestCase):
                         self.assertEqual(result.stdout, "")
                         if valid:
                             self.assertEqual(env_file.stat().st_mode & 0o777, 0o600)
+
+
+class HandoffMemoryTests(unittest.TestCase):
+    def check(self, *samples):
+        from contextlib import redirect_stderr, redirect_stdout
+        from io import StringIO
+        from unittest.mock import patch
+        from scripts import check_handoff_memory
+
+        with (patch.object(Path, "read_text", side_effect=samples),
+              patch.object(check_handoff_memory.time, "sleep") as wait,
+              redirect_stdout(StringIO()), redirect_stderr(StringIO())):
+            return check_handoff_memory.main(), wait.call_count
+
+    def test_memory_guard_requires_real_ram_and_total_headroom(self):
+        ample = "MemAvailable: 2097152 kB\nSwapFree: 0 kB"
+        tight = "MemAvailable: 1048576 kB\nSwapFree: 1048575 kB"
+        swapped = "MemAvailable: 1048575 kB\nSwapFree: 3145728 kB"
+        self.assertEqual(self.check(ample), (0, 0))
+        self.assertEqual(self.check(swapped, tight, "MemAvailable: 1048576 kB\nSwapFree: 1048576 kB"), (0, 2))
+        self.assertEqual(self.check(*([tight] * 13)), (1, 12))
+
+    def test_memory_guard_fails_closed_on_unavailable_or_ambiguous_metrics(self):
+        for sample in (OSError(), "MemFree: 3000000 kB\nSwapFree: 5000 kB", "MemAvailable: 3000000 kB",
+                       "MemAvailable: 9999999 bytes\nSwapFree: 0 kB",
+                       "MemAvailable: 3000000 kB\nSwapFree: -100 kB",
+                       "MemAvailable: 3000000 kB\nSwapFree: 0 kB\nSwapFree: 1 kB"):
+            with self.subTest(sample=sample):
+                self.assertEqual(self.check(sample), (1, 0))
+
+    def test_guard_stops_before_candidate_and_rechecks_main_after_wait(self):
+        remote = _rendered_remote_script("a" * 40)
+        start = remote.index("        python3 scripts/check_handoff_memory.py")
+        stop = remote.index("        wait_for_origin_web_health 8002", start)
+        self.assertLess(remote.index("    # Recovery disables errexit"), start)
+        self.assertLess(remote.index("    if [ \"$migrations_pending\" != \"1\" ]; then", remote.index("Starting runtime services:")), start)
+        for guard_status, stale, expected in ((1, 0, 1), (0, 1, 1), (0, 0, 0)):
+            with self.subTest(guard=guard_status, stale=stale):
+                script = "\n".join([
+                    "set -euo pipefail",
+                    f"python3() {{ echo check; return {guard_status}; }}",
+                    f"verify_current_main_release_on_host() {{ echo freshness; return {stale}; }}",
+                    'docker() { echo "candidate $web_candidate_started"; }',
+                    remote[start:stop],
+                ])
+                result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, expected, result.stderr)
+                self.assertEqual(result.stdout.splitlines(),
+                                 ["check"] + ([] if guard_status else ["freshness"]) + ([] if expected else ["candidate 1"]))

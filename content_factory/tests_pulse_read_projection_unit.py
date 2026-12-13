@@ -81,3 +81,76 @@ class PulseWorkerProjectionTests(SimpleTestCase):
         ):
             request = SimpleNamespace(query_params={"view": PULSE_WORKER_VIEW})
             self.assertEqual(ContentFactoryRunView().get(request, "missing").status_code, 404)
+
+
+class StaffAlertProjectionTests(SimpleTestCase):
+    def project(self, workflow, result, **kwargs):
+        from content_factory.run_read_projection import iter_staff_alert_runs
+
+        query = Mock(db="default")
+        row = dict(pk=1, organization_id=4, run_id="synthetic", workflow=workflow, result=result,
+                   run_request={}, status="failed", error="")
+        row.update(kwargs)
+        query.values.return_value.iterator.return_value = [row]
+        with patch("content_factory.run_read_projection.connections", {"default": SimpleNamespace(vendor="sqlite")}):
+            run, = iter_staff_alert_runs(query)
+        query.values.return_value.iterator.assert_called_once_with(chunk_size=50)
+        self.assertFalse(hasattr(run, "save"))
+        return run
+
+    def test_staff_scan_omits_pulse_checkpoints_only_and_preserves_rule_inputs(self):
+        from django.utils import timezone
+        from content_factory import staff_alert_rules as rules
+        from content_factory.founder_journey_alerts import is_monthly_owner_cancel, is_scheduler_run, run_alert_id
+
+        checkpoint = {key: {"large": "x" * 10000} for key in (
+            "saved_revisions", "evidence_snapshots", "completed_review_shards", "curation", "timeline",
+            "founder_review", "completed_curation_batches", "_cancel_backups", "startup_memory",
+            "source_evidence", "update_candidates",
+        )}
+        keep = {"failure": {"kind": "no_facts"}, "_valley_meta": {"cancellation": {"cancelled_by_user_id": 1}},
+                "run_owner_v1": {"identity": {"principal": {"kind": "founder"}}},
+                "resume_generation": 4, "self_heal_v1": {"ladder_exhausted": True},
+                "unknown": {"timeline": ["must stay"]}}
+        original = {**keep, **checkpoint}
+        run = self.project("startup_monthly_update", original)
+        full = SimpleNamespace(**{**vars(run), "result": original})
+        self.assertEqual(run.result, keep)
+        self.assertIn("timeline", original)
+        now = timezone.now()
+        self.assertEqual(rules._run_reasons(run, now), rules._run_reasons(full, now))
+        self.assertEqual(run_alert_id(run, "our_team_item"), run_alert_id(full, "our_team_item"))
+        self.assertEqual(is_scheduler_run(run), is_scheduler_run(full))
+        self.assertTrue(is_monthly_owner_cancel(self.project(
+            "startup_monthly_update", {**original, "cancellation_reason": "owner_cancelled"}, status="cancelled")))
+        self.assertIs(self.project("direct_generate", original).result, original)
+        self.assertEqual(self.project("startup_monthly_update", ["legacy"]).result, ["legacy"])
+
+    def test_postgres_scan_selects_only_the_trimmed_result_and_streams(self):
+        from django.db.backends.postgresql.base import DatabaseWrapper
+        from django.db.models.query import QuerySet
+        from content_factory.run_read_projection import iter_staff_alert_runs
+        from workflow_runs.models import ContentFactoryRun
+
+        db = DatabaseWrapper({"NAME": "synthetic"})
+        received = []
+
+        def setup_iterator(queryset, *, chunk_size):
+            sql, params = queryset.query.get_compiler(connection=db).as_sql()
+            received.append((sql, params, chunk_size))
+            yield {"pk": 1, "_projected_result": {"failure": {"code": "STOP"}}}
+
+        with (patch("content_factory.run_read_projection.connections", {"default": db}),
+              patch.object(QuerySet, "iterator", setup_iterator)):
+            run, = iter_staff_alert_runs(ContentFactoryRun.objects.order_by("organization_id", "pk"))
+        (sql, params, size), = received
+        self.assertEqual(size, 50)
+        self.assertIn("jsonb_typeof", sql)
+        self.assertIn('."result" - ', sql)
+        self.assertNotIn('."result" AS "result"', sql)
+        self.assertIn("startup_monthly_update", params)
+        omitted, = (value for value in params if isinstance(value, list))
+        self.assertIn("completed_review_shards", omitted)
+        self.assertIn("evidence_snapshots", omitted)
+        self.assertNotIn("failure", omitted)
+        self.assertEqual(run.result, {"failure": {"code": "STOP"}})

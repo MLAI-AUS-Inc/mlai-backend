@@ -122,6 +122,13 @@ The historical `run_daily_jobs_scheduler` service retains synchronous execution
 by default for explicit callers; the shared scheduler deliberately uses its
 enqueue-only wrapper.
 
+The scheduled staff alert scan uses [a read-only Pulse projection](../content_factory/run_read_projection.py).
+It leaves draft and evidence checkpoints in PostgreSQL while preserving failure
+codes, cancellation evidence, ownership, incident identity and alert details.
+The scan hands off read-only views. The incident writer re-reads and locks the
+complete run before persisting any receipt. Worker recovery uses a separate
+projection that retains its required checkpoints.
+
 The daily-run endpoint authenticates the opaque Jobs Bearer token or the existing
 Roo API-key forms through a service authenticator. Browser JWT parsing must not
 intercept these keys. Invalid or missing service credentials return 401; a valid

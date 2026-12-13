@@ -1953,6 +1953,10 @@ PY
         else
             wait_for_origin_web_health 80 "\$previous_app_release"
         fi
+        # Do not duplicate Gunicorn while the host is under memory pressure.
+        # The check can wait, so verify the release is still current afterwards.
+        python3 scripts/check_handoff_memory.py
+        verify_current_main_release_on_host
         web_candidate_started=1
         docker compose up -d --no-deps --force-recreate web-candidate
         wait_for_origin_web_health 8002 "$APP_RELEASE"
