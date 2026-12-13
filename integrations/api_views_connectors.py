@@ -412,35 +412,6 @@ class LumaSelectionView(APIView):
         return Response(payload, status=status.HTTP_200_OK)
 
 
-class FinancialSourcesStatusView(APIView):
-    permission_classes = [permissions.IsAuthenticated]
-
-    def get(self, request):
-        scope, error_response = _org_scope_or_response(request)
-        if error_response:
-            return error_response
-        return Response(serialize_source_status(request.user, financial_only=True, organization=scope), status=status.HTTP_200_OK)
-
-
-class FinancialSourcesSyncView(APIView):
-    permission_classes = [permissions.IsAuthenticated]
-
-    def post(self, request):
-        scope, error_response = _org_scope_or_response(request)
-        if error_response:
-            return error_response
-        try:
-            payload = mark_sources_sync_requested(
-                request.user,
-                _requested_providers(request),
-                financial_only=True,
-                organization=scope,
-            )
-        except ConnectorConfigurationError as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(payload, status=status.HTTP_202_ACCEPTED)
-
-
 class BankFeedAccountListView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 

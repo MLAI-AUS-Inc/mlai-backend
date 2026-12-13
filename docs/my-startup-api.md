@@ -19,13 +19,20 @@ path and storage errors in the opaque-origin sandbox. The sandbox continues to
 allow scripts without granting same-origin access. Text updates and approval
 still require the separate authenticated owner operations.
 
+Both that grant and the cookie-authenticated `live-preview/proxy/` route, which
+the phone app loads, also show a server-rendered React Router or Remix page as
+it arrived, without its scripts, whether or not it is an article. Their client
+router reads the browser address, finds the proxy path instead of a route of
+the site, and replaces the page with the site's own error screen. Every other
+page keeps its scripts on that route.
+
 ## Shared startup teams
 
 A shared startup keeps its company UUID and organization. Every active teammate can edit the startup, publish work, approve join requests, manage invites, remove a teammate and leave. The creator receives the first membership. Provider consent, personal purchases and billing opt-in belong to the person who gives consent.
 
 Shared companies and team responses include `accessPolicy: "shared"`. Team responses include each active teammate and an `isYou` marker. Invite redemption returns `companyId`. Obsolete per-member rights updates return HTTP 409. Deleting a shared company requires `confirmCloseForEveryone: true` and closes access for everyone while retaining the tenant and its history.
 
-Apply the reviewed migration before deploying the new code. Enable `MY_STARTUP_SHARED_ACCESS_ENABLED` to enroll new saved startups. Inspect an existing startup with `manage.py migrate_startup_membership --company <uuid>`. An authorized `--apply` cutover admits confirmed teammates, preserves company and member UUIDs, and revokes outstanding legacy invites. Pending requests still require approval. Frozen or ambiguous cases require review. After adoption, the shared policy and revocations remain effective when new enrollment is paused.
+New saved startups are always enrolled in shared access. Inspect an existing startup with `manage.py migrate_startup_membership --company <uuid>`. An authorized `--apply` cutover admits confirmed teammates, preserves company and member UUIDs, and revokes outstanding legacy invites. Pending requests still require approval. Frozen or ambiguous cases require review.
 
 ## Additional endpoints
 

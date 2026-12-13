@@ -374,9 +374,9 @@ class _FounderDraftToolView(APIView):
     allows_retained_draft = False
 
     def _resolve(self, request, run_id):
-        from .article_preview_recovery import enabled as recovery_enabled, retained_private_draft
+        from .article_preview_recovery import retained_private_draft
         from workflow_runs.models import ContentFactoryRun
-        recovery_download = self.allows_retained_draft and recovery_enabled()
+        recovery_download = self.allows_retained_draft
         if not tools_enabled() and not recovery_download:
             return None, None, Response({"detail": NOT_FOUND}, status=404)
         context, error = views._resolve_context_or_response(request, require_domain=False)
@@ -768,12 +768,11 @@ class FounderDraftDownloadView(_FounderDraftToolView):
         context, run, error = self._resolve(request, run_id)
         if error is not None:
             return error
-        from .website_content_files import enabled
         from .article_preview_recovery import retained_private_draft
         if retained_private_draft(run,request.user):
             export,error = current_export(context,run,saved_draft=True)
         else:
-            export,error = current_export(context, run, content_files=enabled())
+            export,error = current_export(context, run, content_files=True)
         if error is not None or export.get("status") != "ready":
             return _refusal(NOT_READY_DOWNLOAD, "not_ready", 409)
         archive = article_zip(export)

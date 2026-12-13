@@ -51,6 +51,7 @@ class Binding:
     # Set for bridge sign-in rooms: the appservice token acts as this owner account.
     act_as: str = field(default="", repr=False)
     provider_owner: str = ""
+    app_id: str = "openai-dot"
 
     def request(self, method, path, *, version="v3", params=None, body=None, allow_missing=False):
         if self.act_as:
@@ -121,6 +122,8 @@ class Binding:
     def fingerprint(self):
         identity = json.dumps([self.origin, self.room, self.channel, self.human, self.dot,
                                self.since_ms, self.service_users] + ([self.provider_owner] if self.provider_owner else []))
+        if self.app_id != "openai-dot":
+            identity = json.dumps([self.app_id, identity])
         return hashlib.sha256(identity.encode()).hexdigest()
 
     def send(self, kind, transaction_id, content):
@@ -190,7 +193,7 @@ def configured_binding(installation):
     if binding is not None:
         return binding
     binding, nonce = provisioned_binding(installation)
-    if binding is None:
+    if binding is None or bridge_signin.has_link_history(installation):
         return None
     if nonce is None:
         return None if dot_link.pilot(installation) else binding
@@ -198,13 +201,19 @@ def configured_binding(installation):
 
 
 def available_room(installation, channel):
-    if not installation.is_active or installation.state != "active":
-        raise PermissionDenied("This Dot connection is inactive.")
+    from . import native_providers
+    if (not installation.is_active or installation.state != "active" or
+            installation.app_id in native_providers.PRIVATE_AGENTS and
+            not native_providers.private_dm_available(installation.app_id, installation.owner_id)):
+        raise PermissionDenied("This agent connection is inactive.")
     binding = configured_binding(installation)
-    if binding is None or binding.channel != str(channel):
-        raise NotFound("No Dot connection exists for this DM.")
+    if binding is None or binding.channel != str(channel) or binding.app_id != installation.app_id:
+        raise NotFound("No agent connection exists for this DM.")
     from . import dot_link
-    dot_link.current(installation)
+    if binding.act_as:
+        dot_link.require_membership(installation)
+    else:
+        dot_link.current(installation)
     binding.verify_room()
     return binding
 
@@ -258,7 +267,9 @@ def send_text(binding, text, transaction_id):
     return binding.send("m.room.message", "mlai-text-" + transaction_id, {"msgtype": "m.text", "body": text})
 
 
-def vote(binding, event_id, choice):
+def vote(binding, event_id, choice, *, binding_revision=None):
+    if binding_revision is not None:
+        require_revision(binding, binding_revision)
     if not isinstance(event_id, str) or not EVENT_ID.fullmatch(event_id) or not isinstance(choice, str):
         raise ValidationError("Invalid Dot choice.")
     event_path = quote(event_id, safe="")
@@ -267,13 +278,13 @@ def vote(binding, event_id, choice):
             or event.get("type") != POLL_START or event["sender"] != binding.dot):
         raise PermissionDenied("This question is not from your Dot.")
     from . import dot_timeline
-    if (dot_timeline.interaction_kind(event) != "question" or
+    if (dot_timeline.interaction_kind(event, picker_binding=binding if binding_revision is not None else None) != "question" or
             isinstance(event.get("unsigned"), dict) and event["unsigned"].get("redacted_because")):
-        raise ValidationError("Review this request in ChatGPT.")
+        raise ValidationError(f"Review this request in {dot_timeline.provider_name(binding)}.")
     poll = poll_choices(event)
     if poll is None or choice not in {answer["id"] for answer in poll["choices"]}:
         raise ValidationError("This choice is unavailable.")
-    decisions = dot_timeline.related_decisions(binding, event_id)
+    decisions = dot_timeline.related_decisions(binding, event_id, check_edits=dot_timeline.PRESENTATION not in event["content"])
     owner_votes = [item for item in decisions if item["type"] == POLL_RESPONSE]
     # A client may have lost the first receipt, even if the Dot has since closed the poll.
     if len(owner_votes) == 1 and owner_votes[0]["content"].get(POLL_RESPONSE) == {"answers": [choice]}:

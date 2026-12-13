@@ -1835,7 +1835,8 @@ def maybe_merge_prepared_setup(run, context, config, *, user, goal=None):
         return publish
     from .website_setup_owner_approval import may_merge_setup, approved_run_choice
     organization = getattr(context, "organization", None) or getattr(config, "organization", None)
-    if may_merge_setup(organization=organization, run=run) is False:
+    owner_clicked = may_merge_setup(organization=organization, run=run)
+    if owner_clicked is False:
         # The owner's click decides (decision 12). "Let me review it on GitHub"
         # leaves the pull request for them; without a click nothing merges.
         if approved_run_choice(organization=organization, run=run) == "manual":
@@ -1845,7 +1846,10 @@ def maybe_merge_prepared_setup(run, context, config, *, user, goal=None):
     from .p2_foundation import run_merge_policy, BACKEND_WORKER
     if run_merge_policy(run) == BACKEND_WORKER:
         return {"status": "pending"}
-    outcome = _attempt_setup_publish_merge(run=run, context=context, automatic=True)
+    # The owner's "Add to my website" names this run: GitHub, not a guess from
+    # its rules listing, decides whether the MLAI app may merge past a review rule.
+    outcome = _attempt_setup_publish_merge(run=run, context=context, automatic=True,
+        **({"owner_consented": True} if owner_clicked is True else {}))
     kind = outcome.get("outcome")
     if kind in {"merged", "waiting", "auto_merge_pending"}:
         return {"status": "pending"}

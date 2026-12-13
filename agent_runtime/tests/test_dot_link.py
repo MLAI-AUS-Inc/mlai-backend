@@ -38,6 +38,7 @@ PAIR = "c" * 64
     AGENT_RUNTIME_NATIVE_COMMUNITIES={COMMUNITY: {"relay_url": "https://relay.invalid", "channel_ids": [CHANNEL]}})
 class DotLinkTests(SimpleTestCase):
     def setUp(self):
+        self.enterContext(patch("agent_runtime.bridge_signin.has_link_history", return_value=False))
         directory = self.enterContext(TemporaryDirectory())
         file = Path(directory) / "bindings.json"
         file.write_text("{}")

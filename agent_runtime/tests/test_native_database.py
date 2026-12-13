@@ -424,7 +424,7 @@ class NativeDatabaseTests(unittest.TestCase):
         self.assertFalse(AgentInstallation.objects.filter(owner=self.owner).exists())
         self.assertFalse(AgentEnrollment.objects.filter(installation__owner=self.owner).exists())
 
-    @override_settings(AGENT_RUNTIME_PERSONAL_CONTEXT_ENABLED=True, AGENT_RUNTIME_NATIVE_RENEWAL_ENABLED=True)
+    @override_settings(AGENT_RUNTIME_PERSONAL_CONTEXT_ENABLED=True)
     def test_original_consent_and_channel_survive_signing_activation_and_renewal(self):
         for consent in (native_installations.CONSENT_VERSION, "dot-personal-mentions-v2"):
             with self.subTest(consent=consent):

@@ -30,6 +30,32 @@ Disconnect prevents subsequent operations. An operation already authorised and
 in flight can complete, as with existing account logout. Revocation cannot
 recall a message already accepted by the relay.
 
+## Catch up (`MLAI_MCP_CATCH_UP_ENABLED`)
+
+Consent lists public (`visibility: open`) joined rooms only, so a relay that
+does not report visibility offers no channels. With the switch on, three more
+tools appear:
+
+- `get_catch_up` (`community:read`): posts `{"op":"state"}` to the relay's
+  `POST /mcp/inbox` for the grant's channels, then reads each unread room's
+  messages after the member's read position and up to the reported head
+  (others' messages only, 50 per room, 300 total, 20 calls an hour). Slack-
+  mirrored rooms are listed as skipped. It returns a signed `catchUpToken`
+  (30 minutes) holding each room's captured-read point.
+- `mark_channels_read` (`community:read-state`): sends one `{"op":"read"}`
+  per room with the token's anchor, base revision, review boundary and
+  binding generation. The relay applies it through the Catch Up captured
+  read, so a room is never cleared past what the agent saw, and refuses it if
+  the member read or marked unread since. Rooms with unread mentions are
+  skipped unless `includeMentions` is true. A retry resends the same intent.
+- `undo_mark_read` (`community:read-state`): conditional restore within the
+  relay's 120-second Undo window.
+
+`community:read-state` is offered only while the switch is on, needs
+`community:read`, and never reads message content. The relay needs
+`BUZZ_INBOX_ENABLED` and `BUZZ_CATCH_UP_ENABLED`. Deploy the relay before
+turning the switch on.
+
 ## Delegated Nostr transport
 
 The gateway emits `X-MLAI-MCP-Delegation` and `X-MLAI-MCP-Signature` headers.

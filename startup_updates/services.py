@@ -796,10 +796,6 @@ def default_startup_update_target_month(
     return month
 
 
-def _aware_utc_datetime(day: date, boundary: time) -> datetime:
-    return datetime.combine(day, boundary, tzinfo=dt_timezone.utc)
-
-
 def build_startup_update_target_windows(
     target_month: Optional[Union[str, date, datetime]] = None,
     *,
@@ -1433,15 +1429,6 @@ def _parse_xero_balance_sheet_report(payload: dict[str, Any]) -> dict[str, Any]:
         "entries": entries,
         "cash": cash,
     }
-
-
-def _xero_connection_currency(connection, records: list[ExternalFinancialRecord]) -> str:
-    currencies = sorted({
-        record.currency
-        for record in records
-        if record.connection_id == connection.id and record.currency
-    })
-    return currencies[0] if len(currencies) == 1 else ""
 
 
 def _xero_report_metadata(
@@ -2180,135 +2167,6 @@ FINANCIAL_REVENUE_MIX_CATEGORIES = (
     ("tech_projects", "Tech Projects"),
     ("other", "Other / unclassified"),
 )
-
-
-def _financial_snapshot_number(value: Decimal | int | float | str | None) -> float:
-    try:
-        return float(Decimal(str(value or "0")).quantize(Decimal("0.01")))
-    except (InvalidOperation, TypeError, ValueError):
-        return 0.0
-
-
-def _xero_payload_list(payload: dict[str, Any], *keys: str) -> list[dict[str, Any]]:
-    for key in keys:
-        value = payload.get(key)
-        if isinstance(value, list):
-            return [item for item in value if isinstance(item, dict)]
-    return []
-
-
-def _xero_line_amount(line: dict[str, Any]) -> Decimal:
-    for key in ("LineAmount", "line_amount", "SubTotal", "sub_total", "Total", "total"):
-        amount = _report_decimal(line.get(key))
-        if amount is not None:
-            return abs(amount)
-    quantity = _report_decimal(line.get("Quantity") or line.get("quantity"))
-    unit_amount = _report_decimal(line.get("UnitAmount") or line.get("unit_amount"))
-    if quantity is not None and unit_amount is not None:
-        return abs(quantity * unit_amount)
-    return Decimal("0")
-
-
-def _xero_record_line_items(record: ExternalFinancialRecord) -> list[dict[str, Any]]:
-    payload = record.raw_payload if isinstance(record.raw_payload, dict) else {}
-    items = _xero_payload_list(payload, "LineItems", "line_items")
-    if items:
-        return items
-    amount = _report_decimal(
-        payload.get("SubTotal")
-        or payload.get("sub_total")
-        or payload.get("Total")
-        or payload.get("total")
-        or record.amount
-    )
-    return [{"Description": record.description, "LineAmount": str(abs(amount or Decimal("0")))}]
-
-
-def _xero_line_tracking(line: dict[str, Any]) -> list[tuple[str, str]]:
-    tracking = _xero_payload_list(line, "Tracking", "tracking")
-    values: list[tuple[str, str]] = []
-    for item in tracking:
-        name = str(item.get("Name") or item.get("name") or "").strip()
-        option = str(item.get("Option") or item.get("option") or "").strip()
-        if name and option:
-            values.append((name, option))
-    return values
-
-
-def _xero_line_search_text(record: ExternalFinancialRecord, line: dict[str, Any]) -> str:
-    item = line.get("Item") or line.get("item") or {}
-    item = item if isinstance(item, dict) else {}
-    return " ".join(
-        str(value or "")
-        for value in (
-            line.get("AccountName"),
-            line.get("account_name"),
-            line.get("AccountCode"),
-            line.get("account_code"),
-            line.get("Description"),
-            line.get("description"),
-            item.get("Name"),
-            item.get("name"),
-            record.description,
-            record.merchant_name,
-        )
-    ).lower()
-
-
-def _classify_financial_revenue(text: str) -> str:
-    if any(term in text for term in ("sponsor", "grant", "subsid", "funding contribution")):
-        return "sponsorships_grants"
-    if any(term in text for term in ("ticket", "admission", "humanitix", "eventbrite", "luma")):
-        return "ticket_sales"
-    if any(term in text for term in ("tech project", "software", "development", "implementation", "engineering", "build project")):
-        return "tech_projects"
-    if any(term in text for term in ("program", "service", "workshop", "training", "consult", "membership", "facilitat")):
-        return "programs_services"
-    return "other"
-
-
-def _xero_line_category_label(record: ExternalFinancialRecord, line: dict[str, Any]) -> str:
-    for value in (
-        line.get("AccountName"),
-        line.get("account_name"),
-        line.get("Description"),
-        line.get("description"),
-        line.get("AccountCode"),
-        line.get("account_code"),
-        record.description,
-    ):
-        label = str(value or "").strip()
-        if label:
-            return label[:100]
-    return "Other"
-
-
-def _financial_metric_lookup(
-    metrics: list[StartupMetricObservation],
-    *,
-    month: date,
-    key: str,
-    currency: str,
-) -> Optional[StartupMetricObservation]:
-    candidates = [metric for metric in metrics if metric.period_month == month and metric.metric_key == key]
-    if currency:
-        currency_candidates = [metric for metric in candidates if metric.unit == currency]
-        candidates = currency_candidates
-    return candidates[0] if candidates else None
-
-
-def _financial_revenue_rows_from_metric(metric: Optional[StartupMetricObservation]) -> list[tuple[str, Decimal]]:
-    metadata = metric.source_metadata if metric and isinstance(metric.source_metadata, dict) else {}
-    rows = metadata.get("income_rows") or []
-    parsed: list[tuple[str, Decimal]] = []
-    for row in rows if isinstance(rows, list) else []:
-        if not isinstance(row, dict):
-            continue
-        label = str(row.get("label") or "").strip()
-        amount = _report_decimal(row.get("amount"))
-        if label and amount is not None:
-            parsed.append((label, abs(amount)))
-    return parsed
 
 
 def _verified_chart_amount(metric) -> Optional[Decimal]:
@@ -4065,8 +3923,6 @@ def create_startup_update_run(
     return run
 
 
-
-
 def _iso_date(value) -> str | None:
     if not value:
         return None
@@ -5234,53 +5090,6 @@ def cancel_startup_update_run(
                 "metrics_deleted": int(metrics_deleted),
             },
         }
-
-
-def maybe_start_startup_update_for_google_connection(
-    *,
-    user,
-    google_connection,
-    window_months: int = DEFAULT_BACKFILL_MONTHS,
-) -> Optional[ContentFactoryRun]:
-    if google_connection is None:
-        return None
-
-    binding = get_default_gmail_binding(user=user)
-    if binding is None:
-        return None
-
-    if binding.google_connection_id != google_connection.id:
-        binding.google_connection = google_connection
-        binding.save(update_fields=["google_connection", "updated_at"])
-
-    organization = binding.organization
-    resolve_or_create_profile(domain=organization.domain)
-    existing_run = get_open_startup_update_run(
-        organization=organization,
-        google_connection_id=google_connection.id,
-    )
-    run = create_startup_update_run(
-        organization=organization,
-        binding=binding,
-        window_months=window_months,
-    )
-    reused_existing_run = existing_run is not None
-    logger.info(
-        "google_oauth_startup_update_run_%s",
-        "reused" if reused_existing_run else "created",
-        extra={
-            "user_id": user.pk,
-            "organization_id": organization.id,
-            "run_id": run.run_id,
-            "reused": reused_existing_run,
-        },
-    )
-    if existing_run is None:
-        def _dispatch_to_valley() -> None:
-            record_valley_dispatch_result(run, notify_valley_run_created(run.run_id))
-
-        transaction.on_commit(_dispatch_to_valley)
-    return run
 
 
 def score_message_for_profile(profile: StartupProfile, artifact: GmailMessageArtifact) -> tuple[int, list[str], str]:

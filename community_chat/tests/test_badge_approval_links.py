@@ -252,7 +252,6 @@ class ApprovalLinkedGrantTests(TestCase):
 
 
 @override_settings(
-    ROO_MANUAL_TIME_ENABLED=True,
     COMMUNITY_CHAT_VOLUNTEER_ENABLED=True,
     COMMUNITY_CHAT_VOLUNTEER_COMMUNITY="approval-badge-tests",
     COMMUNITY_CHAT_BADGES_APPROVAL_GRANTS_ENABLED=True,

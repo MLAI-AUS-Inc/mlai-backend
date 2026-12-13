@@ -101,6 +101,7 @@ def _xero_backoff_response(url: str, seconds: int) -> requests.Response:
 
 exceptions = requests.exceptions
 RequestException = requests.RequestException
+ConnectTimeout = requests.ConnectTimeout
 HTTPError = requests.HTTPError
 
 

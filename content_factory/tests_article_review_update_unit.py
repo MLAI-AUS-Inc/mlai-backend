@@ -328,7 +328,8 @@ class ArticleReviewUpdateTests(SimpleTestCase):
 class ArticleReviewRemoteTests(SimpleTestCase):
     def setUp(self):
         for context in (patch.object(review.views, "scoped_run_contract", return_value={"delivery_mode": "content_only"}),
-            patch.object(review.views, "owner_write_guard", side_effect=lambda *args, **kwargs: nullcontext())):
+            patch.object(review.views, "owner_write_guard", side_effect=lambda *args, **kwargs: nullcontext()),
+            patch("content_factory.article_preview_recovery.observed_edit")):
             context.start()
             self.addCleanup(context.stop)
 

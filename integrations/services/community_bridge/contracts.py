@@ -5,7 +5,7 @@ pipeline exchange only these canonical, content-minimal structures.
 """
 
 from dataclasses import dataclass, field
-from typing import Any, Mapping, Protocol, Sequence
+from typing import Any, Mapping, Sequence
 
 
 BRIDGE_PLATFORMS = frozenset({"slack", "discord", "buzz"})
@@ -153,12 +153,3 @@ class BridgeDeliveryResult:
         )
 
 
-class BridgeAdapter(Protocol):
-    """Transport boundary implemented by Slack, Discord, and Buzz adapters."""
-
-    platform: str
-
-    async def deliver(self, delivery: Mapping[str, Any]) -> BridgeDeliveryResult:
-        """Create, edit, or delete a provider message for one claimed outbox row."""
-
-        ...

@@ -232,28 +232,6 @@ def _query_page_range(
     return [row for row in response.get("rows") or [] if isinstance(row, dict)]
 
 
-def _query_page(
-    service,
-    *,
-    site_url: str,
-    canonical_url: str,
-    day: date,
-    dimensions: list[str] | None = None,
-    row_limit: int = 1,
-) -> list[dict[str, Any]]:
-    """Compatibility wrapper for callers that still need a single-day query."""
-
-    return _query_page_range(
-        service,
-        site_url=site_url,
-        canonical_url=canonical_url,
-        start_date=day,
-        end_date=day,
-        dimensions=dimensions,
-        row_limit=row_limit,
-    )
-
-
 @dataclass(frozen=True)
 class SearchConsoleArticleDay:
     aggregate: dict[str, Decimal]

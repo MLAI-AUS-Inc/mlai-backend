@@ -18,7 +18,6 @@ from .models import StartupMembership, VibeRaisingCompany, VibeRaisingProfile
 
 
 @override_settings(
-    MY_STARTUP_SHARED_ACCESS_ENABLED=True,
     MY_STARTUP_TEAM_ENABLED=True,
     MY_STARTUP_TRANSITION_NOTIFICATIONS_ENABLED=False,
     COMMUNITY_CHAT_FRONTEND_URL="https://chat.synthetic.test",

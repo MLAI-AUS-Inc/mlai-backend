@@ -15,7 +15,6 @@ from roo.models import Ledger, PointsAccount, PointsAdmin, PointsRequest, Points
 
 
 @override_settings(
-    ROO_MANUAL_TIME_ENABLED=True,
     COMMUNITY_CHAT_VOLUNTEER_ENABLED=True,
     COMMUNITY_CHAT_ROO_SLACK_WORKSPACE_ID="TTEST",
     ROO_API_KEY="test-manual-time-service-key",
@@ -232,7 +231,6 @@ class ManualTimeIntegrationTests(APITestCase):
 
 
 @override_settings(
-    ROO_MANUAL_TIME_ENABLED=True,
     COMMUNITY_CHAT_VOLUNTEER_ENABLED=True,
     COMMUNITY_CHAT_ROO_SLACK_WORKSPACE_ID="TTEST",
     ROO_API_KEY="test-manual-time-service-key",

@@ -422,11 +422,6 @@ def find_nearby_link(soup: BeautifulSoup, title: str, page_url: str) -> str | No
     return None
 
 
-def stable_listing_url(page_url: str, title: str, company: str | None) -> str:
-    slug = re.sub(r"[^a-z0-9]+", "-", f"{company or 'company'}-{title}".lower()).strip("-")
-    return f"{page_url.rstrip('/')}?job={slug}"
-
-
 def parse_company_location(value: str | None) -> tuple[str | None, str | None]:
     if not value:
         return None, None

@@ -529,13 +529,6 @@ def _upsert_stripe_subscriptions(connection: ExternalServiceConnection, subscrip
     return count
 
 
-def _record_month(record: ExternalFinancialRecord) -> Optional[date]:
-    value = record.transaction_date or (record.posted_at.date() if record.posted_at else None)
-    if not value:
-        return None
-    return date(value.year, value.month, 1)
-
-
 def _record_source_id(record: ExternalFinancialRecord) -> str:
     return f"{record.provider}:{record.record_type}:{record.external_record_id}"
 

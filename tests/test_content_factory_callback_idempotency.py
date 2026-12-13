@@ -571,7 +571,6 @@ class RunEventsCallbackTests(ContentFactoryCallbackGuardTestCase):
         return {"event": "run_events", "run_id": self.run.run_id, "job_id": self.run.run_id,
                 "event_id": "run-events-batch-1", "events": self.EVENTS}
 
-    @override_settings(ARTICLES_RUN_EVENTS_ENABLED=True)
     def test_events_are_kept_once_by_sequence_without_touching_run_state(self):
         before = ContentFactoryRun.objects.get(pk=self.run.pk)
         first = self.client.post(CALLBACK_URL, self._payload(), format="json")
@@ -589,9 +588,3 @@ class RunEventsCallbackTests(ContentFactoryCallbackGuardTestCase):
         # Sequence numbers are the idempotency key; no callback claim row is made.
         self.assertFalse(ContentFactoryCallbackEvent.objects.filter(event_id="run-events-batch-1").exists())
 
-    def test_flag_off_leaves_run_events_on_the_legacy_ignored_path(self):
-        response = self.client.post(CALLBACK_URL, self._payload(), format="json")
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(response.json()["status"], "ignored")
-        self.run.refresh_from_db()
-        self.assertNotIn("run_events_v1", self.run.result or {})

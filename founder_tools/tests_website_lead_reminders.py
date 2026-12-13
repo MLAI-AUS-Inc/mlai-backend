@@ -15,7 +15,7 @@ from crm.models import Contact
 from . import website_lead_reminders as reminders
 from .website_leads import LEADS_KEY, record_lead
 
-ON = {"MY_STARTUP_WEBSITE_LEAD_REMINDERS_ENABLED": True, "COMMUNITY_CHAT_FRONTEND_URL": "https://chat.example.test",
+ON = {"COMMUNITY_CHAT_FRONTEND_URL": "https://chat.example.test",
       "DEFAULT_BACKEND_URL": "https://api.example.test"}
 
 
@@ -150,12 +150,6 @@ class LeadReminderTests(TestCase):
         self.record(at=self.now, notify=False)
         self.assertFalse(next(iter(self.leads().values()))["notifyWhenChanged"])
         self.assertEqual(client.post(url, {"token": "forged"}).status_code, 400)
-
-    def test_the_flag_off_reads_and_sends_nothing(self):
-        self.record()
-        with override_settings(MY_STARTUP_WEBSITE_LEAD_REMINDERS_ENABLED=False):
-            counts, outbox = self.sweep()
-        self.assertEqual((counts, outbox), ({"skipped": "flag_off"}, []))
 
     def test_a_guidance_change_notifies_its_leads_once(self):
         self.record(at=self.now - timedelta(days=1))

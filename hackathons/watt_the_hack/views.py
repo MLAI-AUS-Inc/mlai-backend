@@ -45,15 +45,6 @@ _engine = Engine()
 _submission_counts: dict[str, int] = defaultdict(int)
 
 
-def _settings_list(name: str, default: list[str]) -> list[str]:
-    value = getattr(settings, name, None)
-    if value is None:
-        return default
-    if isinstance(value, str):
-        return [item.strip() for item in value.replace(",", " ").split() if item.strip()]
-    return list(value)
-
-
 def _unlocked_scenarios() -> set[str]:
     db_settings = WattTheHackSettings.get_settings()
     unlocked_list = [

@@ -3,7 +3,7 @@
 Run with scripts/test_without_database.py. No model is imported or queried.
 """
 from copy import deepcopy
-from django.test import SimpleTestCase, override_settings
+from django.test import SimpleTestCase
 
 
 class MeaningTests(SimpleTestCase):
@@ -65,19 +65,11 @@ class MeaningTests(SimpleTestCase):
         many = record_drift({}, [f"field_{index}" for index in range(80)])
         self.assertEqual(len(many[DRIFT_RESULT_KEY]["fields"]), 50)
 
-    def test_coded_refusals_are_final_only_behind_the_flag(self):
-        # A worker blocks the run on a coded non-retryable 409, so flag off keeps
-        # today's retried refusal.
+    def test_coded_refusals_are_final(self):
+        # A worker blocks the run on a coded non-retryable 409.
         from .snapshot_meaning import final_refusal
-        self.assertEqual(final_refusal(), {})
-        with override_settings(ARTICLES_SNAPSHOT_MERGE_BY_MEANING_ENABLED=True):
-            self.assertEqual(final_refusal(), {"retryable": False})
+        self.assertEqual(final_refusal(), {"retryable": False})
 
-    def test_flag_defaults_off(self):
-        from .snapshot_meaning import merge_by_meaning_enabled
-        self.assertFalse(merge_by_meaning_enabled())
-        with override_settings(ARTICLES_SNAPSHOT_MERGE_BY_MEANING_ENABLED=True):
-            self.assertTrue(merge_by_meaning_enabled())
 
 
 class RunRequestMergeTests(SimpleTestCase):

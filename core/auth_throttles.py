@@ -186,12 +186,6 @@ def enforce_rate_limits(limits, *, namespace=AUTH_RATE_NAMESPACE, detail=AUTH_TH
         raise Throttled(wait=max(admission.waits), detail=detail)
 
 
-def _enforce_limit(*, action, dimension, value, limit, window_seconds):
-    enforce_rate_limits(
-        [RateLimit(action, dimension, value, limit, window_seconds)],
-    )
-
-
 def enforce_password_reset_request_limits(request, email):
     enforce_rate_limits([
         RateLimit('password-reset-request', 'email', email, 5, 3600),

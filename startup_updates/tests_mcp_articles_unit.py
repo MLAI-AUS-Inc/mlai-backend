@@ -88,4 +88,13 @@ class ArticleMCPBoundaryTests(SimpleTestCase):
              patch.object(articles.operations, "start", return_value={"runId": "run-2"}) as start:
             self.assertEqual(articles.call_tool(self.principal, "generate_article", self.generate), {"runId": "run-2"})
         owner.assert_called_once_with(fresh.user, self.company_id, fresh.grant)
-        start.assert_called_once_with(fresh.user, self.company, self.generate, research=False)
+        start.assert_called_once_with(fresh.user, self.company, self.generate, research=False, stock_images_only=False)
+
+    def test_article_started_from_claude_asks_for_stock_images_only(self):
+        for client, expected in (("Claude", True), ("ChatGPT", False)):
+            with self.subTest(client=client), patch.object(articles, "valid_grant", return_value=self.principal), \
+                 patch.object(articles, "company_for", return_value=self.company), \
+                 patch("startup_updates.mcp.oauth.client_for", return_value={"client_name": client}), \
+                 patch.object(articles.operations, "start", return_value={"runId": "run-3"}) as start:
+                articles.call_tool(self.principal, "generate_article", self.generate)
+            self.assertEqual(start.call_args.kwargs["stock_images_only"], expected)

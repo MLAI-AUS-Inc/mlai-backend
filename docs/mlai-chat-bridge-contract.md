@@ -45,6 +45,19 @@ files to Slack; member Slack grants have no `files:write`, so it always fell
 back.) WebP and any image that cannot be shown this way stay links. Edits keep
 the original image blocks.
 
+### Voice notes from MLAI Chat in linked Slack channels
+
+A Chat voice note used to reach Slack as `[Voice message](chat.mlai.au/media/...)`,
+which Slack members cannot open. Now, in every linked channel (unless
+`SLACK_VOICE_UPLOAD_CHANNELS` lists channels or is `off`), the backend uploads
+the WAV as a native Slack file when the poster can: the bridge bot, or a member
+whose Slack grant has `files:write`. Otherwise, or when Slack refuses the upload
+with `missing_scope`, `not_allowed_token_type`, `no_permission` or
+`restricted_action`, the voice line becomes a signed backend link,
+`/api/v1/integrations/bridge/slack-voice/<token>` ("Play voice message"), which
+streams the WAV from the adapter's `POST /v1/voice-media` after the same checks
+as images, with byte ranges for Safari. Other Slack errors still retry.
+
 Deploy the Chat adapter before the backend. Keep the backend workflow variable
 `SLACK_VOICE_UPLOAD_CHANNELS` empty for the first deployment. After the linked
 staging channel passes [voice acceptance](mlai-chat-bridge-staging.md#bidirectional-message-matrix),
@@ -104,6 +117,29 @@ Use [the staging matrix](mlai-chat-bridge-staging.md) before enabling a channel.
   the normal retry/dead-letter policy. Local Chat delivery is unaffected. See
   [account privacy controls](community-chat-account-privacy.md) for remaining
   downstream context and native-agent gates.
+
+### Video, documents and other files from MLAI Chat in linked Slack channels
+
+Every other signed attachment on a Chat message (video, PDF and other
+documents, WebP, audio files; up to 10, 100 MiB each) follows the voice rules.
+A message with exactly one such file, and no voice note, uploads it as a
+native Slack file under its Chat file name when the poster can upload, in the
+same channels `SLACK_VOICE_UPLOAD_CHANNELS` allows. Otherwise, or on the same
+permanent Slack refusals, each file's Chat link becomes a signed backend link,
+`/api/v1/integrations/bridge/slack-file/<token>`, which reads the file from the
+adapter's `POST /v1/file-media` after the same checks as voice and images.
+Video, audio and raster images open inline (with byte ranges); every other
+type downloads, under a sandboxing CSP. Files over 25 MiB get no link (the
+backend reads the whole file on each open) and are named with "open it in
+MLAI Chat". Edits keep the signed links. The adapter must ship `/v1/file-media`
+before this backend change.
+
+In Slack DMs and private channels mirrored through `slack_dm_mirror`, a voice
+note, JPEG/PNG/GIF image or other file from an owner device becomes the same
+kind of signed link (voice, image or file). The create records the signed media
+as `chat_media` on the delivery, so edits keep the links. The adapter exports a
+private room's file only when its author is one of the owner devices in that
+room's registration. Native uploads are not used there yet.
 
 ## Public Roo mentions from Chat
 
@@ -510,7 +546,7 @@ SLACK_BRIDGE_BOT_USER_ID=U...
 BUZZ_BRIDGE_ADAPTER_URL=https://chat.mlai.au/_mlai/bridge
 BUZZ_BRIDGE_ADAPTER_TOKEN=...
 BUZZ_BRIDGE_CALLBACK_SECRET=...
-SLACK_OAUTH_USER_SCOPES=channels:history,channels:read,groups:history,groups:read,im:history,im:read,im:write,mpim:history,mpim:read,mpim:write,chat:write,team:read,users:read,reactions:read,reactions:write,files:read
+SLACK_OAUTH_USER_SCOPES=channels:history,channels:read,groups:history,groups:read,im:history,im:read,im:write,mpim:history,mpim:read,mpim:write,chat:write,team:read,users:read,reactions:read,reactions:write,files:read,files:write
 SLACK_DM_MIRROR_HISTORY_DAYS=30
 SLACK_DM_MIRROR_DELIVERY_BATCH_SIZE=20
 SLACK_DM_MIRROR_SHADOW_SECRET=replace-with-a-long-random-secret
@@ -520,8 +556,8 @@ For one-click chat linking, add `message.im`, `message.mpim`, `message.groups`, 
 and `reaction_removed` under **Subscribe to events on behalf of users** in the
 Slack app and keep the same signed request URL used by the bridge. Reauthorize
 existing users to add `mpim:write`, `reactions:read`, `reactions:write`, and
-`files:read`; file metadata and links are mirrored without requesting
-`files:write`. The OAuth callback marks DM discovery due after the new user
+`files:read`, and `files:write` (added 11 Dec 2026 so Chat voice notes upload to
+Slack as the member; optional, a grant without it posts a signed play link). The OAuth callback marks DM discovery due after the new user
 token is stored.
 
 Each linked member receives an independent, owner-controlled mirror of direct

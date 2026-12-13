@@ -77,8 +77,11 @@ class RooUpdateReminderTests(SimpleTestCase):
         self.assertEqual(message["channel"], "DROO")
         self.assertIn("31 July 2026 at 12:00 PM AEST", message["text"])
         self.assertIn("https://chat.mlai.au/pulse?startup=09ea238a-c6b5-4b66-96d9-80a162ac8e43&startupView=new", message["text"])
-        self.assertIn("first approved update each Melbourne month can earn 20 Roo points if shared", message["text"])
-        self.assertIn("Private approvals earn 5 Roo points and do not unlock discounts", message["text"])
+        self.assertIn("describe this month’s progress", message["text"])
+        self.assertIn("Private updates and edits don’t renew the discount", message["text"])
+        self.assertIn("one reward per ABN per Melbourne calendar month across all profiles", message["text"])
+        self.assertIn("20 Roo points if we verify your registration, name and website", message["text"])
+        self.assertIn("5 Roo points, including for private updates", message["text"])
         self.assertIn("4 points instead of 8", message["text"])
         self.assertEqual(self.delivery.provider_response["roo_chat"]["message_ts"], "100.123")
 
@@ -222,7 +225,8 @@ class ReminderEligibilityUnitTests(SimpleTestCase):
         self.approvals.filter.return_value.select_related.return_value = [SimpleNamespace(
             requires_shared_update=True, content_hash="approved-content",
             audience_visibility=["community"],
-            revision=SimpleNamespace(audience="community", content_hash="approved-content"),
+            revision=SimpleNamespace(audience="community", content_hash="approved-content",
+                structured_memo={"summary": "We launched our pilot with six local schools."}),
         )]
         history_patch = patch("startup_updates.benefits.monthly_reward_history", return_value=self.history)
         history_patch.start()
@@ -254,12 +258,14 @@ class ReminderEligibilityUnitTests(SimpleTestCase):
                 self.approvals.filter.return_value.select_related.return_value = [SimpleNamespace(
                     requires_shared_update=True, content_hash="approved-content",
                     audience_visibility=["just_me" if audience == "private" else audience],
-                    revision=SimpleNamespace(audience=audience, content_hash="approved-content"),
+                    revision=SimpleNamespace(audience=audience, content_hash="approved-content",
+                        structured_memo={"summary": "Our first three customers started onboarding today."}),
                 )]
                 result = reminders.collect_monthly_update_reminder_targets(date(2026, 7, 30))
                 self.assertEqual(len(result), 0 if audience == "private" else 1)
 
     def test_melbourne_date_and_dst_use_exact_elapsed_thirty_days(self):
+        self.update.month = date(2026, 9, 1)
         self.update.ready_at = datetime(2026, 9, 10, 15, tzinfo=UTC)
         result = reminders.collect_monthly_update_reminder_targets(date(2026, 10, 10))
         self.assertEqual(len(result), 1)
@@ -275,7 +281,7 @@ class ReminderEligibilityUnitTests(SimpleTestCase):
 
     def test_latest_approved_update_renews_reminder_cycle(self):
         newer = SimpleNamespace(
-            pk=102, organization_id=10, month=date(2026, 8, 1),
+            pk=102, organization_id=10, month=date(2026, 7, 1),
             ready_at=datetime(2026, 7, 20, 2, tzinfo=UTC),
             published_at=datetime(2026, 7, 20, 2, tzinfo=UTC), first_approved_at=None,
         )
@@ -308,7 +314,7 @@ class ReminderEligibilityUnitTests(SimpleTestCase):
     def test_latest_cycle_uses_resolved_approval_not_draft_id_or_generated_stamp(self):
         self.update.first_approved_at = datetime(2026, 7, 21, 2, tzinfo=UTC)
         newer = SimpleNamespace(
-            pk=102, organization_id=10, month=date(2026, 8, 1),
+            pk=102, organization_id=10, month=date(2026, 7, 1),
             ready_at=datetime(2026, 7, 20, 2, tzinfo=UTC),
             published_at=datetime(2026, 7, 20, 2, tzinfo=UTC), first_approved_at=None,
         )

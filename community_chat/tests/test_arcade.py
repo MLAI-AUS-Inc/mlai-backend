@@ -2,7 +2,8 @@
 
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, timedelta
+from dataclasses import replace
+from datetime import timedelta
 from threading import Barrier
 from unittest import skipUnless
 from unittest.mock import patch
@@ -13,7 +14,7 @@ from django.test import SimpleTestCase, TestCase, TransactionTestCase, override_
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from community_chat import arcade
+from community_chat import arcade, arcade_welcome
 from community_chat.volunteer.credits import record_wallet_credit
 from community_chat.volunteer.services import contribution_total
 from organizations.models import Organization
@@ -26,6 +27,13 @@ API = "/api/v1/community-chat/arcade/rounds/"
 FLAGS = dict(COMMUNITY_CHAT_VOLUNTEER_COMMUNITY="arcade-tests",
              COMMUNITY_CHAT_VOLUNTEER_ONE_RECORD_ENABLED=True,
              COMMUNITY_CHAT_VOLUNTEER_AWARDS_ENABLED=False)
+
+
+def verified_sponsor():
+    """Treat the member's sponsor code as verified; verification has its own tests."""
+    decide = arcade_welcome.decide
+    return patch.object(arcade_welcome, "decide",
+                        side_effect=lambda *args, **kwargs: replace(decide(*args, **kwargs), eligible=True))
 
 
 class ArcadeOddsTests(SimpleTestCase):
@@ -46,15 +54,36 @@ class ArcadeTests(TestCase):
         self.client.force_authenticate(self.member)
 
     def test_new_publication_once_and_only_for_its_author(self):
+        from community_chat.volunteer.policy import MELBOURNE
+        from founder_tools.models import VibeRaisingCompany, VibeRaisingProfile
+        from startup_updates.evidence_contract import content_hash
+        from startup_updates.models import MonthlyEvidenceSnapshot
+        from startup_updates.revisions import approve_and_publish, save_revision
+
         org = Organization.objects.create(name="Arcade startup", domain="arcade.example.test")
-        draft = MonthlyUpdateDraft.objects.create(organization=org, month=date(2026, 9, 1))
-        company = type("OwnedCompany", (), {"organization_id": org.pk})()
+        profile = VibeRaisingProfile.objects.create(user=self.member, role="founder")
+        company = VibeRaisingCompany.objects.create(
+            profile=profile, organization=org, name=org.name, domain=org.domain,
+            registered=True, abn="89000000019", entity_type_code="OIE", abr_verified_at=timezone.now(),
+        )
+        month = timezone.localdate(timezone=MELBOURNE).replace(day=1)
+        draft = MonthlyUpdateDraft.objects.create(organization=org, month=month)
         with self.assertRaises(ValueError):
             award_completion(self.member, company, draft, newly_approved=True)
         self.assertFalse(arcade.rounds_for(self.member).exists())
-        draft.published_at = draft.first_published_at = timezone.now()
-        draft.save(update_fields=["published_at", "first_published_at"])
-        award_completion(self.member, company, draft, newly_approved=True)
+        payload = {"period": {"timezone": MELBOURNE.key}, "metrics": [], "events": []}
+        snapshot = MonthlyEvidenceSnapshot.objects.create(
+            organization=org, month=month, payload=payload, content_hash=content_hash(payload),
+        )
+        revision = save_revision(
+            draft, {"highlights": ["Three schools completed their first teacher training sessions."]},
+            snapshot=snapshot, validation={"groundedness_status": "founder_asserted"},
+        )
+        draft = approve_and_publish(
+            draft, actor=self.member, revision_id=revision.pk, revision_hash=revision.content_hash,
+            audience_visibility=["just_me"],
+        )
+        self.assertTrue(award_completion(self.member, company, draft, newly_approved=True)["awarded"])
         award_completion(self.other, company, draft, newly_approved=False)
         self.assertEqual(arcade.rounds_for(self.member).get().source, {"trigger": "pulse"})
         self.assertFalse(arcade.rounds_for(self.other).exists())
@@ -86,8 +115,10 @@ class ArcadeTests(TestCase):
     def test_round_ownership_replay_and_acknowledgement(self):
         row = arcade.earn_pulse_round(self.member, 123)
         other = arcade.earn_pulse_round(self.other, 456)
-        self.assertEqual(self.client.get(API).data["rounds"],
-                         [{"id": str(row.pk), "trigger": "pulse", "prize": None}])
+        listed, = self.client.get(API).data["rounds"]
+        self.assertEqual({key: listed[key] for key in ("id", "trigger", "prize")},
+                         {"id": str(row.pk), "trigger": "pulse", "prize": None})
+        self.assertEqual(listed["policy"]["state"], "verification_needed")
         self.assertEqual(self.client.post(f"{API}{other.pk}/spin/").status_code, 404)
         self.assertEqual(self.client.post(f"{API}{row.pk}/acknowledge/").status_code, 409)
         with patch.object(arcade, "draw_prize", return_value=("roo_points", 5)) as draw:
@@ -227,8 +258,9 @@ class ArcadeTests(TestCase):
         record_wallet_credit(ledger)
         earned, = self.client.get(API).data["rounds"]
         self.assertEqual((earned["trigger"], earned["level"], earned["prize"]), ("level", 1, None))
+        earned.pop("policy")
         spin_url = f"{API}{earned['id']}/spin/"
-        with patch.object(arcade, "draw_prize", return_value=("codex_credits", 0)) as draw:
+        with patch.object(arcade, "draw_prize", return_value=("codex_credits", 0)) as draw, verified_sponsor():
             result = self.client.post(spin_url)
             self.assertEqual(result.data, {**earned, "prize": "codex_credits"})
             self.assertEqual(self.client.post(spin_url).data, result.data)
@@ -255,7 +287,7 @@ class ArcadeTests(TestCase):
                                   "eventName": "MLAI demo night", "eventUrl": "https://lu.ma/demo",
                                   "expiresAt": (timezone.now() + timedelta(days=7)).isoformat()})
         row = arcade.earn_pulse_round(self.member, 700)
-        with patch.object(arcade, "draw_prize", return_value=("event_ticket", 0)):
+        with patch.object(arcade, "draw_prize", return_value=("event_ticket", 0)), verified_sponsor():
             result = self.client.post(f"{API}{row.pk}/spin/")
             self.assertEqual(result.data["ticketCode"], "SYNTHETIC-HALF")
             self.assertEqual(result.data["eventUrl"], "https://lu.ma/demo")
@@ -320,7 +352,8 @@ class ConcurrentArcadeTests(TransactionTestCase):
             finally:
                 connections.close_all()
 
-        with patch.object(arcade, "draw_prize", return_value=("codex_credits", 0)), ThreadPoolExecutor(2) as pool:
+        with patch.object(arcade, "draw_prize", return_value=("codex_credits", 0)), verified_sponsor(), \
+                ThreadPoolExecutor(2) as pool:
             draws = [pool.submit(pull, entry) for entry in entries]
             self.assertCountEqual([draw.result(timeout=15) for draw in draws], ["codex_credits", "roo_points"])
         self.assertEqual(stock_summary()["codex"], {"available": 1, "reserved": 1})

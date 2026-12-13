@@ -162,13 +162,6 @@ def _resolve_slack_entities(
     return text
 
 
-def has_slack_entity_references(value: str) -> bool:
-    text = str(value or "")
-    return bool(
-        SLACK_USER_MENTION_RE.search(text) or SLACK_CHANNEL_MENTION_RE.search(text)
-    )
-
-
 def sanitize_discord_text(value: str) -> str:
     text = str(value or "")
     text = DISCORD_USER_MENTION_RE.sub("@user", text)

@@ -36,6 +36,7 @@ from integrations.models import (
     SlackDmMirrorGrantStatus,
 )
 from integrations.services import external_connectors, slack_dm_mirror
+from integrations.services.community_bridge import voice
 from integrations.services.community_bridge.buzz import BuzzBridgePermanentError
 from integrations.services.external_connectors import ConnectorOAuthError
 from integrations.services.slack_oauth_authority import SLACK_OAUTH_GENERATION_KEY
@@ -3259,6 +3260,83 @@ class SlackDmMirrorOwnerTests(APITestCase):
             delivery.metadata["original_source_parent_message_id"],
             "f" * 64,
         )
+
+    @patch("integrations.services.slack_dm_mirror.WebClient")
+    @override_settings(DEFAULT_BACKEND_URL="https://api.example")
+    def test_private_chat_files_reach_slack_as_signed_links_and_survive_edits(
+        self,
+        web_client,
+    ):
+        _, conversation = self._live_conversation()
+        web_client.return_value.chat_postMessage.return_value = {
+            "ts": recent_slack_ts("1787901600.000100")
+        }
+        web_client.return_value.chat_update.return_value = {
+            "ts": recent_slack_ts("1787901600.000100")
+        }
+        event_id, author = "e" * 64, "1" * 64
+        pdf = "c" * 64
+        jpeg = "d" * 64
+        pdf_url = f"https://chat.example/media/{pdf}.pdf"
+        jpeg_url = f"https://chat.example/media/{jpeg}.jpg"
+        text = f"Plans attached\n[Plan.pdf]({pdf_url})\n![image]({jpeg_url})"
+        result = ingest_mlai_dm_event(
+            {
+                "source_channel_id": str(conversation.mlai_channel_id),
+                "normalized_event": {
+                    "delivery_type": "create",
+                    "source_message_id": event_id,
+                    "source_author_id": author,
+                    "text": text,
+                },
+                "raw_payload": {
+                    "kind": 9,
+                    "event_id": event_id,
+                    "pubkey": author,
+                    "tags": [
+                        ["imeta", f"url {pdf_url}", f"x {pdf}", "size 2048",
+                         "m application/pdf", "filename Plan.pdf"],
+                        ["imeta", f"url {jpeg_url}", f"x {jpeg}", "size 900", "m image/jpeg"],
+                    ],
+                },
+            }
+        )
+        self.assertEqual(result["status"], "enqueued")
+        self.assertEqual(process_ready_deliveries(limit=1), 1)
+
+        posted = web_client.return_value.chat_postMessage.call_args.kwargs["text"]
+        self.assertNotIn("chat.example/media", posted)
+        self.assertIn("<https://api.example/api/v1/integrations/bridge/slack-file/", posted)
+        self.assertIn("|:page_facing_up: Plan.pdf>", posted)
+        self.assertIn("<https://api.example/api/v1/integrations/bridge/slack-image/", posted)
+        file_token = posted.split("/bridge/slack-file/", 1)[1].split("|", 1)[0]
+        with patch.object(
+            voice.BuzzBridgeClient, "read_file", return_value=b"x" * 2048
+        ) as read:
+            with self.assertRaises(voice.BuzzBridgeError):  # bytes do not match the hash
+                voice.read_linked_file(file_token)
+        self.assertEqual(read.call_args.kwargs["channel_id"], str(conversation.mlai_channel_id))
+        self.assertEqual(read.call_args.kwargs["slack_channel_id"], conversation.slack_conversation_id)
+        self.assertEqual(read.call_args.kwargs["author_id"], author)
+        self.assertEqual(read.call_args.kwargs["event_id"], event_id)
+
+        edit = ingest_mlai_dm_event(
+            {
+                "source_channel_id": str(conversation.mlai_channel_id),
+                "normalized_event": {
+                    "delivery_type": "edit",
+                    "source_message_id": event_id,
+                    "source_author_id": author,
+                    "text": f"Updated plans\n[Plan.pdf]({pdf_url})",
+                },
+                "raw_payload": {"kind": 40003, "tags": []},
+            }
+        )
+        self.assertEqual(edit["status"], "enqueued")
+        self.assertEqual(process_ready_deliveries(limit=1), 1)
+        edited = web_client.return_value.chat_update.call_args.kwargs["text"]
+        self.assertTrue(edited.startswith("Updated plans\n<https://api.example/"))
+        self.assertNotIn("chat.example/media", edited)
 
     @patch("integrations.services.slack_dm_mirror.WebClient")
     def test_terminal_backfill_is_rehydrated_by_idempotent_source_rescan(

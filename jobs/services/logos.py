@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urljoin
 
 KNOWN_COMPANY_DOMAINS = {
     "airwallex": "airwallex.com",
@@ -47,8 +47,3 @@ def absolute_image_url(src: str | None, base_url: str) -> str | None:
     return urljoin(base_url, src)
 
 
-def hostname_from_url(url: str | None) -> str | None:
-    if not url:
-        return None
-    host = urlparse(url).netloc.lower()
-    return host[4:] if host.startswith("www.") else host

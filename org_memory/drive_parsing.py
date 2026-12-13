@@ -74,10 +74,6 @@ TITLE_NOISE_PATTERN = re.compile(
 SPACE_PATTERN = re.compile(r"\s+")
 
 
-class DriveParseError(ValueError):
-    pass
-
-
 @dataclass(frozen=True)
 class ParsedBlock:
     text: str

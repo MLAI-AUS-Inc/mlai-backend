@@ -18,7 +18,8 @@ class CompatibilityGuardTests(SimpleTestCase):
             patch.object(review.views,'get_object_or_404',return_value=self.run),
             patch.object(review.views,'_run_belongs_to_context',return_value=True),
             patch.object(review.views,'_run_has_external_publish_evidence',return_value=True),
-            patch.object(review.views,'_latest_review_ready_component_revision',return_value=None)):
+            patch.object(review.views,'_latest_review_ready_component_revision',return_value=None),
+            patch('content_factory.article_preview_recovery.observed_edit')):
             context.start(); self.addCleanup(context.stop)
 
     def test_completed_setup_review_and_comments_are_allowed_while_article_stays_sealed(self):

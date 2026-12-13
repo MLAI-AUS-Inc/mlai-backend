@@ -10,7 +10,6 @@ from community_chat import roo_command as cmd
 
 @override_settings(
     COMMUNITY_CHAT_AI_CONSENT_REQUIRED=True,
-    COMMUNITY_CHAT_ROO_PRIVATE_COMMANDS_ENABLED=True,
     ROO_SERVICE_URL="https://roo.test",
     ROO_PRIVATE_COMMAND_API_KEY="command-fixture",
     ROO_INTERNAL_MENTION_API_KEY="mention-fixture",
@@ -46,11 +45,6 @@ class PrivateCommandTests(SimpleTestCase):
                 return_value=Mock(status_code=200, json=lambda: {"message": "Your result"}),
             )
         )
-
-    @override_settings(COMMUNITY_CHAT_ROO_PRIVATE_COMMANDS_ENABLED=False)
-    def test_disabled_route_stops_before_contacting_roo(self):
-        self.assertEqual(cmd.RooCommandView().post(self.request).status_code, 503)
-        self.post.assert_not_called()
 
     @override_settings(ROO_PRIVATE_COMMAND_API_KEY="")
     def test_legacy_mention_key_cannot_enable_member_commands(self):

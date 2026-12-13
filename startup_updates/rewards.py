@@ -5,20 +5,23 @@ from zoneinfo import ZoneInfo
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import CharField, Exists, OuterRef, Q
+from django.db.models.functions import Cast
 
-from founder_tools.models import VibeRaisingCompany
 from organizations.models import Organization
 from roo.models import Ledger
 from startup_updates.models import MonthlyUpdateDraft
+from startup_updates.reward_guard import has_monthly_completion, locked_business, reward_approval
 from startup_updates.reward_policy import MONTHLY_POINTS, STANDARD_POINTS
 
 MELBOURNE = ZoneInfo("Australia/Melbourne")
 
 
-def reward_key(draft, month=None):
+def reward_key(draft, month=None, *, business=None):
     """An edit, retry, different founder or reporting date cannot repay an update."""
     key = f"monthly_update_reward:organization:{draft.organization_id}:update:{draft.pk}"
+    if business:
+        key += f":business:{business}"
     return f"{key}:month:{month:%Y-%m}" if month is not None else key
 
 
@@ -36,7 +39,10 @@ def update_ledger(draft):
         Q(idempotency_key=reward_key(draft))
         | Q(reference_type="MONTHLY_UPDATE_DRAFT", reference_id=str(draft.pk)),
         source="STARTUP_UPDATE", kind="EARN",
-    ).order_by("created_at", "pk").first()
+    ).annotate(reversed_credit=Exists(Ledger.objects.filter(
+        user_id=OuterRef("user_id"), kind="ADJUST", reference_type="VOLUNTEER_CORRECTION",
+        reference_id=Cast(OuterRef("pk"), CharField()), delta_microroo=-OuterRef("delta_microroo"),
+    ))).order_by("created_at", "pk").first()
 
 
 def reward_receipt(ledger, *, user=None, awarded=False):
@@ -53,6 +59,8 @@ def reward_receipt(ledger, *, user=None, awarded=False):
     month = str(ledger.idempotency_key or "").rsplit(":month:", 1)[-1]
     if not re.fullmatch(r"[0-9]{4}-(?:0[1-9]|1[0-2])", month):
         month = ledger.created_at.astimezone(MELBOURNE).strftime("%Y-%m")
+    if getattr(ledger, "reversed_credit", False):
+        return unavailable(month, "reversed")
     return {
         "points": points,
         "awarded": awarded,
@@ -69,33 +77,15 @@ def update_reward_receipt(draft, *, user=None):
     return reward_receipt(ledger, user=user) if ledger is not None else None
 
 
-def has_monthly_completion(draft, start, end):
-    """Count other approvals and retained ledgers, including deleted/legacy updates."""
-    company_ids = VibeRaisingCompany.objects.filter(
-        organization_id=draft.organization_id,
-    ).values_list("pk", flat=True)
-    keys = Q(idempotency_key__startswith=f"monthly_update_reward:organization:{draft.organization_id}:")
-    for company_id in company_ids:
-        keys |= Q(idempotency_key__startswith=f"monthly_update_reward:{company_id}:")
-    calendar_month = Q(idempotency_key__endswith=f":month:{start:%Y-%m}") | (
-        ~Q(idempotency_key__contains=":month:")
-        & Q(created_at__gte=start, created_at__lt=end)
-    )
-    if Ledger.objects.filter(keys, calendar_month, source="STARTUP_UPDATE", kind="EARN").exists():
-        return True
-    # Some older unverified approvals earned no ledger. They still occupied the
-    # startup's first completed update for that month.
-    return MonthlyUpdateDraft.objects.filter(
-        organization_id=draft.organization_id, published_at__isnull=False,
-    ).exclude(pk=draft.pk).filter(
-        Q(first_published_at__gte=start, first_published_at__lt=end)
-        | Q(first_published_at__isnull=True, ready_at__gte=start, ready_at__lt=end)
-    ).exists()
+def unavailable(month, reason):
+    """Keep successful publication distinct from an actual wallet credit."""
+    return {"points": 0, "awarded": False, "status": "unavailable", "month": month,
+            "tier": "standard", "creditedToCurrentUser": False, "reason": reason}
 
 
 @transaction.atomic
 def award_completion(user, company, draft, *, newly_approved=False):
-    """Credit once: 20 for an eligible, shared first update, otherwise 5.
+    """Credit one qualifying current update per verified business per Melbourne month.
 
     The organisation lock serializes different drafts and founder accounts. The
     existing unique ledger key survives edits and retries without a migration.
@@ -103,7 +93,7 @@ def award_completion(user, company, draft, *, newly_approved=False):
     """
     from roo.services import PointsService
     from startup_updates.reward_eligibility import startup_reward_eligibility
-    from startup_updates.benefits import published_update_is_shared
+    from startup_updates.benefits import approval_is_shared
 
     if user is None or company is None or draft is None or not company.organization_id:
         raise ValueError("An owned, approved startup update is required for rewards.")
@@ -115,22 +105,26 @@ def award_completion(user, company, draft, *, newly_approved=False):
     if existing is not None:
         return reward_receipt(existing, user=user)
 
-    if not newly_approved:
-        # An old approval may predate rewards. Editing it must not manufacture
-        # a completion or imply that an absent historical credit is pending.
-        return {"points": 0, "awarded": False, "status": "unavailable",
-                "month": draft.published_at.astimezone(MELBOURNE).strftime("%Y-%m"),
-                "tier": "standard", "creditedToCurrentUser": False}
-
-    # Freeze the month before ABR/website checks. A slow lookup that crosses
-    # midnight must not move this approval or its ledger into a new allowance.
+    # Approval and the receipt share a transaction. The first approval clock
+    # is server-owned, even when a verification lookup crosses midnight.
     first_approval = draft.first_published_at or draft.ready_at or draft.published_at
     start, end = reward_month_bounds(first_approval)
-    first_this_month = not has_monthly_completion(draft, start, end)
-    eligible = (first_this_month and published_update_is_shared(draft)
-        and startup_reward_eligibility(company).get("eligible") is True)
+    month = start.strftime("%Y-%m")
+    if not newly_approved:
+        return unavailable(month, "previously_approved")
+    if draft.month != start.date():
+        return unavailable(month, "reporting_month")
+    approval = reward_approval(draft, user)
+    if not approval:
+        return unavailable(month, "update_content")
+    company, business = locked_business(company)
+    if not business:
+        return unavailable(month, "registration_required")
+    if has_monthly_completion(draft, start, end, company, business):
+        return unavailable(month, "monthly_limit")
+    eligible = approval_is_shared(approval) and startup_reward_eligibility(company).get("eligible") is True
     amount = MONTHLY_POINTS if eligible else STANDARD_POINTS
-    key = reward_key(draft, start)
+    key = reward_key(draft, start, business=business)
     if (getattr(settings, "COMMUNITY_CHAT_VOLUNTEER_ENABLED", False)
             and getattr(settings, "COMMUNITY_CHAT_VOLUNTEER_AWARDS_ENABLED", False)):
         from community_chat.volunteer.receipts import award_startup_update
@@ -147,5 +141,6 @@ def award_completion(user, company, draft, *, newly_approved=False):
             idempotency_key=key, reference_type="MONTHLY_UPDATE_DRAFT", reference_id=str(draft.pk),
         )
     from community_chat.arcade import earn_pulse_round
-    earn_pulse_round(user, draft.pk, organization_id=draft.organization_id)
+    if created:
+        earn_pulse_round(user, draft.pk, organization_id=draft.organization_id)
     return reward_receipt(ledger, user=user, awarded=created)

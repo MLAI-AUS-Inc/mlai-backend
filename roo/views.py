@@ -1709,21 +1709,27 @@ class BoostPostMirrorRemovalView(APIView):
 
     permission_classes = [HasStrictRooApiKey]
 
-    @transaction.atomic
     def post(self, request, admission_id):
         from integrations.services.community_bridge.store import enqueue_boost_mirror_removal
 
-        admission = get_object_or_404(
-            BoostPostAdmission.objects.select_for_update(),
-            pk=admission_id,
-            submission_key=str(request.data.get("submission_key") or ""),
-            channel_id=settings.ROO_LINK_LOVE_SLACK_CHANNEL_ID,
-        )
-        result = enqueue_boost_mirror_removal(admission)
+        from .boost_mirror import mirror_removal_status
+
+        with transaction.atomic():
+            admission = get_object_or_404(
+                BoostPostAdmission.objects.select_for_update(),
+                pk=admission_id,
+                submission_key=str(request.data.get("submission_key") or ""),
+                channel_id=settings.ROO_LINK_LOVE_SLACK_CHANNEL_ID,
+            )
+            result = enqueue_boost_mirror_removal(admission)
         if result["status"] == "not_rejected_boost":
             return Response(result, status=status.HTTP_409_CONFLICT)
         if result["status"] not in {"enqueued", "duplicate", "no_active_mirror"}:
             return Response({"status": "retry"}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+        # Older Roo clients can still read the handoff status. New clients
+        # wait for independent evidence from the relay before closing cleanup.
+        if request.data.get("verify") is True:
+            result["mirror_status"] = mirror_removal_status(admission, result)
         return Response(result)
 
 

@@ -31,8 +31,6 @@ def reject(code, detail, status=400):
 
 
 def enabled(user, *, owner=False):
-    if not getattr(settings, 'MENTOR_INTRODUCTIONS_ENABLED', False):
-        return False
     cohort = getattr(settings, 'MENTOR_INTRO_OWNER_IDS' if owner else 'MENTOR_INTRO_VIEWER_IDS', '')
     return not cohort or str(user.pk) in {part.strip() for part in cohort.split(',')}
 

@@ -161,10 +161,10 @@ jobs:
       run: python scripts/test_without_database.py integrations.test_studio_payment_rules integrations.test_studio_treasury_sources
 
     - name: Run isolated refactor checks without database access
-      run: python scripts/test_without_database.py content_factory.tests_hosting_retirement_unit content_factory.tests_staff_quality_recheck_unit content_factory.tests_staff_safety_verification_unit content_factory.tests_hosted_safety_presentation_unit content_factory.tests_quality_staff_fixing_unit content_factory.tests_ws5_final_check_unit content_factory.tests_run_sync_authority_unit content_factory.tests_snapshot_meaning_unit content_factory.tests_run_events_unit content_factory.tests_run_job_parity_unit content_factory.tests_pulse_sync_unit content_factory.tests_pulse_read_projection_unit startup_updates.tests_evidence_pages_unit startup_updates.tests_source_throughput_unit startup_updates.tests_pulse_drafting_unit content_factory.tests_current_connection_unit content_factory.tests_journey_saved_access_unit tests.test_refactor_unit tests.test_refactor_django_unit tests.test_refactor_migration_inventory roo.test_event_ticket_price
+      run: python scripts/test_without_database.py content_factory.tests_hosting_retirement_unit content_factory.tests_staff_quality_recheck_unit content_factory.tests_staff_safety_verification_unit content_factory.tests_hosted_safety_presentation_unit content_factory.tests_quality_staff_fixing_unit content_factory.tests_ws5_final_check_unit content_factory.tests_run_sync_authority_unit content_factory.tests_snapshot_meaning_unit content_factory.tests_run_events_unit content_factory.tests_run_job_parity_unit content_factory.tests_pulse_sync_unit content_factory.tests_pulse_read_projection_unit startup_updates.tests_evidence_pages_unit startup_updates.tests_source_throughput_unit startup_updates.tests_pulse_drafting_unit startup_updates.tests_update_quality_unit content_factory.tests_current_connection_unit content_factory.tests_journey_saved_access_unit content_factory.tests_setup_doctor_unit tests.test_refactor_unit tests.test_refactor_django_unit tests.test_refactor_migration_inventory roo.test_event_ticket_price
 
     - name: Check Roo Points GST and Xero capture contracts without database access
-      run: python scripts/test_without_database.py roo.tests_purchase_tax_unit roo.tests_purchase_authentication_unit vibe_raising.tests_update_media_unit roo.tests_startup_update_benefits_unit tests.test_xero_capture_backoff_unit
+      run: python scripts/test_without_database.py roo.tests_native_boost_recaps_unit roo.tests_purchase_tax_unit roo.tests_purchase_authentication_unit vibe_raising.tests_update_media_unit roo.tests_startup_update_benefits_unit tests.test_xero_capture_backoff_unit
 
     - name: Check event discount provider and worker boundaries without database access
       run: python scripts/test_without_database.py tests.test_luma_event_discounts_unit tests.test_event_discount_worker
@@ -176,7 +176,7 @@ jobs:
       run: python scripts/test_without_database.py crm.tests.test_source_accounts_unit crm.tests.test_luma_guests_unit crm.tests.test_luma_sync_unit crm.tests.test_contact_import_unit crm.tests.test_engagement_unit crm.tests.test_engagement_import_unit crm.tests.test_engagement_scoring_unit crm.tests.test_engagement_sources_unit crm.tests.test_engagement_refresh_unit crm.tests.test_newsletter_activity_import_unit crm.tests.test_phones_unit
 
     - name: Check CRM API, segment and admin gate rules without database access
-      run: python scripts/test_without_database.py crm.tests.test_api_unit crm.tests.test_segments_unit crm.tests.test_audience_contract_unit crm.tests.test_segment_trees_unit crm.tests.test_audience_profiles_unit crm.tests.test_audience_rules_unit crm.tests.test_admin_gate_unit community_chat.tests.test_admin_team_unit community_chat.tests.test_admin_member_progress_unit community_chat.tests.test_admin_rank_history core.tests_admin_hygiene_unit
+      run: python scripts/test_without_database.py crm.tests.test_api_unit crm.tests.test_segments_unit crm.tests.test_audience_contract_unit crm.tests.test_segment_trees_unit crm.tests.test_audience_profiles_unit crm.tests.test_audience_rules_unit crm.tests.test_admin_gate_unit community_chat.tests.test_admin_team_unit community_chat.tests.test_admin_member_progress_unit community_chat.tests.test_wrapped_stats_unit community_chat.tests.test_admin_rank_history core.tests_admin_hygiene_unit
 
     - name: Check CRM blasts, sending domains and the listmonk client without database access
       run: python scripts/test_without_database.py crm.tests.test_blasts_unit crm.tests.test_sending_domains_unit crm.tests.test_listmonk_unit crm.tests.test_resend_warmup_unit crm.tests.test_community_optin_worker_unit crm.tests.test_deliverability_unit crm.tests.test_deliverability_monitors_unit crm.tests.test_transactional_unit crm.tests.test_deliverability_planner_unit crm.tests.test_preflight_content_unit crm.tests.test_preflight_seed_unit crm.tests.test_campaign_copy_unit crm.tests.test_org_streams_unit crm.tests.test_message_types_unit
@@ -192,7 +192,7 @@ jobs:
 
     - name: Check personal agent gateway without database access
       # SQL suites skip here; they require the separately reviewed disposable runner.
-      run: python scripts/test_without_database.py agent_runtime.tests.test_dot_matrix agent_runtime.tests.test_dot_presentation agent_runtime.tests.test_dot_matrix_shared agent_runtime.tests.test_dot_link agent_runtime.tests.test_bridge_signin agent_runtime.tests.test_desktop_permit agent_runtime.tests.test_personal_context agent_runtime.tests.test_native_guest agent_runtime.tests.test_mention_directory agent_runtime.tests.test_community agent_runtime.tests.test_core agent_runtime.tests.test_interface agent_runtime.tests.test_event_webhooks agent_runtime.tests.test_dot_protocol agent_runtime.tests.test_native_pilot agent_runtime.tests.test_native_safety agent_runtime.tests.test_native_queue agent_runtime.tests.test_native_watch agent_runtime.tests.test_model_budget agent_runtime.tests.test_model_proxy agent_runtime.tests.test_model_transport agent_runtime.tests.test_native_database agent_runtime.tests.test_unified_bridge_database agent_runtime.tests.test_native_renewal agent_runtime.tests.test_dot_accounts agent_runtime.tests.test_native_messaging agent_runtime.tests.test_native_admin agent_runtime.tests.test_worker_routes
+      run: python scripts/test_without_database.py agent_runtime.tests.test_dot_matrix agent_runtime.tests.test_dot_presentation agent_runtime.tests.test_dot_option_picker agent_runtime.tests.test_dot_matrix_shared agent_runtime.tests.test_dot_reply agent_runtime.tests.test_dot_link agent_runtime.tests.test_bridge_signin agent_runtime.tests.test_desktop_permit agent_runtime.tests.test_personal_context agent_runtime.tests.test_native_guest agent_runtime.tests.test_mention_directory agent_runtime.tests.test_community agent_runtime.tests.test_core agent_runtime.tests.test_interface agent_runtime.tests.test_event_webhooks agent_runtime.tests.test_dot_protocol agent_runtime.tests.test_native_pilot agent_runtime.tests.test_native_safety agent_runtime.tests.test_native_queue agent_runtime.tests.test_native_watch agent_runtime.tests.test_model_budget agent_runtime.tests.test_model_proxy agent_runtime.tests.test_model_transport agent_runtime.tests.test_native_database agent_runtime.tests.test_unified_bridge_database agent_runtime.tests.test_native_renewal agent_runtime.tests.test_dot_accounts agent_runtime.tests.test_native_messaging agent_runtime.tests.test_native_admin agent_runtime.tests.test_worker_routes
 
     - name: Check inbox account bindings without database access
       run: python scripts/test_without_database.py community_chat.tests.test_inbox_accounts community_chat.tests.test_inbox_erasure integrations.tests_inbox_activity integrations.tests_inbox_targeted_selection integrations.tests_inbox_own_hints integrations.tests_inbox_coverage integrations.tests_read_coverage integrations.tests_inbox_exports integrations.tests_inbox_observations integrations.tests_inbox_mentions integrations.tests_inbox_relay_counts community_chat.tests.test_adapter
@@ -201,7 +201,7 @@ jobs:
       run: python scripts/test_without_database.py community_chat.tests.test_unified_dm_directory_unit
 
     - name: Check Chat Roo identity and broadcast permissions without database access
-      run: python scripts/test_without_database.py community_chat.tests.test_roo_readiness_unit community_chat.tests.test_coworking_announcement_unit integrations.tests_bridge_roo_actor integrations.tests_private_roo_actor integrations.tests_bridge_link_love roo.tests_system_rewards_unit integrations.tests_bridge_native_mentions integrations.test_broadcast_mentions_unit
+      run: python scripts/test_without_database.py community_chat.tests.test_roo_readiness_unit community_chat.tests.test_coworking_announcement_unit integrations.tests_bridge_roo_actor integrations.tests_private_roo_actor integrations.tests_bridge_link_love roo.tests_system_rewards_unit roo.tests_boost_mirror_unit roo.tests_boost_verification_unit integrations.tests_bridge_native_mentions integrations.test_broadcast_mentions_unit
 
     - name: Check Slack conversation opening without database access
       run: python scripts/test_without_database.py tests.test_slack_catalog_cors tests.test_desktop_agent_runtime_cors community_chat.tests.test_slack_inventory_openable community_chat.tests.test_slack_open_requests community_chat.tests.test_slack_open_recovery integrations.tests_slack_progressive_presentation integrations.tests_slack_unread_prefetch
@@ -252,6 +252,7 @@ jobs:
           community_chat.tests.test_startup_mcp \
           community_chat.tests.test_startup_mcp_readability \
           community_chat.tests.test_pulse_own_ai \
+          community_chat.tests.test_pulse_chat_reply \
           community_chat.tests.test_startup_readability \
           community_chat.tests.test_mlai_mcp \
           community_chat.tests.test_mlai_mcp_native_agents \
@@ -261,6 +262,7 @@ jobs:
           content_factory.tests_research_dispatch_unit \
           content_factory.tests_research_authority_contract \
           community_chat.tests.test_mlai_mcp_community \
+          community_chat.tests.test_mlai_mcp_catch_up \
           community_chat.tests.test_startup_publication \
           community_chat.tests.test_startup_private_sharing_unit \
           startup_updates.tests_month_scope \
@@ -464,13 +466,13 @@ jobs:
           tests.test_bootstrap_setup_merge_fact
 
     - name: Run draft ready and copy tests
-      run: python manage.py test content_factory.tests_founder_draft_export content_factory.tests_article_preview_recovery content_factory.tests_reviewed_article_pr content_factory.tests_founder_draft_tools content_factory.tests_founder_notification_outbox --noinput --verbosity 2
+      run: python manage.py test content_factory.tests_founder_draft_export content_factory.tests_article_preview_recovery content_factory.tests_reviewed_article_pr content_factory.tests_founder_draft_tools content_factory.tests_founder_notification_outbox content_factory.tests_article_voice_reshape --noinput --verbosity 2
 
     - name: Check chat background retries and preview failure caches without database access
       run: python scripts/test_without_database.py integrations.tests_community_bridge_backoff integrations.tests_slack_voice_bridge community_chat.tests.test_preview_failure_cache
 
     - name: Run copy-ready start tests
-      run: python manage.py test content_factory.tests_copy_ready_before_verification content_factory.tests_founder_staff_view content_factory.tests_no_website_articles content_factory.tests_setup_owner_click_hooks --noinput --verbosity 2
+      run: python manage.py test content_factory.tests_copy_ready_before_verification content_factory.tests_founder_staff_view content_factory.tests_no_website_articles content_factory.tests_setup_owner_click_hooks content_factory.tests_setup_owner_consent content_factory.tests_setup_publish_end_to_end --noinput --verbosity 2
 
     - name: Check current API contracts without database access
       run: |
@@ -493,7 +495,7 @@ jobs:
       run: python scripts/test_without_database.py content_factory.tests_setup_merge_observation_unit
 
     - name: Run one-screen join and desktop sign-in tests
-      run: python manage.py test community_chat.tests.test_device_auth_v2 community_chat.tests.test_invite_tokens community_chat.tests.test_one_step_join community_chat.tests.test_pending_member_access community_chat.tests.test_review_cleared_email community_chat.tests.test_channel_sections --noinput --verbosity 2
+      run: python manage.py test community_chat.tests.test_device_auth_v2 community_chat.tests.test_invite_tokens community_chat.tests.test_one_step_join community_chat.tests.test_pending_member_access community_chat.tests.test_review_cleared_email community_chat.tests.test_channel_sections community_chat.tests.test_slack_channel_mirror --noinput --verbosity 2
 
     - name: Check article draft review contracts without database access
       run: python scripts/test_article_review.py
@@ -566,6 +568,7 @@ jobs:
           roo.tests_api.TaskViewSetTests \
           roo.tests_api.CoworkingViewSetTests \
           community_chat.tests.test_intro_welcome \
+          community_chat.tests.test_tracker_people \
           tests.test_coworking_snapshot \
           roo.tests.CoworkingBookingAdminSafetyTests \
           roo.tests_kimi_usage \
@@ -629,6 +632,8 @@ jobs:
           content_factory.tests_deploy_link \
           content_factory.tests_repository_selection_unit \
           content_factory.tests_setup_merge_proof \
+          content_factory.tests_setup_doctor \
+          content_factory.tests_setup_doctor_repairs \
           content_factory.tests_callback_contract_from_run \
           content_factory.tests_connection_code_split \
           content_factory.tests_no_generic_stop \
@@ -696,6 +701,7 @@ jobs:
           community_chat.tests_desktop_installs \
           core.tests_auth_throttles_rolling \
           community_chat.tests.test_link_previews \
+          community_chat.tests.test_slack_file_stream_proof \
           community_chat.tests.test_x_post_previews \
           community_chat.tests.test_message_references \
           community_chat.tests.test_preview_image_negotiation \
@@ -891,6 +897,7 @@ jobs:
           vibe_raising.tests_company_registration \
           vibe_raising.tests_transaction_retry \
           community_chat.tests.test_startup_updates \
+          community_chat.tests.test_startup_update_people \
           community_chat.tests.test_startup_updates_database \
           community_chat.tests.test_startup_private_sharing_database \
           community_chat.tests.test_startup_portfolio_database \
@@ -1031,7 +1038,7 @@ jobs:
       run: python manage.py test crm.tests.test_contact_store_database --verbosity 2
 
     - name: Verify CRM API, segments and the admin gate on PostgreSQL
-      run: python manage.py test crm.tests.test_api_database crm.tests.test_segments_database crm.tests.test_segment_builder_database crm.tests.test_audience_catalog_database crm.tests.test_audience_profile_database crm.tests.test_admin_gate_database community_chat.tests.test_admin_team_database --verbosity 2
+      run: python manage.py test crm.tests.test_api_database crm.tests.test_segments_database crm.tests.test_segment_builder_database crm.tests.test_audience_catalog_database crm.tests.test_audience_profile_database crm.tests.test_admin_gate_database community_chat.tests.test_admin_team_database community_chat.tests.test_wrapped_stats_database --verbosity 2
 
     - name: Verify CRM blasts, senders and listmonk feedback on PostgreSQL
       run: python manage.py test crm.tests.test_blasts_database crm.tests.test_sending_database crm.tests.test_resend_warmup_database crm.tests.test_deliverability_database crm.tests.test_legacy_mailbox_path_database crm.tests.test_deliverability_monitors_database crm.tests.test_send_simulation_database crm.tests.test_transactional_database crm.tests.test_lifecycle_database crm.tests.test_reconfirmation_database crm.tests.test_import_hygiene_database crm.tests.test_campaign_waves_database crm.tests.test_campaign_wave_migration_database crm.tests.test_preflight_database crm.tests.test_preflight_migration_database crm.tests.test_campaign_ui_database crm.tests.test_message_types_database --verbosity 2
@@ -1199,6 +1206,9 @@ jobs:
 
     - name: Run meeting-room PostgreSQL tests
       run: python manage.py test roo.tests_meeting_rooms --verbosity 2
+
+    - name: Test member-owned assistant enrollment and private chat
+      run: python manage.py test agent_runtime.tests.test_personal_bridge_database agent_runtime.tests.test_grok_routine_transport --verbosity 2
 
     - name: Run Cybertest PostgreSQL payment concurrency tests
       run: python manage.py test roo.tests_cybertest_concurrency --verbosity 2
@@ -1645,8 +1655,6 @@ jobs:
         WEBSITE_CONNECTION_WRITE_MODE: ${{ vars.WEBSITE_CONNECTION_WRITE_MODE || 'disabled' }}
         WEBSITE_CONNECTION_CANARY_DOMAINS: ${{ vars.WEBSITE_CONNECTION_CANARY_DOMAINS || '' }}
         APPROVED_MIGRATION_PLAN_SHA256: ${{ vars.APPROVED_MIGRATION_PLAN_SHA256 || '' }}
-        MLAI_ARCADE_SPONSOR_VERIFICATION_ENABLED: ${{ vars.MLAI_ARCADE_SPONSOR_VERIFICATION_ENABLED || 'false' }}
-        MLAI_ARCADE_WELCOME_TRACKING_ENABLED: ${{ vars.MLAI_ARCADE_WELCOME_TRACKING_ENABLED || 'false' }}
         MLAI_ARCADE_WELCOME_SHADOW: ${{ vars.MLAI_ARCADE_WELCOME_SHADOW || 'false' }}
         MLAI_ARCADE_WELCOME_PERCENT: ${{ vars.MLAI_ARCADE_WELCOME_PERCENT || '0' }}
         CONNECTOR_CREDENTIAL_KEYS: ${{ secrets.CONNECTOR_CREDENTIAL_KEYS }}
@@ -1655,15 +1663,11 @@ jobs:
         XERO_OAUTH_SCOPES: ${{ vars.XERO_OAUTH_SCOPES || '' }}
         ROO_SIM_PATIENT_KEY: ${{ secrets.ROO_SIM_PATIENT_KEY }}
         ROO_API_KEY: ${{ secrets.ROO_API_KEY }}
-        MENTOR_INTRODUCTIONS_ENABLED: ${{ vars.MENTOR_INTRODUCTIONS_ENABLED || 'false' }}
         MENTOR_INTRO_OWNER_IDS: ${{ vars.MENTOR_INTRO_OWNER_IDS || '' }}
         MENTOR_INTRO_VIEWER_IDS: ${{ vars.MENTOR_INTRO_VIEWER_IDS || '' }}
-        MENTOR_INTRO_WORKER_DRAIN: ${{ vars.MENTOR_INTRO_WORKER_DRAIN || 'false' }}
         POINTS_SUPER_ADMIN_SLACK_ID: ${{ vars.POINTS_SUPER_ADMIN_SLACK_ID }}
         POINTS_SUPER_ADMIN_SLACK_TEAM_ID: ${{ vars.POINTS_SUPER_ADMIN_SLACK_TEAM_ID }}
-        ROO_POINTS_LEVEL_UP_ENABLED: ${{ vars.ROO_POINTS_LEVEL_UP_ENABLED || 'false' }}
         ROO_POINTS_NATIVE_ACTIVE_FROM: ${{ vars.ROO_POINTS_NATIVE_ACTIVE_FROM || '' }}
-        ROO_MANUAL_TIME_ENABLED: ${{ vars.ROO_MANUAL_TIME_ENABLED || 'false' }}
         INTERNAL_API_KEY: ${{ secrets.INTERNAL_API_KEY }}
         LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
         LINEAR_MEETING_REQUIRED_TEAM_KEYS: ${{ vars.LINEAR_MEETING_REQUIRED_TEAM_KEYS || 'TECH,STU,MLA' }}
@@ -1675,8 +1679,11 @@ jobs:
         COMMUNITY_CHAT_EMAIL_CODE_DELIVERY_SECRET: ${{ secrets.COMMUNITY_CHAT_EMAIL_CODE_DELIVERY_SECRET }}
         COMMUNITY_CHAT_ADAPTER_TOKEN: ${{ secrets.COMMUNITY_CHAT_ADAPTER_TOKEN }}
         COMMUNITY_CHAT_ROLE_SERVICE_TOKEN: ${{ secrets.COMMUNITY_CHAT_ROLE_SERVICE_TOKEN || '' }}
+        COMMUNITY_CHAT_BOOST_RECAPS_ENABLED: ${{ vars.COMMUNITY_CHAT_BOOST_RECAPS_ENABLED || 'false' }}
+        COMMUNITY_CHAT_BOOST_VERIFICATION_ENABLED: ${{ vars.COMMUNITY_CHAT_BOOST_VERIFICATION_ENABLED || 'false' }}
+        COMMUNITY_CHAT_BOOST_VERIFY_FROM: ${{ vars.COMMUNITY_CHAT_BOOST_VERIFY_FROM || '0' }}
+        BOOST_MODERATION_ALERT_SLACK_CHANNEL_ID: ${{ vars.BOOST_MODERATION_ALERT_SLACK_CHANNEL_ID || '' }}
         COMMUNITY_CHAT_BOOST_SERVICE_TOKEN: ${{ secrets.COMMUNITY_CHAT_BOOST_SERVICE_TOKEN || '' }}
-        COMMUNITY_CHAT_NATIVE_BOOST_ADMISSIONS_ENABLED: ${{ vars.COMMUNITY_CHAT_NATIVE_BOOST_ADMISSIONS_ENABLED || 'false' }}
         COMMUNITY_CHAT_VOLUNTEER_GATES_ENABLED: ${{ vars.COMMUNITY_CHAT_VOLUNTEER_GATES_ENABLED || 'false' }}
         COMMUNITY_CHAT_VOLUNTEER_RELAY_PROGRESS_ENABLED: ${{ vars.COMMUNITY_CHAT_VOLUNTEER_RELAY_PROGRESS_ENABLED || 'false' }}
         COMMUNITY_CHAT_ADAPTER_URL: ${{ vars.COMMUNITY_CHAT_ADAPTER_URL }}
@@ -1685,7 +1692,6 @@ jobs:
         COMMUNITY_CHAT_CRM_ENABLED: ${{ vars.COMMUNITY_CHAT_CRM_ENABLED || '' }}
         CRM_LUMA_SYNC_ENABLED: ${{ vars.CRM_LUMA_SYNC_ENABLED || '' }}
         CRM_ENGAGEMENT_REFRESH_ENABLED: ${{ vars.CRM_ENGAGEMENT_REFRESH_ENABLED || '' }}
-        CRM_SUBSTACK_ACTIVITY_ENABLED: ${{ vars.CRM_SUBSTACK_ACTIVITY_ENABLED || '' }}
         CRM_ENGAGEMENT_REFRESH_HOUR: ${{ vars.CRM_ENGAGEMENT_REFRESH_HOUR || '' }}
         CRM_SENDING_ENABLED: ${{ vars.CRM_SENDING_ENABLED || '' }}
         CRM_WARMUP_ENABLED: ${{ vars.CRM_WARMUP_ENABLED || '' }}
@@ -1921,9 +1927,6 @@ jobs:
         CONTENT_FACTORY_NIGHTLY_REFRESH_RECONCILIATION_SINCE: ${{ vars.CONTENT_FACTORY_NIGHTLY_REFRESH_RECONCILIATION_SINCE || '' }}
         ARTICLES_WORKSHOP_WINDOWS: ${{ vars.ARTICLES_WORKSHOP_WINDOWS || '' }}
         CONTENT_FACTORY_READ_ONLY: ${{ vars.CONTENT_FACTORY_READ_ONLY || '' }}
-        CONTENT_FACTORY_PORTABLE_PREVIEW_REARM: ${{ vars.CONTENT_FACTORY_PORTABLE_PREVIEW_REARM || '' }}
-        ARTICLES_SNAPSHOT_MERGE_BY_MEANING_ENABLED: ${{ vars.ARTICLES_SNAPSHOT_MERGE_BY_MEANING_ENABLED || '' }}
-        ARTICLES_RUN_EVENTS_ENABLED: ${{ vars.ARTICLES_RUN_EVENTS_ENABLED || '' }}
         ARTICLES_RUN_JOB_DUAL_WRITE_ENABLED: ${{ vars.ARTICLES_RUN_JOB_DUAL_WRITE_ENABLED || '' }}
         ARTICLES_RUN_JOB_SHADOW_READ_ENABLED: ${{ vars.ARTICLES_RUN_JOB_SHADOW_READ_ENABLED || '' }}
         ARTICLES_RUN_JOB_READ_ENABLED: ${{ vars.ARTICLES_RUN_JOB_READ_ENABLED || '' }}
@@ -1949,10 +1952,9 @@ jobs:
         MY_STARTUP_STAFF_CONSOLE_ENABLED: ${{ vars.MY_STARTUP_STAFF_CONSOLE_ENABLED || '' }}
         STARTUP_PORTFOLIO_TEST_COMPANY_IDS: ${{ vars.STARTUP_PORTFOLIO_TEST_COMPANY_IDS || '' }}
         STARTUP_PORTFOLIO_REVIEW_ORGANIZATION_IDS: ${{ vars.STARTUP_PORTFOLIO_REVIEW_ORGANIZATION_IDS || '' }}
-        STARTUP_PORTFOLIO_SNAPSHOTS_ENABLED: ${{ vars.STARTUP_PORTFOLIO_SNAPSHOTS_ENABLED || '' }}
-        STARTUP_PORTFOLIO_REMINDERS_ENABLED: ${{ vars.STARTUP_PORTFOLIO_REMINDERS_ENABLED || '' }}
         # Every other founder Articles switch; empty keeps the host value.
         ARTICLES_FOUNDER_STUCK_ALERTS_ENABLED: ${{ vars.ARTICLES_FOUNDER_STUCK_ALERTS_ENABLED || '' }}
+        ARTICLES_SETUP_DOCTOR_REPAIRS_ENABLED: ${{ vars.ARTICLES_SETUP_DOCTOR_REPAIRS_ENABLED || '' }}
         ARTICLES_FOUNDER_ALERT_THREADS_ENABLED: ${{ vars.ARTICLES_FOUNDER_ALERT_THREADS_ENABLED || '' }}
         ARTICLES_FOUNDER_ALERT_SUMMARY_ENABLED: ${{ vars.ARTICLES_FOUNDER_ALERT_SUMMARY_ENABLED || '' }}
         ARTICLES_REPO_HEALTH_ENABLED: ${{ vars.ARTICLES_REPO_HEALTH_ENABLED || '' }}
@@ -1960,13 +1962,12 @@ jobs:
         ARTICLES_REPO_HEALTH_FIX_PR_ENABLED: ${{ vars.ARTICLES_REPO_HEALTH_FIX_PR_ENABLED || '' }}
         ARTICLES_SINGLE_SOURCE_RESOLVER_ENABLED: ${{ vars.ARTICLES_SINGLE_SOURCE_RESOLVER_ENABLED || '' }}
         ARTICLES_STAFF_HOLD_ALERTS_ENABLED: ${{ vars.ARTICLES_STAFF_HOLD_ALERTS_ENABLED || '' }}
-        ARTICLES_AUTHOR_BIO_CHECK_ENABLED: ${{ vars.ARTICLES_AUTHOR_BIO_CHECK_ENABLED || '' }}
-        ARTICLES_HONEST_RETRY_STATUS_ENABLED: ${{ vars.ARTICLES_HONEST_RETRY_STATUS_ENABLED || '' }}
         ARTICLES_READINESS_SHADOW_ENABLED: ${{ vars.ARTICLES_READINESS_SHADOW_ENABLED || '' }}
         ARTICLES_READINESS_READS_ENABLED: ${{ vars.ARTICLES_READINESS_READS_ENABLED || '' }}
         ARTICLES_READINESS_RECHECK_RULES_ENABLED: ${{ vars.ARTICLES_READINESS_RECHECK_RULES_ENABLED || '' }}
         ARTICLES_READINESS_PIN_ENABLED: ${{ vars.ARTICLES_READINESS_PIN_ENABLED || '' }}
         ARTICLES_READINESS_NIGHTLY_COMPARE_ENABLED: ${{ vars.ARTICLES_READINESS_NIGHTLY_COMPARE_ENABLED || '' }}
+        ARTICLES_VOICE_RESHAPE_ENABLED: ${{ vars.ARTICLES_VOICE_RESHAPE_ENABLED || '' }}
         ARTICLES_READINESS_DOMAINS: ${{ vars.ARTICLES_READINESS_DOMAINS || '' }}
         ARTICLES_REPOSITORY_IDENTITY_REFRESH_ENABLED: ${{ vars.ARTICLES_REPOSITORY_IDENTITY_REFRESH_ENABLED || '' }}
         MY_STARTUP_GITHUB_CALLBACK_RETURN_FOR_ALL_ENABLED: ${{ vars.MY_STARTUP_GITHUB_CALLBACK_RETURN_FOR_ALL_ENABLED || '' }}
@@ -1995,7 +1996,6 @@ jobs:
         ARTICLES_SOURCE_CHECK_OWNS_PUSH_ENABLED: ${{ vars.ARTICLES_SOURCE_CHECK_OWNS_PUSH_ENABLED || '' }}
         ARTICLES_PREPARE_STICKY_STOP_ENABLED: ${{ vars.ARTICLES_PREPARE_STICKY_STOP_ENABLED || '' }}
         ARTICLES_SOURCE_SYNC_ENABLED: ${{ vars.ARTICLES_SOURCE_SYNC_ENABLED || '' }}
-        ARTICLES_SETUP_LADDER_ENABLED: ${{ vars.ARTICLES_SETUP_LADDER_ENABLED || '' }}
         ARTICLES_MODEL_LED_READY_ENABLED: ${{ vars.ARTICLES_MODEL_LED_READY_ENABLED || '' }}
         ARTICLES_TTHUYNH_SETUP_PUBLISH_ENABLED: ${{ vars.ARTICLES_TTHUYNH_SETUP_PUBLISH_ENABLED || '' }}
         ARTICLES_TTHUYNH_FIXTURE_NESTED_REVIEW_ENABLED: ${{ vars.ARTICLES_TTHUYNH_FIXTURE_NESTED_REVIEW_ENABLED || '' }}
@@ -2017,9 +2017,7 @@ jobs:
         MY_STARTUP_IDEMPOTENT_PROFILE_SAVE_ENABLED: ${{ vars.MY_STARTUP_IDEMPOTENT_PROFILE_SAVE_ENABLED || '' }}
         MY_STARTUP_TRANSITION_NOTIFICATIONS_ENABLED: ${{ vars.MY_STARTUP_TRANSITION_NOTIFICATIONS_ENABLED || '' }}
         MY_STARTUP_TURN_REMINDERS_ENABLED: ${{ vars.MY_STARTUP_TURN_REMINDERS_ENABLED || '' }}
-        MY_STARTUP_WEBSITE_LEAD_REMINDERS_ENABLED: ${{ vars.MY_STARTUP_WEBSITE_LEAD_REMINDERS_ENABLED || '' }}
         MY_STARTUP_TEAM_ENABLED: ${{ vars.MY_STARTUP_TEAM_ENABLED || '' }}
-        MY_STARTUP_SHARED_ACCESS_ENABLED: ${{ vars.MY_STARTUP_SHARED_ACCESS_ENABLED || '' }}
         MY_STARTUP_EMAIL_INVITES_ENABLED: ${{ vars.MY_STARTUP_EMAIL_INVITES_ENABLED || '' }}
         MY_STARTUP_TEAM_DOMAIN_AUTO_JOIN_ENABLED: ${{ vars.MY_STARTUP_TEAM_DOMAIN_AUTO_JOIN_ENABLED || '' }}
         MY_STARTUP_ARTICLE_IMPROVEMENTS_ENABLED: ${{ vars.MY_STARTUP_ARTICLE_IMPROVEMENTS_ENABLED || '' }}
@@ -2032,7 +2030,6 @@ jobs:
         ARTICLES_RUN_CONTROL_MODEL_USD: ${{ vars.ARTICLES_RUN_CONTROL_MODEL_USD || '' }}
         ARTICLES_RUN_CONTROL_MODEL_TOKENS: ${{ vars.ARTICLES_RUN_CONTROL_MODEL_TOKENS || '' }}
         ARTICLES_SAVED_PREVIEW_RECOVERY_DOMAINS: ${{ vars.ARTICLES_SAVED_PREVIEW_RECOVERY_DOMAINS || '' }}
-        ARTICLES_SAVED_PREVIEW_RECOVERY_ENABLED: ${{ vars.ARTICLES_SAVED_PREVIEW_RECOVERY_ENABLED || '' }}
         ARTICLES_ARTICLE_RECOVERY_ENABLED: ${{ vars.ARTICLES_ARTICLE_RECOVERY_ENABLED || '' }}
         ARTICLES_HOSTED_VERIFICATION_ENABLED: ${{ vars.ARTICLES_HOSTED_VERIFICATION_ENABLED || '' }}
         ARTICLES_HOSTED_VERIFIER_MEMORY_LARGE_ENABLED: ${{ vars.ARTICLES_HOSTED_VERIFIER_MEMORY_LARGE_ENABLED || '' }}
@@ -2069,8 +2066,8 @@ jobs:
         MY_STARTUP_FOUNDER_JOURNEY_V2_DISABLED_ORGANIZATIONS: ${{ vars.MY_STARTUP_FOUNDER_JOURNEY_V2_DISABLED_ORGANIZATIONS || '' }}
         COMMUNITY_CHAT_INVITE_RESOLVE_RATE: ${{ vars.COMMUNITY_CHAT_INVITE_RESOLVE_RATE || '' }}
         MLAI_MCP_ENABLED: ${{ vars.MLAI_MCP_ENABLED || 'false' }}
-        VALLEY_MCP_UNIFIED_ALIAS_ENABLED: ${{ vars.VALLEY_MCP_UNIFIED_ALIAS_ENABLED || 'false' }}
         MLAI_MCP_COMMUNITY_ENABLED: ${{ vars.MLAI_MCP_COMMUNITY_ENABLED || 'false' }}
+        MLAI_MCP_CATCH_UP_ENABLED: ${{ vars.MLAI_MCP_CATCH_UP_ENABLED || 'false' }}
         MLAI_MCP_COMMUNITY_RELAY_URL: ${{ vars.MLAI_MCP_COMMUNITY_RELAY_URL || '' }}
         MLAI_MCP_COMMUNITY_SECRET: ${{ secrets.MLAI_MCP_COMMUNITY_SECRET || '' }}
         MLAI_MCP_CLIENT_INSTALL_URLS: ${{ vars.MLAI_MCP_CLIENT_INSTALL_URLS || '' }}
@@ -2091,13 +2088,9 @@ jobs:
         AGENT_RUNTIME_NATIVE_BACKLOG_REPLAY: ${{ vars.AGENT_RUNTIME_NATIVE_BACKLOG_REPLAY || 'false' }}
         AGENT_RUNTIME_MCP_EVENTS_LEASE_POLICY: ${{ vars.AGENT_RUNTIME_MCP_EVENTS_LEASE_POLICY || '24h' }}
         AGENT_RUNTIME_NATIVE_DURABLE_WATCH: ${{ vars.AGENT_RUNTIME_NATIVE_DURABLE_WATCH || 'false' }}
-        AGENT_RUNTIME_NATIVE_GUEST_REPLY_ENABLED: ${{ vars.AGENT_RUNTIME_NATIVE_GUEST_REPLY_ENABLED || 'false' }}
         AGENT_RUNTIME_NATIVE_DENIAL_GRACE_SECONDS: ${{ vars.AGENT_RUNTIME_NATIVE_DENIAL_GRACE_SECONDS || '600' }}
         AGENT_RUNTIME_NATIVE_UNIFIED_GRACE_SECONDS: ${{ vars.AGENT_RUNTIME_NATIVE_UNIFIED_GRACE_SECONDS || '86400' }}
-        AGENT_RUNTIME_NATIVE_RENEWAL_ENABLED: ${{ vars.AGENT_RUNTIME_NATIVE_RENEWAL_ENABLED || 'false' }}
-        AGENT_RUNTIME_DOT_ACCOUNTS_ENABLED: ${{ vars.AGENT_RUNTIME_DOT_ACCOUNTS_ENABLED || 'false' }}
         AGENT_RUNTIME_DOT_MEMBERS_ENABLED: ${{ vars.AGENT_RUNTIME_DOT_MEMBERS_ENABLED || 'false' }}
-        AGENT_RUNTIME_DOT_MESSAGING_ENABLED: ${{ vars.AGENT_RUNTIME_DOT_MESSAGING_ENABLED || 'false' }}
         AGENT_RUNTIME_MENTION_DIRECTORY_AGENTS: ${{ vars.AGENT_RUNTIME_MENTION_DIRECTORY_AGENTS || 'false' }}
         MLAI_MCP_AGENT_GRANT_EXTENSION_ENABLED: ${{ vars.MLAI_MCP_AGENT_GRANT_EXTENSION_ENABLED || 'false' }}
         MLAI_MCP_REFRESH_REPLAY_GRACE_SECONDS: ${{ vars.MLAI_MCP_REFRESH_REPLAY_GRACE_SECONDS || '60' }}
@@ -2112,12 +2105,10 @@ jobs:
         MESSAGE_SYNC_RECENT_HISTORY_ENABLED: ${{ vars.MESSAGE_SYNC_RECENT_HISTORY_ENABLED || 'false' }}
         SLACK_MEMBER_CHANNEL_ALLOWED_IDS: ${{ vars.SLACK_MEMBER_CHANNEL_ALLOWED_IDS || '' }}
         SLACK_VOICE_UPLOAD_CHANNELS: ${{ vars.SLACK_VOICE_UPLOAD_CHANNELS || '' }}
-        SLACK_AGENT_BOTS_ENABLED: ${{ vars.SLACK_AGENT_BOTS_ENABLED || 'false' }}
         SLACK_AGENT_BOTS: ${{ vars.SLACK_AGENT_BOTS || '' }}
         MESSAGE_SYNC_QUIET_HEAD_BACKOFF_ENABLED: ${{ vars.MESSAGE_SYNC_QUIET_HEAD_BACKOFF_ENABLED || 'false' }}
         COMMUNITY_CHAT_MEMBER_ACCOUNTS_ENABLED: ${{ vars.COMMUNITY_CHAT_MEMBER_ACCOUNTS_ENABLED || 'false' }}
         COMMUNITY_CHAT_INBOX_ERASURE_ENABLED: ${{ vars.COMMUNITY_CHAT_INBOX_ERASURE_ENABLED || 'false' }}
-        COMMUNITY_CHAT_ROO_PRIVATE_COMMANDS_ENABLED: ${{ vars.COMMUNITY_CHAT_ROO_PRIVATE_COMMANDS_ENABLED || 'false' }}
         ROO_PRIVATE_COMMAND_API_KEY: ${{ secrets.ROO_PRIVATE_COMMAND_API_KEY }}
         MLAI_CHAT_ACCOUNT_KEY_SECRET: ${{ secrets.MLAI_CHAT_ACCOUNT_KEY_SECRET }}
         MESSAGE_SYNC_TARGETED_READ_POLLING: ${{ vars.MESSAGE_SYNC_TARGETED_READ_POLLING || 'false' }}

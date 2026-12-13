@@ -407,7 +407,19 @@ class CommunityBridgeDiscordClient(discord.Client):
                 )
 
     async def _process_delivery(self, delivery: dict) -> None:
+        from roo.boost_verification import mirror_create_decision
+
         from .member_delivery import required, execute
+
+        boost = await asyncio.to_thread(mirror_create_decision, delivery)
+        if boost == "cancel":
+            await asyncio.to_thread(
+                mark_delivery_retry, delivery_id=delivery["id"],
+                error_text="boost_rejected_before_mirror", permanent=True,
+            )
+            return
+        if boost == "wait":
+            raise BudgetDeferred(15, reason="boost_verification_pending")
         if delivery.get("target_platform") in {CommunityBridgePlatform.SLACK, CommunityBridgePlatform.BUZZ} and await asyncio.to_thread(required, delivery):
             await asyncio.to_thread(execute, delivery)
             return

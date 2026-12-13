@@ -78,7 +78,7 @@ class ReadingTheLadderReceiptTests(SimpleTestCase):
         self.assertIsNone(content_files.setup_delivered_not_live({"setup_ladder": "delivered_not_live"}))
 
 
-@override_settings(ARTICLES_SETUP_LADDER_ENABLED=True, ARTICLES_FOUNDER_JOURNEY_ALERTS_ENABLED=True)
+@override_settings(ARTICLES_FOUNDER_JOURNEY_ALERTS_ENABLED=True)
 class DeliveredNotLivePreparationTests(SimpleTestCase):
     def setUp(self):
         self.mocks = _NoSideEffects(self)
@@ -134,14 +134,6 @@ class DeliveredNotLivePreparationTests(SimpleTestCase):
         self.assertEqual(op.receipt["status"], "delivered_not_live")
         self.assertNotIn("hold_owner", op.receipt)
         self.assertNotEqual(op.state, "completed")
-
-    @override_settings(ARTICLES_SETUP_LADDER_ENABLED=False)
-    def test_flag_off_a_content_files_setup_is_staff_fixing_never_ready(self):
-        op = _operation()
-        content_files.settle_prepare(op, _child({"setup_ladder": LADDER}), LADDER, now=NOW)
-        self.assertEqual(op.receipt["status"], "staff_fixing")
-        self.assertEqual(op.state, "needs_attention")
-        self.assertNotIn("content_files", op.receipt)
 
     def test_old_readiness_cannot_settle_a_files_only_handoff_or_static_setup(self):
         for tier, expected in (("content_files", "handoff_prepared"), ("static_dropin", "staff_fixing")):

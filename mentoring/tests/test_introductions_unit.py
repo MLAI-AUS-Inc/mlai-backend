@@ -57,13 +57,7 @@ class IntroductionContractTests(unittest.TestCase):
             with self.assertRaises(MentoringError):
                 intro.validate_cues(bad, 1000)
 
-    @override_settings(MENTOR_BOOKING_ENABLED=True, MENTOR_INTRODUCTIONS_ENABLED=False)
-    def test_intro_switch_hides_endpoint(self):
-        req = APIRequestFactory().get('/mentor/profile/introduction/')
-        force_authenticate(req, user=SimpleNamespace(pk=42, is_authenticated=True))
-        self.assertEqual(IntroStatus.as_view(throttle_classes=[])(req).status_code, 404)
-
-    @override_settings(MENTOR_BOOKING_ENABLED=True, MENTOR_INTRODUCTIONS_ENABLED=True, MENTOR_INTRO_OWNER_IDS='8')
+    @override_settings(MENTOR_BOOKING_ENABLED=True, MENTOR_INTRO_OWNER_IDS='8')
     def test_pilot_excludes_other_owners(self):
         req = APIRequestFactory().post('/x/', {}, format='json')
         force_authenticate(req, user=SimpleNamespace(pk=9, is_authenticated=True))
@@ -71,7 +65,7 @@ class IntroductionContractTests(unittest.TestCase):
             self.assertEqual(IntroUpload.as_view(throttle_classes=[])(req).status_code, 404)
             begin.assert_not_called()
 
-    @override_settings(MENTOR_BOOKING_ENABLED=True, MENTOR_INTRODUCTIONS_ENABLED=True)
+    @override_settings(MENTOR_BOOKING_ENABLED=True)
     def test_audience_requires_authentication(self):
         response = IntroStatus.as_view(throttle_classes=[])(APIRequestFactory().get('/x/'))
         self.assertIn(response.status_code, (401, 403))

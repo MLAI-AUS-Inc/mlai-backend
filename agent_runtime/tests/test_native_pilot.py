@@ -313,7 +313,7 @@ class NativeDisabledBoundaryTests(SimpleTestCase):
     @override_settings(AGENT_RUNTIME_ENABLED=True)
     def test_owner_listing_retains_revoked_identity_without_directory_or_positive_authority(self):
         owner = SimpleNamespace(pk=7, is_authenticated=True, is_active=True)
-        revoked = SimpleNamespace(pk=uuid4(), app_id="openai-dot", name="Revoked Dot", state="revoked",
+        revoked = SimpleNamespace(pk=uuid4(), owner_id=owner.pk, app_id="openai-dot", name="Revoked Dot", state="revoked",
             community_id=COMMUNITY, public_key="a" * 64, native_cursor={})
         revoked.enrollments = MagicMock()
         revoked.enrollments.order_by.return_value.first.return_value = None
@@ -331,7 +331,7 @@ class NativeDisabledBoundaryTests(SimpleTestCase):
             rows.filter.return_value.select_related.return_value.order_by.return_value = [revoked]
             replies.filter.return_value.order_by.return_value.first.return_value = None
             response = NativeInstallationsView.as_view()(request)
-        rows.filter.assert_called_once_with(owner=owner, community_id=COMMUNITY, app_id__in=("openai-dot", "mlai-community"))
+        rows.filter.assert_called_once_with(owner=owner, community_id=COMMUNITY, app_id__in=("openai-dot", "grok-bot", "meta-muse", "mlai-community"))
         rows.filter.return_value.exclude.assert_not_called()
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["installations"][0]["public_key"], revoked.public_key)
@@ -415,13 +415,13 @@ class NativeCatalogSafetyTests(SimpleTestCase):
                 patch.object(native_installations, "dot_available", return_value=True), \
                 patch.object(native_sources, "eligible_channels") as inventory:
             inventory.side_effect = native_sources.SourceUnavailable()
-            result = native_installations.catalog(object(), relay_url="https://chat.example")
+            result = native_installations.catalog(SimpleNamespace(pk=7), relay_url="https://chat.example")
             self.assertEqual(result["channels"], [])
             self.assertFalse(result["channel_inventory_available"])
             self.assertEqual(result["apps"][0]["id"], "openai-dot")
             inventory.side_effect = PermissionDenied()
             with self.assertRaises(PermissionDenied):
-                native_installations.catalog(object(), relay_url="https://chat.example")
+                native_installations.catalog(SimpleNamespace(pk=7), relay_url="https://chat.example")
 
     def test_operator_url_and_client_errors_do_not_enable_catalog(self):
         with override_settings(AGENT_RUNTIME_DOT_SETUP_URL="https://[invalid"):
@@ -452,9 +452,13 @@ class NativeCatalogSafetyTests(SimpleTestCase):
                 data = {"community_id": COMMUNITY, "app_id": app_id, "name": "Agent",
                         "idempotency_key": "synthetic-link", "owner_public_key": "a" * 64,
                         "consent_version": native_installations.PERSONAL_MENTIONS_CONSENT_VERSION}
-                with self.assertRaises(ValidationError) as error:
-                    serializers.validated(serializers.EnrollmentSerializer, data)
-                self.assertEqual(set(error.exception.detail), {"app_id"})
+                serializers.validated(serializers.EnrollmentSerializer, data)
+                # Eligibility is per owner; the unauthorised provider is refused before reservation.
+                from agent_runtime.native_views import NativeEnrollmentView
+                post = APIRequestFactory().post("/enrollments/", data, format="json")
+                force_authenticate(post, user=SimpleNamespace(pk=7, is_authenticated=True, is_active=True))
+                with patch.object(native_installations, "enroll", native_installations.enroll.__wrapped__):
+                    self.assertEqual(NativeEnrollmentView.as_view()(post).status_code, 403)
 
     def test_profile_name_byte_limit_rejects_before_reserving_a_slot(self):
         data = {"community_id": COMMUNITY, "app_id": "openai-dot", "name": "🦘" * 30,
@@ -476,13 +480,13 @@ class PersonalEnrollmentContractTests(SimpleTestCase):
                 available.return_value = dot_available
                 with self.subTest(dot_available=dot_available, personal_mentions=personal_mentions), self.settings(
                         AGENT_RUNTIME_PERSONAL_CONTEXT_ENABLED=personal_mentions):
-                    catalog = native_installations.catalog(object(), relay_url="https://chat.example")
+                    catalog = native_installations.catalog(SimpleNamespace(pk=7), relay_url="https://chat.example")
                     self.assertEqual(catalog["apps"][0]["registration_consent_version"], expected)
 
     @override_settings(AGENT_RUNTIME_PERSONAL_CONTEXT_ENABLED=False)
     def test_disabled_personal_mentions_reject_automatic_registration_before_reserving(self):
         with patch.object(native_installations, "dot_available", return_value=True), self.assertRaises(PermissionDenied):
-            native_installations.enroll.__wrapped__(object(), {"app_id": "openai-dot", "consent_version": "dot-personal-mentions-v2"})
+            native_installations.enroll.__wrapped__(SimpleNamespace(pk=7), {"app_id": "openai-dot", "consent_version": "dot-personal-mentions-v2"})
 
     def test_only_v2_personal_consent_can_omit_the_resource(self):
         base = {"community_id": COMMUNITY, "app_id": "openai-dot", "name": "My Dot",

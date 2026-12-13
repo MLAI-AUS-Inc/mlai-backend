@@ -1182,6 +1182,32 @@ class MonthlyUpdateRevision(models.Model):
         return super().save(*args, **kwargs)
 
 
+class MonthlyUpdateQuality(models.Model):
+    """The quality score of one update revision, kept so it is judged once.
+
+    Written when a founder asks for a grade and by the Pulse sweep for shared
+    updates. ``marks`` holds the model's five 0-4 marks when it judged the
+    revision; ``score`` is the blended score at the time. Readers never see it.
+    """
+
+    revision = models.OneToOneField(MonthlyUpdateRevision, on_delete=models.CASCADE, related_name="quality")
+    score = models.PositiveSmallIntegerField()
+    rubric_score = models.PositiveSmallIntegerField()
+    model_score = models.PositiveSmallIntegerField(null=True, blank=True)
+    grade = models.CharField(max_length=1)
+    marks = models.JSONField(default=dict, blank=True)
+    tip = models.TextField(blank=True, default="")
+    model = models.CharField(max_length=64, blank=True, default="")
+    prompt_version = models.PositiveSmallIntegerField(default=0)
+    attempts = models.PositiveSmallIntegerField(default=0)
+    next_attempt_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["model_score", "next_attempt_at"], name="monthly_quality_retry_idx")]
+
+
 class MonthlyUpdateApproval(models.Model):
     revision = models.OneToOneField(MonthlyUpdateRevision, on_delete=models.CASCADE, related_name="approval")
     actor = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL)

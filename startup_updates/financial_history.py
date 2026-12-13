@@ -477,15 +477,6 @@ def financial_display(organization_id):
     return normalize_display((config or {}).get(DISPLAY_KEY))
 
 
-def with_display(memo, organization_id, *, display=None):
-    """Attach read-time chart settings to a memo copy; never persisted."""
-    history = memo.get("financial_history") if isinstance(memo, dict) else None
-    if isinstance(history, dict):
-        memo["financial_history"] = {**history, "display": normalize_display(
-            display if display is not None else financial_display(organization_id))}
-    return memo
-
-
 def _validated_points(rows, month, cutoff, keys):
     """Exactly six ordered calendar slots whose coverage agrees with the cutoff."""
     if not isinstance(rows, list) or len(rows) != 6:

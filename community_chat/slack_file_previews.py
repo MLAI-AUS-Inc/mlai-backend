@@ -112,6 +112,8 @@ class _AuthorizedSlackFile:
     data: dict
     access_token: str
     cache_scope: str
+    grant_id: int | None = None
+    connection_id: int | None = None
 
 
 def slack_file_id_from_url(raw_url: str) -> str:
@@ -331,8 +333,8 @@ def _download_response(session, url, token, *, headers=None):
 def _authorized_file(file_id: str, *, user=None):
     from integrations.services.slack_file_authority import authorized_file
 
-    with authorized_file(file_id, user=user, load=_slack_file_info) as (data, token, scope):
-        yield _AuthorizedSlackFile(data, token, scope)
+    with authorized_file(file_id, user=user, load=_slack_file_info) as (data, token, scope, authority):
+        yield _AuthorizedSlackFile(data, token, scope, authority.grant_id, authority.connection_id)
 
 
 def _slack_file_info(

@@ -21,7 +21,6 @@ from organizations.models import Organization
 
 FLAGS = {
     "COMMUNITY_CHAT_VOLUNTEER_COMMUNITY": "welcome-test",
-    "MLAI_ARCADE_SPONSOR_VERIFICATION_ENABLED": True,
     "MLAI_ARCADE_WELCOME_PERCENT": 100,
 }
 API = "/api/v1/community-chat/arcade/rounds/"

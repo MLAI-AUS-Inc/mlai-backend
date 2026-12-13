@@ -1,6 +1,7 @@
 from .roo_command import RooCommandView
 from .roo_points_views import RooPointsMuteView
 from .channel_sections import ChannelSectionsView
+from .slack_channel_mirror import SlackChannelArchiveView, SlackChannelStatusView, SlackChannelsView
 from .slack_emoji_views import SlackEmojiDirectoryView
 from django.urls import include, path
 from .apple_iap_views import AppleIapView, AppleIapTransactionView, AppleIapNotificationView
@@ -13,6 +14,7 @@ from .member_entry_view import member_entry_status
 from .client_events import ClientEventsView
 from .desktop_installs import DesktopHeartbeatView
 from .admin_member_progress_views import AdminMemberProgressView
+from .admin_wrapped_stats_views import AdminWrappedStatsView
 from .admin_views import (
     AdminAccessView,
     AdminBadgeProposalsView,
@@ -208,6 +210,7 @@ urlpatterns = [
     # MLAI Chat's Admin area; not Django's /admin/ site or the relay's /api/admin/v1.
     path("admin/access/", AdminAccessView.as_view(), name="community_chat_admin_access"),
     path("admin/member-progress/", AdminMemberProgressView.as_view(), name="community_chat_admin_member_progress"),
+    path("admin/wrapped-stats/", AdminWrappedStatsView.as_view(), name="community_chat_admin_wrapped_stats"),
     path("admin/team/", AdminTeamView.as_view(), name="community_chat_admin_team"),
     path("admin/team/search/", AdminTeamSearchView.as_view(), name="community_chat_admin_team_search"),
     path("admin/team/<int:member_id>/", AdminTeamMemberView.as_view(), name="community_chat_admin_team_member"),
@@ -273,6 +276,13 @@ urlpatterns = [
     path("account/", AccountView.as_view(), name="community_chat_account"),
     path("account/roo-points-mute/", RooPointsMuteView.as_view(), name="community_chat_roo_points_mute"),
     path("channel-sections/", ChannelSectionsView.as_view(), name="community_chat_channel_sections"),
+    path("slack-channels/", SlackChannelsView.as_view(), name="community_chat_slack_channels"),
+    path("slack-channels/archive/", SlackChannelArchiveView.as_view(), name="community_chat_slack_channel_archive"),
+    path(
+        "slack-channels/<str:slack_channel_id>/",
+        SlackChannelStatusView.as_view(),
+        name="community_chat_slack_channel_status",
+    ),
     path("account/devices/", AccountDevicesView.as_view(), name="community_chat_account_devices"),
     path("account/devices/<uuid:device_id>/", AccountDeviceView.as_view(), name="community_chat_account_device"),
     path(

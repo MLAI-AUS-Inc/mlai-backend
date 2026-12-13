@@ -136,7 +136,7 @@ class StartupPortfolioTests(TestCase):
         self.assertIsNone(response.data["token"])
         self.assertEqual({row["reason"] for row in response.data["results"]}, {"test", "published"})
 
-    @override_settings(STARTUP_PORTFOLIO_REMINDERS_ENABLED=True, SYSTEM_EMAIL_RESEND_MESSAGES="startup_portfolio_pulse")
+    @override_settings(SYSTEM_EMAIL_RESEND_MESSAGES="startup_portfolio_pulse")
     def test_confirm_rechecks_publication_without_contacting_the_provider(self):
         from crm.models import Contact
         from founder_tools.portfolio_models import PortfolioReminder

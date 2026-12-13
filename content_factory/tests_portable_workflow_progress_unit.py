@@ -4,7 +4,7 @@ from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from django.test import SimpleTestCase, override_settings
+from django.test import SimpleTestCase
 from django.utils import timezone
 
 from . import vibe_marketing_views as views
@@ -170,7 +170,6 @@ class PortablePreviewTests(SimpleTestCase):
         dispatch.assert_not_called()
 
 
-@override_settings(CONTENT_FACTORY_PORTABLE_PREVIEW_REARM=True)
 class PortablePreviewRearmTests(SimpleTestCase):
     """PawShare run 1d1aebc0 (29 Oct 2026) showed "Draft ready" with no preview.
 
@@ -348,24 +347,6 @@ class PortablePreviewRearmTests(SimpleTestCase):
                     self.with_preview(live_preview, github_repo="owner/site")), repository)
         with self.subTest("incomplete"), self.artifacts():
             self.assertFalse(views._article_preview_should_auto_prepare(self.with_preview(self.LEGACY_REFUSAL, status="running")))
-
-    @override_settings(CONTENT_FACTORY_PORTABLE_PREVIEW_REARM=False)
-    def test_flag_off_keeps_todays_auto_prepare_rule(self):
-        past = (timezone.now() - timedelta(minutes=1)).isoformat()
-        for label, live_preview, expected in (
-            ("legacy_refusal", self.LEGACY_REFUSAL, False),
-            ("legacy_not_available", self.LEGACY_NOT_AVAILABLE, True),
-            ("failed_retry_due", self.exhausted(), False),
-            ("ladder_failed_not_exhausted", self.exhausted(retryable=False, proof={"previewLadderExhausted": False}), False),
-            ("ready_past_expiry", self.ready(previewExpiresAt=past), False),
-            ("shell_past_expiry", self.shell(expiresAt=past), False),
-            ("queued_just_asked", {"available": False, "status": "queued", "autoStartAt": past}, True),
-            ("building", {"available": False, "status": "building"}, True),
-            ("missing", None, True),
-        ):
-            with self.subTest(label), self.artifacts():
-                self.assertIs(views._article_preview_should_auto_prepare(self.with_preview(live_preview)), expected)
-                self.assertFalse(views._article_preview_should_refresh(self.with_preview(live_preview)))
 
     def test_ladder_attempt_in_progress_is_read_back_with_get(self):
         for status in ("preparing", "building", "dispatched", "starting", "running"):
@@ -732,10 +713,6 @@ class PortablePreviewRearmTests(SimpleTestCase):
                     self.assertEqual(stored[0].get("autoStartRevision"), run.result.get("article_review_revision"))
                 else:
                     dispatch.assert_not_called()
-        with override_settings(CONTENT_FACTORY_PORTABLE_PREVIEW_REARM=False), self.artifacts(), \
-                patch.object(views, "_call_content_factory_live_preview") as dispatch:
-            views._start_portable_preview_of_unpreviewed_revision(self.with_preview(None))
-        dispatch.assert_not_called()
 
     def test_every_automatic_start_logs_the_rearm_line(self):
         """Spec section 5 step 3 greps for this line; 1d1aebc0 may have no stored preview at all."""
@@ -744,13 +721,6 @@ class PortablePreviewRearmTests(SimpleTestCase):
             self.ensure(run, {"available": False, "status": "building", "previewRung": "exact"})
         self.assertTrue(any("content_factory_live_preview_rearm run_id=synthetic-draft" in line
                             and "previous_status=missing" in line for line in logs.output), logs.output)
-
-    @override_settings(CONTENT_FACTORY_PORTABLE_PREVIEW_REARM=False)
-    def test_flag_off_leaves_a_stored_refusal_final(self):
-        run = self.with_preview(self.LEGACY_REFUSAL)
-        with self.artifacts(), patch.object(views, "_call_content_factory_live_preview") as dispatch:
-            self.assertIs(views._ensure_article_live_preview(run), run)
-        dispatch.assert_not_called()
 
     def test_ladder_fields_pass_through_in_camel_and_snake_case(self):
         ladder = {"revision": "rev-1", "cycle": 1, "autoRetryCount": 0, "attempts": []}
@@ -779,10 +749,6 @@ class PortablePreviewRearmTests(SimpleTestCase):
         self.assertEqual({key: serialized[key] for key in expected}, {
             "previewRung": "", "previewFidelity": "", "templateSourceUrl": "", "previewFallback": [],
             "previewExpiresAt": "", "nextRetryAt": "", "autoRetry": None, "failureReason": ""})
-        with override_settings(CONTENT_FACTORY_PORTABLE_PREVIEW_REARM=False):
-            serialized = views._live_preview_from_run(SimpleNamespace(run_id="synthetic-draft", result={"livePreview": camel}))
-            self.assertFalse(set(serialized) & set(expected))
-            self.assertNotIn("previewRung", views._normalize_live_preview_payload(snake))
 
     def test_unavailable_helpers_and_restart_yield_to_the_ladder(self):
         legacy = {"available": False, "status": "not_available", "retryable": False,
@@ -806,10 +772,6 @@ class PortablePreviewRearmTests(SimpleTestCase):
                     self.assertIs(views._article_content_only_preview_not_available(run), unavailable)
                     # The Restart that reuses this draft's payment is offered only for the legacy reason.
                     self.assertIs(views._article_restart_available(run), unavailable)
-            with override_settings(CONTENT_FACTORY_PORTABLE_PREVIEW_REARM=False):
-                run = self.with_preview({**legacy, "previewRung": "exact"})
-                self.assertEqual(views._article_preview_unavailable_reason(run), "content_only_no_render_artifact")
-                self.assertTrue(views._article_content_only_preview_not_available(run))
 
     def persist(self, loaded, current, payload):
         with patch.object(views.transaction, "atomic", return_value=nullcontext()) as atomic, \
@@ -837,10 +799,10 @@ class PortablePreviewRearmTests(SimpleTestCase):
         self.assertIs(returned, loaded)
         self.assertEqual(loaded.result, current.result)
 
-    def test_persist_keeps_todays_write_for_setup_runs_and_with_the_flag_off(self):
+    def test_persist_keeps_todays_write_for_setup_runs(self):
         payload = {"available": False, "status": "building", "previewMode": "platform_deployment"}
-        for label, workflow, flag in (("flag_off", "article_generation", False), ("setup", "article_system_setup", True)):
-            with self.subTest(label), override_settings(CONTENT_FACTORY_PORTABLE_PREVIEW_REARM=flag):
+        for label, workflow in (("setup", "article_system_setup"),):
+            with self.subTest(label):
                 loaded = self.with_preview(self.LEGACY_REFUSAL, workflow=workflow, current_step="", approval_state="", error="")
                 current = SimpleNamespace(pk=1, result={}, save=Mock())
                 _returned, _atomic, locked = self.persist(loaded, current, payload)

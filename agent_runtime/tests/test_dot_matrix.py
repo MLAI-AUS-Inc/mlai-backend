@@ -38,6 +38,7 @@ def poll():
 
 class DotMatrixTests(SimpleTestCase):
     def setUp(self):
+        self.enterContext(patch("agent_runtime.bridge_signin.has_link_history", return_value=False))
         self.binding = dot_matrix.Binding("https://matrix.invalid", CHANNEL, ROOM, HUMAN, DOT, 2000, "synthetic-token")
 
     def test_binding_requires_exact_owner_and_retires_watch_only_after_acceptance(self):
@@ -50,6 +51,8 @@ class DotMatrixTests(SimpleTestCase):
                      "token": "synthetic-token", "since_ms": 2000, "owner_id": 1}
             path.write_text(json.dumps({"dot": entry}))
             self.assertEqual(dot_matrix.configured_binding(installation), self.binding)
+            with patch("agent_runtime.bridge_signin.has_link_history", return_value=True):
+                self.assertIsNone(dot_matrix.configured_binding(installation))
             self.assertTrue(event_webhooks.native_mentions_allowed(SimpleNamespace(installation=installation)))
             path.write_text(json.dumps({"dot": {**entry, "retire_legacy_watch": True}}))
             self.assertFalse(event_webhooks.native_mentions_allowed(SimpleNamespace(installation=installation)))

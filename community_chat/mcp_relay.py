@@ -131,7 +131,7 @@ def request(path, *, owner, scope, grant_id, channel_ids, payload, actor=None, c
 
 
 def consent_channels(user, session):
-    """List only live, joined non-DM rooms for a verified account device."""
+    """List only live, joined public rooms for a verified account device."""
     owner = current_owner(user, session)
     payload = request("/query", owner=owner, scope="community:consent", grant_id="consent",
         channel_ids=[], payload=[{"kinds": [39000], "mcp_channels": True, "limit": 100}])
@@ -147,6 +147,10 @@ def consent_channels(user, session):
     for item in payload["channels"]:
         if not isinstance(item, dict) or item.get("channelType") not in {"stream", "forum"}:
             raise ValidationError("The native community channel list is unavailable.")
+        # Owner decision (12 Dec 2026): connected agents use public channels
+        # only. A relay that does not report visibility offers nothing.
+        if item.get("visibility") != "open":
+            continue
         try:
             channel_id = str(UUID(str(item.get("id"))))
         except ValueError as exc:
@@ -167,5 +171,5 @@ def validate_channel_selection(user, session, channel_ids):
         raise ValidationError("Select valid community channel IDs.") from exc
     available = {item["id"]: item for item in consent_channels(user, session)}
     if set(selected) - available.keys():
-        raise PermissionDenied("Select only channels where your current device is a member.")
+        raise PermissionDenied("Select only public channels where your current device is a member.")
     return [available[item] for item in selected]

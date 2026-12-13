@@ -57,6 +57,12 @@ class RenderTests(SimpleTestCase):
         self.assertIn("expires tomorrow", one.text)
         self.assertIn("Example Co", one.html)
         self.assertIn("31 July 2026 at 12:00 PM AEST", seven.text)
+        for content in (one.text, one.html, seven.text, seven.html):
+            self.assertIn("describe this month’s progress", content)
+            self.assertIn("Private updates and edits don’t renew the discount", content)
+            self.assertIn("publish without an ABN", content)
+            self.assertIn("one reward per ABN per Melbourne calendar month across all profiles", content)
+            self.assertIn("5 Roo points, including for private updates", content)
 
     def test_missing_context_names_keys_but_not_values(self):
         with self.assertRaises(SystemEmailContextError) as caught:

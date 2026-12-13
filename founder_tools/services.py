@@ -18,7 +18,6 @@ from core.actor_ids import (
     actor_ids_for_user as shared_actor_ids_for_user,
     is_internal_actor_id,
     preferred_actor_id_for_user,
-    synthetic_actor_id_for_user_id,
 )
 from integrations.utils import normalize_domain
 from organizations.models import Organization
@@ -640,10 +639,6 @@ def normalize_company_linkedin_url(value: str | None) -> str:
     if not slug:
         raise ValueError("Enter a valid LinkedIn company URL.")
     return f"https://www.linkedin.com/company/{slug}"
-
-
-def synthetic_actor_id_for_user(user) -> str:
-    return synthetic_actor_id_for_user_id(user.id)
 
 
 def actor_ids_for_user(user) -> list[str]:

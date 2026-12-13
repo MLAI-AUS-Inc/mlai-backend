@@ -337,14 +337,6 @@ def expire_previous_day_open_dispatches(*, now=None) -> int:
     )
 
 
-def due_daily_discovery_targets(*, now=None) -> List[DailyDiscoveryTarget]:
-    local_now = _schedule_local_now(now)
-    if local_now.time() < _schedule_start_time():
-        return []
-    targets, _stats = _eligible_daily_discovery_targets()
-    return targets
-
-
 def _build_client_request_id(*, slack_user_id: str, domain: str, local_date: date) -> str:
     return f"scheduled-daily:{normalize_domain(domain)}:{slack_user_id}:{local_date.isoformat()}"
 

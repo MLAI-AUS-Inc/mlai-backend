@@ -1,7 +1,7 @@
 # MLAI Arcade
 
-Publishing a Pulse update for the first time earns its publisher a pull, regardless
-of the update's audience. A saved draft, a republished edit or a teammate viewing
+The first [rewarded Pulse update](shared-update-benefits.md) per verified ABN
+and organisation each Melbourne month earns its publisher one pull. A saved draft, a republished edit or a teammate viewing
 the same update does not earn another pull. Each newly crossed level on the
 member-facing Roo ladder earns another pull, including when one contribution
 crosses several thresholds. Wallet prizes do not count toward this ladder.
@@ -100,12 +100,11 @@ member's staff-confirmed contribution. Use the same evidence reference when
 it is presented by a different account. Avoid putting names, addresses,
 document links or codes in the evidence reference.
 
-For the initial deploy enable `MLAI_ARCADE_WELCOME_TRACKING_ENABLED` and, for a
-bounded collection window, `MLAI_ARCADE_WELCOME_SHADOW`. Leave stock
-verification off and `MLAI_ARCADE_WELCOME_PERCENT=0`. `manage.py arcade_report`
+Sponsor verification and welcome tracking are always on. For a bounded
+collection window, enable `MLAI_ARCADE_WELCOME_SHADOW`. `manage.py arcade_report`
 reports anonymous aggregates, shadow candidates and current stock. Shadow
 counts do not project replenishment or provider acceptance. Compare them with
-actual stock availability and the global 36-hour pace before enabling sponsor
-verification across the pool. Set the welcome percentage only after publishing
-the rules, preparing the verification queue and confirming sufficient coverage.
+actual stock availability and the global 36-hour pace. Raise
+`MLAI_ARCADE_WELCOME_PERCENT` only after publishing the rules, preparing the
+verification queue and confirming sufficient coverage.
 Set it to zero to roll back the early odds while preserving recorded usage.

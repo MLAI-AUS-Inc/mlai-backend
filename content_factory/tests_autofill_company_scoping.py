@@ -12,7 +12,7 @@ from contextlib import ExitStack
 from unittest.mock import MagicMock, patch
 
 from django.contrib.auth import get_user_model
-from django.test import TestCase, override_settings
+from django.test import TestCase
 from rest_framework.response import Response
 from rest_framework.test import APIClient
 
@@ -233,7 +233,6 @@ class AutofillCompanyScopingTests(TestCase):
         company.refresh_from_db()
         self.assertEqual(company.name, "Acme Updated")
 
-    @override_settings(MY_STARTUP_SHARED_ACCESS_ENABLED=True)
     def test_shared_creator_and_invited_founder_research_the_selected_company(self):
         from founder_tools import membership
 
@@ -251,7 +250,6 @@ class AutofillCompanyScopingTests(TestCase):
             alert.assert_not_called()
         self.assertEqual(VibeRaisingCompany.objects.count(), 1)
 
-    @override_settings(MY_STARTUP_SHARED_ACCESS_ENABLED=True)
     def test_access_to_two_workspaces_cannot_mix_their_domain_and_company(self):
         first = self._create_company()
         second = self._create_company("Second", "second.example")
@@ -322,6 +320,10 @@ class SettingsCompanyScopingTests(TestCase):
             format="json",
         )
         self.assertEqual(response.status_code, 200)
+        # New startups always use shared access. These tests cover startups made
+        # before it, which keep the legacy path.
+        VibeRaisingCompany.objects.filter(pk=response.data["id"]).update(
+            membership_policy=VibeRaisingCompany.LEGACY_ACCESS)
         return VibeRaisingCompany.objects.get(pk=response.data["id"])
 
     def test_settings_save_targets_the_requested_company(self):

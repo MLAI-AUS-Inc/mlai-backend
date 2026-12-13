@@ -163,13 +163,6 @@ def build_command(action, target_type, target_id, params, tick_seen,
     }
 
 
-def write_command(class_id, household_id, command):
-    """Write a command node (``command_id`` becomes the Firebase key); returns its id."""
-    command_id = command["command_id"]
-    rtdb_set(command_path(class_id, household_id, command_id), command)
-    return command_id
-
-
 def read_command_result(class_id, household_id, command_id):
     return rtdb_get(command_result_path(class_id, household_id, command_id))
 

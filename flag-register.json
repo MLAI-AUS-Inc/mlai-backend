@@ -110,28 +110,22 @@
       "expiry": "2027-02-28"
     },
     {
-      "name": "AGENT_RUNTIME_DOT_ACCOUNTS_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
       "name": "AGENT_RUNTIME_DOT_MEMBERS_ENABLED",
       "default": "false",
       "owner": "platform",
       "expiry": "2027-02-28"
     },
     {
-      "name": "AGENT_RUNTIME_BRIDGE_SIGNIN_ENABLED",
+      "name": "AGENT_RUNTIME_BRIDGE_SIGNIN_ALL_USERS_ENABLED",
       "default": "false",
       "owner": "platform",
       "expiry": "2027-03-31"
     },
     {
-      "name": "AGENT_RUNTIME_DOT_MESSAGING_ENABLED",
+      "name": "AGENT_RUNTIME_BRIDGE_SIGNIN_ENABLED",
       "default": "false",
       "owner": "platform",
-      "expiry": "2027-02-28"
+      "expiry": "2027-03-31"
     },
     {
       "name": "AGENT_RUNTIME_ENABLED",
@@ -147,18 +141,6 @@
     },
     {
       "name": "AGENT_RUNTIME_NATIVE_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "AGENT_RUNTIME_NATIVE_GUEST_REPLY_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "AGENT_RUNTIME_NATIVE_RENEWAL_ENABLED",
       "default": "false",
       "owner": "platform",
       "expiry": "2027-02-28"
@@ -206,22 +188,10 @@
       "expiry": "2027-02-28"
     },
     {
-      "name": "ARTICLES_SAVED_PREVIEW_RECOVERY_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
       "name": "ARTICLES_ARTICLE_RECOVERY_ENABLED",
       "default": "false",
       "owner": "platform",
       "expiry": "2027-02-28"
-    },
-    {
-      "owner": "platform",
-      "expiry": "2027-02-28",
-      "name": "ARTICLES_AUTHOR_BIO_CHECK_ENABLED",
-      "default": "false"
     },
     {
       "name": "ARTICLES_AUTO_PAGE_ENABLED",
@@ -501,12 +471,6 @@
       "reason": "Operational setting (endpoint, credential, limit, timing or identity), not a rollout switch."
     },
     {
-      "name": "ARTICLES_HONEST_RETRY_STATUS_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
       "name": "ARTICLES_HOSTED_ATTESTATION_ENABLED",
       "default": "false",
       "owner": "platform",
@@ -722,12 +686,6 @@
       "reason": "Spend or volume ceiling; a guard the plan keeps, not a rollout switch."
     },
     {
-      "name": "ARTICLES_RUN_EVENTS_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
       "name": "ARTICLES_RUN_EVENT_AUTHORITY_ENABLED",
       "default": "false",
       "owner": "platform",
@@ -813,13 +771,13 @@
       "expiry": "2027-02-28"
     },
     {
-      "name": "ARTICLES_SETUP_EXAMPLE_AUTO_REMOVE_ENABLED",
+      "name": "ARTICLES_SETUP_DOCTOR_REPAIRS_ENABLED",
       "default": "false",
       "owner": "platform",
-      "expiry": "2027-02-28"
+      "expiry": "2027-03-31"
     },
     {
-      "name": "ARTICLES_SETUP_LADDER_ENABLED",
+      "name": "ARTICLES_SETUP_EXAMPLE_AUTO_REMOVE_ENABLED",
       "default": "false",
       "owner": "platform",
       "expiry": "2027-02-28"
@@ -844,12 +802,6 @@
     },
     {
       "name": "ARTICLES_SITE_FINGERPRINT_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_SNAPSHOT_MERGE_BY_MEANING_ENABLED",
       "default": "false",
       "owner": "platform",
       "expiry": "2027-02-28"
@@ -995,6 +947,24 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "COMMUNITY_CHAT_SLACK_CHANNEL_MIRROR_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-03-31"
+    },
+    {
+      "name": "COMMUNITY_CHAT_BOOST_RECAPS_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
+      "name": "COMMUNITY_CHAT_BOOST_VERIFICATION_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
       "name": "COMMUNITY_CHAT_CRM_ENABLED",
       "default": "false",
       "owner": "platform",
@@ -1049,12 +1019,6 @@
       "expiry": "2027-02-28"
     },
     {
-      "name": "COMMUNITY_CHAT_NATIVE_BOOST_ADMISSIONS_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-05-31"
-    },
-    {
       "name": "COMMUNITY_CHAT_ONE_STEP_JOIN_ENABLED",
       "default": "false",
       "owner": "platform",
@@ -1075,12 +1039,6 @@
     {
       "name": "COMMUNITY_CHAT_ROO_GROUP_DMS_ENABLED",
       "default": "(unset)",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "COMMUNITY_CHAT_ROO_PRIVATE_COMMANDS_ENABLED",
-      "default": "false",
       "owner": "platform",
       "expiry": "2027-02-28"
     },
@@ -1302,12 +1260,6 @@
       "reason": "Selects saved-content access for a backend connected to a read-only Content Factory instance."
     },
     {
-      "name": "CONTENT_FACTORY_PORTABLE_PREVIEW_REARM",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
       "name": "CONTENT_FACTORY_PREVIEW_BASE_URL",
       "default": "",
       "owner": "platform",
@@ -1472,12 +1424,6 @@
     },
     {
       "name": "CRM_SMS_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "CRM_SUBSTACK_ACTIVITY_ENABLED",
       "default": "false",
       "owner": "platform",
       "expiry": "2027-02-28"
@@ -1693,12 +1639,6 @@
       "expiry": "2027-02-28"
     },
     {
-      "name": "MENTOR_INTRODUCTIONS_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
       "name": "MENTOR_INVITE_EMAIL_ENABLED",
       "default": "false",
       "owner": "platform",
@@ -1735,21 +1675,13 @@
       "expiry": "2027-02-28"
     },
     {
-      "name": "MLAI_ARCADE_SPONSOR_VERIFICATION_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "permanent",
-      "reason": "Separately pauses the sponsored prize eligibility rule during an Arcade incident."
-    },
-    {
-      "name": "MLAI_ARCADE_WELCOME_TRACKING_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "permanent",
-      "reason": "Preserves lifetime play accounting while sponsored prizes or welcome odds are paused."
-    },
-    {
       "name": "MLAI_MCP_AGENT_GRANT_EXTENSION_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
+      "name": "MLAI_MCP_CATCH_UP_ENABLED",
       "default": "false",
       "owner": "platform",
       "expiry": "2027-02-28"
@@ -1908,12 +1840,6 @@
       "reason": "Operational setting (endpoint, credential, limit, timing or identity), not a rollout switch."
     },
     {
-      "name": "MY_STARTUP_SHARED_ACCESS_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
       "name": "MY_STARTUP_STAFF_CONSOLE_ENABLED",
       "default": "false",
       "owner": "platform",
@@ -1952,12 +1878,6 @@
     },
     {
       "name": "MY_STARTUP_WEBSITE_CHECKS_BACKGROUND_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "MY_STARTUP_WEBSITE_LEAD_REMINDERS_ENABLED",
       "default": "false",
       "owner": "platform",
       "expiry": "2027-02-28"
@@ -2018,6 +1938,12 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "PULSE_QUALITY_MODEL_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
       "name": "PULSE_RUN_NOTIFICATIONS_ENABLED",
       "default": "false",
       "owner": "platform",
@@ -2048,28 +1974,8 @@
       "expiry": "2027-02-28"
     },
     {
-      "name": "ROO_MANUAL_TIME_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28",
-      "reason": "Stages manual volunteer time requests and approvals while the Slack and MLAI Chat flows are verified."
-    },
-    {
-      "name": "ROO_POINTS_LEVEL_UP_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "permanent",
-      "reason": "Operational control for the Roo Points relay worker and celebration delivery."
-    },
-    {
       "name": "SENTRY_ENABLED",
       "default": "(unset)",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "SLACK_AGENT_BOTS_ENABLED",
-      "default": "false",
       "owner": "platform",
       "expiry": "2027-02-28"
     },
@@ -2078,20 +1984,6 @@
       "default": "false",
       "owner": "platform",
       "expiry": "2027-02-28"
-    },
-    {
-      "name": "STARTUP_PORTFOLIO_REMINDERS_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "permanent",
-      "reason": "Operational kill switch for staff-confirmed Pulse email dispatch."
-    },
-    {
-      "name": "STARTUP_PORTFOLIO_SNAPSHOTS_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "permanent",
-      "reason": "Operational switch for recurring portfolio evidence snapshots."
     },
     {
       "name": "STARTUP_PROGRESS_ENABLED",
@@ -2141,12 +2033,6 @@
     },
     {
       "name": "VALLEY_MCP_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "VALLEY_MCP_UNIFIED_ALIAS_ENABLED",
       "default": "false",
       "owner": "platform",
       "expiry": "2027-02-28"
@@ -2262,6 +2148,31 @@
     },
     {
       "name": "STARTUP_GRANTS_DM_NON_MEMBERS_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-06-30"
+    },
+    {
+      "name": "ARTICLES_VOICE_RESHAPE_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-03-31"
+    },
+    {
+      "name": "ARTICLES_VOICE_RESHAPE_ORGANIZATION_IDS",
+      "default": "",
+      "owner": "platform",
+      "expiry": "2027-03-31"
+    },
+    {
+      "name": "CONTENT_FACTORY_VOICE_RESHAPE_KEY",
+      "default": "",
+      "owner": "platform",
+      "expiry": "permanent",
+      "reason": "Operational setting (endpoint, credential, limit, timing or identity), not a rollout switch."
+    },
+    {
+      "name": "PULSE_AGENT_CHAT_REPLY_SAVE_ENABLED",
       "default": "false",
       "owner": "platform",
       "expiry": "2027-06-30"

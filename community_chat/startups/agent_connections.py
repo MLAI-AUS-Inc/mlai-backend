@@ -174,3 +174,63 @@ class AgentDraftTaskView(ChatStartupAccess, APIView):
         return Response(draft_task.build_task(company=self.company, month=data.get("month"),
             zone=draft_task.zone_for(data.get("timezone"), reporting), reporting_zone=draft_task.zone_for(reporting),
             now=timezone.now(), update=update, expected_revision=update.current_revision_id if update else None))
+
+
+class AgentDraftReplyView(ChatStartupAccess, APIView):
+    """Send the founder's own Dot its draft request from MLAI, so MLAI can also save its chat reply.
+
+    Off unless PULSE_AGENT_CHAT_REPLY_SAVE_ENABLED: then 404, and clients send the
+    agent-draft-task/ text from the founder's device as before.
+    """
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        from startup_updates.mcp import chat_reply
+        chat_reply.require_enabled()
+
+    def post(self, request):
+        from django.utils import timezone
+        from startup_updates.models import MonthlyUpdateDraft, StartupProfile
+        from startup_updates.mcp import chat_reply
+        from startup_updates.mcp.tools import month_date
+        data = request.data if hasattr(request.data, "get") else {}
+        organization = self.company.organization
+        if organization is None:
+            raise ValidationError({"companyId": NOT_SET_UP_REASON})
+        month = month_date(data.get("month"))
+        profile = StartupProfile.objects.filter(organization=organization).first()
+        reporting = getattr(profile, "reporting_timezone", "") or "UTC"
+        update = None
+        update_id = data.get("updateId")
+        if update_id is not None:
+            if isinstance(update_id, bool) or not isinstance(update_id, int) or update_id < 1:
+                raise ValidationError({"updateId": "Use a positive updateId."})
+            update = MonthlyUpdateDraft.objects.filter(pk=update_id, organization=organization).first()
+            if update is None:
+                raise NotFound("This update is unavailable to this startup.")
+            if update.month != month:
+                raise ValidationError({"updateId": "This update belongs to another reporting month."})
+        result = chat_reply.send(user=request.user, company=self.company, installation_id=data.get("installationId"),
+            channel_id=data.get("channelId"), public_key=data.get("publicKey"), month=data.get("month"),
+            zone=draft_task.zone_for(data.get("timezone"), reporting), reporting_zone=draft_task.zone_for(reporting),
+            now=timezone.now(), update=update)
+        return Response(result, status=202)
+
+
+class AgentDraftReplyStatusView(AgentDraftReplyView):
+    """Where a sent request stands: waiting, saved, needs_you or unreadable.
+
+    Polled by the Pulse screen. Reading the reply may save it, so this is a
+    POST, charged to the polling budget rather than the write budget.
+    """
+
+    @property
+    def startup_throttle_scope(self):
+        return "my_startup_poll"
+
+    def post(self, request):
+        from startup_updates.mcp import chat_reply
+        data = request.data if hasattr(request.data, "get") else {}
+        ticket = chat_reply.read_ticket(data.get("ticket"), user=request.user, company=self.company)
+        return Response(chat_reply.status(user=request.user, company=self.company, ticket=ticket,
+            public_key=data.get("publicKey")))

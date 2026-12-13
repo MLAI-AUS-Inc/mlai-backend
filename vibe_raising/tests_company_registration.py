@@ -397,6 +397,7 @@ class CompanySaveContractTests(SimpleTestCase):
             patch.object(views, "VibeRaisingCompany", return_value=company),
             patch.object(views, "ensure_company_organization"),
             patch.object(views, "apply_shared_startup_details"),
+            patch("founder_tools.membership.activate_new_company"),
             patch("content_factory.vibe_marketing_views.http_client.get", return_value=_FakeResponse(text=xml)),
         ):
             response = views.FounderToolsCompanyView()._save_company(request)

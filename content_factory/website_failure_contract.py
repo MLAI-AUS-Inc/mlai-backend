@@ -237,30 +237,6 @@ def normalize_findings(findings: Any) -> list[dict]:
     return [json.loads(raw) for raw in sorted({canonical_bytes(row) for row in normalized})]
 
 
-def gate_findings(findings: Any) -> list[dict]:
-    """Audited adapter from internal gate reports to typed semantic evidence.
-
-    Fields outside this finite map remain diagnostics; model prose/source never
-    reaches fingerprint material. The strict normalizer enforces types and caps.
-    """
-    if not isinstance(findings, (list, tuple)):
-        return [] if findings is None else [{"invalid_finding_shape": True}]
-    aliases = {"file_path": "path", "import_path": "import", "required_slot": "slot", "routePath": "route_path",
-               "mismatch_id": "constraint", "missing_import": "import"}
-    rows = []
-    for finding in findings:
-        if not isinstance(finding, dict):
-            rows.append({"invalid_finding_shape": True}); continue
-        projected = {aliases.get(key, key): value for key, value in finding.items()
-                     if key in IDENTIFIER_FIELDS | PATH_FIELDS | NUMBER_FIELDS or key in aliases}
-        slots = finding.get("missing_slots")
-        if isinstance(slots, list):
-            rows.extend({**projected, "slot": slot} for slot in slots)
-        elif projected:
-            rows.append(projected)
-    return rows
-
-
 def _safe_code(code: Any) -> bool:
     """A causal code is a bounded identifier with nothing secret-looking in it."""
     return isinstance(code, str) and bool(_CODE.fullmatch(code)) and redact_secrets(code) == code

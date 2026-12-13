@@ -10,7 +10,7 @@ never refused and nothing is changed.
 
 The check is deterministic word evidence, not a model judgment: a sentence is
 "found" when its numbers and durations all appear on the page and most of its
-distinctive words do. Off unless ``ARTICLES_AUTHOR_BIO_CHECK_ENABLED`` is true.
+distinctive words do.
 """
 from __future__ import annotations
 
@@ -18,7 +18,6 @@ from html.parser import HTMLParser
 import logging
 import re
 
-from django.conf import settings
 
 logger = logging.getLogger(__name__)
 
@@ -38,10 +37,6 @@ DURATION = re.compile(r"\b(?:decade|decades|years?|months?|century|centuries)\b"
 NUMBER = re.compile(r"\b\d[\d,.]*\+?|\b(?:one|two|three|four|five|six|seven|eight|nine|ten|twenty|hundred|thousand)\b", re.I)
 WORD = re.compile(r"[a-z][a-z'\-]+")
 SENTENCE = re.compile(r"(?<=[.!?])\s+")
-
-
-def bio_check_enabled() -> bool:
-    return bool(getattr(settings, "ARTICLES_AUTHOR_BIO_CHECK_ENABLED", False))
 
 
 def _stem(word: str) -> str:
@@ -126,9 +121,7 @@ def about_page_text(domain: str, *, fetch=None) -> str | None:
 
 
 def author_bio_warnings(authors, domain, *, fetch=None) -> dict | None:
-    """The save response's warning block, or None while the setting is off or no author has a bio."""
-    if not bio_check_enabled():
-        return None
+    """The save response's warning block, or None when no author has a bio."""
     with_bio = [author for author in authors or [] if isinstance(author, dict) and str(author.get("bio") or "").strip()]
     if not with_bio:
         return None

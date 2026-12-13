@@ -599,6 +599,7 @@ REST_FRAMEWORK = {
         'founder_website_preflight': os.getenv('FOUNDER_WEBSITE_PREFLIGHT_RATE', '20/minute'),
         'community_chat_roo_points_mute': '120/minute',
         'community_chat_channel_sections': os.getenv('COMMUNITY_CHAT_CHANNEL_SECTIONS_RATE', '120/minute'),
+        'community_chat_slack_channels': os.getenv('COMMUNITY_CHAT_SLACK_CHANNELS_RATE', '30/minute'),
         'community_chat_upcoming_events': os.getenv('COMMUNITY_CHAT_UPCOMING_EVENTS_RATE', '60/minute'),
         'community_chat_challenge': os.getenv('COMMUNITY_CHAT_CHALLENGE_RATE', '20/minute'),
         'community_chat_invite': os.getenv('COMMUNITY_CHAT_INVITE_RATE', '10/minute'),
@@ -631,13 +632,15 @@ COMMUNITY_CHAT_ROLE_SERVICE_TOKEN = os.getenv('COMMUNITY_CHAT_ROLE_SERVICE_TOKEN
 # Native MLAI Chat boost posts: the relay asks the backend to charge each
 # top-level post in the boost room before storing it (roo/native_boost.py).
 # The service token is debit-capable and must differ from the role token.
+# First-party review uses the existing Volunteer Points Admin queue.
+COMMUNITY_CHAT_BOOST_RECAPS_ENABLED = _env_is_true('COMMUNITY_CHAT_BOOST_RECAPS_ENABLED', False)
+COMMUNITY_CHAT_BOOST_VERIFICATION_ENABLED = _env_is_true('COMMUNITY_CHAT_BOOST_VERIFICATION_ENABLED', False)
+COMMUNITY_CHAT_BOOST_VERIFY_FROM = int(os.getenv('COMMUNITY_CHAT_BOOST_VERIFY_FROM') or '0')
+BOOST_MODERATION_ALERT_SLACK_CHANNEL_ID = os.getenv('BOOST_MODERATION_ALERT_SLACK_CHANNEL_ID', '').strip()
 COMMUNITY_CHAT_BOOST_SERVICE_TOKEN = os.getenv('COMMUNITY_CHAT_BOOST_SERVICE_TOKEN', '')
-COMMUNITY_CHAT_NATIVE_BOOST_ADMISSIONS_ENABLED = _env_is_true('COMMUNITY_CHAT_NATIVE_BOOST_ADMISSIONS_ENABLED', False)
 COMMUNITY_CHAT_BOOST_CHANNEL_ID = os.getenv('COMMUNITY_CHAT_BOOST_CHANNEL_ID', '1d9af6d1-0b19-5bc1-9246-c85110cf5c8d')
 # Volunteer is a separate, read-first rollout. No UI preference enables awards.
 COMMUNITY_CHAT_VOLUNTEER_ENABLED = _env_is_true('COMMUNITY_CHAT_VOLUNTEER_ENABLED', True)
-MLAI_ARCADE_SPONSOR_VERIFICATION_ENABLED = _env_is_true("MLAI_ARCADE_SPONSOR_VERIFICATION_ENABLED", False)
-MLAI_ARCADE_WELCOME_TRACKING_ENABLED = _env_is_true("MLAI_ARCADE_WELCOME_TRACKING_ENABLED", False)
 MLAI_ARCADE_WELCOME_SHADOW = _env_is_true("MLAI_ARCADE_WELCOME_SHADOW", False)
 MLAI_ARCADE_WELCOME_PERCENT = min(100, max(0, int(os.getenv("MLAI_ARCADE_WELCOME_PERCENT", "0"))))
 COMMUNITY_CHAT_TRAINING_COMMUNITY = os.getenv('COMMUNITY_CHAT_TRAINING_COMMUNITY', '')
@@ -851,7 +854,6 @@ MEETING_ROOM_BOOKING_ENABLED = _env_is_true(
 )
 # Vibe Mentoring pilot. Off by default; see docs/mentoring.md.
 MENTOR_BOOKING_ENABLED = _env_is_true('MENTOR_BOOKING_ENABLED', False)
-MENTOR_INTRODUCTIONS_ENABLED = _env_is_true('MENTOR_INTRODUCTIONS_ENABLED', False)
 MENTOR_INTRO_OWNER_IDS = os.environ.get('MENTOR_INTRO_OWNER_IDS', '')
 MENTOR_INTRO_VIEWER_IDS = os.environ.get('MENTOR_INTRO_VIEWER_IDS', '')
 # Independent admission flag: existing request clients never charge implicitly.
@@ -1323,7 +1325,6 @@ CONTENT_FACTORY_LIVE_PREVIEW_START_READ_TIMEOUT_SECONDS = int(
 # Completed portable drafts ask Content Factory's preview ladder again after a
 # refusal, failure or expiry. Content Factory owns retry timing; enable only
 # after its ladder is deployed.
-CONTENT_FACTORY_PORTABLE_PREVIEW_REARM = os.getenv('CONTENT_FACTORY_PORTABLE_PREVIEW_REARM', 'false').lower() == 'true'
 CONTENT_FACTORY_API_KEY = os.getenv('CONTENT_FACTORY_API_KEY')
 # Articles B1/B5 receivers ship disabled; release approval and qualifying zoo
 # evidence are required before enrolling customer operations.
@@ -1357,7 +1358,6 @@ ARTICLES_FOUNDER_JOURNEY_ALERTS_ENABLED = os.getenv('ARTICLES_FOUNDER_JOURNEY_AL
 # Founder-proof plan workstream 6: a hosted quality hold staff own is projected
 # to founders as retryable=false, so no "Check again" is offered beside
 # "We're fixing this". Default off keeps today's founder payload.
-ARTICLES_HONEST_RETRY_STATUS_ENABLED = os.getenv('ARTICLES_HONEST_RETRY_STATUS_ENABLED', 'false').lower() == 'true'
 ARTICLES_FOUNDER_JOURNEY_ALERTS_SINCE = os.getenv('ARTICLES_FOUNDER_JOURNEY_ALERTS_SINCE', '2026-09-29').strip()
 ARTICLES_FOUNDER_JOURNEY_ALERTS_MAX_PER_TICK = int(os.getenv('ARTICLES_FOUNDER_JOURNEY_ALERTS_MAX_PER_TICK', '20'))
 # Workstream 5 (content_factory/staff_hold_alerts.py): one ops Slack post when an
@@ -1367,12 +1367,14 @@ ARTICLES_STAFF_HOLD_ALERTS_ENABLED = os.getenv('ARTICLES_STAFF_HOLD_ALERTS_ENABL
 # Workstream 5 (content_factory/author_bio_check.py): saving an author profile
 # checks the bio against the site's About page text and returns the phrases it
 # could not find there as a warning. It never blocks the save.
-ARTICLES_AUTHOR_BIO_CHECK_ENABLED = os.getenv('ARTICLES_AUTHOR_BIO_CHECK_ENABLED', 'false').lower() == 'true'
 # One "founder stuck" alert for every cohort (content_factory/founder_stuck_alerts.py):
 # a stopped website setup, a website step retrying for too long, or a latest article
 # run stopped with no next action. A kill switch that defaults on; the sweep runs at
 # most every 10 minutes with bounded, indexed queries.
 ARTICLES_FOUNDER_STUCK_ALERTS_ENABLED = _env_is_true('ARTICLES_FOUNDER_STUCK_ALERTS_ENABLED', True)
+# Setup doctor, stage 2 (11 Dec 2026): re-open a setup that stopped on a failure of ours,
+# once per stop, with the staff console's guards. Off until switched on.
+ARTICLES_SETUP_DOCTOR_REPAIRS_ENABLED = _env_is_true('ARTICLES_SETUP_DOCTOR_REPAIRS_ENABLED', False)
 # Plan F7: alerts about one startup's open problem with one product reply in that
 # problem's Slack thread, and a 9 am Melbourne summary lists every open problem
 # (content_factory/founder_alert_summary.py). A kill switch that defaults on.
@@ -2577,7 +2579,6 @@ CRM_REMINDER_MIN_GUESTS = int(os.getenv('CRM_REMINDER_MIN_GUESTS', '3') or 3)
 # Where invite emails load their logo and icons from (crm/static/crm/email).
 CRM_EMAIL_ASSET_BASE_URL = os.getenv('CRM_EMAIL_ASSET_BASE_URL') or f"{DEFAULT_BACKEND_URL.rstrip('/')}/static/crm/email"
 CRM_ENGAGEMENT_REFRESH_ENABLED = _env_is_true('CRM_ENGAGEMENT_REFRESH_ENABLED', False)
-CRM_SUBSTACK_ACTIVITY_ENABLED = _env_is_true('CRM_SUBSTACK_ACTIVITY_ENABLED', False)
 CRM_ENGAGEMENT_REFRESH_HOUR = max(0, min(23, int(os.environ.get('CRM_ENGAGEMENT_REFRESH_HOUR', '6'))))
 CRM_LUMA_SYNC_INTERVAL_SECONDS = max(
     300,
@@ -2682,6 +2683,10 @@ COMMUNITY_CHAT_AI_PROVIDERS = json.loads(os.getenv("COMMUNITY_CHAT_AI_PROVIDERS"
 COMMUNITY_CHAT_AI_CONSENT_REQUIRED = _env_is_true("COMMUNITY_CHAT_AI_CONSENT_REQUIRED", True)
 # Post "X is booked in for coworking today" after a Chat booking (best effort).
 COMMUNITY_CHAT_COWORKING_ANNOUNCE_ENABLED = _env_is_true("COMMUNITY_CHAT_COWORKING_ANNOUNCE_ENABLED", True)
+# Public channels made in MLAI Chat are created in Slack first, and archiving a
+# Slack-backed room archives its Slack channel. Needs the MLAI Bridge bot scopes
+# channels:manage, channels:write.invites and channels:join.
+COMMUNITY_CHAT_SLACK_CHANNEL_MIRROR_ENABLED = _env_is_true("COMMUNITY_CHAT_SLACK_CHANNEL_MIRROR_ENABLED", False)
 COMMUNITY_CHAT_DELETION_TIMEFRAME = os.getenv("COMMUNITY_CHAT_DELETION_TIMEFRAME", "")
 COMMUNITY_CHAT_DELETION_CONTACT = os.getenv("COMMUNITY_CHAT_DELETION_CONTACT", "")
 COMMUNITY_CHAT_ACCOUNT_DELETION_WORKER_ENABLED = _env_is_true("COMMUNITY_CHAT_ACCOUNT_DELETION_WORKER_ENABLED", False)
@@ -2691,17 +2696,13 @@ COMMUNITY_CHAT_ACCOUNT_DELETION_NOTICE_ENABLED = _env_is_true(
 # Public Roo's identity verified in the MLAI Slack workspace. Empty values pause
 # the first-party DM connection; no other bot is enabled by this setting.
 COMMUNITY_CHAT_ROO_SLACK_WORKSPACE_ID = os.getenv("COMMUNITY_CHAT_ROO_SLACK_WORKSPACE_ID", "T05N9C1QSJC")
-ROO_MANUAL_TIME_ENABLED = _env_is_true("ROO_MANUAL_TIME_ENABLED", False)
-COMMUNITY_CHAT_ROO_PRIVATE_COMMANDS_ENABLED = _env_is_true("COMMUNITY_CHAT_ROO_PRIVATE_COMMANDS_ENABLED", False)
-ROO_POINTS_LEVEL_UP_ENABLED = _env_is_true("ROO_POINTS_LEVEL_UP_ENABLED", False)
 ROO_LINK_LOVE_SLACK_CHANNEL_ID = os.getenv("ROO_LINK_LOVE_SLACK_CHANNEL_ID", "C09BQAWJ66R")
 COMMUNITY_CHAT_ROO_SLACK_USER_ID = os.getenv("COMMUNITY_CHAT_ROO_SLACK_USER_ID", "U090FV0GTT4")
 # Personal agent bots (for example an OpenAI dot installed through OpenAI's own
-# Slack app) reached through the owner's private Slack mirror. Off by default.
+# Slack app) reached through the owner's private Slack mirror. Empty by default.
 # SLACK_AGENT_BOTS is a JSON list of {"workspace_id", "bot_user_id",
 # "owner_user_id", "name", optional "bot_id", "app_id", "kind"}; see
 # integrations/services/slack_agent_bots.py and docs/slack-agent-bots.md.
-SLACK_AGENT_BOTS_ENABLED = _env_is_true("SLACK_AGENT_BOTS_ENABLED", False)
 try:
     SLACK_AGENT_BOTS = json.loads(os.getenv("SLACK_AGENT_BOTS", "[]") or "[]")
 except ValueError:
@@ -2716,6 +2717,17 @@ STARTUP_UPDATE_COVER_PROMPT_MODEL = os.getenv("STARTUP_UPDATE_COVER_PROMPT_MODEL
 OFFER_PAGE_CHECK_ENABLED = _env_is_true("OFFER_PAGE_CHECK_ENABLED", True)
 OFFER_PAGE_CHECK_MODEL = os.getenv("OFFER_PAGE_CHECK_MODEL", "gpt-5.6-luna")
 
+# Model marking of Pulse updates for founder grades and Featured startups (uses
+# OPENAI_API_KEY). Off, grades and Featured use the fixed rubric alone.
+PULSE_QUALITY_MODEL_ENABLED = _env_is_true("PULSE_QUALITY_MODEL_ENABLED", False)
+PULSE_QUALITY_MODEL = os.getenv("PULSE_QUALITY_MODEL", "gpt-6.2-sol")
+
+# "Use <agent>" on Pulse: MLAI sends the draft request to the founder's own Dot
+# itself and saves the Dot's marked chat reply as a private needs_review draft
+# when the Dot cannot use MLAI's tools (startup_updates/mcp/chat_reply.py). Off,
+# the agent-draft-reply/ endpoints answer 404 and clients send the request as before.
+PULSE_AGENT_CHAT_REPLY_SAVE_ENABLED = _env_is_true("PULSE_AGENT_CHAT_REPLY_SAVE_ENABLED", False)
+
 # Enable after Chat startup routes and Roo link-origin configuration are deployed.
 ROO_FOUNDER_LINK_CHAT_ENABLED = _env_is_true("ROO_FOUNDER_LINK_CHAT_ENABLED", False)
 
@@ -2728,10 +2740,12 @@ COMMUNITY_CHAT_STARTUP_UPDATES_ENABLED = os.environ.get("COMMUNITY_CHAT_STARTUP_
 # Valley private-draft remote MCP. Requires the existing shared Redis cache.
 # Unified server is independently opt-in; legacy Valley grants remain unchanged.
 MLAI_MCP_ENABLED = _env_is_true("MLAI_MCP_ENABLED", False)
-VALLEY_MCP_UNIFIED_ALIAS_ENABLED = _env_is_true("VALLEY_MCP_UNIFIED_ALIAS_ENABLED", False)
 MLAI_MCP_COMMUNITY_ENABLED = _env_is_true("MLAI_MCP_COMMUNITY_ENABLED", False)
 MLAI_MCP_COMMUNITY_RELAY_URL = os.getenv("MLAI_MCP_COMMUNITY_RELAY_URL", "")
 MLAI_MCP_COMMUNITY_SECRET = os.getenv("MLAI_MCP_COMMUNITY_SECRET", "")
+# Catch up tools (get_catch_up, mark_channels_read, undo_mark_read) and the
+# "Mark channels read for me" consent box. Needs the community relay above.
+MLAI_MCP_CATCH_UP_ENABLED = _env_is_true("MLAI_MCP_CATCH_UP_ENABLED", False)
 MLAI_MCP_CLIENT_INSTALL_URLS = json.loads(os.getenv("MLAI_MCP_CLIENT_INSTALL_URLS", "{}"))
 VALLEY_MCP_ENABLED = _env_is_true("VALLEY_MCP_ENABLED", False)
 VALLEY_MCP_PUBLIC_BASE_URL = os.getenv("VALLEY_MCP_PUBLIC_BASE_URL", "")
@@ -2773,6 +2787,8 @@ AGENT_RUNTIME_DOT_MATRIX_CA_FILE = os.getenv("AGENT_RUNTIME_DOT_MATRIX_CA_FILE",
 # One-click provider sign-in through the private agent bridge host (ops/agent_bridges/).
 # Off by default; when on, only the listed MLAI user ids can connect.
 AGENT_RUNTIME_BRIDGE_SIGNIN_ENABLED = _env_is_true("AGENT_RUNTIME_BRIDGE_SIGNIN_ENABLED", False)
+# Dot member rollout only. Enrollment, community and verified-device checks remain mandatory.
+AGENT_RUNTIME_BRIDGE_SIGNIN_ALL_USERS_ENABLED = _env_is_true("AGENT_RUNTIME_BRIDGE_SIGNIN_ALL_USERS_ENABLED", False)
 AGENT_RUNTIME_BRIDGE_SIGNIN_USERS = frozenset(filter(None, (
     item.strip() for item in os.getenv("AGENT_RUNTIME_BRIDGE_SIGNIN_USERS", "").split(",")
 )))
@@ -2781,6 +2797,19 @@ AGENT_RUNTIME_BRIDGE_PROVISION_SECRET = os.getenv("AGENT_RUNTIME_BRIDGE_PROVISIO
 AGENT_RUNTIME_BRIDGE_MATRIX_TOKEN = os.getenv("AGENT_RUNTIME_BRIDGE_MATRIX_TOKEN", "")
 AGENT_RUNTIME_BRIDGE_MATRIX_SERVER = os.getenv("AGENT_RUNTIME_BRIDGE_MATRIX_SERVER", "")
 AGENT_RUNTIME_BRIDGE_GHOST_PREFIX = os.getenv("AGENT_RUNTIME_BRIDGE_GHOST_PREFIX", "@chatgpt-dots_")
+# Hosted API reads the private registry on demand. A single-owner JSON setting supports existing pilots.
+AGENT_RUNTIME_GROK_ROUTINE_FILE = os.getenv("AGENT_RUNTIME_GROK_ROUTINE_FILE", "")
+try:
+    AGENT_RUNTIME_GROK_ROUTINE_PILOT = json.loads(os.getenv("AGENT_RUNTIME_GROK_ROUTINE_PILOT") or "{}")
+except ValueError:
+    AGENT_RUNTIME_GROK_ROUTINE_PILOT = {}
+
+# Bridges added after the first one: {"<app id>": {"provision_url", "provision_secret", "ghost_prefix"}}.
+AGENT_RUNTIME_BRIDGES = json.loads(os.getenv("AGENT_RUNTIME_BRIDGES", "") or "{}")
+# App ids whose sign-in is on. Each further provider stays off until it is named here.
+AGENT_RUNTIME_BRIDGE_SIGNIN_PROVIDERS = frozenset(filter(None, (
+    item.strip() for item in os.getenv("AGENT_RUNTIME_BRIDGE_SIGNIN_PROVIDERS", "openai-dot").split(",")
+)))
 
 # Future Maek rollout controls: defaults preserve the current pilot.
 def _native_bounded_int(name, default, low, high):
@@ -2803,13 +2832,9 @@ if AGENT_RUNTIME_MCP_EVENTS_LEASE_POLICY not in {"24h", "grant"}:
 AGENT_RUNTIME_NATIVE_DURABLE_WATCH = _env_is_true("AGENT_RUNTIME_NATIVE_DURABLE_WATCH", False)
 # Fixed, gateway-written replies when someone other than the owner tags a
 # personal Dot. Requires personal conversation access; never calls the provider.
-AGENT_RUNTIME_NATIVE_GUEST_REPLY_ENABLED = _env_is_true("AGENT_RUNTIME_NATIVE_GUEST_REPLY_ENABLED", False)
 AGENT_RUNTIME_NATIVE_DENIAL_GRACE_SECONDS = _native_bounded_int("AGENT_RUNTIME_NATIVE_DENIAL_GRACE_SECONDS", 600, 60, 86400)
 AGENT_RUNTIME_NATIVE_UNIFIED_GRACE_SECONDS = _native_bounded_int("AGENT_RUNTIME_NATIVE_UNIFIED_GRACE_SECONDS", 86400, 600, 604800)
-AGENT_RUNTIME_NATIVE_RENEWAL_ENABLED = _env_is_true("AGENT_RUNTIME_NATIVE_RENEWAL_ENABLED", False)
-AGENT_RUNTIME_DOT_ACCOUNTS_ENABLED = _env_is_true("AGENT_RUNTIME_DOT_ACCOUNTS_ENABLED", False)
 AGENT_RUNTIME_DOT_MEMBERS_ENABLED = _env_is_true("AGENT_RUNTIME_DOT_MEMBERS_ENABLED", False)
-AGENT_RUNTIME_DOT_MESSAGING_ENABLED = _env_is_true("AGENT_RUNTIME_DOT_MESSAGING_ENABLED", False)
 # Lists personal Dots and community agents in the @ list directory, marked as agents.
 AGENT_RUNTIME_MENTION_DIRECTORY_AGENTS = _env_is_true("AGENT_RUNTIME_MENTION_DIRECTORY_AGENTS", False)
 MLAI_MCP_AGENT_GRANT_EXTENSION_ENABLED = _env_is_true("MLAI_MCP_AGENT_GRANT_EXTENSION_ENABLED", False)
@@ -2878,7 +2903,6 @@ ARTICLES_FREE_FIRST_ARTICLE_DAILY_CAP = int(os.getenv("ARTICLES_FREE_FIRST_ARTIC
 # Reservations in one hour that raise a free_cap_spike ops alert (0 = off).
 ARTICLES_FREE_FIRST_ARTICLE_SPIKE_THRESHOLD = int(os.getenv("ARTICLES_FREE_FIRST_ARTICLE_SPIKE_THRESHOLD", "25"))
 ARTICLES_SAVED_PREVIEW_RECOVERY_DOMAINS = os.environ.get("ARTICLES_SAVED_PREVIEW_RECOVERY_DOMAINS", "mlai.au")
-ARTICLES_SAVED_PREVIEW_RECOVERY_ENABLED = _env_is_true("ARTICLES_SAVED_PREVIEW_RECOVERY_ENABLED", False)
 ARTICLES_ARTICLE_RECOVERY_ENABLED = _env_is_true("ARTICLES_ARTICLE_RECOVERY_ENABLED", False)
 CONTENT_FACTORY_ARTICLE_DELIVERY_V1_APPLY_ENABLED = _env_is_true("CONTENT_FACTORY_ARTICLE_DELIVERY_V1_APPLY_ENABLED", False)
 
@@ -2900,9 +2924,7 @@ ARTICLES_GOAL_NOTIFIER_PRIVATE_KEY = os.getenv("ARTICLES_GOAL_NOTIFIER_PRIVATE_K
 
 # Robustness R7 (default off). Merge worker run snapshots by meaning: rails
 # still refuse a real mismatch, other fields record drift instead of refusing.
-ARTICLES_SNAPSHOT_MERGE_BY_MEANING_ENABLED = _env_is_true("ARTICLES_SNAPSHOT_MERGE_BY_MEANING_ENABLED", False)
 # Accept Content Factory's append-only run events into a bounded log on the run.
-ARTICLES_RUN_EVENTS_ENABLED = _env_is_true("ARTICLES_RUN_EVENTS_ENABLED", False)
 # Robustness Phase 3: fold ContentFactoryJob into ContentFactoryRun. Copy every
 # Job write onto the run's backend columns; then compare run reads with Job
 # reads (logging field names only); then serve those reads from the run.
@@ -2990,7 +3012,6 @@ MY_STARTUP_WEBSITE_CHECKS_BACKGROUND_ENABLED = _env_is_true("MY_STARTUP_WEBSITE_
 
 # Startup shared access and email invites (held until their security sign-off).
 # Kept outside the P2 block, which lists only P2 cohort switches.
-MY_STARTUP_SHARED_ACCESS_ENABLED = _env_is_true("MY_STARTUP_SHARED_ACCESS_ENABLED", False)
 MY_STARTUP_EMAIL_INVITES_ENABLED = _env_is_true("MY_STARTUP_EMAIL_INVITES_ENABLED", False)
 
 # Kill switch, default on (plan step A8): the owner's Restart moves an article's
@@ -3021,8 +3042,6 @@ ARTICLES_SOURCE_SYNC_ENABLED = _env_is_true("ARTICLES_SOURCE_SYNC_ENABLED", Fals
 FOUNDER_TEST_ORGANIZATION_IDS = os.getenv("FOUNDER_TEST_ORGANIZATION_IDS", "").strip()
 STARTUP_PORTFOLIO_TEST_COMPANY_IDS = os.getenv("STARTUP_PORTFOLIO_TEST_COMPANY_IDS", "")
 STARTUP_PORTFOLIO_REVIEW_ORGANIZATION_IDS = os.getenv("STARTUP_PORTFOLIO_REVIEW_ORGANIZATION_IDS", "")
-STARTUP_PORTFOLIO_SNAPSHOTS_ENABLED = _env_is_true("STARTUP_PORTFOLIO_SNAPSHOTS_ENABLED", False)
-STARTUP_PORTFOLIO_REMINDERS_ENABLED = _env_is_true("STARTUP_PORTFOLIO_REMINDERS_ENABLED", False)
 # Plan F9, decision D12: the daily founder-health report and its SLO lines.
 # Staged rollout, default off. Off, the scheduler posts nothing; the read-only
 # ``manage.py founder_health_report`` and the staff console view still work.
@@ -3040,7 +3059,6 @@ ARTICLES_SOURCE_SYNC_DAILY_SCAN_CAP = max(0, int(os.getenv("ARTICLES_SOURCE_SYNC
 # Off: such a setup is staff fixing. Either way it is never Ready, never counts
 # as published and never consumes the free article. Pairs with Content
 # Factory's CONTENT_FACTORY_SETUP_LADDER.
-ARTICLES_SETUP_LADDER_ENABLED = _env_is_true("ARTICLES_SETUP_LADDER_ENABLED", False)
 ARTICLES_MODEL_LED_READY_ENABLED = _env_is_true("ARTICLES_MODEL_LED_READY_ENABLED", False)
 ARTICLES_TTHUYNH_SETUP_PUBLISH_ENABLED = _env_is_true("ARTICLES_TTHUYNH_SETUP_PUBLISH_ENABLED", False)
 ARTICLES_TTHUYNH_FIXTURE_NESTED_REVIEW_ENABLED = _env_is_true("ARTICLES_TTHUYNH_FIXTURE_NESTED_REVIEW_ENABLED", False)
@@ -3053,7 +3071,6 @@ ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS = os.environ.get("ARTICLES_SETUP_VISUAL_PR
 # off, the endpoint answers 404 and clients keep today's website step.
 MY_STARTUP_WEBSITE_PREFLIGHT_ENABLED = _env_is_true("MY_STARTUP_WEBSITE_PREFLIGHT_ENABLED", False)
 # Plan E3b: reminders and guidance-change notices for website leads (no organisation). Default off.
-MY_STARTUP_WEBSITE_LEAD_REMINDERS_ENABLED = _env_is_true("MY_STARTUP_WEBSITE_LEAD_REMINDERS_ENABLED", False)
 
 # Founder-proof article flow switches (outside the P2 block; all default off).
 # Default off: one decision for "the founder's branch moved". With it on, the
@@ -3080,6 +3097,15 @@ ARTICLES_READINESS_RECHECK_RULES_ENABLED = _env_is_true("ARTICLES_READINESS_RECH
 ARTICLES_READINESS_PIN_ENABLED = _env_is_true("ARTICLES_READINESS_PIN_ENABLED", False)
 ARTICLES_READINESS_NIGHTLY_COMPARE_ENABLED = _env_is_true("ARTICLES_READINESS_NIGHTLY_COMPARE_ENABLED", True)
 ARTICLES_READINESS_DOMAINS = os.getenv("ARTICLES_READINESS_DOMAINS", "talathrive.com,la-vie.com.au,mlai.au")
+
+# Articles: let a founder's own agent (a ChatGPT Dot) reshape the tone of an
+# article while Content Factory writes it (content_factory/article_voice_reshape.py).
+# Off by default; when on, only organizations listed by id take part ("*" = all).
+ARTICLES_VOICE_RESHAPE_ENABLED = _env_is_true("ARTICLES_VOICE_RESHAPE_ENABLED", False)
+ARTICLES_VOICE_RESHAPE_ORGANIZATION_IDS = _env_list("ARTICLES_VOICE_RESHAPE_ORGANIZATION_IDS", [])
+# Content Factory's own key for the voice-reshape service endpoints. Narrower
+# than the shared service key, because these endpoints send text as a person.
+CONTENT_FACTORY_VOICE_RESHAPE_KEY = os.getenv("CONTENT_FACTORY_VOICE_RESHAPE_KEY", "")
 
 # P2 founder journey ("self-healing"). Every switch defaults off, so a deploy
 # alone changes nothing. New behaviour applies only to the P2 cohort

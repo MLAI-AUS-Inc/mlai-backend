@@ -362,23 +362,6 @@ def get_owned_org_configs(slack_user_id: str):
     )
 
 
-def get_owned_org_config(slack_user_id: str, domain: str) -> Optional[OrganizationContentConfig]:
-    normalized_domain = normalize_domain(domain or "")
-    actor_ids = _actor_id_filter_values(slack_user_id)
-    if not actor_ids or not normalized_domain:
-        return None
-
-    return (
-        OrganizationContentConfig.objects
-        .select_related("organization")
-        .filter(
-            connected_slack_user_id__in=actor_ids,
-            organization__domain=normalized_domain,
-        )
-        .first()
-    )
-
-
 def read_bound_repository(connection, url):
     """Read a bound repository, refreshing one stale installation token once.
 

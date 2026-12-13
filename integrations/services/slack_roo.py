@@ -23,10 +23,8 @@ def public_roo_endpoint(path, key):
 
 
 def public_roo_command_endpoint():
-    """Expose the member command route only after its downstream release."""
-    if settings.COMMUNITY_CHAT_ROO_PRIVATE_COMMANDS_ENABLED:
-        return public_roo_endpoint("/api/chat-command", settings.ROO_PRIVATE_COMMAND_API_KEY)
-    return None
+    """The Public Roo member command route."""
+    return public_roo_endpoint("/api/chat-command", settings.ROO_PRIVATE_COMMAND_API_KEY)
 
 
 def public_roo_target():

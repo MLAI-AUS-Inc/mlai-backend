@@ -30,9 +30,11 @@ class MentoringViewTests(unittest.TestCase):
     @override_settings(MENTOR_BOOKING_ENABLED=True)
     def test_list_mentors(self):
         self.service.list_mentors.return_value = [{'id': 1}]
-        response = self.call(views.MentorListView)
+        with patch('mentoring.introduction_service.visible') as visible:
+            visible.return_value.filter.return_value = []
+            response = self.call(views.MentorListView)
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.data, {'mentors': [{'id': 1}]})
+        self.assertEqual(response.data, {'mentors': [{'id': 1, 'introduction': None}], 'introductions_enabled': True})
         self.assertEqual(response['Cache-Control'], 'private, no-store')
 
     @override_settings(MENTOR_BOOKING_ENABLED=False)

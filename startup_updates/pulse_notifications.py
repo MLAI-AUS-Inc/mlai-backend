@@ -251,10 +251,12 @@ def drain(now=None, *, clock=time.monotonic) -> dict:
 
 
 def scheduled_pulse_sweeps() -> dict:
-    """Scheduler entry: release queued months, then announce ended runs. Never raises."""
+    """Scheduler entry: release queued months, announce ended runs, score shared updates. Never raises."""
+    from community_chat.startups.quality import sweep as score_shared_updates
     from startup_updates.run_queue import promote_held_runs
     results = {}
-    for name, function in (("queue", promote_held_runs), ("enqueue", enqueue), ("drain", drain)):
+    for name, function in (("queue", promote_held_runs), ("enqueue", enqueue), ("drain", drain),
+            ("quality", score_shared_updates)):
         try:
             results[name] = function()
         except Exception as exc:  # noqa: BLE001

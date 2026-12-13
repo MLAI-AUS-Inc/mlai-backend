@@ -1,7 +1,7 @@
 from django.urls import path
 from . import views
 from .blockers import PulseBlockerView
-from .agent_connections import AgentConnectionView, AgentAuthorizationView, AgentDraftTaskView
+from .agent_connections import AgentConnectionView, AgentAuthorizationView, AgentDraftTaskView, AgentDraftReplyView, AgentDraftReplyStatusView
 from .public_views import PublicUpdateView
 from .connections import ConnectView, DisconnectView, connect_browser
 from .runs import AcknowledgeRunView, RunsView
@@ -13,6 +13,8 @@ urlpatterns = [
     path("agent-connection/", AgentConnectionView.as_view(), name="chat_startups_agent_connection"),
     path("agent-connection/authorization/<str:request_id>/", AgentAuthorizationView.as_view(), name="chat_startups_agent_authorization"),
     path("agent-draft-task/", AgentDraftTaskView.as_view(), name="chat_startups_agent_draft_task"),
+    path("agent-draft-reply/", AgentDraftReplyView.as_view(), name="chat_startups_agent_draft_reply"),
+    path("agent-draft-reply/status/", AgentDraftReplyStatusView.as_view(), name="chat_startups_agent_draft_reply_status"),
     path("public/<int:update_id>/", PublicUpdateView.as_view(), name="chat_startups_public_update"),
     path("connect/browser/", connect_browser, name="chat_startups_connect_browser"),
     path("connect/<str:provider>/", ConnectView.as_view()),
@@ -25,8 +27,11 @@ urlpatterns = [
     path("blocker/", PulseBlockerView.as_view()),
     path("updates/", views.UpdatesView.as_view(), name="chat_startups_updates"),
     path("updates/<int:update_id>/", views.UpdateView.as_view(), name="chat_startups_update"),
+    path("updates/<int:update_id>/grade/", views.GradeView.as_view(), name="chat_startups_grade"),
     path("updates/<int:update_id>/publish/", views.PublishView.as_view(), name="chat_startups_publish"),
     path("community/", views.CommunityView.as_view(), name="chat_startups_community"),
+    path("community/featured/", views.FeaturedView.as_view(), name="chat_startups_featured"),
+    path("community/startups/<int:organization_id>/", views.StartupUpdatesView.as_view(), name="chat_startups_startup"),
     path("community/<int:update_id>/", views.CommunityUpdateView.as_view(), name="chat_startups_community_update"),
     path("viewers/", viewer_views.ViewersView.as_view(), name="chat_startups_viewers"),
     path("viewers/suggestions/", viewer_views.ViewerSuggestionsView.as_view(), name="chat_startups_viewer_suggestions"),

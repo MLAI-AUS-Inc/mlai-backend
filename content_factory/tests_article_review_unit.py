@@ -15,7 +15,11 @@ from .article_preview_lease import ArticlePreviewLeaseProxyView, SALT, LIFETIME
 
 class ArticleReviewTests(SimpleTestCase):
     def setUp(self):
-        self.run = SimpleNamespace(run_id='article-1', workflow='article_generation', result={}, organization_id=7, domain='company.test', run_request={'delivery_mode': 'content_only'})
+        self.run = SimpleNamespace(run_id='article-1', workflow='article_generation', status='completed', result={}, organization_id=7, domain='company.test', run_request={'delivery_mode': 'content_only'})
+        # Saved preview recovery has its own tests; these never reach its database rows.
+        observed = patch("content_factory.article_preview_recovery.observed_edit")
+        observed.start()
+        self.addCleanup(observed.stop)
 
     @patch('content_factory.article_review_views.views.VibeMarketingComponentComment')
     def test_comments_require_exact_waiver_including_body(self, model):

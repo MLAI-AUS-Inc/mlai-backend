@@ -1252,13 +1252,14 @@ class StartupUpdateRewardServiceTests(TestCase):
         self.company = VibeRaisingCompany.objects.create(profile=profile, organization=self.org,
             name='Acme', registered=True, abn='89000000019', entity_type_code='OIE',
             abr_verified_at=timezone.now())
-        self.month = date(2026, 7, 1)
+        from startup_updates.rewards import MELBOURNE
+        self.month = timezone.localdate(timezone=MELBOURNE).replace(day=1)
         self.eligibility_patch = patch('startup_updates.reward_eligibility.startup_reward_eligibility',
             return_value={'eligible': True})
         self.eligibility = self.eligibility_patch.start()
         self.addCleanup(self.eligibility_patch.stop)
 
-    def draft(self, month=None, *, audience="community"):
+    def draft(self, month=None, *, audience="community", text="We launched our pilot with six local schools."):
         from startup_updates.models import (
             MonthlyUpdateApproval, MonthlyUpdateDraft, MonthlyUpdateRevision, MonthlyEvidenceSnapshot,
         )
@@ -1271,7 +1272,7 @@ class StartupUpdateRewardServiceTests(TestCase):
         snapshot = MonthlyEvidenceSnapshot.objects.create(organization=self.org, month=draft.month,
             content_hash=digest, payload={})
         revision = MonthlyUpdateRevision.objects.create(draft=draft, snapshot=snapshot, number=1,
-            audience=audience, content_hash=digest, structured_memo={"_audience_visibility": visibility})
+            audience=audience, content_hash=digest, structured_memo={"_audience_visibility": visibility, "summary": text})
         MonthlyUpdateApproval.objects.create(revision=revision, actor=self.user,
             content_hash=digest, audience_visibility=visibility)
         draft.current_revision = draft.published_revision = revision
@@ -1295,10 +1296,10 @@ class StartupUpdateRewardServiceTests(TestCase):
         self.assertEqual(self._balance(), 5)
         self.eligibility.assert_not_called()
 
-    def test_private_completion_keeps_existing_monthly_allowance_rule(self):
+    def test_first_paid_private_update_uses_the_monthly_allowance(self):
         self.award(self.draft(audience="private"))
         self.award(self.draft())
-        self.assertEqual(self._balance(), 10)
+        self.assertEqual(self._balance(), 5)
 
     def test_same_update_retry_is_idempotent(self):
         draft = self.draft()
@@ -1306,24 +1307,24 @@ class StartupUpdateRewardServiceTests(TestCase):
         self.assertFalse(self.award(draft))
         self.assertEqual(self._balance(), 20)
 
-    def test_additional_update_same_month_gets_five(self):
+    def test_additional_update_same_month_gets_nothing(self):
         self.award(self.draft())
         self.award(self.draft())
-        self.assertEqual(self._balance(), 25)
+        self.assertEqual(self._balance(), 20)
 
     def test_different_reporting_month_does_not_reset_bonus(self):
         self.award(self.draft())
         self.award(self.draft(date(2026, 8, 1)))
-        self.assertEqual(self._balance(), 25)
+        self.assertEqual(self._balance(), 20)
 
     def test_deleted_update_does_not_reopen_monthly_bonus(self):
         draft = self.draft()
         self.award(draft)
         draft.delete()
         self.award(self.draft())
-        self.assertEqual(self._balance(), 25)
+        self.assertEqual(self._balance(), 20)
 
-    def test_unverified_company_gets_five(self):
+    def test_registered_company_without_website_match_gets_five(self):
         self.eligibility.return_value = {'eligible': False}
         self.assertTrue(self.award(self.draft()))
         self.assertEqual(self._balance(), 5)
@@ -1337,13 +1338,13 @@ class StartupUpdateRewardServiceTests(TestCase):
         from datetime import datetime
         from zoneinfo import ZoneInfo
         zone = ZoneInfo("Australia/Melbourne")
-        first = self.draft()
+        first = self.draft(date(2026, 9, 1))
         first.first_published_at = datetime(2026, 9, 30, 23, 59, tzinfo=zone)
         first.save(update_fields=["first_published_at"])
         self.award(first)
         Ledger.objects.filter(reference_id=str(first.pk), source="STARTUP_UPDATE").update(
             created_at=datetime(2026, 10, 1, 0, 1, tzinfo=zone))
-        second = self.draft()
+        second = self.draft(date(2026, 10, 1))
         second.first_published_at = datetime(2026, 10, 1, 0, 2, tzinfo=zone)
         second.save(update_fields=["first_published_at"])
         self.award(second)
@@ -1365,6 +1366,72 @@ class StartupUpdateRewardServiceTests(TestCase):
         receipt = award_completion(teammate, self.company, draft, newly_approved=False)
         self.assertFalse(receipt['creditedToCurrentUser'])
         self.assertFalse(PointsAccount.objects.filter(user=teammate).exists())
+
+
+    def test_missing_verification_does_not_issue_points_even_for_private_updates(self):
+        self.company.abr_verified_at = None
+        self.company.save(update_fields=["abr_verified_at"])
+        for audience in ("private", "community"):
+            self.assertFalse(self.award(self.draft(audience=audience)))
+        self.assertEqual(self._balance(), 0)
+        self.eligibility.assert_not_called()
+
+    def test_backdated_and_placeholder_updates_do_not_spend_current_allowance(self):
+        from datetime import timedelta
+        self.assertFalse(self.award(self.draft((self.month - timedelta(days=1)).replace(day=1))))
+        self.assertFalse(self.award(self.draft(text="sf fs as sf")))
+        self.assertFalse(self.award(self.draft(text="")))
+        self.assertTrue(self.award(self.draft()))
+        self.assertEqual(self._balance(), 20)
+
+    def test_missing_or_foreign_approval_cannot_mint_a_credit(self):
+        from startup_updates.models import MonthlyUpdateApproval
+        draft = self.draft()
+        other = User.objects.create_user(email="other@example.test")
+        approval = MonthlyUpdateApproval.objects.filter(revision=draft.published_revision)
+        approval.update(actor=other)
+        self.assertFalse(self.award(draft))
+        approval.update(actor=self.user, content_hash="stale")
+        self.assertFalse(self.award(draft))
+        approval.delete()
+        self.assertFalse(self.award(draft))
+        self.assertEqual(self._balance(), 0)
+
+    def test_full_correction_is_visible_without_reopening_the_slot(self):
+        from startup_updates.rewards import update_reward_receipt
+        draft = self.draft()
+        self.assertTrue(self.award(draft))
+        original = Ledger.objects.get(source="STARTUP_UPDATE", user=self.user)
+        PointsService.reverse_volunteer(self.user, original=original, actor_id="test", reason="test")
+        self.assertEqual(update_reward_receipt(draft, user=self.user)["points"], 0)
+        self.assertFalse(self.award(draft))
+        self.assertFalse(self.award(self.draft()))
+        self.assertEqual(self._balance(), 0)
+
+    def test_legacy_company_month_credit_blocks_another_profile_for_the_business(self):
+        from founder_tools.models import VibeRaisingCompany
+        from organizations.models import Organization
+        sibling = VibeRaisingCompany.objects.create(
+            organization=Organization.objects.create(name="Old name", domain="old.example"),
+            name="Old name", abn="89 000 000 019", closed_at=timezone.now())
+        PointsService.award(user=self.user, delta=20, source="STARTUP_UPDATE", description="Legacy",
+            created_by_slack_id="system", idempotency_key=f"monthly_update_reward:{sibling.pk}:{self.month:%Y-%m}",
+            reference_type="MONTHLY_UPDATE_DRAFT", reference_id="removed")
+        self.assertFalse(self.award(self.draft()))
+        self.assertEqual(self._balance(), 20)
+
+    def test_changing_registration_after_award_cannot_free_the_old_business(self):
+        from founder_tools.models import VibeRaisingCompany
+        from organizations.models import Organization
+        self.assertTrue(self.award(self.draft()))
+        VibeRaisingCompany.objects.filter(pk=self.company.pk).update(abn="91000000028")
+        self.assertFalse(self.award(self.draft()))
+        self.org = Organization.objects.create(name="New name", domain="new.example")
+        self.company = VibeRaisingCompany.objects.create(
+            organization=self.org, name="New name", registered=True, abn="89 000 000 019",
+            entity_type_code="OIE", abr_verified_at=timezone.now())
+        self.assertFalse(self.award(self.draft()))
+        self.assertEqual(self._balance(), 20)
 
 
 class PermissionTests(TestCase):

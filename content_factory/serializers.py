@@ -252,8 +252,6 @@ class WrittenArticleCreateSerializer(serializers.Serializer):
     job_id = serializers.CharField(required=False, allow_null=True)
 
 
-
-
 class KeywordStatusUpdateSerializer(serializers.Serializer):
     """Serializer for updating keyword status."""
     status = serializers.ChoiceField(choices=[
@@ -292,35 +290,6 @@ class TopicFeedbackRequestSerializer(serializers.Serializer):
     reason_text = serializers.CharField(required=False, allow_blank=True, allow_null=True)
     decline_scope = serializers.CharField(required=False, allow_blank=True, default='similar')
     source = serializers.CharField(required=False, allow_blank=True, default='homepage_topic_card')
-
-
-class TopicFeedbackSerializer(serializers.ModelSerializer):
-    """Serializer for stored topic feedback memory."""
-    domain = serializers.CharField(source='organization.domain', read_only=True)
-    active = serializers.SerializerMethodField()
-
-    class Meta:
-        model = TopicFeedback
-        fields = [
-            'id',
-            'domain',
-            'keyword',
-            'keyword_normalized',
-            'feedback_type',
-            'reason_code',
-            'reason_text',
-            'decline_scope',
-            'source',
-            'session_id',
-            'active',
-            'created_at',
-            'updated_at',
-            'restored_at',
-        ]
-        read_only_fields = fields
-
-    def get_active(self, obj):
-        return obj.restored_at is None
 
 
 class ContentIslandSerializer(serializers.ModelSerializer):

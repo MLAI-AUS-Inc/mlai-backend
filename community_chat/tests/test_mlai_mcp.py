@@ -24,7 +24,10 @@ class UnifiedOAuthTests(SimpleTestCase):
             "code_challenge_method": "S256", "state": "synthetic-client-state"}
 
     def test_omitted_host_scope_offers_explicit_consent_and_legacy_stays_narrow(self):
-        self.assertEqual(set(oauth.create_intent(self.query)["scopes"]), config.ALL_SCOPES)
+        # The catch up permission is offered only while its switch is on.
+        self.assertEqual(set(oauth.create_intent(self.query)["scopes"]), config.ALL_SCOPES - {"community:read-state"})
+        with self.settings(MLAI_MCP_CATCH_UP_ENABLED=True):
+            self.assertEqual(set(oauth.create_intent(self.query)["scopes"]), config.ALL_SCOPES)
         self.assertEqual(oauth.create_intent({**self.query, "scope": "startup:brief:read"})["scopes"], ["startup:brief:read"])
         with self.assertRaises(oauth.OAuthError):
             oauth.create_intent({**self.query, "resource": config.mcp_url(), "scope": "article:publish"})

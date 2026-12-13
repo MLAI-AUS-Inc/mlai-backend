@@ -3,7 +3,6 @@
 from collections import defaultdict
 from datetime import datetime, time, timedelta
 
-from django.conf import settings
 from django.core.cache import cache
 from django.utils import timezone
 
@@ -75,8 +74,6 @@ def refresh(*, now=None, dry_run=False):
 
 
 def scheduled_refresh():
-    if not getattr(settings, "STARTUP_PORTFOLIO_SNAPSHOTS_ENABLED", False):
-        return {"status": "disabled"}
     key = f"startup-portfolio:weeks:{portfolio.local_day(timezone.now())}"
     if not cache.add(key, True, 90000):
         return {"status": "already_run"}

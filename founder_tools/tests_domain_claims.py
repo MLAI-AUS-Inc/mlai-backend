@@ -140,6 +140,9 @@ class DomainClaimTests(TestCase):
 
     def test_the_same_founder_can_add_a_deleted_startup_again(self):
         first = self._create(self.owner_client)
+        # A startup made before shared access keeps the legacy delete path.
+        VibeRaisingCompany.objects.filter(pk=first.data["id"]).update(
+            membership_policy=VibeRaisingCompany.LEGACY_ACCESS)
         organization = Organization.objects.get(domain="acme.test")
         with patch(_REVOKE, return_value=_REVOKE_OK):
             deleted = self.owner_client.delete(f"{COMPANIES_URL}{first.data['id']}/")

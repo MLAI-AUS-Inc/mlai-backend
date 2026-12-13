@@ -102,10 +102,13 @@ Whoever can read `/srv/agent-bridges/chatgpt-dots` can act as each connected mem
    | `AGENT_RUNTIME_BRIDGE_MATRIX_TOKEN` | `as_token` from `mlai-backend-registration.yaml` |
    | `AGENT_RUNTIME_BRIDGE_MATRIX_SERVER` | The Synapse server name |
    | `AGENT_RUNTIME_BRIDGE_GHOST_PREFIX` | Only if the bridge's `username_template` is not `chatgpt-dots_{{.}}` |
-   | `AGENT_RUNTIME_BRIDGE_SIGNIN_USERS` | Comma-separated MLAI user ids allowed to connect. Empty means nobody |
+   | `AGENT_RUNTIME_BRIDGES` | Only for a bridge added beside the first. JSON keyed by app id: `{"<app id>": {"provision_url", "provision_secret", "ghost_prefix"}}`. Each bridge has its own address and secret. Grok and Muse also require a provider-specific `users` array of string MLAI owner IDs, and `sign_in_origins` lists exact HTTPS origins for link-based login |
+   | `AGENT_RUNTIME_BRIDGE_SIGNIN_PROVIDERS` | Comma-separated app ids whose sign-in is on. Defaults to `openai-dot`; a further provider stays off until it is named here and has a record in `agent_runtime/bridge_signin.py` |
+   | `AGENT_RUNTIME_BRIDGE_SIGNIN_USERS` | Comma-separated Dot pilot owner IDs when member rollout is off. Empty means nobody |
+   | `AGENT_RUNTIME_BRIDGE_SIGNIN_ALL_USERS_ENABLED` | Default false. Explicitly opens ChatGPT Dot sign-in to eligible signed-in community members. Requires a verified device and an active, owner-proven installation. Grok and Muse keep their own provider-specific pilot allowlists |
    | `AGENT_RUNTIME_BRIDGE_SIGNIN_ENABLED` | `true`, last, once everything above is in place |
 
-   The path also needs `AGENT_RUNTIME_NATIVE_ENABLED`, `AGENT_RUNTIME_PERSONAL_CONTEXT_ENABLED` and `AGENT_RUNTIME_DOT_MESSAGING_ENABLED`, which are already on in production.
+   Hosted Dot enrollment needs `AGENT_RUNTIME_ENABLED=true`, `AGENT_RUNTIME_NATIVE_ENABLED=true` and `AGENT_RUNTIME_PERSONAL_CONTEXT_ENABLED=true` on the backend. Opening the owner's DM also requires `BUZZ_AGENT_NATIVE_ENABLED=true` and `BUZZ_AGENT_PERSONAL_CONTEXT_ENABLED=true` on the community relay, with its gateway identity and backend registry configured.
 
 9. **Check from the backend host.** `sh ops/agent_bridges/smoke.sh` with the variables its header lists. It only reads. It prints the backend's homeserver identity and the login flows, which must include `cookies`.
 
@@ -124,6 +127,85 @@ With one owner in `AGENT_RUNTIME_BRIDGE_SIGNIN_USERS`:
 ### If ChatGPT challenges the server address
 
 The bridge logs a Cloudflare block. ChatGPT is refusing a data-centre address. The bridge supports an outbound proxy (the `network` section of its config). Do not add members until the owner's connection has stayed up for a week.
+
+## Opening Dot to eligible members
+
+Before enabling `AGENT_RUNTIME_BRIDGE_SIGNIN_ALL_USERS_ENABLED`, use two independent
+pilot accounts and two distinct ChatGPT Dots. Confirm each owner’s private DM,
+send/retry receipts, a second verified device, cross-owner denials, and removal
+of one account while the other stays connected. Check the privacy disclosure
+and available capacity. Existing private pilot membership remains the default.
+
+Enrollment requires a signed challenge from the verified device. Later hosted
+requests check the active owner, verified device and current relay membership.
+For device-bound MLAI Chat sessions, a supplied device header must match the
+key on the session for both bearer and cookie authentication. Platform JWTs
+authenticate the account and rely on those endpoint checks. A device header
+alone does not prove possession of the signing key or protect a stolen platform token.
+
+A member with a new Dot must select it in ChatGPT and send one message there
+before connecting. The pinned connector requires a timestamped message to
+establish its history boundary. On the private host, leave Matrix double
+puppeting disabled so the bridge publishes both the owner’s provider ghost
+and the agent ghost as room members.
+
+The backend binds each Dot to the matching ChatGPT login. It verifies the SHA-256
+identity used by pinned upstream `login.go` from the provider-side owner and
+agent ghosts in that private Matrix room. An old one-click record without this
+evidence requires a new connection and cannot serve private content. The initial
+sign-in page and extraction script are pinned to the reviewed Dot release. When
+updating upstream, compare the script body, expected page and credential field
+IDs with `agent_runtime/bridge_signin.py` and repeat the two-owner test.
+
+Turning the member switch off returns to the explicit Dot pilot allowlist.
+Removing an owner from eligibility blocks the owner's bridge immediately. Keep
+the private provisioning service and credentials available until its scheduler
+has drained those sessions. An unavailable upstream logout leaves a cleanup
+claim for retry; the old binding no longer serves the DM.
+
+## Existing Grok Bot via an approved routine
+
+Follow the [private Grok pilot runbook](../../docs/muse-grok-direct-pilots.md#connect-an-existing-grok-bot-on-the-hosted-backend) for a member with a webhook routine.
+The web process and native worker need the same read-only registry. The worker
+checks the member and community again before publishing the signed profile.
+This path uses the private DM and signed enrollment without enabling a Matrix
+adapter for Grok. Routine replies are limited to the outstanding message.
+
+## Grok Bot and Muse adapter contract
+
+Both adapters are disabled in the shipped configuration. The tested services are
+private test doubles. Enabling a real provider requires a separately qualified
+member-authorized messaging service for the existing bot or Muse conversation.
+
+The community relay needs the same two relay switches as Dot and a build that
+recognizes the selected provider's registry ID. Its `open_dm` permission for
+Grok and Muse accepts an empty participant list to create just the owner/agent
+pair. Their private enrollment does not require the backend Dot personal-mentions switch.
+
+- A Grok adapter uses login flow `link` and a `display_and_wait` step. A Muse
+  adapter uses flow `code` and may request declared fields through `user_input`.
+  For external login links, set `sign_in_origins` on that provider's bridge
+  record. Keep provisioning credentials and member session tokens on the private host.
+- The stable **login ID** in the BridgeV2 completion response and `v3/whoami`
+  is the SHA-256 digest of the UTF-8 external account ID, a single NUL separator,
+  and the external owner's stable user ID. Include a joined owner-side ghost
+  named `self:<account>:<owner>` and one agent ghost named `bot:<account>:<bot>`
+  or `main:<account>:<muse>`, escaped according to the BridgeV2 namespace.
+  Use the same identifiers after provider token rotation. Never derive them
+  from profile names. Invite-only rooms reject extra members or invitees.
+- A link step or status returns `state: choose_agent` and a `choices` array
+  when a Grok account has multiple eligible bots. Each choice provides
+  `name`, `description` (the provider's distinguishing bot ID) and `handle`.
+  POST `{"handle": "..."}` to `installations/{id}/link/choose/` on the same
+  verified device. On success the existing link response includes the MLAI DM.
+  Repeating the chosen handle returns the same DM. A candidate is reverified
+  against the authenticated login and room membership before use.
+- Adding a sibling Grok bot reuses the healthy account with a
+  `display_and_wait` / `nothing` step. Removing one installation frees its
+  slot and stops its delivery. The last removal logs out the upstream session.
+  Keep provisioning credentials available during a provider shutdown so the
+  scheduler can drain abandoned selection attempts and revoked installations.
+  Adapters must also expire abandoned provisional upstream login processes.
 
 ## Day to day
 

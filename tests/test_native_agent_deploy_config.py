@@ -25,6 +25,18 @@ def active():
 
 
 class NativeAgentDeployConfigTests(unittest.TestCase):
+    def test_grok_registry_is_read_only_for_web_and_native_provisioning(self):
+        import yaml
+
+        services = yaml.safe_load((ROOT / "docker-compose.yml").read_text())["services"]
+        expected = {"web", "web-candidate", "native-agent-worker"}
+        path = "/run/mlai/grok/routines.json"
+        mount = "${AGENT_RUNTIME_GROK_ROUTINE_SECRET_DIR:-/etc/mlai/grok-routines}:/run/mlai/grok:ro"
+        self.assertEqual({name for name, service in services.items()
+                          if mount in service.get("volumes", [])}, expected)
+        self.assertEqual({name for name, service in services.items()
+                          if service.get("environment", {}).get("AGENT_RUNTIME_GROK_ROUTINE_FILE") == path}, expected)
+
     def test_personal_context_is_explicit_and_needs_the_existing_gateway(self):
         validate({})
         validate({**active(), "AGENT_RUNTIME_PERSONAL_CONTEXT_ENABLED": "true"})
@@ -38,14 +50,6 @@ class NativeAgentDeployConfigTests(unittest.TestCase):
         deploy = (ROOT / "deploy.sh").read_text()
         self.assertIn('AGENT_RUNTIME_PERSONAL_CONTEXT_ENABLED="${AGENT_RUNTIME_PERSONAL_CONTEXT_ENABLED:-false}"', deploy)
         self.assertIn("export AGENT_RUNTIME_PERSONAL_CONTEXT_ENABLED", deploy)
-
-    def test_guest_replies_need_personal_conversation_access(self):
-        key = "AGENT_RUNTIME_NATIVE_GUEST_REPLY_ENABLED"
-        validate({**active(), key: "false"})
-        validate({**active(), "AGENT_RUNTIME_PERSONAL_CONTEXT_ENABLED": "true", key: "true"})
-        for environment in ({key: "true"}, {**active(), key: "true"}):
-            with self.assertRaises(ValueError):
-                validate(environment)
 
     def test_dormant_configuration_and_complete_explicit_activation(self):
         validate({})
@@ -116,7 +120,6 @@ class NativeAgentDeployConfigTests(unittest.TestCase):
                           other: "synthetic-independent-boost-charge-credential"})
         workflow = (ROOT / ".github/workflows/deploy.yml").read_text()
         self.assertIn("COMMUNITY_CHAT_BOOST_SERVICE_TOKEN: ${{ secrets.COMMUNITY_CHAT_BOOST_SERVICE_TOKEN || '' }}", workflow)
-        self.assertIn("COMMUNITY_CHAT_NATIVE_BOOST_ADMISSIONS_ENABLED: ${{ vars.COMMUNITY_CHAT_NATIVE_BOOST_ADMISSIONS_ENABLED || 'false' }}", workflow)
         deploy = (ROOT / "deploy.sh").read_text()
         self.assertIn('install_remote_env_secret COMMUNITY_CHAT_BOOST_SERVICE_TOKEN "$COMMUNITY_CHAT_BOOST_SERVICE_TOKEN"', deploy)
 
@@ -218,13 +221,9 @@ class MaekSafetyConfigTests(unittest.TestCase):
         "AGENT_RUNTIME_NATIVE_BACKLOG_REPLAY": "false",
         "AGENT_RUNTIME_MCP_EVENTS_LEASE_POLICY": "24h",
         "AGENT_RUNTIME_NATIVE_DURABLE_WATCH": "false",
-        "AGENT_RUNTIME_NATIVE_GUEST_REPLY_ENABLED": "false",
         "AGENT_RUNTIME_NATIVE_DENIAL_GRACE_SECONDS": "600",
         "AGENT_RUNTIME_NATIVE_UNIFIED_GRACE_SECONDS": "86400",
-        "AGENT_RUNTIME_NATIVE_RENEWAL_ENABLED": "false",
-        "AGENT_RUNTIME_DOT_ACCOUNTS_ENABLED": "false",
         "AGENT_RUNTIME_DOT_MEMBERS_ENABLED": "false",
-        "AGENT_RUNTIME_DOT_MESSAGING_ENABLED": "false",
         "AGENT_RUNTIME_MENTION_DIRECTORY_AGENTS": "false",
         "MLAI_MCP_AGENT_GRANT_EXTENSION_ENABLED": "false",
         "MLAI_MCP_REFRESH_REPLAY_GRACE_SECONDS": "60",

@@ -62,7 +62,7 @@ class TaggableAgentTests(SimpleTestCase):
         self.assertEqual(query["state"], "active")
         self.assertTrue(query["suspended_at__isnull"])
 
-    @override_settings(**FLAGS, AGENT_RUNTIME_NATIVE_GUEST_REPLY_ENABLED=True, AGENT_RUNTIME_PERSONAL_CONTEXT_ENABLED=True)
+    @override_settings(**FLAGS, AGENT_RUNTIME_PERSONAL_CONTEXT_ENABLED=True)
     def test_guest_reply_follows_the_fixed_reply_switch(self):
         with patch("agent_runtime.personal_context.enabled", return_value=True):
             [row] = mention_directory.taggable_agents()

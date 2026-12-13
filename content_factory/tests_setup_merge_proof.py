@@ -107,6 +107,42 @@ class SetupMergeProofTests(SetupMergeFixture, TestCase):
         self.run.save(update_fields=["result"])
         self.assertEqual(self.dispatch()["status"], "completed")
 
+    def _react_target(self, registry_path):
+        """MLAI setup 3d5f4aaa (11 Dec 2026): a native React target names only its detail route_template."""
+        row = self.run.result["publish_targets"][0]
+        del row["route_path"]
+        row.update(delivery_adapter="react_component", route_template="/articles/{category}/{slug}",
+            registration_strategy={"type": "registry_seo_patch", "registry_path": registry_path})
+        self.run.save(update_fields=["result"])
+
+    def _tree(self, *paths):
+        data = {"truncated": False, "tree": [{"path": path, "type": "blob", "sha": "f" * 40} for path in paths]}
+        return self.enterContext(patch("integrations.services.github_connections.read_bound_repository",
+            return_value=Mock(status_code=200, json=Mock(return_value=data), raise_for_status=Mock())))
+
+    def test_a_react_target_with_only_a_route_template_carries_to_its_listing(self):
+        self._react_target("app/articles/registry.ts")
+        tree = self._tree("app/articles/registry.ts", "app/routes/articles.index.tsx")
+        self.assertEqual(self.dispatch()["status"], "completed")
+        self.website.refresh_from_db()
+        self.assertEqual(self.website.verified_sha, MERGED)
+        self.assertIn(f"/git/trees/{MERGED}?recursive=1", tree.call_args.args[1])
+        self.assertTrue(self.fetch.call_args.args[0].endswith("/articles"))
+
+    def test_a_target_whose_registry_is_not_in_the_merged_source_is_never_carried(self):
+        """The 3d5f4aaa target pointed at app/registry.ts; the site's registry is app/articles/registry.ts."""
+        self._react_target("app/registry.ts")
+        self._tree("app/articles/registry.ts", "app/root.tsx")
+        with self.assertRaises(WebsiteAuthorityError):
+            self.dispatch()
+        self.assert_withheld()
+
+    def test_a_truncated_tree_cannot_prove_a_file_missing(self):
+        self._react_target("app/registry.ts")
+        self.enterContext(patch("integrations.services.github_connections.read_bound_repository",
+            return_value=Mock(status_code=200, json=Mock(return_value={"truncated": True, "tree": []}), raise_for_status=Mock())))
+        self.assertEqual(self.dispatch()["status"], "completed")
+
     def test_an_unlinked_preparation_adopts_the_setup_that_merged_the_observed_head(self):
         """TalaThrive, 27 Nov: the push arrived before the run recorded its merge."""
         self.op.receipt = {"setup_run_id": "older-failed-setup"}

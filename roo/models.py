@@ -856,6 +856,22 @@ class CodingModelCall(models.Model):
         ]
 
 
+class BoostModerationWork(models.Model):
+    """One durable action or incident for a verified boost source."""
+
+    key = models.CharField(max_length=255, unique=True)
+    kind = models.CharField(max_length=24)
+    state = models.CharField(max_length=24)
+    data = models.JSONField(default=dict)
+    due_at = models.DateTimeField(default=timezone.now)
+    attempts = models.PositiveIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["kind", "state", "due_at"], name="roo_boost_work_due_idx")]
+
+
 class BoostPostAdmission(models.Model):
     """Durable, idempotent charge decision for one Slack boost root post."""
 

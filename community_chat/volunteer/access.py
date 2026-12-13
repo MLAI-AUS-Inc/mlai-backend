@@ -35,6 +35,11 @@ def flag(name):
 
 def awards_enabled(action_key):
     """Permit scoped objective rewards without enabling unrelated credits."""
+    # A recap approval reserves publication. Only the relay receipt awards points.
+    from roo.native_boost_recaps import ACTION, recap_is_enabled
+
+    if action_key == ACTION:
+        return recap_is_enabled()
     return flag("awards_enabled") or (
         action_key == "helpful_answer" and flag("advice_rewards_enabled")
     ) or (

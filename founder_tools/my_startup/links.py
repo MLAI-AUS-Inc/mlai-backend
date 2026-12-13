@@ -64,10 +64,6 @@ def page_path(path):
     return None
 
 
-def is_startup_request(request):
-    return str(getattr(request, "path", "")).startswith(API_PREFIX)
-
-
 def rewrite_url(value, *, company_id=""):
     """Rewrite only known product URLs on configured MLAI origins."""
     if not isinstance(value, str) or not value or "\\" in value:

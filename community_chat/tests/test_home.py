@@ -213,10 +213,7 @@ class CommunityHomeTests(APITestCase):
         response = self.client.get(self.url)
         self.assertEqual(response.data["roo_slack_user_id"], "UROO")
         with override_settings(ROO_SERVICE_URL="https://roo.test", ROO_PRIVATE_COMMAND_API_KEY="fixture"):
-            with override_settings(COMMUNITY_CHAT_ROO_PRIVATE_COMMANDS_ENABLED=False):
-                self.assertFalse(self.client.get(self.url).data["roo_private_commands"])
-            with override_settings(COMMUNITY_CHAT_ROO_PRIVATE_COMMANDS_ENABLED=True):
-                self.assertTrue(self.client.get(self.url).data["roo_private_commands"])
+            self.assertTrue(self.client.get(self.url).data["roo_private_commands"])
         with override_settings(COMMUNITY_CHAT_RELAY_URL="wss://other.example.test"):
             self.assertIsNone(self.client.get(self.url).data["roo_slack_user_id"])
 
@@ -314,8 +311,11 @@ class CommunityHomeTests(APITestCase):
         self.assertEqual(response.data["earn_actions"][0]["points"], 4)
         self.assertEqual(response.data["earn_actions"][1]["points"], 10)
         update_description = response.data["earn_actions"][1]["description"]
-        self.assertIn("10 Roo points if shared publicly or with the MLAI community", update_description)
-        self.assertIn("Private approvals earn 5 Roo points and do not unlock discounts", update_description)
+        self.assertIn("publish without an ABN", update_description)
+        self.assertIn("one reward per ABN per Melbourne calendar month across all profiles", update_description)
+        self.assertIn("10 Roo points if you share publicly or with the MLAI community", update_description)
+        self.assertIn("5 Roo points, including for private updates", update_description)
+        self.assertIn("Only shared updates unlock discounts", update_description)
         self.assertIn("30 days from first approval", update_description)
         self.assertEqual(
             response.data["earn_actions"][4]["command"],

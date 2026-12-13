@@ -121,7 +121,7 @@
     },
     "self_heal:website_lead_reminders": {
       "grandfathered": true,
-      "reason": "Shipped before F4 rule 7 with an on/off switch but no shadow mode; gated by MY_STARTUP_WEBSITE_LEAD_REMINDERS_ENABLED."
+      "reason": "Shipped before F4 rule 7 with an on/off switch but no shadow mode; the switch was retired once it had been on in production."
     }
   }
 }

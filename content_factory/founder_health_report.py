@@ -104,10 +104,6 @@ def _bounded(queryset, limit):
     return rows[:limit], len(rows) > limit
 
 
-def _hours(seconds):
-    return None if seconds is None else round(seconds / 3600, 1)
-
-
 # ---------------------------------------------------------------------------
 # Sections
 

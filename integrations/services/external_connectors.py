@@ -330,10 +330,6 @@ def normalize_provider(provider: str) -> str:
     return resolved
 
 
-def connector_slug(provider: str) -> str:
-    return CONNECTOR_DEFINITIONS[provider].slug
-
-
 def _origin_from_url(url: Optional[str]) -> str:
     if not url:
         return ""
@@ -481,6 +477,10 @@ def _slack_oauth_user_scope_list() -> list[str]:
             "reactions:write",
             "emoji:read",
             "files:read",
+            # Voice notes from MLAI Chat upload to Slack as the member, so
+            # Slack shows its own player. Optional: grants without it still
+            # work and post a signed "Play voice message" link instead.
+            "files:write",
         ]
     )
 
@@ -6369,13 +6369,6 @@ def _selected_luma_metric_keys(connection: ExternalServiceConnection) -> list[st
         if keys:
             return keys
     return list(LUMA_METRIC_KEYS)
-
-
-def _selected_luma_events(connection: ExternalServiceConnection):
-    return LumaEventSelection.objects.filter(
-        connection=connection,
-        selected=True,
-    ).order_by("-start_at", "event_name", "event_id")
 
 
 def serialize_luma_events(user, *, cursor: Optional[str] = None, limit: int = 50, organization=_ACTIVE_ORG) -> dict[str, Any]:

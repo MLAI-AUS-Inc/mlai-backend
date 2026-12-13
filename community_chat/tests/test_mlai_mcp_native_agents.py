@@ -280,6 +280,60 @@ class NativeCatalogueBoundaryTests(SimpleTestCase):
                 self.assertNotIn("native_agent_credential_id", value.grant)
 
 
+    def test_every_published_tool_has_a_title_and_risk_hints_for_app_directories(self):
+        from agent_runtime import native_messaging
+        from startup_updates.mcp import articles, community, native_agents, tools
+        value = oauth.Principal(Obj(pk=7), grant(
+            resource=config.mlai_url(), scopes=sorted(config.ALL_SCOPES - DOT_SCOPES)))
+        listed = registry.catalogue(value)
+        self.assertTrue(listed)
+        for item in listed:
+            self.assertEqual(item["annotations"]["title"], item["title"])
+        definitions = [*listed, *tools.TOOLS, *articles.TOOLS, *community.TOOLS,
+                       *native_agents.TOOLS, native_agents.ADD_ME_TOOL]
+        names = {item["name"] for item in native_messaging.TOOLS}
+        self.assertEqual(names - set(native_agents.TITLES), set())
+        for item in definitions:
+            with self.subTest(name=item["name"]):
+                self.assertTrue(str(item.get("title") or "").strip())
+                for key in ("readOnlyHint", "destructiveHint"):
+                    self.assertIsInstance(item["annotations"][key], bool)
+
+    def test_dot_setup_tool_is_left_out_for_claude_and_descriptions_do_not_direct_other_tools(self):
+        from startup_updates.mcp import native_agents, tools
+        value = oauth.Principal(Obj(pk=7), grant(resource=config.mlai_url(), scopes=["community:read"]))
+        for name, expected in (("Claude", False), ("ChatGPT", True)):
+            with self.subTest(client=name), patch.object(oauth, "client_for", return_value={"client_name": name}):
+                self.assertEqual(native_agents._dot_capable(value), expected)
+        with patch.object(oauth, "client_for", side_effect=oauth.OAuthError("invalid_client")):
+            self.assertTrue(native_agents._dot_capable(value))
+        full = oauth.Principal(Obj(pk=7), grant(resource=config.mlai_url(), scopes=sorted(config.ALL_SCOPES - DOT_SCOPES)))
+        with patch.object(oauth, "client_for", return_value={"client_name": "Claude"}):
+            # Claude-started articles use stock photos only, so generation is offered there.
+            names = {item["name"] for item in registry.catalogue(full)}
+            self.assertIn("generate_article", names)
+            self.assertIn("revise_article_draft", names)
+        # The OpenAI app directory listing leaves article generation out (AI hero images).
+        for name in ("ChatGPT", "OpenAI Codex"):
+            with self.subTest(directory_app=name), patch.object(oauth, "client_for", return_value={"client_name": name}):
+                names = {item["name"] for item in registry.catalogue(full)}
+                self.assertNotIn("generate_article", names)
+                self.assertIn("revise_article_draft", names)
+                with self.assertRaises(ValidationError):
+                    registry.call(full, "generate_article", {})
+        with patch.object(oauth, "client_for", return_value={"client_name": "Cursor"}):
+            self.assertIn("generate_article", {item["name"] for item in registry.catalogue(full)})
+        for item in tools.TOOLS:
+            self.assertNotIn("Search the user", item["description"])
+
+    def test_startup_account_hides_operator_setup_notes(self):
+        from content_factory import mcp_operations
+        hidden = mcp_operations._public_connection(
+            {"key": "bank_feed", "configured": False, "warning": "Bank Feed OAuth is not configured. Set BASIQ_API_KEY for Basiq."})
+        self.assertEqual(hidden["warning"], "This connection is not available yet.")
+        kept = mcp_operations._public_connection({"key": "github", "configured": True, "warning": "Checking your saved GitHub access."})
+        self.assertEqual(kept["warning"], "Checking your saved GitHub access.")
+
 @override_settings(**PILOT_SETTINGS)
 class NativePrivateAdapterTests(SimpleTestCase):
     def setUp(self):
@@ -602,8 +656,11 @@ class UnifiedDotProtocolTests(SimpleTestCase):
         view = views.McpView if legacy else views.MlaiMcpView
         with patch.object(oauth, "authenticate_token", return_value=principal) as authenticate:
             response = view.as_view(throttle_classes=())(request)
-        authenticate.assert_called_once_with(
-            "valley_access_synthetic", resource=config.mcp_url() if legacy else config.mlai_url())
+        if legacy:
+            # The registered Valley transport accepts both audiences and checks the grant itself.
+            authenticate.assert_called_once_with("valley_access_synthetic")
+        else:
+            authenticate.assert_called_once_with("valley_access_synthetic", resource=config.mlai_url())
         return response, json.loads(response.content)
 
     def test_existing_canonical_route_hosts_mcp_two_discovery(self):
@@ -762,7 +819,7 @@ class UnifiedDotProtocolTests(SimpleTestCase):
                 self.assertNotIn("\n", failure["WWW-Authenticate"])
 
 
-@override_settings(**{**PILOT_SETTINGS, "VALLEY_MCP_ENABLED": True, "VALLEY_MCP_UNIFIED_ALIAS_ENABLED": True})
+@override_settings(**{**PILOT_SETTINGS, "VALLEY_MCP_ENABLED": True})
 class RegisteredTransportAliasTests(SimpleTestCase):
     """Immutable registered transport accepts only explicitly selected audiences."""
     def setUp(self):
@@ -812,15 +869,6 @@ class RegisteredTransportAliasTests(SimpleTestCase):
         self.assertEqual(response.status_code, 401)
         catalogue.assert_not_called()
         self.assertIn("/oauth-protected-resource/mcp/valley", response["WWW-Authenticate"])
-
-    def test_alias_disabled_authentication_still_requires_exact_valley_audience(self):
-        request = self.factory.post("/mcp/valley", {"jsonrpc": "2.0", "id": 1, "method": "ping"},
-            format="json", HTTP_AUTHORIZATION="Bearer valley_access_synthetic")
-        with override_settings(VALLEY_MCP_UNIFIED_ALIAS_ENABLED=False), patch.object(
-                oauth, "authenticate_token", side_effect=AuthenticationFailed("Different audience")) as authenticate:
-            response = views.McpView.as_view(throttle_classes=())(request)
-        self.assertEqual(response.status_code, 401)
-        authenticate.assert_called_once_with("valley_access_synthetic", resource=config.mcp_url())
 
     def test_anonymous_discovery_keeps_registered_valley_resource_and_two_scopes(self):
         request = self.factory.post("/mcp/valley", {"jsonrpc": "2.0", "id": 1, "method": "ping"}, format="json")

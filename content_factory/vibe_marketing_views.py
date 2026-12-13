@@ -1422,7 +1422,6 @@ def _reuse_roo_points_authorization_for_article_job(*, run, payload: dict, domai
     return None
 
 
-
 def _assign_config_actor(config, user) -> list[str]:
     actor_id = founder_actor_id_for_user(user)
     actor_aliases = actor_ids_for_user(user)
@@ -1900,7 +1899,6 @@ def _latest_runs_for_org(organization, limit=24, *, config=None, prefetch_feedba
     if prefetch_feedback:
         prefetch_related_objects(selected_runs, Prefetch("component_comments", to_attr="_bootstrap_component_comments"))
     return selected_runs
-
 
 
 def _recent_discovery_topic_runs_for_org(organization, limit=RECENT_DISCOVERY_TOPIC_RUN_LIMIT, *, config=None):
@@ -3467,10 +3465,6 @@ def _article_draft_action(run):
     return "continue", "Continue"
 
 
-def _portable_preview_rearm_enabled() -> bool:
-    return getattr(settings, "CONTENT_FACTORY_PORTABLE_PREVIEW_REARM", False) is True
-
-
 def _live_preview_ladder_present(live_preview) -> bool:
     """Content Factory's preview ladder owns this preview's attempts and retries.
 
@@ -3490,7 +3484,7 @@ def _live_preview_ladder_present(live_preview) -> bool:
 def _article_preview_unavailable_reason(run) -> str:
     result = _run_mapping(run.result)
     live_preview = _run_mapping(result.get("livePreview") or result.get("live_preview"))
-    if _portable_preview_rearm_enabled() and _live_preview_ladder_present(live_preview):
+    if _live_preview_ladder_present(live_preview):
         # The ladder is still building or retrying, so no reason is final. This
         # also ends the content-only Restart offer that would reuse the payment.
         return ""
@@ -3698,12 +3692,6 @@ def _has_completed_article_flow(organization, latest_runs=None, config=None):
         if getattr(config, "website_connection_id", None):
             return False
     return _article_generation_history_exists(organization, latest_runs)
-
-
-def _start_page_mode(organization, latest_runs=None):
-    if not organization or not normalize_company_domain(getattr(organization, "domain", "")):
-        return "first_article_setup"
-    return "topic_picker" if _has_completed_article_flow(organization, latest_runs) else "first_article_setup"
 
 
 def _topic_is_already_written(organization, *, keyword: str, title: str = ""):
@@ -4263,10 +4251,9 @@ def _normalize_live_preview_payload(payload):
     if not isinstance(payload, dict):
         return {}
     normalized = dict(payload)
-    if _portable_preview_rearm_enabled():
-        for camel, snake, _empty in LIVE_PREVIEW_LADDER_FIELDS:
-            if camel not in normalized and snake in normalized:
-                normalized[camel] = normalized[snake]
+    for camel, snake, _empty in LIVE_PREVIEW_LADDER_FIELDS:
+        if camel not in normalized and snake in normalized:
+            normalized[camel] = normalized[snake]
     platform_status = str(normalized.get("platformStatus") or normalized.get("platform_status") or "").strip().lower()
     available = bool(normalized.get("available"))
     native_failure = normalized.get("nativePreviewFailure") or normalized.get("native_preview_failure") or {}
@@ -4375,14 +4362,13 @@ def _live_preview_from_run(run):
         "builderWorkflow": payload.get("builderWorkflow") or payload.get("builder_workflow") or "",
         "builderRunUrl": payload.get("builderRunUrl") or payload.get("builder_run_url") or "",
     }
-    if _portable_preview_rearm_enabled():
-        # The ladder's rung, fidelity and retry schedule; proof (previewLadder) passes through whole.
-        for camel, _snake, empty in LIVE_PREVIEW_LADDER_FIELDS:
-            value = payload.get(camel)
-            if empty is None:
-                serialized[camel] = value if isinstance(value, bool) else None
-            else:
-                serialized[camel] = value if isinstance(value, type(empty)) else empty
+    # The ladder's rung, fidelity and retry schedule; proof (previewLadder) passes through whole.
+    for camel, _snake, empty in LIVE_PREVIEW_LADDER_FIELDS:
+        value = payload.get(camel)
+        if empty is None:
+            serialized[camel] = value if isinstance(value, bool) else None
+        else:
+            serialized[camel] = value if isinstance(value, type(empty)) else empty
     return serialized
 
 
@@ -4969,7 +4955,7 @@ def _persist_live_preview_payload(run, payload):
             baseline = copy.deepcopy(run.result or {})
             return save_provider_result(run, {**baseline, "livePreview": payload}, baseline=baseline,
                 legacy_fields=["result", "updated_at"])
-        if _portable_preview_rearm_enabled() and run.workflow in ARTICLE_WORKFLOWS and getattr(run, "pk", None):
+        if run.workflow in ARTICLE_WORKFLOWS and getattr(run, "pk", None):
             # This run was loaded before the Content Factory call, and a status
             # mirror may have saved newer result keys since. Write livePreview
             # alone onto the locked current row so none of them is lost.
@@ -5316,8 +5302,6 @@ def _portable_preview_revision_stale(run, stored) -> bool:
     return bool(known and shown and known != shown and stored.get("autoStartRevision") != known)
 
 
-
-
 def _backend_live_preview_stand_in(payload) -> bool:
     """A payload this backend made up because Content Factory gave no preview answer.
 
@@ -5488,7 +5472,7 @@ def _start_portable_preview_of_unpreviewed_revision(run):
     rebuild this backend can see. The owner's publish attempt is that start,
     under the same floor as the automatic ones.
     """
-    if not (_portable_preview_rearm_enabled() and _portable_article_preview_run(run)):
+    if not _portable_article_preview_run(run):
         return run
     previous = _stored_live_preview(run)
     if _portable_auto_start_throttled(previous, timezone.now()):
@@ -5513,7 +5497,7 @@ def _article_preview_should_auto_prepare(run):
         return False
     if not _component_manifest_from_run(run):
         return False
-    if _portable_preview_rearm_enabled() and _portable_article_preview_run(run):
+    if _portable_article_preview_run(run):
         return _portable_article_preview_should_rearm(run)
 
     live_preview = _live_preview_from_run(run)
@@ -5537,7 +5521,7 @@ def _article_preview_should_refresh(run):
     live_preview = _live_preview_from_run(run)
     if live_preview.get("available") and live_preview.get("previewUrl"):
         return False
-    if _portable_preview_rearm_enabled() and _portable_article_preview_run(run):
+    if _portable_article_preview_run(run):
         # A ladder attempt in progress is read back, even when it records an
         # earlier rung's error; only Content Factory's GET settles it.
         preview_status = str(live_preview.get("status") or "").strip().lower()
@@ -5597,11 +5581,9 @@ def _github_app_token_payload_for_domain(*, domain: str, github_repo: str, permi
     return mint_website_token(payload, permission_mode=permission_mode, action="setup" if permission_mode == "write" else "read")
 
 
-
 def _github_token_for_repo_operation(*, domain: str, github_repo: str, permission_mode: str = "write") -> tuple[str, str]:
     payload = _github_app_token_payload_for_domain(domain=domain, github_repo=github_repo, permission_mode=permission_mode)
     return payload["github_token"], "github_app_installation"
-
 
 
 def _portable_article_preview_run(run):
@@ -5636,7 +5618,6 @@ def _live_preview_github_token_payload(run, *, follow_moved_preview=False):
         return scoped_run_contract(run)
 
 
-
 def _ensure_article_live_preview(run):
     try:
         preview_authority = _live_preview_github_token_payload(run)
@@ -5649,7 +5630,7 @@ def _ensure_article_live_preview(run):
         return _persist_live_preview_payload(run, payload)
     if not _article_preview_should_auto_prepare(run):
         return run
-    portable_rearm = _portable_preview_rearm_enabled() and _portable_article_preview_run(run)
+    portable_rearm = _portable_article_preview_run(run)
     previous = _stored_live_preview(run) if portable_rearm else {}
     legacy_rearm = portable_rearm and _portable_legacy_preview_refusal(previous)
     if portable_rearm:
@@ -6589,7 +6570,6 @@ def _link_built_scaffold_publish_target(config) -> bool:
     return True
 
 
-
 def _mark_pending_article_system_setup_merged(config, *, run=None, result=None, pr_url="", pr_number=None):
     if not config:
         return
@@ -7066,66 +7046,6 @@ def _mark_setup_merge_blocked(*, run, config, reason="", status_value="manual_me
     return run
 
 
-def _apply_setup_auto_merge_pending(*, run, config, reason=""):
-    """Mark a setup run as 'publishing' while GitHub native auto-merge waits for required
-    checks/reviews. Non-terminal and not blocked, so the single Publish card keeps polling
-    and _refresh_pending_article_system_setup_pr_status finalizes once GitHub merges."""
-    status_value = "publishing"
-    reason = str(reason or "Publishing to production. GitHub will merge automatically once required checks pass.").strip()
-    from copy import deepcopy
-    from .run_provider_facts import save_provider_result
-    baseline = copy.deepcopy(run.result or {})
-    result = dict(run.result or {})
-    setup = dict(result.get("article_system_setup") or {})
-    for target in (result, setup):
-        target["status"] = status_value
-        target["setup_status"] = status_value
-        target["setupStatus"] = status_value
-        target["merge_status"] = status_value
-        target["mergeStatus"] = status_value
-        target["checks_status"] = "pending"
-        target["checksStatus"] = "pending"
-        target["merge_blocked_reason"] = reason
-        target["mergeBlockedReason"] = reason
-        target["current_step"] = status_value
-        target["currentStep"] = status_value
-        target["native_auto_merge_enabled"] = True
-    setup.setdefault("setup_run_id", run.run_id)
-    setup.setdefault("setupRunId", run.run_id)
-    result["article_system_setup"] = setup
-    run.result = sanitize_json_for_postgres(result)
-    run.current_step = status_value
-    save_provider_result(run, run.result, baseline=baseline, legacy_fields=["current_step", "result", "updated_at"])
-    if config is not None:
-        article_system = dict(config.article_system or {})
-        pending = dict(article_system.get("pending_article_system_setup") or {})
-        pending.update(
-            {
-                "status": status_value,
-                "setupStatus": status_value,
-                "setup_status": status_value,
-                "mergeStatus": status_value,
-                "merge_status": status_value,
-                "checksStatus": "pending",
-                "checks_status": "pending",
-                "mergeBlockedReason": reason,
-                "merge_blocked_reason": reason,
-                "currentStep": status_value,
-                "current_step": status_value,
-                "nativeAutoMergeEnabled": True,
-                "native_auto_merge_enabled": True,
-                "setupRunId": run.run_id,
-                "setup_run_id": run.run_id,
-                "updatedAt": timezone.now().isoformat(),
-            }
-        )
-        pending["updated_at"] = pending["updatedAt"]
-        article_system["pending_article_system_setup"] = pending
-        config.article_system = sanitize_json_for_postgres(article_system)
-        config.save(update_fields=["article_system", "updated_at"])
-    return run
-
-
 SETUP_MERGE_TERMINAL_CHECK_STATES = {"failed", "failure", "error", "closed"}
 SETUP_PR_REVERIFY_ACTIVE = {"queued", "building", "verifying"}
 SETUP_PR_CHECKING_DETAIL = "Checking your changes to the setup pull request before publishing."
@@ -7258,7 +7178,8 @@ def _setup_pr_changes_outcome(*, run, context, config, pull, pr_number, checks, 
     return {"outcome": "waiting", "detail": SETUP_PR_CHECKING_DETAIL, "checks": checks, "run": run}
 
 
-def _attempt_setup_publish_merge(*, run, context, automatic=False, owner_publish=False, hosted_publish=None):
+def _attempt_setup_publish_merge(*, run, context, automatic=False, owner_publish=False, hosted_publish=None,
+                                 owner_consented=False):
     from .p2_foundation import run_merge_policy, BACKEND_WORKER
     from .website_nested_review import publication_enabled
 
@@ -7269,6 +7190,8 @@ def _attempt_setup_publish_merge(*, run, context, automatic=False, owner_publish
     owner_intent = {"owner_publish": True} if nested_publish or hosted_publish else {}
     if hosted_publish:
         owner_intent["hosted_publish"] = hosted_publish
+    if owner_consented:
+        owner_intent["owner_consented"] = True
     outcome = _attempt_setup_publish_merge_authorized(run=run, context=context, automatic=automatic, **owner_intent)
     if outcome.get("outcome") == "merged":
         outcome["run"] = _maybe_verify_merged_setup_for_blocked_articles(run=outcome["run"], context=context)
@@ -7277,7 +7200,7 @@ def _attempt_setup_publish_merge(*, run, context, automatic=False, owner_publish
 
 @guarded_backend_run_action("setup")
 def _attempt_setup_publish_merge_authorized(*, run, context, automatic=False, owner_publish=False,
-                                          hosted_publish=None):
+                                          hosted_publish=None, owner_consented=False):
     """Merge the setup PR under current consent and an exact GitHub head fence.
 
     Protected pull requests remain available for review and an explicit retry.
@@ -7421,7 +7344,8 @@ def _attempt_setup_publish_merge_authorized(*, run, context, automatic=False, ow
             return {"outcome": "manual_required", "detail": detail, "checks": checks, "run": run}
     policy = setup_merge_policy(config.website_connection, pull, token=token, checks=checks,
         requires_review=automatic and bool(config.requires_review),
-        **({"reviews_satisfied": reviewed} if hosted_approved else {}))
+        **({"reviews_satisfied": reviewed} if hosted_approved else {}),
+        **({"owner_consented": True} if owner_consented and not hosted_approved else {}))
     if policy["decision"] == "wait":
         if hosted_approved:
             hosted.persist_waiting(run, hosted_approved, hosted_user)
@@ -7475,13 +7399,20 @@ def _attempt_setup_publish_merge_authorized(*, run, context, automatic=False, ow
         "checks": {"state": "manual_merge_required", "ready": False, "message": refusal["reason"]}, "run": run}
 
 
-def _merge_setup_pr_for_run(*, run, context, owner_publish=False):
+def _merge_setup_pr_for_run(*, run, context, owner_publish=False, owner_consented=False):
     """Manual 'Publish' action wrapper around _attempt_setup_publish_merge. Returns
     (run, None) when merged or publishing (native auto-merge enabled), else
     (None, error Response)."""
-    outcome = _attempt_setup_publish_merge(run=run, context=context, **({"owner_publish": True} if owner_publish else {}))
+    outcome = _attempt_setup_publish_merge(run=run, context=context, **({"owner_publish": True} if owner_publish else {}),
+        **({"owner_consented": True} if owner_consented else {}))
     kind = outcome.get("outcome")
-    if kind in ("merged", "auto_merge_pending", "waiting"):
+    if kind == "waiting":
+        # Nothing merged yet. Tell the client what it is waiting for, so the
+        # press never looks as if nothing happened.
+        waiting_run = outcome.get("run") or run
+        waiting_run.setup_publish_waiting_reason = str(outcome.get("detail") or "Waiting for GitHub.")
+        return waiting_run, None
+    if kind in ("merged", "auto_merge_pending"):
         return outcome.get("run") or run, None
     if kind == "no_repo":
         return None, Response({"detail": outcome.get("detail")}, status=status.HTTP_400_BAD_REQUEST)
@@ -7527,8 +7458,11 @@ def _maybe_auto_publish_setup(*, run, context):
     if owner_approval is not None and owner_approval.may_merge_setup(organization=context.organization, run=run) is False:
         logger.info("vibe_marketing_setup_auto_publish_waits_for_owner run_id=%s", run.run_id)
         return
+    owner_clicked = owner_approval is not None and owner_approval.may_merge_setup(
+        organization=context.organization, run=run) is True
     try:
-        outcome = _attempt_setup_publish_merge(run=run, context=context, automatic=True)
+        outcome = _attempt_setup_publish_merge(run=run, context=context, automatic=True,
+            **({"owner_consented": True} if owner_clicked else {}))
         logger.info("vibe_marketing_setup_auto_publish run_id=%s outcome=%s", run.run_id, outcome.get("outcome"))
     except Exception as exc:
         logger.warning("vibe_marketing_setup_auto_publish_failed run_id=%s error=%s", run.run_id, exc)
@@ -8802,10 +8736,6 @@ def _baseline_summary_payload(score, source_status):
     if score is not None and missing:
         text = f"{text} {len(missing)} data source(s) still need connection or configuration."
     return {"text": text}
-
-
-def _baseline_score_coverage(snapshot):
-    return _calculate_baseline_overall(snapshot.metrics or {})["coverage"]
 
 
 def _serialize_baseline_history_point(snapshot):
@@ -10992,25 +10922,6 @@ def _verification_scan_for_setup(latest_runs, *, rescan_run_id: str = ""):
         ),
         None,
     )
-
-
-def _article_system_has_publish_path(config, article_system: dict) -> bool:
-    # A bundle_only fallback target is what the scan emits when it detects an
-    # article-shaped directory but explicitly could NOT confirm a safe publish
-    # route ("manual publish commands still need to be configured") — counting
-    # it here made a detection-only state read as "Publishing surface live" and
-    # hid the wizard's Build button after every reset+rescan. Real routes
-    # (direct file-drop, hook publish, publish-ready registry) still count.
-    targets = [
-        target
-        for target in (getattr(config, "publish_targets", None) or [])
-        if isinstance(target, dict)
-    ]
-    if any(not is_bundle_only_fallback_target(target) for target in targets):
-        return True
-    if not isinstance(article_system, dict):
-        return False
-    return bool(article_system.get("publish_mutation_target") or article_system.get("registry"))
 
 
 def _article_system_is_published(config, article_system: dict) -> bool:
@@ -16158,6 +16069,8 @@ def _call_content_factory_run_action(
                 "error": str(exc),
                 "errors": [str(exc)],
                 "content_factory_transport_error": True,
+                # No connection was made, so Content Factory never saw this request.
+                **({"content_factory_request_unsent": True} if isinstance(exc, http_client.ConnectTimeout) else {}),
                 "retryable": True,
                 "diagnostics": _content_factory_diagnostics(
                     remote_config,
@@ -18177,7 +18090,6 @@ class VibeMarketingGitHubConnectView(APIView):
             "auth_url": auth_url, "websiteConnection": website_summary(config, company_id=context.company.pk)})
 
 
-
 def _repository_suggestion(context, user, repos, *, probe=True):
     """Rank the founder's repositories for the picker (plan E8); never raises, never binds.
 
@@ -18742,7 +18654,6 @@ class VibeMarketingArticleSetupResetView(APIView):
         return WebsiteConnectionActionView().post(request, "reset")
 
 
-
 def _scaffold_connection_state(config) -> dict:
     """Compact connection summary the wizard reads to render link/accept + danger-zone state."""
     targets = config.publish_targets if isinstance(config.publish_targets, list) else []
@@ -18789,14 +18700,12 @@ class VibeMarketingArticleSetupAcceptView(APIView):
             "articleSetupState": _article_setup_state(context=context, latest_runs=_latest_runs_for_org(context.organization, limit=12))})
 
 
-
 class VibeMarketingArticleSetupDisconnectView(APIView):
     """Disconnect the current website, fence active work and revoke its authority."""
 
     def post(self, request):
         from .website_views import WebsiteConnectionActionView
         return WebsiteConnectionActionView().post(request, "disconnect")
-
 
 
 def start_article_research(*, user, context, data, request_hash=None):
@@ -19502,6 +19411,9 @@ def start_article_generation(*, user, context, data, request_hash=None, website_
         payload.update(website_contract)
     if request_hash:
         payload["mcp_request_hash"] = request_hash
+    if _request_value(command.data, "image_source", default=None) == "stock":
+        # Started from an AI app that forbids AI images (Claude): stock photos only.
+        payload["image_source"] = "stock"
     billing_kwargs = {"context": context, "payload": payload}
     # Preserve the ordinary charging seam for all non-goal callers. The private
     # goal selector is only meaningful to the internal controller and must not
@@ -20622,6 +20534,11 @@ class VibeMarketingRunLivePreviewProxyView(APIView):
         content_type = response.headers.get("Content-Type") or "application/octet-stream"
         response_body = response.content if request.method != "HEAD" else b""
         response_body = _rewrite_live_preview_proxy_body(run_id, response_body, content_type)
+        if "text/html" in content_type.lower():
+            # A router that reads the browser address must not start at this proxy path.
+            from .article_preview_stream import read_only_routed_document
+
+            response_body = read_only_routed_document(response_body)
         django_response = HttpResponse(
             response_body,
             status=response.status_code,
@@ -21325,12 +21242,33 @@ def control_article_run(*, user, context, run, action, data, run_id=None, goal_o
                 return Response({**body, "setupPublicationOutcome": hosted.WAITING if outcome == "waiting" else "merged"})
             return Response({"detail": result.get("detail") or "The directory could not be published."}, status=409)
         nested = bool(site and scope_for(site))
-        if nested and not user_may_use_organization(user, context.organization):
+        owner = user_may_use_organization(user, context.organization)
+        if nested and not owner:
             return Response({"detail": "Only the startup owner can publish this website setup."}, status=403)
-        merged_run, merge_error = _merge_setup_pr_for_run(run=run, context=context, **({"owner_publish": True} if nested else {}))
+        from . import website_setup_preview as setup_visual
+        revision = payload.get("setup_preview_revision")
+        if (owner and isinstance(revision, str) and revision and setup_visual.required(run)
+                and run.approval_state == ContentFactoryApprovalState.APPROVED
+                and _run_mapping(run.result).get(setup_visual.APPROVED) is None):
+            # An approved setup whose approval was never saved (its answer was
+            # lost) must not be a dead end: the owner's Publish of the same
+            # preview restores it. A different saved approval is never replaced.
+            try:
+                setup_visual.require_reviewed_revision(run, context.organization, revision, verify_source=True)
+                setup_visual.remember_owner_consent(run, context.organization, revision)
+                logger.info("founder_setup_publish_consent org=%s run=%s", context.organization.pk, run.run_id)
+            except WebsiteAuthorityError as error:
+                # Say why in the founder's words (a moved website needs a restart, not a second approval).
+                blocker = (setup_visual.founder_preview(run, context.organization) or {}).get("approval_blocked_reason")
+                return Response({**error.as_dict(), **({"detail": blocker} if blocker else {})}, status=error.status)
+        merged_run, merge_error = _merge_setup_pr_for_run(run=run, context=context,
+            **({"owner_publish": True} if nested else {}), **({"owner_consented": True} if owner else {}))
         if merge_error:
             return merge_error
-        return Response(_serialize_run(merged_run or run, context=context), status=status.HTTP_200_OK)
+        waiting = getattr(merged_run, "setup_publish_waiting_reason", None)
+        return Response({**_serialize_run(merged_run or run, context=context),
+            **({"setupPublishWaiting": waiting} if waiting else {})},
+            status=status.HTTP_200_OK)
 
     remote_run = run
     admitted_publish_child = None
@@ -21449,6 +21387,16 @@ def control_article_run(*, user, context, run, action, data, run_id=None, goal_o
             if setup_owner_approval is not None:
                 logger.info("founder_setup_owner_click org=%s run=%s merge=%s", context.organization.pk, run.run_id,
                             setup_owner_approval.get("merge"))
+    # A setup approve opens the pull request inside this call, which can take
+    # longer than a short wait. Its answer may be lost; the owner's consent may not.
+    setup_approve = action == "approve" and run.workflow == "article_system_setup"
+    owner_consent = None
+    if reviewed_visual and action == "approve":
+        try:
+            owner_consent = (reviewed_visual["revision"],
+                setup_visual.remember_owner_consent(run, context.organization, reviewed_visual["revision"])[1])
+        except WebsiteAuthorityError as exc:
+            return Response(exc.as_dict(), status=exc.status)
     remote_data = _call_content_factory_run_action(
         run_id=remote_run.run_id,
         action=action,
@@ -21458,21 +21406,35 @@ def control_article_run(*, user, context, run, action, data, run_id=None, goal_o
            if staff_setup_recovery is not None and action == "resume" else {}),
         # Wait for the worker's durable publication acknowledgement so its exact-review
         # receipt is saved, including an explicit worker rejection.
-        timeout=(3, 45) if approval_requires_receipt else (
+        timeout=(3, 45) if approval_requires_receipt or setup_approve else (
             (3, 20) if action in {"promote-bundle", "publish-pr"} else (3, 15)
         ),
-        transport_errors_are_pending=action in {"promote-bundle", "publish-pr"},
+        transport_errors_are_pending=action in {"promote-bundle", "publish-pr"} or setup_approve,
         **({"control_user": command.user} if action in {"promote-bundle", "publish-pr"} else {}),
         **({"control_user": command.user, "control_command_key": next((command.data.get(key) for key in
             ("_backend_control_command_key", "idempotency_key", "idempotencyKey", "clientRequestId")
             if command.data.get(key)), None)} if action == "resume" else {}),
     )
+    from .website_views import setup_approve_outcome_unknown, setup_approve_rejected
+    setup_approve_unknown = setup_approve and setup_approve_outcome_unknown(remote_data)
     if setup_owner_approval is not None:
-        # The owner click counts only for an approve Content Factory accepted.
-        from .website_views import restore_setup_owner_approval, setup_approve_rejected
+        # The owner click counts for an approve Content Factory accepted, and
+        # stands while the answer is unknown. Only a refusal reverts it.
+        from .website_views import restore_setup_owner_approval
         if setup_approve_rejected(remote_data):
             restore_setup_owner_approval(context.organization, owner_approval_snapshot)
             logger.info("founder_setup_owner_click_reverted org=%s run=%s", context.organization.pk, run.run_id)
+    if owner_consent is not None and not setup_approve_unknown and setup_approve_rejected(remote_data):
+        setup_visual.forget_owner_consent(run, *owner_consent)
+    if setup_approve_unknown:
+        # Content Factory may still be opening the pull request. Answer "in
+        # progress"; the run's status reads show the pull request when it exists.
+        logger.info("founder_setup_approve_pending org=%s run=%s status_code=%s", context.organization.pk, run.run_id,
+                    remote_data.get("content_factory_status_code") or 0)
+        run = ContentFactoryRun.objects.prefetch_related("steps").get(pk=run.pk)
+        return Response({**_serialize_run(run, context=context), "approvalPending": True,
+            "detail": "We're still adding this to your website. This page updates on its own."},
+            status=status.HTTP_202_ACCEPTED)
 
     from .run_owned_controls import owned_control_response
     owned_response = owned_control_response(run=run, remote_run=remote_run, user=command.user, context=context,

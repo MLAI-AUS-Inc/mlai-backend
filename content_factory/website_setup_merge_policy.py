@@ -57,14 +57,22 @@ def _rate_limited(response):
         headers.get("Retry-After") or headers.get("X-RateLimit-Remaining") == "0"))
 
 
-def setup_merge_policy(website, pr, *, token, checks, requires_review=False, reviews_satisfied=False):
+def setup_merge_policy(website, pr, *, token, checks, requires_review=False, reviews_satisfied=False,
+                       owner_consented=False):
     """Return merge, needs_user, or wait using current owner and GitHub policy.
 
     Branch rules need Metadata read. Classic protection needs Administration
     read, which repository-scoped credentials deliberately do not have. A
     403/404 there means unknown policy; it never grants a protection bypass.
     Every merge still uses the separately validated, exact PR head SHA.
+
+    A review rule does not say whether GitHub lets the MLAI app past it: the
+    rules listing omits bypass actors. With the owner's own consent
+    (``owner_consented``) the merge is therefore attempted and GitHub decides;
+    its refusal comes back as :data:`REVIEW_REQUIRED_REASON`. Without it, a
+    review rule still stops here.
     """
+    reviews_satisfied = reviews_satisfied or owner_consented
     if requires_review:
         return {"decision": "needs_user", "reason": "Review and merge the setup pull request."}
     if pr.get("state") != "open":
@@ -120,6 +128,9 @@ def setup_merge_refusal(error):
         "github returned 5", "github returned 429", "mergeability", "not mergeable yet",
     )):
         return {"decision": "wait", "reason": message}
+    if "review" in lowered and "approv" in lowered:
+        # GitHub enforced a required review the MLAI app may not bypass.
+        return {"decision": "needs_user", "reason": REVIEW_REQUIRED_REASON}
     return {"decision": "needs_user", "reason": message}
 
 

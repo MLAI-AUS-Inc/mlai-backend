@@ -49,9 +49,12 @@ def _setup_run(run):
             mapping(mapping(getattr(run, "result", None)).get("publish_pr_v1")).get("kind") in ("setup", "scaffold", "proxy"))
 
 
+def _awaits_owner(run):
+    return run.status in {"awaiting_approval", "approval_required", "needs_review"} and run.approval_state == "approval_required"
+
+
 def recoverable(run):
-    return (run.workflow in WORKFLOWS and run.status in {"awaiting_approval", "approval_required", "needs_review"}
-            and run.approval_state == "approval_required" and candidate_head(run.result) is not None)
+    return run.workflow in WORKFLOWS and _awaits_owner(run) and candidate_head(run.result) is not None
 
 
 def _match(pattern, value):
@@ -125,6 +128,10 @@ def normalize(value):
                 normalized[name][viewport]["review_manifest"] = {"artifact_id": identifier, "sha256": digest}
     if kind == "exact" and (url := _interactive_url(value.get("interactive_url"))):
         normalized["interactive_url"] = url
+    if kind == "exact" and value.get("capture") == "live_preview":
+        # Content Factory took these pictures online, from the hosted preview it had just verified
+        # (its decision 2026-12-09a). The app captions them as the live page, not an offline copy.
+        normalized["capture"] = "live_preview"
     return normalized
 
 
@@ -297,16 +304,28 @@ def editor_available(run, preview):
     return required(run) and recoverable(run) and preview.get("kind") == "exact" and _model_led(mapping(run.result))
 
 
-# The one blocker the founder clears by restarting setup; founder_preview marks it so the app
-# can offer the stop control beside it.
+# The blockers the founder clears by restarting setup; founder_preview marks them so the app
+# can offer the stop control beside the line.
 SOURCE_CHANGED_BLOCKER = ("Your website has changed since this preview was made, so it can't be added as it is. "
                           "Stop this setup and start it again to preview your website as it is now.")
+# A setup that waits for the founder with only the drawn layout has no real preview behind it,
+# and a drawing can never authorize a change to their website. Content Factory lists when this
+# still happens (its decision 2026-12-09a, "not covered"). It must say so, not wait in silence.
+NO_REAL_PREVIEW_BLOCKER = ("We couldn't make a real preview of your articles page, so there is nothing to approve yet. "
+                           "Stop this setup and start it again.")
+RESTART_BLOCKERS = frozenset({SOURCE_CHANGED_BLOCKER, NO_REAL_PREVIEW_BLOCKER})
 
 
 def _approval_blocker(run, preview, site):
     if run.status in {"cancelled", "denied", "failed"}:
         return "This setup is closed. Open the current setup to review new changes."
     if preview["kind"] != "exact":
+        from .website_verified_setup_publication import is_recovered
+
+        # While the setup, or a staff recovery of it, is still working, the real pictures replace
+        # the drawing when the checks pass.
+        if _awaits_owner(run) and not is_recovered(run):
+            return NO_REAL_PREVIEW_BLOCKER
         return "The verified website preview is still being prepared."
     if not _visible_for_approval(run, preview, site):
         from .website_connections import observed_source_sha
@@ -332,7 +351,7 @@ def founder_preview(run, organization):
     hosted_state = hosted.publication_state(site, run, hosted_pull) if hosted_pull else ""
     return {**preview, "approval_eligible": not blocker, "approval_effect": approval_effect(run, site),
             **({"approval_blocked_reason": blocker} if blocker else {}),
-            **({"approval_restart_required": True} if blocker == SOURCE_CHANGED_BLOCKER else {}),
+            **({"approval_restart_required": True} if blocker in RESTART_BLOCKERS else {}),
             **({"editor_available": True} if editor_available(run, preview) else {}),
             **({"setup_publish_available": True} if hosted_pull or publication_enabled(site) else {}),
             **({"setup_publish_marks_ready": True} if hosted_pull else {}),
@@ -461,6 +480,53 @@ def remember_owned_approval(run, organization, revision, acknowledgement):
         if mapping(current.result).get(APPROVED) != revision:
             current.result = {**current.result, APPROVED: revision}
             current.save(update_fields=["result"])
+        run.result = current.result
+
+
+def remember_owner_consent(run, organization, revision):
+    """Save the exact preview the owner approved before anything else can lose it.
+
+    The owner's press is the consent. It used to be saved only after Content
+    Factory answered the approve, so a slow answer discarded it and no later
+    Publish could merge (mlai.au, 10 Dec 2026). The caller has already checked
+    the owner and the reviewed revision; this only records it for the preview
+    that is current under the row lock. Returns ``(saved, previous)`` so a
+    definite refusal can put the earlier value back.
+    """
+    from django.db import transaction
+    from organizations.models import Organization
+    from workflow_runs.models import ContentFactoryRun
+
+    with transaction.atomic():
+        org = Organization.objects.select_for_update(no_key=True).get(pk=organization.pk)
+        current = ContentFactoryRun.objects.select_for_update().get(pk=run.pk)
+        preview, _ = visual_for(current, org)
+        if not preview or preview["kind"] != "exact" or preview["revision"] != revision:
+            raise WebsiteAuthorityError("website_run_changed", "The website preview changed before approval.")
+        previous = mapping(current.result).get(APPROVED)
+        if previous != revision:
+            current.result = {**mapping(current.result), APPROVED: revision}
+            current.save(update_fields=["result"])
+        run.result = current.result
+        return True, previous
+
+
+def forget_owner_consent(run, revision, previous):
+    """Undo :func:`remember_owner_consent` after a definite refusal of that approve."""
+    from django.db import transaction
+    from workflow_runs.models import ContentFactoryRun
+
+    with transaction.atomic():
+        current = ContentFactoryRun.objects.select_for_update().get(pk=run.pk)
+        result = dict(mapping(current.result))
+        if result.get(APPROVED) != revision or previous == revision:
+            return
+        if previous is None:
+            result.pop(APPROVED, None)
+        else:
+            result[APPROVED] = previous
+        current.result = result
+        current.save(update_fields=["result"])
         run.result = current.result
 
 

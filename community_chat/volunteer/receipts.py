@@ -529,10 +529,10 @@ def _mirror_monthly_receipt(receipt, user):
 
 @transaction.atomic
 def award_startup_update(user, company, month_bucket, draft=None, *, idempotency_key=None, reward_amount=None, occurred_at=None):
-    """Credit each approved update while capping Volunteer recognition per member.
+    """Credit a qualifying monthly update while capping recognition per member.
 
-    The caller owns eligibility, the amount and organisation serialization.
-    Recognition caps do not suppress subsequent five-point update credits.
+    The caller owns eligibility, amount and the organisation and ABN locks.
+    Distinct eligible businesses may share a founder's ranking slot.
     """
     user = lock_member(user)
     state_for(user)

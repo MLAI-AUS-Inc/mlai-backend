@@ -25,7 +25,7 @@ EVENT = "e" * 64
 KEY = "a" * 64
 
 
-def give_ready_monthly_update(user):
+def give_ready_monthly_update(user, *, summary="We launched our pilot with six local schools."):
     """Bind ``user`` to a verified startup with an approved update this month."""
     from founder_tools.models import VibeRaisingCompany, VibeRaisingProfile
     from organizations.models import Organization
@@ -53,8 +53,10 @@ def give_ready_monthly_update(user):
     )
     snapshot = MonthlyEvidenceSnapshot.objects.create(organization=organization, month=draft.month,
                                                       content_hash="a" * 64, payload={})
-    revision = MonthlyUpdateRevision.objects.create(draft=draft, snapshot=snapshot, number=1,
-                                                    content_hash="b" * 64, audience="community")
+    revision = MonthlyUpdateRevision.objects.create(
+        draft=draft, snapshot=snapshot, number=1, content_hash="b" * 64, audience="community",
+        structured_memo={"summary": summary},
+    )
     approval = MonthlyUpdateApproval.objects.create(revision=revision, actor=user,
                                                     content_hash=revision.content_hash,
                                                     audience_visibility=["community"])
@@ -67,7 +69,6 @@ def give_ready_monthly_update(user):
 @override_settings(
     COMMUNITY_CHAT_BOOST_SERVICE_TOKEN=BOOST_TOKEN,
     COMMUNITY_CHAT_ROLE_SERVICE_TOKEN=ROLE_TOKEN,
-    COMMUNITY_CHAT_NATIVE_BOOST_ADMISSIONS_ENABLED=True,
     COMMUNITY_CHAT_BOOST_CHANNEL_ID=CHANNEL,
     COMMUNITY_CHAT_RELAY_URL="wss://chat.example.test",
     COMMUNITY_CHAT_VOLUNTEER_COMMUNITY="native-boost-tests",
@@ -98,6 +99,37 @@ class NativeBoostAdmissionAPITests(APITestCase):
     def charges(self):
         return Ledger.objects.filter(reference_type="BOOST_POST", kind="SPEND")
 
+    @override_settings(COMMUNITY_CHAT_BOOST_VERIFICATION_ENABLED=True)
+    def test_committed_unchecked_root_recovers_once_or_queues_removal(self):
+        from integrations.models import CommunityBridgeChannel
+        from roo.models import BoostModerationWork
+
+        CommunityBridgeChannel.objects.create(
+            slack_workspace_id="T05N9C1QSJC", slack_channel_id="C09BQAWJ66R",
+            destination_platform="buzz", destination_channel_id=CHANNEL,
+            slack_visibility="public", audience="community", enabled=True,
+        )
+        url = reverse("native-boost-verification")
+        body = {
+            **self.payload, "kind": 9, "sequence": 11, "epoch": "406d7c68-db38-4f2f-8038-e2d73a16d03b",
+            "recap": False, "deleted": False, "first_seen": True, "agent": False,
+        }
+        first = self.client.post(url, body, format="json")
+        self.assertEqual(first.data["status"], "recovered_paid")
+        again = self.client.post(url, body, format="json")
+        self.assertEqual(again.data["status"], "recovered_paid")
+        self.assertEqual(self.charges().count(), 1)
+        self.assertEqual(self.balance(), 12)
+        self.assertEqual(BoostModerationWork.objects.filter(kind="alert").count(), 1)
+
+        PointsAccount.objects.filter(user=self.user).update(balance=0, earned_balance=0)
+        unpaid = {**body, "event_id": "b" * 64, "sequence": 12}
+        self.assertEqual(self.client.post(url, unpaid, format="json").data["status"], "removal_pending")
+        self.assertEqual(self.charges().count(), 1)
+        deleted = {**unpaid, "deleted": True, "sequence": 13}
+        self.assertEqual(self.client.post(url, deleted, format="json").data["status"], "slack_removal_pending")
+        self.assertEqual(self.charges().count(), 1)
+
     def test_urls_keep_the_trailing_slash(self):
         self.assertEqual(self.url, "/api/v1/points/boost-posts/native-admissions/")
         self.assertEqual(self.refund_url, "/api/v1/points/boost-posts/native-admissions/refund/")
@@ -113,16 +145,6 @@ class NativeBoostAdmissionAPITests(APITestCase):
         with override_settings(COMMUNITY_CHAT_BOOST_SERVICE_TOKEN="short"):
             self.client.credentials(HTTP_AUTHORIZATION="Bearer short")
             self.assertIn(self.admit().status_code, (401, 403))
-        self.assertFalse(self.charges().exists())
-
-    def test_flag_off_is_disabled_and_writes_nothing(self):
-        with override_settings(COMMUNITY_CHAT_NATIVE_BOOST_ADMISSIONS_ENABLED=False):
-            response = self.admit()
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(response.data["status"], "disabled")
-        self.assertEqual(response.data["event_id"], EVENT)
-        self.assertEqual(response.data["relay_url"], "wss://chat.example.test")
-        self.assertEqual(response["Cache-Control"], "no-store")
         self.assertFalse(self.charges().exists())
 
     def test_charges_eight_once_across_retried_publishes(self):
@@ -152,6 +174,14 @@ class NativeBoostAdmissionAPITests(APITestCase):
         from community_chat.models import ChatRole
         ChatRole.objects.create(user=self.user, role="owner")
         self.assertEqual(self.admit().data["charged_points"], 8)
+
+    def test_blank_monthly_update_does_not_discount_a_boost(self):
+        give_ready_monthly_update(self.user, summary="")
+        response = self.admit()
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response.data["charged_points"], 8)
+        self.assertFalse(response.data["discount_applied"])
+        self.assertEqual(self.balance(), 12)
 
     def test_ready_monthly_update_halves_the_price(self):
         give_ready_monthly_update(self.user)
@@ -318,3 +348,54 @@ class NativeBoostAdmissionAPITests(APITestCase):
         self.assertIsNone(verified_device_user(KEY))
         self.assertEqual(device_chat_role(KEY), "member")
         self.assertIsNone(verified_device_user("f" * 64))
+
+    @override_settings(COMMUNITY_CHAT_BOOST_RECAPS_ENABLED=True, COMMUNITY_CHAT_VOLUNTEER_ENABLED=True)
+    def test_native_recap_requires_review_and_awards_once_after_publication(self):
+        from community_chat.volunteer.models import VolunteerRecognition, VolunteerSourceReceipt
+        from community_chat.volunteer.services import decision
+        from roo.native_boost import native_boost_route
+        from roo.native_boost_recaps import ACTION, confirm_recap_publication
+
+        text = "Event recap: My photos from an MLAI meetup https://social.example/recap"
+        self.assertEqual(self.admit(recap_text=text, dry_run=True).data["status"], "recap_pending")
+        self.assertFalse(VolunteerRecognition.objects.filter(action_key=ACTION).exists())
+        self.assertEqual(self.admit(recap_text=text).data["status"], "recap_pending")
+        self.assertEqual(self.admit(recap_text=text).data["status"], "recap_pending")
+        self.assertEqual(self.balance(), 20)
+        record = VolunteerRecognition.objects.get(action_key=ACTION, user=self.user)
+        reviewer = User.objects.create_user(email="reviewer@example.com", is_superuser=True)
+        decision(record, reviewer, {
+            "decision": "approve", "version": record.version,
+            "note": "Verified the recent MLAI event and member's social post.",
+        })
+        self.assertEqual(self.admit(recap_text=text, dry_run=True).data["status"], "recap_approved")
+        self.assertFalse(VolunteerSourceReceipt.objects.filter(recognition=record).exists())
+        self.assertEqual(self.admit(recap_text=text).data["status"], "recap_approved")
+        self.assertEqual(self.admit(recap_text=text).data["status"], "recap_approved")
+        self.assertEqual(self.admit(recap_text=text, event_id="f" * 64).data["status"], "recap_used")
+        self.assertEqual(native_boost_route(EVENT), "recap")
+        self.assertFalse(self.charges().exists())
+        self.assertEqual(self.balance(), 20)
+
+        callback = {"event_id": EVENT, "channel_id": CHANNEL, "public_key": KEY, "content": text}
+        confirm_recap_publication(**{**callback, "content": "different content"})
+        self.assertEqual(self.balance(), 20)
+        confirm_recap_publication(**callback)
+        confirm_recap_publication(**callback)
+        self.assertEqual(self.balance(), 26)
+        record.refresh_from_db()
+        self.assertEqual(record.ledger.delta, 6)
+
+    @override_settings(COMMUNITY_CHAT_BOOST_RECAPS_ENABLED=True, COMMUNITY_CHAT_VOLUNTEER_ENABLED=True)
+    def test_failed_store_releases_the_approved_recap_for_a_fresh_event(self):
+        from community_chat.volunteer.models import VolunteerRecognition
+        from roo.native_boost_recaps import ACTION
+
+        text = "Event recap: My photos from an MLAI meetup https://social.example/recap"
+        self.assertEqual(self.admit(recap_text=text).data["status"], "recap_pending")
+        VolunteerRecognition.objects.filter(action_key=ACTION, user=self.user).update(status="approved")
+        self.assertEqual(self.admit(recap_text=text).data["status"], "recap_approved")
+        self.assertEqual(self.refund().data["status"], "refunded")
+        self.assertEqual(self.admit(recap_text=text).data["status"], "refunded")
+        self.assertEqual(self.admit(recap_text=text, event_id="f" * 64).data["status"], "recap_approved")
+        self.assertEqual(self.balance(), 20)

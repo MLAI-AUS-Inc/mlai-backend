@@ -19,16 +19,18 @@ from rest_framework.exceptions import AuthenticationFailed, PermissionDenied, Va
 
 from .authentication import token_hash, validate_credential
 from .models import AgentCredential, AgentGrant, AgentInstallation, AgentAuditEvent
+from .native_providers import PRIVATE_DM_SCOPE
 from .oauth_models import AgentOAuthCode, AgentOAuthBinding
 from .policy import SCOPES, validate_grant_base
 
 PKCE_RE = re.compile(r"^[A-Za-z0-9_-]{43}$")
 VERIFIER_RE = re.compile(r"^[A-Za-z0-9._~-]{43,128}$")
-READ_SCOPES = frozenset(SCOPES - {"messages:write", "messages:reply"})
+OAUTH_SCOPES = SCOPES - {PRIVATE_DM_SCOPE}
+READ_SCOPES = frozenset(OAUTH_SCOPES - {"messages:write", "messages:reply"})
 
 
 def permitted_scopes():
-    allowed = set(SCOPES if getattr(settings, "AGENT_RUNTIME_ACTIONS_ENABLED", False) else READ_SCOPES)
+    allowed = set(OAUTH_SCOPES if getattr(settings, "AGENT_RUNTIME_ACTIONS_ENABLED", False) else READ_SCOPES)
     if not getattr(settings, "AGENT_RUNTIME_PUBLIC_WEB_ENABLED", False):
         allowed.discard("web:access")
     if getattr(settings, "AGENT_RUNTIME_NATIVE_ENABLED", False) and getattr(settings, "AGENT_RUNTIME_NATIVE_REPLIES_ENABLED", False):

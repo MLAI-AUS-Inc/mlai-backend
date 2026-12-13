@@ -31,7 +31,7 @@ class ArticleDownloadFacadeTests(SimpleTestCase):
         self.addCleanup(self.stack.close)
         self.user = Obj(pk=7, id=7, is_authenticated=True)
         self.company = Obj(pk=UUID(COMPANY), organization_id=2, organization=Obj(pk=2))
-        self.run = Obj(run_id="saved-run")
+        self.run = Obj(run_id="saved-run", status="completed")
         self.export = {"status": "ready", "markdown": "# Saved article\n", "html": "<h1>Saved article</h1>",
                        "metadata": {"slug": "saved-article"}, "media": []}
         def patched(target, **kwargs):

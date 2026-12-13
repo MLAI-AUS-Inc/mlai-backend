@@ -15,10 +15,7 @@ published article, and three rules follow:
   the free first article (D7: free until published), so it is not consumed;
   when such an article does go live, the free article is settled then.
 
-The founder-facing state is staged behind ``ARTICLES_SETUP_LADDER_ENABLED``
-(off; owner decision D4). Off, a content-files setup from Content Factory is a
-misconfiguration the founder must not be shown: it goes to staff fixing (B11),
-still never Ready. The two guards above apply whatever the flag says.
+The two guards above always apply.
 
 No schema change: the state lives in the operation's JSON receipt and the
 run's result.
@@ -28,7 +25,6 @@ from __future__ import annotations
 import logging
 import re
 
-from django.conf import settings
 
 logger = logging.getLogger(__name__)
 
@@ -43,11 +39,6 @@ MESSAGE = ("Your articles are in a pull request on GitHub, but they are not live
            "pages to this website automatically. The pull request says how to publish them. Nothing is charged "
            "until one is live.")
 _PR_URL = re.compile(r"^https://github\.com/[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}/pull/[1-9][0-9]{0,9}$")
-
-
-def enabled() -> bool:
-    """``ARTICLES_SETUP_LADDER_ENABLED``, default off."""
-    return getattr(settings, "ARTICLES_SETUP_LADDER_ENABLED", False) is True
 
 
 def _mapping(value):
@@ -195,14 +186,6 @@ def settle_prepare(op, child, ladder, *, now):
     """
     rungs = [{key: str(rung.get(key) or "")[:80] for key in ("tier", "outcome", "reason")}
              for rung in ladder.get("rungs") or [] if isinstance(rung, dict)][:4]
-    if not enabled():
-        from .website_staff_fixing import enter as enter_staff_fixing
-        logger.warning("website_content_files_flag_off operation=%s run=%s", op.pk, getattr(child, "run_id", ""))
-        enter_staff_fixing(op, now=now, code="ARTICLE_SETUP_STRATEGY_UNAVAILABLE", step="setup",
-                           repair_receipt={"stop": "content_files_flag_off", "rounds": 0,
-                                           "finding_codes": [rung["reason"] for rung in rungs if rung["reason"]]},
-                           run_id=getattr(child, "run_id", ""))
-        return op
     pull = _pull_request(ladder)
     if pull.get("pr_url") and not pull["pr_url"].casefold().startswith(
             f"https://github.com/{op.connection.github_repo}/pull/".casefold()):

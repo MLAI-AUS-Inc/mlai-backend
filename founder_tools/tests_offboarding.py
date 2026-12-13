@@ -55,6 +55,10 @@ class CompanyOffboardingTests(TestCase):
             format="json",
         )
         self.assertEqual(response.status_code, 200)
+        # New startups always use shared access. These tests cover startups made
+        # before it, which keep the legacy path.
+        VibeRaisingCompany.objects.filter(pk=response.data["id"]).update(
+            membership_policy=VibeRaisingCompany.LEGACY_ACCESS)
         return VibeRaisingCompany.objects.select_related("organization").get(pk=response.data["id"])
 
     def _add_connection(self, organization, provider=ExternalServiceProvider.NOTION):

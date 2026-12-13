@@ -640,6 +640,11 @@ class BuzzBridgeClient:
         return cls._read_attachment("v1/image-media", reference["mime"], "image", reference)
 
     @classmethod
+    def read_file(cls, **reference) -> bytes:
+        """Read one signed video, document or other file through the adapter export."""
+        return cls._read_attachment("v1/file-media", reference["mime"], "file", reference)
+
+    @classmethod
     def _read_attachment(cls, path: str, content_type: str, label: str, reference: dict) -> bytes:
         api_token = cls._api_token()
         if not api_token:
@@ -838,9 +843,9 @@ class BuzzBridgeClient:
             result = response.json()
         except ValueError as exc:
             raise BuzzBridgeError("MLAI Chat adapter lookup returned invalid JSON") from exc
-        if str(result.get("channel_id") or "").strip() != str(channel_id).strip():
+        if not isinstance(result, dict) or str(result.get("channel_id") or "").strip() != str(channel_id).strip():
             raise BuzzBridgeError("MLAI Chat adapter lookup returned the wrong channel")
-        matches = result.get("matches") or []
+        matches = result.get("matches")
         if not isinstance(matches, list) or len(matches) > 500:
             raise BuzzBridgeError("MLAI Chat adapter lookup returned invalid matches")
         validated = []

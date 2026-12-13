@@ -75,11 +75,3 @@ def normalize_value(facet: str, value: str, *, aliases: dict | None = None) -> s
     return matches[0] if len(matches) == 1 else None
 
 
-def taxonomy_catalog() -> list[dict]:
-    """Return fresh public metadata without exposing raw profile evidence."""
-
-    return [{
-        "id": key, "label": spec["label"], "multiple": spec["multiple"],
-        "self_report_only": spec.get("self_report_only", False),
-        "options": [{"id": value, "label": label} for value, label in spec["options"].items()],
-    } for key, spec in FACETS.items()]

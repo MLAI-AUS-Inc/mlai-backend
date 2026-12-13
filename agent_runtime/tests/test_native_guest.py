@@ -14,7 +14,7 @@ from agent_runtime.tests.test_native_pilot import CHANNEL, COMMUNITY, CONFIG, NO
 GUEST = "c" * 64
 OTHER_CHANNEL = "33333333-3333-4333-8333-333333333333"
 FLAGS = dict(AGENT_RUNTIME_ENABLED=True, AGENT_RUNTIME_NATIVE_ENABLED=True, AGENT_RUNTIME_NATIVE_REPLIES_ENABLED=True,
-             AGENT_RUNTIME_PERSONAL_CONTEXT_ENABLED=True, AGENT_RUNTIME_NATIVE_GUEST_REPLY_ENABLED=True,
+             AGENT_RUNTIME_PERSONAL_CONTEXT_ENABLED=True,
              AGENT_RUNTIME_NATIVE_COMMUNITIES=CONFIG)
 
 
@@ -58,8 +58,7 @@ class GuestReplyTests(SimpleTestCase):
         return native_guest.answer_guest_mentions(now=NOW)
 
     def test_flags_default_off_and_require_personal_conversation_access(self):
-        for overrides in ({"AGENT_RUNTIME_NATIVE_GUEST_REPLY_ENABLED": False},
-                          {"AGENT_RUNTIME_PERSONAL_CONTEXT_ENABLED": False},
+        for overrides in ({"AGENT_RUNTIME_PERSONAL_CONTEXT_ENABLED": False},
                           {"AGENT_RUNTIME_NATIVE_REPLIES_ENABLED": False}):
             with self.subTest(overrides=overrides), override_settings(**overrides):
                 self.assertEqual(self.run_tick(), 0)
@@ -178,6 +177,8 @@ class DotPictureTests(SimpleTestCase):
         self.installation, self.grant, _ = fixture()
         self.installation.owner_attestation = ["auth", "a" * 64, "", "b" * 128]
         self.installation.profile_events = []
+        # Personal Dots always publish a handle; no other Dot in this community holds one.
+        self.enterContext(patch.object(native_installations, "dot_handle", return_value="owner-my-dot@chat.example"))
         self.installation.profile_events = native_installations.profile_events(self.installation, self.grant, now=NOW)
         self.installation.grants = MagicMock()
         self.installation.grants.filter.return_value.order_by.return_value.first.return_value = self.grant
@@ -215,8 +216,10 @@ class DotPictureTests(SimpleTestCase):
         self.assertEqual(event["kind"], 0)
         self.assertEqual(event["pubkey"], self.installation.public_key)
         self.assertGreater(event["created_at"], previous[0]["created_at"])
-        self.assertEqual(json.loads(event["content"]), {"name": "My Dot", "display_name": "My Dot", "bot": True,
-                                                         "picture": self.picture})
+        content = json.loads(event["content"])
+        self.assertEqual({key: content[key] for key in ("name", "display_name", "bot", "picture", "nip05")},
+                         {"name": "owner-my-dot", "display_name": "My Dot", "bot": True, "picture": self.picture,
+                          "nip05": "owner-my-dot@chat.example"})
         self.assertEqual([tag[0] for tag in event["tags"]], ["native_enrollment", "native_installation", "auth"])
         self.assertEqual(json.loads(event["tags"][0][1])["operation"], "enroll")
         self.assertEqual(self.installation.profile_events[0], event)

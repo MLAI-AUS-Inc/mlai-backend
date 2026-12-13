@@ -395,4 +395,6 @@ urlpatterns = [
     path('bridge/slack/events', api_views_bridge.SlackCommunityBridgeEventView.as_view(), name='community_bridge_slack_events'),
     path('bridge/buzz/events', api_views_bridge.BuzzCommunityBridgeEventView.as_view(), name='community_bridge_buzz_events'),
     path('bridge/slack-image/<str:token>', api_views_bridge.SlackBridgeImageView.as_view(), name='community_bridge_slack_image'),
+    path('bridge/slack-voice/<str:token>', api_views_bridge.SlackBridgeVoiceView.as_view(), name='community_bridge_slack_voice'),
+    path('bridge/slack-file/<str:token>', api_views_bridge.SlackBridgeFileView.as_view(), name='community_bridge_slack_file'),
 ]

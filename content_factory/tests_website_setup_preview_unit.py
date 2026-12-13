@@ -63,6 +63,13 @@ class PreviewMetadataTests(SimpleTestCase):
         value["example"]["desktop"]["artifact_id"] = value["directory"]["desktop"]["artifact_id"]
         self.assertEqual(visual.normalize(value), {})
 
+    def test_pictures_taken_online_keep_their_mark_and_nothing_else_can_claim_it(self):
+        # Content Factory marks pictures it took from the hosted preview (its decision 2026-12-09a).
+        self.assertEqual(visual.normalize(preview(capture="live_preview"))["capture"], "live_preview")
+        for unmarked in (preview(), preview(capture="offline"), preview(capture=True),
+                         preview(kind="design", capture="live_preview")):
+            self.assertNotIn("capture", visual.normalize(unmarked))
+
     def test_unseeded_directory_reuses_route_with_two_distinct_assets(self):
         unseeded = {"route": "/articles", "desktop": {"artifact_id": "5" * 64, "sha256": "e" * 64},
                     "mobile": {"artifact_id": "6" * 64, "sha256": "f" * 64}}
@@ -147,6 +154,37 @@ class SetupApprovalTests(SimpleTestCase):
             self.assertEqual(response.status_code, 409)
             remote.assert_not_called()
             owner.assert_not_called()
+
+    def test_a_setup_that_waits_with_only_a_drawing_says_so_and_offers_a_restart(self):
+        from .website_verified_setup_publication import LINEAGE
+
+        self.run.result[visual.KEY] = preview(kind="design")
+        waiting = visual.founder_preview(self.run, self.organization)
+        self.assertEqual(waiting["approval_blocked_reason"], visual.NO_REAL_PREVIEW_BLOCKER)
+        self.assertIs(waiting["approval_restart_required"], True)
+        self.assertFalse(waiting["approval_eligible"])
+        # A setup that is still working, or one staff are recovering, is not told to start again.
+        self.run.run_request[LINEAGE] = {"version": 1}
+        recovering = visual.founder_preview(self.run, self.organization)
+        self.run.run_request.pop(LINEAGE)
+        self.run.status, self.run.approval_state = "running", "not_required"
+        working = visual.founder_preview(self.run, self.organization)
+        for still_preparing in (recovering, working):
+            self.assertEqual(still_preparing["approval_blocked_reason"], "The verified website preview is still being prepared.")
+            self.assertNotIn("approval_restart_required", still_preparing)
+            self.assertFalse(still_preparing["approval_eligible"])
+
+    def test_real_pictures_of_a_waiting_setup_can_be_approved_and_a_moved_website_asks_for_a_restart(self):
+        self.run.result[visual.KEY] = preview(capture="live_preview")
+        ready = visual.founder_preview(self.run, self.organization)
+        self.assertTrue(ready["approval_eligible"])
+        self.assertEqual(ready["capture"], "live_preview")
+        self.assertNotIn("approval_blocked_reason", ready)
+        self.assertNotIn("approval_restart_required", ready)
+        self.observed.return_value = "6" * 40
+        moved = visual.founder_preview(self.run, self.organization)
+        self.assertEqual(moved["approval_blocked_reason"], visual.SOURCE_CHANGED_BLOCKER)
+        self.assertIs(moved["approval_restart_required"], True)
 
     def test_live_source_change_refuses_exact_approval_before_effects(self):
         from .vibe_marketing_views import control_article_run

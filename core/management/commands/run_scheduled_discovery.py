@@ -13,6 +13,7 @@ from content_analytics.services.report_scheduler import run_daily_article_report
 from content_factory.founder_journey_alerts import run_founder_journey_alert_sweep
 from content_factory.staff_hold_alerts import run_staff_hold_alert_sweep
 from content_factory.founder_stuck_alerts import run_founder_stuck_alert_sweep
+from content_factory.website_setup_doctor_repairs import run_setup_doctor_repair_sweep
 from content_factory.system_stopped_runs import run_system_stopped_run_sweep
 from content_factory.website_connection_invariants import run_connection_invariant_sweep
 from content_factory.founder_journey_sweeps import scheduled_founder_journey_sweeps
@@ -159,6 +160,10 @@ class Command(BaseCommand):
             # with no next action. On unless ARTICLES_FOUNDER_STUCK_ALERTS_ENABLED
             # is false; at most one bounded pass every 10 minutes.
             ("founder_stuck_alerts", run_founder_stuck_alert_sweep),
+            # Setup doctor repairs: re-open a setup that stopped on a failure of
+            # ours, once per stop, at most three a pass and one pass every 10
+            # minutes. Off unless ARTICLES_SETUP_DOCTOR_REPAIRS_ENABLED is true.
+            ("setup_doctor_repairs", run_setup_doctor_repair_sweep),
             # B22: one staff alert per website connection in a state that
             # should never happen (Ready with a scan blocker, an old open
             # operation on a Ready site, ...). Local reads only, once an hour;

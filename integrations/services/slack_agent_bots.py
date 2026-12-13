@@ -8,7 +8,7 @@ Public Roo exception (``slack_roo``) to bots listed in ``SLACK_AGENT_BOTS``.
 
 Identity is always the exact configured workspace and Slack member ID, checked
 against a fresh Slack profile where one is available. Names never select a bot.
-Everything is off unless ``SLACK_AGENT_BOTS_ENABLED`` is true.
+No bot is reached unless it is listed in ``SLACK_AGENT_BOTS``.
 """
 
 from __future__ import annotations
@@ -42,10 +42,6 @@ class SlackAgentBot:
     app_id: str = ""
 
 
-def enabled() -> bool:
-    return bool(getattr(settings, "SLACK_AGENT_BOTS_ENABLED", False))
-
-
 def _raw_entries():
     raw = getattr(settings, "SLACK_AGENT_BOTS", None) or []
     if isinstance(raw, str):
@@ -58,8 +54,6 @@ def _raw_entries():
 
 def configured_bots() -> tuple[SlackAgentBot, ...]:
     """Return valid configured bots; malformed entries are ignored, never guessed."""
-    if not enabled():
-        return ()
     bots: list[SlackAgentBot] = []
     seen: set[tuple[str, str]] = set()
     for entry in _raw_entries():

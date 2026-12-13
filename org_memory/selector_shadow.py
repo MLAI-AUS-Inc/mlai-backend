@@ -82,10 +82,6 @@ class SelectorShadowDisabled(SelectorShadowError):
     pass
 
 
-class SelectorArtifactError(SelectorShadowError):
-    pass
-
-
 @dataclass(frozen=True)
 class SelectorDataset:
     manifest: dict

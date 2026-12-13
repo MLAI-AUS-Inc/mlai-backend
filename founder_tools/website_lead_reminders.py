@@ -19,7 +19,6 @@ this changes" (``notifyWhenChanged``) and has not opted out:
 
 Guards:
 
-* ``MY_STARTUP_WEBSITE_LEAD_REMINDERS_ENABLED`` (default off) gates the sweep.
   Off, nothing is read or sent.
 * Each sweep sends at most ``SWEEP_CAP`` emails (``limit`` lowers it), so
   switching the flag on over an old backlog cannot burst (as A22 does for
@@ -59,7 +58,6 @@ from system_email.layouts import render_transactional_email
 
 logger = logging.getLogger(__name__)
 
-FLAG = "MY_STARTUP_WEBSITE_LEAD_REMINDERS_ENABLED"
 MESSAGE_KEY = "founder_website_lead_reminder"
 BRANDED_TEMPLATE = "branded"
 SWEEP_CAP = 10
@@ -92,10 +90,6 @@ REASON_STATES = {"other_git_host": "move_to_github", "not_in_git": "move_to_gith
                  "someone_else_holds_code": "invite_developer", "no_github_account": "create_account",
                  "not_on_github": "generic"}
 CLASS_STATES = {"no_export": "cant_connect_yet", "ai_builder": "unverified", "git_host": "unverified"}
-
-
-def reminders_enabled() -> bool:
-    return bool(getattr(settings, FLAG, False))
 
 
 def _mapping(value):
@@ -359,9 +353,7 @@ def _deliver(contact, lead_key, lead, claim, *, send):
 
 
 def run_lead_reminder_sweep(now=None, limit=None, *, send=None):
-    """Send what leads are owed, at most ``SWEEP_CAP`` (or ``limit``) emails. Flag-gated; never raises per lead."""
-    if not reminders_enabled():
-        return {"skipped": "flag_off"}
+    """Send what leads are owed, at most ``SWEEP_CAP`` (or ``limit``) emails. Never raises per lead."""
     from crm.models import Contact
     from .website_leads import LEADS_KEY
     if send is None:

@@ -366,14 +366,12 @@ class EditorialSnapshotPersistenceSeamTests(unittest.TestCase):
         self.model.objects.update_or_create.assert_not_called()
         self.assertTrue(result._content_factory_sync_unchanged)
 
-    def test_conflicting_snapshot_is_rejected_before_run_or_step_writes(self):
+    def test_conflicting_brief_keeps_the_saved_brief(self):
         incoming = snapshot()
         incoming["run_request"]["editorial_brief"]["country"] = "NZ"
-        with self.assertRaises(EditorialRunConflict):
-            self.sync(incoming)
-        self.model.objects.update_or_create.assert_not_called()
-        self.steps.objects.update_or_create.assert_not_called()
-        self.assertEqual(self.existing.run_request["editorial_brief"], selected_brief())
+        result, _ = self.sync(incoming)
+        self.assertEqual(result.run_request["editorial_brief"], selected_brief())
+        self.assertEqual(result.result["snapshot_drift_v1"]["fields"], {"run_request.editorial_brief": 1})
 
     def test_active_callback_keeps_brief_and_clears_only_obsolete_blockers(self):
         self.existing.result = {"error": "Old error", "publish_child_run_id": "child"}
@@ -403,16 +401,6 @@ class EditorialSnapshotPersistenceSeamTests(unittest.TestCase):
         real.save.assert_not_called()
         self.ns["_rebind_billing_job"].assert_not_called()
         self.assertEqual(real.run_request["editorial_brief"]["country"], "NZ")
-
-    def test_actual_put_returns_explicit_conflict_without_retry_or_writes(self):
-        incoming = snapshot()
-        incoming["run_request"]["editorial_brief"]["reader_task"] = "Private conflicting task"
-        response = self.put(incoming)
-        self.assertEqual(response.status_code, 409)
-        self.assertEqual(response.data["error"], "editorial_run_conflict")
-        self.assertNotIn("Private conflicting task", str(response.data))
-        self.model.objects.update_or_create.assert_not_called()
-        self.ns["time"].sleep.assert_not_called()
 
     def test_actual_serializer_defaults_do_not_clear_brief_or_domain(self):
         for request in ({}, {"run_request": {}}, {"run_request": None}):
@@ -455,25 +443,16 @@ class EditorialSnapshotPersistenceSeamTests(unittest.TestCase):
 
         self.model.objects.select_for_update.return_value.prefetch_related.return_value.get_or_create.side_effect = another_callback_wins
         response = self.put(snapshot(), "race-run")
-        self.assertEqual(response.status_code, 409)
+        # The winning row's brief is kept; the losing snapshot only counts as drift.
+        self.assertEqual(response.status_code, 200)
         self.assertEqual(self.rows["race-run"].run_request["editorial_brief"]["country"], "NZ")
-        self.model.objects.update_or_create.assert_not_called()
-
-    def by_meaning(self):
-        from unittest.mock import patch
-        return patch("content_factory.snapshot_meaning.merge_by_meaning_enabled", return_value=True)
 
     def test_by_meaning_put_accepts_charge_spelling_and_keeps_saved_values(self):
         self.existing.run_request.update(roo_points_ledger_id="123", roo_points_cost=6)
         before = deepcopy(self.existing.run_request)
         incoming = {"workflow": "article_generation", "status": "running",
                     "run_request": {"roo_points_ledger_id": 123, "roo_points_cost": "6"}}
-        refused = self.put(incoming)  # Flag off: the exact comparison still refuses,
-        # and not as final, or the worker would block the run over a spelling.
-        self.assertEqual((refused.status_code, refused.data.get("retryable")), (409, None))
-        self.assertEqual(self.existing.run_request, before)
-        with self.by_meaning():
-            response = self.put(incoming)
+        response = self.put(incoming)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(self.existing.run_request, before)
         self.assertNotIn("snapshot_drift_v1", self.existing.result)
@@ -481,27 +460,25 @@ class EditorialSnapshotPersistenceSeamTests(unittest.TestCase):
     def test_by_meaning_put_keeps_the_stored_brief_and_counts_drift(self):
         incoming = snapshot()
         incoming["run_request"]["editorial_brief"]["reader_task"] = "Private conflicting task"
-        with self.by_meaning():
-            response = self.put(incoming)
-            self.assertEqual(response.status_code, 200)
-            self.assertEqual(self.existing.run_request["editorial_brief"], selected_brief())
-            drift = self.existing.result["snapshot_drift_v1"]
-            self.assertEqual((drift["count"], drift["fields"]), (1, {"run_request.editorial_brief": 1}))
-            self.assertNotIn("Private conflicting task", str(self.existing.result))
-            # A worker echo of the counter cannot reset the backend's record.
-            self.put({"workflow": "article_generation", "status": "running",
-                      "result": {"snapshot_drift_v1": {"schema_version": 1, "count": 0, "fields": {}}}})
+        response = self.put(incoming)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.existing.run_request["editorial_brief"], selected_brief())
+        drift = self.existing.result["snapshot_drift_v1"]
+        self.assertEqual((drift["count"], drift["fields"]), (1, {"run_request.editorial_brief": 1}))
+        self.assertNotIn("Private conflicting task", str(self.existing.result))
+        # A worker echo of the counter cannot reset the backend's record.
+        self.put({"workflow": "article_generation", "status": "running",
+                  "result": {"snapshot_drift_v1": {"schema_version": 1, "count": 0, "fields": {}}}})
         self.assertEqual(self.existing.result["snapshot_drift_v1"]["count"], 1)
 
     def test_by_meaning_put_still_refuses_a_real_charge_change(self):
         self.existing.run_request.update(roo_points_ledger_id="123", roo_points_cost=6)
         before = deepcopy(self.existing.run_request)
-        with self.by_meaning():
-            for change in ({"roo_points_ledger_id": "forged"}, {"roo_points_ledger_id": None}, {"roo_points_cost": 0}):
-                with self.subTest(change=change):
-                    response = self.put({"workflow": "article_generation", "status": "running", "run_request": change})
-                    self.assertEqual((response.status_code, response.data["retryable"]), (409, False))
-                    self.assertEqual(self.existing.run_request, before)
+        for change in ({"roo_points_ledger_id": "forged"}, {"roo_points_ledger_id": None}, {"roo_points_cost": 0}):
+            with self.subTest(change=change):
+                response = self.put({"workflow": "article_generation", "status": "running", "run_request": change})
+                self.assertEqual((response.status_code, response.data["retryable"]), (409, False))
+                self.assertEqual(self.existing.run_request, before)
 
     def test_terminal_and_cancelled_callbacks_keep_existing_response_contract(self):
         incoming = {"workflow": "article_generation", "status": "running"}
@@ -586,7 +563,7 @@ class EditorialSnapshotPersistenceSeamTests(unittest.TestCase):
 
     def test_actual_put_rejects_clear_and_retarget_before_step_writes(self):
         for change in ({"domain": "other.test"}, {"workflow": "repo_scan"},
-                       {"run_request": {"editorialBrief": None}}, {"run_request": {"client_request_id": "different"}}):
+                       {"run_request": {"client_request_id": "different"}}):
             with self.subTest(change=change):
                 response = self.put({**snapshot(), **change, "step_states": {"research": {"status": "running"}}})
                 self.assertEqual(response.status_code, 409)

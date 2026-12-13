@@ -41,6 +41,10 @@ class ArticleOperationError(APIException):
         super().__init__(payload)
 
 
+CLOSED_RUN_STATUSES = frozenset({"cancelled", "failed", "denied"})
+CLOSED_RUN_DRAFT_DETAIL = "This article run stopped before its draft was saved. Start a new article to get a draft."
+
+
 def result_payload(result):
     """Unwrap domain responses without dropping price or setup refusal details."""
     if isinstance(result, Response):
@@ -88,6 +92,13 @@ def capabilities(user, company):
     }
 
 
+def _public_connection(item):
+    """Operator set-up notes (environment variable names) are not for a founder's AI."""
+    if item.get("configured") is False and item.get("warning"):
+        item["warning"] = "This connection is not available yet."
+    return item
+
+
 def account(user, company):
     """Expose account-owned connection readiness, never tokens or provider data."""
     from integrations.services.external_connectors import serialize_source_status
@@ -102,7 +113,7 @@ def account(user, company):
     return {
         "companyId": str(company.pk), "startup": {"name": company.name, "domain": context.organization.domain},
         "account": {"id": user.pk}, "rooBalancePoints": views._roo_points_balance_for_user(user),
-        "connections": [{key: item[key] for key in allowed if key in item} for item in sources],
+        "connections": [_public_connection({key: item[key] for key in allowed if key in item}) for item in sources],
         **capabilities(user, company),
         "connectionsUrl": settings.COMMUNITY_CHAT_FRONTEND_URL.rstrip("/") + "/my-startup/connections?" + urlencode({"company_id": str(company.pk)}),
     }
@@ -161,7 +172,13 @@ def draft(user, company, run_id):
     context = context_for(user, company)
     run = owned_run(context, run_id, articles_only=True)
     latest = views._latest_review_ready_component_revision(run, context)
-    snapshot = result_payload(remote_review(run))
+    try:
+        snapshot = result_payload(remote_review(run))
+    except ArticleOperationError as exc:
+        # A stopped run never finishes its draft, so "still being prepared" would mislead.
+        if exc.status_code == 409 and run.status in CLOSED_RUN_STATUSES:
+            raise ArticleOperationError({"detail": CLOSED_RUN_DRAFT_DETAIL, "runStatus": run.status}, 409) from exc
+        raise
     return {"companyId": str(company.pk), "runId": run.run_id,
             "revision": snapshot.get("revision"), "previewPending": snapshot.get("previewPending"),
             "fields": snapshot.get("fields", []),
@@ -206,7 +223,7 @@ def _dispatch_payload(row, company, *, replayed):
             "replayed": replayed, "reviewUrl": review_url(company, run_id)}
 
 
-def start(user, company, arguments, *, research=False):
+def start(user, company, arguments, *, research=False, stock_images_only=False):
     """Reuse one scoped paid run, preserving quote, billing and dispatch fences."""
     from content_factory.service_capabilities import require_writable
     require_writable()
@@ -248,11 +265,14 @@ def start(user, company, arguments, *, research=False):
             with authority_guard(payload, action="read"):
                 pass
             data.update(expected)
+            if stock_images_only:
+                data["image_source"] = "stock"
             with owner_operation_scope(payload):
                 result = views.start_article_generation(user=user, context=context, data=data, request_hash=request_hash, website_contract=expected)
         response = result_payload(result)
         run_id = response.get("runId") or response.get("run_id")
-        return {"companyId": str(company.pk), **response, "replayed": False, "reviewUrl": review_url(company, run_id)}
+        extra = {"imageSource": "stock"} if stock_images_only and not research else {}
+        return {"companyId": str(company.pk), **response, **extra, "replayed": False, "reviewUrl": review_url(company, run_id)}
 
 
 def revise(user, company, arguments):

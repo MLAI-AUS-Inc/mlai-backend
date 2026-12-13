@@ -344,6 +344,10 @@ class _BotClient(member._Client):
             error.member_delivery_observed_at = self.started_at
             raise
 
+    def can_upload_files(self):
+        """The bridge bot uploads as itself; Slack refusing the scope falls back to a link."""
+        return not self.read_only and bool(getattr(settings, "SLACK_BRIDGE_BOT_TOKEN", ""))
+
     def voice_call(self, method, **kwargs):
         if (
             self.read_only or method not in voice.METHODS

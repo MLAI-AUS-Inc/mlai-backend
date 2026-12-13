@@ -124,6 +124,36 @@ class SetupMergePolicyUnitTests(SimpleTestCase):
         self.assertEqual(result["user_action"]["id"], "merge_pr")
         self.assertEqual(self.merge_calls, [])
 
+    def owner_clicked_merge(self):
+        with patch("content_factory.website_setup_owner_approval.may_merge_setup", return_value=True):
+            return self.merge()
+
+    def test_owner_click_lets_github_decide_a_review_rule_the_app_may_bypass(self):
+        # mlai.au: main asks for one review and lists the MLAI app as a bypass actor.
+        # The rules listing cannot show that, so only the merge attempt can tell.
+        self.rules = [{"type": "pull_request", "parameters": {"required_approving_review_count": 1}}]
+        result = self.owner_clicked_merge()
+        self.assertEqual(result["status"], "pending")
+        self.assertEqual([call["sha"] for call in self.merge_calls], [self.head])
+        self.assertEqual(self.run.result["merge_status"], "merged")
+
+    def test_owner_click_with_a_review_github_enforces_asks_for_a_reviewer(self):
+        from .website_setup_merge_policy import REVIEW_REQUIRED_REASON
+        self.rules = [{"type": "pull_request", "parameters": {"required_approving_review_count": 1}}]
+        self.merge_code = 405
+        self.merge_payload = {"message": "At least 1 approving review is required by reviewers with write access."}
+        result = self.owner_clicked_merge()
+        self.assertEqual(result["status"], "needs_user")
+        self.assertEqual(len(self.merge_calls), 1)
+        self.assertEqual(self.run.result["merge_blocked_reason"], REVIEW_REQUIRED_REASON)
+        self.assertNotEqual(self.run.result.get("merge_status"), "merged")
+
+    def test_owner_click_never_skips_the_exact_head_or_failed_checks(self):
+        self.rules = [{"type": "pull_request", "parameters": {"required_approving_review_count": 1}}]
+        self.pull["head"]["sha"] = "9" * 40
+        self.owner_clicked_merge()
+        self.assertEqual(self.merge_calls, [])
+
     def test_protection_404_is_unknown_and_still_allows_a_fenced_attempt(self):
         self.protection_code = 404
         self.assertEqual(self.merge()["status"], "pending")

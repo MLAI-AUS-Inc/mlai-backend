@@ -86,7 +86,6 @@ from startup_updates.services import (
     get_open_startup_update_run,
     get_startup_update_run_target_month,
     gmail_required_for_sources,
-    build_startup_update_target_windows,
     merge_luma_metrics_into_structured_memo,
     merge_xero_metrics_into_structured_memo,
     merge_source_warnings,
@@ -338,31 +337,6 @@ def _sync_selected_connector_sources_for_draft(user, input_sources: list[str], *
     return warnings
 
 
-def _monthly_update_drafts_cover_input_sources(
-    organization: Organization,
-    input_sources: list[str],
-    *,
-    target_month: Optional[date] = None,
-) -> bool:
-    if MANUAL_DOCUMENTS_SOURCE in set(normalize_startup_update_input_sources(input_sources)):
-        return False
-
-    draft_queryset = organization.monthly_update_drafts.monthly_slots().select_related("run")
-    if target_month is not None:
-        draft_queryset = draft_queryset.filter(month=target_month)
-    draft = draft_queryset.order_by("-month", "-updated_at").first()
-    if draft is None:
-        return False
-
-    requested_sources = set(normalize_startup_update_input_sources(input_sources))
-    if draft.run is None:
-        return requested_sources == {"gmail"}
-
-    run_request = draft.run.run_request or {}
-    draft_sources = set(normalize_startup_update_input_sources(run_request.get("input_sources")))
-    return requested_sources.issubset(draft_sources)
-
-
 def _month_start(value: date) -> date:
     return date(value.year, value.month, 1)
 
@@ -371,41 +345,6 @@ def _previous_month_start(month: date) -> date:
     if month.month == 1:
         return date(month.year - 1, 12, 1)
     return date(month.year, month.month - 1, 1)
-
-
-def _refresh_reusable_xero_metrics_for_drafts(
-    *,
-    organization: Organization,
-    input_sources: list[str],
-    source_warnings: dict[str, list[str]],
-    target_month: Optional[date] = None,
-) -> None:
-    selected = set(normalize_startup_update_input_sources(input_sources))
-    if ExternalServiceProvider.XERO not in selected:
-        return
-
-    windows = build_startup_update_target_windows(target_month)
-    try:
-        summary = publish_xero_metric_observations(
-            organization=organization,
-            run=None,
-            start_date=windows["financial_start_date"],
-            end_date=windows["financial_end_date"],
-        )
-    except Exception as exc:
-        logger.exception(
-            "Unable to refresh Xero metrics for reusable monthly update drafts",
-            extra={"organization_id": organization.id},
-        )
-        source_warnings.setdefault(ExternalServiceProvider.XERO, []).append(
-            str(exc) or "Xero metrics could not be refreshed before loading existing drafts."
-        )
-        return
-
-    for warning in summary.get("warnings", []) or []:
-        text = str(warning or "").strip()
-        if text:
-            source_warnings.setdefault(ExternalServiceProvider.XERO, []).append(text)
 
 
 def _get_profile_or_404(user):
@@ -666,27 +605,6 @@ def _normalize_text_list(value):
 
     text = str(value).strip()
     return [text] if text else []
-
-
-def _normalize_input_source_list(value):
-    if value is None:
-        return []
-
-    if isinstance(value, str):
-        raw_items = value.split(",")
-    elif isinstance(value, (list, tuple, set)):
-        raw_items = value
-    else:
-        return []
-
-    normalized = []
-    seen = set()
-    for item in raw_items:
-        key = str(item or "").strip().lower().replace("-", "_")
-        if key in VIBE_RAISING_INPUT_SOURCE_KEYS and key not in seen:
-            seen.add(key)
-            normalized.append(key)
-    return normalized
 
 
 def _get_requested_input_sources(request):
@@ -3507,7 +3425,6 @@ class VibeRaisingEmailDraftStartView(APIView):
             payload["startDelayed"] = True
             return Response(payload, status=status.HTTP_202_ACCEPTED)
         return Response(payload, status=200 if existing_run else 201)
-
 
 
 class VibeRaisingEmailDraftStatusView(APIView):

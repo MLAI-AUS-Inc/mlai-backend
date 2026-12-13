@@ -14,6 +14,7 @@ class SlackCustomEmojiTests(unittest.TestCase):
         self.assertIn('emoji:read', scopes)
         self.assertIn('channels:read', scopes)
         self.assertIn('reactions:write', scopes)
+        self.assertIn('files:write', scopes)  # voice notes upload as the member
         self.assertEqual(len(scopes),len(set(scopes)))
 
     def test_plain_text_and_standard_emoji_do_not_depend_on_catalog(self):

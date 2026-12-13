@@ -52,16 +52,6 @@ ISLAND_NAME_MAX_LENGTH = 160
 ISLAND_PILLAR_KEYWORD_MAX_LENGTH = 200
 
 
-def island_payload_value(data, *keys, default=None):
-    """Read a wire field by any of its camelCase/snake_case spellings."""
-    if not isinstance(data, dict):
-        return default
-    for key in keys:
-        if key in data:
-            return data.get(key)
-    return default
-
-
 def normalize_icon_key(value):
     """Return a known icon key, falling back to ``default`` for anything else."""
     candidate = str(value or "").strip().lower()

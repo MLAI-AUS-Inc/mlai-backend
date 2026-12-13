@@ -40,6 +40,25 @@ class ArticleMCPServiceTests(SimpleTestCase):
         dispatch_patch.start()
         self.addCleanup(dispatch_patch.stop)
 
+    def test_stopped_run_draft_says_it_stopped_not_still_preparing(self):
+        """A cancelled run's 409 names the stop; a live run's 409 passes through unchanged."""
+        pending = Response({"detail": "The article is still being prepared."}, status=409)
+        for status, closed in (("cancelled", True), ("failed", True), ("running", False)):
+            with self.subTest(status=status):
+                run = SimpleNamespace(**{**vars(self.run), "status": status})
+                with patch.object(operations, "owned_run", return_value=run), \
+                        patch.object(operations.views, "_latest_review_ready_component_revision", return_value=None), \
+                        patch("content_factory.article_review_views.remote_review", return_value=pending), \
+                        self.assertRaises(operations.ArticleOperationError) as caught:
+                    operations.draft(self.user, self.company, "article-1")
+                detail = caught.exception.detail
+                self.assertEqual(caught.exception.status_code, 409)
+                if closed:
+                    self.assertEqual(detail["runStatus"], status)
+                    self.assertNotIn("still being prepared", str(detail["detail"]))
+                else:
+                    self.assertIn("still being prepared", str(detail["detail"]))
+
     def test_nonfounder_and_changed_owner_never_reach_remote(self):
         for field, value in (("user_id", 8), ("role", "investor")):
             with self.subTest(field=field):
@@ -75,6 +94,17 @@ class ArticleMCPServiceTests(SimpleTestCase):
         self.assertEqual(payload["website_connection_id"], self.args["websiteConnection"]["website_connection_id"])
         self.assertEqual(len(start.call_args.kwargs["request_hash"]), 64)
         self.assertLessEqual(len(payload["clientRequestId"]), 100)
+        self.assertNotIn("image_source", payload)
+        self.assertNotIn("imageSource", result)
+
+    def test_claude_started_generation_asks_content_factory_for_stock_images_only(self):
+        with patch.object(operations.views, "ContentFactoryRun", self.model), patch.object(operations, "_request_lock", return_value=nullcontext()), \
+             patch.object(operations.views, "_get_config", return_value=self.config), patch.object(operations, "authority_guard", return_value=nullcontext()), \
+             patch.object(operations, "owner_operation_scope", return_value=nullcontext()), \
+             patch.object(operations.views, "start_article_generation", return_value=Response({"runId": "new-1", "status": "queued"}, status=202)) as start:
+            result = operations.start(self.user, self.company, self.args, stock_images_only=True)
+        self.assertEqual(start.call_args.kwargs["data"]["image_source"], "stock")
+        self.assertEqual(result["imageSource"], "stock")
 
     def test_research_needs_no_website_and_keeps_bounded_quote_and_identity(self):
         value = {"companyId": str(self.company.pk), "topic": "Synthetic", "requestedTopicCount": 3, "expectedCostPoints": 3, "idempotencyKey": str(uuid4())}
