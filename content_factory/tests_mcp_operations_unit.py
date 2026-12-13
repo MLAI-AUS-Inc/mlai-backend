@@ -217,6 +217,26 @@ class ArticleMCPServiceTests(SimpleTestCase):
             remote.return_value["pendingUpdate"] = True
             self._assert_private_unavailable(args)
 
+    @override_settings(ARTICLES_COPY_WITHOUT_PREVIEW_ENABLED=True)
+    def test_pending_visual_preview_only_permits_verified_private_text_edits(self):
+        article = self._packaged_article()
+        with self._private_reviews(written=[article]) as (remote, update, args):
+            snapshot = remote.return_value
+            snapshot.update(previewPending=True, pendingUpdate=False, approved=False)
+            for change in ({"pendingUpdate": True}, {"pendingUpdate": None}, {"approved": None},
+                           {"pendingResourceRefresh": True}, {"refreshError": "failed"}, {"latestRunId": "new"},
+                           {"revisionRunId": "child"}, {"articleId": None}, {"revision": "r0"}):
+                with self.subTest(change=change), patch.dict(snapshot, change), self.assertRaises(operations.ArticleOperationError):
+                    operations.revise(self.user, self.company, args, private_only=True)
+            for change in ({"protected": True}, {"value": "Other"}):
+                with patch.dict(snapshot["fields"][0], change), self.assertRaises(operations.ArticleOperationError):
+                    operations.revise(self.user, self.company, args, private_only=True)
+            update.assert_not_called()
+            saved = operations.revise(self.user, self.company, args, private_only=True)
+            self.assertTrue(update.call_args.kwargs["portable_text_batch"])
+            self.assertEqual(update.call_args.kwargs["data"]["textEdits"], args["textEdits"])
+            self.assertEqual(saved["revision"], "r2")
+
     def test_portable_writing_record_refuses_approval_publication_and_ambiguous_sources(self):
         cases = {
             "approved": {"run": {"approval_state": "approved"}},

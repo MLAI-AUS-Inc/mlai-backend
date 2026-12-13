@@ -58,6 +58,12 @@ operations. Check the current revision before changing private text. New article
 edits require a successful worker review read. Refuse uneditable fields and
 stale, deleted, approved or published drafts. A changed article can have a
 pending preview. Read the saved text back before claiming it is visible.
+When a completed, copy-only draft has verified saved Markdown and only its
+visual preview is pending, private edits use the direct text editor. It
+accepts up to 20 fields and 100,000 replacement characters in one atomic
+batch. The service checks the original text and the worker checks the exact
+revision under lock. A busy worker can still reject the save. Do not split
+or retry a rejected batch without checking the current draft.
 
 A completed, copy-ready article can have a `WrittenArticle` record created at
 packaging time. The private connector requires a single exact source match,

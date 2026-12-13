@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
 from django.core import signing
 from django.http import HttpResponse
 from rest_framework.test import APIRequestFactory
@@ -95,6 +95,44 @@ class ArticleReviewUpdateTests(SimpleTestCase):
 
     def post(self, body=None):
         return self.view.post(SimpleNamespace(data=body or self.body(), user=SimpleNamespace(pk=9)), self.run.run_id)
+
+    def portable_update(self, body):
+        self.run.workflow = "article_generation"
+        self.run.status = "completed"
+        self.run.run_request = {"delivery_mode": "content_only"}
+        self.run.github_repo = ""
+        return review.apply_article_review_update(user=SimpleNamespace(pk=9), context=self.context,
+                                                  run=self.run, data=body, portable_text_batch=True)
+
+    @override_settings(ARTICLES_COPY_WITHOUT_PREVIEW_ENABLED=True)
+    def test_portable_batch_keeps_receipt_and_replays_without_second_write(self):
+        self.assertEqual(self.portable_update(self.body()).status_code, 202)
+        self.assertEqual(self.remote.call_args.kwargs["payload"], {
+            "action": "editTextBatch", "expectedRevision": "before", "operationId": "operation-1",
+            "edits": [{"fieldId": "field-1", "value": " New\ntext "}]})
+        self.remote.reset_mock()
+        changed = self.body()
+        changed["textEdits"][0]["originalValue"] = "different"
+        self.assertEqual(self.portable_update(changed).status_code, 409)
+        self.remote.assert_not_called()
+        self.assertEqual(self.portable_update(self.body()).status_code, 200)
+        self.remote.assert_called_once_with(self.run)
+
+    @override_settings(ARTICLES_COPY_WITHOUT_PREVIEW_ENABLED=True)
+    def test_portable_batch_bounds_and_busy_worker_fail_closed(self):
+        edits = [{**self.body()["textEdits"][0], "fieldId": str(i)} for i in range(21)]
+        self.assertEqual(self.portable_update(self.body(textEdits=edits)).status_code, 400)
+        edits[0]["value"] = "x" * 100000
+        self.assertEqual(self.portable_update(self.body(textEdits=edits[:2])).status_code, 400)
+        self.assertEqual(self.portable_update(self.body(commentIds=[str(self.comment.id)])).status_code, 409)
+        self.assertEqual(self.portable_update(self.body(restoredSentences=["text"])).status_code, 409)
+        with self.settings(ARTICLES_COPY_WITHOUT_PREVIEW_ENABLED=False):
+            self.assertEqual(self.portable_update(self.body()).status_code, 409)
+        self.remote.assert_not_called()
+        self.remote.return_value = Response({"detail": "Rebuilding"}, status=409)
+        self.assertEqual(self.portable_update(self.body()).status_code, 409)
+        self.assertNotIn("article_review_updates", self.run.result)
+        self.remote.assert_called_once()
 
     def test_foreign_run_cannot_reach_remote_or_comments(self):
         self.view._resolve_run.return_value = (None, None, Response({"detail": "Not found"}, status=404))

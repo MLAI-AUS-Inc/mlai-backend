@@ -451,22 +451,32 @@ def revise(user, company, arguments, *, private_only=False):
     context = context_for(user, company)
     run = owned_run(context, arguments["runId"], articles_only=True)
     operation_id = str(UUID(arguments["idempotencyKey"]))
+    portable_text_batch = False
     if private_only:
         _require_private_draft(context, run, arguments["runId"])
         # An accepted replay only checks the request hash and reads the result.
         # Its original revision and field values have already been replaced.
         prior = ((run.result or {}).get("article_review_updates") or {}).get(operation_id) or {}
         if prior.get("status") != "accepted":
-            snapshot, _, fields = _draft_snapshot(run, private_only=True, latest=None)
+            snapshot, export, fields = _draft_snapshot(run, private_only=True, latest=None)
             editable = {field["id"]: field["value"] for field in fields}
             if (snapshot["revision"] != arguments["expectedRevision"]
                     or any(editable.get(edit["fieldId"]) != edit["originalValue"] for edit in arguments["textEdits"])):
                 raise ArticleOperationError({"detail": "Read the current editable text before saving."})
+            # A verified copy-only export can outlive its visual preview.
+            # Never treat a pending content change as a pending preview.
+            if export.get("previewPending"):
+                if (run.status != "completed" or snapshot.get("pendingUpdate") is not False
+                        or snapshot.get("refreshError") or snapshot.get("pendingResourceRefresh")
+                        or snapshot.get("approved") is not False or snapshot.get("articleId") != run.run_id):
+                    raise ArticleOperationError({"detail": "Wait for the current draft update to finish."})
+                portable_text_batch = True
     elif views._run_has_external_publish_evidence(run):
         raise ArticleOperationError({"detail": "This article has entered publication. Create a new draft revision."})
     payload = {"action": "applyUpdate", "operationId": operation_id,
                "expectedRevision": arguments["expectedRevision"], "textEdits": arguments["textEdits"], "commentIds": []}
-    result = result_payload(apply_article_review_update(user=user, context=context, run=run, data=payload))
+    result = result_payload(apply_article_review_update(
+        user=user, context=context, run=run, data=payload, portable_text_batch=portable_text_batch))
     if private_only:
         result = {key: result[key] for key, kind in (("revision", str), ("previewPending", bool), ("pendingUpdate", bool))
                   if isinstance(result.get(key), kind)}
