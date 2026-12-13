@@ -109,13 +109,18 @@ class Binding:
                 "Projects trial not authorized for this request.")
 
     def signing_key(self, path):
-        try:
-            secret = private_file(path, 70).decode("ascii").strip()
-            key = PrivateKey(bytes.fromhex(hex_id(secret)))
-        except ValueError:
-            raise ReviewRequired("Invalid disposable tester key.") from None
-        require(key.public_key_xonly.format().hex() == self.device, "Wrong trial device.")
-        return key
+        return signing_key(self.device, path)
+
+
+def signing_key(device, path):
+    """Load only the exact operator-authorized, owner-only device key."""
+    try:
+        secret = private_file(path, 70).decode("ascii").strip()
+        key = PrivateKey(bytes.fromhex(hex_id(secret)))
+    except ValueError:
+        raise ReviewRequired("Invalid device signing key.") from None
+    require(key.public_key_xonly.format().hex() == device, "Wrong signer device.")
+    return key
 
 
 class References:

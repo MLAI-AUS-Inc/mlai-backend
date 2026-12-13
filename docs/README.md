@@ -5,6 +5,7 @@ Start with the repository [`README`](../README.md) and
 subsystem-specific contracts and runbooks.
 
 - [Private Roo reviews with Hermes](community-hermes.md) — personal Slack consent, background tasks and cancellation
+- [Studio hours in Chat Projects](chat-project-hours.md) — access, review boundaries, charts and reconciliation
 - [Private Studio report source](studio-report-source.md) — scoped hours/invoice/payment refresh and missing-data barriers
 - [Studio treasury and meetings](studio-treasury.md) — approved work, customer coverage, private payment reviews and calendar occurrences
 - [Contacts store](crm.md) — MLAI Luma guest sync, CSV opt-in import, consent rules and the `crm` migration
@@ -119,6 +120,7 @@ subsystem-specific contracts and runbooks.
 ## MLAI Chat bridge
 
 - [Projects rehearsal](chat-projects-trial.md) covers the local signed adapter, read and write grants, original identifiers, replay, and remaining Linear dependencies.
+- [Project membership](project-membership.md) covers scoped Chat admission, private channel provisioning and reviewed Slack removals.
 - [Private project Slack channels](project-slack.md) covers approved member invitations, personal sections and optional lead-only report requests.
 
 The bridge contract describes the live MLAI Chat integration. Dated staging and
