@@ -8,11 +8,13 @@ from unittest.mock import MagicMock, Mock, patch
 from uuid import uuid4
 
 from django.test import SimpleTestCase, override_settings
+from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 
 from content_factory import mcp_operations as operations
 from content_factory.article_publish_approval import make_article_publish_approval_receipt, RECEIPT_KEY
+from content_factory.models import WrittenArticle
 
 
 @override_settings(COMMUNITY_CHAT_FRONTEND_URL="https://chat.example.test")
@@ -82,7 +84,7 @@ class ArticleMCPServiceTests(SimpleTestCase):
                 setattr(self.run, key, value)
 
     @contextmanager
-    def _private_reviews(self, *, extra_runs=(), revisions=(), written=()):
+    def _private_reviews(self, *, extra_runs=(), revisions=(), written=(), children=(), posted=None):
         self.run.domain = self.company.organization.domain
         self.run.current_step = "await_review"
         self.run.acceptance_summary = {}
@@ -93,14 +95,30 @@ class ArticleMCPServiceTests(SimpleTestCase):
         self.run.run_request["topic"] = "Private article"
         self.manager.prefetch_related.return_value.filter.return_value.first.return_value = self.run
         self.manager.filter.return_value.only.return_value.iterator.return_value = revisions
+        self.manager.filter.return_value.values_list.return_value = children
         candidates = [*extra_runs, self.run]
+        # A source can be outside the dashboard's capped identity window.
+        identities = [row for row in written if isinstance(row, WrittenArticle)]
+
+        def article_rows(*, organization, source_run_id__in=None):
+            self.assertEqual(organization, self.company.organization)
+            query = MagicMock()
+            if source_run_id__in is None:
+                query.only.return_value.__getitem__.side_effect = identities.__getitem__
+                query.only.return_value.iterator.return_value = identities
+            else:
+                query.only.return_value = [row for row in written if row.source_run_id in source_run_id__in]
+            return query
+
         with (patch.object(operations.views, "ContentFactoryRun", self.model),
               patch.object(operations.views, "WrittenArticle") as articles,
-              patch.object(operations.views, "_written_article_identity_keys", return_value={}),
+              patch.object(operations.views, "OrganizationContentConfig") as configs,
               patch.object(operations.views, "_article_draft_run_window", return_value=(candidates, candidates)),
               patch("content_factory.article_review_views.remote_review") as remote,
               patch("content_factory.article_review_views.apply_article_review_update") as update):
-            articles.objects.filter.return_value.values_list.return_value = written
+            articles.objects.filter.side_effect = article_rows
+            configs.objects.filter.return_value.only.return_value.first.return_value = SimpleNamespace(
+                pillar_strategy={"founder_posted_articles": {self.run.run_id: posted} if posted else {}})
             remote.return_value = {"articleId": self.run.run_id, "revision": "r1", "previewPending": False,
                 "articleExport": {"version": 1, "status": "ready", "runId": self.run.run_id, "revision": "r1",
                                   "format": "markdown", "markdown": "# Original"},
@@ -145,12 +163,68 @@ class ArticleMCPServiceTests(SimpleTestCase):
             "status": "failed", "run_request": {"source_run_id": self.run.run_id}})
         child = SimpleNamespace(**{**vars(middle), "run_id": "latest", "status": "completed",
             "result": {"status": "revision_ready"}, "run_request": {"source_run_id": middle.run_id}})
-        for exclusion in ({"written": [self.run.run_id]}, {"revisions": [child, middle]}):
+        for exclusion in ({"written": [SimpleNamespace(source_run_id=self.run.run_id)]}, {"revisions": [child, middle]}):
             with self.subTest(exclusion=exclusion), self._private_reviews(**exclusion) as (remote, update, args):
                 self.assertEqual(operations.private_article_drafts(self.user, self.company, limit=1)["drafts"], [])
                 self._assert_private_unavailable(args)
                 remote.assert_not_called()
                 update.assert_not_called()
+
+    def _packaged_article(self):
+        """Content packaging records a writing date even before any publication."""
+        self.company.organization.domain = "startup-example.invalid"
+        self.run.status = "completed"
+        self.run.approval_state = "not_required"
+        self.run.run_request = {"delivery_mode": "content_only", "delivery_mode_confirmed": True}
+        self.run.github_repo = ""
+        self.run.result = {"content_package": {"content_packaged": True, "title": "Private article"}}
+        return WrittenArticle(organization_id=self.company.organization.pk, source_run_id=self.run.run_id,
+            title="Private article", slug="private-article", primary_keyword="private article",
+            publish_status="written", published_at=timezone.now())
+
+    def test_completed_portable_writing_record_is_still_a_private_editable_draft(self):
+        article = self._packaged_article()
+        with self._private_reviews(written=[article]) as (remote, update, args):
+            listed = operations.private_article_drafts(self.user, self.company, limit=10)
+            self.assertEqual(listed["drafts"], [{"runId": self.run.run_id, "title": "Private article",
+                "status": "completed", "updatedAt": None}])
+            remote.assert_not_called()
+            current = operations.draft(self.user, self.company, self.run.run_id, private_only=True)
+            self.assertEqual(current["revision"], args["expectedRevision"])
+            saved = operations.revise(self.user, self.company, args, private_only=True)
+            self.assertEqual(saved["revision"], "r2")
+            update.assert_called_once()
+            self.assertEqual(update.call_args.kwargs["data"]["textEdits"], args["textEdits"])
+
+    def test_portable_writing_record_refuses_approval_publication_and_ambiguous_sources(self):
+        cases = {
+            "approved": {"run": {"approval_state": "approved"}},
+            "website draft": {"run": {"run_request": {"delivery_mode": "review_draft"}}},
+            "on main": {"article": {"on_main_verified_at": timezone.now()}},
+            "pull request": {"article": {"pr_url": "https://example.test/pull/1"}},
+            "closed pull request": {"article": {"publish_status": "pr_closed"}},
+            "live": {"article": {"publish_status": "live"}},
+            "live evidence": {"article": {"live_verified_at": timezone.now()}},
+            "wrong source": {"article": {"source_run_id": "different-run"}},
+            "identity collision": {"collision": True},
+            "local child": {"children": [operations.views._deterministic_publish_child_run_id(self.run.run_id)]},
+            "posted by founder": {"posted": {"url": "https://example.test/posted", "check": "pending"}},
+        }
+        for label, case in cases.items():
+            with self.subTest(reason=label):
+                article = self._packaged_article()
+                vars(self.run).update(case.get("run", {}))
+                vars(article).update(case.get("article", {}))
+                rows = [article]
+                if case.get("collision"):
+                    rows.append(WrittenArticle(organization_id=self.company.organization.pk, source_run_id="other-run",
+                        title="Another article", slug="another-article", primary_keyword=article.primary_keyword))
+                with self._private_reviews(written=rows, children=case.get("children", ()),
+                                           posted=case.get("posted")) as (remote, update, args):
+                    self.assertEqual(operations.private_article_drafts(self.user, self.company, limit=10)["drafts"], [])
+                    self._assert_private_unavailable(args)
+                    remote.assert_not_called()
+                    update.assert_not_called()
 
     def test_private_draft_exposes_and_edits_only_ready_owned_fields_and_preserves_replay(self):
         foreign = SimpleNamespace(**{**vars(self.run), "organization_id": 2, "run_id": "foreign",

@@ -136,6 +136,57 @@ def _superseded_article_ids(context):
     return superseded
 
 
+_PUBLICATION_FIELDS = (
+    "pr_url", "pr_number", "pr_merged_at", "merge_commit_sha", "on_main_verified_at",
+    "on_main_commit_sha", "live_url", "live_verified_at",
+)
+
+
+def _private_packages(context, runs, records):
+    """Identify completed portable drafts with storage receipts but no release activity."""
+    from .founder_draft_views import is_delivered_content_only, posted_record
+
+    # Packaging a copy-ready article also writes WrittenArticle.published_at.
+    # Only the exact writing run can qualify. A matching slug alone never does.
+    possible = {}
+    for run in runs:
+        matched = records.get(run.run_id, ())
+        if (len(matched) != 1 or run.status != "completed"
+                or run.organization_id != context.organization.id or not is_delivered_content_only(run)):
+            continue
+        article = matched[0]
+        if (article.publish_status != views.ArticlePublishStatus.WRITTEN
+                or any(getattr(article, field) for field in _PUBLICATION_FIELDS)):
+            continue
+        possible[run.run_id] = run
+    if not possible:
+        return set()
+
+    # A publish child can exist before its ID is reflected on the parent.
+    child_ids = {views._deterministic_publish_child_run_id(source): source for source in possible}
+    for child in views.ContentFactoryRun.objects.filter(run_id__in=list(child_ids)).values_list("run_id", flat=True):
+        possible.pop(child_ids[child], None)
+    config = views.OrganizationContentConfig.objects.filter(organization=context.organization).only("pillar_strategy").first()
+    for source in list(possible):
+        receipt = posted_record(config, source)
+        if any(receipt.get(key) for key in ("url", "postedAt", "postedLinkOperations")):
+            del possible[source]
+
+    # Keep collisions with any *other* written article blocked, even if the
+    # original dashboard window did not reach that older article.
+    if possible:
+        identities = views.WrittenArticle.objects.filter(organization=context.organization).only(
+            "source_run_id", "title", "slug", "primary_keyword", "analytics_id")
+        for article in identities.iterator(chunk_size=250):
+            keys = views._written_article_identity_keys_for_article(article)
+            for source, run in list(possible.items()):
+                if source != article.source_run_id and views._article_draft_matches_written(run, keys):
+                    del possible[source]
+            if not possible:
+                break
+    return set(possible)
+
+
 def _private_draft_runs(context, runs, written):
     """Use the same founder, lifecycle and publication checks for discovery and direct IDs."""
     eligible = [run for run in runs if (
@@ -147,16 +198,21 @@ def _private_draft_runs(context, runs, written):
         and not (run.result or {}).get("article_review_approval")
         and not article_publish_approval_receipt(run)
         and not views._run_has_external_publish_evidence(run)
-        and not views._article_draft_matches_written(run, written)
     )]
     if not eligible:
         return []
-    # Dashboard identity keys are capped. Also check exact source IDs outside that window.
-    excluded = set(views.WrittenArticle.objects.filter(
+    records = {}
+    for article in views.WrittenArticle.objects.filter(
         organization=context.organization, source_run_id__in=[run.run_id for run in eligible],
-    ).values_list("source_run_id", flat=True))
-    excluded.update(_superseded_article_ids(context))
-    return [run for run in eligible if run.run_id not in excluded]
+    ).only("source_run_id", "publish_status", *_PUBLICATION_FIELDS):
+        records.setdefault(article.source_run_id, []).append(article)
+    private = _private_packages(context, eligible, records)
+    excluded = _superseded_article_ids(context)
+    return [run for run in eligible if run.run_id not in excluded and (
+        run.run_id in private or (
+            run.run_id not in records and not views._article_draft_matches_written(run, written)
+        )
+    )]
 
 
 def private_article_drafts(user, company, *, limit):
@@ -167,7 +223,9 @@ def private_article_drafts(user, company, *, limit):
     runs, owned = views._article_draft_run_window(context.organization, scan_limit=50)
     try:
         eligible = _private_draft_runs(context, runs, written)
-        cards = views._article_draft_cards(eligible, written_keys=written, limit=limit)
+        # The private filter above has already resolved written identities.
+        # Dashboard rules alone would hide every completed portable package.
+        cards = views._article_draft_cards(eligible, written_keys={}, limit=limit)
     finally:
         release_projection_runs(owned)
     return {"companyId": str(company.pk),

@@ -59,6 +59,13 @@ edits require a successful worker review read. Refuse uneditable fields and
 stale, deleted, approved or published drafts. A changed article can have a
 pending preview. Read the saved text back before claiming it is visible.
 
+A completed, copy-ready article can have a `WrittenArticle` record created at
+packaging time. The private connector requires a single exact source match,
+verified portable delivery, `written` status and no evidence of approval,
+handoff, publication, a posted link or a conflicting article. The worker must
+still return a current editable draft. The general dashboard keeps its own
+article grouping.
+
 **Compatibility.** Older mixed OpenAI grants require reconnection for private
 draft permissions. Existing agent-only grants with both server-side native
 bindings, no startup and no profile marker keep their prior authority subject
