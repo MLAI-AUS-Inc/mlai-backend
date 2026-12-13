@@ -9,6 +9,7 @@ from django.utils import timezone
 
 from roo.services import PointsService
 
+from . import arcade_passes
 from .volunteer.access import community_id
 from .volunteer.ladder import level_for
 from .volunteer.models import VolunteerSourceReceipt
@@ -108,6 +109,8 @@ def round_payload(round_):
         result["level"] = round_.source["level"]
     if prize == "roo_points":
         result["points"] = round_.metadata["points"]
+    if prize in arcade_passes.PRIZES:
+        result["passAvailable"] = round_.metadata["pass"]["available"]
     if prize == "event_ticket":
         from .arcade_inventory import ticket_payload
         result.update(ticket_payload(round_))
@@ -118,7 +121,7 @@ def round_payload(round_):
     return result
 
 
-def draw_prize(*, welcome=False, bucket=None) -> tuple[str, int]:
+def draw_prize(*, welcome=False, passes=False, bucket=None) -> tuple[str, int]:
     """Draw the prize and its Roo amount before applying availability rules."""
     draw = secrets.randbelow(100) if bucket is None else bucket
     if draw < 1:
@@ -129,17 +132,26 @@ def draw_prize(*, welcome=False, bucket=None) -> tuple[str, int]:
         return "roo_points", 10
     if draw < 35:
         return "roo_points", 5
-    if draw < 65:
+    # Reserve 36 buckets for eligible pass draws. The remaining buckets
+    # preserve the larger prizes and reduce the one-point tier.
+    one_point_end = (41 if welcome else 64) if passes else 65
+    if draw < one_point_end:
         return "roo_points", 1
-    if welcome and draw < 84:
+    if welcome and draw < one_point_end + 19:
         return "codex_credits", 0
-    if welcome and draw < 88:
+    if welcome and draw < one_point_end + 23:
         return "event_ticket", 0
+    if passes:
+        if draw < 79:
+            return "mentorship", 0
+        if draw == 79:
+            return "security_scan", 0
+        return "coworking", 0
     return "none", 0
 
 
 @transaction.atomic
-def spin(user, round_id):
+def spin(user, round_id, *, passes=True):
     """Persist the draw, stock reservation or wallet credit in the same transaction."""
     from .arcade_inventory import reserve_prize
     from . import arcade_welcome as policy
@@ -156,11 +168,13 @@ def spin(user, round_id):
         decision = policy.decide(member, row, lock=True)
         welcome = bool(decision.welcome)
         bucket = secrets.randbelow(100) if settings.MLAI_ARCADE_WELCOME_SHADOW else None
-        prize, points = draw_prize(welcome=welcome, bucket=bucket)
+        prize, points = draw_prize(welcome=welcome, passes=passes and decision.eligible, bucket=bucket)
         candidate = prize
         fallback = ""
         result = {}
-        if prize in ("codex_credits", "event_ticket"):
+        if prize in arcade_passes.PRIZES:
+            result["pass"] = {"available": True}
+        elif prize in ("codex_credits", "event_ticket"):
             can_reserve = decision.eligible
             stock = reserve_prize(row, prize, timezone.now()) if can_reserve else None
             if stock is None:

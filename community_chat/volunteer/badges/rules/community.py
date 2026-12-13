@@ -66,7 +66,7 @@ class IntroApproved(Rule):
 
 NATIVE_PLATFORMS = ("macos", "windows", "linux", "ios", "android")
 SETTLE_DAYS = timedelta(days=7)
-TOP_PRIZES = ("codex_credits", "event_ticket")
+TOP_PRIZES = ("codex_credits", "event_ticket", "mentorship", "security_scan", "coworking")
 
 
 def _scope():

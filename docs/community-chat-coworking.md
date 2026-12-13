@@ -25,8 +25,14 @@ browser cookie origin checks. Responses are private and never cached by HTTP.
 }
 ```
 
-`available` means the member has not booked; capacity is checked atomically
-when booking. `POST` sends only `{"date":"2026-09-11"}`. It returns the same
+`available` means the member has not booked. Capacity is checked atomically
+when booking. `POST` sends `{"date":"2026-09-11","expected_points_cost":8}`.
+When an [Arcade pass](coworking-booking.md#arcade-coworking-days) covers
+the desk, the quote and confirmed booking include `arcade_pass: true` and
+`points_cost: 0`. The client sends that zero as `expected_points_cost`.
+A higher current price returns 409 `booking_price_changed` without charging.
+Refresh the quote and let the member decide again. Older clients can omit the
+price. A successful write returns the same
 shape with `status: "booked"` and the persisted `booking_id` (201 for creation,
 200 for an existing booking). Cost is the actual charged amount. `409` returns
 `code` and `detail` for insufficient points, unavailable capacity, or a stale

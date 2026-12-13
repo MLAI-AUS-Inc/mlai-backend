@@ -1019,6 +1019,17 @@ class CoworkingBooking(models.Model):
     def __str__(self):
         return f"{self.user.email} - {self.date} ({self.status})"
 
+    @property
+    def arcade_pass(self) -> bool:
+        """A normal capacity booking whose full price was covered by Arcade."""
+        return (
+            self.booking_source == 'points'
+            and self.points_cost == 0
+            and (self.original_points_cost or 0) > 0
+            and self.purchased_points_cost_microroo == 0
+            and self.ledger_entry_id is None
+        )
+
 
 class OfficeManagerDay(models.Model):
     STATUS_CHOICES = (

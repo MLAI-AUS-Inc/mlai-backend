@@ -292,7 +292,7 @@ class CoworkingBookingSerializer(serializers.ModelSerializer):
         model = CoworkingBooking
         fields = [
             'id', 'user', 'user_email', 'date', 'status', 'points_cost',
-            'booking_source', 'original_points_cost',
+            'booking_source', 'original_points_cost', 'arcade_pass',
             'is_refundable', 'created_at', 'cancelled_at'
         ]
         read_only_fields = [
@@ -302,7 +302,7 @@ class CoworkingBookingSerializer(serializers.ModelSerializer):
     
     def get_is_refundable(self, obj):
         from .services import CoworkingService
-        if obj.status != 'booked' or obj.points_cost <= 0:
+        if obj.status != 'booked' or (obj.points_cost <= 0 and not obj.arcade_pass):
             return False
         return CoworkingService.is_refundable(obj.date)
 

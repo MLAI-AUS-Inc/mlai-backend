@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import ANY, MagicMock, patch
 import uuid
 
+from community_chat import arcade_passes
 from mentoring import conflicts, google, service
 from mentoring.models import MentorSession
 from mentoring.service import MentoringError, MentoringService
@@ -21,7 +22,7 @@ def make_session(status='requested', **kw):
         pk=SID, status=status, mentor_id=7, mentor=SimpleNamespace(pk=7, user=mentor_user, user_id=2, timezone='Australia/Melbourne'),
         founder=founder, founder_id=1, price_roo=40, purchased_points_cost_microroo=10_000_000,
         charge_ledger_entry_id=99 if status == 'accepted' else None, charge_ledger_entry=None,
-        release_ledger_entry=None, payout_ledger_entry=None,
+        release_ledger_entry=None, payout_ledger_entry=None, booking_snapshot={},
         starts_at=START, ends_at=START + timedelta(minutes=30), expires_at=NOW + timedelta(hours=48),
         responded_at=None, completed_at=None, cancelled_at=None, cancelled_by=None,
         location_type='video', meet_link='', calendar_event_id='', meeting_status='pending',
@@ -49,6 +50,9 @@ class AtomicProbe:
 class Base(unittest.TestCase):
     def setUp(self):
         self.points = MagicMock()
+        self.passes = MagicMock()
+        self.passes.available.return_value = False
+        self.passes.redeem.return_value = False
         self.points.refund.return_value = ('refund-ledger', True)
         self.points.award.return_value = ('payout-ledger', True)
         self.points.spend.return_value = ('charge-ledger', True)
@@ -64,6 +68,7 @@ class Base(unittest.TestCase):
         self.lock_keys = MagicMock()
         for p in (
             patch.object(service, 'PointsService', self.points),
+            patch.object(service, 'arcade_passes', self.passes),
             patch.object(service, 'transaction', self.txn),
             patch.object(conflicts, 'preflight', return_value={'busy': []}),
             patch.object(conflicts, 'validate'),
@@ -85,6 +90,26 @@ class Base(unittest.TestCase):
             p = patch.object(MentoringService, name, return_value=session)
             p.start()
             self.addCleanup(p.stop)
+
+
+class ArcadeDirectoryTests(unittest.TestCase):
+    def test_directory_marks_only_eligible_candidates_and_reads_passes_once(self):
+        viewer = SimpleNamespace(pk=1)
+        profiles = [
+            SimpleNamespace(pk=index, user_id=index, price_roo=price)
+            for index, price in enumerate([80, 0, 99, 100, 130], start=1)
+        ]
+        query = MagicMock()
+        query.select_related.return_value = profiles
+        with (
+            patch.object(MentoringService, 'directory_profiles', return_value=query),
+            patch('mentoring.directory_stats.directory_statistics', return_value={p.pk: {} for p in profiles}),
+            patch.object(service, 'serialize_mentor', return_value={}),
+            patch.object(service.arcade_passes, 'counts', return_value={'mentorship': 1}) as counts,
+        ):
+            directory = MentoringService.list_mentors(viewer)
+        self.assertEqual([item['arcade_pass'] for item in directory], [False, False, True, False, False])
+        counts.assert_called_once_with(viewer)
 
 
 class TransitionTests(Base):
@@ -132,6 +157,67 @@ class TransitionTests(Base):
         self.assertEqual(s.status, 'accepted')
         self.points.spend.assert_not_called()
         self.assertIsNone(s.charge_ledger_entry)
+        self.passes.redeem.assert_not_called()
+
+    def test_arcade_covers_founder_and_preserves_mentor_payout(self):
+        s = make_session(price_roo=99, booking_snapshot={'arcade_pass': True})
+        self.passes.redeem.return_value = True
+        self.accept(s)
+        MentoringService.accept(s.pk, self.actor_mentor)
+        self.passes.redeem.assert_called_once_with(s.founder, 'mentorship', 99, str(s.pk))
+        self.points.spend.assert_not_called()
+        self.assertIsNone(s.charge_ledger_entry)
+        self.clock = s.ends_at + timedelta(minutes=1)
+        MentoringService.complete(s.pk, self.actor_mentor)
+        self.assertEqual(self.points.award.call_args.kwargs['user'], s.mentor.user)
+        self.assertEqual(self.points.award.call_args.kwargs['delta'], 99)
+
+    def test_one_real_pass_covers_only_one_eligible_charge_until_restored(self):
+        win = SimpleNamespace(created_at=NOW, metadata={'pass': {'available': True}}, save=MagicMock())
+        first = make_session(price_roo=99, booking_snapshot={'arcade_pass': True})
+        second = make_session(pk=uuid.uuid4(), price_roo=10, booking_snapshot={'arcade_pass': True})
+        with (
+            patch.object(service, 'arcade_passes', arcade_passes),
+            patch.object(arcade_passes, '_locked_wins', return_value=[win]),
+        ):
+            self.accept(first)
+            with self.assertRaises(MentoringError) as caught:
+                self.accept(second)
+            self.assertEqual(caught.exception.code, 'arcade_pass_unavailable')
+            self.points.spend.assert_not_called()
+            self.load(first)
+            MentoringService.cancel(first.pk, self.actor_founder)
+            self.points.refund.assert_not_called()
+            service._charge_founder(make_session(pk=uuid.uuid4(), price_roo=100))
+            self.assertEqual(self.points.spend.call_args.kwargs['delta'], 100)
+            self.accept(second)
+        self.assertEqual(win.metadata['pass']['reference'], str(second.pk))
+        self.points.spend.assert_called_once()
+
+    def test_arcade_cancellation_restores_pass_once_and_no_points(self):
+        s = make_session()
+        self.passes.redeem.return_value = True
+        self.accept(s)
+        self.assertTrue(s.booking_snapshot['arcade_pass'])
+        MentoringService.cancel(s.pk, self.actor_founder)
+        MentoringService.cancel(s.pk, self.actor_founder)
+        self.passes.restore.assert_called_once_with(s.founder, 'mentorship', str(s.pk))
+        self.points.refund.assert_not_called()
+
+    def test_arcade_unaccepted_request_neither_redeems_nor_restores(self):
+        s = make_session(booking_snapshot={'arcade_pass': True})
+        self.load(s)
+        MentoringService.cancel(s.pk, self.actor_founder)
+        self.passes.redeem.assert_not_called()
+        self.passes.restore.assert_not_called()
+
+    def test_arcade_missing_at_charge_never_debits_wallet(self):
+        s = make_session(booking_snapshot={'arcade_pass': True})
+        with self.assertRaises(MentoringError) as caught:
+            self.accept(s)
+        self.assertEqual(caught.exception.code, 'arcade_pass_unavailable')
+        self.assertEqual(s.status, 'requested')
+        self.points.spend.assert_not_called()
 
     def test_accept_fails_cleanly_when_founder_is_now_too_poor(self):
         s = make_session()
@@ -445,6 +531,23 @@ class RequestTests(Base):
         self.assertEqual(FakeSession.created, [])
         self.points.spend.assert_not_called()
         service.MentoringService.notify_mentor.assert_not_called()
+
+    def test_arcade_request_accepts_empty_wallet_without_using_pass_yet(self):
+        self.points.get_available_microroo.return_value = 0
+        self.passes.available.return_value = True
+        session, created = self.call(require_arcade_pass=True)
+        self.assertTrue(created)
+        self.assertEqual(session.price_roo, 40)
+        self.assertTrue(session.booking_snapshot['arcade_pass'])
+        self.passes.available.assert_called_once_with(self.founder, 'mentorship', 40)
+        self.passes.redeem.assert_not_called()
+        self.points.spend.assert_not_called()
+
+    def test_stale_free_request_cannot_become_paid_request(self):
+        with self.assertRaises(MentoringError) as caught:
+            self.call(require_arcade_pass=True)
+        self.assertEqual(caught.exception.code, 'arcade_pass_unavailable')
+        self.assertEqual(FakeSession.created, [])
 
     def test_exactly_enough_points_passes_the_early_check(self):
         self.points.get_available_microroo.return_value = 40_000_000

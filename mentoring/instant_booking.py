@@ -17,11 +17,13 @@ from django.db import IntegrityError, connection, transaction
 from django.db.models import Case, F, IntegerField, Q, Value, When
 from django.utils import timezone
 
+from community_chat import arcade_passes
+
 from .models import MentorBookingAttempt, MentorProfile, MentorSession, MentorTimeReservation
 from . import scheduling
 from .service import (
     MentoringError, MentoringService, _away_ranges, _charge_founder, _lock_keys,
-    _lock_users, _refund_charge, parse_aware_datetime, parse_mentor_id,
+    _lock_users, _refund_charge, _uses_arcade_pass, parse_aware_datetime, parse_mentor_id,
     parse_request_id, serialize_session, validate_brief,
 )
 
@@ -128,12 +130,13 @@ def make_quote(*, founder, mentor_id, starts_at, expected_price):
     terms = {
         'founder_id': founder.pk, 'mentor_id': profile.pk, 'starts_at': start.isoformat(),
         'price_roo': profile.price_roo, 'session_minutes': profile.session_minutes,
+        'arcade_pass': arcade_passes.available(founder, 'mentorship', profile.price_roo),
         'location_type': profile.location_type, 'revision': profile.booking_revision,
         'meeting_artifact_policy': dict(profile.meeting_artifact_policy),
         'buffer_before_minutes': profile.buffer_before_minutes,
         'buffer_after_minutes': profile.buffer_after_minutes, 'calendar_fingerprint': _json_digest(target),
     }
-    public = {key: terms[key] for key in ('mentor_id', 'starts_at', 'price_roo', 'session_minutes', 'location_type', 'buffer_before_minutes', 'buffer_after_minutes')}
+    public = {key: terms[key] for key in ('mentor_id', 'starts_at', 'price_roo', 'arcade_pass', 'session_minutes', 'location_type', 'buffer_before_minutes', 'buffer_after_minutes')}
     return {**public, 'capture_required': profile.location_type == 'video' and bool(profile.meeting_artifact_policy), 'quote': signing.dumps(terms, salt=QUOTE_SALT, compress=True),
             'expires_at': (timezone.now() + timedelta(seconds=QUOTE_MAX_AGE)).isoformat()}
 
@@ -236,16 +239,24 @@ def book(*, founder, quote, brief, client_request_id):
 def serialize_attempt(attempt, viewer):
     """No calendar identities or provider error bodies escape this response."""
     session = attempt.session
-    payment = 'refunded' if session.release_ledger_entry_id else 'processing' if attempt.status not in TERMINAL else 'paid'
+    is_founder = viewer.pk == session.founder_id
+    used_pass = _uses_arcade_pass(session)
+    refunded = session.release_ledger_entry_id or (used_pass and attempt.status in ('failed', 'cancelled'))
+    payment = 'refunded' if refunded else 'processing' if attempt.status not in TERMINAL else 'paid'
+    refund_detail = 'Your Arcade pass has been restored.' if used_pass else 'Your Roo has been refunded.'
+    if not is_founder:
+        refund_detail = 'The founder has been refunded.'
     return {
         'id': str(attempt.pk), 'status': attempt.status, 'error_code': attempt.error_code,
-        'role': 'founder' if viewer.pk == session.founder_id else 'mentor',
+        'role': 'founder' if is_founder else 'mentor',
+        'arcade_pass': is_founder and used_pass,
         'mentor_id': session.mentor_id, 'client_request_id': str(session.client_request_id),
         'starts_at': session.starts_at.isoformat(), 'mentor_name': session.mentor.user.full_name or 'MLAI mentor',
         'payment_status': payment, 'detail': {
             'provisioning': 'Confirming your booking.', 'reconciling': 'Still confirming your booking.',
-            'confirmed': 'Your session is confirmed.', 'failed': 'Booking could not be confirmed. Your Roo has been refunded.',
-            'cancelled': 'Booking cancelled. Your Roo has been refunded.',
+            'confirmed': 'Your session is confirmed.',
+            'failed': f'Booking could not be confirmed. {refund_detail}',
+            'cancelled': f'Booking cancelled. {refund_detail}',
         }.get(attempt.status, 'Checking booking status.'),
         'session': serialize_session(session, viewer) if attempt.status == 'confirmed' else None,
     }

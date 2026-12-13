@@ -1,7 +1,8 @@
 """Safety ordering and payload binding without database or network access."""
 import unittest
+from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 import uuid
 
 from mentoring import instant_booking as instant
@@ -9,6 +10,47 @@ from mentoring.service import MentoringError
 
 
 class InstantBookingUnitTests(unittest.TestCase):
+    def test_signed_quote_binds_free_session_without_changing_mentor_rate(self):
+        user = SimpleNamespace(pk=10, email='founder@example.org')
+        profile = SimpleNamespace(
+            pk=7, user_id=20, price_roo=80, session_minutes=30, location_type='video',
+            timezone='UTC', booking_revision=1, meeting_artifact_policy={},
+            buffer_before_minutes=0, buffer_after_minutes=0,
+        )
+        start = datetime(2027, 1, 5, 10, tzinfo=timezone.utc)
+        with patch.object(instant.MentoringService, '_get_active_mentor', return_value=profile), \
+             patch.object(instant, '_ready', return_value={}), \
+             patch.object(instant, 'availability', return_value=[start]), \
+             patch.object(instant.arcade_passes, 'available', return_value=True) as available:
+            result = instant.make_quote(
+                founder=user, mentor_id=7, starts_at=start.isoformat(), expected_price=80,
+            )
+        available.assert_called_once_with(user, 'mentorship', 80)
+        self.assertEqual(result['price_roo'], 80)
+        self.assertTrue(result['arcade_pass'])
+        self.assertTrue(instant._load_quote(result['quote'], user)['arcade_pass'])
+
+    def test_failed_instant_booking_restores_pass_without_minting_points(self):
+        from mentoring import service
+        founder = SimpleNamespace(pk=10)
+        mentor = SimpleNamespace(pk=20, full_name='Mentor')
+        session = MagicMock(
+            pk=uuid.uuid4(), founder_id=10, founder=founder, mentor=SimpleNamespace(user=mentor),
+            status='provisioning', charge_ledger_entry_id=None, release_ledger_entry_id=None,
+            booking_snapshot={'arcade_pass': True},
+        )
+        attempt = MagicMock(session=session, generation=1, provider_started=False)
+        with patch.object(service.arcade_passes, 'restore') as restore, \
+             patch.object(service.PointsService, 'refund') as refund:
+            instant._cancel_local(attempt)
+        restore.assert_called_once_with(founder, 'mentorship', str(session.pk))
+        refund.assert_not_called()
+        result = instant.serialize_attempt(attempt, founder)
+        self.assertEqual(result['payment_status'], 'refunded')
+        self.assertTrue(result['arcade_pass'])
+        self.assertIn('pass has been restored', result['detail'])
+        self.assertNotIn('Arcade', instant.serialize_attempt(attempt, mentor)['detail'])
+
     def test_existing_matching_attempt_returns_before_quote_or_provider_validation(self):
         user=SimpleNamespace(pk=10)
         existing=object()
