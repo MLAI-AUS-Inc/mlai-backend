@@ -1023,8 +1023,10 @@ enquiry can have no account and no owner.
 ### Admin API
 
 The Studio API is under `/api/v1/community-chat/crm/studio/`. It requires the
-existing MLAI Admin session with a verified device and an active account in
-`STUDIO_SALES_STAFF_IDS` (comma-separated Django user IDs). Both
+existing MLAI Admin session with a verified device, an active Roo `admin`
+(or active superuser), and enrollment in `STUDIO_SALES_STAFF_IDS`
+(comma-separated Django user IDs). The broader committee role does not grant
+Studio Sales access. Both
 `COMMUNITY_CHAT_CRM_ENABLED` and `STUDIO_SALES_ENABLED` must be on.
 
 - `GET/POST deals/` lists deals and records manual intake. Create accepts
@@ -1045,7 +1047,30 @@ existing MLAI Admin session with a verified device and an active account in
   status from the outbox and authenticated Resend receipts.
 
 Follow-up buckets and expected close date filters use Australia/Sydney dates.
-Expected close date and next-action date are independent.
+Expected close date and next-action date are independent. The
+`my_followups` filter includes only the signed-in owner’s open deals with a
+next action dated today or earlier.
+
+### Company prospecting
+
+Find prospects in Chat Admin → Studio Sales. It is off unless both
+`STUDIO_SALES_CRUSTDATA_ENABLED` and a server-side Studio-owned
+`STUDIO_SALES_CRUSTDATA_API_KEY` are configured. Do not use migration-client
+accounts or enter contact details in the search. Search sends the public
+company query to Crustdata and returns at most 15 company-level matches. The
+service uses a 10/minute scoped limit by default, configurable via
+`STUDIO_SALES_PROSPECTING_RATE`.
+
+- `GET prospects/` reports connection availability. `POST prospects/`
+  accepts `query` and returns name, domain, industry and a 15-minute,
+  actor-bound selection.
+- `POST prospects/import/` accepts `selection` after manual review. It
+  returns the existing Studio account at the same domain, or creates a new
+  prospect account. Conflicting existing accounts require manual review.
+  It does not create a contact, deal or outreach. A verified contact is
+  still required to create a deal using the existing intake flow.
+- Meta, Google, Dialpad and Twilio are not enabled or wired into this
+  prospecting flow. Existing sales email behavior remains unchanged.
 
 ### Sales email
 

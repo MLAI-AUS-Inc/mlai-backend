@@ -7,7 +7,7 @@ from rest_framework import serializers
 from rest_framework.response import Response
 
 from crm.models import Contact
-from crm.studio import email, services
+from crm.studio import email, prospecting, services
 from crm.studio.access import actor_allowed, sales_staff
 from crm.studio.models import (
     AccountKind, AccountLifecycle, ContactRole, DealStage, IntakeSource,
@@ -36,6 +36,7 @@ class DealFilters(serializers.Serializer):
     q = serializers.CharField(max_length=300, required=False)
     unassigned = serializers.BooleanField(required=False)
     overdue = serializers.BooleanField(required=False)
+    my_followups = serializers.BooleanField(required=False)
     closing_this_month = serializers.BooleanField(required=False)
 
 
@@ -184,6 +185,39 @@ class NotesView(StudioView):
         values = validated(NoteInput, request.data)
         services.add_note(request.user, deal, **values)
         return Response(deal_detail(deal), status=201)
+
+
+class ProspectSearchInput(serializers.Serializer):
+    query = serializers.CharField(min_length=3, max_length=200)
+
+
+class ProspectImportInput(serializers.Serializer):
+    selection = serializers.CharField(max_length=2048)
+
+
+class ProspectDiscoveryView(StudioView):
+    community_chat_throttle_scope = "community_chat_studio_prospecting"
+
+    def get(self, request):
+        return Response({"enabled": prospecting.configured()}, headers={"Cache-Control": "no-store"})
+
+    def post(self, request):
+        values = validated(ProspectSearchInput, request.data)
+        return Response(
+            {"results": prospecting.search(request.user, values["query"])},
+            headers={"Cache-Control": "no-store"},
+        )
+
+
+class ProspectImportView(StudioView):
+    def post(self, request):
+        values = validated(ProspectImportInput, request.data)
+        account, created = prospecting.import_selection(request.user, values["selection"])
+        return Response(
+            {"account": account_row(account), "created": created},
+            status=201 if created else 200,
+            headers={"Cache-Control": "no-store"},
+        )
 
 
 class AccountsView(StudioView):

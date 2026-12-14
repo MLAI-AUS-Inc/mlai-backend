@@ -11,6 +11,8 @@ urlpatterns = [
     path("deals/<uuid:deal_id>/notes/", views.NotesView.as_view()),
     path("deals/<uuid:deal_id>/contacts/", views.RoleView.as_view()),
     path("deals/<uuid:deal_id>/contacts/<uuid:link_id>/", views.RoleView.as_view()),
+    path("prospects/", views.ProspectDiscoveryView.as_view()),
+    path("prospects/import/", views.ProspectImportView.as_view()),
     path("accounts/", views.AccountsView.as_view()),
     path("accounts/<uuid:account_id>/", views.AccountView.as_view()),
     path("accounts/<uuid:account_id>/contacts/", views.RoleView.as_view()),

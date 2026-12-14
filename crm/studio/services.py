@@ -64,6 +64,8 @@ def deal_queue(actor, filters):
     if filters.get("unassigned"):
         deals = deals.filter(owner__isnull=True)
     today = sales_today()
+    if filters.get("my_followups"):
+        deals = deals.exclude(stage__in=CLOSED).filter(owner_id=actor.pk, next_action_on__lte=today)
     if filters.get("overdue"):
         deals = deals.exclude(stage__in=CLOSED).filter(next_action_on__lt=today)
     if filters.get("closing_this_month"):

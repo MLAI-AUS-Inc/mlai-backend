@@ -1,0 +1,130 @@
+"""Studio authorization and provider contracts, without database or network."""
+from datetime import date
+import json
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from django.db.models import Q
+from django.test import SimpleTestCase, override_settings
+from django.urls import resolve
+from rest_framework.test import APIRequestFactory, force_authenticate
+
+from crm.studio import access, prospecting, services
+
+ROOT = "/api/v1/community-chat/crm/studio"
+SEARCH = ROOT + "/prospects/"
+IMPORT = SEARCH + "import/"
+AUTH = "community_chat.admin_views.is_mlai_admin_request"
+ALLOW = "community_chat.crm.studio_views.actor_allowed"
+
+
+@override_settings(
+    COMMUNITY_CHAT_CRM_ENABLED=True,
+    STUDIO_SALES_ENABLED=True,
+    STUDIO_SALES_STAFF_IDS=(7,),
+    STUDIO_SALES_CRUSTDATA_ENABLED=True,
+    STUDIO_SALES_CRUSTDATA_API_KEY="dummy-key",
+)
+class StudioProspectingTests(SimpleTestCase):
+    def setUp(self):
+        self.actor = SimpleNamespace(pk=7, is_authenticated=True, is_active=True)
+        self.factory = APIRequestFactory()
+        disabled = patch("community_chat.admin_views.MlaiAdminView.throttle_classes", ())
+        disabled.start()
+        self.addCleanup(disabled.stop)
+
+    def request(self, method, path, payload=None, authenticated=True):
+        factory = getattr(self.factory, method)
+        request = factory(path, payload or {}, format="json") if method == "post" else factory(path)
+        if authenticated:
+            force_authenticate(request, user=self.actor)
+        match = resolve(path.removeprefix(ROOT), urlconf="community_chat.crm.studio_urls")
+        return match.func(request, **match.kwargs)
+
+    def test_studio_staff_query_accepts_active_enrolled_admins_not_committee(self):
+        with patch.object(access, "get_user_model") as users:
+            manager = users.return_value.objects
+            access.sales_staff()
+        manager.filter.assert_called_once_with(pk__in=(7,), is_active=True)
+        manager.filter.return_value.filter.assert_called_once_with(
+            Q(is_superuser=True) | Q(points_admin_profile__is_active=True, points_admin_profile__role="admin"),
+        )
+
+    def test_anonymous_unverified_and_ineligible_accounts_cannot_search_or_import(self):
+        with patch(AUTH, return_value=False), patch(ALLOW) as studio:
+            self.assertIn(self.request("get", SEARCH, authenticated=False).status_code, (401, 403))
+            self.assertEqual(self.request("post", SEARCH, {"query": "logistics"}).status_code, 403)
+            studio.assert_not_called()
+        with patch(AUTH, return_value=True), patch(ALLOW, return_value=False), \
+             patch.object(prospecting, "search") as search, patch.object(prospecting, "import_selection") as save:
+            self.assertEqual(self.request("post", SEARCH, {"query": "logistics"}).status_code, 403)
+            self.assertEqual(self.request("post", IMPORT, {"selection": "opaque"}).status_code, 403)
+            search.assert_not_called()
+            save.assert_not_called()
+
+    def test_my_followups_is_derived_from_authenticated_actor_and_includes_today(self):
+        today = date(2026, 12, 14)
+        with patch.object(services, "require_staff"), patch.object(services, "sales_today", return_value=today), \
+             patch.object(services.StudioDeal.objects, "select_related") as base:
+            services.deal_queue(self.actor, {"my_followups": True})
+        query = base.return_value
+        query.exclude.assert_called_once_with(stage__in=services.CLOSED)
+        query.exclude.return_value.filter.assert_called_once_with(owner_id=7, next_action_on__lte=today)
+
+    def test_settings_gate_and_no_cache(self):
+        with patch(AUTH, return_value=True), patch(ALLOW, return_value=True), \
+             override_settings(STUDIO_SALES_CRUSTDATA_ENABLED=False):
+            response = self.request("get", SEARCH)
+        self.assertEqual(response.data, {"enabled": False})
+        self.assertEqual(response["Cache-Control"], "no-store")
+
+    def test_search_provides_only_company_data_and_signed_selection(self):
+        payload = {"companies": [
+            {"basic_info": {"name": "Example Logistics", "primary_domain": "WWW.example.org", "email": "ignore@example.org"},
+             "taxonomy": {"professional_network_industry": "Logistics"}},
+            {"basic_info": {"name": "Duplicate", "primary_domain": "example.org"}},
+            {"basic_info": {"name": "Missing domain"}},
+        ]}
+        response = Mock(status_code=200)
+        response.iter_content.return_value = [json.dumps(payload).encode()]
+        with patch(AUTH, return_value=True), patch(ALLOW, return_value=True), \
+             patch.object(prospecting.services, "require_staff"), \
+             patch.object(prospecting.requests, "post") as post:
+            post.return_value.__enter__.return_value = response
+            result = self.request("post", SEARCH, {"query": " Australian logistics "})
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result["Cache-Control"], "no-store")
+        company, = result.data["results"]
+        token = company.pop("selection")
+        self.assertEqual(company, {"name": "Example Logistics", "domain": "example.org", "industry": "Logistics"})
+        self.assertEqual(post.call_args.args, (prospecting.SEARCH_URL,))
+        self.assertFalse(post.call_args.kwargs["allow_redirects"])
+        self.assertEqual(post.call_args.kwargs["json"]["search"]["query"], "Australian logistics")
+        with patch.object(prospecting.services, "require_staff"), \
+             patch.object(prospecting, "connection") as db:
+            another_admin = SimpleNamespace(pk=8)
+            with self.assertRaisesRegex(services.SalesError, "prospecting_selection_expired"):
+                prospecting.import_selection.__wrapped__(another_admin, token)
+            db.cursor.assert_not_called()
+            for existing in ([], [SimpleNamespace(id="existing")]):
+                with patch.object(prospecting.StudioAccount.objects, "filter") as accounts, \
+                     patch.object(prospecting.services, "write_account") as create:
+                    accounts.return_value.__getitem__.return_value = existing
+                    account, created = prospecting.import_selection.__wrapped__(self.actor, token)
+                    self.assertEqual(created, not existing)
+                    if existing:
+                        self.assertIs(account, existing[0])
+                        create.assert_not_called()
+                    else:
+                        self.assertIs(account, create.return_value)
+                        self.assertEqual(create.call_args.args[1]["domain"], "example.org")
+
+    def test_import_returns_existing_account_without_overwrite(self):
+        account = SimpleNamespace(pk="existing", name="Existing", domain="example.org", kind="business", lifecycle="client")
+        with patch(AUTH, return_value=True), patch(ALLOW, return_value=True), \
+             patch.object(prospecting, "import_selection", return_value=(account, False)) as save:
+            response = self.request("post", IMPORT, {"selection": "opaque"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["account"]["lifecycle"], "client")
+        self.assertFalse(response.data["created"])
+        save.assert_called_once_with(self.actor, "opaque")
