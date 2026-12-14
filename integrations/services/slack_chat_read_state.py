@@ -686,6 +686,8 @@ def mark_unread(user, *, public_key, channel_id):
         queue = dict((connection.sync_cursor or {}).get(READ_RECEIPTS_KEY) or {})
         queue = {k: v for k, v in queue.items() if v.get("source_id") != target.slack_id}
         connection.sync_cursor = {**(connection.sync_cursor or {}), READ_RECEIPTS_KEY: queue}
+        from .message_sync.inbox_exports import cancel_waiting_read
+        inbox_context = cancel_waiting_read(connection, authority, target, inbox_context)
         connection.save(update_fields=["sync_cursor", "updated_at"])
         cache.set(key + ":receipt", uuid.uuid4().hex, timeout=86400)
         from .message_sync.read_snapshots import publish_snapshot
@@ -696,7 +698,7 @@ def mark_unread(user, *, public_key, channel_id):
             "channels": {target.channel_id: snapshot}}
 
 
-def apply_read(authority, target, *, source_ts, required, public_key=None, device_binding=None):
+def apply_read(authority, target, *, source_ts, required, public_key=None, device_binding=None, waiting_export=None):
     """Confirm a source read and immediately share the same result with peers."""
     stamp = _timestamp(source_ts)
     from .message_sync.inbox_observations import capture
@@ -712,7 +714,19 @@ def apply_read(authority, target, *, source_ts, required, public_key=None, devic
                 "device_id": str(device.pk), "verified_at": str(device.verified_at),
             }):
                 raise SlackDmMirrorError("The requesting device is no longer verified.")
-        if device_binding is not None:
+        if waiting_export is not None:
+            # capture() may have recovered a settled consent fence. Recheck
+            # the deferred receipt under the owner lock before any Slack I/O.
+            from .message_sync.inbox_exports import KEY as EXPORTS_KEY
+            room, revision = waiting_export
+            row = ((connection.sync_cursor or {}).get(EXPORTS_KEY) or {}).get(room) or {}
+            queued = row.get("waiting_anchor") or {}
+            if (row.get("received") != revision or row.get("applied", 0) >= revision
+                    or queued.get("revision") != revision or queued.get("op") != "read"
+                    or queued.get("source_id") != target.slack_id or queued.get("channel_id") != target.channel_id
+                    or queued.get("public_key") != public_key or queued.get("device") != device_binding):
+                return {"synced": False, "cancelled": True}
+        elif device_binding is not None:
             from .message_sync.receipts import KEY as READ_RECEIPTS_KEY
             queued = ((connection.sync_cursor or {}).get(READ_RECEIPTS_KEY) or {}).get(
                 f"{target.slack_id}:{device_binding['device_id']}"
