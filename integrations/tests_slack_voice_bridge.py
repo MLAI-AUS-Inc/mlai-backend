@@ -159,6 +159,41 @@ class SlackVoiceBridgeTests(SimpleTestCase):
         self.assertIsNone(_normalize_slack_event({"team_id": "TVOICE", "event": event}))
 
 
+    @override_settings(SLACK_BRIDGE_BOT_USER_ID="UECHO")
+    def test_public_caption_keeps_parent_identity_without_sharing_private_media(self):
+        event = {
+            "type": "message", "subtype": "file_share", "channel": "CFILE",
+            "channel_type": "channel", "ts": "1700000000.000001", "user": "UFILE",
+            "text": "Review the proposal",
+            "blocks": [{"type": "section", "text": {"type": "mrkdwn", "text": "PRIVATE"}}],
+            "attachments": [{"text": "PRIVATE"}],
+            "files": [{"id": "FIMAGE", "mimetype": "image/png", "title": "PRIVATE",
+                       "permalink": "https://workspace.slack.com/files/PRIVATE",
+                       "url_private": "https://files.slack.com/PRIVATE"}],
+        }
+        def normalize(data):
+            return _normalize_slack_event({"team_id": "TWORK", "event": data})
+
+        update = {"type": "message", "subtype": "message_changed", "channel": "CFILE",
+                  "channel_type": "channel", "hidden": True, "message": event}
+        for data in (event, update):
+            normalized = normalize(data)
+            self.assertEqual(normalized["source_channel_id"], event["channel"])
+            self.assertEqual(normalized["source_message_id"], event["ts"])
+            self.assertEqual(normalized["text"], event["text"])
+            self.assertEqual(normalized["metadata"]["slack_display_markdown"], event["text"])
+            self.assertEqual(normalized["attachments"], [])
+            self.assertNotIn("PRIVATE", repr(normalized))
+        self.assertEqual(normalize(event)["metadata"]["slack_file_ids"], ["FIMAGE"])
+        for changed in ({"is_private": True}, {"hidden": True}, {"channel_type": "group"},
+                        {"channel_type": "mpim"}, {"channel_type": "im"}, {"is_ext_shared": True},
+                        {"user": "UECHO"}, {"user": ""}, {"files": [{"id": "invalid"}]},
+                        {"ts": "not-a-ts"}, {"text": " "}):
+            with self.subTest(changed=changed):
+                self.assertIsNone(normalize({**event, **changed}))
+                self.assertIsNone(normalize({**update, "message": {**event, **changed}}))
+
+
 @override_settings(DEFAULT_BACKEND_URL="https://api.example", SECRET_KEY="image-link-test")
 class SlackImageBridgeTests(SimpleTestCase):
     """MLAI Chat images reach Slack as image blocks, never as raw markdown."""

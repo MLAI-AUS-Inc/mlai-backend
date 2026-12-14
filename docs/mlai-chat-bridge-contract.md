@@ -1419,6 +1419,14 @@ upgrade preserves the active grant and import until OAuth completes.
 
 ### Thread references (September 2026)
 
+For a verified public community room, a non-audio Slack file share with a
+caption can anchor a thread. Only the authored caption is mirrored. File
+metadata, previews and download links stay out of the displayed message.
+Uncaptioned non-audio files stay excluded. Existing audio handling is unchanged.
+An authorized history page uses a separate receipt key for eligible captions
+so an older ignored receipt cannot strand replies. Existing deliveries, links
+and deletion records continue to prevent duplicate or resurrected posts.
+
 Slack message attachments with canonical `original_url`, `from_url`, or
 `title_link` permalinks are retained as `Thread` links in both public and private
 imports, including edits. Quoted bodies and quoted-author metadata are never

@@ -8,7 +8,7 @@ from django.db.models import Q
 from django.utils import timezone
 
 from integrations.models import BridgeSyncJob, BridgeSyncState, CommunityBridgeChannel, SlackDmMirrorConversation
-from integrations.services.community_bridge.store import ingest_slack_event
+from integrations.services.community_bridge.store import has_file_caption, ingest_slack_event
 from .coverage import record_page
 from .history_policy import history_page_limit
 from . import recent_history
@@ -218,7 +218,11 @@ def _public_page(lease, state, *, client=None, member_authority=None):
             digest = hashlib.sha256(json.dumps(
                 [channel.slack_workspace_id, channel.slack_channel_id, ts], separators=(",", ":"),
             ).encode()).hexdigest()
-            base = {"team_id": channel.slack_workspace_id, "event_id": f"sync:create:{digest}", "event": event}
+            # An older scan may have recorded this caption as an ignored subtype.
+            # Keep that receipt intact. The mapping lock still deduplicates live
+            # callbacks, existing links and deleted sources by their Slack ID.
+            key = f"sync:file-caption:v1:{digest}" if has_file_caption(event) else f"sync:create:{digest}"
+            base = {"team_id": channel.slack_workspace_id, "event_id": key, "event": event}
             ingest_slack_event(base)
             edited = message.get("edited") or {}
             if edited.get("ts"):

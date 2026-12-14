@@ -282,8 +282,8 @@ def ingest_inbound_event(
     channel = _get_enabled_channel(source_platform=source_platform, channel_id=normalized_channel_id)
 
     if source_platform == "slack":
-        from .community_source import retirement_policy
-        policy = retirement_policy(channel, raw_payload)
+        from . import community_source
+        policy = community_source.retirement_policy(channel, raw_payload)
         # Source retirement is decided twice under the ordered callback fence,
         # including after this Channel lock and any inferred JOIN. The internal
         # argument never grants authority or reserves an active source's key.
@@ -292,6 +292,14 @@ def ingest_inbound_event(
         if policy == "retire" and not retired_bot_source:
             return {"status": "community_source_pending"}
         event = raw_payload.get("event")
+        # Check the current mapping under its lock, including on history pages.
+        if normalized_event and _text_file_share(event) and not (
+            community_source.public_room(channel)
+            and channel.slack_workspace_id == raw_payload.get("team_id")
+            and channel.slack_channel_id == event.get("channel")
+        ):
+            normalized_event = None
+            ignore_detail = "unverified_file_caption"
         if (
             isinstance(event, dict)
             and event.get("subtype") == "message_deleted"
@@ -1002,6 +1010,46 @@ def reset_stale_processing_deliveries(max_age_seconds: int = 300) -> int:
     )
 
 
+def _text_file_share(event):
+    """Identify non-audio file shares, including the message inside an edit."""
+    from .voice import is_audio_share
+    if not isinstance(event, dict):
+        return False
+    message = event.get("message") if event.get("subtype") == "message_changed" else event
+    return (isinstance(message, dict) and message.get("subtype") == "file_share"
+            and not is_audio_share(message))
+
+
+def has_file_caption(event):
+    """Select the versioned history identity only for eligible caption creates."""
+    return (event.get("subtype") == "file_share" and _text_file_share(event)
+            and _file_caption({}, event) is not None)
+
+
+def _file_caption(payload, event):
+    """Admit only the author's caption. Never forward file links, blocks or previews."""
+    from .voice import file_ids
+    message = event.get("message") if event.get("subtype") == "message_changed" else event
+    ids = file_ids(message)
+    flags = ("is_ext_shared_channel", "is_ext_shared", "is_ext_ws_shared", "is_external_shared",
+             "is_shared", "is_org_shared", "is_pending_ext_shared", "pending_shared",
+             "is_private", "is_im", "is_mpim", "is_group")
+    if (event.get("channel_type") != "channel" or message.get("hidden")
+            or any(raw.get(key) for raw in (payload, event, message) for key in flags)
+            or message.get("channel_type", "channel") != "channel"
+            or message.get("channel", event.get("channel")) != event.get("channel")
+            or not _SLACK_RECEIPT_TS.fullmatch(str(message.get("ts") or ""))
+            or not isinstance(message.get("text"), str) or not message["text"].strip()
+            or not ids):
+        return None
+    # File IDs stay internal for echo suppression. A file object, title, private
+    # media URL or attachment is never needed to render or open a thread.
+    fields = ("user", "ts", "text", "channel", "thread_ts", "reply_broadcast", "client_msg_id")
+    caption = {key: message[key] for key in fields if key in message}
+    caption["files"] = [{"id": value} for value in ids]
+    return caption
+
+
 def _normalize_slack_event(payload: dict) -> Optional[dict]:
     event = dict(payload.get("event") or {})
     event_type = str(event.get("type") or "").strip()
@@ -1025,6 +1073,16 @@ def _normalize_slack_event(payload: dict) -> Optional[dict]:
     channel_id = str(event.get("channel") or "")
 
     from .voice import file_ids, is_audio_share
+
+    if _text_file_share(event):
+        caption = _file_caption(payload, event)
+        if caption is None:
+            return None
+        if subtype == "message_changed":
+            event["message"] = caption
+        else:
+            event = caption
+            subtype = ""
 
     if subtype in {"", "bot_message", "thread_broadcast"} or (
         subtype == "file_share" and is_audio_share(event)
