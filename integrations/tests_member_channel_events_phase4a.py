@@ -50,6 +50,20 @@ class MemberEventRouterTests(SimpleTestCase):
         self.leave = self.stack.enter_context(patch.object(router.membership, 'mark_left'))
         self.ingest = self.stack.enter_context(patch('integrations.services.community_bridge.store.ingest_slack_event', return_value={'status': 'accepted'}))
 
+    def test_legacy_community_label_is_optional_but_room_identity_and_visibility_are_required(self):
+        aged = dict(audience="community", destination_workspace_id="",
+                    slack_seen_at=timezone.now() - timedelta(minutes=8))
+        check = router.access.community_source_needs_revalidation
+        self.assertTrue(check(public_row(**aged)))
+        for invalid in (dict(pk=None), dict(destination_channel_id="bad-room"),
+                        dict(slack_workspace_id="TOTHER"), dict(slack_channel_id=""),
+                        dict(slack_visibility="private"), dict(slack_archived=True),
+                        dict(slack_deleted=True), dict(hold_reason="external"),
+                        dict(room_sync_pending=True), dict(room_sync_error="conflict"),
+                        dict(enabled=False), dict(mirror_decision="ignore")):
+            with self.subTest(invalid=invalid):
+                self.assertFalse(check(public_row(**(aged | invalid))))
+
     def test_content_families_share_authoritative_public_mapping(self):
         events = [
             {'type': 'message', 'channel': CHANNEL, 'channel_type': 'channel', 'ts': '1700000000.000001', 'user': 'UACTOR'},

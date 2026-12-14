@@ -76,6 +76,16 @@ def review_url(company, run_id=None):
     return settings.COMMUNITY_CHAT_FRONTEND_URL.rstrip("/") + path + "?" + urlencode(query)
 
 
+def _draft_review_url(company, run, *, private_only):
+    """Open a completed portable draft even when Chat has not loaded the startup yet."""
+    if private_only and run.status == "completed":
+        from .founder_draft_views import is_delivered_content_only
+        from .founder_notification_outbox import draft_link
+        if is_delivered_content_only(run):
+            return draft_link(run.run_id, company.pk)
+    return review_url(company, run.run_id)
+
+
 def capabilities(user, company):
     """Return current setup, approved editorial choices and Roo prices."""
     context = context_for(user, company)
@@ -351,7 +361,8 @@ def draft(user, company, run_id, *, private_only=False):
     return {"companyId": str(company.pk), "runId": run.run_id,
             "revision": snapshot.get("revision"), "previewPending": snapshot.get("previewPending"),
             "fields": fields, "articleExport": export,
-            "latestRunId": latest.run_id if latest else None, "reviewUrl": review_url(company, run.run_id)}
+            "latestRunId": latest.run_id if latest else None,
+            "reviewUrl": _draft_review_url(company, run, private_only=private_only)}
 
 
 @contextmanager
@@ -480,7 +491,8 @@ def revise(user, company, arguments, *, private_only=False):
     if private_only:
         result = {key: result[key] for key, kind in (("revision", str), ("previewPending", bool), ("pendingUpdate", bool))
                   if isinstance(result.get(key), kind)}
-    return {"companyId": str(company.pk), "runId": run.run_id, **result, "reviewUrl": review_url(company, run.run_id)}
+    return {"companyId": str(company.pk), "runId": run.run_id, **result,
+            "reviewUrl": _draft_review_url(company, run, private_only=private_only)}
 
 
 def publication(user, company, run_id):

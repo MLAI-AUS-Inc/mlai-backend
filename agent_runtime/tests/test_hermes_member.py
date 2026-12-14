@@ -1,14 +1,15 @@
 """Exercise the real Slack reader and consent checks with synthetic, in-memory rows."""
 
 from datetime import timedelta
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import call, patch
 
 from django.contrib.auth import get_user_model
 from django.test import SimpleTestCase, override_settings
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied
 
-from agent_runtime import hermes_member
+from agent_runtime import hermes_member, hermes_views, sources
 from integrations.models import ExternalServiceConnection, SlackDmMirrorGrant
 from integrations.services import slack_dm_mirror as dm
 from integrations.services.slack_oauth_authority import stamp_slack_oauth_generation
@@ -129,3 +130,99 @@ class ChatMemberConnectionTests(SimpleTestCase):
     @override_settings(MESSAGE_SYNC_ENABLED=False)
     def test_member_processing_pause_denies_reviews(self):
         self.assert_denied()
+
+
+@override_settings(AGENT_RUNTIME_HERMES_TASKS_ENABLED=True, AGENT_RUNTIME_SLACK_READ_ENABLED=True,
+                   AGENT_RUNTIME_SLACK_WORKSPACES=["TABC"],
+                   AGENT_RUNTIME_SLACK_CHANNEL_IDS=["C1", "C2", "C3"])
+class HermesChannelPickerTests(SimpleTestCase):
+    def setUp(self):
+        self.owner = get_user_model()(pk=41, is_active=True, slack_id="UABC")
+        self.request = SimpleNamespace(user=self.owner, query_params={})
+        self.connection = SimpleNamespace(
+            provider_metadata={"team": {"id": "TABC"}, "authed_user": {"id": "UABC"}},
+            access_token="synthetic", scopes=["channels:read", "channels:history"], token_expires_at=None,
+        )
+        self.enterContext(patch.object(sources.transaction, "atomic"))
+        users = self.enterContext(patch.object(get_user_model().objects, "select_for_update"))
+        users.return_value.get.return_value = self.owner
+        self.connections = self.enterContext(patch.object(ExternalServiceConnection.objects, "select_for_update"))
+        self.personal = self.connections.return_value.filter.return_value.order_by.return_value.first
+        self.personal.return_value = self.connection
+        self.linked = self.enterContext(patch.object(hermes_member, "chat_connection"))
+        self.enterContext(patch("integrations.services.slack_oauth_authority.current_slack_oauth_generation",
+                                return_value=5))
+        self.generation = self.enterContext(patch(
+            "integrations.services.slack_oauth_authority.connection_slack_oauth_generation", return_value=5))
+        self.client_mock = self.enterContext(patch.object(sources, "WebClient")).return_value
+        self.provider = self.enterContext(patch.object(sources, "_call"))
+        self.identity = {"team_id": "TABC", "user_id": "UABC"}
+        self.channel = {"id": "C1", "name": "test", "is_channel": True, "is_private": False}
+
+    def choices(self):
+        return hermes_views.Channels().get(self.request).data
+
+    def test_one_identity_check_over_public_pages_with_exact_allowlist(self):
+        self.provider.side_effect = [
+            self.identity,
+            {"channels": [{**self.channel, "id": "C2"}, {**self.channel, "id": "C4"}],
+             "response_metadata": {"next_cursor": "next"}},
+            {"channels": [self.channel, self.channel, {**self.channel, "id": "C3", "is_member": False}]},
+        ]
+        self.assertEqual(self.choices(), {"channels": [
+            {"id": "C1", "name": "test", "resource": "slack:TABC:C1"},
+            {"id": "C2", "name": "test", "resource": "slack:TABC:C2"},
+        ], "unavailable_count": 0})
+        self.assertTrue(self.connections.return_value.filter.call_args.kwargs["organization__isnull"])
+        self.linked.assert_not_called()
+        self.assertEqual(self.provider.call_args_list, [
+            call(self.client_mock, "TABC", "auth_test"),
+            *[call(self.client_mock, "TABC", "users_conversations", types="public_channel",
+                   exclude_archived=True, limit=200, cursor=cursor) for cursor in ("", "next")],
+        ])
+
+    def test_picker_never_substitutes_for_current_membership(self):
+        self.personal.return_value = None
+        self.linked.return_value = (self.connection, [])
+        self.provider.side_effect = [self.identity, {"channels": [self.channel]}, self.identity,
+                                     {"channel": self.channel}]
+        resource = self.choices()["channels"][0]["resource"]
+        self.linked.assert_called_once_with(self.owner, "TABC")
+        self.assertFalse(sources.live_access(self.owner, "messages:read", resource, hermes=True))
+        self.provider.assert_called_with(self.client_mock, "TABC", "conversations_info", channel="C1")
+
+    def test_hidden_or_cross_workspace_channels_cannot_be_listed_or_read(self):
+        for change in ({"is_private": True}, {"is_archived": True}, {"is_shared": True},
+                       {"is_org_shared": True}, {"is_ext_shared": True}, {"is_pending_ext_shared": True},
+                       {"team_id": "T2"}, {"context_team_id": "T2"}, {"shared_team_ids": ["TABC", "T2"]},
+                       {"is_member": None}, {"is_member": 1}):
+            with self.subTest(change=change):
+                row = {**self.channel, "is_member": True, **change}
+                self.provider.side_effect = [self.identity, {"channels": [row]}, self.identity, {"channel": row}]
+                self.assertEqual(self.choices()["channels"], [])
+                self.assertFalse(sources.live_access(self.owner, "messages:read", "slack:TABC:C1", hermes=True))
+
+    def test_stale_or_incomplete_personal_authority_never_uses_another_reader(self):
+        with patch.object(self.connection, "scopes", ["channels:read"]):
+            self.assertEqual(self.choices()["channels"], [])
+        self.generation.return_value = 6
+        self.assertEqual(self.choices()["channels"], [])
+        self.provider.assert_not_called()
+        self.generation.return_value = 5
+        for change in ({"user_id": "UOTHER"}, {"team_id": "T2"}, {"bot_id": "B1"}):
+            self.provider.side_effect = [{**self.identity, **change}]
+            self.assertEqual(self.choices()["channels"], [])
+        self.linked.assert_not_called()
+
+    def test_bounded_pages_report_truncation_and_repeated_cursor(self):
+        pages = [{"channels": [], "response_metadata": {"next_cursor": cursor}} for cursor in ("a", "b", "c")]
+        self.provider.side_effect = [self.identity, *pages]
+        self.assertEqual(self.choices(), {"channels": [], "unavailable_count": 3})
+        self.provider.side_effect = [self.identity, pages[0], pages[0]]
+        self.assertEqual(self.choices(), {"channels": [], "unavailable_count": 3})
+
+    @override_settings(AGENT_RUNTIME_SLACK_CHANNEL_IDS=["C1"])
+    def test_single_room_keeps_the_direct_check(self):
+        self.provider.side_effect = [self.identity, {"channel": {**self.channel, "is_member": True}}]
+        self.assertEqual(self.choices()["channels"][0]["id"], "C1")
+        self.provider.assert_called_with(self.client_mock, "TABC", "conversations_info", channel="C1")

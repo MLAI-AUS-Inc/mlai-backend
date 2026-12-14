@@ -11,7 +11,7 @@ from django.db import transaction
 from django.shortcuts import get_object_or_404, render
 from django.utils import timezone
 from rest_framework import serializers
-from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
+from rest_framework.exceptions import APIException, NotFound, PermissionDenied, ValidationError
 from rest_framework.response import Response
 
 from . import hermes_policy as policy, oauth, runtime, serializers as schema, sources, views
@@ -77,7 +77,27 @@ class Channels(views.EligibleChannelsView):
     def get(self, request):
         if request.query_params.get("community"):
             raise NotFound()
-        return super().get(request)
+        channel_ids = list(dict.fromkeys(settings.AGENT_RUNTIME_SLACK_CHANNEL_IDS))
+        if len(channel_ids) <= 1:
+            return super().get(request)
+        channels = []
+        unavailable = 0
+        # Preserve the owner picker limit across all workspaces.
+        remaining = 100
+        for workspace in dict.fromkeys(settings.AGENT_RUNTIME_SLACK_WORKSPACES):
+            selected = channel_ids[:remaining]
+            try:
+                choices, missing = sources.hermes_channel_choices(request.user, workspace, selected)
+                channels.extend(choices)
+                unavailable += missing
+            except PermissionDenied:
+                pass
+            except (APIException, OSError):
+                unavailable += len(selected)
+            remaining -= len(selected)
+            if not remaining:
+                break
+        return Response({"channels": channels, "unavailable_count": unavailable})
 
 
 class Tasks(views.OwnerView):

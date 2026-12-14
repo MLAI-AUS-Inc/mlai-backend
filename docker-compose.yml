@@ -116,6 +116,8 @@ services:
       # Keep private review credentials out of scheduler and worker containers.
       - path: /etc/mlai/private-reviews/runtime.env
         required: false
+      - path: /etc/mlai/chat-turnstile/runtime.env
+        required: false
     volumes:
       - ${STUDIO_REPORT_SOURCE_DIR:-./data/studio-report-source}:/app/studio-report-source
       - ${AGENT_RUNTIME_GROK_ROUTINE_SECRET_DIR:-/etc/mlai/grok-routines}:/run/mlai/grok:ro
@@ -153,6 +155,8 @@ services:
     env_file:
       - .env
       - path: /etc/mlai/private-reviews/runtime.env
+        required: false
+      - path: /etc/mlai/chat-turnstile/runtime.env
         required: false
     volumes:
       - ${STUDIO_REPORT_SOURCE_DIR:-./data/studio-report-source}:/app/studio-report-source

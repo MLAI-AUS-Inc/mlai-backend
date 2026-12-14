@@ -65,6 +65,18 @@ batch. The service checks the original text and the worker checks the exact
 revision under lock. A busy worker can still reject the save. Do not split
 or retry a rejected batch without checking the current draft.
 
+The directory connection returns an article text view. Inline Markdown images
+become descriptions. Private storage paths and signed download links are
+withheld from titles, Markdown and editable fields. Edit a field containing
+private media in MLAI Chat. The connector never uses substituted text as the
+original value for a write. This filter runs before both MCP response formats
+are generated. It leaves the founder's canonical export intact.
+
+For completed copy-ready articles, both private draft reads and edits return
+the signed-in MLAI Chat draft page as `reviewUrl`. It waits for startup settings
+on first load and can show saved text while the preview rebuilds. The URL only
+identifies the run and startup. Other article types retain their review page.
+
 A completed, copy-ready article can have a `WrittenArticle` record created at
 packaging time. The private connector requires a single exact source match,
 verified portable delivery, `written` status and no evidence of approval,

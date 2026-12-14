@@ -18,6 +18,13 @@ Recreate the web slots through the standard release to apply changes.
 
 ## Member controls and authority
 
+Configure up to 100 public channels across the selected workspaces. For a
+multi-channel rollout the picker intersects this list with up to three pages
+of 200 public memberships from the member's verified personal Slack connection
+per workspace. Further pages can leave the list incomplete. Consent, reads
+and result access each recheck the selected channel directly. Shared channels
+and channels from another workspace are excluded.
+
 Sign in with an existing MLAI account, connect a personal Slack account with `channels:read` and `channels:history`, then visit `/api/v1/agent-runtime/connected/`. An existing MLAI Chat connection can qualify even when linked to a startup. Roo checks the exact active Chat member, user token, public read permission, startup membership and verified Slack identity. It never borrows another member’s connection or activates message mirroring. Pausing Chat processing or losing the account binding blocks use of this connection. Choose one eligible channel. The seven-day permission belongs to the account and channel and is bound to the current Slack identity and disconnect generation. Missing consent evidence, stale generations or a changed connection fail closed. Fresh consent is required. A grant never covers private channels or DMs.
 
 Owner sessions can inspect the latest 50 tasks after live source validation, cancel a specific task and revoke an entire grant even after source access is lost. Owners who separately opted in can schedule one review or repeat every 24 hours. The scheduler coalesces missed runs. Stopping a schedule cancels its queued and running tasks. Revocation invalidates leases and credentials, hides previous results and deactivates schedules. Expiry and revocation do not delete historical records.
@@ -42,6 +49,9 @@ end-to-end model or source access.
 Each attempt needs a successful message read on its own lease, recorded model
 usage and a final response matching the model broker's digest. A successful
 ACP exit alone cannot complete a review. The result excludes progress text.
+For GPT-5 Chat Completions with tools, the proxy uses the provider's default
+reasoning setting. It validates and reserves the original request budget before
+inference. A failed model request can still consume a reservation.
 Previous private results are not fed into later reviews. The default task budget is 300 seconds, 20 calls and 50,000 model tokens, also constrained by daily task and cost caps. The worker cannot post messages. This path is independent of Public Roo's ambient room context.
 
 Before an authorised pilot, exercise task submission, duplicated requests, expiry, owner changes, a disconnected Slack account, stopped schedules and cancellation during inference. Confirm that an unavailable worker leaves work visibly queued. Disable new public submissions first during rollback, revoke outstanding grants, stop the controller, then disable the mount. The offline suite is `agent_runtime.tests.test_hermes` through `scripts/test_without_database.py`.
