@@ -39,6 +39,7 @@ PROFILE_TEXT_FIELDS = {
     "city": 120,
 }
 EDITABLE_FIELDS = (*PROFILE_TEXT_FIELDS, "phone", "linkedin_url", "tags", "attributes")
+MAX_ATTENDED_EVENTS = 10
 MAX_ATTRIBUTE_KEYS = 50
 MAX_ATTRIBUTE_VALUE = 2000
 MAX_IMPORT_HEADERS = 200
@@ -369,6 +370,12 @@ def delivery_filters(params) -> dict:
 def contact_list_filters(params) -> dict:
     """Parse the contact list's query string; any unknown value is a 400."""
 
+    attended_event_ids = ()
+    if "attended_event_ids" in params:
+        values = params["attended_event_ids"].split(",")
+        if len(values) > MAX_ATTENDED_EVENTS:
+            raise CrmError("invalid_filter", field="attended_event_ids")
+        attended_event_ids = tuple(parse_uuid(value, "attended_event_ids") for value in values)
     sort = params.get("sort") or "recent"
     if sort not in CONTACT_SORTS:
         raise CrmError("invalid_filter", field="sort")
@@ -407,6 +414,7 @@ def contact_list_filters(params) -> dict:
         "tag": " ".join(str(params.get("tag") or "").split())[:64],
         "email_status": email_status,
         "marketing_only": eligible == "marketing",
+        "attended_event_ids": attended_event_ids,
         "has_mobile": has_mobile,
         "whatsapp": whatsapp,
         "sort": sort,
