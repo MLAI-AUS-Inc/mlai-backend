@@ -102,6 +102,9 @@ jobs:
         python -m pip install --upgrade pip
         pip install --require-hashes -r requirements.lock
 
+    - name: Check Company Context login without database access
+      run: python scripts/test_company_context_auth.py
+
     - name: Verify pinned Articles failure and delivery contracts
       env:
         # Dedicated read-only Contents access to the private canonical CF repo.

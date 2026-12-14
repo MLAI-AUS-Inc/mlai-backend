@@ -3252,3 +3252,8 @@ KINDNESS_CREDITS_JSON = os.environ.get("KINDNESS_CREDITS_JSON", "")
 # The same content as URL-safe base64, which is how deploys carry it: raw JSON isn't safe
 # in a Docker Compose .env file ($ and " #" are interpreted). Used when the raw value is empty.
 KINDNESS_CREDITS_ENCODED = os.environ.get("KINDNESS_CREDITS_ENCODED", "")
+
+# Dedicated Company Context portal login; no Chat/general JWT token passthrough.
+# Empty values disable authorization until the exact callback is registered.
+COMPANY_CONTEXT_CLIENT_ID = os.getenv("COMPANY_CONTEXT_CLIENT_ID", "company-context")
+COMPANY_CONTEXT_REDIRECT_URI = os.getenv("COMPANY_CONTEXT_REDIRECT_URI", "")

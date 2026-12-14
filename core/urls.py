@@ -1,8 +1,9 @@
-from django.urls import path
+from django.urls import include, path
 from . import views
 from .auth_views import PasswordChangeView, PasswordResetConfirmView, PasswordResetRequestView
 
 urlpatterns = [
+    path("company-context/", include("core.company_context_urls")),
     path('check-user/', views.CheckUserView.as_view(), name='check_user'),
     path('send-magic-link/', views.SendMagicLinkView.as_view(), name='send_magic_link'),
     path('create-user/', views.CreateUserView.as_view(), name='create_user'),
