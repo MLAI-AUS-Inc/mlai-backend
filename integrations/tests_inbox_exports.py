@@ -545,6 +545,79 @@ class DeferredAnchorTests(SimpleTestCase):
         self.assertIn('waiting_anchor', self.connection.sync_cursor[exports.KEY][other_key])
         self.apply_read.assert_not_called()
 
+    def test_direct_unread_by_slack_id_cancels_the_mapped_read_only_for_same_authority(self):
+        from dataclasses import replace
+        exports.accept(self.payload)
+        alias = replace(self.target, channel_id=self.target.slack_id, bridge=None)
+        self.assertFalse(alias.has_relay_room)
+        other = SimpleNamespace(**{**vars(self.authority), 'grant_id': 9})
+        exports.cancel_waiting_read(self.connection, other, alias, None)
+        self.assertIn('waiting_anchor', self.row())
+        self.assertIsNone(exports.cancel_waiting_read(self.connection, self.authority, alias, None))
+        self.assertEqual(self.row(), {'received': 3, 'applied': 3})
+        self.clock.return_value = 130
+        self.assertIsNone(self.flush())
+        self.apply_read.assert_not_called()
+
+    @override_settings(MESSAGE_SYNC_INBOX_CURSOR_PUSH=True)
+    def test_first_probe_recovers_old_unread_before_it_can_rewind_slack(self):
+        from integrations.services.message_sync import inbox_observations as observations
+        from integrations.services.community_bridge.buzz import BuzzBridgeClient
+        self.grant.consented_at = 'new-consent'
+        self.assertEqual(exports.accept({**self.payload, 'op': 'unread'}), {'status': 'queued'})
+        self.clock.return_value = 130
+        self.links.filter.return_value = [InboxExportTests().link('buzz', 'slack', 'b'*64, '107.000001')]
+        with patch.object(observations, 'community_id', return_value=self.payload['community_id']), patch.object(
+            BuzzBridgeClient, 'inbox_export_frontier', return_value=4,
+        ) as frontier:
+            self.assertEqual(self.flush(), 0)
+        frontier.assert_called_once_with(community_id=self.payload['community_id'], account_key=self.payload['account_key'],
+                                         channel_id=self.payload['channel_id'], consented_at='new-consent')
+        self.assertEqual(self.row(), {'received': 4, 'applied': 4})
+        self.assertEqual(self.connection.sync_cursor[observations.KEY][self.key]['consent'], 'v1')
+        self.apply_unread.assert_not_called()
+
+    @override_settings(MESSAGE_SYNC_INBOX_CURSOR_PUSH=True)
+    def test_deferred_unread_requires_a_current_fence_but_allows_newer_intent(self):
+        from integrations.services.message_sync import inbox_observations as observations
+        from integrations.services.community_bridge.buzz import BuzzBridgeClient
+        self.grant.consented_at = 'new-consent'
+        exports.accept({**self.payload, 'op': 'unread'})
+        self.clock.return_value = 130
+        self.links.filter.return_value = [InboxExportTests().link('buzz', 'slack', 'b'*64, '107.000001')]
+        self.apply_unread.return_value = {'synced': True, 'last_read': '107.000000'}
+        with patch.object(observations, 'community_id', return_value=self.payload['community_id']), patch.object(
+            BuzzBridgeClient, 'inbox_export_frontier', return_value=2,
+        ) as frontier, patch.object(observations.time, 'time', return_value=130):
+            self.assertEqual(self.flush(), 1)
+        frontier.assert_called_once()
+        self.apply_unread.assert_called_once()
+        self.assertEqual(self.row()['applied'], 3)
+        self.assertEqual(self.connection.sync_cursor[observations.KEY][self.key]['pending']['applied_revision'], 3)
+
+    def test_missing_last_read_backs_off_ordinary_receipt_and_allows_a_due_waiting_room(self):
+        from dataclasses import replace
+        from integrations.services.message_sync import receipts
+        other = {**self.payload, 'channel_id': str(uuid.UUID(int=3)), 'read_through_event': 'c'*64}
+        ordinary = replace(self.target, channel_id=other['channel_id'], slack_id='C2', bridge='other')
+        self.targets.return_value = [self.target, ordinary]
+        self.links.filter.return_value = [InboxExportTests().link(destination_id='c'*64)]
+        self.assertEqual(exports.accept(other), {'status': 'queued'})
+        other_key = exports.room_key(other['community_id'], other['channel_id'])
+        self.links.filter.return_value = []
+        self.assertEqual(exports.accept(self.payload), {'status': 'queued'})
+        self.clock.return_value = 130
+        self.links.filter.return_value = [InboxExportTests().link('buzz', 'slack', 'b'*64, '107.000001')]
+        self.apply_read.side_effect = [{'synced': False}, {'synced': True, 'last_read': '107.000001'}]
+        self.assertIsNone(self.flush())
+        stalled = self.connection.sync_cursor[exports.KEY][other_key]
+        self.assertEqual((stalled['applied'], stalled['pending']['due']), (0, 160))
+        with patch.object(receipts, 'complete_read'):
+            self.assertEqual(self.flush(), 1)
+        self.assertEqual([call.args[1] for call in self.apply_read.call_args_list], [ordinary, self.target])
+        self.assertEqual(self.row()['applied'], 3)
+        self.assertIn('pending', self.connection.sync_cursor[exports.KEY][other_key])
+
     def test_consent_recovery_during_read_admission_cancels_before_provider_io(self):
         from integrations.services import slack_chat_read_state as reads
         exports.accept(self.payload)

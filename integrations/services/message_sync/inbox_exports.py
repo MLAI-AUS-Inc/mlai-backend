@@ -297,8 +297,8 @@ def cancel_waiting_read(connection, authority, target, context):
     state = (connection.sync_cursor or {}).get(KEY) or {}
     for key, row in state.items():
         waiting = row.get('waiting_anchor') or {}
-        if (waiting.get('op') == 'read' and waiting.get('channel_id') == target.channel_id
-                and waiting.get('source_id') == target.slack_id
+        # Direct unreads can address the mapped room or its Slack-only alias.
+        if (waiting.get('op') == 'read' and waiting.get('source_id') == target.slack_id
                 and waiting.get('authority') == reads._cache_key(authority, target)):
             state = settle(state, key, waiting['revision'])
             connection.sync_cursor = {**connection.sync_cursor, KEY: state}
@@ -439,6 +439,22 @@ def flush_once(grant, authority, keys):
                     public_key=pending['public_key'], device_binding=pending['device'], **read_options,
                 )
             else:
+                if field == 'waiting_anchor':
+                    # An old callback can arrive after reconnect, before the
+                    # first source probe recovers pre-consent revisions.
+                    from .inbox_observations import capture
+                    context = capture(authority, target)
+                    _, connection = reads._lock_slack_grant_api_authority(
+                        authority, required_scopes={scope, target.read_scope})
+                    state = dict((connection.sync_cursor or {}).get(KEY) or {})
+                    row = state.get(key) or {}
+                    if (row.get('waiting_anchor') != intent or row.get('received') != intent['revision']
+                            or row.get('applied', 0) >= intent['revision']):
+                        return 0
+                    if context and (context['community_id'] != intent['community_id']
+                                    or context['applied_revision'] >= intent['revision']):
+                        save(connection, settle(state, key, intent['revision']))
+                        return 0
                 result = apply_unread(authority, target, pending, required={scope, target.read_scope})
         except SlackDmMirrorAuthorizationError:
             save(connection, settle(state, key, pending['revision']))
@@ -452,12 +468,9 @@ def flush_once(grant, authority, keys):
                 _, connection = reads._lock_slack_grant_api_authority(authority, required_scopes={target.read_scope})
                 save(connection, settle((connection.sync_cursor or {}).get(KEY), key, pending['revision']))
                 return 0
-            _, connection = reads._lock_slack_grant_api_authority(authority, required_scopes={target.read_scope})
-            current = dict((connection.sync_cursor or {}).get(KEY) or {})
-            if (current.get(key) or {}).get(field) == intent:
-                current[key] = {**current[key], field: {**intent, 'due': now + max(1, getattr(error, 'retry_after', 30))}}
-                save(connection, current)
-            return None
+            retry_delay = max(1, getattr(error, 'retry_after', ANCHOR_RETRY_SECONDS))
+        else:
+            retry_delay = ANCHOR_RETRY_SECONDS
         if result and (result.get('synced') or result.get('cancelled')):
             if pending['op'] == 'read' and result.get('synced'):
                 from .receipts import complete_read
@@ -479,12 +492,13 @@ def flush_once(grant, authority, keys):
                 from .inbox_observations import confirmed_locked
                 confirmed_locked(connection, authority, target, result['last_read'], observed_at=time.time())
             return 1
-        if field == 'waiting_anchor':
-            _, connection = reads._lock_slack_grant_api_authority(authority, required_scopes={target.read_scope})
-            current = dict((connection.sync_cursor or {}).get(KEY) or {})
-            if (current.get(key) or {}).get(field) == intent:
-                current[key] = {**current[key], field: {**intent, 'due': now + ANCHOR_RETRY_SECONDS}}
-                save(connection, current)
+        # Slack can omit last_read without raising. Back off that room just
+        # like a retryable error, or it remains first on every worker turn.
+        _, connection = reads._lock_slack_grant_api_authority(authority, required_scopes={target.read_scope})
+        current = dict((connection.sync_cursor or {}).get(KEY) or {})
+        if (current.get(key) or {}).get(field) == intent:
+            current[key] = {**current[key], field: {**intent, 'due': now + retry_delay}}
+            save(connection, current)
         return None
 
 
