@@ -48,6 +48,19 @@ callbacks can share one check. Compare these values with reader holds,
 provider cooldowns, local deferrals and reported Slack rate limits before
 changing budgets. A healthy heartbeat alone cannot establish timely delivery.
 
+For a live sample, compare Slack's message timestamp with inbox receipt,
+delivery creation, availability and relay receipt in the intended active room.
+Exclude history imports and report any missing destinations separately. An
+unchanged availability time does not tell you when a worker claimed the job.
+Avoid recording message text, access tokens or private room IDs.
+
+The public worker fills up to four delivery slots. It checks for work in
+other rooms while a slow send occupies a slot. Existing leases still order
+each room. For private callbacks, a successful source check may omit the
+latest activity time. In that case the staged worker keeps activity unknown
+and continues the membership and device checks without repeating the source
+request. Directory discovery can still request missing activity separately.
+
 After five minutes without a fresh public observation, an authenticated
 member callback can wake one foreground `conversations.info` check per room.
 One history slot checks this queue first. Other rooms continue to rotate

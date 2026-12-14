@@ -231,6 +231,7 @@ jobs:
           integrations.tests_slack_recent_history \
           integrations.tests_message_sync_telemetry \
           integrations.tests_message_sync_capacity \
+          integrations.tests_message_sync_public_delivery_worker \
           integrations.tests_slack_member_coverage_unit \
           integrations.tests_message_sync_staged_routing \
           integrations.tests_message_sync_event_routing.EventRoutingDiagnosticsTests
