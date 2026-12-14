@@ -138,6 +138,17 @@ def _subject_grants(workspace, subject):
     ).select_related('user', 'connection').order_by('user_id', 'id')
 
 
+def _verification_has_reader(row):
+    """Avoid parallel INFO discovery only while a joined reader can verify this room."""
+    from integrations.models import BridgeSyncJob
+
+    queued = BridgeSyncJob.objects.filter(
+        state__public_channel=row, state__workspace_id=row.slack_workspace_id,
+        state__source_channel_id=row.slack_channel_id, kind="authority",
+    ).exclude(state__status__in=["paused", "revoked"]).exists()
+    return queued and access.reader_for_channel(row.slack_workspace_id, row.slack_channel_id) is not None
+
+
 def route_member_public_event(payload):
     """Return a handled result only for owned user-app public/control work."""
     if not isinstance(payload, dict) or not _user_app(payload):
@@ -197,6 +208,10 @@ def route_member_public_event(payload):
         channels.queue_refresh(workspace, source, reason=event_type)
         return {'status': 'member_refresh_queued'} if verified else None
     if not verified:
+        stale_community = (row is not None and row.audience == 'community'
+                           and access.community_source_needs_revalidation(row))
+        if stale_community and event_type in _CONTENT and _verification_has_reader(row):
+            return {'status': 'community_source_pending'}
         # The signed actor identifies a useful INFO reader, not a member. Only
         # that reader's fresh public is_member response may expand authority.
         reason = 'public_source_unverified'
@@ -207,8 +222,7 @@ def route_member_public_event(payload):
         channels.queue_refresh(workspace, source, reason=reason)
         if row is not None and row.audience == 'members' and _public_mapping(row):
             return {'status': 'member_audience_pending'}
-        if (row is not None and row.audience == 'community'
-                and access.community_source_needs_revalidation(row)):
+        if stale_community:
             return {'status': 'community_source_pending'}
         return None
     if event_type == 'member_joined_channel':

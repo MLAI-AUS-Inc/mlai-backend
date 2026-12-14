@@ -38,6 +38,28 @@ required lanes, current reader holds, retry cooldowns and backlog trends. The
 Community report is read-only and covers current mappings, without a frozen
 fifteen-channel comparison cohort or fabricated observation duration.
 
+For delayed public messages, inspect `community_verification` in the full
+`python manage.py message_sync_status` output. The `held_callbacks` count
+and `oldest_held_callback_age_seconds` cover encrypted inbox rows waiting for
+Community source authority, including rows waiting for a reader. The
+`pending_jobs` count and `oldest_job_age_seconds` measure eligible channel
+checks from their first request, including leased and delayed retries. Many
+callbacks can share one check. Compare these values with reader holds,
+provider cooldowns, local deferrals and reported Slack rate limits before
+changing budgets. A healthy heartbeat alone cannot establish timely delivery.
+
+After five minutes without a fresh public observation, an authenticated
+member callback can wake one foreground `conversations.info` check per room.
+One history slot checks this queue first. Other rooms continue to rotate
+during a hold. A successful check refreshes metadata only. The inbox retries
+delivery with current permissions, and history still reconciles missed events.
+Older Community registrations can omit the destination workspace label when
+the configured Slack workspace, source channel and Chat room UUID are valid.
+Preserve those registrations and their message links during recovery.
+
+See the [Slack sync plan](../plans/2026-12-14-slack-live-sync.md) for the
+release checks, delivery latency target and rollback procedure.
+
 `MESSAGE_SYNC_ENABLED=false` is the existing incident processing pause, not a
 rollout strategy. Apply an explicitly authorized pause coherently to all
 consumers; preserve privacy reductions, queued work and receipts. Resume with the

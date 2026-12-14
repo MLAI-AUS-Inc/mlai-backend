@@ -182,6 +182,31 @@ class ReadPriorityRoutingTests(SimpleTestCase):
 
 
 class HistoryPriorityRoutingTests(SimpleTestCase):
+    def test_blocked_callback_uses_foreground_metadata_priority_for_one_turn(self):
+        lease = SimpleNamespace(kind="authority", state_id=7)
+        seen = []
+        with (
+            request_priority("background"),
+            patch.object(runner, "enabled", return_value=True),
+            patch.object(runner, "claim_job", return_value=lease) as claim,
+            patch.object(runner.BridgeSyncState.objects, "select_related") as query,
+            patch("integrations.services.message_sync.member_history.refresh_community_source",
+                  side_effect=lambda *_: seen.append(current_priority())) as refresh,
+        ):
+            self.assertEqual(runner.process_history_once(seed=False, prefer_live=True), 1)
+            self.assertEqual(current_priority(), "background")
+        claim.assert_called_once_with(kinds=["authority"])
+        refresh.assert_called_once_with(lease, query.return_value.get.return_value)
+        self.assertEqual(seen, ["foreground"])
+
+    def test_idle_verification_slot_returns_to_ordinary_repair(self):
+        with patch.object(runner, "enabled", return_value=True), patch.object(
+            runner, "claim_job", return_value=None
+        ) as claim:
+            self.assertEqual(runner.process_history_once(seed=False, prefer_live=True), 0)
+        self.assertEqual([c.kwargs["kinds"] for c in claim.call_args_list],
+                         [["authority"], ["head", "archive", "thread"]])
+
     def test_recent_open_promotes_head_only_and_quiet_head_stays_background(self):
         for kind, opened, expected in (("head", True, "foreground"), ("archive", True, "background"),
                                        ("thread", True, "background"), ("head", False, "background")):
