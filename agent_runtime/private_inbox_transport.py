@@ -77,12 +77,16 @@ def reply(scope, request_id, text):
         raise PermissionDenied(UNAVAILABLE)
     check_text(text)
     with transaction.atomic():
-        timeline = _callback_timeline(scope)
+        binding = private_inbox_link.callback_binding(scope)
+        if not binding:
+            raise PermissionDenied(UNAVAILABLE)
+        timeline = _timeline(binding)
         event = _requests(timeline).filter(payload__state__in=["pending", "replied"],
             payload__request_digest=hashlib.sha256(request_id.encode()).hexdigest()).first()
         if event is None or not secrets.compare_digest(_request_id(timeline.resource, event.source_event_id), request_id):
             raise PermissionDenied(UNAVAILABLE)
         timeline.store_reply(event, text)
+        return binding
 
 
 @transaction.atomic
@@ -99,3 +103,10 @@ def retire_requests(binding):
     for event in _requests(_timeline(binding)).filter(payload__state__in=["pending", "replied"]):
         event.payload = {**event.payload, "state": "retired"}
         event.save(update_fields=["payload"])
+
+
+@transaction.atomic
+def read_reply(binding, event_id):
+    """Read the correlated answer only while the owner's private binding is current."""
+    private_inbox_link.require_current(binding)
+    return _timeline(binding).reply_for(event_id)

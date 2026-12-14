@@ -20,10 +20,67 @@ PICTURE_SOURCES = {"provider", "installation", "cleared"}
 
 class ProfileChanged(APIException):
     status_code = 409
-    default_detail = "This Dot profile changed. Refresh it before saving."
+    default_detail = "This agent profile changed. Refresh it before saving."
+
+
+def _adapter(installation):
+    from . import grok_routine_link, private_inbox_link
+    for link in (private_inbox_link, grok_routine_link):
+        if link.KEY in (getattr(installation, "native_cursor", None) or {}) and link.serves(installation):
+            return link
+    return None
+
+
+def _profile_revision(binding):
+    """Re-pairing an inbox changes picture authority even if the DM is retained."""
+    from . import private_inbox_link
+    if isinstance(binding, private_inbox_link.Binding):
+        return private_inbox_link.recipient_revision(binding.installation)
+    return binding.fingerprint()
+
+
+def _private_key(binding):
+    row = binding.installation
+    record = _adapter(row)._record(row)
+    # Rotating a paired connector key preserves the DM but retires its image.
+    stamp = hashlib.sha256(str(record.get("digest", "")).encode()).hexdigest()
+    return f"agent-picture:{row.owner_id}:{row.pk}:{binding.fingerprint()}:{stamp}"
+
+
+def receive_picture(binding, meta):
+    """Accept an optional agent portrait only after an authenticated, correlated reply."""
+    if not binding or not isinstance(meta, dict) or "mlai/agentPicture" not in meta:
+        return
+    value = meta["mlai/agentPicture"]
+    try:
+        if value is None:
+            bridge_signin.cache.delete(_private_key(binding))
+            return
+        if not isinstance(value, str) or not 0 < len(value) <= 32768:
+            return
+        data = base64.b64decode(value, validate=True)
+        kind = bridge_signin.picture_type(data)
+        if kind in {"image/jpeg", "image/png", "image/webp", "image/gif"}:
+            from io import BytesIO
+            from PIL import Image
+            with Image.open(BytesIO(data), formats=("JPEG", "PNG", "WEBP", "GIF")) as image:
+                if max(image.size) > 1024 or getattr(image, "n_frames", 1) > 1:
+                    return
+                image.verify()
+            bridge_signin.cache.set(_private_key(binding), (data, kind), timeout=86400)
+    except Exception:
+        # A malformed attachment or cache outage cannot invalidate a saved reply.
+        return
 
 
 def _binding(installation):
+    link = _adapter(installation)
+    if link:
+        record = link._record(installation)
+        if not link.draft_revision(installation):
+            raise NotFound("Reconnect this private agent to view its profile.")
+        binding = link.binding(installation, record.get("channel"))
+        return binding.grant, record, binding
     if not bridge_signin.enabled_for(installation):
         raise NotFound("This installation has no connected Dot profile.")
     grant, _ = dot_link.current(installation)
@@ -41,11 +98,13 @@ def _preferences(installation, revision, provider_name_default):
     picture_source = "installation" if native_installations.current_picture(installation) else "provider"
     if public and public.metadata.get("cleared") is True:
         picture_source = "cleared"
+    if saved and (not public or public.pk < saved.pk):
+        picture_source = saved.metadata["picture_source"]
     return {
         "binding_revision": revision,
         "preference_revision": max(saved.pk if saved else 0, public.pk if public else 0),
         "name_source": saved.metadata["name_source"] if saved else ("provider" if provider_name_default else "installation"),
-        "picture_source": saved.metadata["picture_source"] if saved else picture_source,
+        "picture_source": picture_source,
     }
 
 
@@ -89,23 +148,33 @@ def _identity(binding, installation_id, with_picture):
 def read(installation):
     """Resolve the bound Dot separately from the owner's public MLAI profile."""
     _, record, binding = _binding(installation)
-    binding.verify_room()
-    revision = binding.fingerprint()
+    if not _adapter(installation):
+        binding.verify_room()
+    revision = _profile_revision(binding)
     prefs = _preferences(installation, revision, record.get("provider_name_default", False))
-    name, picture = _identity(binding, installation.pk, prefs["picture_source"] == "provider")
+    private = _adapter(installation)
+    if private:
+        name, picture = None, bridge_signin.cache.get(_private_key(binding))
+    else:
+        name, picture = _identity(binding, installation.pk, prefs["picture_source"] == "provider")
     # Recheck after I/O, including an unlink/relink by a different verified device.
+    if private:
+        installation = AgentInstallation.objects.get(pk=installation.pk, owner_id=installation.owner_id)
     _, _, current = _binding(installation)
-    if current.fingerprint() != revision:
+    if private and (not _adapter(installation) or _private_key(binding) != _private_key(current)):
+        raise ProfileChanged()
+    if _profile_revision(current) != revision:
         raise ProfileChanged()
     latest = _preferences(installation, revision, record.get("provider_name_default", False))
     if prefs != latest:
         raise ProfileChanged()
     image = None
-    if picture:
+    if picture and prefs["picture_source"] == "provider":
         data, kind = picture
         image = {"type": kind, "data": base64.b64encode(data).decode("ascii"), "sha256": hashlib.sha256(data).hexdigest()}
     return {**prefs, "name": name if name and prefs["name_source"] == "provider" else installation.name,
-            "provider_name": name, "picture": image}
+            "provider_name": name, "picture": image,
+            **({"provider_picture_available": bool(picture)} if private else {})}
 
 
 def _require_revision(data, prefs):
@@ -120,21 +189,27 @@ def choose(installation, data):
     """Store the owner's display preference while holding the installation write lock."""
     if (not isinstance(data, dict) or set(data) - {"binding_revision", "preference_revision", "name_source", "picture_source"}
             or not {"name_source", "picture_source"}.intersection(data)):
-        raise ValidationError("Choose a Dot name or picture preference.")
+        raise ValidationError("Choose an agent name or picture preference.")
     installation = runtime.locked(AgentInstallation.objects.all()).get(pk=installation.pk, owner_id=installation.owner_id)
     grant, record, binding = _binding(installation)
-    binding.verify_room()
-    prefs = _preferences(installation, binding.fingerprint(), record.get("provider_name_default", False))
+    if not _adapter(installation):
+        binding.verify_room()
+    prefs = _preferences(installation, _profile_revision(binding), record.get("provider_name_default", False))
     _require_revision(data, prefs)
     name, picture = data.get("name_source", prefs["name_source"]), data.get("picture_source", prefs["picture_source"])
     if not isinstance(name, str) or name not in NAME_SOURCES or not isinstance(picture, str) or picture not in PICTURE_SOURCES:
-        raise ValidationError("Unknown Dot profile preference.")
+        raise ValidationError("Unknown agent profile preference.")
     runtime.audit(PREFERENCE_EVENT, grant=grant, binding_revision=prefs["binding_revision"],
                   name_source=name, picture_source=picture)
 
 
 def guard_public_picture(installation, expected):
     """Prevent an older client's automatic community upload from overriding a connected Dot."""
+    link = _adapter(installation)
+    if link and link.draft_revision(installation):
+        _, _, binding = _binding(installation)
+        _require_revision(expected, _preferences(installation, _profile_revision(binding), False))
+        return
     if not bridge_signin.enabled_for(installation):
         if expected is not None:
             raise ProfileChanged()

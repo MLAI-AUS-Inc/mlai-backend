@@ -23,6 +23,7 @@ urlpatterns = [
     path("active-company/", views.ActiveCompanyView.as_view()),
     path("settings/", views.SettingsView.as_view()),
     path("sources/", views.SourcesView.as_view()),
+    path("sources/linear/retry/", views.RetryLinearImportView.as_view()),
     path("sources/<str:provider>/", DisconnectView.as_view()),
     path("blocker/", PulseBlockerView.as_view()),
     path("updates/", views.UpdatesView.as_view(), name="chat_startups_updates"),

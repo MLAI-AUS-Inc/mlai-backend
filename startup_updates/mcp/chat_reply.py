@@ -20,7 +20,8 @@ import hashlib
 import logging
 import re
 from datetime import date
-from uuid import UUID, uuid4
+from uuid import UUID, uuid4, uuid5, NAMESPACE_URL
+import json
 
 from django.conf import settings
 from django.core import signing
@@ -88,7 +89,7 @@ def draft_block(text, code):
 
 def _clean(value):
     # "**[[SECTION summary]]**" leaves its closing "**" at the start of the section.
-    value = value.strip().strip(DRESSING).strip()
+    value = value.strip().lstrip(DRESSING).rstrip(DRESSING.replace(">", "")).strip()
     # A placeholder copied from the request's template is no content.
     return "" if re.fullmatch(r"<[^<>\n]{1,160}>", value) else value
 
@@ -170,11 +171,11 @@ def arguments_for(sections, *, company_id, month, request_id, update_id=None, ex
     return arguments
 
 
-# The owner's Dot room ----------------------------------------------------------
+# The owner's private room ----------------------------------------------------------
 
-def owner_room(user, installation_id, channel_id, public_key):
-    """The owner's own Dot and its verified one-to-one room, checked as the Dot DM screen checks it."""
-    from agent_runtime import bridge_signin, dot_matrix, native_sources
+def owner_room(user, installation_id, channel_id, public_key, *, app_id=DOT_APP, binding_revision=None):
+    """Require the same owner, verified device and current private binding as the DM screen."""
+    from agent_runtime import bridge_signin, dot_matrix, grok_routine_link, native_providers, native_sources, private_inbox_link
     from agent_runtime.models import AgentInstallation
     from agent_runtime.native_views import native_crypto_public_key
     native_sources.require_native()
@@ -182,15 +183,54 @@ def owner_room(user, installation_id, channel_id, public_key):
         installation_id = UUID(str(installation_id))
     except (TypeError, ValueError, AttributeError):
         raise NotFound("This agent is unavailable.") from None
-    installation = AgentInstallation.objects.filter(pk=installation_id, owner=user, app_id=DOT_APP).first()
+    if not isinstance(app_id, str) or app_id not in native_providers.PERSONAL_APP_IDS:
+        raise NotFound("This agent is unavailable.")
+    if app_id in getattr(settings, "PULSE_AGENT_APPS_DISABLED", ()):
+        raise NotFound("Drafting is paused for this agent.")
+    installation = AgentInstallation.objects.filter(pk=installation_id, owner=user, app_id=app_id).first()
     if installation is None:
         raise NotFound("This agent is unavailable.")
     if not isinstance(public_key, str) or not native_crypto_public_key(public_key):
         raise PermissionDenied("Use a verified MLAI Chat device.")
     native_sources.current_device(user, public_key=public_key)
-    binding = dot_matrix.available_room(installation, channel_id)
-    bridge_signin.require_connected(installation)
+    if app_id != DOT_APP and not native_providers.private_dm_available(app_id, user.pk, installation.community_id):
+        raise NotFound("This agent is unavailable.")
+    if app_id != DOT_APP and private_inbox_link.serves(installation):
+        binding = private_inbox_link.binding(installation, channel_id)
+        if not private_inbox_link.draft_revision(installation):
+            raise PermissionDenied("Finish pairing this agent in Apps & agents before asking for a draft.")
+    elif app_id == "grok-bot" and grok_routine_link.serves(installation):
+        binding = grok_routine_link.binding(installation, channel_id)
+    else:
+        if app_id == "claude-duet":
+            raise NotFound("This agent requires a private inbox.")
+        binding = dot_matrix.available_room(installation, channel_id)
+        bridge_signin.require_connected(installation)
+    if app_id != DOT_APP or binding_revision is not None:
+        if binding_revision != _recipient_revision(binding):
+            raise dot_matrix.BindingChanged()
     return installation, binding
+
+
+def _recipient_revision(binding):
+    from agent_runtime import private_inbox_link
+    if isinstance(binding, private_inbox_link.Binding):
+        return private_inbox_link.recipient_revision(binding.installation)
+    return binding.fingerprint()
+
+
+def _transport(binding):
+    """Use only the transport that verified this owner's room."""
+    from agent_runtime import dot_matrix, grok_routine_link, private_inbox_link
+    if isinstance(binding, private_inbox_link.Binding):
+        from agent_runtime import private_inbox_transport
+        return private_inbox_transport
+    if isinstance(binding, grok_routine_link.Binding):
+        from agent_runtime import grok_routine_transport
+        return grok_routine_transport
+    if isinstance(binding, dot_matrix.Binding):
+        return dot_matrix
+    raise PermissionDenied("Unsupported agent connection.")
 
 
 def _audit(event_type, **metadata):
@@ -203,23 +243,70 @@ def _audit(event_type, **metadata):
 
 # Send ----------------------------------------------------------------------------
 
-def send(*, user, company, installation_id, channel_id, public_key, month, zone, reporting_zone, now, update=None):
-    """Send the request to the owner's Dot and return the task plus a status ticket."""
-    from agent_runtime import dot_matrix
+def review_inputs(data, user, company, update):
+    """Scope the handoff to the inputs the founder reviewed for this revision."""
+    from startup_updates.models import StartupManualDocument
+    from startup_updates.revisions import RevisionConflict
+    if "review" in data and (not data.get("appId") or not data.get("bindingRevision")):
+        raise ValidationError("Select a connected agent before sending.")
+    if "review" not in data:
+        if "appId" in data or "bindingRevision" in data:
+            raise ValidationError("Review the request before sending.")
+        return None
+    if ("expectedRevision" not in data or isinstance(data["expectedRevision"], bool)
+            or data["expectedRevision"] != (update.current_revision_id if update else None)):
+        raise RevisionConflict("The saved update changed. Open it and review your request again.")
+    value = data["review"]
+    if not isinstance(value, dict) or set(value) != {"notes", "documents", "sources", "nonce"}:
+        raise ValidationError("Review the selected inputs.")
+    notes, documents, sources = value["notes"], value["documents"], value["sources"]
+    if (not isinstance(notes, str) or len(notes) > 4000 or not isinstance(documents, list)
+            or len(documents) > 20 or not isinstance(sources, dict) or len(sources) > 32
+            or any(not re.fullmatch("[a-z0-9_-]{1,64}", key) or
+                   (pin is not None and type(pin) is not int) for key, pin in sources.items())):
+        raise ValidationError("Invalid request inputs.")
+    try:
+        nonce = str(UUID(str(value["nonce"])))
+        ids = [UUID(str(item)) for item in documents]
+    except ValueError:
+        raise ValidationError("Invalid request or document.") from None
+    files = []
+    if ids:
+        rows = StartupManualDocument.objects.filter(pk__in=ids, company=company, created_by=user,
+            organization=company.organization, extraction_status="processed").exclude(extracted_text="").order_by("pk")
+        files = [{"file": doc.original_filename, "text": doc.extracted_text} for doc in rows]
+        if len(files) != len(ids):
+            raise ValidationError("A selected file is unavailable. Review the files again.")
+    # Tool pins bind the receipt. No connector credentials, records or tool
+    # permissions are passed to a personal conversation.
+    return {"notes": notes, "files": files, "sources": sources, "nonce": nonce}
+
+
+def send(*, user, company, installation_id, channel_id, public_key, month, zone, reporting_zone, now, update=None,
+        review=None, app_id=DOT_APP, binding_revision=None):
+    """Send the request to the chosen private DM and issue an owner-bound status ticket."""
     from startup_updates.models import StartupProfile
-    installation, binding = owner_room(user, installation_id, channel_id, public_key)
+    if (review is not None and not binding_revision) or (review is None and (app_id != DOT_APP or binding_revision)):
+        raise PermissionDenied("Review this request before sharing it with your agent.")
+    installation, binding = owner_room(user, installation_id, channel_id, public_key,
+        app_id=app_id, binding_revision=binding_revision)
     profile = StartupProfile.objects.filter(organization=company.organization).first()
     expected = update.current_revision_id if update is not None else None
     request_id = str(uuid4())
+    if review is not None:
+        context = [user.pk, str(company.pk), str(installation.pk), app_id, binding_revision, month,
+                   update.pk if update else None, expected, review]
+        request_id = str(uuid5(NAMESPACE_URL, json.dumps(context, sort_keys=True)))
     task = draft_task.build_chat_task(company=company, profile=profile, month=month, zone=zone, now=now,
-        reporting_zone=reporting_zone, update=update, expected_revision=expected, request_id=request_id)
+        reporting_zone=reporting_zone, update=update, expected_revision=expected, request_id=request_id,
+        review=review)
     transaction_id = hashlib.sha256(("pulse-chat-reply:" + request_id).encode()).hexdigest()[:48]
-    receipt = dot_matrix.send_text(binding, task["prompt"], transaction_id)
+    receipt = _transport(binding).send_text(binding, task["prompt"], transaction_id)
     ticket = {"u": user.pk, "c": str(company.pk), "i": str(installation.pk), "ch": str(channel_id),
         "r": request_id, "e": receipt["event_id"], "m": task["month"], "up": update.pk if update is not None else None,
-        "x": expected, "k": task["code"]}
+        "x": expected, "k": task["code"], "app": app_id, "binding": _recipient_revision(binding), "reviewed": review is not None}
     _audit("pulse_chat_reply_requested", user_id=user.pk, company_id=str(company.pk), installation_id=str(installation.pk),
-        request_id=request_id, event_id=receipt["event_id"], month=task["month"], update_id=ticket["up"])
+        request_id=request_id, event_id=receipt["event_id"], month=task["month"], update_id=ticket["up"], app_id=app_id)
     return {"prompt": task["prompt"], "month": task["month"], "windowStart": task["windowStart"], "windowEnd": task["windowEnd"],
         "requestId": request_id, "serviceName": task["serviceName"], "agentName": installation.name,
         "ticket": signing.dumps(ticket, salt=TICKET_SALT, compress=True)}
@@ -251,8 +338,8 @@ def _state(state, code=None, reason=None):
 
 
 NEEDS_YOU = {
-    "approval": "{name} asked you something in ChatGPT.",
-    "handoff": "{name} wants you to continue in ChatGPT.",
+    "approval": "{name} asked you something in {provider}.",
+    "handoff": "{name} wants you to continue in {provider}.",
 }
 
 
@@ -267,10 +354,21 @@ def status(*, user, company, ticket, public_key):
         via = ((existing.current_revision.structured_memo.get("_agent_provenance") or {}).get("via")
             if existing.current_revision_id else None) or "mcp"
         return _saved(existing, via if via == VIA else "mcp")
-    installation, binding = owner_room(user, ticket["i"], ticket["ch"], public_key)
-    name = installation.name or "Your agent"
+    from agent_runtime import dot_matrix, native_providers
+    app_id = ticket.get("app", DOT_APP)
+    installation, binding = owner_room(user, ticket["i"], ticket["ch"], public_key,
+        app_id=app_id, binding_revision=ticket.get("binding"))
+    provider = "ChatGPT" if app_id == DOT_APP else native_providers.PRIVATE_AGENTS[app_id].name
+    name = installation.name or provider
+    transport = _transport(binding)
     try:
-        reply = dot_reply.read_after(binding, ticket["e"], max_bytes=MAX_REPLY_BYTES)
+        if transport is dot_matrix:
+            reply = dot_reply.read_after(binding, ticket["e"], max_bytes=MAX_REPLY_BYTES)
+        else:
+            text = transport.read_reply(binding, ticket["e"])
+            if text is None:
+                return _state("waiting")
+            reply = dot_reply.Reply(text, None)
     except dot_reply.ReplyTooLong:
         return _unreadable(ticket, "too_long", f"{name}'s reply was too long to be a monthly update.")
     except dot_reply.RequestMissing:
@@ -280,13 +378,19 @@ def status(*, user, company, ticket, public_key):
     except Unreadable as problem:
         return _unreadable(ticket, problem.code, problem.reason)
     if block is None:
+        if transport is not dot_matrix:
+            # These transports accept only one answer. A partial marker cannot arrive later.
+            return _unreadable(ticket, "missing_markers", f"{name} replied without a complete draft. Check your private chat.")
         if reply.blocked:
-            reason = NEEDS_YOU.get(reply.blocked, "{name} stopped and is waiting for you in ChatGPT.").format(name=name)
+            reason = NEEDS_YOU.get(reply.blocked, "{name} stopped and is waiting for you in {provider}.").format(name=name, provider=provider)
             return _state("needs_you", reply.blocked, reason)
         return _state("waiting")
     try:
         arguments = arguments_for(parse(block), company_id=company.pk, month=ticket["m"], request_id=request_id,
             update_id=ticket.get("up"), expected_revision=ticket.get("x"))
+        if ticket.get("reviewed") and any(row["provider"].casefold() not in {"founder", "manual"}
+                                          for row in arguments.get("sources", [])):
+            raise Unreadable("scope", "This agent cited material outside the reviewed brief.")
         month, request_id = validate_save(arguments)
         with transaction.atomic():
             from django.contrib.auth import get_user_model
@@ -294,7 +398,7 @@ def status(*, user, company, ticket, public_key):
             get_user_model().objects.select_for_update().get(pk=user.pk)
             company = company_for(user, company.pk)
             result = save_agent_draft(company, user, arguments, month=month, request_id=request_id,
-                client=installation.name or "ChatGPT Dot", via=VIA, replay_any=True)
+                client=installation.name or provider, via=VIA, replay_any=True)
     except Unreadable as problem:
         return _unreadable(ticket, problem.code, problem.reason)
     except RevisionConflict:

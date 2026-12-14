@@ -7,13 +7,14 @@ on another device. It reads only the small parts of each run's result.
 """
 from datetime import timedelta
 
+from django.db import transaction
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from startup_updates.run_queue import acknowledge
+from startup_updates.run_queue import acknowledge, automatic_retry
 from vibe_raising import views as founder
 from vibe_raising.pulse_run_reads import read_run_statuses
 from workflow_runs.models import ContentFactoryRun, ContentFactoryRunStatus
@@ -29,13 +30,30 @@ ENDED = {ContentFactoryRunStatus.COMPLETED, ContentFactoryRunStatus.FAILED,
 
 def _light_runs(organization, since):
     rows = ContentFactoryRun.objects.filter(
-        workflow=founder.STARTUP_UPDATE_WORKFLOW, domain=organization.domain, created_at__gte=since,
+        workflow=founder.STARTUP_UPDATE_WORKFLOW, organization=organization, domain=organization.domain, created_at__gte=since,
     ).order_by("-created_at", "-id")
-    return read_run_statuses(rows, limit=MAX_RUNS)
+    recent = read_run_statuses(rows, limit=MAX_RUNS)
+    # The archive is capped, but valid work can be older than the cap.
+    from django.db.models import Q
+    from startup_updates.services import OPEN_RUN_STATUSES
+    from startup_updates.ops_recovery import pending_recoveries
+    pending = pending_recoveries(ContentFactoryRun.objects.filter(
+        workflow=founder.STARTUP_UPDATE_WORKFLOW, organization=organization, domain=organization.domain, status="failed", resume_available=True
+    ))
+    older = ContentFactoryRun.objects.filter(
+        workflow=founder.STARTUP_UPDATE_WORKFLOW, organization=organization, domain=organization.domain,
+    ).exclude(pk__in=[row.pk for row in recent]).filter(
+        Q(status__in=OPEN_RUN_STATUSES) |
+        Q(pk__in=pending.values("pk"))
+    ).order_by("-created_at", "-id")
+    return recent + [run for run in read_run_statuses(older, limit=None)
+                     if run.status != "failed" or automatic_retry(run)]
 
 
 def phase(run, progress) -> str:
     """One word the apps switch on: queued, waiting, drafting, ready, needs_attention or cancelled."""
+    if progress.get("superseded"):
+        return "needs_attention"
     if progress["held"]:
         return "queued"
     if run.status == ContentFactoryRunStatus.CANCELLED:
@@ -57,6 +75,7 @@ def run_summary(run, user) -> dict:
         "updateId": (run.run_request or {}).get("update_id"),
         "targetMonth": progress["targetMonth"],
         "phase": phase(run, progress),
+        "superseded": progress.get("superseded", False),
         "status": progress["status"],
         "displayStage": progress["displayStage"],
         "completedSteps": progress["completedSteps"],
@@ -92,19 +111,16 @@ class RunsView(ChatStartupAccess, APIView):
             since = max(parsed, timezone.now() - timedelta(days=366))
         organization = self.company.organization
         runs = _light_runs(organization, since)
-        from startup_updates.run_queue import self_heal
-        # The newest run is the one a founder is waiting on.
-        if runs:
-            newest = runs[0]
-            self_heal(newest, load_run=lambda: ContentFactoryRun.objects.get(pk=newest.pk))
         return Response({"runs": [run_summary(run, request.user) for run in runs]})
 
 
 class AcknowledgeRunView(ChatStartupAccess, APIView):
+    @transaction.atomic
     def post(self, request, run_id):
-        run = get_object_or_404(ContentFactoryRun.objects.only("id", "run_id", "status", "result"), run_id=run_id,
-            workflow=founder.STARTUP_UPDATE_WORKFLOW, domain=self.company.organization.domain)
-        if run.status not in ENDED:
+        run = get_object_or_404(ContentFactoryRun.objects.select_for_update(), run_id=run_id,
+            workflow=founder.STARTUP_UPDATE_WORKFLOW, organization_id=self.company.organization.pk,
+            domain=self.company.organization.domain)
+        if run.status not in ENDED or automatic_retry(run):
             raise ValidationError({"runId": "Only a finished draft can be dismissed."})
         acknowledge(run, request.user)
         return Response({"runId": run.run_id, "acknowledged": True})

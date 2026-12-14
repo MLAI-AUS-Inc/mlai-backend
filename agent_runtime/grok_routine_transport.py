@@ -85,6 +85,7 @@ def reply(scope, request_id, text):
         if event is None or event.payload["state"] == "rejected":
             raise PermissionDenied(unavailable)
         timeline.store_reply(event, text)
+        return binding
 
 
 def recent_messages(binding, before=None, rich=False):
@@ -94,3 +95,10 @@ def recent_messages(binding, before=None, rich=False):
     visible = Q(payload__state__in=["accepted", "replied"]) | Q(event_type="message.reply")
     limit = dot_timeline.PAGE_SIZE if rich else dot_timeline.LEGACY_PAGE_SIZE
     return timeline.history(binding.revision, before, rich, limit, visible=visible)
+
+
+@transaction.atomic
+def read_reply(binding, event_id):
+    """Read the correlated answer only while the owner's private binding is current."""
+    grok_routine_link.require_current(binding)
+    return _timeline(binding).reply_for(event_id)

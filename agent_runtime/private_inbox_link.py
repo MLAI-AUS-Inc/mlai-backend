@@ -96,6 +96,20 @@ def _record(row):
     return (row.native_cursor or {}).get(KEY, {})
 
 
+def draft_revision(row):
+    """Return the current linked DM fingerprint after the caller validated its context."""
+    record = _record(row)
+    if not record.get("channel") or not record.get("nonce") or not record.get("context") or not record.get("digest"):
+        return None
+    return canonical_hash([record["context"], record["channel"], record["nonce"]])
+
+
+def recipient_revision(row):
+    """Pin Pulse delivery to the current paired connector as well as the DM."""
+    revision = draft_revision(row)
+    return canonical_hash([revision, _record(row)["digest"]]) if revision else None
+
+
 def _save(row, record):
     row.native_cursor = {**(row.native_cursor or {}), KEY: record}
     row.save(update_fields=("native_cursor", "updated_at"))
@@ -223,6 +237,8 @@ def binding(row, channel, *, relay=True):
 def require_current(previous):
     current = binding(_lock(previous.installation), previous.channel, relay=False)
     dot_matrix.require_revision(current, previous.revision)
+    if recipient_revision(current.installation) != recipient_revision(previous.installation):
+        raise PermissionDenied(UNAVAILABLE)
     return current
 
 

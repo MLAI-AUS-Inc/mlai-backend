@@ -790,6 +790,22 @@ def _private_dm_payload(installation, *, now):
         elif available and valid_grant and installation.is_active:
             fields.update(link.payload_fields(installation) or {})
             state = fields.get("native_link_state")
+            if state == "connected" and link != bridge_signin and link.draft_revision(installation):
+                fields.update(native_profile_available=True,
+                              native_profile_binding_revision=(link.recipient_revision(installation)
+                                  if link == private_inbox_link else link.draft_revision(installation)))
+            if (state == "connected" and fields.get("native_dm_channel_id")
+                    and native_providers.pulse_available(installation.app_id)):
+                # Only advertise a qualified handoff, tied to the exact connection
+                # the owner sees. A connected inbox still needs a provider key.
+                if link == bridge_signin:
+                    revision = fields.get("native_profile_binding_revision")
+                elif link == private_inbox_link:
+                    revision = link.recipient_revision(installation)
+                else:
+                    revision = link.draft_revision(installation)
+                if revision:
+                    fields["native_pulse_binding_revision"] = revision
             status = ("ready" if state == "connected" and fields.get("native_dm_channel_id") else
                       "reconnect_required" if state == "reconnect_required" else "needs_setup")
         else:
@@ -803,7 +819,8 @@ def _private_dm_payload(installation, *, now):
             "expires_at": grant.expires_at.isoformat() if grant else None,
             "renewable": renewable["renewable"] and available, "renew_by": renewable["renew_by"],
             "subscription_active": False, "test_completed": False, "last_reply_at": None,
-            "setup_url": None, "instructions": "", **fields}
+            "setup_url": None, "instructions": "", **fields,
+            **native_providers.pulse_fields(installation.app_id, fields)}
 
 
 def installation_payload(installation, *, now=None):
@@ -901,6 +918,13 @@ def installation_payload(installation, *, now=None):
               "wake_prompt": WAKE_PROMPT, "schedule_prompt": SCHEDULE_PROMPT})
     if matrix_binding and installation.state == "active":
         status = "ready"
+    if (installation.state == "active" and grant and not renewal["lapsed"]
+            and native_providers.pulse_available(installation.app_id)
+            and native_fields.get("native_dm_channel_id")
+            and native_fields.get("native_link_state", "connected") == "connected"):
+        revision = native_fields.get("native_profile_binding_revision") or (matrix_binding and matrix_binding.fingerprint())
+        if revision:
+            native_fields["native_pulse_binding_revision"] = revision
     if bridge_fields and installation.state == "active" and grant and not renewal["lapsed"]:
         if bridge_fields["native_link_state"] == "reconnect_required":
             status = "reconnect_required"
@@ -920,6 +944,7 @@ def installation_payload(installation, *, now=None):
         **setup,
         "picture": current_picture(installation),
         **native_fields,
+        **native_providers.pulse_fields(installation.app_id, native_fields),
         **diagnostics,
         **personal_capability}
 

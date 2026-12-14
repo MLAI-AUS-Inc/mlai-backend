@@ -35,3 +35,27 @@ def private_dm_available(app_id, owner_id, community_id=None):
             and (private_inbox_link.available(app_id, owner_id, community_id)
                  or (app_id in bridge_signin.PROVIDERS and bridge_signin.enabled_for_owner(app_id, owner_id))
                  or (app_id == "grok-bot" and grok_routine_link.available_for_owner(owner_id, community_id))))
+
+
+def pulse_available(app_id):
+    """A private agent can keep its connected picture when Pulse delivery is paused."""
+    return (app_id in PERSONAL_APP_IDS and getattr(settings, "PULSE_AGENT_CHAT_REPLY_SAVE_ENABLED", False)
+            and app_id not in getattr(settings, "PULSE_AGENT_APPS_DISABLED", ()))
+
+
+def pulse_fields(app_id, fields):
+    """Describe the qualified private route without exposing room or connector secrets."""
+    mode = fields.get("native_link_mode")
+    transport = {"private_inbox": "inbox", "grok_routine": "routine"}.get(mode, "direct")
+    if not pulse_available(app_id):
+        reason = "Drafting is paused for this agent"
+    elif fields.get("native_link_state") == "reconnect_required":
+        reason = "Reconnect in Apps & agents"
+    elif mode == "private_inbox" and not fields.get("native_inbox_paired"):
+        reason = "Finish pairing in Apps & agents"
+    elif not fields.get("native_pulse_binding_revision"):
+        reason = "No connected drafting channel"
+    else:
+        reason = None
+    return {"native_pulse_available": reason is None, "native_pulse_delivery": transport,
+            "native_pulse_unavailable_reason": reason}
