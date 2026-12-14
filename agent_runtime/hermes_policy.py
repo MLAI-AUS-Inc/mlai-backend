@@ -63,6 +63,40 @@ def require_task(task, grant):
     require_review(grant, task.resource, scheduled=task.responsibility_id is not None)
 
 
+def record_answer(task, response):
+    """A provider failure can also end an ACP turn. Record only a real answer."""
+    from .runtime import audit
+    choices = response.get("choices")
+    if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
+        return
+    choice = choices[0]
+    message = choice.get("message")
+    if (choice.get("finish_reason") != "stop" or not isinstance(message, dict)
+            or message.get("role") != "assistant" or message.get("tool_calls")
+            or not isinstance(message.get("content"), str) or not message["content"].strip()):
+        return
+    text = message["content"].strip()
+    audit("hermes.answer", task=task, grant=task.grant, lease_epoch=task.lease_epoch,
+          call=task.model_calls, size=len(text), digest=canonical_hash(text))
+
+
+def verified_answer(task, text):
+    """Only disclose the broker's final answer, excluding any ACP status text."""
+    from .models import AgentAuditEvent
+    if not isinstance(text, str) or not task.model_calls or not task.model_tokens_used:
+        raise AgentPermissionDenied("private_answer_unverified")
+    events = AgentAuditEvent.objects.filter(task=task, grant=task.grant, metadata__lease_epoch=task.lease_epoch)
+    answer = events.filter(event_type="hermes.answer", metadata__call=task.model_calls).order_by("-pk").first()
+    size = answer.metadata.get("size") if answer else None
+    text = text.strip()
+    if (type(size) is not int or not 0 < size <= len(text)
+            or canonical_hash(text[-size:]) != answer.metadata.get("digest")
+            or not events.filter(event_type="tool.called", pk__lt=answer.pk, metadata__resource=task.resource,
+                                 metadata__tool__in=("read_channel", "read_thread", "search_messages")).exists()):
+        raise AgentPermissionDenied("private_answer_unverified")
+    return text[-size:]
+
+
 def partition(queryset, *, hermes_only):
     """Generic workers and periodic schedulers must not pick up private reviews."""
     if hermes_only:

@@ -391,6 +391,41 @@ class PrivateReviews(SimpleTestCase):
             self.assertEqual(upstream.call_count, 3)
             self.assertEqual(reserve.call_count, 3)
 
+    def test_only_receipted_answers_can_complete_after_an_actual_read_on_this_lease(self):
+        self.task.model_calls, self.task.model_tokens_used = 3, 120
+        self.task.save = MagicMock()
+        text = "Friday at 6pm [123.45]"
+        choice = {"message": {"role": "assistant", "content": text}, "finish_reason": "stop"}
+        audit = self.enterContext(patch.object(runtime, "audit"))
+        for item in [[], [dict(choice, finish_reason="length")], [dict(choice, finish_reason="tool_calls")]]:
+            policy.record_answer(self.task, {"choices": item})
+        audit.assert_not_called()
+        policy.record_answer(self.task, {"choices": [choice]})
+        record = audit.call_args.kwargs
+        self.assertNotIn(text, repr(record))
+        self.assertEqual(record["lease_epoch"], self.task.lease_epoch)
+        self.assertEqual(record["call"], self.task.model_calls)
+        manager = self.enterContext(patch.object(AgentAuditEvent, "objects"))
+        events = manager.filter.return_value
+        receipt = events.filter.return_value.order_by.return_value.first
+        receipt.return_value = None
+        with self.assertRaisesRegex(AgentPermissionDenied, "private_answer_unverified"):
+            policy.verified_answer(self.task, "HTTP 400 from provider")
+        manager.filter.assert_called_once_with(task=self.task, grant=self.grant, metadata__lease_epoch=5)
+        receipt.return_value = NS(pk=12, metadata=record)
+        events.filter.return_value.exists.return_value = False
+        with self.assertRaises(AgentPermissionDenied):
+            policy.verified_answer(self.task, text)
+        events.filter.assert_called_with(event_type="tool.called", pk__lt=12, metadata__resource=CHANNEL,
+                                        metadata__tool__in=("read_channel", "read_thread", "search_messages"))
+        events.filter.return_value.exists.return_value = True
+        with self.assertRaises(AgentPermissionDenied):
+            policy.verified_answer(self.task, "fabricated reply of the same length")
+        self.assertEqual(policy.verified_answer(self.task, "progress\n\n" + text + "\n"), text)
+        self.task.model_tokens_used = 0
+        with self.assertRaises(AgentPermissionDenied):
+            policy.verified_answer(self.task, text)
+
     def test_template_does_not_execute_model_text(self):
         html = render_to_string("agent_runtime/hermes.html", {"agents":[self.grant], "schedules":True})
         self.assertNotIn("innerHTML", html)

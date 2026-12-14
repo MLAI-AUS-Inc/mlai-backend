@@ -312,6 +312,8 @@ def model_chat_completions(request, *, hermes_only=False):
         if hermes_only:
             current = require_task_principal(request, audience=MODEL_AUDIENCE)
             require_task(current.task, current.grant)
+            from .hermes_policy import record_answer
+            record_answer(current.task, result)
         else:
             require_task_principal(request, audience="agent-model")
         response = StreamingHttpResponse(sse_completion(result), content_type="text/event-stream") if streaming else JsonResponse(result)

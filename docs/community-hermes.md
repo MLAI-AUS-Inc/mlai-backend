@@ -39,6 +39,9 @@ end-to-end model or source access.
 | `mcp/` | A task-only credential permits channel listing, channel pages, thread pages and page-local search inside one grant. Live OAuth and public membership are checked during reads. |
 | `model/v1/chat/completions` | A separately scoped task credential uses the server-selected model. The broker checks authority before and after upstream inference. It reserves cost and tokens before contacting the provider. |
 
-Each attempt starts with fresh source reads. Previous private results are not fed into later reviews. The default task budget is 300 seconds, 20 calls and 50,000 model tokens, also constrained by daily task and cost caps. The worker cannot post messages. This path is independent of Public Roo's ambient room context.
+Each attempt needs a successful message read on its own lease, recorded model
+usage and a final response matching the model broker's digest. A successful
+ACP exit alone cannot complete a review. The result excludes progress text.
+Previous private results are not fed into later reviews. The default task budget is 300 seconds, 20 calls and 50,000 model tokens, also constrained by daily task and cost caps. The worker cannot post messages. This path is independent of Public Roo's ambient room context.
 
 Before an authorised pilot, exercise task submission, duplicated requests, expiry, owner changes, a disconnected Slack account, stopped schedules and cancellation during inference. Confirm that an unavailable worker leaves work visibly queued. Disable new public submissions first during rollback, revoke outstanding grants, stop the controller, then disable the mount. The offline suite is `agent_runtime.tests.test_hermes` through `scripts/test_without_database.py`.

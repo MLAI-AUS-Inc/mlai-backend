@@ -288,6 +288,8 @@ def complete_task(task_id, *, lease_token, lease_epoch, result,
         return task
     require_lease(task, lease_token, lease_epoch, now=now)
     _authorize_task(task, access_checker=access_checker, now=now)
+    if getattr(task.grant.installation, "app_id", "") == hermes_policy.APP_ID:
+        result["text"] = hermes_policy.verified_answer(task, result.get("text"))
     task.result = {**result, "_completion": completion}
     task.actual_cost_microunits = max(task.actual_cost_microunits, actual_cost_microunits)
     task.status, task.finished_at = AgentTask.Status.COMPLETED, now

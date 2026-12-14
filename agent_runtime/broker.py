@@ -4,7 +4,7 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from .authentication import validate_credential
 from .models import AgentCredential
-from .policy import authorize
+from .policy import HERMES_APP_ID, authorize
 from .runtime import audit
 from . import serializers as schema
 from . import sources
@@ -126,5 +126,7 @@ def execute(principal, tool, arguments):
                   "payload": action.payload, "payload_hash": action.payload_hash}
     else:
         raise ValidationError("Unknown tool.")
-    audit("tool.called", grant=grant, task=principal.task, tool=tool, resource=resource or "")
+    review = (principal.task is not None and getattr(grant.installation, "app_id", "") == HERMES_APP_ID)
+    audit("tool.called", grant=grant, task=principal.task, tool=tool, resource=resource or "",
+          **({"lease_epoch": principal.task.lease_epoch} if review else {}))
     return result
