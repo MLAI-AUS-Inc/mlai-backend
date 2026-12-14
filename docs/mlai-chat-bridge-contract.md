@@ -1422,7 +1422,10 @@ upgrade preserves the active grant and import until OAuth completes.
 For a verified public community room, a non-audio Slack file share with a
 caption can anchor a thread. Only the authored caption is mirrored. File
 metadata, previews and download links stay out of the displayed message.
-Uncaptioned non-audio files stay excluded. Existing audio handling is unchanged.
+Uncaptioned non-audio files stay excluded. If the original author removes an
+already mirrored caption, an explicit empty edit or an authorized history
+observation replaces it with “File caption removed.” and keeps the thread.
+Missing text alone never triggers a removal. Existing audio handling is unchanged.
 An authorized history page uses a separate receipt key for eligible captions
 so an older ignored receipt cannot strand replies. Existing deliveries, links
 and deletion records continue to prevent duplicate or resurrected posts.

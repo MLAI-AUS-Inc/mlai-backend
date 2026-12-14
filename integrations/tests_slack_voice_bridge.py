@@ -185,6 +185,7 @@ class SlackVoiceBridgeTests(SimpleTestCase):
             self.assertEqual(normalized["attachments"], [])
             self.assertNotIn("PRIVATE", repr(normalized))
         self.assertEqual(normalize(event)["metadata"]["slack_file_ids"], ["FIMAGE"])
+        self.assertTrue(normalize(event)["metadata"]["slack_file_caption"])
         for changed in ({"is_private": True}, {"hidden": True}, {"channel_type": "group"},
                         {"channel_type": "mpim"}, {"channel_type": "im"}, {"is_ext_shared": True},
                         {"user": "UECHO"}, {"user": ""}, {"files": [{"id": "invalid"}]},
@@ -192,6 +193,30 @@ class SlackVoiceBridgeTests(SimpleTestCase):
             with self.subTest(changed=changed):
                 self.assertIsNone(normalize({**event, **changed}))
                 self.assertIsNone(normalize({**update, "message": {**event, **changed}}))
+
+    def test_explicit_empty_caption_edit_is_neutral_without_copying_the_old_text(self):
+        message = {
+            "subtype": "file_share", "ts": "1700000000.000001", "user": "UFILE", "text": "  ",
+            "files": [{"id": "FIMAGE", "title": "PRIVATE"}],
+            "attachments": [{"text": "PRIVATE"}], "blocks": [{"text": "PRIVATE"}],
+        }
+        edit = {
+            "type": "message", "subtype": "message_changed", "channel": "CFILE",
+            "channel_type": "channel", "event_ts": "1700000002.000001",
+            "previous_message": {**message, "text": "PRIVATE"},
+        }
+        def normalize(value):
+            return _normalize_slack_event({"team_id": "TWORK", "event": {**edit, "message": value}})
+
+        cleared = normalize(message)
+        self.assertEqual(cleared["delivery_type"], "edit")
+        self.assertEqual(cleared["text"], "File caption removed.")
+        self.assertEqual(cleared["metadata"]["slack_display_markdown"], cleared["text"])
+        self.assertEqual(cleared["attachments"], [])
+        self.assertNotIn("PRIVATE", repr(cleared))
+        self.assertIsNone(normalize({k: v for k, v in message.items() if k != "text"}))
+        for changes in ({"text": None}, {"is_private": True}, {"is_shared": True}, {"files": []}):
+            self.assertIsNone(normalize({**message, **changes}))
 
 
 @override_settings(DEFAULT_BACKEND_URL="https://api.example", SECRET_KEY="image-link-test")

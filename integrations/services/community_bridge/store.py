@@ -297,6 +297,8 @@ def ingest_inbound_event(
             community_source.public_room(channel)
             and channel.slack_workspace_id == raw_payload.get("team_id")
             and channel.slack_channel_id == event.get("channel")
+            and (event.get("subtype") != "message_changed"
+                 or _file_caption_target(channel, normalized_event))
         ):
             normalized_event = None
             ignore_detail = "unverified_file_caption"
@@ -1026,6 +1028,33 @@ def has_file_caption(event):
             and _file_caption({}, event) is not None)
 
 
+def blank_file_caption(message):
+    """An explicit removal is distinct from an incomplete file observation."""
+    return (message.get("subtype") == "file_share" and _text_file_share(message)
+            and isinstance(message.get("text"), str) and not message["text"].strip())
+
+
+def _file_caption_target(channel, event):
+    """Only edit an existing caption by this author under the mapping lock."""
+    source = dict(channel=channel, source_platform="slack", source_channel_id=channel.slack_channel_id,
+                  source_message_id=event["source_message_id"])
+    deliveries = CommunityBridgeDelivery.objects.filter(
+        **source, target_platform="buzz", target_channel_id=channel.destination_channel_id)
+    if deliveries.filter(delivery_type="delete").exists():
+        return False
+    link = CommunityBridgeMessageLink.objects.filter(
+        **source, destination_platform="buzz", destination_channel_id=channel.destination_channel_id).first()
+    if link is not None:
+        if link.source_deleted_at or link.destination_deleted_at:
+            return False
+        original = link.source_payload
+    else:
+        original = deliveries.filter(delivery_type="create").exclude(
+            status=CommunityBridgeDeliveryStatus.DEAD).values_list("payload", flat=True).first()
+    return bool(original and original.get("source_author_id") == event["source_author_id"]
+                and (original.get("metadata") or {}).get("slack_file_caption") is True)
+
+
 def _file_caption(payload, event):
     """Admit only the author's caption. Never forward file links, blocks or previews."""
     from .voice import file_ids
@@ -1039,13 +1068,19 @@ def _file_caption(payload, event):
             or message.get("channel_type", "channel") != "channel"
             or message.get("channel", event.get("channel")) != event.get("channel")
             or not _SLACK_RECEIPT_TS.fullmatch(str(message.get("ts") or ""))
-            or not isinstance(message.get("text"), str) or not message["text"].strip()
+            or not isinstance(message.get("text"), str)
             or not ids):
         return None
     # File IDs stay internal for echo suppression. A file object, title, private
     # media URL or attachment is never needed to render or open a thread.
     fields = ("user", "ts", "text", "channel", "thread_ts", "reply_broadcast", "client_msg_id")
     caption = {key: message[key] for key in fields if key in message}
+    if not caption["text"].strip():
+        # A removal may replace a mirrored caption without deleting the
+        # thread. Never create a placeholder for an uncaptioned file.
+        if event.get("subtype") != "message_changed" or not _source_revision(payload):
+            return None
+        caption["text"] = "File caption removed."
     caption["files"] = [{"id": value} for value in ids]
     return caption
 
@@ -1074,7 +1109,8 @@ def _normalize_slack_event(payload: dict) -> Optional[dict]:
 
     from .voice import file_ids, is_audio_share
 
-    if _text_file_share(event):
+    file_caption = _text_file_share(event)
+    if file_caption:
         caption = _file_caption(payload, event)
         if caption is None:
             return None
@@ -1112,6 +1148,7 @@ def _normalize_slack_event(payload: dict) -> Optional[dict]:
                 "slack_created_at": _slack_timestamp_seconds(source_message_id),
                 "slack_client_msg_id": str(event.get("client_msg_id") or ""),
                 "slack_file_ids": file_ids(event),
+                **({"slack_file_caption": True} if file_caption else {}),
                 "slack_raw_text": raw_text,
                 "slack_display_markdown": sanitize_slack_message(
                     event,

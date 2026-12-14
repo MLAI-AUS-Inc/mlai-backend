@@ -8,7 +8,7 @@ from django.db.models import Q
 from django.utils import timezone
 
 from integrations.models import BridgeSyncJob, BridgeSyncState, CommunityBridgeChannel, SlackDmMirrorConversation
-from integrations.services.community_bridge.store import has_file_caption, ingest_slack_event
+from integrations.services.community_bridge.store import blank_file_caption, has_file_caption, ingest_slack_event
 from .coverage import record_page
 from .history_policy import history_page_limit
 from . import recent_history
@@ -225,7 +225,8 @@ def _public_page(lease, state, *, client=None, member_authority=None):
             base = {"team_id": channel.slack_workspace_id, "event_id": key, "event": event}
             ingest_slack_event(base)
             edited = message.get("edited") or {}
-            if edited.get("ts"):
+            # Caption removals only run through the guarded correction above.
+            if edited.get("ts") and not blank_file_caption(event):
                 revision = str(edited["ts"])
                 revision_key = hashlib.sha256(f"{digest}:{revision}".encode()).hexdigest()
                 ingest_slack_event({**base, "event_id": f"sync:edit:{revision_key}", "event": {
