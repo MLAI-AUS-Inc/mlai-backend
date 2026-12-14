@@ -428,6 +428,26 @@ class PrivateReviews(SimpleTestCase):
             self.assertEqual(upstream.call_count, 2)
 
     @override_settings(AGENT_RUNTIME_MODEL_NAME="gpt-5.4-mini")
+    def test_gpt5_review_tools_use_provider_default_reasoning(self):
+        principal = authentication.AgentPrincipal(self.grant, NS(), self.task)
+        tool = {"type": "function", "function": {"name": "mcp__mlai_task__read_thread"}}
+        data = {"model": "gpt-5.4-mini", "messages": [{"role": "user", "content": "Review"}],
+                "reasoning_effort": "medium", "max_completion_tokens": 512}
+        with patch.object(authentication, "require_task_principal", return_value=principal), \
+                patch.object(model_proxy, "reserve_budget") as reserve, patch.object(model_proxy, "settle_budget"), \
+                patch.object(model_proxy, "upstream_completion", return_value={"choices": []}) as upstream:
+            for tools in ([tool], []):
+                request = {**data, "tools": tools}
+                response = self.post("model/v1/chat/completions", request)
+                self.assertEqual(response.status_code, 200)
+                sent = upstream.call_args.args[0]
+                self.assertEqual(sent["tools"], tools)
+                self.assertEqual(sent.get("reasoning_effort"), None if tools else "medium")
+                self.assertEqual(sent["max_completion_tokens"], 512)
+                self.assertEqual(reserve.call_args.args[1:], (
+                    model_proxy.prepare_request(request, data["model"])[2], 512))
+
+    @override_settings(AGENT_RUNTIME_MODEL_NAME="gpt-5.4-mini")
     def test_gpt5_budget_matches_exact_completion_cap(self):
         principal = authentication.AgentPrincipal(self.grant, NS(), self.task)
         with patch.object(authentication, "require_task_principal", return_value=principal), \
