@@ -10,3 +10,6 @@ class CoreConfig(AppConfig):
         from . import admin_hygiene
 
         admin_hygiene.apply()
+        from django.conf import settings
+        if getattr(settings, 'MLAI_SHARED_AUTH_ENABLED', False):
+            from . import shared_auth_signals  # noqa: F401

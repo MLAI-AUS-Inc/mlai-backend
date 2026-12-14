@@ -1,0 +1,92 @@
+# Shared MLAI login and OAuth authorization server
+
+The shared provider uses [Django OAuth Toolkit 3.4.1](https://django-oauth-toolkit.readthedocs.io/en/3.4.1/)
+for client registrations, authorization codes, PKCE, access/refresh tokens and
+revocation. Django supplies the login form and browser session. Company Context
+is a registered client; its API separately checks superuser authority. Other
+registered clients can authenticate active non-staff users without granting them
+Company Context administration.
+
+Chat is not migrated. See the [Chat authentication investigation](chat-authentication-investigation.md).
+
+## Endpoints
+
+All endpoints are under `/api/v1/auth/` and enabled by
+`MLAI_SHARED_AUTH_ENABLED=true`:
+
+| Endpoint | Owner / behavior |
+| --- | --- |
+| `login/`, `logout/` | Django login/session; shared login supports ordinary active users |
+| `authorize/` | Toolkit authorization-code flow and explicit application consent |
+| `token/` | Toolkit code exchange and refresh rotation |
+| `revoke_token/` | Toolkit token revocation |
+| `userinfo/` | Toolkit bearer validation, then live MLAI identity claims |
+
+The only initial scope is `profile`. Userinfo returns `id`, `name`,
+`is_superuser`, `client_id`, `audience` (the registered client ID), and `scope`.
+Consumers must verify their expected client/audience and enforce their own
+permissions. Signing in does not imply admin status. Chat access, membership,
+relay identity and existing JWT APIs are not granted by these tokens.
+
+PKCE is required and only S256 may issue a code. Codes live for 60 seconds,
+access tokens for 15 minutes, refresh tokens for at most one day with rotation
+and reuse protection. Wildcard callbacks, public HTTP callbacks, password grants,
+client-credentials grants, implicit grants and dynamic client registration are
+not exposed. HTTPS callbacks and exact HTTP loopback callbacks are supported.
+The toolkit's client-management UI is not mounted publicly; operators register
+clients using the command below or Django admin.
+
+This release uses OAuth 2.0 plus a protected profile endpoint. It does not enable
+OpenID Connect, ID tokens or discovery: the toolkit supports OIDC, but it needs
+separate issuer/key configuration. This must not be advertised as an OIDC provider.
+Existing MCP authorization discovery routes are untouched.
+
+Account deactivation and current privileges are checked for every profile request.
+Password or session-version changes revoke this provider's grants and tokens;
+issuance uses the same user-first locking fence as account changes. Those hooks
+change no Chat token/session models. Shared Django logout ends the shared browser
+session; individual applications also own their local sessions and token logout.
+Company Context currently discards refresh credentials and asks users to sign in
+again after its 15-minute session expires.
+
+## Setup and rollout
+
+1. Install the pinned requirements lock. Inspect the toolkit migration plan with
+   `MLAI_SHARED_AUTH_ENABLED=true python manage.py migrate oauth2_provider --plan`.
+   Apply only the specifically approved plan. The schema inventory is
+   [shared-auth-schema.json](shared-auth-schema.json).
+2. Enable `MLAI_SHARED_AUTH_ENABLED=true` after the schema is present. The default
+   is false, leaving existing login clients and backend behavior unchanged.
+3. Explicitly register the first client:
+
+   ```bash
+   python manage.py register_shared_auth_client \
+     --client-id company-context --name "Company Context" \
+     --redirect-uri http://127.0.0.1:8090/auth/callback
+   ```
+
+   Use the provisioned HTTPS callback in production. Multiple exact callbacks can
+   be supplied with repeated `--redirect-uri`. This command writes registration
+   records only; it applies no migrations and prints no credentials. Public
+   clients use PKCE rather than a shared client secret. Consent remains required.
+4. Configure the Company Context service with the backend URL, its browser URL
+   when different, portal URL, `CONTEXT_AUTH_CLIENT_ID=company-context` and
+   `CONTEXT_AUTH_AUDIENCE=company-context`. Deploy backend support first.
+
+Keep tokens, passwords and authorization callback query strings out of logs.
+The shared login form uses the existing auth-endpoint rate throttle; ingress
+should bound authorization/token traffic. Use HTTPS for all non-loopback traffic.
+Do not register untrusted third-party clients as part of this first-party rollout.
+
+## Tests
+
+`python scripts/test_shared_auth.py` runs the real toolkit models and flow in a
+disposable SQLite database. It applies only that test project's Django/provider
+migration dependencies, then deletes the test database. It does not contact
+external services or use production credentials. Tests cover a real non-staff
+Django login, multi-client session reuse, consent, PKCE, replay, expiry,
+wrong-client exchanges, privilege changes, password revocation, refresh and logout.
+
+No migrations are generated by this integration; the provider's bundled schema
+is supplied by the pinned toolkit package. A new provider version requires a
+separately inspected and approved schema plan.

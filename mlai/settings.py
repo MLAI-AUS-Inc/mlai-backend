@@ -3253,7 +3253,29 @@ KINDNESS_CREDITS_JSON = os.environ.get("KINDNESS_CREDITS_JSON", "")
 # in a Docker Compose .env file ($ and " #" are interpreted). Used when the raw value is empty.
 KINDNESS_CREDITS_ENCODED = os.environ.get("KINDNESS_CREDITS_ENCODED", "")
 
-# Dedicated Company Context portal login; no Chat/general JWT token passthrough.
-# Empty values disable authorization until the exact callback is registered.
-COMPANY_CONTEXT_CLIENT_ID = os.getenv("COMPANY_CONTEXT_CLIENT_ID", "company-context")
-COMPANY_CONTEXT_REDIRECT_URI = os.getenv("COMPANY_CONTEXT_REDIRECT_URI", "")
+# Shared OAuth provider for registered first-party applications. Chat remains
+# on its existing account/device flow. Enable only after provider migrations.
+MLAI_SHARED_AUTH_ENABLED = _env_is_true("MLAI_SHARED_AUTH_ENABLED", False)
+if MLAI_SHARED_AUTH_ENABLED:
+    INSTALLED_APPS += ["oauth2_provider"]
+OAUTH2_PROVIDER = {
+    "OAUTH2_VALIDATOR_CLASS": "core.shared_auth.SharedOAuthValidator",
+    "SCOPES": {"profile": "Read your MLAI identity"},
+    "DEFAULT_SCOPES": ["profile"],
+    "ACCESS_TOKEN_EXPIRE_SECONDS": 900,
+    "AUTHORIZATION_CODE_EXPIRE_SECONDS": 60,
+    "REFRESH_TOKEN_EXPIRE_SECONDS": 86400,
+    "ROTATE_REFRESH_TOKEN": True,
+    "REFRESH_TOKEN_REUSE_PROTECTION": True,
+    "PKCE_REQUIRED": True,
+    "COMPLIANT_BCP_RFC9700_PKCE_METHOD": True,
+    "ALLOW_URI_WILDCARDS": False,
+    "ALLOW_LOCALHOST_LOOPBACK": False,
+    "DCR_ENABLED": False,
+    "CIMD_ENABLED": False,
+    "OIDC_ENABLED": False,
+}
+
+# OAuth protocol debug output can contain credentials. Keep it out of application logs.
+LOGGING['loggers']['oauthlib'] = {'handlers': ['console'], 'level': 'WARNING', 'propagate': False}
+LOGGING['loggers']['oauth2_provider'] = {'handlers': ['console'], 'level': 'WARNING', 'propagate': False}
