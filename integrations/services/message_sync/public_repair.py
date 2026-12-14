@@ -7,9 +7,9 @@ delete path. Partial reaction user lists permit additions, never inferred remova
 import hashlib
 import json
 
-from integrations.models import CommunityBridgeDelivery
+from integrations.models import CommunityBridgeDelivery, CommunityBridgeMessageLink
 from integrations.services.community_bridge.store import (
-    _canonicalize_event, _normalize_slack_event, ingest_slack_event,
+    _canonicalize_event, _normalize_slack_event, blank_file_caption, ingest_slack_event,
 )
 from integrations.services.community_bridge.formatting import reaction_object_id
 
@@ -32,21 +32,41 @@ def repair_observed_message(channel, message, *, read_started_at):
     base = {"team_id": channel.slack_workspace_id, "event": {
         **message, "type": "message", "channel": channel.slack_channel_id, "channel_type": "channel",
     }}
-    normalized = _normalize_slack_event(base)
+    clearing = blank_file_caption(message)
+    # An explicit empty source caption can repair a missed edit, never a
+    # missing message or an omitted text field. Preserve the snapshot fence.
+    edited = message.get("edited")
+    revision = edited.get("ts") if isinstance(edited, dict) else None
+    if clearing and not revision:
+        revision = f"{int(read_started_at.timestamp())}.{read_started_at.microsecond:06d}"
+    change = {
+        "type": "message", "subtype": "message_changed", "channel": channel.slack_channel_id,
+        "channel_type": "channel", "event_ts": str(revision or ts), "message": message,
+    }
+    normalized = _normalize_slack_event({**base, "event": change} if clearing else base)
     if normalized is None:
         return
     canonical = _canonicalize_event(receipt_key="sync-observation", source_platform="slack",
         source_channel_id=channel.slack_channel_id, normalized_event=normalized)
     latest = CommunityBridgeDelivery.objects.filter(channel=channel, source_platform="slack", target_platform="buzz",
         source_message_id=ts, delivery_type__in=["create", "edit", "delete"]).order_by("-id").first()
+    if clearing and latest is None:
+        # Older deliveries may have aged out while their links remain.
+        link = CommunityBridgeMessageLink.objects.filter(channel=channel, source_platform="slack",
+            source_channel_id=channel.slack_channel_id, destination_platform="buzz",
+            destination_channel_id=channel.destination_channel_id, source_message_id=ts,
+            source_deleted_at__isnull=True, destination_deleted_at__isnull=True,
+            created_at__lte=read_started_at).first()
+        if link:
+            receipt = _digest([channel.pk, ts, "link", link.pk, _content(canonical)])
+            ingest_slack_event({**base, "event_id": f"sync:content:{receipt}", "event": change})
+        return
     if latest is not None and latest.created_at <= read_started_at and latest.delivery_type != "delete":
         if _content(latest.payload or {}) != _content(canonical):
             receipt = _digest([channel.pk, ts, latest.pk, _content(canonical)])
-            revision = str((message.get("edited") or {}).get("ts") or ts)
-            ingest_slack_event({**base, "event_id": f"sync:content:{receipt}", "event": {
-                "type": "message", "subtype": "message_changed", "channel": channel.slack_channel_id,
-                "channel_type": "channel", "event_ts": revision, "message": message,
-            }})
+            ingest_slack_event({**base, "event_id": f"sync:content:{receipt}", "event": change})
+    if clearing:
+        return
     _repair_reactions(channel, message, read_started_at)
 
 
