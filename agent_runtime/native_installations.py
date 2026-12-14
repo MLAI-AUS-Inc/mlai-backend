@@ -643,17 +643,18 @@ def profile_events(installation, grant, *, now):
 
 @transaction.atomic
 def set_picture(owner, installation_id, picture, *, now=None, expected_profile=None):
-    """Publish an owner-uploaded avatar (or none) as the personal Dot's signed profile."""
+    """Publish an owner-uploaded avatar (or none) on a personal agent's signed profile."""
     now = now or timezone.now()
     native_sources.require_native()
     if picture is not None and not valid_picture(picture):
         raise ValidationError({"picture": "Upload the picture to MLAI Chat first, then use its media link."})
     current = runtime.locked(get_user_model().objects.all()).get(pk=owner.pk)
     installation = runtime.locked(AgentInstallation.objects.all()).get(pk=installation_id, owner=current)
-    if (installation.app_id != "openai-dot" or installation.community_id is None or not installation.is_active
+    if (installation.app_id not in native_providers.PERSONAL_APP_IDS
+            or installation.community_id is None or not installation.is_active
             or installation.state not in {"active", "paused"} or not installation.public_key
             or installation.owner_device_id is None):
-        raise PermissionDenied("Connect this Dot before choosing its picture.")
+        raise PermissionDenied("Connect this personal agent before choosing its picture.")
     from .connected_profile import guard_public_picture
     guard_public_picture(installation, expected_profile)
     grant = installation.grants.filter(revoked_at__isnull=True).order_by("-created_at").first()

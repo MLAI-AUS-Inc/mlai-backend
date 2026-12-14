@@ -230,6 +230,25 @@ class DotPictureTests(SimpleTestCase):
         self.assertEqual(json.loads(renewed[0]["content"])["picture"], self.picture)
         self.assertNotIn("picture", json.loads(renewed[1]["content"]))
 
+    def test_personal_inboxes_preserve_custom_name_and_explicit_picture_on_reconnect(self):
+        for app, name in (("grok-bot", "My Grok"), ("meta-muse", "Studio"), ("claude-duet", "Duet")):
+            with self.subTest(app=app):
+                self.installation.app_id = app
+                self.installation.name = name
+                rows = iter([self.installation.owner, self.installation] * 2)
+                with patch.object(native_installations.runtime, "locked",
+                                  side_effect=lambda queryset: SimpleNamespace(get=lambda **kw: next(rows))):
+                    self.set_picture(self.picture)
+                    uploaded = self.sent[-1][1]
+                    self.assertEqual(uploaded["pubkey"], self.installation.public_key)
+                    self.assertEqual(json.loads(uploaded["content"])["display_name"], name)
+                    renewed = native_installations.profile_events(self.installation, self.grant, now=NOW)
+                    self.assertEqual(json.loads(renewed[0]["content"])["picture"], self.picture)
+                    self.assertNotIn("picture", json.loads(renewed[1]["content"]))
+                    self.set_picture(None)
+                    self.assertIsNone(native_installations.current_picture(self.installation))
+                    self.assertNotIn("picture", json.loads(self.sent[-1][1]["content"]))
+
     def test_picture_can_be_cleared(self):
         self.installation.profile_events = [{**self.installation.profile_events[0], "content": json.dumps(
             {"name": "My Dot", "picture": self.picture})}, self.installation.profile_events[1]]
@@ -246,7 +265,8 @@ class DotPictureTests(SimpleTestCase):
         self.installation.save.assert_not_called()
 
     def test_unconnected_or_community_agents_cannot_set_a_picture(self):
-        for field, value in (("app_id", "mlai-community"), ("state", "provisioning"), ("public_key", None)):
+        for field, value in (("app_id", "mlai-community"), ("app_id", "unregistered"),
+                             ("state", "provisioning"), ("public_key", None)):
             with self.subTest(field=field):
                 installation, _, _ = fixture()
                 setattr(installation, field, value)
