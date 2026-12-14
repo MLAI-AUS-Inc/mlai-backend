@@ -667,6 +667,16 @@ def set_picture(owner, installation_id, picture, *, now=None, expected_profile=N
                     if isinstance(event, dict) and event.get("kind") == 0), default=0)
     # Replaceable profiles must move forward even within one second.
     created_at = max(int(now.timestamp()), int(previous) + 1)
+    if installation.app_id in native_providers.PRIVATE_AGENTS:
+        proof = installation.owner_attestation
+        condition = proof[2] if isinstance(proof, list) and len(proof) == 4 else None
+        bound = re.fullmatch(r"created_at<([0-9]{1,19})", condition) if isinstance(condition, str) else None
+        if (set(grant.scopes or []) != {native_providers.PRIVATE_DM_SCOPE}
+                or not bound or created_at >= int(bound[1])
+                or not grant.expires_at or created_at >= grant.expires_at.timestamp()
+                or not native_providers.private_dm_available(installation.app_id, current.pk, installation.community_id)):
+            raise PermissionDenied("Reconnect this personal agent before choosing its picture.")
+        native_crypto.verify_owner_attestation(proof, installation, condition)
     _, tags = _enrollment_tags(installation, grant)
     event = native_crypto.sign_event(native_crypto.unseal_key(installation.sealed_signing_key), kind=0,
         created_at=created_at, tags=tags, content=native_crypto.canonical_json(
