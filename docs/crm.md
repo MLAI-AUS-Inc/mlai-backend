@@ -1053,14 +1053,14 @@ next action dated today or earlier.
 
 ### Studio lead assignment and rollout
 
-With `STUDIO_SALES_ASSIGNED_ONLY=false` (default), active MLAI admins can
+With `STUDIO_SALES_ASSIGNED_ONLY_ENABLED=false` (default), active MLAI admins can
 view the shared Studio queue. Only the configured
 `STUDIO_SALES_LEAD_MANAGER_IDS` (comma-separated, already-active MLAI admin
 user IDs) and active superusers can assign or reassign owners. This does
 not grant any other MLAI permissions. `GET capabilities/` reports the two
 capabilities so Chat can hide unavailable controls.
 
-Set `STUDIO_SALES_ASSIGNED_ONLY=true` only after all required lead managers
+Set `STUDIO_SALES_ASSIGNED_ONLY_ENABLED=true` only after all required lead managers
 and access have been verified. Managers keep the full queue. Other admins
 can view and work only on their assigned deals; unassigned leads stay
 with managers. Account browsing, contact search, lead creation, and company

@@ -31,4 +31,4 @@ def can_assign(user):
 
 
 def assigned_only(user):
-    return bool(getattr(settings, "STUDIO_SALES_ASSIGNED_ONLY", False)) and not can_assign(user)
+    return bool(getattr(settings, "STUDIO_SALES_ASSIGNED_ONLY_ENABLED", False)) and not can_assign(user)

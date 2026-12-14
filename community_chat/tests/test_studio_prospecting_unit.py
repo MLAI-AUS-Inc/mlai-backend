@@ -22,7 +22,7 @@ ALLOW = "community_chat.crm.studio_views.actor_allowed"
     COMMUNITY_CHAT_CRM_ENABLED=True,
     STUDIO_SALES_ENABLED=True,
     STUDIO_SALES_LEAD_MANAGER_IDS=(8,),
-    STUDIO_SALES_ASSIGNED_ONLY=False,
+    STUDIO_SALES_ASSIGNED_ONLY_ENABLED=False,
     STUDIO_SALES_CRUSTDATA_ENABLED=True,
     STUDIO_SALES_CRUSTDATA_API_KEY="dummy-key",
 )
@@ -71,7 +71,7 @@ class StudioProspectingTests(SimpleTestCase):
         query.exclude.assert_called_once_with(stage__in=services.CLOSED)
         query.exclude.return_value.filter.assert_called_once_with(owner_id=7, next_action_on__lte=today)
 
-    @override_settings(STUDIO_SALES_ASSIGNED_ONLY=True)
+    @override_settings(STUDIO_SALES_ASSIGNED_ONLY_ENABLED=True)
     def test_deals_scoped_to_owner_but_studio_manager_can_see_queue(self):
         with patch.object(services, "require_staff"), patch.object(services.StudioDeal.objects, "all") as base:
             self.assertIs(services.visible_deals(self.actor), base.return_value.filter.return_value)
@@ -79,7 +79,7 @@ class StudioProspectingTests(SimpleTestCase):
             manager = SimpleNamespace(pk=8, is_authenticated=True)
             self.assertIs(services.visible_deals(manager), base.return_value)
 
-    @override_settings(STUDIO_SALES_ASSIGNED_ONLY=True)
+    @override_settings(STUDIO_SALES_ASSIGNED_ONLY_ENABLED=True)
     def test_assignee_cannot_open_shared_accounts_contacts_or_company_search(self):
         with patch(AUTH, return_value=True), patch(ALLOW, return_value=True):
             for path in (ROOT + "/accounts/", ROOT + "/contacts/", ROOT + "/owners/", SEARCH):
@@ -88,7 +88,7 @@ class StudioProspectingTests(SimpleTestCase):
             status = self.request("get", ROOT + "/capabilities/")
         self.assertEqual(status.data, {"shared_workspace": False, "can_assign": False})
 
-    @override_settings(STUDIO_SALES_ASSIGNED_ONLY=True)
+    @override_settings(STUDIO_SALES_ASSIGNED_ONLY_ENABLED=True)
     def test_other_owner_deal_direct_read_note_and_email_are_not_found(self):
         from crm.studio.models import StudioDeal
 

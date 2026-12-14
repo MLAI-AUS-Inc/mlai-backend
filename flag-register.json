@@ -2018,7 +2018,7 @@
       "expiry": "2027-02-28"
     },
     {
-      "name": "STUDIO_SALES_ASSIGNED_ONLY",
+      "name": "STUDIO_SALES_ASSIGNED_ONLY_ENABLED",
       "default": "false",
       "owner": "platform",
       "expiry": "permanent",
