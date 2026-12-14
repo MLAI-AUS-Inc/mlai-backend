@@ -79,6 +79,7 @@ from .nostr import (
     verify_device_proof,
 )
 from .throttles import CommunityChatScopedThrottle, enforce_bootstrap_limits
+from .turnstile import require_email_code_token
 from core.auth_throttles import (
     client_ip,
     enforce_chat_email_code_request_limits,
@@ -763,6 +764,10 @@ class EmailCodeRequestView(APIView):
         device = data["device"]
         email = normalize_account_email(data["email"])
         origin = _password_auth_origin(request, data["client_id"])
+        # A missing or rejected proof must not use the recipient's send quota
+        # or invalidate a previous code, including on a resend.
+        if settings.COMMUNITY_CHAT_TURNSTILE_ENABLED:
+            require_email_code_token(request.data.get("turnstile_token"), client_ip(request))
         enforce_chat_email_code_request_limits(
             request,
             email,

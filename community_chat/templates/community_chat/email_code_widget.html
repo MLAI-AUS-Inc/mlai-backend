@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MLAI Chat verification</title>
+  <style>
+    body { margin: 0; display: grid; min-height: 100vh; place-items: center; }
+    #check { width: min(100%, 300px); }
+  </style>
+</head>
+<body>
+  <div id="check" data-key="{{ site_key }}" data-action="{{ action }}"></div>
+  {{ parents|json_script:"parents" }}
+  <script nonce="{{ nonce }}">
+    (() => {
+      const target = decodeURIComponent(location.hash.slice(1));
+      const mobile = window.top === window && /^mobile:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(target);
+      const allowed = JSON.parse(document.getElementById('parents').textContent);
+      if (!mobile && (window.top === window || !allowed.includes(target))) return;
+
+      let replyPort;
+      let done = false;
+      function finish(result) {
+        if (done) return;
+        done = true;
+        const message = { type: 'mlai:turnstile', ...result };
+        if (mobile) {
+          message.nonce = target.slice('mobile:'.length);
+          const send = () => window.flutter_inappwebview.callHandler('mlaiTurnstile', message);
+          if (window.flutter_inappwebview?.callHandler) send();
+          else window.addEventListener('flutterInAppWebViewPlatformReady', send, { once: true });
+        } else if (replyPort) {
+          replyPort.postMessage(message);
+          replyPort.close();
+        } else {
+          window.parent.postMessage(message, target);
+        }
+      }
+
+      const fail = () => finish({error: 'failed'});
+      const root = document.getElementById('check');
+      const script = document.createElement('script');
+      script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+      script.nonce = document.currentScript.nonce;
+      script.onerror = fail;
+      script.onload = () => {
+        try {
+          window.turnstile.render(root, {
+            sitekey: root.dataset.key, action: root.dataset.action,
+            size: 'flexible', retry: 'never', 'response-field': false,
+            callback: token => finish({token}),
+            'error-callback': fail, 'expired-callback': fail, 'timeout-callback': fail,
+            'unsupported-callback': fail
+          });
+        } catch { fail(); }
+      };
+      if (target === 'tauri://localhost') {
+        // An opaque parent cannot be addressed by targetOrigin. Let the app
+        // initiate an origin-bound channel before we request a token.
+        window.addEventListener('message', function accept(event) {
+          if (event.source !== window.parent || ![target, 'null'].includes(event.origin) ||
+              event.data?.type !== 'mlai:turnstile-port' || !event.ports[0]) return;
+          window.removeEventListener('message', accept);
+          replyPort = event.ports[0];
+          document.head.appendChild(script);
+        });
+      } else {
+        document.head.appendChild(script);
+      }
+    })();
+  </script>
+</body>
+</html>
