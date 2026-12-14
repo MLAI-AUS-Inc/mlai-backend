@@ -134,6 +134,18 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "AGENT_RUNTIME_HERMES_SCHEDULES_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
+      "name": "AGENT_RUNTIME_HERMES_TASKS_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
       "name": "AGENT_RUNTIME_MCP_EVENTS_ENABLED",
       "default": "false",
       "owner": "platform",

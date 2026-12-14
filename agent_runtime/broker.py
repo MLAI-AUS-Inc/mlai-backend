@@ -4,7 +4,7 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from .authentication import validate_credential
 from .models import AgentCredential
-from .policy import authorize
+from .policy import HERMES_APP_ID, authorize
 from .runtime import audit
 from . import serializers as schema
 from . import sources
@@ -92,6 +92,7 @@ def execute(principal, tool, arguments):
         device = current_device(principal.owner, public_key=grant.installation.owner_device.public_key)
         if device.pk != grant.installation.owner_device_id:
             raise PermissionDenied("The installation's owner device has changed.")
+    review = (principal.task is not None and getattr(grant.installation, "app_id", "") == HERMES_APP_ID)
     resource = args.get("resource")
     if tool == "get_profile":
         result = {"owner_id": str(principal.owner.pk), "agent_id": str(grant.installation_id),
@@ -105,11 +106,11 @@ def execute(principal, tool, arguments):
         for selected in selected_resources:
             require_scope(principal, "messages:read", selected)
             key = grant.installation.owner_device.public_key if getattr(grant.installation, "community_id", None) else None
-            channels.append(sources.channel_summary(principal.owner, selected, owner_public_key=key))
+            channels.append(sources.channel_summary(principal.owner, selected, owner_public_key=key, hermes=review))
         result = {"channels": channels}
     elif tool in {"read_channel", "read_thread", "search_messages"}:
         require_scope(principal, "messages:read", resource)
-        result = sources.read_messages(principal.owner, **args)
+        result = sources.read_messages(principal.owner, hermes=review, **args)
     elif tool == "get_events_since":
         from .events import read_events
         require_scope(principal, "events:read", resource)
@@ -126,5 +127,6 @@ def execute(principal, tool, arguments):
                   "payload": action.payload, "payload_hash": action.payload_hash}
     else:
         raise ValidationError("Unknown tool.")
-    audit("tool.called", grant=grant, task=principal.task, tool=tool, resource=resource or "")
+    audit("tool.called", grant=grant, task=principal.task, tool=tool, resource=resource or "",
+          **({"lease_epoch": principal.task.lease_epoch} if review else {}))
     return result

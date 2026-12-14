@@ -283,24 +283,39 @@ def sse_completion(result):
 @api_view(["POST"])
 @authentication_classes([])
 @permission_classes([])
-def model_chat_completions(request):
+def model_chat_completions(request, *, hermes_only=False):
     from .authentication import require_task_principal
 
     if not getattr(settings, "AGENT_RUNTIME_ENABLED", False):
         return JsonResponse({"error": "not_found"}, status=404)
     try:
-        principal = require_task_principal(request, audience="agent-model")
+        if hermes_only:
+            from .hermes_policy import MODEL_AUDIENCE, require_task
+            principal = require_task_principal(request, audience=MODEL_AUDIENCE)
+            require_task(principal.task, principal.grant)
+        else:
+            principal = require_task_principal(request, audience="agent-model")
         maximum = int(getattr(settings, "AGENT_RUNTIME_MODEL_MAX_REQUEST_BYTES", 262144))
         if len(request.body) > maximum:
             raise ModelProxyError("model_input_too_large", 413)
         payload, streaming, tokens = prepare_request(
             json.loads(request.body), str(getattr(settings, "AGENT_RUNTIME_MODEL_NAME", "")), max_bytes=maximum,
         )
+        # The pinned ACP client may supply the legacy token cap or omit it.
+        # Keep the same validated limit for billing and the GPT-5 request.
+        if hermes_only and payload["model"].startswith("gpt-5") and "max_tokens" in payload:
+            payload["max_completion_tokens"] = payload.pop("max_tokens")
         output_tokens = payload.get("max_completion_tokens", payload.get("max_tokens", 4096))
         reservation = reserve_budget(principal, tokens, output_tokens)
         result = upstream_completion(payload)
         settle_budget(reservation, result.get("usage"))
-        require_task_principal(request, audience="agent-model")
+        if hermes_only:
+            current = require_task_principal(request, audience=MODEL_AUDIENCE)
+            require_task(current.task, current.grant)
+            from .hermes_policy import record_answer
+            record_answer(current.task, result)
+        else:
+            require_task_principal(request, audience="agent-model")
         response = StreamingHttpResponse(sse_completion(result), content_type="text/event-stream") if streaming else JsonResponse(result)
         response["Cache-Control"] = "no-store"
         response["X-Content-Type-Options"] = "nosniff"

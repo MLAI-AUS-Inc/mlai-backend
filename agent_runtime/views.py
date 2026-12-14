@@ -273,20 +273,27 @@ class CancelTaskView(OwnerView):
 
 
 class ClaimTaskView(WorkerView):
+    hermes_only = False
+    tool_audience = None
+    model_audience = "agent-model"
+
     def post(self, request):
         data = schema.validated(schema.ClaimSerializer, request.data)
-        task = runtime.claim_task(access_checker=sources.live_access, **data)
+        if self.hermes_only and settings.AGENT_RUNTIME_HERMES_SCHEDULES_ENABLED:
+            runtime.schedule_due_responsibilities(access_checker=sources.live_access, hermes_only=True, limit=1)
+        task = runtime.claim_task(access_checker=sources.live_access, hermes_only=self.hermes_only, **data)
         if task is None:
             return Response({"task": None})
         # A lease can expire/revoke between claim and credential creation. The
         # second locked validation prevents minting fresh authority afterwards.
+        claimed_token, claimed_epoch = task.lease_token, task.lease_epoch
         with transaction.atomic():
             task = runtime._task_with_grant_lock(task.pk)
-            runtime.require_lease(task, task.lease_token, task.lease_epoch)
+            runtime.require_lease(task, claimed_token, claimed_epoch)
             runtime._authorize_task(task, access_checker=sources.live_access)
-            tools, _ = oauth.issue_credential(task.grant, kind="task_tool", audience=settings.AGENT_RUNTIME_RESOURCE,
+            tools, _ = oauth.issue_credential(task.grant, kind="task_tool", audience=self.tool_audience or settings.AGENT_RUNTIME_RESOURCE,
                 scopes=task.grant.scopes, expires_at=task.deadline_at, task=task)
-            model, _ = oauth.issue_credential(task.grant, kind="task_model", audience="agent-model",
+            model, _ = oauth.issue_credential(task.grant, kind="task_model", audience=self.model_audience,
                 scopes=task.grant.scopes, expires_at=task.deadline_at, task=task)
             result = {**task_payload(task), "grant_id": str(task.grant_id),
                       "lease_token": str(task.lease_token), "lease_epoch": task.lease_epoch,
@@ -569,6 +576,8 @@ class StopSubscriptionView(OwnerView):
 
 
 class EligibleChannelsView(OwnerView):
+    hermes_only = False
+
     def get(self, request):
         if request.query_params.get("community"):
             from .native_sources import eligible_channels
@@ -579,7 +588,7 @@ class EligibleChannelsView(OwnerView):
                      for channel in settings.AGENT_RUNTIME_SLACK_CHANNEL_IDS]
         for resource in resources[:100]:
             try:
-                channels.append(sources.channel_summary(request.user, resource))
+                channels.append(sources.channel_summary(request.user, resource, hermes=self.hermes_only))
             except PermissionDenied:
                 continue
             except (sources.SourceUnavailable, APIException):
@@ -588,6 +597,7 @@ class EligibleChannelsView(OwnerView):
 
 
 class SlackAdmissionView(RuntimeView):
+    hermes_only = False
     authentication_classes = ()
     permission_classes = ()
 
@@ -595,6 +605,6 @@ class SlackAdmissionView(RuntimeView):
         from .admission import admit_slack_command
         require_service_key(request, setting="AGENT_RUNTIME_ADMISSION_KEY")
         data = schema.validated(schema.SlackAdmissionSerializer, request.data)
-        task, created = admit_slack_command(**data)
+        task, created = admit_slack_command(hermes_only=self.hermes_only, **data)
         return Response({"task_id": str(task.pk), "status": task.status, "new": created,
                          "owner_url": settings.AGENT_RUNTIME_ISSUER.rstrip("/") + "/api/v1/agent-runtime/connected/"}, status=202)

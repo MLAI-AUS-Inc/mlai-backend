@@ -45,11 +45,13 @@ def public_member_channel(channel):
 
 
 @contextmanager
-def slack_authority(owner, resource, *, write=False, expected_slack_user=None):
+def slack_authority(owner, resource, *, write=False, expected_slack_user=None, hermes=False):
     """Hold the existing user OAuth fence through each bounded provider read."""
     from integrations.models import ExternalServiceConnection, ExternalServiceProvider, ExternalServiceConnectionStatus
     from integrations.services.slack_oauth_authority import current_slack_oauth_generation, connection_slack_oauth_generation
     workspace, channel_id = parse_resource(resource)
+    if hermes and (write or not getattr(settings, "AGENT_RUNTIME_HERMES_TASKS_ENABLED", False)):
+        raise PermissionDenied("Roo reviews are read-only.")
     if not getattr(settings, "AGENT_RUNTIME_SLACK_READ_ENABLED", False):
         raise PermissionDenied("Slack agent reads are disabled.")
     if write and not getattr(settings, "AGENT_RUNTIME_ACTIONS_ENABLED", False):
@@ -70,6 +72,11 @@ def slack_authority(owner, resource, *, write=False, expected_slack_user=None):
             provider=ExternalServiceProvider.SLACK, external_account_id=workspace,
             status__in=(ExternalServiceConnectionStatus.CONNECTED, ExternalServiceConnectionStatus.SYNCING),
         ).order_by("-updated_at", "-id").first()
+        if connection is None and hermes:
+            # Only this member's existing personal Chat grant may identify an
+            # additional user token. Never select a connector by organization.
+            from .hermes_member import chat_connection
+            connection, _ = chat_connection(current_owner, workspace)
         if connection is None:
             raise PermissionDenied("Connect your personal Slack account first.")
         metadata = connection.provider_metadata or {}
@@ -120,14 +127,14 @@ def _call(client, workspace, method, **kwargs):
         raise
 
 
-def live_access(owner, scope, resource):
+def live_access(owner, scope, resource, *, hermes=False):
     if str(resource).startswith("community:"):
         from .native_sources import live_access as native_access
         return native_access(owner, scope, resource)
     if scope not in {"messages:read", "messages:write", "events:read", "actions:propose"}:
         return False
     try:
-        with slack_authority(owner, resource, write=scope == "messages:write"):
+        with slack_authority(owner, resource, write=scope == "messages:write", hermes=hermes):
             return True
     except (PermissionDenied, ValidationError):
         return False
@@ -142,7 +149,7 @@ def access_checker_for(grant):
     return live_access
 
 
-def channel_summary(owner, resource, *, owner_public_key=None):
+def channel_summary(owner, resource, *, owner_public_key=None, hermes=False):
     if str(resource).startswith("community:"):
         from .native_sources import eligible_channels, parse_resource as parse_native
         community, channel_id = parse_native(resource)
@@ -150,7 +157,7 @@ def channel_summary(owner, resource, *, owner_public_key=None):
             if channel["id"] == channel_id:
                 return channel
         raise PermissionDenied("Native channel is unavailable.")
-    with slack_authority(owner, resource) as (_, _, channel_id, channel):
+    with slack_authority(owner, resource, hermes=hermes) as (_, _, channel_id, channel):
         return {"resource": resource, "id": channel_id, "name": str(channel.get("name", ""))[:255]}
 
 
@@ -162,7 +169,7 @@ def safe_message(message):
             "text": str(message.get("text", ""))[:20000], "trust": "untrusted_source_content"}
 
 
-def read_messages(owner, resource, *, thread_id=None, query=None, cursor="", limit=50):
+def read_messages(owner, resource, *, thread_id=None, query=None, cursor="", limit=50, hermes=False):
     if str(resource).startswith("community:"):
         raise PermissionDenied("Native context requires an authorized invocation.")
     limit = min(100, max(1, int(limit)))
@@ -170,7 +177,7 @@ def read_messages(owner, resource, *, thread_id=None, query=None, cursor="", lim
         raise ValidationError("Invalid source cursor or search query.")
     if thread_id is not None and not TIMESTAMP_RE.fullmatch(str(thread_id)):
         raise ValidationError("Invalid Slack thread timestamp.")
-    with slack_authority(owner, resource) as (client, workspace, channel_id, _):
+    with slack_authority(owner, resource, hermes=hermes) as (client, workspace, channel_id, _):
         kwargs = {"channel": channel_id, "limit": limit}
         if cursor:
             kwargs["cursor"] = cursor

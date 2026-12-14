@@ -21,11 +21,16 @@ EXTERNAL = "docker-compose.external-db.yml"
 
 
 class DatabaseDeploymentTests(unittest.TestCase):
-    def render(self, *, database, managed, preexisting=None):
+    def render(self, *, database, managed, preexisting=None, reviews=False):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             for filename in (BASE, EXTERNAL):
                 shutil.copy(ROOT / filename, root / filename)
+            isolated = root / "runtime.env"
+            (root / BASE).write_text((root / BASE).read_text().replace(
+                "/etc/mlai/private-reviews/runtime.env", str(isolated)))
+            if reviews:
+                isolated.write_text("AGENT_RUNTIME_WORKER_KEY=fixture-only\n")
             files = BASE + (":" + EXTERNAL if managed else "")
             (root / ".env").write_text(f"COMPOSE_FILE={files}\nDATABASE_URL={database}\nMLAI_MANAGED_DATABASE_HOST={HOST}\n")
             args = ["docker", "compose", "--profile", "*"]
@@ -36,6 +41,13 @@ class DatabaseDeploymentTests(unittest.TestCase):
             args += ["config", "--format", "json"]
             env = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"]}
             return json.loads(subprocess.check_output(args, cwd=root, env=env))
+
+    def test_private_reviews_config_reaches_only_web_slots(self):
+        for enabled in (False, True):
+            config = self.render(database=URL, managed=True, reviews=enabled)
+            received = {name for name, s in config["services"].items()
+                        if "AGENT_RUNTIME_WORKER_KEY" in s.get("environment", {})}
+            self.assertEqual(received, {"web", "web-candidate"} if enabled else set())
 
     def test_local_graph_keeps_database_and_all_existing_dependencies(self):
         config = self.render(database="postgres://u:fixture@db/medhack", managed=False)
