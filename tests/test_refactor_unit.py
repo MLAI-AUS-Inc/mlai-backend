@@ -217,8 +217,8 @@ class TestAssignmentTests(unittest.TestCase):
         self.assertEqual(selected_labels(workflow), {"app.tests", "other.tests", "pure.tests"})
 
     def test_unified_provider_runner_has_explicit_module_assignment(self):
-        workflow = "python scripts/test_unified_auth.py core.tests.test_unified_auth\n"
-        self.assertEqual(selected_labels(workflow), {"core.tests.test_unified_auth"})
+        workflow = "python scripts/test_unified_auth.py unified_auth.tests.test_provider\n"
+        self.assertEqual(selected_labels(workflow), {"unified_auth.tests.test_provider"})
 
     def test_partial_selections_are_not_reported_as_complete_modules(self):
         complete, partial, absent = classify(

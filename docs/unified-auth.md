@@ -9,6 +9,30 @@ access to any client application.
 
 Chat is not migrated. See the [Chat authentication investigation](chat-authentication-investigation.md).
 
+## Package ownership
+
+```text
+unified_auth/
+├── apps.py              # Django app registration and lifecycle
+├── constants.py         # Public URL prefix
+├── redirects.py         # Callback transport policy
+├── validators.py        # Project policy on top of the toolkit
+├── views.py             # Login, logout, consent and identity views
+├── urls.py              # Unified Auth routes
+├── signals.py           # Account-change token revocation
+├── throttles.py         # Login rate policy
+├── templates/unified_auth/login.html
+├── management/commands/register_unified_auth_client.py
+└── tests/test_provider.py
+```
+
+The project composition root registers these routes directly. `core` continues
+owning the user model and existing authentication flows. The app registers its
+own lifecycle hooks and discovers its own templates and management command.
+Toolkit models continue to own the provider schema; this packaging change adds
+no models or migrations. The pre-existing `/api/v1/auth/logout/` endpoint stays
+with `core`; Unified Auth's screen uses `/api/v1/auth/session/logout/`.
+
 ## Endpoints
 
 All endpoints are under `/api/v1/auth/` and enabled by
@@ -16,7 +40,7 @@ All endpoints are under `/api/v1/auth/` and enabled by
 
 | Endpoint | Owner / behavior |
 | --- | --- |
-| `login/`, `logout/` | Django login/session; unified login supports ordinary active users |
+| `login/`, `session/logout/` | Django login/session; unified login supports ordinary active users |
 | `authorize/` | Toolkit authorization-code flow and explicit application consent |
 | `token/` | Toolkit code exchange and refresh rotation |
 | `revoke_token/` | Toolkit token revocation |
@@ -75,7 +99,7 @@ provider limits. Client-specific behavior belongs in that application’s docume
    instructions belong in the client repository.
 
 Keep tokens, passwords and authorization callback query strings out of logs.
-The unified login form uses the existing auth-endpoint rate throttle; ingress
+The app-local login throttle inherits the existing auth-endpoint rate limit; ingress
 should bound authorization/token traffic. Use HTTPS for all non-loopback traffic.
 Do not register untrusted third-party clients as part of this first-party rollout.
 

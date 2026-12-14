@@ -9,9 +9,10 @@ from django.urls import include, path
 from django.utils import timezone
 from oauth2_provider.models import get_access_token_model, get_application_model, get_grant_model
 
-from core.unified_auth import PREFIX, UnifiedOAuthValidator, valid_redirect
+from unified_auth.constants import PREFIX
+from unified_auth.redirects import valid_redirect
 
-urlpatterns = [path('api/v1/auth/', include('core.unified_auth_urls'))]
+urlpatterns = [path('api/v1/auth/', include('unified_auth.urls'))]
 
 
 class UnifiedAuthTests(TestCase):
@@ -166,3 +167,11 @@ class UnifiedAuthTests(TestCase):
             'password':'synthetic-passphrase-for-tests','next':'https://evil.test/'})
         self.assertEqual(response.status_code,302)
         self.assertEqual(response['Location'],PREFIX+'login/')
+
+    def test_unified_logout_screen_ends_only_the_browser_session(self):
+        self.client.force_login(self.user)
+        self.assertIn('_auth_user_id', self.client.session)
+        response = self.client.post(PREFIX + 'session/logout/')
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response['Location'], PREFIX + 'login/')
+        self.assertNotIn('_auth_user_id', self.client.session)

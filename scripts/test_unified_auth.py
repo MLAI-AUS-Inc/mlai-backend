@@ -7,18 +7,18 @@ from django.conf import settings
 settings.configure(
     SECRET_KEY='synthetic-unified-auth-test-secret-only', DEBUG=True,
     INSTALLED_APPS=['django.contrib.auth','django.contrib.contenttypes',
-                    'django.contrib.sessions','oauth2_provider'],
+                    'django.contrib.sessions','oauth2_provider','unified_auth.apps.UnifiedAuthConfig'],
     DATABASES={'default':{'ENGINE':'django.db.backends.sqlite3','NAME':':memory:'}},
-    ROOT_URLCONF='core.tests.test_unified_auth',
+    ROOT_URLCONF='unified_auth.tests.test_provider',
     MIDDLEWARE=['django.contrib.sessions.middleware.SessionMiddleware',
                 'django.contrib.auth.middleware.AuthenticationMiddleware',
                 'django.middleware.csrf.CsrfViewMiddleware'],
     TEMPLATES=[{'BACKEND':'django.template.backends.django.DjangoTemplates',
-                'DIRS':[str(Path(__file__).resolve().parents[1]/'core/templates')], 'APP_DIRS':True}],
+                'APP_DIRS':True}],
     DEFAULT_CHARSET='utf-8',USE_TZ=True,ALLOWED_HOSTS=['testserver'],
-    REST_FRAMEWORK={'DEFAULT_THROTTLE_RATES':{'auth_endpoint':'100/minute'}},
+    REST_FRAMEWORK={'DEFAULT_THROTTLE_RATES':{'unified_login':'100/minute'}},
     OAUTH2_PROVIDER={
-        'OAUTH2_VALIDATOR_CLASS':'core.unified_auth.UnifiedOAuthValidator',
+        'OAUTH2_VALIDATOR_CLASS':'unified_auth.validators.UnifiedOAuthValidator',
         'SCOPES':{'profile':'Read MLAI identity'},'DEFAULT_SCOPES':['profile'],
         'ACCESS_TOKEN_EXPIRE_SECONDS':900,'AUTHORIZATION_CODE_EXPIRE_SECONDS':60,
         'PKCE_REQUIRED':True,'COMPLIANT_BCP_RFC9700_PKCE_METHOD':True,
@@ -28,10 +28,9 @@ settings.configure(
 )
 import django
 django.setup()
-from core import unified_auth_signals  # noqa: F401
 from django.test.runner import DiscoverRunner
-labels = sys.argv[1:] or ['core.tests.test_unified_auth']
-if labels != ['core.tests.test_unified_auth']:
-    raise SystemExit('This isolated runner selects only core.tests.test_unified_auth')
+labels = sys.argv[1:] or ['unified_auth.tests.test_provider']
+if labels != ['unified_auth.tests.test_provider']:
+    raise SystemExit('This isolated runner selects only unified_auth.tests.test_provider')
 failures=DiscoverRunner(verbosity=1).run_tests(labels)
 raise SystemExit(bool(failures))

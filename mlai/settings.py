@@ -3257,9 +3257,9 @@ KINDNESS_CREDITS_ENCODED = os.environ.get("KINDNESS_CREDITS_ENCODED", "")
 # on its existing account/device flow. Enable only after provider migrations.
 MLAI_UNIFIED_AUTH_ENABLED = _env_is_true("MLAI_UNIFIED_AUTH_ENABLED", False)
 if MLAI_UNIFIED_AUTH_ENABLED:
-    INSTALLED_APPS += ["oauth2_provider"]
+    INSTALLED_APPS += ["oauth2_provider", "unified_auth.apps.UnifiedAuthConfig"]
 OAUTH2_PROVIDER = {
-    "OAUTH2_VALIDATOR_CLASS": "core.unified_auth.UnifiedOAuthValidator",
+    "OAUTH2_VALIDATOR_CLASS": "unified_auth.validators.UnifiedOAuthValidator",
     "SCOPES": {"profile": "Read your MLAI identity"},
     "DEFAULT_SCOPES": ["profile"],
     "ACCESS_TOKEN_EXPIRE_SECONDS": 900,
@@ -3279,3 +3279,5 @@ OAUTH2_PROVIDER = {
 # OAuth protocol debug output can contain credentials. Keep it out of application logs.
 LOGGING['loggers']['oauthlib'] = {'handlers': ['console'], 'level': 'WARNING', 'propagate': False}
 LOGGING['loggers']['oauth2_provider'] = {'handlers': ['console'], 'level': 'WARNING', 'propagate': False}
+
+REST_FRAMEWORK['DEFAULT_THROTTLE_RATES']['unified_login'] = REST_FRAMEWORK['DEFAULT_THROTTLE_RATES']['auth_endpoint']

@@ -14,7 +14,7 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         if not settings.MLAI_UNIFIED_AUTH_ENABLED:
             raise CommandError('Enable MLAI_UNIFIED_AUTH_ENABLED after applying its schema.')
-        from core.unified_auth import valid_redirect
+        from unified_auth.redirects import valid_redirect
         from oauth2_provider.models import get_application_model
         if (not options['client_id'] or len(options['client_id']) > 100
                 or not all(valid_redirect(uri) for uri in options['redirect_uri'])):

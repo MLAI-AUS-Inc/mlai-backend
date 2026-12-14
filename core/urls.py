@@ -1,5 +1,4 @@
-from django.conf import settings
-from django.urls import include, path
+from django.urls import path
 from . import views
 from .auth_views import PasswordChangeView, PasswordResetConfirmView, PasswordResetRequestView
 
@@ -20,6 +19,3 @@ urlpatterns = [
     path('users/<int:pk>/', views.UserDetailView.as_view(), name='user_detail'),
     path('users/slack-user/', views.GetOrCreateSlackUserView.as_view(), name='get_or_create_slack_user'),
 ]
-
-if getattr(settings, 'MLAI_UNIFIED_AUTH_ENABLED', False):
-    urlpatterns += [path("", include("core.unified_auth_urls"))]
