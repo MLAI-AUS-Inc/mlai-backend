@@ -151,6 +151,7 @@ class PrivateReviews(SimpleTestCase):
 
     def test_prior_event_must_still_be_owned_current_and_bound(self):
         from integrations.models import ExternalServiceConnection
+        self.enterContext(patch("agent_runtime.hermes_member.owner_ids", return_value=[]))
         duplicate = self.task
         duplicate.instruction = self.command["instruction"]
         connections = self.enterContext(patch.object(ExternalServiceConnection, "objects"))
@@ -170,7 +171,7 @@ class PrivateReviews(SimpleTestCase):
             admission.admit_slack_command(**self.command, hermes_only=True)
         self.assertEqual(admission.admit_slack_command(**self.command, hermes_only=True), (duplicate, False))
         bind.assert_called_once_with(self.grant, CHANNEL)
-        access.assert_called_once_with(self.owner, CHANNEL, expected_slack_user="U1")
+        access.assert_called_once_with(self.owner, CHANNEL, expected_slack_user="U1", hermes=True)
 
     def test_no_inherited_installation_or_capabilities(self):
         policy.require_task(self.task, self.grant)
@@ -203,6 +204,60 @@ class PrivateReviews(SimpleTestCase):
                 authorize(self.grant, "messages:read", CHANNEL, access_checker=live)
         live.assert_called_once()
 
+    def test_chat_grant_binding_never_follows_replacement_or_revocation(self):
+        from integrations.models import ExternalServiceConnection
+        conn = self.enterContext(patch.object(ExternalServiceConnection, "objects"))
+        conn.filter.return_value.values_list.return_value.distinct.return_value.__getitem__.return_value = []
+        linked = self.enterContext(patch("agent_runtime.hermes_member.chat_connection"))
+        linked.return_value = (object(), ["g1", "org1", "U1", 1])
+        events = self.enterContext(patch.object(AgentAuditEvent, "objects"))
+        events.filter.return_value.values_list.return_value.__getitem__.return_value = [
+            {"binding": policy.account_binding(self.grant, CHANNEL)}]
+        policy.require_binding(self.grant, CHANNEL)
+        for new in (["g2", "org1", "U1", 1], ["g1", "org2", "U1", 1], ["g1", "org1", "U1", 2]):
+            linked.return_value = (object(), new)
+            with self.assertRaises(AgentPermissionDenied):
+                policy.require_binding(self.grant, CHANNEL)
+        linked.side_effect = PermissionDenied("revoked")
+        with self.assertRaises(AgentPermissionDenied):
+            policy.require_binding(self.grant, CHANNEL)
+
+    def test_admission_cannot_choose_between_personal_and_chat_owners(self):
+        from integrations.models import ExternalServiceConnection
+        conn = self.enterContext(patch.object(ExternalServiceConnection, "objects"))
+        conn.filter.return_value.values_list.return_value.distinct.return_value.__getitem__.return_value = [1]
+        with patch("agent_runtime.hermes_member.owner_ids", return_value=[2]), self.assertRaises(PermissionDenied):
+            admission.admit_slack_command(**self.command, hermes_only=True)
+
+    @override_settings(AGENT_RUNTIME_SLACK_WORKSPACES=["T1"], AGENT_RUNTIME_SLACK_CHANNEL_IDS=["C1"])
+    def test_personal_chat_source_requires_private_review_and_live_public_membership(self):
+        from integrations.models import ExternalServiceConnection
+        conn = self.enterContext(patch.object(ExternalServiceConnection, "objects"))
+        conn.select_for_update.return_value.filter.return_value.order_by.return_value.first.return_value = None
+        users = self.enterContext(patch.object(sources, "get_user_model"))
+        users.return_value.objects.select_for_update.return_value.get.return_value = self.owner
+        self.enterContext(patch.object(sources.transaction, "atomic", return_value=nullcontext()))
+        self.enterContext(patch("integrations.services.slack_oauth_authority.current_slack_oauth_generation", return_value=3))
+        self.enterContext(patch("integrations.services.slack_oauth_authority.connection_slack_oauth_generation", return_value=3))
+        linked = self.enterContext(patch("agent_runtime.hermes_member.chat_connection"))
+        linked.return_value = (NS(provider_metadata={"authed_user":{"id":"U1"},"team":{"id":"T1"}},
+            access_token="synthetic", scopes=["channels:read","channels:history"], token_expires_at=None), [])
+        self.enterContext(patch.object(sources, "WebClient"))
+        requests = self.enterContext(patch.object(sources, "_call"))
+        self.assertFalse(sources.live_access(self.owner, "messages:read", CHANNEL))
+        with self.assertRaises(PermissionDenied), sources.slack_authority(self.owner, CHANNEL, write=True, hermes=True):
+            self.fail("Roo cannot post")
+        linked.assert_not_called()
+        identity = {"team_id":"T1", "user_id":"U1"}
+        public = {"id":"C1", "is_member":True, "is_channel":True}
+        for change in ({"is_member":False}, {"is_private":True}, {"is_ext_shared":True}, {"is_archived":True}):
+            requests.side_effect = [identity, {"channel":{**public, **change}}]
+            self.assertFalse(sources.live_access(self.owner, "messages:read", CHANNEL, hermes=True))
+        requests.side_effect = [identity, {"channel":public}, {"messages":[{"text":"test"}]}]
+        page = sources.read_messages(self.owner, CHANNEL, thread_id="12.34", hermes=True)
+        self.assertEqual(page["messages"][0]["text"], "test")
+        self.assertEqual(requests.call_args.args[2], "conversations_replies")
+
     def test_consent_never_takes_caller_supplied_permissions(self):
         for data in ({"resource": CHANNEL, "scopes":["messages:write"]}, {"resource": "slack:T1:D1"},
                      {"resource": CHANNEL, "owner":2}, {"resource": CHANNEL, "allow_schedules": True}):
@@ -220,7 +275,7 @@ class PrivateReviews(SimpleTestCase):
         response = self.post("connected/", {"resource": CHANNEL}, owner=True)
         self.assertEqual(response.status_code, 201)
         make.assert_called_once_with(self.owner, name="Roo private review", runtime="hermes",
-                                     scopes=sorted(policy.REVIEW), resources=[CHANNEL], expires_in_days=7)
+                                     scopes=sorted(policy.REVIEW), resources=[CHANNEL], expires_in_days=7, hermes_review=True)
         audit.assert_called_once_with("hermes.account_bound", grant=self.grant, binding="digest")
         grants.return_value.filter.return_value.exists.return_value = True
         self.assertEqual(self.post("connected/", {"resource": CHANNEL}, owner=True).status_code, 400)
@@ -241,7 +296,7 @@ class PrivateReviews(SimpleTestCase):
             force_authenticate(request, user=self.owner)
             with patch.object(sources, "live_access", return_value=allowed) as live:
                 response = hv.Tasks.as_view()(request, grant_id=self.grant.pk)
-                live.assert_called_once_with(self.owner, "messages:read", CHANNEL)
+                live.assert_called_once_with(self.owner, "messages:read", CHANNEL, hermes=True)
             self.assertEqual(response.status_code, 200 if allowed else 403)
             self.assertEqual("secret" in str(response.data), allowed)
             self.assertNotIn("_hidden", str(response.data))

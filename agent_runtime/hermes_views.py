@@ -64,7 +64,7 @@ class Connected(views.OwnerView):
                                     expires_at__gt=timezone.now(), installation__is_active=True).exists():
                 raise ValidationError("A channel review grant already exists.")
             grant = oauth.create_grant(owner, name="Roo private review", runtime="hermes",
-                                       scopes=sorted(scopes), resources=resources, expires_in_days=7)
+                                       scopes=sorted(scopes), resources=resources, expires_in_days=7, hermes_review=True)
             grant.installation.app_id = policy.APP_ID
             grant.installation.save(update_fields=("app_id", "updated_at"))
             runtime.audit("hermes.account_bound", grant=grant, binding=policy.account_binding(grant, resources[0]))
@@ -72,6 +72,8 @@ class Connected(views.OwnerView):
 
 
 class Channels(views.EligibleChannelsView):
+    hermes_only = True
+
     def get(self, request):
         if request.query_params.get("community"):
             raise NotFound()

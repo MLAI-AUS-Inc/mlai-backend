@@ -110,6 +110,10 @@ def authorize(grant, scope, resource=None, *, expected_generation=None, access_c
         if getattr(grant.installation, "app_id", "") == HERMES_APP_ID:
             from .hermes_policy import require_binding
             require_binding(grant, resource)
+            from . import sources
+            if access_checker is sources.live_access:
+                from functools import partial
+                access_checker = partial(access_checker, hermes=True)
         try:
             allowed = access_checker is not None and access_checker(grant.installation.owner, scope, resource) is True
         except Exception as exc:

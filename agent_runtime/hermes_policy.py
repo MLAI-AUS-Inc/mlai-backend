@@ -31,6 +31,14 @@ def account_binding(grant, resource):
         status__in=(ExternalServiceConnectionStatus.CONNECTED, ExternalServiceConnectionStatus.SYNCING),
     ).values_list("provider_metadata__authed_user__id", flat=True).distinct()[:2]
     identities = list(accounts)
+    if not identities:
+        from rest_framework.exceptions import PermissionDenied
+        from .hermes_member import chat_connection
+        try:
+            _, evidence = chat_connection(grant.installation.owner, workspace)
+        except PermissionDenied as exc:
+            raise AgentPermissionDenied("slack_account_unavailable") from exc
+        return canonical_hash([str(grant.pk), str(owner_id), resource, "chat-user-v1", evidence])
     if len(identities) != 1 or not identities[0]:
         raise AgentPermissionDenied("slack_account_unavailable")
     return canonical_hash([str(grant.pk), str(owner_id), resource, identities[0],

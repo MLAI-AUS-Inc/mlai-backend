@@ -31,12 +31,23 @@ def admit_slack_command(*, team_id, user_id, channel_id, source_event_id, instru
     if hermes_only and not re.fullmatch(
             r"(Ev[A-Za-z0-9]{1,98}|mlai-chat:[0-9a-f]{64})", source_event_id.split(":", 2)[2]):
         raise ValidationError("An exact Slack or verified Chat event is required.")
-    candidates = ExternalServiceConnection.objects.filter(
-        provider=ExternalServiceProvider.SLACK, organization__isnull=True,
-        external_account_id=team_id, provider_metadata__authed_user__id=user_id,
-        status__in=(ExternalServiceConnectionStatus.CONNECTED, ExternalServiceConnectionStatus.SYNCING),
-        user__is_active=True,
-    ).values_list("user_id", flat=True).distinct()[:2]
+
+    def candidate_ids():
+        personal = ExternalServiceConnection.objects.filter(
+            provider=ExternalServiceProvider.SLACK, organization__isnull=True,
+            external_account_id=team_id, provider_metadata__authed_user__id=user_id,
+            status__in=(ExternalServiceConnectionStatus.CONNECTED, ExternalServiceConnectionStatus.SYNCING),
+            user__is_active=True,
+        ).values_list("user_id", flat=True).distinct()[:2]
+        if not hermes_only:
+            return list(personal)
+        from .hermes_member import owner_ids
+        return [*personal, *owner_ids(team_id, user_id)]
+
+    authority = {"expected_slack_user": user_id}
+    if hermes_only:
+        authority["hermes"] = True
+    candidates = candidate_ids()
     owner_id = unique_identity(candidates, empty_code="no_agent_connection", ambiguous_code="ambiguous_slack_account")
     with transaction.atomic():
         owner = get_user_model().objects.select_for_update().get(pk=owner_id)
@@ -44,12 +55,7 @@ def admit_slack_command(*, team_id, user_id, channel_id, source_event_id, instru
             raise PermissionDenied("account_inactive")
         # Resolve again inside the identity fence. Multiple accounts are never
         # guessed from a display name or caller-supplied user/grant identifier.
-        current_ids = list(ExternalServiceConnection.objects.filter(
-            provider=ExternalServiceProvider.SLACK, organization__isnull=True,
-            external_account_id=team_id, provider_metadata__authed_user__id=user_id,
-            status__in=(ExternalServiceConnectionStatus.CONNECTED, ExternalServiceConnectionStatus.SYNCING),
-            user__is_active=True,
-        ).values_list("user_id", flat=True).distinct()[:2])
+        current_ids = candidate_ids()
         if unique_identity(current_ids, empty_code="no_agent_connection", ambiguous_code="ambiguous_slack_account") != owner_id:
             raise PermissionDenied("slack_account_changed")
         command_key = f"slack-command:{source_event_id}"
@@ -63,7 +69,7 @@ def admit_slack_command(*, team_id, user_id, channel_id, source_event_id, instru
                 validate_grant_base(prior[0].grant, expected_generation=prior[0].generation)
                 require_review(prior[0].grant, resource)
                 require_binding(prior[0].grant, resource)
-            with slack_authority(owner, resource, expected_slack_user=user_id):
+            with slack_authority(owner, resource, **authority):
                 return prior[0], False
         eligible = []
         grants = list(AgentGrant.objects.filter(installation__owner=owner,
@@ -86,7 +92,7 @@ def admit_slack_command(*, team_id, user_id, channel_id, source_event_id, instru
             if current_owner.pk != owner_id or selected_resource != resource or scope != "messages:read":
                 return False
             try:
-                with slack_authority(current_owner, selected_resource, expected_slack_user=user_id):
+                with slack_authority(current_owner, selected_resource, **authority):
                     return True
             except PermissionDenied:
                 return False

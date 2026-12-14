@@ -576,6 +576,8 @@ class StopSubscriptionView(OwnerView):
 
 
 class EligibleChannelsView(OwnerView):
+    hermes_only = False
+
     def get(self, request):
         if request.query_params.get("community"):
             from .native_sources import eligible_channels
@@ -586,7 +588,7 @@ class EligibleChannelsView(OwnerView):
                      for channel in settings.AGENT_RUNTIME_SLACK_CHANNEL_IDS]
         for resource in resources[:100]:
             try:
-                channels.append(sources.channel_summary(request.user, resource))
+                channels.append(sources.channel_summary(request.user, resource, hermes=self.hermes_only))
             except PermissionDenied:
                 continue
             except (sources.SourceUnavailable, APIException):
