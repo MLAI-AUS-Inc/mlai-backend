@@ -63,6 +63,10 @@ def _retryable_transaction_error(exc: OperationalError) -> bool:
     return code in {"40P01", "40001"}
 
 
+class CoworkingPriceChangedError(ValueError):
+    """The desk now costs more than the member agreed to spend."""
+
+
 class CoworkingBatchBookingError(ValueError):
     """Raised when an admin coworking batch fails preflight."""
 
@@ -1572,7 +1576,7 @@ class CoworkingService:
         booking_date: Optional[date] = None,
     ) -> int:
         """
-        Get the cost for a coworking day.
+        Get the price for a coworking day before applying an Arcade pass.
 
         Defaults to the standard cost (from catalog/settings). When both
         ``user`` and ``booking_date`` are supplied and the user's ABR-verified
@@ -1587,9 +1591,19 @@ class CoworkingService:
         return standard
 
     @staticmethod
+    def quote(user: User, booking_date: date) -> Tuple[int, bool]:
+        """Return the current price and whether a pass would cover this day."""
+        from community_chat import arcade_passes
+
+        cost = CoworkingService.get_coworking_cost(user, booking_date)
+        if cost > 0 and arcade_passes.available(user, 'coworking', cost):
+            return 0, True
+        return cost, False
+
+    @staticmethod
     def monthly_update_discount_applied(booking: CoworkingBooking) -> bool:
         """Return true only for a points-priced monthly-update discount."""
-        if booking.booking_source != 'points':
+        if booking.booking_source != 'points' or booking.arcade_pass:
             return False
         return booking.points_cost < CoworkingService.get_standard_coworking_cost()
 
@@ -1769,6 +1783,8 @@ class CoworkingService:
         booking_date: date,
         created_by_slack_id: str,
         slack_channel_id: Optional[str] = None,
+        *,
+        expected_points_cost: Optional[int] = None,
     ) -> Tuple[CoworkingBooking, bool]:
         """
         Book a coworking spot for a specific date.
@@ -1778,6 +1794,7 @@ class CoworkingService:
             booking_date: The date to book
             created_by_slack_id: Slack ID of requester
             slack_channel_id: Optional Slack channel for notifications
+            expected_points_cost: Maximum points shown when confirming a quote
             
         Returns:
             CoworkingBooking instance
@@ -1825,16 +1842,6 @@ class CoworkingService:
         # The approved-update benefit must cover both now and the booking date.
         cost = CoworkingService.get_coworking_cost(user=user, booking_date=booking_date)
 
-        account = PointsAccount.objects.select_for_update().filter(
-            user=user
-        ).first()
-        if account is not None:
-            PointsService._ensure_microroo_account(account)
-        purchased_points_cost_microroo = min(
-            account.purchased_topup_balance_microroo if account else 0,
-            PointsService.roo_to_microroo(cost),
-        )
-        
         # A booking UUID identifies one booking lifecycle. Repeated requests
         # while that lifecycle is active return ``existing`` above, but a new
         # lifecycle after cancellation must create a fresh debit. A user/date
@@ -1845,8 +1852,29 @@ class CoworkingService:
             date=booking_date,
             status='booked',
             points_cost=cost,
-            purchased_points_cost_microroo=purchased_points_cost_microroo,
             slack_channel_id=slack_channel_id,
+        )
+        from community_chat import arcade_passes
+
+        # A pass covers the full desk price. Keep the ordinary capacity source
+        # and persist the price it covered, without creating a wallet movement.
+        if cost > 0 and arcade_passes.redeem(user, 'coworking', cost, str(booking.pk)):
+            booking.original_points_cost = cost
+            booking.points_cost = 0
+            booking.purchased_points_cost_microroo = 0
+            booking.save(force_insert=True)
+            return booking, True
+        if expected_points_cost is not None and cost > expected_points_cost:
+            raise CoworkingPriceChangedError("The price has changed. Please check the new price.")
+
+        account = PointsAccount.objects.select_for_update().filter(
+            user=user
+        ).first()
+        if account is not None:
+            PointsService._ensure_microroo_account(account)
+        booking.purchased_points_cost_microroo = min(
+            account.purchased_topup_balance_microroo if account else 0,
+            PointsService.roo_to_microroo(cost),
         )
         idempotency_key = f"coworking_book:{booking.id}"
         
@@ -1952,10 +1980,7 @@ class CoworkingService:
             )
 
         costs_by_user_id = {
-            user.id: CoworkingService.get_coworking_cost(
-                user=user,
-                booking_date=booking_date,
-            )
+            user.id: CoworkingService.quote(user, booking_date)[0]
             for user in users_to_book
         }
         accounts_by_user_id = {
@@ -1969,7 +1994,7 @@ class CoworkingService:
             account = accounts_by_user_id.get(user.id)
             balance = account.balance if account else 0
             cost = costs_by_user_id[user.id]
-            if balance < cost:
+            if cost > 0 and balance < cost:
                 balance_errors.append({
                     'slack_user_id': user.slack_id,
                     'error': f"Insufficient balance: {balance} < {cost} required",
@@ -1994,6 +2019,7 @@ class CoworkingService:
                     booking_date=booking_date,
                     created_by_slack_id=created_by_slack_id,
                     slack_channel_id=slack_channel_id,
+                    expected_points_cost=costs_by_user_id[user.id],
                 )
             )
 
@@ -2116,7 +2142,12 @@ class CoworkingService:
         booking.cancelled_at = timezone.now()
         
         # Check if refund is applicable
-        if booking.points_cost > 0 and CoworkingService.is_refundable(booking.date):
+        if booking.arcade_pass and CoworkingService.is_refundable(booking.date):
+            from community_chat import arcade_passes
+
+            if not arcade_passes.restore(booking.user, 'coworking', str(booking.pk)):
+                raise ValueError("The original Arcade pass could not be verified")
+        elif booking.points_cost > 0 and CoworkingService.is_refundable(booking.date):
             purchased_points_cost_microroo = (
                 CoworkingService.validated_booking_debit_provenance(booking)
             )

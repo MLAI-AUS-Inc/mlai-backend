@@ -36,7 +36,8 @@ HTTP layer is `community_chat/mentoring_views.py`.
   each session.
 - Each request carries a brief: stage, biggest struggle, outcome wanted, and an
   optional link.
-- A request charges nothing. Points are taken when the mentor accepts.
+- A request charges nothing. When the mentor accepts, an eligible Arcade
+  pass covers the session or the founder pays the quoted Roo price.
 - A request expires after 48 hours unanswered, or at the session start time if
   that is sooner. Expiry and auto-completion are applied lazily whenever
   sessions or availability are read. There is no worker.
@@ -115,8 +116,25 @@ The home endpoint exposes `feature_flags.mentor_booking`.
 
 ## Points flow
 
+An [Arcade mentorship pass](mlai-arcade.md) covers one session with a positive
+published price **below 100 Roo**. The signed-in founder sees `arcade_pass` on
+eligible directory entries and instant quotes. A true value means the founder
+owes no Roo. Keep sending the published `price_roo` as `expected_price`. This
+preserves the mentor's payout and the price-change check. On a legacy request
+shown as free, include `require_arcade_pass: true`. Instant quotes bind this
+condition in their signature.
+
+The first eligible booking to reach payment uses the pass automatically, at
+instant booking or on mentor acceptance. A pending request does not reserve a
+pass. If a pass promised on a quote or request has already been used, payment
+fails with 409 `arcade_pass_unavailable` and no Roo is spent. The founder's
+session and instant attempt include `arcade_pass` to identify the payment
+terms. Cancellation before the session starts or failed instant setup
+restores the same pass. No wallet debit or refund occurs on a pass booking.
+The mentor still receives the full saved price on completion.
+
 All movements use `PointsService`, ledger source `MANUAL`, reference type
-`MENTOR_SESSION`, so no `roo` migration is needed.
+`MENTOR_SESSION`. The following payment rules apply when paying with Roo.
 
 1. Request: nothing is charged. The service only checks the founder's available
    balance and returns 409 `insufficient_points` early if it is below the price.

@@ -6,15 +6,16 @@ from dataclasses import replace
 from datetime import timedelta
 from threading import Barrier
 from unittest import skipUnless
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
 from django.db import close_old_connections, connection, connections
 from django.test import SimpleTestCase, TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from community_chat import arcade, arcade_welcome
+from community_chat import arcade, arcade_passes, arcade_welcome
 from community_chat.volunteer.credits import record_wallet_credit
 from community_chat.volunteer.services import contribution_total
 from organizations.models import Organization
@@ -43,15 +44,124 @@ class ArcadeOddsTests(SimpleTestCase):
                              {("codex_credits", 0): 1, ("event_ticket", 0): 8,
                               ("roo_points", 10): 7, ("roo_points", 5): 19,
                               ("roo_points", 1): 30, ("none", 0): 35})
+        with patch.object(arcade.secrets, "randbelow", side_effect=range(100)):
+            self.assertEqual(Counter(arcade.draw_prize(passes=True) for _ in range(100)),
+                             {("codex_credits", 0): 1, ("event_ticket", 0): 8,
+                              ("roo_points", 10): 7, ("roo_points", 5): 19,
+                              ("roo_points", 1): 29, ("mentorship", 0): 15,
+                              ("security_scan", 0): 1, ("coworking", 0): 20})
+
+    @override_settings(MLAI_ARCADE_WELCOME_SHADOW=False)
+    def test_pass_spin_saves_once_and_requires_verification_and_client_support(self):
+        user = Mock(pk=1)
+        for bucket, prize in zip((65, 79, 80), arcade_passes.PRIZES):
+            for supported, verified in ((True, True), (False, True), (True, False), (False, False)):
+                eligible = supported and verified
+                row = Mock(pk="play", status="ready", source={"trigger": "pulse"}, metadata={})
+                with (
+                    self.subTest(prize=prize, supported=supported, verified=verified),
+                    patch.object(arcade, "get_object_or_404", side_effect=[user, row, user, row]),
+                    patch.object(arcade, "rounds_for"),
+                    patch.object(arcade_welcome, "decide", return_value=arcade_welcome.Decision(0, verified, False, 0)),
+                    patch.object(arcade_welcome, "record_play") as record,
+                    patch.object(arcade.secrets, "randbelow", return_value=bucket) as draw,
+                    patch.object(arcade.PointsService, "award") as credit,
+                ):
+                    result = arcade.spin.__wrapped__(user, row.pk, passes=supported)
+                    self.assertEqual(result["prize"], prize if eligible else "none")
+                    self.assertEqual(result.get("passAvailable", False), eligible)
+                    self.assertEqual(arcade.spin.__wrapped__(user, row.pk, passes=supported), result)
+                    row.save.assert_called_once()
+                    draw.assert_called_once_with(100)
+                    record.assert_called_once()
+                    credit.assert_not_called()
+
+    def test_pass_price_boundaries(self):
+        for prize, price, allowed in (
+            ("mentorship", 99, True), ("mentorship", 100, False),
+            ("security_scan", 200, True), ("security_scan", 201, False),
+            ("coworking", 8, True), ("event_ticket", 8, False),
+        ):
+            with self.subTest(prize=prize, price=price):
+                self.assertEqual(arcade_passes.eligible(prize, price), allowed)
+        for invalid in (0, -1, 1.5, None, True, "10"):
+            for prize in arcade_passes.PRIZES:
+                self.assertFalse(arcade_passes.eligible(prize, invalid))
+
+    def test_pass_retry_and_late_cancellation_do_not_spend_or_release_a_second_pass(self):
+        for prize in arcade_passes.PRIZES:
+            first, second = [
+                Mock(created_at=when, source={"trigger": "pulse"}, metadata={
+                    "pass": {"available": True}, "prize": prize,
+                })
+                for when in (1, 2)
+            ]
+            user = Mock()
+            with self.subTest(prize=prize), patch.object(
+                arcade_passes, "_locked_wins", return_value=[second, first],
+            ):
+                for _ in range(2):
+                    self.assertTrue(arcade_passes.redeem(user, prize, 60, "a"))
+                first.save.assert_called_once()
+                second.save.assert_not_called()
+                self.assertFalse(arcade.round_payload(first)["passAvailable"])
+                self.assertNotIn("reference", arcade.round_payload(first))
+                self.assertFalse(arcade_passes.redeem(user, prize, 61, "a"))
+                self.assertTrue(arcade_passes.redeem(user, prize, 80, "b"))
+                self.assertFalse(arcade_passes.redeem(user, prize, 80, "c"))
+                self.assertFalse(arcade_passes.restore(user, prize, "other"))
+                self.assertTrue(arcade_passes.restore(user, prize, "a"))
+                self.assertTrue(arcade.round_payload(first)["passAvailable"])
+                self.assertFalse(arcade_passes.redeem(user, prize, 60, "a"))
+                self.assertTrue(arcade_passes.redeem(user, prize, 80, "c"))
+                self.assertTrue(arcade_passes.restore(user, prize, "a"))
+                self.assertFalse(arcade_passes.redeem(user, prize, 80, "d"))
 
 
 @override_settings(**FLAGS)
 class ArcadeTests(TestCase):
     def setUp(self):
+        cache.clear()  # Isolate the shared community_chat_home request budget.
+        self.addCleanup(cache.clear)
         self.member = get_user_model().objects.create_user(email="arcade-member@example.test")
         self.other = get_user_model().objects.create_user(email="arcade-other@example.test")
         self.client = APIClient()
         self.client.force_authenticate(self.member)
+
+    def test_pass_survives_dismissal_and_can_only_be_used_by_its_owner(self):
+        from community_chat import level_up
+
+        for draft, prize in enumerate(arcade_passes.PRIZES):
+            row = arcade.earn_pulse_round(self.member, draft)
+            path = f"{API}{row.pk}/spin/"
+            with verified_sponsor(), patch.object(arcade, "draw_prize", return_value=(prize, 0)) as draw:
+                result = self.client.post(path + "?passes=1").data
+                self.assertEqual(result, {"id": str(row.pk), "trigger": "pulse", "prize": prize,
+                                          "passAvailable": True})
+                self.assertEqual(self.client.post(path + "?passes=1").data, result)
+                draw.assert_called_once()
+            self.assertEqual(self.client.get(API).data["rounds"], [])
+            self.assertEqual(self.client.get(API + "?passes=1").data["rounds"], [result])
+            self.assertEqual(self.client.post(path).status_code, 409)
+            self.assertEqual(self.client.post(f"{API}{row.pk}/acknowledge/").status_code, 204)
+            self.assertEqual(level_up.summary(self.member)["passes"], {prize: 1})
+            self.assertFalse(arcade_passes.redeem(self.other, prize, 35, "booking"))
+            self.assertTrue(arcade_passes.redeem(self.member, prize, 35, "booking"))
+            self.assertFalse(arcade_passes.available(self.member, prize, 35))
+            self.assertFalse(self.client.post(path + "?passes=1").data["passAvailable"])
+            self.assertFalse(arcade_passes.redeem(self.member, prize, 35, "another"))
+            self.assertTrue(arcade_passes.restore(self.member, prize, "booking"))
+            self.assertTrue(arcade_passes.redeem(self.member, prize, 35, "another"))
+        self.assertFalse(Ledger.objects.filter(user=self.member).exists())
+
+    def test_unverified_and_legacy_draws_keep_their_previous_odds(self):
+        with patch.object(arcade.secrets, "randbelow", return_value=79):
+            legacy = arcade.earn_pulse_round(self.member, 1)
+            self.assertEqual(self.client.post(f"{API}{legacy.pk}/spin/").data["prize"], "none")
+            current = arcade.earn_pulse_round(self.member, 2)
+            result = self.client.post(f"{API}{current.pk}/spin/?passes=1").data
+            self.assertEqual(result["prize"], "none")
+        self.assertEqual(arcade_passes.counts(self.member), {})
 
     def test_new_publication_once_and_only_for_its_author(self):
         from community_chat.volunteer.policy import MELBOURNE

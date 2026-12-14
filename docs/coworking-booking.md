@@ -26,6 +26,25 @@ The backend owns coworking capacity, pricing, points charging, and booking
 idempotency. Roo calls `POST /api/v1/points/coworking/book/` with the Slack
 member ID and requested date.
 
+## Arcade coworking days
+
+An unused [Arcade](mlai-arcade.md) coworking pass automatically covers the
+member's next otherwise paid desk, including a discounted one. This applies to
+Chat, Roo and admin check-ins. Personalised availability quotes show
+`arcade_pass: true` and a cost of zero. Each date is an alternative for the
+same pass. A quote does not reserve a seat or consume a prize.
+
+The booking service checks the member, date, existing booking and capacity
+before it redeems one pass against the new booking UUID in the same transaction.
+The desk uses ordinary capacity (`booking_source: "points"`), records the
+covered price as `original_points_cost` and records zero `points_cost` and
+purchased allocation. The receipt reports `arcade_pass: true`. No wallet debit
+is created. A replay returns the original booking.
+
+Cancellation before the usual cutoff returns the same pass once. Later
+cancellation does not return it. The wallet refund flag stays false and
+`refund_amount` stays zero in both cases.
+
 ## Slack account resolution
 
 The booking endpoint resolves identity in this order:

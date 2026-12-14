@@ -27,10 +27,12 @@ acknowledged. Cross-account UUIDs return 404.
 | --- | --- | --- |
 | `roo_points` | 7% | 10 Roo points, credited to the member's wallet. |
 | `roo_points` | 19% | 5 Roo points, credited to the member's wallet. |
-| `roo_points` | 30% | 1 Roo point, credited to the member's wallet. |
+| `roo_points` | 29% | 1 Roo point, credited to the member's wallet. |
 | `event_ticket` | 8% | One use of a stocked half-price ticket code for an MLAI event. The payload includes `eventName`, `eventUrl`, and `ticketCode`. |
 | `codex_credits` | 1% | A $50 Codex credit code, emailed to the winner's verified account address. The API never returns a Codex code. |
-| `none` | 35% | No prize. |
+| `mentorship` | 15% | One free [mentorship session](mentoring.md) priced below 100 Roo points. |
+| `security_scan` | 1% | One free [Basic security scan](cybertest-two-phase.md) priced at 200 Roo points or less after discounts. |
+| `coworking` | 20% | One free [coworking day](coworking-booking.md), subject to normal booking capacity. |
 
 The points payload includes the awarded amount in `points`. An unavailable
 ticket or Codex draw pays 5 Roo points. Codex eligibility also
@@ -44,6 +46,38 @@ Staff import stock and monitor delivery in MLAI Admin CRM. See
 [CRM prize stock and email operations](crm.md#mlai-arcade-prize-stock-and-email).
 The durable round is a scoped Volunteer source receipt and the points
 award uses the existing Roo ledger. The feature requires no database migration.
+
+## Service passes
+
+Clients that display the three new prizes send `passes=1` on the round list,
+spin and level-up summary requests. The same parameter is accepted on level
+claims. These rates apply to verified members using supported clients. Older
+clients retain the 35% standard and 12% welcome miss rates. They skip saved pass results and receive
+409 if they retry an already won pass from another device. Retrying never
+draws again. Deploy the backend before advertising the prizes on clients.
+
+The existing sponsor verification check applies to passes. Members who have
+yet to verify use the original draw without service passes. An eligible pass
+uses no code stock, email or wallet credit.
+It is stored on the winning receipt in the spin transaction. The result exposes
+`passAvailable` alongside the prize name. The private Profile summary includes
+unused counts in `passes`, for example `{"mentorship": 1, "coworking": 2}`.
+Zero counts are omitted. Acknowledging a win only dismisses the result.
+
+The next eligible charge automatically uses the oldest unused pass for that
+service. A zero price, a mentor charging 100 or more, a Basic scan above 200,
+an upgrade or an already sponsored scan leaves it untouched. A pass covers
+the full eligible charge, with no unused value paid out. Different services
+cannot spend each other's passes. No expiry applies. The member keeps the
+usual service access requirements and mentors receive their normal payout.
+
+Quotes preview coverage. At booking or charge the service locks the member's
+matching wins, verifies the price and records its own immutable session,
+checkout or booking ID in the same transaction. A stale free quote fails
+without a points debit. Refundable cancellations and qualifying failures
+restore the original pass. A repeated cancellation cannot release a later
+redemption. Only the owning service stores and processes its cancellation
+terms. Passes need no new database tables.
 
 ## Profile celebrations and saved plays
 
@@ -79,7 +113,8 @@ continues to support clients released before Profile gained this flow.
 ## Welcome draw rollout
 
 An eligible first or second lifetime play draws Codex at 20%, a half-price
-ticket at 12%, 10 Roo at 7%, 5 Roo at 19%, 1 Roo at 30%, or a miss at 12%.
+ticket at 12%, 10 Roo at 7%, 5 Roo at 19%, and 1 Roo at 6% on supported clients.
+The three service passes have the same rates as the standard draw.
 The standard draw remains the table above. A verified startup has two shared
 welcome draws across its affiliated founders. The global 36-hour Codex pace
 applies to both tables. A stock or verification fallback pays 5 Roo.

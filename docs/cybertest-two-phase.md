@@ -49,6 +49,24 @@ the receipt reports `sponsored: true` and `due_points: 0`, no balance is
 required, and charge, refund and settlement write no ledger rows. The scan
 service has already checked the payer's GitHub access to the repository.
 
+An [MLAI Arcade](mlai-arcade.md) free security scan covers one live Basic
+quote of up to 200 Roo points after any monthly-update discount. Personal and
+company workspaces qualify. Existing repository sponsorship takes priority.
+Upgrades, test checkouts, legacy flat fees and quotes above 200 leave the
+prize available.
+
+The quote sets `pricing_snapshot.arcade_prize` to `security_scan`, reports
+`sponsored: true` and shows zero `due_points`. The payer still confirms the
+original `points` and scope. Only charging an authorized checkout uses a
+prize. If another checkout uses it first, confirmation or charge returns
+409 `ARCADE_PRIZE_UNAVAILABLE`. Recovery retires the stale offer so the payer
+can review a new quote. As with other sponsored purchases, the settlement
+retains the delivered value for upgrade eligibility and the wallet stays
+unchanged.
+
+Pre-dispatch refunds and failed delivery without a saved report return the
+prize once. A saved partial report keeps its original purchase for continuation.
+
 There can be one active or delivered upgrade per basic purchase. A fully
 refunded failed upgrade may be explicitly purchased again. There is no second
 48-to-124 upgrade step. Expired unpaid offers can be replaced.
@@ -227,8 +245,9 @@ inspection checks the member's session, device and community access.
 
 The points service binds a personal quote to that member and their workspace.
 A Basic execution plan is required. The member previews and authorizes the
-price in Chat before starting. Personal reviews use the member's points for
-every repository. Roll out the matching scan service and Chat entry together.
+price in Chat before starting. Personal reviews use the member's points unless
+an Arcade prize covers the quote. Roll out the matching scan service and Chat
+entry together.
 
 ## Native app access to Basic reviews
 

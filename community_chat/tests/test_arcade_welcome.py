@@ -61,6 +61,15 @@ class WelcomeOddsTests(SimpleTestCase):
         self.assertEqual(arcade.draw_prize(welcome=True, bucket=84), ("event_ticket", 0))
         self.assertEqual(arcade.draw_prize(welcome=True, bucket=88), ("none", 0))
 
+        with_passes = Counter(
+            arcade.draw_prize(welcome=True, passes=True, bucket=bucket)
+            for bucket in range(100)
+        )
+        self.assertEqual(with_passes, {("codex_credits", 0): 20, ("event_ticket", 0): 12,
+                                      ("roo_points", 10): 7, ("roo_points", 5): 19,
+                                      ("roo_points", 1): 6, ("mentorship", 0): 15,
+                                      ("security_scan", 0): 1, ("coworking", 0): 20})
+
 
 @override_settings(**FLAGS)
 class WelcomePolicyTests(TestCase):

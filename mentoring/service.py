@@ -8,7 +8,7 @@ serialises writers for one mentor.
 Points flow (all via PointsService, source MANUAL, reference_type MENTOR_SESSION
 so no roo migration is needed):
   request  -> nothing is charged (only an early balance check)
-  accept   -> spend  key mentor_charge:{id}   founder pays the price snapshot
+  accept   -> redeem an eligible Arcade pass or spend key mentor_charge:{id}
   cancel after accept, before the start time -> refund key mentor_release:{id}
   cancel at or after the start time -> refused (session_started), by either side
   decline / expiry / cancel before accept -> no points move
@@ -30,6 +30,7 @@ from django.db.models import Q
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
+from community_chat import arcade_passes
 from roo.models import PointsAccount
 from roo.permissions import InsufficientBalanceError
 from roo.services import PointsService
@@ -461,6 +462,7 @@ def serialize_session(session, viewer):
         'ends_at': session.ends_at.isoformat(),
         'expires_at': session.expires_at.isoformat(),
         'price_roo': session.price_roo,
+        'arcade_pass': not is_mentor and _uses_arcade_pass(session),
         'location_type': session.location_type,
         'location_detail': session.location_detail if show_location else '',
         # Only the two participants ever load a session, and the link is shown
@@ -517,9 +519,24 @@ def _my_feedback(session, viewer):
 
 # ------------------------------------------------------------------- points
 
+def _uses_arcade_pass(session):
+    return getattr(session, 'booking_snapshot', {}).get('arcade_pass') is True
+
+
+def _pass_unavailable():
+    return MentoringError(
+        'arcade_pass_unavailable',
+        'The free session is no longer available. Please review the booking again.', 409,
+    )
+
+
 def _refund_charge(session, *, actor_slack_id):
     """Refund the founder if (and only if) they were charged. Idempotent by key."""
     if session.charge_ledger_entry_id is None:
+        if _uses_arcade_pass(session) and session.status in (
+            MentorSession.STATUS_PROVISIONING, MentorSession.STATUS_ACCEPTED,
+        ):
+            arcade_passes.restore(session.founder, 'mentorship', str(session.pk))
         return
     ledger, _ = PointsService.refund(
         user=session.founder,
@@ -542,6 +559,12 @@ def _charge_founder(session):
         # Free session: nothing to charge, and spend() refuses a zero delta.
         return
     _lock_users(session.founder_id)
+    if arcade_passes.redeem(session.founder, 'mentorship', session.price_roo, str(session.pk)):
+        session.booking_snapshot = {**session.booking_snapshot, 'arcade_pass': True}
+        return
+    # Never silently spend Roo when a quote or request promised a free session.
+    if _uses_arcade_pass(session):
+        raise _pass_unavailable()
     account = PointsAccount.objects.select_for_update().filter(user=session.founder).first()
     if account is not None:
         PointsService._ensure_microroo_account(account)
@@ -608,8 +631,13 @@ class MentoringService:
         from .directory_stats import directory_statistics
         profiles = list(MentoringService.directory_profiles().select_related('user'))
         stats = directory_statistics(profiles)
+        # Read the viewer's unused passes once for the entire directory.
+        has_pass = 'mentorship' in arcade_passes.counts(viewer)
         return [
-            {**serialize_mentor(p), **stats[p.pk], 'is_me': p.user_id == viewer.pk}
+            {
+                **serialize_mentor(p), **stats[p.pk], 'is_me': p.user_id == viewer.pk,
+                'arcade_pass': has_pass and p.user_id != viewer.pk and arcade_passes.eligible('mentorship', p.price_roo),
+            }
             for p in profiles
         ]
 
@@ -972,10 +1000,12 @@ class MentoringService:
 
     @classmethod
     def request_session(cls, *, founder, mentor_id, starts_at, brief,
-                        client_request_id, expected_price=None):
+                        client_request_id, expected_price=None, require_arcade_pass=False):
         mentor_id = parse_mentor_id(mentor_id)
         starts_at = parse_aware_datetime(starts_at)
         request_id = parse_request_id(client_request_id)
+        if not isinstance(require_arcade_pass, bool):
+            raise MentoringError('invalid_field', 'require_arcade_pass must be a boolean.', 400)
         if isinstance(expected_price, bool) or not isinstance(expected_price, int):
             raise MentoringError(
                 'expected_price_required',
@@ -1039,11 +1069,15 @@ class MentoringService:
 
                 # Nothing is charged now; this only fails early for a founder who
                 # clearly cannot pay. The charge happens when the mentor accepts.
-                if PointsService.get_available_microroo(founder) < PointsService.roo_to_microroo(mentor.price_roo):
+                has_pass = arcade_passes.available(founder, 'mentorship', mentor.price_roo)
+                if require_arcade_pass and not has_pass:
+                    raise _pass_unavailable()
+                if not has_pass and PointsService.get_available_microroo(founder) < PointsService.roo_to_microroo(mentor.price_roo):
                     raise InsufficientBalanceError('not enough points')
                 session = MentorSession(
                     mentor=mentor, founder=founder, starts_at=starts_at, ends_at=ends_at,
                     price_roo=mentor.price_roo,
+                    booking_snapshot={'arcade_pass': True} if has_pass else {},
                     location_type=chosen, location_detail=detail,
                     buffer_before_minutes=mentor.buffer_before_minutes,
                     buffer_after_minutes=mentor.buffer_after_minutes,

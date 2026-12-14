@@ -1867,16 +1867,17 @@ class CoworkingViewSet(viewsets.ViewSet):
             check_date = start_date + timedelta(days=i)
             available, capacity = CoworkingService.check_availability(check_date)
             if user is not None:
-                cost_points = CoworkingService.get_coworking_cost(
+                cost_points, arcade_pass = CoworkingService.quote(
                     user=user, booking_date=check_date
                 )
             else:
-                cost_points = standard_cost
+                cost_points, arcade_pass = standard_cost, False
             results.append({
                 'date': check_date.isoformat(),
                 'available_slots': available,
                 'total_capacity': capacity,
                 'cost_points': cost_points,
+                **({'arcade_pass': True} if arcade_pass else {}),
                 'is_bookable': available > 0,
             })
 

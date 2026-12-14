@@ -37,20 +37,25 @@ class InsufficientBalanceError(Exception):
     pass
 
 
+class CoworkingPriceChangedError(ValueError):
+    pass
+
+
 class CoworkingTodayTests(unittest.TestCase):
     def setUp(self):
         self.service = Mock()
         self.model = Mock()
         self.model.objects.filter.return_value.first.return_value = None
-        self.service.get_coworking_cost.return_value = 8
-        self.booking = SimpleNamespace(pk="booking-123", points_cost=4)
+        self.service.quote.return_value = (8, False)
+        self.booking = SimpleNamespace(pk="booking-123", points_cost=4, arcade_pass=False)
         self.service.book.return_value = (self.booking, True)
         self.user = SimpleNamespace(pk="member-123", slack_id="UMEMBER", is_authenticated=True)
         self.announce = Mock(return_value=True)
         modules = {}
         for name, attrs in {
             "roo.models": {"CoworkingBooking": self.model},
-            "roo.services": {"CoworkingService": self.service},
+            "roo.services": {"CoworkingService": self.service,
+                             "CoworkingPriceChangedError": CoworkingPriceChangedError},
             "roo.permissions": {"InsufficientBalanceError": InsufficientBalanceError},
             "community_chat.authentication": {"CommunityChatAccountAuthentication": NoSessionAuthentication},
             "community_chat.coworking_announcement": {"announce_booking": self.announce},
@@ -102,8 +107,34 @@ class CoworkingTodayTests(unittest.TestCase):
         response = self.request()
         self.assertEqual(response.data["status"], "booked")
         self.assertEqual(response.data["points_cost"], 4)
-        self.service.get_coworking_cost.assert_not_called()
+        self.service.quote.assert_not_called()
         self.service.book.assert_not_called()
+
+    def test_free_day_is_quoted_booked_and_restored_with_zero_cost(self):
+        self.service.quote.return_value = (0, True)
+        quote = self.request().data
+        self.assertTrue(quote["arcade_pass"])
+        self.assertEqual(quote["points_cost"], 0)
+        self.booking.points_cost = 0
+        self.booking.arcade_pass = True
+        booked = self.request("post", {"date": quote["date"], "expected_points_cost": 0})
+        self.assertEqual(booked.status_code, 201)
+        self.assertEqual(self.service.book.call_args.kwargs["expected_points_cost"], 0)
+        self.assertTrue(booked.data["arcade_pass"])
+        self.assertEqual(booked.data["points_cost"], 0)
+        self.model.objects.filter.return_value.first.return_value = self.booking
+        self.assertEqual(self.request().data, booked.data)
+
+    def test_bad_quotes_and_stale_free_days_do_not_book(self):
+        for price in (None, False, -1, 0.0, "0"):
+            response = self.request("post", {"date": "2026-09-11", "expected_points_cost": price})
+            self.assertEqual(response.status_code, 400)
+        self.service.book.assert_not_called()
+        self.service.book.side_effect = CoworkingPriceChangedError("Price changed")
+        response = self.request("post", {"date": "2026-09-11", "expected_points_cost": 0})
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.data["code"], "booking_price_changed")
+        self.announce.assert_not_called()
 
     def test_book_uses_only_authenticated_identity_and_returns_receipt(self):
         response = self.request("post", {

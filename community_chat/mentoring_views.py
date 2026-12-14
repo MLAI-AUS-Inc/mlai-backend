@@ -147,6 +147,7 @@ class MentorSessionsView(MentoringBaseView):
             brief=data.get('brief'),
             client_request_id=data.get('client_request_id'),
             expected_price=data.get('expected_price'),
+            require_arcade_pass=data.get('require_arcade_pass', False),
         )
         return Response(serialize_session(session, request.user), status=201 if created else 200)
 
