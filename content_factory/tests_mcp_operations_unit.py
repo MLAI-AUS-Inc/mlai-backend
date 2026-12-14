@@ -182,6 +182,17 @@ class ArticleMCPServiceTests(SimpleTestCase):
             title="Private article", slug="private-article", primary_keyword="private article",
             publish_status="written", published_at=timezone.now())
 
+    def test_direct_draft_link_only_applies_to_private_completed_portable_reviews(self):
+        self._packaged_article()
+        legacy = operations.review_url(self.company, self.run.run_id)
+        self.assertEqual(operations._draft_review_url(self.company, self.run, private_only=False), legacy)
+        self.run.status = "awaiting_approval"
+        self.assertEqual(operations._draft_review_url(self.company, self.run, private_only=True), legacy)
+        self.run.status = "completed"
+        self.run.run_request = {"delivery_mode": "review_draft"}
+        self.run.result = {}
+        self.assertEqual(operations._draft_review_url(self.company, self.run, private_only=True), legacy)
+
     def test_completed_portable_writing_record_is_still_a_private_editable_draft(self):
         article = self._packaged_article()
         with self._private_reviews(written=[article]) as (remote, update, args):
@@ -191,8 +202,11 @@ class ArticleMCPServiceTests(SimpleTestCase):
             remote.assert_not_called()
             current = operations.draft(self.user, self.company, self.run.run_id, private_only=True)
             self.assertEqual(current["revision"], args["expectedRevision"])
+            expected_url = f"https://chat.example.test/my-startup/runs/article-1/draft?company_id={self.company.pk}"
+            self.assertEqual(current["reviewUrl"], expected_url)
             saved = operations.revise(self.user, self.company, args, private_only=True)
             self.assertEqual(saved["revision"], "r2")
+            self.assertEqual(saved["reviewUrl"], expected_url)
             update.assert_called_once()
             self.assertEqual(update.call_args.kwargs["data"]["textEdits"], args["textEdits"])
 
@@ -204,6 +218,8 @@ class ArticleMCPServiceTests(SimpleTestCase):
             remote.return_value["fields"][0]["protected"] = True
             current = operations.draft(self.user, self.company, self.run.run_id, private_only=True)
             self.assertTrue(current["previewPending"])
+            self.assertEqual(current["reviewUrl"],
+                             f"https://chat.example.test/my-startup/runs/article-1/draft?company_id={self.company.pk}")
             self.assertEqual(current["articleExport"]["markdown"], "# Original")
             self.assertEqual(current["fields"], [])
             with self.assertRaises(operations.ArticleOperationError):
@@ -277,6 +293,7 @@ class ArticleMCPServiceTests(SimpleTestCase):
             remote.assert_not_called()
             read = operations.draft(self.user, self.company, self.run.run_id, private_only=True)
             self.assertEqual([row["id"] for row in read["fields"]], ["title"])
+            self.assertEqual(read["reviewUrl"], operations.review_url(self.company, self.run.run_id))
             for edit in ({"fieldId": "hero"}, {"fieldId": "protected"}, {"fieldId": "comments"}, {"originalValue": "Other"}):
                 with self.subTest(edit=edit), self.assertRaises(operations.ArticleOperationError):
                     operations.revise(self.user, self.company, {**args, "textEdits": [{**args["textEdits"][0], **edit}]},
@@ -286,6 +303,7 @@ class ArticleMCPServiceTests(SimpleTestCase):
             update.assert_not_called()
             saved = operations.revise(self.user, self.company, args, private_only=True)
             self.assertNotIn("workerSecret", saved)
+            self.assertEqual(saved["reviewUrl"], read["reviewUrl"])
             self.assertEqual((saved["companyId"], saved["runId"], saved["revision"]), (str(self.company.pk), self.run.run_id, "r2"))
             self.assertEqual(update.call_args.kwargs["data"]["textEdits"], args["textEdits"])
             self.run.result["article_review_updates"] = {args["idempotencyKey"]: {"status": "accepted"}}
