@@ -458,6 +458,11 @@ install_remote_env_secret() {
 }
 
 echo "🔐 Updating MLAI Chat credentials (values redacted)..."
+if [ -n "${COMMUNITY_CHAT_TURNSTILE_MODE:-}" ]; then
+    # The key pair is needed only in the two API slots, never in the shared worker .env.
+    printf '%s\n%s\n%s\n' "$COMMUNITY_CHAT_TURNSTILE_MODE" "${COMMUNITY_CHAT_TURNSTILE_SITE_KEY:-}" "${COMMUNITY_CHAT_TURNSTILE_SECRET:-}" \
+        | ssh "$DEPLOY_SSH_TARGET" "python3 -I $PROJECT_DIR/scripts/install_chat_turnstile.py"
+fi
 install_remote_env_secret COMMUNITY_CHAT_EMAIL_CODE_PEPPER "$COMMUNITY_CHAT_EMAIL_CODE_PEPPER"
 install_remote_env_secret COMMUNITY_CHAT_EMAIL_CODE_DELIVERY_SECRET "$COMMUNITY_CHAT_EMAIL_CODE_DELIVERY_SECRET"
 install_remote_env_secret COMMUNITY_CHAT_ADAPTER_TOKEN "$COMMUNITY_CHAT_ADAPTER_TOKEN"

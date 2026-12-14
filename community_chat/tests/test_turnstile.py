@@ -87,6 +87,34 @@ class TurnstileTests(SimpleTestCase):
         self.assert_blocked(self.send(turnstile_token="", onboarding_version=1), "turnstile_required")
         self.verify.assert_not_called()
 
+    @override_settings(COMMUNITY_CHAT_TURNSTILE_LEGACY_NATIVE_SIGNIN=True)
+    def test_legacy_native_can_only_request_signin_even_if_it_asks_to_sign_up(self):
+        for platform, origin in (("macos", "tauri://localhost"), ("ios", ""), ("android", "mlaichat://callback")):
+            with self.subTest(platform=platform):
+                self.quota.reset_mock()
+                self.issue.reset_mock()
+                response = self.send(platform, origin, email=f"{platform}@example.com", onboarding_version=1)
+                self.assertEqual(response.status_code, 202)
+                self.assertEqual(self.issue.call_args.kwargs["onboarding_version"], 0)
+                self.quota.assert_called_once()
+                self.verify.assert_not_called()
+                self.assertEqual(self.send(platform, origin, email=f"{platform}@example.com").status_code, 429)
+                self.issue.assert_called_once()
+
+    @override_settings(COMMUNITY_CHAT_TURNSTILE_LEGACY_NATIVE_SIGNIN=True)
+    def test_web_and_capable_native_still_require_proof_in_compatibility_mode(self):
+        self.assert_blocked(self.send(), "turnstile_required")
+        self.assert_blocked(self.send("macos", ORIGIN), "turnstile_required")
+        for platform, origin in (("macos", "tauri://localhost"), ("ios", ""), ("android", "")):
+            with self.subTest(platform=platform):
+                self.assert_blocked(self.send(platform, origin, turnstile_supported=True), "turnstile_required")
+                self.assert_blocked(self.send(platform, origin, turnstile_token=""), "turnstile_required")
+                self.assert_blocked(self.send(platform, origin, turnstile_token=" "), "turnstile_invalid")
+        response = self.send("ios", "", onboarding_version=1, turnstile_supported=True, turnstile_token="proof")
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(self.issue.call_args.kwargs["onboarding_version"], 1)
+        self.verify.assert_called_once()
+
     def test_bad_tokens_and_origins_fail_locally(self):
         for token in (True, ["unexpected"], 3, " ", "trailing ", "x" * 2049, "a\nb"):
             with self.subTest(token_type=type(token)):
