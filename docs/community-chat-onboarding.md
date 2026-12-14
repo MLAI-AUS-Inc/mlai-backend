@@ -30,7 +30,7 @@ signup flag is disabled. The flag is not a suspension/revocation mechanism.
 
 ## Turnstile for sign-in and signup emails
 
-`COMMUNITY_CHAT_TURNSTILE_ENABLED` defaults to false. When enabled, every
+`COMMUNITY_CHAT_TURNSTILE_ENABLED` defaults to false. In strict mode, every
 `POST /api/v1/community-chat/auth/email-code/request/` needs a fresh
 `turnstile_token`, including signup and resends on all platforms. Code
 verification, session refreshes, shared website magic links and worker
@@ -78,14 +78,30 @@ The API marks successful demo responses with `"simulated": true`.
    Use comma-separated exact hostnames such as `api.mlai.au`, without schemes,
    ports or wildcards. Local loopback requires local debug mode and an explicit
    entry. Email workers need no Turnstile credentials.
-2. Keep enforcement off until compatible web, desktop and mobile clients
-   are available. Older clients cannot request codes once it is on. Test
+2. Test
    signup, sign-in, resend, expired proofs, immediate replay and an unavailable
    verifier in staging first. [Cloudflare test keys](https://developers.cloudflare.com/turnstile/troubleshooting/testing/)
    omit the action on success, so use a real staging widget to check the full
    contract. Never weaken validation for test keys.
-3. Set `COMMUNITY_CHAT_TURNSTILE_ENABLED=true` on all API web instances for
-   enforcement. To roll back, set it to false and reload the API instances.
+3. In the backend Actions settings, set the variable
+   `COMMUNITY_CHAT_TURNSTILE_SITE_KEY` and secret `COMMUNITY_CHAT_TURNSTILE_SECRET`.
+   Set the variable `COMMUNITY_CHAT_TURNSTILE_MODE` to `native-signin` during
+   rollout, then deploy through the normal main release. Deployment checks
+   changed credentials with Siteverify before replacing the web-only file
+   `/etc/mlai/chat-turnstile/runtime.env`. An unset mode leaves the file alone.
+4. Web requests always need a proof during rollout. Updated native apps send
+   `turnstile_supported: true` on the first request and every resend. They
+   receive the same challenge as web. While
+   `COMMUNITY_CHAT_TURNSTILE_LEGACY_NATIVE_SIGNIN=true`, a native request from
+   a matching app origin without either Turnstile field uses the existing
+   sign-in-only flow. The server forces onboarding version zero, retains
+   throttles and returns the same generic response regardless of membership.
+   New users on old apps must first sign up at https://chat.mlai.au/home.
+   Client claims can be imitated, so existing account email sends remain
+   exposed to rate-limited requests until this exception is retired.
+5. After compatible native versions are in use, set the mode to `strict` and
+   deploy. For emergency rollback use `off` and deploy. This removes the
+   web-only key pair and disables the check without a Cloudflare dependency.
    No schema change or email replay is needed.
 
 ## Public homepage sign-in button
