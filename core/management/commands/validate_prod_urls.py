@@ -213,6 +213,14 @@ def _validate_community_chat_contract(errors: list[str]) -> None:
         )
     if not _as_bool(getattr(settings, "COMMUNITY_CHAT_EMAIL_CODE_AUTH_ENABLED", False)):
         errors.append("COMMUNITY_CHAT_EMAIL_CODE_AUTH_ENABLED must be true in production.")
+    if settings.COMMUNITY_CHAT_TURNSTILE_ENABLED:
+        from community_chat.turnstile import is_configured
+
+        if not is_configured() or "api.mlai.au" not in settings.TURNSTILE_HOSTNAMES:
+            errors.append(
+                "Chat Turnstile needs distinct site and secret keys and "
+                "TURNSTILE_HOSTNAMES including api.mlai.au."
+            )
     # Password sign-in now issues the same installation-bound, revocable account
     # session and onboarding decision as email codes. It may be enabled as an
     # ordinary login option; email-code and device auth remain required below.

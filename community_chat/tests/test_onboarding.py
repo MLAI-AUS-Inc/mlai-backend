@@ -211,12 +211,40 @@ class MemberOnboardingTests(TestCase):
         self.assertTrue(self.client.get(self.url).data["onboarding"]["basics_complete"])
 
     def test_new_account_is_created_only_after_valid_code_and_without_bootstrap_access(self):
+        self._verify_new_account_signup()
+
+    @override_settings(
+        COMMUNITY_CHAT_TURNSTILE_ENABLED=True,
+        TURNSTILE_SITE_KEY="test-site-key",
+        TURNSTILE_SECRET="test-server-key",
+        TURNSTILE_HOSTNAMES=["api.mlai.au"],
+    )
+    def test_turnstile_signup_with_a_new_account(self):
+        with patch("community_chat.turnstile.requests.post") as siteverify:
+            siteverify.return_value.status_code = 200
+            siteverify.return_value.json.return_value = {
+                "success": True,
+                "hostname": "api.mlai.au",
+                "action": "chat_email_code",
+            }
+            self._verify_new_account_signup(turnstile_token="test-proof")
+            siteverify.assert_called_once()
+
+    def _verify_new_account_signup(self, turnstile_token=None):
         client = APIClient()
         installation = str(uuid.uuid4())
-        response = client.post(reverse("community_chat_email_code_request"), {
+        url = reverse("community_chat_email_code_request")
+        request = {
             "email": "NewSignup@Example.com", "onboarding_version": 1, "client_id": "mlai-chat-web",
             "device": {"installation_id": installation, "public_key": "a" * 64, "platform": "web", "name": "Browser"},
-        }, format="json", HTTP_ORIGIN=ORIGIN)
+        }
+        if turnstile_token:
+            response = client.post(url, request, format="json", HTTP_ORIGIN=ORIGIN)
+            self.assertEqual(response.status_code, 403)
+            self.assertEqual(response.data, {"error": "turnstile_required"})
+            self.assertFalse(CommunityChatEmailCodeChallenge.objects.filter(installation_id=installation).exists())
+            request["turnstile_token"] = turnstile_token
+        response = client.post(url, request, format="json", HTTP_ORIGIN=ORIGIN)
         self.assertEqual(response.status_code, 202)
         self.assertFalse(get_user_model().objects.filter(email="newsignup@example.com").exists())
         challenge = CommunityChatEmailCodeChallenge.objects.get(pk=response.data["challenge_id"])

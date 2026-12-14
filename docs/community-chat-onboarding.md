@@ -28,6 +28,66 @@ An active shared MLAI account alone does not prove community admission while
 signup is enabled. Existing application decisions remain enforced when the
 signup flag is disabled. The flag is not a suspension/revocation mechanism.
 
+## Turnstile for sign-in and signup emails
+
+`COMMUNITY_CHAT_TURNSTILE_ENABLED` defaults to false. When enabled, every
+`POST /api/v1/community-chat/auth/email-code/request/` needs a fresh
+`turnstile_token`, including signup and resends on all platforms. Code
+verification, session refreshes, shared website magic links and worker
+retries of already queued mail are unchanged. This check reduces automated
+requests. It does not establish identity or replace mailbox verification.
+
+| Response | Client action |
+| --- | --- |
+| 403 `{"error":"turnstile_required"}` | Open the widget for this request. |
+| 403 `{"error":"turnstile_invalid"}` | Discard the proof and let the user retry with a fresh widget. |
+| 503 `{"error":"turnstile_unavailable"}` | Show a temporary failure and offer retry later. |
+| 429 | Respect the existing cooldown. Get a new proof for the next attempt. |
+| 202 | Continue to code entry with the existing generic response. |
+
+The public, uncached widget lives at
+`GET /api/v1/community-chat/auth/email-code/turnstile/`. It returns 404 when
+disabled, unconfigured or served on an unlisted host. Never put email
+addresses or tokens in widget URLs. Submit the result in the POST body only.
+The server sends the token, a server-only secret and the trusted client IP
+when known to [Cloudflare Siteverify](https://developers.cloudflare.com/turnstile/get-started/server-side-validation/).
+It requires success, the exact action `chat_email_code` and an allowed
+hostname. Because redemption can take time to propagate, the API also
+atomically claims a SHA-256 digest of each accepted token for five minutes
+in the shared cache. Rejected requests leave the send quota and any previous
+code intact. A successful check consumes the proof even when the existing
+send limits then apply.
+
+### Local checks
+
+Run `python scripts/test_without_database.py community_chat.tests.test_turnstile community_chat.tests.test_turnstile_widget` to check the API contract offline.
+For the interactive demo, run `python scripts/preview_chat_turnstile.py` from
+the backend checkout alongside the Chat preview on `http://127.0.0.1:4765`.
+The backend binds to `127.0.0.1:4766` and accepts only the published dummy
+token. The browser fetches the test widget from Cloudflare. The demo replaces
+Siteverify and code delivery with synthetic responses, uses a fixed
+`member@example.invalid` recipient, clears its own in-memory state between
+attempts and blocks database access and outbound connections from the server.
+The API marks successful demo responses with `"simulated": true`.
+
+### Rollout
+
+1. Configure a dedicated Managed widget for the API host serving the page.
+   Set `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET` and `TURNSTILE_HOSTNAMES` in the
+   API web service environment. Only the public site key goes to clients.
+   Use comma-separated exact hostnames such as `api.mlai.au`, without schemes,
+   ports or wildcards. Local loopback requires local debug mode and an explicit
+   entry. Email workers need no Turnstile credentials.
+2. Keep enforcement off until compatible web, desktop and mobile clients
+   are available. Older clients cannot request codes once it is on. Test
+   signup, sign-in, resend, expired proofs, immediate replay and an unavailable
+   verifier in staging first. [Cloudflare test keys](https://developers.cloudflare.com/turnstile/troubleshooting/testing/)
+   omit the action on success, so use a real staging widget to check the full
+   contract. Never weaken validation for test keys.
+3. Set `COMMUNITY_CHAT_TURNSTILE_ENABLED=true` on all API web instances for
+   enforcement. To roll back, set it to false and reload the API instances.
+   No schema change or email replay is needed.
+
 ## Public homepage sign-in button
 
 The marketing homepage sends a credentialed GET to

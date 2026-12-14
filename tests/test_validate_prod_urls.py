@@ -80,6 +80,22 @@ class ValidateProdUrlsTests(SimpleTestCase):
     def test_normal_password_sign_in_can_coexist_with_required_email_and_device_auth(self):
         self.assertEqual(self._validation_errors(COMMUNITY_CHAT_PASSWORD_AUTH_ENABLED=True), [])
 
+    def test_enabled_turnstile_requires_api_widget_host_and_keys(self):
+        valid = {
+            "COMMUNITY_CHAT_TURNSTILE_ENABLED": True,
+            "TURNSTILE_SITE_KEY": "synthetic-site",
+            "TURNSTILE_SECRET": "synthetic-secret",
+            "TURNSTILE_HOSTNAMES": ["api.mlai.au"],
+        }
+        self.assertEqual(self._validation_errors(**valid), [])
+        for invalid in (
+            {"TURNSTILE_SITE_KEY": ""}, {"TURNSTILE_SECRET": ""},
+            {"TURNSTILE_HOSTNAMES": ["chat.mlai.au"]},
+            {"TURNSTILE_HOSTNAMES": ["api.mlai.au", "localhost"]},
+        ):
+            errors = self._validation_errors(**{**valid, **invalid})
+            self.assertTrue(any("Chat Turnstile" in error for error in errors))
+
     def test_content_factory_docker_alias_is_rejected_by_default(self):
         errors = self._validation_errors(CONTENT_FACTORY_URL="http://content-factory-web:8000")
 

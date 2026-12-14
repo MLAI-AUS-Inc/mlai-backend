@@ -32,6 +32,7 @@ tests
 **/tests.py
 **/tests_*.py
 **/test_*.py
+scripts/preview_chat_turnstile.py
 README.md
 AGENTS.md
 ARCHITECTURE.md
