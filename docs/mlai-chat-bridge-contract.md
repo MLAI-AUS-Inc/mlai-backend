@@ -1934,9 +1934,12 @@ It checks the original account, consent, OAuth generation, device verification,
 room, private audience and write scope before each attempt. A deferred write
 requires the exact native Slack destination and never falls back to history.
 The waiting entry itself serves as the durable receipt. A newer relay revision
-replaces it, and a direct owner mark-unread cancels a waiting read in that
-room. Private lookups stay in the current owner audience and never use public
-message tables.
+replaces it, and a direct owner mark-unread cancels the same waiting read
+whether addressed by Slack ID or Chat room ID. With cursor push enabled,
+deferred reads and unreads recover the prior consent revision before writing
+to Slack. An unavailable Slack read position backs off only the affected room.
+Private lookups stay in the current owner audience and never use public message
+tables.
 
 The existing durable read receipt handles ordinary advance-only exports. An
 explicit unread cancels older read intents and uses the exact anchor position
