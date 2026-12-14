@@ -1,5 +1,5 @@
 """Studio authorization and provider contracts, without database or network."""
-from datetime import date
+from datetime import date, timedelta
 import json
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -7,9 +7,10 @@ from unittest.mock import Mock, patch
 from django.db.models import Q
 from django.test import SimpleTestCase, override_settings
 from django.urls import resolve
+from django.utils import timezone
 from rest_framework.test import APIRequestFactory, force_authenticate
 
-from crm.studio import access, prospecting, services
+from crm.studio import access, email, prospecting, services
 
 ROOT = "/api/v1/community-chat/crm/studio"
 SEARCH = ROOT + "/prospects/"
@@ -169,3 +170,61 @@ class StudioProspectingTests(SimpleTestCase):
         self.assertEqual(response.data["account"]["lifecycle"], "client")
         self.assertFalse(response.data["created"])
         save.assert_called_once_with(self.actor, "opaque")
+
+    @override_settings(STUDIO_SALES_EMAIL_TRANSPORT="synthetic.transport")
+    def test_outbox_rechecks_actor_scope_after_cutover_or_reassignment(self):
+        now = timezone.now()
+        sender = "studio@example.org"
+        recipient = "lead@example.net"
+        contact = SimpleNamespace(email=recipient)
+        for initial_scope, initial_owner, final_owner, expected in (
+            (False, 9, 9, "cancelled"),  # Shared access ends while mail is queued.
+            (True, 7, 9, "cancelled"),   # Assigned deal changes owners before dispatch.
+            (True, 7, 7, "sent"),        # Still eligible; a control for the transport.
+        ):
+            with self.subTest(initial_scope=initial_scope, initial_owner=initial_owner, final_owner=final_owner):
+                deal = Mock(pk="synthetic-deal", owner_id=initial_owner)
+                deal.contacts.filter.return_value.first.return_value = contact
+                deal.contact_roles.filter.return_value.exists.return_value = True
+                with patch.object(services, "actor_allowed", return_value=True), \
+                     patch.object(email, "configuration", return_value=(sender, sender)), \
+                     patch.object(email, "_eligible", return_value=True), \
+                     patch.object(email, "lock_deal", return_value=deal), \
+                     patch.object(email.StudioSalesEmail, "objects") as outbox, \
+                     patch.object(email.StudioDeal.objects, "select_for_update") as locked_deals, \
+                     patch.object(email, "import_string") as import_transport:
+                    outbox.filter.return_value.first.return_value = None
+
+                    def build_queued(*, request_key, defaults):
+                        self.assertEqual(request_key, "synthetic-request")
+                        return SimpleNamespace(
+                            pk="synthetic-mail", created_at=now, attempts=0, status="queued",
+                            actor=self.actor, deal_id=deal.pk, contact=contact, save=Mock(),
+                            **{k: v for k, v in defaults.items() if k != "actor"},
+                        ), True
+
+                    outbox.get_or_create.side_effect = build_queued
+                    with override_settings(STUDIO_SALES_ASSIGNED_ONLY_ENABLED=initial_scope):
+                        queued = email.queue.__wrapped__(
+                            self.actor, deal, contact_id=1, subject="Synthetic follow-up", body="Test only",
+                            request_key="synthetic-request", confirmed_recipient=recipient,
+                            confirmed_sender=sender,
+                        )
+                    self.assertEqual(queued.status, "queued")
+
+                    deal.owner_id = final_owner
+                    locked_deals.return_value.get.return_value = deal
+                    due = outbox.select_for_update.return_value.filter.return_value.order_by.return_value
+                    due.first.return_value = queued
+                    with override_settings(STUDIO_SALES_ASSIGNED_ONLY_ENABLED=True):
+                        self.assertTrue(email._dispatch_one.__wrapped__(now + timedelta(minutes=1)))
+
+                    self.assertEqual(queued.status, expected)
+                    self.assertIsNone(queued.next_attempt_at)
+                    queued.save.assert_called_once()
+                    if expected == "cancelled":
+                        self.assertEqual(queued.failure_code, "eligibility_changed")
+                        import_transport.assert_not_called()
+                    else:
+                        import_transport.assert_called_once_with("synthetic.transport")
+                        import_transport.return_value.assert_called_once()

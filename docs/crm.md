@@ -1068,6 +1068,13 @@ prospecting stay manager-only in that mode. Individual deal details,
 notes, state changes and sending remain scoped to the deal owner. This
 does not change other, independently authorised CRM contact views.
 
+Before enabling assigned-only mode, review pending Studio outbox items with
+the lead managers. The worker checks the original actor’s access again before
+dispatch: a switch to assigned-only or a reassignment can cancel a queued
+message as `eligibility_changed`. After cutover, check the affected deals'
+timelines. If a follow-up is still needed, have the new owner review and
+confirm it; do not replay cancelled messages automatically.
+
 Studio developer-application records are not a source for the sales queue.
 
 ### Company prospecting
