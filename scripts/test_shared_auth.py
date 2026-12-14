@@ -30,5 +30,8 @@ import django
 django.setup()
 from core import shared_auth_signals  # noqa: F401
 from django.test.runner import DiscoverRunner
-failures=DiscoverRunner(verbosity=1).run_tests(['core.tests.test_shared_auth'])
+labels = sys.argv[1:] or ['core.tests.test_shared_auth']
+if labels != ['core.tests.test_shared_auth']:
+    raise SystemExit('This isolated runner selects only core.tests.test_shared_auth')
+failures=DiscoverRunner(verbosity=1).run_tests(labels)
 raise SystemExit(bool(failures))
