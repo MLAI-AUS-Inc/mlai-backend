@@ -129,14 +129,27 @@ class PulseOpsTests(TestCase):
         self.assertEqual(meta["dead_letters"][1]["replay_count"], 1)
         self.assertFalse(meta["dead_letters"][1]["retryable"])
 
-    def test_terminal_claim_preserves_pins_and_cannot_readmit_on_repeat(self):
+    def test_superseded_terminal_run_retires_the_retry_without_touching_pins(self):
         self.run.status, self.run.resume_available = "failed", True
-        self.run.run_request["saved_revisions"] = {"2026-11-01": {"revision_id": 999}}
+        pins = {"2026-11-01": {"revision_id": 999}}
+        self.run.run_request["saved_revisions"] = pins
         self.run.save()
-        self.assertEqual(self.decide().status_code, 409)
+        stopped_at = self.run.updated_at
+
+        for _ in range(2):
+            self.assertEqual(self.decide().data, {"enqueue": False, "step_key": ""})
         self.run.refresh_from_db()
         self.assertEqual(self.run.status, "failed")
-        del self.run.run_request["saved_revisions"]
+        self.assertEqual(self.run.updated_at, stopped_at)
+        self.assertEqual(self.run.run_request["saved_revisions"], pins)
+        letter = self.run.result["_valley_meta"]["dead_letters"][1]
+        self.assertEqual(letter["resolution"], "superseded")
+        self.assertTrue(letter["resolved"])
+        self.assertFalse(letter["retryable"])
+        self.assertEqual(self.client.get(f"{self.base}/open-runs", {"view": "dead_letters"}).data["runs"], [])
+
+    def test_valid_terminal_claim_cannot_readmit_on_repeat(self):
+        self.run.status, self.run.resume_available = "failed", True
         self.run.save()
         self.assertEqual(self.decide().data, {"enqueue": True, "step_key": "review"})
         self.assertFalse(self.decide().data["enqueue"])
