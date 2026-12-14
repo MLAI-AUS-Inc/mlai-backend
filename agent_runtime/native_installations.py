@@ -118,7 +118,11 @@ def personal_limit():
 
 def limits(owner, community, *, now=None):
     now = now or timezone.now()
+    from . import private_inbox_link
     limit = personal_limit()
+    # Invite both providers without displacing an owner's existing Dot and Grok.
+    if limit == MEMBER_DOT_LIMIT and len(private_inbox_link.invitations(owner.pk, community)) == 2:
+        limit += 1
     rows = AgentInstallation.objects.filter(owner=owner, community_id=community, app_id__in=native_providers.PERSONAL_APP_IDS, is_active=True).exclude(
         state="revoked").exclude(state="awaiting_owner_proof", enrollments__expires_at__lte=now).distinct()
     # A Dot past its renewal grace keeps its tombstone but frees the slot.
@@ -128,7 +132,7 @@ def limits(owner, community, *, now=None):
 
 
 def catalog(owner, *, relay_url):
-    from . import community as shared, grok_routine_link, personal_context
+    from . import community as shared, grok_routine_link, personal_context, private_inbox_link
     community, config = native_sources.community_for_relay(relay_url)
     hosted_dot = hosted_dot_available(owner.pk)
     enabled = dot_available() or hosted_dot
@@ -150,6 +154,9 @@ def catalog(owner, *, relay_url):
                "status": "available" if available else "coming_soon", "setup_url": None,
                "instructions": product.description,
                "native_connection": {"availability": "available" if available else "unavailable"}}
+        if private_inbox_link.available(app_id, owner.pk, community):
+            app["native_connection"]["mode"] = private_inbox_link.MODE
+            app["instructions"] = private_inbox_link.INSTRUCTIONS
         if app_id == "grok-bot" and grok_routine_link.available_for_owner(owner.pk, community):
             app["native_connection"]["mode"] = grok_routine_link.MODE
             app["instructions"] = grok_routine_link.INSTRUCTIONS
@@ -407,7 +414,7 @@ def _enrollment_resource(owner, community, device, requested_resource):
 
 @transaction.atomic
 def enroll(owner, data, *, now=None):
-    from . import community as shared, grok_routine_link, personal_context
+    from . import community as shared, grok_routine_link, personal_context, private_inbox_link
     now = now or timezone.now()
     is_community = data["app_id"] == shared.APP_ID
     if not _enrollment_available(data["app_id"], owner.pk, data.get("community_id"), consent_version=data["consent_version"]):
@@ -433,11 +440,21 @@ def enroll(owner, data, *, now=None):
     usage = limits(current, community, now=now)
     if not is_community and usage["personal_used"] >= usage["personal_limit"]:
         raise PermissionDenied("Your personal agent limit has been reached.")
+    if not is_community and usage["personal_used"] >= personal_limit():
+        # Only the two distinct invited inboxes together qualify for the extra slot.
+        existing = AgentInstallation.objects.filter(owner=current, community_id=community, is_active=True,
+            app_id__in=private_inbox_link.PROVIDERS, native_cursor__has_key=private_inbox_link.KEY).exclude(state="revoked")
+        inboxes = {row.app_id for row in existing if not lapsed(row, now=now)}
+        if private_inbox_link.available(data["app_id"], current.pk, community):
+            inboxes.add(data["app_id"])
+        if inboxes != private_inbox_link.PROVIDERS.keys():
+            raise PermissionDenied("The extra slot is reserved for your invited private inboxes.")
     if is_community and (not data["name"].endswith(" · community") or AgentInstallation.objects.filter(
             owner=current, community_id=community, app_id=shared.APP_ID, is_active=True).exclude(state="revoked").exists()):
         raise PermissionDenied("Use a distinct community name and only one community assistant per owner.")
     resource = _enrollment_resource(current, community, device, requested_resource)
-    cursor = grok_routine_link.enrollment_cursor(data["app_id"], current.pk, community)
+    cursor = (private_inbox_link.enrollment_cursor(data["app_id"], current.pk, community)
+              or grok_routine_link.enrollment_cursor(data["app_id"], current.pk, community))
     key = PrivateKey()
     installation = AgentInstallation.objects.create(owner=current, name=data["name"], runtime="external",
         community_id=community, app_id=data["app_id"], state="awaiting_owner_proof", owner_device=device, native_cursor=cursor,
@@ -744,20 +761,22 @@ def sources_available(owner, resource, public_key):
 
 def _private_dm_payload(installation, *, now):
     """Expose only private-chat capabilities for a sign-in-only installation."""
-    from . import bridge_signin, grok_routine_link
+    from . import bridge_signin, grok_routine_link, private_inbox_link
     grant = latest_grant(installation)
     original = installation.enrollments.order_by("created_at", "pk").first()
     renewable = renewal_state(installation, grant, now=now)
     available = native_providers.private_dm_available(installation.app_id, installation.owner_id, installation.community_id)
     valid_grant = grant is not None and grant.expires_at > now
-    is_routine = grok_routine_link.serves(installation)
-    fields = {"native_link_mode": grok_routine_link.MODE, "instructions": grok_routine_link.INSTRUCTIONS} if is_routine else {}
+    link = (private_inbox_link if private_inbox_link.serves(installation) else
+            grok_routine_link if grok_routine_link.serves(installation) else bridge_signin)
+    fields = {"native_link_mode": link.MODE, "instructions": link.INSTRUCTIONS} if link != bridge_signin else {}
+    if link == private_inbox_link:
+        available = private_inbox_link.available(installation.app_id, installation.owner_id, installation.community_id)
     status = installation.state
     if status == "active":
         if renewable["lapsed"]:
             status = "lapsed"
         elif available and valid_grant and installation.is_active:
-            link = grok_routine_link if is_routine else bridge_signin
             fields.update(link.payload_fields(installation) or {})
             state = fields.get("native_link_state")
             status = ("ready" if state == "connected" and fields.get("native_dm_channel_id") else
@@ -914,10 +933,14 @@ def change_state(owner, installation_id, state):
                 status="stopped_unknown", error_code="paused_after_ambiguous_send")
     installation.state = state
     if not durable:
-        from . import grok_routine_link
+        from . import grok_routine_link, private_inbox_link
         cursor = installation.native_cursor or {}
-        installation.native_cursor = ({grok_routine_link.KEY: cursor[grok_routine_link.KEY]}
-                                      if installation.app_id == "grok-bot" and grok_routine_link.KEY in cursor else {})
+        if private_inbox_link.serves(installation):
+            installation.native_cursor = {private_inbox_link.KEY: cursor[private_inbox_link.KEY]}
+        elif installation.app_id == "grok-bot" and grok_routine_link.KEY in cursor:
+            installation.native_cursor = {grok_routine_link.KEY: cursor[grok_routine_link.KEY]}
+        else:
+            installation.native_cursor = {}
     elif state == "active":
         installation.native_cursor = {key: value for key, value in installation.native_cursor.items()
                                       if key not in {"gap_detected", "error_code"}}

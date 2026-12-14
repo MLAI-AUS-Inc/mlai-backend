@@ -12,7 +12,7 @@ from rest_framework.views import APIView
 
 from .authentication import OwnerAuthentication, bearer_value
 from .models import AgentEnrollment, AgentInstallation
-from . import bridge_signin, dot_matrix, grok_routine_link, native_installations, native_providers, native_sources, serializers as schema
+from . import bridge_signin, dot_matrix, grok_routine_link, native_installations, native_providers, native_sources, private_inbox_link, serializers as schema
 from .views import RuntimeView
 
 
@@ -160,12 +160,14 @@ class NativeConversationView(NativeOwnerView):
 
     def conversation(self, request, installation_id, channel_id):
         native_sources.require_native()
+        invited = private_inbox_link.candidate_providers(request.user.pk)
         installation = get_object_or_404(
             AgentInstallation,
             pk=installation_id,
             owner=request.user,
             app_id__in=tuple(app_id for app_id in NATIVE_CONVERSATION_TRANSPORTS
-                             if app_id == "openai-dot" or native_providers.private_dm_available(app_id, request.user.pk)
+                             if app_id == "openai-dot" or app_id in invited
+                             or native_providers.private_dm_available(app_id, request.user.pk)
                              or (app_id == "grok-bot" and grok_routine_link.candidate_owner(request.user.pk))),
         )
         if (installation.app_id != "openai-dot" and not native_providers.private_dm_available(
@@ -177,6 +179,10 @@ class NativeConversationView(NativeOwnerView):
             raise PermissionDenied("Use a verified MLAI Chat device.")
         native_sources.current_device(request.user, public_key=key)
         self.installation = installation
+        if private_inbox_link.serves(installation):
+            from . import private_inbox_transport
+            self.routine = True
+            return private_inbox_transport, private_inbox_link.binding(installation, channel_id)
         self.routine = grok_routine_link.serves(installation)
         if self.routine:
             from . import grok_routine_transport
@@ -210,7 +216,7 @@ class NativeConversationView(NativeOwnerView):
             result = transport.send_text(binding, data["text"], data["transaction_id"])
         else:
             if self.routine:
-                raise ValidationError("Grok routine messages support text only.")
+                raise ValidationError("This private connector supports text only.")
             result = transport.vote(binding, data["event_id"], data["choice"], binding_revision=data.get("binding_revision"))
         return Response(result, status=202)
 

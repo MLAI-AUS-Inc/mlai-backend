@@ -102,8 +102,8 @@ class PersonalBridgeDatabaseTests(TestCase):
         tag = json.dumps(["auth", native_crypto.public_key(key), enrollment["auth_conditions"], key.sign_schnorr(digest).hex()])
         result = call("post", f"enrollments/{db_enrollment.pk}/confirm/", {"event": event, "auth_tag": tag})
         installation = AgentInstallation.objects.get(pk=result["installation_id"])
-        if auth["app_id"] == "grok-bot":
-            # A routine can be the only configured Grok transport. Exercise the actual
+        if auth["app_id"] == "grok-bot" or "private_inbox" in installation.native_cursor:
+            # A private connector can be the only configured transport. Exercise the actual
             # worker dispatch, including its provider checks, after signed confirmation.
             from agent_runtime.management.commands.run_agent_scheduler import tick
             with (patch("agent_runtime.native_invocations.poll_native_mentions", return_value=0),
@@ -115,7 +115,7 @@ class PersonalBridgeDatabaseTests(TestCase):
                   patch("agent_runtime.bridge_signin.check_connections", return_value=0)):
                 result = tick(native=True)
             self.assertEqual(result["errors"], {})
-            self.assertEqual(result.get("native_provisioned_grok-bot"), 1)
+            self.assertEqual(result.get("native_provisioned_" + auth["app_id"]), 1)
         else:
             self.assertEqual(native_installations.provision_native_installations(app_id=auth["app_id"]), 1)
         return installation
@@ -137,7 +137,8 @@ class PersonalBridgeDatabaseTests(TestCase):
         channels = self.private_relay_fixture({self.device.public_key})
         apps = {app["id"]: app for app in call("get", "apps/", {"relay_url": "https://chat.example"})["apps"]}
         self.assertNotEqual(apps["openai-dot"]["status"], "available")
-        for app_id, product in native_providers.PRIVATE_AGENTS.items():
+        for app_id in bridge_signin.SELECTABLE_PROVIDERS:
+            product = native_providers.PRIVATE_AGENTS[app_id]
             with self.subTest(provider=app_id):
                 self.assertEqual(apps[app_id]["registration_consent_version"], product.consent_version)
                 auth = {"app_id": app_id, "community_id": COMMUNITY, "name": product.name,
@@ -475,3 +476,216 @@ class PersonalBridgeDatabaseTests(TestCase):
             self.assertEqual(callback(0, turns[0]).status_code, 401)
         filename.unlink()
         self.assertEqual(callback(1, turns[1]).status_code, 401)
+
+    @override_settings(AGENT_RUNTIME_ENABLED=True, AGENT_RUNTIME_NATIVE_ENABLED=True,
+                       AGENT_RUNTIME_BRIDGE_SIGNIN_ENABLED=False, AGENT_RUNTIME_NATIVE_PERSONAL_LIMIT=3,
+                       AGENT_RUNTIME_OAUTH_CLIENTS={}, AGENT_RUNTIME_NATIVE_DURABLE_WATCH=False)
+    def test_personal_inboxes_end_to_end(self):
+        """Exercise signed owner setup, Chat session keys and real MCP calls, stubbing only the relay."""
+        import tempfile
+        from django.urls import resolve
+        from rest_framework.test import APIRequestFactory
+        from community_chat.account_sessions import issue_account_session
+        from agent_runtime import native_providers, private_inbox_link
+        from agent_runtime.models import AgentEvent
+
+        other = get_user_model().objects.create(email="inbox-other@example.test", is_active=True)
+        registry = self.enterContext(tempfile.NamedTemporaryFile())
+        providers = ["meta-muse", "claude-duet"]
+        entry = {"owner_id": str(self.owner.pk), "community_id": COMMUNITY, "providers": providers}
+
+        def config(entries):
+            registry.seek(0)
+            registry.truncate()
+            registry.write(json.dumps(entries).encode())
+            registry.flush()
+
+        self.enterContext(override_settings(AGENT_RUNTIME_PRIVATE_INBOX_FILE=registry.name,
+            CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": uuid4().hex}}))
+        config([entry, entry])
+        self.assertFalse(private_inbox_link.configured("meta-muse"))
+        config([entry])
+        self.assertEqual(native_installations.limits(other, COMMUNITY)["personal_limit"], 3)
+        self.assertFalse(private_inbox_link.available("claude-duet", self.owner.pk, uuid4()))
+        self.private_relay_fixture({self.device.public_key})
+        owner = self.private_owner_api(self.owner, self.device.public_key)
+        catalog = owner("get", "apps/", {"relay_url": "https://chat.example"})
+        self.assertEqual(catalog["limits"]["personal_limit"], 4)
+        apps = {item["id"]: item for item in catalog["apps"]}
+        factory = APIRequestFactory()
+
+        def session_for(user, device):
+            return issue_account_session(user, SimpleNamespace(public_key=device, platform="desktop", device_name="Inbox",
+                client_id="mlai-chat-desktop", installation_id=uuid4(), origin="https://chat.example")).access_token
+
+        session = session_for(self.owner, self.device.public_key)
+
+        def key(root, *, replace=False, status=201, credential=session):
+            path = "/api/v1/agent-runtime/" + root + "link/inbox-key/"
+            match = resolve(path)
+            req = factory.post(path, {"replace": replace}, format="json",
+                HTTP_X_MLAI_PUBLIC_KEY=self.device.public_key, HTTP_AUTHORIZATION="Bearer " + credential)
+            result = match.func(req, **match.kwargs)
+            self.assertEqual(result.status_code, status)
+            if status == 201:
+                self.assertEqual(result["Cache-Control"], "no-store")
+                return result.data["token"]
+
+        def rpc(provider, token, name=None, args=None, *, http=200, **extra):
+            url = "/mcp/" + provider
+            body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call" if name else "tools/list",
+                    "params": {"name": name, "arguments": args or {}} if name else {}}
+            request = factory.post(url, body, format="json", HTTP_AUTHORIZATION="Bearer " + token, **extra)
+            response = resolve(url).func(request)
+            self.assertEqual(response.status_code, http)
+            self.assertEqual(response["Cache-Control"], "no-store")
+            return response.data.get("result", response.data)
+
+        connections = {}
+        for app, tag in zip(providers, ("muse", "duet")):
+            self.assertEqual(apps[app]["native_connection"]["mode"], "private_inbox")
+            auth = {"app_id": app, "community_id": COMMUNITY, "name": native_providers.PRIVATE_AGENTS[app].name,
+                    "owner_public_key": self.device.public_key, "consent_version": apps[app]["registration_consent_version"],
+                    "idempotency_key": uuid4().hex}
+            owner("post", "enrollments/", auth, user=other, status=403)
+            owner("post", "enrollments/", {**auth, "consent_version": "grok-bot-private-dm-v1"}, status=400)
+            row = self.prove_private_installation(owner, self.owner_key, auth)
+            owner("post", "enrollments/", {**auth, "idempotency_key": uuid4().hex}, status=403)
+            root = f"installations/{row.pk}/"
+            key(root, status=404)
+            nonce = owner("post", root + "link/", {"authorize_bridge": True}, status=201)["step"]["step_id"]
+            owner("post", root + "link/step/", {"step_id": nonce, "fields": {}}, status=400)
+            connected = owner("post", root + "link/step/", {"step_id": nonce})
+            path = root + "conversation/" + connected["native_dm_channel_id"] + "/"
+            owner("get", path, user=other, status=404)
+            owner("post", root + "link/inbox-key/", {"replace": False}, status=403)  # no Chat session
+            token = key(root)
+            key(root, status=409)
+            self.assertNotIn(token, json.dumps(owner("get", "installations/", {"community": COMMUNITY})))
+            row.refresh_from_db()
+            self.assertNotIn(token, json.dumps(row.native_cursor))
+            self.assertTrue(native_installations.installation_payload(row)["native_inbox_paired"])
+            rpc(app, token, http=403, HTTP_ORIGIN="https://example.org")
+            rpc(app, "wrong", http=401)
+            read, answer = "read_next_" + tag + "_dm", "reply_to_" + tag + "_dm"
+            self.assertEqual([t["name"] for t in rpc(app, token)["tools"]], [read, answer])
+            self.assertIn("error", rpc(app, token, read, {"owner": other.pk}))
+            rev = owner("get", path, {"presentation": "2"})["binding_revision"]
+            message = {"text": "Hello " + tag, "transaction_id": uuid4().hex, "binding_revision": rev}
+            receipt = owner("post", path, message, status=202)
+            self.assertEqual(owner("post", path, message, status=202), receipt)
+            turn = json.loads(rpc(app, token, read)["content"][0]["text"])["message"]
+            self.assertEqual(turn["text"], message["text"])
+            connections[app] = (token, read, answer, turn, root, path, message)
+
+        for app in providers:
+            token, read, answer, turn, root, path, message = connections[app]
+            other_token, _, _, other_turn, _, _, _ = connections[next(p for p in providers if p != app)]
+            rpc(app, other_token, http=401)
+            self.assertTrue(rpc(app, token, answer, {"request_id": other_turn["request_id"], "text": "wrong"})["isError"])
+            self.membership = False
+            self.assertTrue(rpc(app, token, read)["isError"])
+            self.membership = True
+            reply = {"request_id": turn["request_id"], "text": "Reply to " + turn["text"]}
+            self.assertFalse(rpc(app, token, answer, reply)["isError"])
+            self.assertFalse(rpc(app, token, answer, reply)["isError"])
+            self.assertTrue(rpc(app, token, answer, {**reply, "text": "duplicate"})["isError"])
+            history = owner("get", path, {"presentation": "2"})["messages"]
+            self.assertEqual([item["text"] for item in history], [turn["text"], reply["text"]])
+            self.assertEqual(history[1]["reply_to"], history[0]["id"])
+            owner("post", path, {**message, "transaction_id": uuid4().hex}, status=202)
+            new_token = key(root, replace=True)
+            rpc(app, token, http=401)
+            self.assertIsNone(json.loads(rpc(app, new_token, read)["content"][0]["text"])["message"])
+            self.assertTrue(rpc(app, new_token, answer, reply)["isError"])  # previous key’s retry handle
+            config([])
+            rpc(app, new_token, http=401)
+            owner("get", path, status=404)
+            config([entry])
+            owner("delete", root + "link/")
+            rpc(app, new_token, http=401)
+        self.assertEqual(AgentEvent.objects.filter(source="private-inbox", actor_kind="agent").count(), 2)
+
+    @override_settings(AGENT_RUNTIME_ENABLED=True, AGENT_RUNTIME_NATIVE_ENABLED=True,
+                       AGENT_RUNTIME_BRIDGE_SIGNIN_ENABLED=False, AGENT_RUNTIME_NATIVE_PERSONAL_LIMIT=3,
+                       AGENT_RUNTIME_OAUTH_CLIENTS={})
+    def test_private_inboxes_isolate_two_members_using_the_same_provider(self):
+        """Two signed members use the same connector endpoint and client transaction ID."""
+        import tempfile
+        from django.urls import resolve
+        from rest_framework.test import APIRequestFactory
+        from community_chat.account_sessions import issue_account_session
+        from agent_runtime import native_providers
+
+        second = get_user_model().objects.create(email="second-inbox@example.test", is_active=True)
+        second_key = PrivateKey()
+        second_public = native_crypto.public_key(second_key)
+        CommunityChatDevice.objects.create(user=second, public_key=second_public, status="verified", verified_at=timezone.now())
+        self.private_relay_fixture({self.device.public_key, second_public})
+        members = [(self.owner, self.owner_key), (second, second_key)]
+        providers = {"meta-muse": "muse", "claude-duet": "duet"}
+        registry = self.enterContext(tempfile.NamedTemporaryFile())
+        registry.write(json.dumps([{"owner_id": str(user.pk), "community_id": COMMUNITY,
+                                    "providers": list(providers)} for user, _ in members]).encode())
+        registry.flush()
+        self.enterContext(override_settings(AGENT_RUNTIME_PRIVATE_INBOX_FILE=registry.name,
+            CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": uuid4().hex}}))
+        factory = APIRequestFactory()
+
+        def invoke(app, token, name, **arguments):
+            url = "/mcp/" + app
+            request = factory.post(url, {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": name, "arguments": arguments}}, format="json",
+                HTTP_AUTHORIZATION="Bearer " + token)
+            result = resolve(url).func(request)
+            self.assertEqual(result.status_code, 200)
+            return result.data["result"]
+
+        for app, tag in providers.items():
+            with self.subTest(provider=app):
+                transaction_id = uuid4().hex
+                rooms = []
+                read, reply = f"read_next_{tag}_dm", f"reply_to_{tag}_dm"
+                for user, key in members:
+                    public = native_crypto.public_key(key)
+                    owner = self.private_owner_api(user, public)
+                    product = native_providers.PRIVATE_AGENTS[app]
+                    row = self.prove_private_installation(owner, key, {
+                        "app_id": app, "community_id": COMMUNITY, "name": product.name,
+                        "owner_public_key": public, "consent_version": product.consent_version,
+                        "idempotency_key": uuid4().hex})
+                    root = f"installations/{row.pk}/"
+                    nonce = owner("post", root + "link/", {"authorize_bridge": True}, status=201)["step"]["step_id"]
+                    channel = owner("post", root + "link/step/", {"step_id": nonce})["native_dm_channel_id"]
+                    path = root + f"conversation/{channel}/"
+                    session = issue_account_session(user, SimpleNamespace(public_key=public, platform="desktop",
+                        client_id="mlai-chat-desktop", installation_id=uuid4(), origin="https://chat.example", device_name="Inbox"))
+                    url = "/api/v1/agent-runtime/" + root + "link/inbox-key/"
+                    request = factory.post(url, {"replace": False}, format="json",
+                        HTTP_X_MLAI_PUBLIC_KEY=public, HTTP_AUTHORIZATION="Bearer " + session.access_token)
+                    match = resolve(url)
+                    result = match.func(request, **match.kwargs)
+                    self.assertEqual(result.status_code, 201)
+                    token = result.data["token"]
+                    revision = owner("get", path, {"presentation": "2"})["binding_revision"]
+                    question = f"question-{user.pk}-{tag}"
+                    owner("post", path, {"text": question, "binding_revision": revision,
+                                         "transaction_id": transaction_id}, status=202)
+                    turn = json.loads(invoke(app, token, read)["content"][0]["text"])["message"]
+                    self.assertEqual(turn["text"], question)
+                    rooms.append((owner, path, token, turn, channel))
+
+                self.assertNotEqual(rooms[0][4], rooms[1][4])
+                self.assertNotEqual(rooms[0][3]["request_id"], rooms[1][3]["request_id"])
+                for index, (owner, path, token, turn, _) in enumerate(rooms):
+                    _, other_path, _, other_turn, _ = rooms[1 - index]
+                    owner("get", other_path, status=404)
+                    self.assertTrue(invoke(app, token, reply, request_id=other_turn["request_id"], text="wrong")["isError"])
+                    self.assertEqual(json.loads(invoke(app, token, read)["content"][0]["text"])["message"], turn)
+                for owner, path, token, turn, _ in reversed(rooms):
+                    answer = "answer-" + turn["text"]
+                    self.assertFalse(invoke(app, token, reply, request_id=turn["request_id"], text=answer)["isError"])
+                    history = owner("get", path, {"presentation": "2"})["messages"]
+                    self.assertEqual([event["text"] for event in history], [turn["text"], answer])
+                    self.assertEqual(history[1]["reply_to"], history[0]["id"])
+                    self.assertIsNone(json.loads(invoke(app, token, read)["content"][0]["text"])["message"])

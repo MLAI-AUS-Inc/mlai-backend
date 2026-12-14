@@ -331,7 +331,7 @@ class NativeDisabledBoundaryTests(SimpleTestCase):
             rows.filter.return_value.select_related.return_value.order_by.return_value = [revoked]
             replies.filter.return_value.order_by.return_value.first.return_value = None
             response = NativeInstallationsView.as_view()(request)
-        rows.filter.assert_called_once_with(owner=owner, community_id=COMMUNITY, app_id__in=("openai-dot", "grok-bot", "meta-muse", "mlai-community"))
+        rows.filter.assert_called_once_with(owner=owner, community_id=COMMUNITY, app_id__in=("openai-dot", "grok-bot", "claude-duet", "meta-muse", "mlai-community"))
         rows.filter.return_value.exclude.assert_not_called()
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["installations"][0]["public_key"], revoked.public_key)
@@ -431,7 +431,7 @@ class NativeCatalogSafetyTests(SimpleTestCase):
 
     @override_settings(AGENT_RUNTIME_ENABLED=False, AGENT_RUNTIME_NATIVE_COMMUNITIES=CONFIG)
     @patch.object(native_sources, "eligible_channels")
-    def test_catalog_lists_grok_and_muse_without_enabling_other_access(self, eligible_channels):
+    def test_catalog_lists_private_agents_without_enabling_other_access(self, eligible_channels):
         request = APIRequestFactory().get("/apps/", {"relay_url": "https://chat.example"})
         force_authenticate(request, user=SimpleNamespace(pk=7, is_authenticated=True, is_active=True))
         response = NativeAppsView.as_view()(request)
@@ -443,7 +443,7 @@ class NativeCatalogSafetyTests(SimpleTestCase):
         self.assertEqual(catalog["limits"]["personal_used"], 0)
         eligible_channels.assert_not_called()
 
-        for app_id in ("grok-bot", "meta-muse"):
+        for app_id in ("grok-bot", "claude-duet", "meta-muse"):
             with self.subTest(app_id=app_id):
                 app = apps[app_id]
                 self.assertEqual(app["status"], "coming_soon")
