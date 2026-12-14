@@ -7,9 +7,8 @@ from crm.access import crm_enabled
 
 
 def sales_staff():
-    """Explicitly enrolled active Studio staff, with the strict MLAI admin role."""
-    user_ids = getattr(settings, "STUDIO_SALES_STAFF_IDS", ())
-    return get_user_model().objects.filter(pk__in=user_ids, is_active=True).filter(
+    """Active accounts with the strict MLAI admin role, not committee-only."""
+    return get_user_model().objects.filter(is_active=True).filter(
         models.Q(is_superuser=True) |
         models.Q(points_admin_profile__is_active=True, points_admin_profile__role="admin")
     ).distinct()
@@ -23,3 +22,13 @@ def actor_allowed(user):
     return studio_enabled() and getattr(user, "is_authenticated", False) and sales_staff().filter(pk=user.pk).exists()
 
 
+def can_assign(user):
+    """Separate Studio lead-manager capability; never promote a user globally."""
+    return bool(
+        getattr(user, "is_superuser", False)
+        or getattr(user, "pk", None) in getattr(settings, "STUDIO_SALES_LEAD_MANAGER_IDS", ())
+    )
+
+
+def assigned_only(user):
+    return bool(getattr(settings, "STUDIO_SALES_ASSIGNED_ONLY", False)) and not can_assign(user)

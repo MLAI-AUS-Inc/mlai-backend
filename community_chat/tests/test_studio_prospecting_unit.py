@@ -21,7 +21,8 @@ ALLOW = "community_chat.crm.studio_views.actor_allowed"
 @override_settings(
     COMMUNITY_CHAT_CRM_ENABLED=True,
     STUDIO_SALES_ENABLED=True,
-    STUDIO_SALES_STAFF_IDS=(7,),
+    STUDIO_SALES_LEAD_MANAGER_IDS=(8,),
+    STUDIO_SALES_ASSIGNED_ONLY=False,
     STUDIO_SALES_CRUSTDATA_ENABLED=True,
     STUDIO_SALES_CRUSTDATA_API_KEY="dummy-key",
 )
@@ -41,11 +42,11 @@ class StudioProspectingTests(SimpleTestCase):
         match = resolve(path.removeprefix(ROOT), urlconf="community_chat.crm.studio_urls")
         return match.func(request, **match.kwargs)
 
-    def test_studio_staff_query_accepts_active_enrolled_admins_not_committee(self):
+    def test_studio_staff_query_accepts_active_admins_not_committee(self):
         with patch.object(access, "get_user_model") as users:
             manager = users.return_value.objects
             access.sales_staff()
-        manager.filter.assert_called_once_with(pk__in=(7,), is_active=True)
+        manager.filter.assert_called_once_with(is_active=True)
         manager.filter.return_value.filter.assert_called_once_with(
             Q(is_superuser=True) | Q(points_admin_profile__is_active=True, points_admin_profile__role="admin"),
         )
@@ -64,12 +65,52 @@ class StudioProspectingTests(SimpleTestCase):
 
     def test_my_followups_is_derived_from_authenticated_actor_and_includes_today(self):
         today = date(2026, 12, 14)
-        with patch.object(services, "require_staff"), patch.object(services, "sales_today", return_value=today), \
-             patch.object(services.StudioDeal.objects, "select_related") as base:
+        with patch.object(services, "visible_deals") as visible, patch.object(services, "sales_today", return_value=today):
             services.deal_queue(self.actor, {"my_followups": True})
-        query = base.return_value
+        query = visible.return_value.select_related.return_value
         query.exclude.assert_called_once_with(stage__in=services.CLOSED)
         query.exclude.return_value.filter.assert_called_once_with(owner_id=7, next_action_on__lte=today)
+
+    @override_settings(STUDIO_SALES_ASSIGNED_ONLY=True)
+    def test_deals_scoped_to_owner_but_studio_manager_can_see_queue(self):
+        with patch.object(services, "require_staff"), patch.object(services.StudioDeal.objects, "all") as base:
+            self.assertIs(services.visible_deals(self.actor), base.return_value.filter.return_value)
+            base.return_value.filter.assert_called_once_with(owner_id=7)
+            manager = SimpleNamespace(pk=8, is_authenticated=True)
+            self.assertIs(services.visible_deals(manager), base.return_value)
+
+    @override_settings(STUDIO_SALES_ASSIGNED_ONLY=True)
+    def test_assignee_cannot_open_shared_accounts_contacts_or_company_search(self):
+        with patch(AUTH, return_value=True), patch(ALLOW, return_value=True):
+            for path in (ROOT + "/accounts/", ROOT + "/contacts/", ROOT + "/owners/", SEARCH):
+                with self.subTest(path=path):
+                    self.assertEqual(self.request("get", path).status_code, 403)
+            status = self.request("get", ROOT + "/capabilities/")
+        self.assertEqual(status.data, {"shared_workspace": False, "can_assign": False})
+
+    @override_settings(STUDIO_SALES_ASSIGNED_ONLY=True)
+    def test_other_owner_deal_direct_read_note_and_email_are_not_found(self):
+        from crm.studio.models import StudioDeal
+
+        deal = ROOT + "/deals/8a244633-5243-433a-b0e8-c267e299f580/"
+        empty = StudioDeal.objects.none()
+        with patch(AUTH, return_value=True), patch(ALLOW, return_value=True), \
+             patch.object(services, "require_staff"), \
+             patch.object(StudioDeal.objects, "all", return_value=empty), \
+             patch("community_chat.crm.studio_views.email.queue") as queue:
+            for method, path in (("get", deal), ("post", deal + "notes/"), ("post", deal + "email/send/")):
+                with self.subTest(path=path):
+                    self.assertEqual(self.request(method, path).status_code, 404)
+            queue.assert_not_called()
+
+    def test_rollout_is_shared_but_only_manager_can_assign(self):
+        with patch(AUTH, return_value=True), patch(ALLOW, return_value=True):
+            status = self.request("get", ROOT + "/capabilities/")
+        self.assertEqual(status.data, {"shared_workspace": True, "can_assign": False})
+        with patch.object(services, "lock_deal", return_value=SimpleNamespace(owner_id=7)) as lock:
+            with self.assertRaisesRegex(services.SalesError, "studio_manager_required"):
+                services.edit_deal.__wrapped__(self.actor, "example", 1, {"owner_id": 8})
+            lock.assert_called_once_with(self.actor, "example", 1)
 
     def test_settings_gate_and_no_cache(self):
         with patch(AUTH, return_value=True), patch(ALLOW, return_value=True), \
@@ -88,7 +129,7 @@ class StudioProspectingTests(SimpleTestCase):
         response = Mock(status_code=200)
         response.iter_content.return_value = [json.dumps(payload).encode()]
         with patch(AUTH, return_value=True), patch(ALLOW, return_value=True), \
-             patch.object(prospecting.services, "require_staff"), \
+             patch.object(prospecting.services, "require_shared_access"), \
              patch.object(prospecting.requests, "post") as post:
             post.return_value.__enter__.return_value = response
             result = self.request("post", SEARCH, {"query": " Australian logistics "})
@@ -100,7 +141,7 @@ class StudioProspectingTests(SimpleTestCase):
         self.assertEqual(post.call_args.args, (prospecting.SEARCH_URL,))
         self.assertFalse(post.call_args.kwargs["allow_redirects"])
         self.assertEqual(post.call_args.kwargs["json"]["search"]["query"], "Australian logistics")
-        with patch.object(prospecting.services, "require_staff"), \
+        with patch.object(prospecting.services, "require_shared_access"), \
              patch.object(prospecting, "connection") as db:
             another_admin = SimpleNamespace(pk=8)
             with self.assertRaisesRegex(services.SalesError, "prospecting_selection_expired"):

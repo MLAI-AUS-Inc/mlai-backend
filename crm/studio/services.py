@@ -12,7 +12,7 @@ from crm.email_aliases import canonical_emails
 from crm.emails import normalize_contact_email
 from crm.models import Contact
 
-from .access import actor_allowed, sales_staff
+from .access import actor_allowed, assigned_only, can_assign, sales_staff
 from .models import (
     ContactRole, DealStage, StudioAccount, StudioAccountContact, StudioActivity,
     StudioDeal, StudioDealContact, StudioIntake, StudioNote,
@@ -46,13 +46,28 @@ def require_staff(actor):
         raise SalesError("studio_access_required", 403)
 
 
+def require_shared_access(actor):
+    require_staff(actor)
+    if assigned_only(actor):
+        raise SalesError("studio_manager_required", 403)
+
+
+def visible_deals(actor):
+    require_staff(actor)
+    queryset = StudioDeal.objects.all()
+    return queryset.filter(owner_id=actor.pk) if assigned_only(actor) else queryset
+
+
+def may_read_deal(actor, deal):
+    return actor_allowed(actor) and (not assigned_only(actor) or deal.owner_id == actor.pk)
+
+
 def sales_today():
     return timezone.localdate(timezone=ZoneInfo("Australia/Sydney"))
 
 
 def deal_queue(actor, filters):
-    require_staff(actor)
-    deals = StudioDeal.objects.select_related("owner", "account")
+    deals = visible_deals(actor).select_related("owner", "account")
     for field in ("stage", "source", "owner_id", "account_id"):
         if filters.get(field):
             deals = deals.filter(**{field: filters[field]})
@@ -95,7 +110,7 @@ def _account(account_id):
 
 
 def create_deal(actor, values):
-    require_staff(actor)
+    require_shared_access(actor)
     values = values.copy()
     key = values.pop("request_key")
     email = normalize_contact_email(values.get("email"))
@@ -147,21 +162,24 @@ def _check_terms(deal):
         raise SalesError("handover_requires_won_deal")
 
 
-def _get_locked(deal_id, revision):
+def lock_deal(actor, deal_id, revision=None):
     try:
-        deal = StudioDeal.objects.select_for_update().get(pk=deal_id)
+        deal = visible_deals(actor).select_for_update().get(pk=deal_id)
     except StudioDeal.DoesNotExist as exc:
         raise SalesError("deal_not_found", 404) from exc
-    if deal.revision != revision:
+    if revision is not None and deal.revision != revision:
         raise SalesError("deal_changed", 409)
     return deal
 
 
 @transaction.atomic
 def edit_deal(actor, deal_id, revision, changes):
-    require_staff(actor)
-    deal = _get_locked(deal_id, revision)
+    deal = lock_deal(actor, deal_id, revision)
     changes = {key: value for key, value in changes.items() if key in DEAL_FIELDS and value != getattr(deal, key)}
+    if "owner_id" in changes and not can_assign(actor):
+        raise SalesError("studio_manager_required", 403)
+    if "account_id" in changes and assigned_only(actor):
+        raise SalesError("studio_manager_required", 403)
     if not changes:
         return deal
     if changes.get("owner_id") and not sales_staff().filter(pk=changes["owner_id"]).exists():
@@ -179,8 +197,7 @@ def edit_deal(actor, deal_id, revision, changes):
 
 @transaction.atomic
 def transition_deal(actor, deal_id, revision, stage, *, win_reference="", loss_reason=""):
-    require_staff(actor)
-    deal = _get_locked(deal_id, revision)
+    deal = lock_deal(actor, deal_id, revision)
     previous = deal.stage
     if stage not in TRANSITIONS[previous]:
         raise SalesError("invalid_stage_transition", 409)
@@ -201,14 +218,15 @@ def transition_deal(actor, deal_id, revision, stage, *, win_reference="", loss_r
     return deal
 
 
+@transaction.atomic
 def add_note(actor, deal, body):
-    require_staff(actor)
+    deal = lock_deal(actor, deal.pk)
     return StudioNote.objects.create(deal=deal, author=actor, body=body)
 
 
 @transaction.atomic
 def write_account(actor, values, account_id=None):
-    require_staff(actor)
+    require_shared_access(actor)
     if account_id is None:
         return StudioAccount.objects.create(**values)
     try:
@@ -223,7 +241,7 @@ def write_account(actor, values, account_id=None):
 
 @transaction.atomic
 def link_contact(actor, *, deal=None, account=None, contact_id, role):
-    require_staff(actor)
+    require_shared_access(actor)
     try:
         contact = Contact.objects.get(pk=contact_id)
     except Contact.DoesNotExist as exc:
@@ -239,7 +257,7 @@ def link_contact(actor, *, deal=None, account=None, contact_id, role):
 
 @transaction.atomic
 def unlink_contact(actor, *, deal=None, account=None, link_id):
-    require_staff(actor)
+    require_shared_access(actor)
     if deal is not None:
         link = StudioDealContact.objects.filter(deal=deal, pk=link_id).first()
         if link:

@@ -54,7 +54,7 @@ def _companies(payload):
 
 
 def search(actor, query):
-    services.require_staff(actor)
+    services.require_shared_access(actor)
     if not configured():
         raise services.SalesError("prospecting_disabled", 404)
     try:
@@ -97,7 +97,7 @@ def search(actor, query):
 
 @transaction.atomic
 def import_selection(actor, token):
-    services.require_staff(actor)
+    services.require_shared_access(actor)
     if not configured():
         raise services.SalesError("prospecting_disabled", 404)
     try:

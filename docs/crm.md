@@ -1023,10 +1023,9 @@ enquiry can have no account and no owner.
 ### Admin API
 
 The Studio API is under `/api/v1/community-chat/crm/studio/`. It requires the
-existing MLAI Admin session with a verified device, an active Roo `admin`
-(or active superuser), and enrollment in `STUDIO_SALES_STAFF_IDS`
-(comma-separated Django user IDs). The broader committee role does not grant
-Studio Sales access. Both
+existing MLAI Admin session with a verified device and an active Roo `admin`
+(or active superuser). The broader committee role does not grant Studio
+Sales access. Both
 `COMMUNITY_CHAT_CRM_ENABLED` and `STUDIO_SALES_ENABLED` must be on.
 
 - `GET/POST deals/` lists deals and records manual intake. Create accepts
@@ -1050,6 +1049,26 @@ Follow-up buckets and expected close date filters use Australia/Sydney dates.
 Expected close date and next-action date are independent. The
 `my_followups` filter includes only the signed-in owner’s open deals with a
 next action dated today or earlier.
+
+
+### Studio lead assignment and rollout
+
+With `STUDIO_SALES_ASSIGNED_ONLY=false` (default), active MLAI admins can
+view the shared Studio queue. Only the configured
+`STUDIO_SALES_LEAD_MANAGER_IDS` (comma-separated, already-active MLAI admin
+user IDs) and active superusers can assign or reassign owners. This does
+not grant any other MLAI permissions. `GET capabilities/` reports the two
+capabilities so Chat can hide unavailable controls.
+
+Set `STUDIO_SALES_ASSIGNED_ONLY=true` only after all required lead managers
+and access have been verified. Managers keep the full queue. Other admins
+can view and work only on their assigned deals; unassigned leads stay
+with managers. Account browsing, contact search, lead creation, and company
+prospecting stay manager-only in that mode. Individual deal details,
+notes, state changes and sending remain scoped to the deal owner. This
+does not change other, independently authorised CRM contact views.
+
+Studio developer-application records are not a source for the sales queue.
 
 ### Company prospecting
 

@@ -2618,8 +2618,9 @@ CRM_LUMA_WHATSAPP_QUESTION_LABELS = [
 # Off by default; the API answers 404 crm_disabled until an operator enables it.
 COMMUNITY_CHAT_CRM_ENABLED = _env_is_true('COMMUNITY_CHAT_CRM_ENABLED', False)
 STUDIO_SALES_ENABLED = _env_is_true('STUDIO_SALES_ENABLED', False)
-STUDIO_SALES_STAFF_IDS = tuple(
-    int(value) for item in os.getenv('STUDIO_SALES_STAFF_IDS', '').split(',')
+STUDIO_SALES_ASSIGNED_ONLY = _env_is_true('STUDIO_SALES_ASSIGNED_ONLY', False)
+STUDIO_SALES_LEAD_MANAGER_IDS = tuple(
+    int(value) for item in os.getenv('STUDIO_SALES_LEAD_MANAGER_IDS', '').split(',')
     if (value := item.strip()).isascii() and value.isdecimal()
 )
 STUDIO_SALES_CRUSTDATA_ENABLED = _env_is_true('STUDIO_SALES_CRUSTDATA_ENABLED', False)

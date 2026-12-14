@@ -8,10 +8,10 @@ from rest_framework.response import Response
 
 from crm.models import Contact
 from crm.studio import email, prospecting, services
-from crm.studio.access import actor_allowed, sales_staff
+from crm.studio.access import actor_allowed, assigned_only, can_assign, sales_staff
 from crm.studio.models import (
     AccountKind, AccountLifecycle, ContactRole, DealStage, IntakeSource,
-    PricingBasis, StudioAccount, StudioDeal,
+    PricingBasis, StudioAccount,
 )
 
 from .views import CrmView, paginated
@@ -151,6 +151,21 @@ class StudioView(CrmView):
         return super().handle_exception(exc)
 
 
+class StudioCapabilitiesView(StudioView):
+    def get(self, request):
+        return Response({
+            "can_assign": can_assign(request.user),
+            "shared_workspace": not assigned_only(request.user),
+        })
+
+
+class SharedStudioView(StudioView):
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        if assigned_only(request.user):
+            raise services.SalesError("studio_manager_required", 403)
+
+
 class DealsView(StudioView):
     def get(self, request):
         filters = validated(DealFilters, dict(request.query_params.items()))
@@ -164,7 +179,7 @@ class DealsView(StudioView):
 
 class DealView(StudioView):
     def get(self, request, deal_id):
-        return Response(deal_detail(get_object_or_404(StudioDeal, pk=deal_id)))
+        return Response(deal_detail(get_object_or_404(services.visible_deals(request.user), pk=deal_id)))
 
     def patch(self, request, deal_id):
         values = validated(DealUpdate, request.data)
@@ -181,7 +196,7 @@ class TransitionView(StudioView):
 
 class NotesView(StudioView):
     def post(self, request, deal_id):
-        deal = get_object_or_404(StudioDeal, pk=deal_id)
+        deal = get_object_or_404(services.visible_deals(request.user), pk=deal_id)
         values = validated(NoteInput, request.data)
         services.add_note(request.user, deal, **values)
         return Response(deal_detail(deal), status=201)
@@ -195,7 +210,7 @@ class ProspectImportInput(serializers.Serializer):
     selection = serializers.CharField(max_length=2048)
 
 
-class ProspectDiscoveryView(StudioView):
+class ProspectDiscoveryView(SharedStudioView):
     community_chat_throttle_scope = "community_chat_studio_prospecting"
 
     def get(self, request):
@@ -209,7 +224,7 @@ class ProspectDiscoveryView(StudioView):
         )
 
 
-class ProspectImportView(StudioView):
+class ProspectImportView(SharedStudioView):
     def post(self, request):
         values = validated(ProspectImportInput, request.data)
         account, created = prospecting.import_selection(request.user, values["selection"])
@@ -220,7 +235,7 @@ class ProspectImportView(StudioView):
         )
 
 
-class AccountsView(StudioView):
+class AccountsView(SharedStudioView):
     def get(self, request):
         qs = StudioAccount.objects.all()
         if query := request.query_params.get("q", "").strip()[:300]:
@@ -235,7 +250,7 @@ class AccountsView(StudioView):
         return Response(account_row(account), status=201)
 
 
-class AccountView(StudioView):
+class AccountView(SharedStudioView):
     def get(self, request, account_id):
         account = get_object_or_404(StudioAccount, pk=account_id)
         return Response({
@@ -249,22 +264,22 @@ class AccountView(StudioView):
         return Response(account_row(account))
 
 
-class RoleView(StudioView):
-    def _target(self, deal_id=None, account_id=None):
+class RoleView(SharedStudioView):
+    def _target(self, request, deal_id=None, account_id=None):
         if deal_id:
-            return {"deal": get_object_or_404(StudioDeal, pk=deal_id)}
+            return {"deal": get_object_or_404(services.visible_deals(request.user), pk=deal_id)}
         return {"account": get_object_or_404(StudioAccount, pk=account_id)}
 
     def post(self, request, **target):
-        link = services.link_contact(request.user, **self._target(**target), **validated(RoleInput, request.data))
+        link = services.link_contact(request.user, **self._target(request, **target), **validated(RoleInput, request.data))
         return Response(role_row(link), status=201)
 
     def delete(self, request, link_id, **target):
-        services.unlink_contact(request.user, **self._target(**target), link_id=link_id)
+        services.unlink_contact(request.user, **self._target(request, **target), link_id=link_id)
         return Response(status=204)
 
 
-class ContactsSearchView(StudioView):
+class ContactsSearchView(SharedStudioView):
     def get(self, request):
         query = request.query_params.get("q", "").strip()[:254]
         if len(query) < 3:
@@ -273,7 +288,7 @@ class ContactsSearchView(StudioView):
         return Response({"results": [contact_row(contact) for contact in contacts[:20]]})
 
 
-class OwnersView(StudioView):
+class OwnersView(SharedStudioView):
     def get(self, request):
         return Response({"results": [staff_row(user) for user in sales_staff().order_by("first_name", "last_name", "pk")]})
 
@@ -297,12 +312,12 @@ class EmailSendInput(EmailInput):
 
 class EmailPreviewView(StudioView):
     def post(self, request, deal_id):
-        deal = get_object_or_404(StudioDeal, pk=deal_id)
+        deal = get_object_or_404(services.visible_deals(request.user), pk=deal_id)
         return Response(email.preview(request.user, deal, **validated(EmailInput, request.data)))
 
 
 class EmailSendView(StudioView):
     def post(self, request, deal_id):
-        deal = get_object_or_404(StudioDeal, pk=deal_id)
+        deal = get_object_or_404(services.visible_deals(request.user), pk=deal_id)
         result = email.queue(request.user, deal, **validated(EmailSendInput, request.data))
         return Response({"id": result.pk, "status": result.status}, status=202)
