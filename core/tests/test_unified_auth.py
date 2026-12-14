@@ -1,4 +1,4 @@
-"""Shared provider integration tests against DOT's real models and protocol."""
+"""Unified Auth integration tests against DOT's real models and protocol."""
 import base64
 import hashlib
 from urllib.parse import parse_qs, urlsplit
@@ -9,30 +9,30 @@ from django.urls import include, path
 from django.utils import timezone
 from oauth2_provider.models import get_access_token_model, get_application_model, get_grant_model
 
-from core.shared_auth import PREFIX, SharedOAuthValidator, valid_redirect
+from core.unified_auth import PREFIX, UnifiedOAuthValidator, valid_redirect
 
-urlpatterns = [path('api/v1/auth/', include('core.shared_auth_urls'))]
+urlpatterns = [path('api/v1/auth/', include('core.unified_auth_urls'))]
 
 
-class SharedAuthTests(TestCase):
+class UnifiedAuthTests(TestCase):
     def setUp(self):
         user_model = get_user_model()
         key = user_model.USERNAME_FIELD
-        fields = {key:'shared@example.test', 'email':'shared@example.test'}
+        fields = {key:'user@example.test', 'email':'user@example.test'}
         self.user = user_model.objects.create_user(password='synthetic-passphrase-for-tests', **fields)
         self.user.is_superuser = False
         self.user.is_staff = False
         self.user.save()
         model = get_application_model()
-        self.application = model.objects.create(client_id='company-context', name='Company Context',
+        self.application = model.objects.create(client_id='example-portal', name='Example Portal',
             client_type=model.CLIENT_PUBLIC, authorization_grant_type=model.GRANT_AUTHORIZATION_CODE,
-            redirect_uris='https://context.test/auth/callback', skip_authorization=False)
+            redirect_uris='https://example.test/auth/callback', skip_authorization=False)
         self.other = model.objects.create(client_id='another-portal', name='Another portal',
             client_type=model.CLIENT_PUBLIC, authorization_grant_type=model.GRANT_AUTHORIZATION_CODE,
             redirect_uris='https://other.test/signin/return', skip_authorization=False)
         self.verifier = 'v' * 43
         challenge = base64.urlsafe_b64encode(hashlib.sha256(self.verifier.encode()).digest()).decode().rstrip('=')
-        self.query = {'client_id':'company-context', 'redirect_uri':self.application.redirect_uris,
+        self.query = {'client_id':'example-portal', 'redirect_uri':self.application.redirect_uris,
             'response_type':'code', 'scope':'profile', 'state':'s'*43,
             'code_challenge':challenge, 'code_challenge_method':'S256'}
 
@@ -47,18 +47,18 @@ class SharedAuthTests(TestCase):
 
     def exchange(self, code, **overrides):
         return self.client.post(PREFIX+'token/', {'grant_type':'authorization_code',
-            'client_id':'company-context', 'redirect_uri':self.application.redirect_uris,
+            'client_id':'example-portal', 'redirect_uri':self.application.redirect_uris,
             'code':code, 'code_verifier':self.verifier, **overrides})
 
     def profile(self, access):
         return self.client.get(PREFIX+'userinfo/', HTTP_AUTHORIZATION='Bearer '+access)
 
-    def test_active_non_staff_users_can_use_shared_login(self):
+    def test_active_non_staff_users_can_use_unified_login(self):
         client = Client(enforce_csrf_checks=True)
         login = client.get(PREFIX+'login/', {'next':PREFIX+'authorize/'})
         self.assertEqual(login.status_code, 200)
         self.assertIn(b'csrfmiddlewaretoken', login.content)
-        self.assertNotIn(b'Company Context', login.content)
+        self.assertNotIn(b'Example Portal', login.content)
         self.assertEqual(client.post(PREFIX+'login/', {}).status_code,403)
         csrf = client.cookies['csrftoken'].value
         response = client.post(PREFIX+'login/', {'username':getattr(self.user,self.user.USERNAME_FIELD),
@@ -69,12 +69,12 @@ class SharedAuthTests(TestCase):
 
     def test_existing_login_is_reused_for_two_registered_clients(self):
         self.client.force_login(self.user)
-        for client,redirect in [('company-context',self.application.redirect_uris),('another-portal',self.other.redirect_uris)]:
+        for client,redirect in [('example-portal',self.application.redirect_uris),('another-portal',self.other.redirect_uris)]:
             consent=self.client.get(PREFIX+'authorize/', {**self.query,'client_id':client,'redirect_uri':redirect})
             self.assertEqual(consent.status_code,200)
             self.assertNotIn('/login/',consent.headers.get('Location',''))
 
-    def test_anonymous_authorization_redirects_to_shared_login(self):
+    def test_anonymous_authorization_redirects_to_unified_login(self):
         response=self.client.get(PREFIX+'authorize/',self.query)
         self.assertEqual(response.status_code,302)
         self.assertTrue(response['Location'].startswith(PREFIX+'login/?next='))
@@ -87,7 +87,7 @@ class SharedAuthTests(TestCase):
         token=response.json()['access_token']
         identity=self.profile(token)
         self.assertEqual(identity.status_code,200,identity.content)
-        self.assertEqual(identity.json()['client_id'],'company-context')
+        self.assertEqual(identity.json()['client_id'],'example-portal')
         self.assertFalse(identity.json()['is_superuser'])
         self.assertEqual(self.exchange(code).status_code,400)
 
@@ -107,7 +107,7 @@ class SharedAuthTests(TestCase):
                 response=self.client.post(PREFIX+'authorize/',{**values, 'allow':'Authorize'})
             if response.status_code in (302,303):
                 target = urlsplit(response['Location'])
-                self.assertEqual(target.netloc,'context.test')
+                self.assertEqual(target.netloc,'example.test')
                 self.assertNotIn('code',parse_qs(target.query))
                 self.assertIn('error',parse_qs(target.query))
             else:
@@ -137,16 +137,16 @@ class SharedAuthTests(TestCase):
         self.assertEqual(self.profile(response['access_token']).status_code,401)
         self.assertFalse(get_grant_model().objects.filter(user=self.user).exists())
         refreshed=self.client.post(PREFIX+'token/',{'grant_type':'refresh_token',
-            'client_id':'company-context','refresh_token':response['refresh_token']})
+            'client_id':'example-portal','refresh_token':response['refresh_token']})
         self.assertEqual(refreshed.status_code,400)
 
     def test_refresh_and_revocation_are_owned_by_toolkit(self):
         response=self.exchange(self.code()).json()
         refreshed=self.client.post(PREFIX+'token/',{'grant_type':'refresh_token',
-            'client_id':'company-context','refresh_token':response['refresh_token']})
+            'client_id':'example-portal','refresh_token':response['refresh_token']})
         self.assertEqual(refreshed.status_code,200,refreshed.content)
         token=refreshed.json()['access_token']
-        revoked=self.client.post(PREFIX+'revoke_token/',{'client_id':'company-context','token':token})
+        revoked=self.client.post(PREFIX+'revoke_token/',{'client_id':'example-portal','token':token})
         self.assertEqual(revoked.status_code,200)
         self.assertEqual(self.profile(token).status_code,401)
 

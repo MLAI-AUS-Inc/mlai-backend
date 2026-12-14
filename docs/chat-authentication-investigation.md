@@ -9,8 +9,8 @@ source, routes, cookies, models, grants or client registration were changed.
 Chat shares the MLAI user/account database with Django. It runs its own
 account-session and device-enrollment flow under `/api/v1/community-chat/`;
 it does not currently establish the Django browser session used by the new
-shared provider. An existing Chat login will therefore not automatically sign
-someone into the new shared-login flow. That remains a future migration decision.
+unified provider. An existing Chat login will therefore not automatically sign
+someone into the new unified-login flow. That remains a future migration decision.
 
 | Client | Sign-in | Result |
 | --- | --- | --- |
@@ -22,7 +22,7 @@ The web entry points are `auth/email-code/request/`, `auth/email-code/verify/`
 and `auth/password/`. Email proofs bind the client ID, exact origin, installation
 ID, device public key and platform. Password sign-in uses the existing Django
 user/password verification helper, then issues Chat-specific credentials rather
-than a Django login cookie or the shared provider's tokens.
+than a Django login cookie or the unified provider's tokens.
 
 For `mlai-chat-web`, account access/refresh tokens are delivered as HttpOnly
 `mlai_chat_access` / `mlai_chat_refresh` cookies. Production cookies use Secure,
@@ -75,9 +75,9 @@ Frontend files inspected in the separate `mlai-chat` checkout:
 
 ## Migration boundary
 
-Company Context is the first shared-provider client. Chat is deliberately absent
+The unified provider starts with separately registered first-party clients. Chat is deliberately absent
 from new-provider registrations and keeps all current endpoints and semantics.
 Any future Chat migration needs its own plan, enrollment/device compatibility
 tests, session transition and rollback strategy; reusing a new generic token must
 not bypass Chat's existing membership or device checks. Passwordless Chat users
-also need an explicit shared-login credential strategy before such a migration.
+also need an explicit unified-login credential strategy before such a migration.

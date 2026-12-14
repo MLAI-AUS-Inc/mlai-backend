@@ -11,5 +11,5 @@ class CoreConfig(AppConfig):
 
         admin_hygiene.apply()
         from django.conf import settings
-        if getattr(settings, 'MLAI_SHARED_AUTH_ENABLED', False):
-            from . import shared_auth_signals  # noqa: F401
+        if getattr(settings, 'MLAI_UNIFIED_AUTH_ENABLED', False):
+            from . import unified_auth_signals  # noqa: F401

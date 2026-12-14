@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sign in to MLAI</title></head>
 <body><main><h1>Sign in to MLAI</h1><p>Use your MLAI account to continue to the application.</p>
-{% if user.is_authenticated %}<p>You are signed in. To use another account, sign out first.</p><form method="post" action="/api/v1/auth/logout/">{% csrf_token %}<button type="submit">Sign out of shared login</button></form>{% endif %}
+{% if user.is_authenticated %}<p>You are signed in. To use another account, sign out first.</p><form method="post" action="/api/v1/auth/logout/">{% csrf_token %}<button type="submit">Sign out of unified login</button></form>{% endif %}
 <form method="post">{% csrf_token %}{{ form.as_p }}<input type="hidden" name="next" value="{{ next }}"><button type="submit">Sign in</button></form>
 </main></body></html>

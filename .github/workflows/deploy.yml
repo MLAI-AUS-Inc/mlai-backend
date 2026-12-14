@@ -102,8 +102,8 @@ jobs:
         python -m pip install --upgrade pip
         pip install --require-hashes -r requirements.lock
 
-    - name: Check shared MLAI OAuth provider in disposable SQLite
-      run: python scripts/test_shared_auth.py core.tests.test_shared_auth
+    - name: Check unified MLAI OAuth provider in disposable SQLite
+      run: python scripts/test_unified_auth.py core.tests.test_unified_auth
 
     - name: Verify pinned Articles failure and delivery contracts
       env:

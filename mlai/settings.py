@@ -1610,7 +1610,7 @@ MESSAGE_SYNC_UNREAD_PREFETCH_ENABLED = _env_is_true('MESSAGE_SYNC_UNREAD_PREFETC
 MESSAGE_SYNC_UNREAD_PREFETCH_PER_HOUR = int(os.getenv('MESSAGE_SYNC_UNREAD_PREFETCH_PER_HOUR', '6'))
 # Re-check parked group-DM/private-channel sources at the start of each owner's
 # discovery turn instead of waiting for the paced directory page. Requires
-# MESSAGE_SYNC_ENABLED for the durable lease and shared provider budgets.
+# MESSAGE_SYNC_ENABLED for the durable lease and unified provider budgets.
 MESSAGE_SYNC_TARGETED_STAGED_ROUTING = _env_is_true('MESSAGE_SYNC_TARGETED_STAGED_ROUTING', False)
 MESSAGE_SYNC_INBOX_READ_EXPORT = _env_is_true('MESSAGE_SYNC_INBOX_READ_EXPORT', False)
 MESSAGE_SYNC_INBOX_CURSOR_PUSH = _env_is_true('MESSAGE_SYNC_INBOX_CURSOR_PUSH', False)
@@ -3253,13 +3253,13 @@ KINDNESS_CREDITS_JSON = os.environ.get("KINDNESS_CREDITS_JSON", "")
 # in a Docker Compose .env file ($ and " #" are interpreted). Used when the raw value is empty.
 KINDNESS_CREDITS_ENCODED = os.environ.get("KINDNESS_CREDITS_ENCODED", "")
 
-# Shared OAuth provider for registered first-party applications. Chat remains
+# Unified Auth provider for registered first-party applications. Chat remains
 # on its existing account/device flow. Enable only after provider migrations.
-MLAI_SHARED_AUTH_ENABLED = _env_is_true("MLAI_SHARED_AUTH_ENABLED", False)
-if MLAI_SHARED_AUTH_ENABLED:
+MLAI_UNIFIED_AUTH_ENABLED = _env_is_true("MLAI_UNIFIED_AUTH_ENABLED", False)
+if MLAI_UNIFIED_AUTH_ENABLED:
     INSTALLED_APPS += ["oauth2_provider"]
 OAUTH2_PROVIDER = {
-    "OAUTH2_VALIDATOR_CLASS": "core.shared_auth.SharedOAuthValidator",
+    "OAUTH2_VALIDATOR_CLASS": "core.unified_auth.UnifiedOAuthValidator",
     "SCOPES": {"profile": "Read your MLAI identity"},
     "DEFAULT_SCOPES": ["profile"],
     "ACCESS_TOKEN_EXPIRE_SECONDS": 900,

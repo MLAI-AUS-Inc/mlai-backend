@@ -1,4 +1,4 @@
-"""Shared MLAI sign-in, with OAuth protocol and token storage owned by DOT."""
+"""Unified MLAI sign-in, with OAuth protocol and token storage owned by DOT."""
 from urllib.parse import urlsplit
 
 from django.contrib.auth.views import LoginView, LogoutView
@@ -25,7 +25,7 @@ def valid_redirect(uri):
         return False
 
 
-class SharedOAuthValidator(OAuth2Validator):
+class UnifiedOAuthValidator(OAuth2Validator):
     """Project policy only; DOT owns protocol, PKCE, replay and token lifecycle."""
     def validate_redirect_uri(self, client_id, redirect_uri, request, *args, **kwargs):
         return valid_redirect(redirect_uri) and super().validate_redirect_uri(
@@ -61,17 +61,17 @@ class SharedOAuthValidator(OAuth2Validator):
             return super().save_bearer_token(token, request, *args, **kwargs)
 
 
-class SharedLoginView(LoginView):
-    template_name = 'core/shared_login.html'
+class UnifiedLoginView(LoginView):
+    template_name = 'core/unified_login.html'
     next_page = PREFIX + 'login/'
 
     def post(self, request, *args, **kwargs):
         from .throttles import AuthEndpointRateThrottle
         try:
             if not AuthEndpointRateThrottle().allow_request(request, self):
-                return SharedUserInfoView.reply({'error': 'rate_limited'}, 429)
+                return UnifiedUserInfoView.reply({'error': 'rate_limited'}, 429)
         except Exception:
-            return SharedUserInfoView.reply({'error': 'login_unavailable'}, 503)
+            return UnifiedUserInfoView.reply({'error': 'login_unavailable'}, 503)
         return super().post(request, *args, **kwargs)
 
     def dispatch(self, request, *args, **kwargs):
@@ -82,15 +82,15 @@ class SharedLoginView(LoginView):
         return response
 
 
-class SharedLogoutView(LogoutView):
+class UnifiedLogoutView(LogoutView):
     next_page = PREFIX + 'login/'
 
 
-class SharedAuthorizationView(AuthorizationView):
+class UnifiedAuthorizationView(AuthorizationView):
     login_url = PREFIX + 'login/'
 
 
-class SharedUserInfoView(OAuthLibMixin, View):
+class UnifiedUserInfoView(OAuthLibMixin, View):
     """Live identity claims; each resource enforces its own access policy."""
     def get_scopes(self):
         return ['profile']

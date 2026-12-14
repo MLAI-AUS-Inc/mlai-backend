@@ -4,7 +4,7 @@ from django.core.management.base import BaseCommand, CommandError
 
 
 class Command(BaseCommand):
-    help = "Register a shared-login client with exact callback URIs (no schema changes)."
+    help = "Register a unified-login client with exact callback URIs (no schema changes)."
 
     def add_arguments(self, parser):
         parser.add_argument('--client-id', required=True)
@@ -12,9 +12,9 @@ class Command(BaseCommand):
         parser.add_argument('--redirect-uri', action='append', required=True)
 
     def handle(self, *args, **options):
-        if not settings.MLAI_SHARED_AUTH_ENABLED:
-            raise CommandError('Enable MLAI_SHARED_AUTH_ENABLED after applying its schema.')
-        from core.shared_auth import valid_redirect
+        if not settings.MLAI_UNIFIED_AUTH_ENABLED:
+            raise CommandError('Enable MLAI_UNIFIED_AUTH_ENABLED after applying its schema.')
+        from core.unified_auth import valid_redirect
         from oauth2_provider.models import get_application_model
         if (not options['client_id'] or len(options['client_id']) > 100
                 or not all(valid_redirect(uri) for uri in options['redirect_uri'])):
@@ -26,4 +26,4 @@ class Command(BaseCommand):
             'redirect_uris': ' '.join(dict.fromkeys(options['redirect_uri'])),
             'skip_authorization': False,
         })
-        self.stdout.write(self.style.SUCCESS('Registered shared login client: ' + options['client_id']))
+        self.stdout.write(self.style.SUCCESS('Registered unified login client: ' + options['client_id']))

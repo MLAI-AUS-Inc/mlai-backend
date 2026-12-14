@@ -21,5 +21,5 @@ urlpatterns = [
     path('users/slack-user/', views.GetOrCreateSlackUserView.as_view(), name='get_or_create_slack_user'),
 ]
 
-if getattr(settings, 'MLAI_SHARED_AUTH_ENABLED', False):
-    urlpatterns += [path("", include("core.shared_auth_urls"))]
+if getattr(settings, 'MLAI_UNIFIED_AUTH_ENABLED', False):
+    urlpatterns += [path("", include("core.unified_auth_urls"))]

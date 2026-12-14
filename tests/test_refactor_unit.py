@@ -216,9 +216,9 @@ class TestAssignmentTests(unittest.TestCase):
         workflow = "python manage.py test app.tests \\\n other.tests --verbosity 2\npython scripts/test_without_database.py pure.tests\n"
         self.assertEqual(selected_labels(workflow), {"app.tests", "other.tests", "pure.tests"})
 
-    def test_shared_provider_runner_has_explicit_module_assignment(self):
-        workflow = "python scripts/test_shared_auth.py core.tests.test_shared_auth\n"
-        self.assertEqual(selected_labels(workflow), {"core.tests.test_shared_auth"})
+    def test_unified_provider_runner_has_explicit_module_assignment(self):
+        workflow = "python scripts/test_unified_auth.py core.tests.test_unified_auth\n"
+        self.assertEqual(selected_labels(workflow), {"core.tests.test_unified_auth"})
 
     def test_partial_selections_are_not_reported_as_complete_modules(self):
         complete, partial, absent = classify(

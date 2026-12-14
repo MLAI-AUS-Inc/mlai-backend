@@ -1,11 +1,11 @@
-"""Revoke shared OAuth authority on password/version changes or deactivation."""
+"""Revoke unified OAuth authority on password/version changes or deactivation."""
 from django.contrib.auth import get_user_model
 from django.db.models.signals import pre_save
 from django.dispatch import receiver
 from oauth2_provider.models import get_access_token_model, get_grant_model, get_refresh_token_model
 
 
-@receiver(pre_save, sender=get_user_model(), dispatch_uid='mlai.shared-auth.revoke-account')
+@receiver(pre_save, sender=get_user_model(), dispatch_uid='mlai.unified-auth.revoke-account')
 def revoke_changed_account(sender, instance, using='default', update_fields=None, raw=False, **kwargs):
     fields = {'password', 'is_active'}
     if any(field.name == 'auth_version' for field in sender._meta.fields):

@@ -11,7 +11,7 @@ subsystem-specific contracts and runbooks.
 - [System email](system-email.md) — sign-in, reset and notification email through Resend on `notify.mlai.au`, per-message switch off Customer.io
 - [Daily startup grants scan](startup-grants.md) — Roo's grants and free-offers post in #help-and-startup-support, switches and manual runs
 
-- [Shared MLAI login and OAuth provider](shared-auth.md) — toolkit integration, clients and rollout
+- [Unified MLAI login and OAuth provider](unified-auth.md) — toolkit integration, clients and rollout
 - [Chat authentication investigation](chat-authentication-investigation.md) — current flow; no migration
 
 ## Backend maintenance
