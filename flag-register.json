@@ -2018,6 +2018,13 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "STUDIO_SALES_CRUSTDATA_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "permanent",
+      "reason": "Operator kill switch for paid Studio company searches."
+    },
+    {
       "name": "STUDIO_SALES_ENABLED",
       "default": "false",
       "owner": "platform",
