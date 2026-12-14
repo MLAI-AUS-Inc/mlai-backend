@@ -65,6 +65,7 @@ class TargetedStagedRoutingTests(SimpleTestCase):
         self.discard = stack.enter_context(patch.object(
             dm, "_discard_staged_events_for_channel", side_effect=lambda _, channel_id: self.remove(channel_id)))
         self.retire = stack.enter_context(patch.object(dm, "_retire_ineligible_from_slack_response"))
+        self.real_discover = dm._discover_conversation
         self.discover = stack.enter_context(patch.object(dm, "_discover_conversation", side_effect=self.provision))
         self.drain = stack.enter_context(patch.object(
             dm, "_drain_staged_events_for_conversation",
@@ -128,6 +129,55 @@ class TargetedStagedRoutingTests(SimpleTestCase):
         self.drain.assert_called_once()
         self.assertEqual(self.drain.call_args.kwargs, {"path": "event"})
         self.assertEqual(self.connection.sync_cursor[PENDING], [])
+
+    def use_real_discovery(self):
+        """Keep discovery and paged membership checks, replacing only I/O and provisioning."""
+        self.discover.side_effect = self.real_discover
+        self.grant.slack_user_id = "UOWNER"
+        self.enterContext(patch.object(dm, "_capture_slack_grant_api_authority", return_value=self.authority))
+        self.profiles = {"UOWNER": {}, "UOTHER": {}}
+        self.enterContext(patch.object(dm, "_stored_profile_cache", return_value=self.profiles))
+        room = SimpleNamespace(pk=42, history_backfilled_at=None)
+        self.rooms[room.pk] = "GROOM"
+        self.enterContext(patch.object(dm, "_store_conversation_membership_intent", return_value=(room, False)))
+        self.saved = self.enterContext(patch.object(dm, "_store_conversation_profiles", return_value=room))
+        self.provisioned = self.enterContext(patch.object(dm, "_provision_owner_conversation"))
+        self.methods = []
+
+        def provider(authority, method, *, channel, required_scopes, **kwargs):
+            self.assertEqual(channel, "GROOM")
+            self.assertEqual(required_scopes, dm.DIRECT_DM_SCOPES | dm.PRIVATE_CHANNEL_SCOPES)
+            if method == "conversations_info" and method in self.methods:
+                raise BudgetDeferred(2, before_request_method="conversations.info")
+            self.methods.append(method)
+            if method == "conversations_info":
+                return {"ok": True, "channel": self.details}
+            self.assertEqual(method, "conversations_members")
+            if not kwargs["cursor"]:
+                return {"members": ["UOTHER"], "response_metadata": {"next_cursor": "owner-page"}}
+            self.assertEqual(kwargs["cursor"], "owner-page")
+            return {"members": ["UOWNER"]}
+
+        self.details = source("GROOM", kind="private_channel")
+        self.details.pop("latest")
+        self.enterContext(patch.object(dm, "_call_slack_with_grant_authority", side_effect=provider))
+
+    def test_event_without_latest_does_not_repeat_info_after_checking_members(self):
+        self.use_real_discovery()
+        self.park(parked("GROOM", self.now - 5, kind="private_channel"))
+        self.event_route()
+        self.assertEqual(self.methods, ["conversations_info", "conversations_members", "conversations_members"])
+        self.assertEqual(self.saved.call_args.kwargs["participant_slack_ids"], ["UOTHER", "UOWNER"])
+        self.assertIsNone(self.saved.call_args.kwargs["activity_seconds"])
+        self.provisioned.assert_called_once()
+        self.drain.assert_called_once()
+        self.assertEqual(self.connection.sync_cursor[PENDING], [])
+
+    def test_directory_without_latest_still_probes_activity(self):
+        self.use_real_discovery()
+        self.real_discover(self.grant, self.authority, self.details, profile_cache=self.profiles,
+                           force_backfill=False, reset_history=False)
+        self.assertEqual(self.methods, ["conversations_members", "conversations_members", "conversations_info"])
 
     def test_event_lane_cannot_bypass_scope_consent_connect_archive_or_membership(self):
         cases = [

@@ -228,6 +228,9 @@ class CommunityBridgeDiscordClient(discord.Client):
 
     @tasks.loop(seconds=1.0)
     async def delivery_loop(self) -> None:
+        if message_sync_enabled():
+            await self._dispatch_public_deliveries(limit=20, continuous=True)
+            return
         await self.process_public_deliveries_once(limit=20)
 
     @tasks.loop(seconds=5.0)
@@ -354,23 +357,56 @@ class CommunityBridgeDiscordClient(discord.Client):
             self._delivery_heartbeat_at[lane] = time.monotonic()
 
     async def process_public_deliveries_once(self, limit: int = 10) -> None:
+        """Drain a bounded number of claims and await all admitted sends."""
+        await self._dispatch_public_deliveries(limit=limit)
+
+    async def _dispatch_public_deliveries(self, *, limit: int, poll_seconds=1.0, continuous=False):
+        """Refill free slots with a single claimant, keeping the legacy path serial."""
         async def deliver(delivery):
             try:
                 await self._process_claimed_public_delivery(delivery)
             except LeaseLost:
                 logger.info("message_sync_stale_delivery_discarded delivery_id=%s", delivery["id"])
-        remaining = max(1, limit)
-        while remaining:
-            # Claim only when an execution slot is available. Leasing a large
-            # serial batch lets later rows expire before their first send.
-            batch_size = min(4 if message_sync_enabled() else 1, remaining)
-            deliveries = await asyncio.to_thread(claim_ready_deliveries, batch_size)
-            if not deliveries:
-                await self._record_delivery_health("public_delivery")
-                break
-            remaining -= len(deliveries)
-            await asyncio.gather(*(deliver(delivery) for delivery in deliveries))
-            await self._record_delivery_health("public_delivery")
+
+        slots = 4 if message_sync_enabled() else 1
+        budget = remaining = max(1, limit)
+        active = set()
+        try:
+            while True:
+                # Claim only for immediately available slots. A single batch
+                # runs lease recovery once even when all four slots are idle.
+                free = min(slots - len(active), remaining)
+                if free:
+                    deliveries = await asyncio.to_thread(claim_ready_deliveries, free)
+                    remaining -= len(deliveries)
+                    active.update(asyncio.create_task(deliver(row)) for row in deliveries)
+                    if not deliveries:
+                        await self._record_delivery_health("public_delivery")
+
+                if continuous and (not remaining or not active):
+                    # A new budget window must not wait for the previous
+                    # window's slowest delivery. It still occupies its slot.
+                    await asyncio.sleep(poll_seconds)
+                    remaining = budget
+                    done = {task for task in active if task.done()}
+                elif not active:
+                    return
+                else:
+                    # Even a single in-flight row could take a long time.
+                    # Poll for new rooms while capacity is available.
+                    timeout = poll_seconds if remaining and len(active) < slots else None
+                    done, _ = await asyncio.wait(active, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+
+                for task in done:
+                    task.result()
+                active.difference_update(done)
+                if done:
+                    await self._record_delivery_health("public_delivery")
+        finally:
+            for task in active:
+                task.cancel()
+            if active:
+                await asyncio.gather(*active, return_exceptions=True)
 
     async def _process_claimed_public_delivery(self, delivery: dict) -> None:
         with delivery_context(delivery):
@@ -1050,6 +1086,9 @@ async def _run_headless_delivery_worker(client: CommunityBridgeDiscordClient) ->
             await asyncio.sleep(1.0 if message_sync_enabled() else HISTORY_REQUEST_INTERVAL_SECONDS)
 
     async def delivery_loop():
+        if message_sync_enabled():
+            await client._dispatch_public_deliveries(limit=20, poll_seconds=poll_seconds, continuous=True)
+            return
         while True:
             await client.process_public_deliveries_once(limit=20)
             await asyncio.sleep(poll_seconds)
