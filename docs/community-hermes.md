@@ -4,6 +4,12 @@ A small, optional set of routes under `/api/v1/agent-runtime/` uses the existing
 
 ## Prerequisites
 
+Production reads the review settings from the optional root-owned
+`/etc/mlai/private-reviews/runtime.env` (mode 0600). Only the two web
+slots read this file. Keep the review credentials out of the shared
+`.env`. GitHub manages the global `AGENT_RUNTIME_ENABLED` switch.
+Recreate the web slots through the standard release to apply changes.
+
 - Confirm existing agent runtime schema readiness with the operator before enabling anything. No new model or migration is part of this change. The database-free tests cannot verify installed schema or locking under concurrent production load.
 - Set `AGENT_RUNTIME_ENABLED`, `AGENT_RUNTIME_HERMES_TASKS_ENABLED` and `AGENT_RUNTIME_SLACK_READ_ENABLED` only for an approved pilot. Restart the backend to mount or unmount the routes. Set `AGENT_RUNTIME_ISSUER` to the HTTPS API origin and restrict `AGENT_RUNTIME_SLACK_WORKSPACES` and `AGENT_RUNTIME_SLACK_CHANNEL_IDS` to the intended public workspace and channels. Match Public Roo's allowlist.
 - Provide two independent random secrets of 32–512 printable non-space ASCII characters. Share `AGENT_RUNTIME_ADMISSION_KEY` only with Public Roo's dedicated task admission client. Share `AGENT_RUNTIME_WORKER_KEY` only with the isolated controller. Use unique values unrelated to application, admin, event, OAuth or model credentials.
