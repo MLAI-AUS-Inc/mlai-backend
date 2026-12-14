@@ -6565,6 +6565,8 @@ def _serialize_external_source(user, provider: str, organization=_ACTIVE_ORG) ->
         payload["eventSelectionMode"] = "target_month"
         payload["event_selection_mode"] = "target_month"
     if provider == ExternalServiceProvider.LINEAR:
+        from startup_updates.linear_import import describe
+        payload.update(describe(connection))
         payload["projectSelectionMode"] = "recent_activity"
         payload["project_selection_mode"] = "recent_activity"
         payload["activityWindowDays"] = LINEAR_ACTIVITY_WINDOW_DAYS

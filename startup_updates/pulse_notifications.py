@@ -65,7 +65,8 @@ def outcome(run) -> str | None:
         return READY
     if run.status in {ContentFactoryRunStatus.FAILED, ContentFactoryRunStatus.DENIED}:
         # Valley will try again by itself; only announce once it has given up.
-        return None if automatic_retry(run) is not None else ATTENTION
+        from startup_updates.execution import superseded
+        return None if superseded(run) or automatic_retry(run) is not None else ATTENTION
     return None
 
 

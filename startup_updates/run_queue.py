@@ -109,8 +109,6 @@ def promote_next_held_run(organization):
     release two runs: the held row is locked and the open-run check is
     repeated under that lock.
     """
-    from types import SimpleNamespace
-    from startup_updates.run_projection import RunJSONProjection
     from startup_updates.services import OPEN_RUN_STATUSES
 
     if organization is None:
@@ -127,12 +125,14 @@ def promote_next_held_run(organization):
         busy = scope.exclude(run_request__has_key=HOLD_KEY)
         if busy.filter(status__in=OPEN_RUN_STATUSES).exists():
             return None
-        # A stopped run with a scheduled retry holds the slot. Read only its
-        # retry metadata even when previous failed drafts had large evidence.
-        metadata = RunJSONProjection("result", {"_valley_meta": ("_valley_meta",)})
-        failed = busy.filter(status=ContentFactoryRunStatus.FAILED, resume_available=True)
-        for run in metadata.annotate(failed.only("status", "resume_available")).iterator(chunk_size=32):
-            if automatic_retry(SimpleNamespace(status=run.status, resume_available=True, result=metadata.read(run))):
+        # Load the same compact pins as the founder view. Obsolete retries
+        # must not occupy an execution slot, even outside the history window.
+        from vibe_raising.pulse_run_reads import read_run_statuses
+        failed = busy.filter(status=ContentFactoryRunStatus.FAILED, resume_available=True,
+                             result___valley_meta__dead_letters__isnull=False)
+        from startup_updates.ops_recovery import pending_recoveries
+        for stopped in read_run_statuses(pending_recoveries(failed), limit=None):
+            if automatic_retry(stopped):
                 return None
         if _pausing_run_id(busy, since=candidate.created_at) is not None:
             return None
@@ -155,15 +155,14 @@ def _pausing_run_id(scope, *, since):
     An empty month does not hold the queue: the next month may have content.
     """
     from startup_updates.failure_kinds import STOPPED_STATUSES, kind_from_parts, pauses_queue
-    from startup_updates.run_projection import RunJSONProjection
 
-    projection = RunJSONProjection("result", {"failure": ("failure",), "acknowledged": (ACK_KEY,)})
-    stopped = scope.filter(status__in=STOPPED_STATUSES, updated_at__gte=since).only("run_id", "status", "error")
-    for run in projection.annotate(stopped.order_by("-updated_at")).iterator(chunk_size=32):
-        values = projection.read(run)
-        if values.get("acknowledged"):
+    from startup_updates.execution import superseded
+    from vibe_raising.pulse_run_reads import read_run_statuses
+    stopped = scope.filter(status__in=STOPPED_STATUSES, updated_at__gte=since)
+    for run in read_run_statuses(stopped.order_by("-updated_at"), limit=None):
+        if acknowledged(run) or superseded(run):
             continue
-        if pauses_queue(kind_from_parts(run.status, values.get("failure"), run.error)):
+        if pauses_queue(kind_from_parts(run.status, run.result.get("failure"), run.error)):
             return run.run_id
     return None
 
@@ -240,12 +239,17 @@ def automatic_retry(run) -> dict | None:
     """The next automatic retry Valley has scheduled for a stopped run, if any."""
     if run is None or run.status not in {ContentFactoryRunStatus.FAILED, ContentFactoryRunStatus.BLOCKED}:
         return None
+    from startup_updates.execution import resume_refusal
+    if resume_refusal(run):
+        return None
     meta = _meta(run)
     used = int(meta.get("automatic_recovery_count") or 0)
     if used >= MAX_AUTOMATIC_RETRIES or not run.resume_available:
         return None
     for item in meta.get("dead_letters") or []:
         if not isinstance(item, dict) or item.get("resolved") or item.get("retryable", True) is False:
+            continue
+        if any(code in str(item.get("error", "")) for code in ("context_length_exceeded", "pulse_context_limit")):
             continue
         due = _aware(item.get("next_retry_at"))
         if due is not None:

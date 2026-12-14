@@ -5,6 +5,47 @@ Implemented locally on 20 September 2026. This is a gated integration, not evide
 See [Monthly updates and additional copies](startup-monthly-groups.md) for the current
 monthly identity, archive pagination, preserved versions and connector boundaries.
 
+## Pulse recovery and drafting agents
+
+Release the backend before Chat. These changes reuse existing run, installation and
+connector fields. No schema change or regeneration of past updates is required.
+
+- On Start, an explicit month wins. Otherwise Pulse prefers unfinished private work.
+  A publication stays readable while a replacement is in progress. The runs list
+  checks the saved revision, membership, connector pins and retry budget. A failed
+  attempt marked `superseded` has no scheduled retry and cannot cancel a newer edit.
+  Acknowledge dismisses an ended attempt. Cancel stops the selected execution.
+- Linear reports connection health separately from `importState`. The latter can be
+  `importing`, `rate_limited`, `interrupted` or `unknown`. Respect `importRetryAt`
+  and `importPollSeconds`. Only show Retry import for `canRetryImport`. Send
+  `POST sources/linear/retry/` with the startup and selected `connectionId`, then
+  return the latest opaque `continuation` while `more` is true. Each page rechecks
+  account, project selection and worker ownership. An interrupted collection keeps
+  the last complete sync and project receipts. Skipping a tool affects this working
+  copy only. Retrying an import never creates or publishes an update.
+- Roo reads the selected sources. The personal-agent menu identifies installations
+  by ID, including distinct bots with the same name. ChatGPT Dot, Grok, Muse and
+  Claude Duet use the connected identity and private profile. Review binds the
+  recipient, channel, `native_pulse_binding_revision`, startup, month, draft revision,
+  notes, selected files and source choices. Personal agents receive startup context
+  and reviewed notes and file text. Connector credentials and records stay out of
+  the handoff. A changed pairing or draft requires a fresh review. Selection alone
+  sends nothing. If the reviewed endpoint is unavailable, stop without sending a DM.
+- The global `PULSE_AGENT_CHAT_REPLY_SAVE_ENABLED` flag controls private drafting.
+  With it enabled, `PULSE_AGENT_APPS_DISABLED` can hold back individual routes
+  (comma-separated `openai-dot`, `grok-bot`, `meta-muse`, `claude-duet`). Keep
+  unverified routes on hold during rollout. This does not affect picture access.
+  Installations report `native_pulse_available`, `native_pulse_delivery` and
+  `native_pulse_unavailable_reason` so the menu can explain the current state.
+- Dot can supply its private connected profile picture. A linked Grok routine or
+  paired Muse or Claude Duet may return `_meta["mlai/agentPicture"]` on an
+  authenticated reply for a matching pending request. Use raw base64, at most
+  32,768 characters (24 KiB decoded), for a single-frame JPEG, PNG, WebP or GIF
+  up to 1024 pixels per side. Null clears the cached picture. The private picture
+  cache expires in 24 hours and is scoped to owner, installation and pairing.
+  A custom signed picture takes precedence. Absent or invalid photos fall back to
+  the agent identity. The app never fetches arbitrary image URLs from a reply.
+
 ## Experience and scope
 
 The React desktop/browser Pulse screen now opens **Startups**. `/pulse` remains the route so existing profile-panel links continue to work. Flutter is unchanged. The default journey is My startup → Add/select startup → Write or generate → Save and review → Approve privately or publish to Community updates. Monthly periods default to the current month in the startup's timezone. The setup form includes timezone and currency; website is optional. Separate staff review, weekly scheduling, notification delivery, and a mobile port are outside this increment.

@@ -377,6 +377,16 @@ class SourcesView(ChatStartupAccess, ConnectorSourcesStatusView):
         return response
 
 
+class RetryLinearImportView(ChatStartupAccess, APIView):
+    """Advance a user-requested source import, independently of drafting."""
+
+    def post(self, request):
+        from startup_updates.linear_import import retry_page
+        return Response(retry_page(user=request.user, organization=self.company.organization,
+                                   connection_id=request.data.get("connectionId"),
+                                   continuation=request.data.get("continuation")))
+
+
 class GenerateView(ChatStartupAccess, founder.VibeRaisingEmailDraftStartView):
     automatic_source_scope = True
 

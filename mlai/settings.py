@@ -2734,6 +2734,7 @@ PULSE_QUALITY_MODEL = os.getenv("PULSE_QUALITY_MODEL", "gpt-6.2-sol")
 # when the Dot cannot use MLAI's tools (startup_updates/mcp/chat_reply.py). Off,
 # the agent-draft-reply/ endpoints answer 404 and clients send the request as before.
 PULSE_AGENT_CHAT_REPLY_SAVE_ENABLED = _env_is_true("PULSE_AGENT_CHAT_REPLY_SAVE_ENABLED", False)
+PULSE_AGENT_APPS_DISABLED = _env_list("PULSE_AGENT_APPS_DISABLED", [])
 
 # Enable after Chat startup routes and Roo link-origin configuration are deployed.
 ROO_FOUNDER_LINK_CHAT_ENABLED = _env_is_true("ROO_FOUNDER_LINK_CHAT_ENABLED", False)

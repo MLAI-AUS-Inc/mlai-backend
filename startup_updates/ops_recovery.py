@@ -11,8 +11,8 @@ from django.db.models.expressions import RawSQL
 from django.utils import timezone
 
 from content_factory.run_ownership import OWNER_RESULT_KEY
-from startup_updates.execution import claim_execution
-from startup_updates.run_queue import HOLD_KEY
+from startup_updates.execution import access_refusal, claim_execution, superseded
+from startup_updates.run_queue import HOLD_KEY, MAX_AUTOMATIC_RETRIES
 from startup_updates.services import OPEN_RUN_STATUSES, STARTUP_UPDATE_WORKFLOW
 from workflow_runs.models import ContentFactoryRun
 
@@ -26,8 +26,8 @@ def recoverable_runs():
     )
 
 
-def dead_letter_page(rows, limit):
-    """Project only stable IDs, including one lookahead row for the cursor."""
+def pending_recoveries(rows):
+    """Limit expanded projections to runs with actual pending retries."""
     # Skip permanently disabled or resolved entries in SQL. A large history of
     # stopped updates should not cause an HTTP admission call for each one.
     if connection.vendor == "postgresql":
@@ -45,7 +45,12 @@ def dead_letter_page(rows, limit):
                       AND NOT coalesce(json_extract(candidate.value, '$.resolved'), 0))""",
             [], output_field=models.BooleanField(),
         )
-    rows = list(rows.filter(eligible).values("id", "run_id")[:limit + 1])
+    return rows.filter(eligible)
+
+
+def dead_letter_page(rows, limit):
+    """Project only stable IDs, including one lookahead row for the cursor."""
+    rows = list(pending_recoveries(rows).values("id", "run_id")[:limit + 1])
     return {
         "view": "dead_letters",
         "count": min(limit, len(rows)),
@@ -84,7 +89,7 @@ def preserve_scheduler_decisions(saved, incoming):
     incoming["_valley_meta"] = updated
 
 
-def _write_letters(pk, letters):
+def _write_letters(pk, letters, *, activity=True):
     # The row is locked. Update just this path in the database so a metadata
     # repair never pulls the run's evidence into Python or overwrites a checkpoint.
     if connection.vendor == "postgresql":
@@ -95,14 +100,31 @@ def _write_letters(pk, letters):
     else:
         value = Func(F("result"), Value("$._valley_meta.dead_letters"),
                      Func(Value(json.dumps(letters)), function="json"), function="json_set")
-    ContentFactoryRun.objects.filter(pk=pk).update(result=value, updated_at=timezone.now())
+    changes = {"result": value}
+    if activity:
+        changes["updated_at"] = timezone.now()
+    ContentFactoryRun.objects.filter(pk=pk).update(**changes)
+
+
+def retire_retries(letters, reason, now):
+    """Resolve outstanding automatic work without touching the draft or run timestamps."""
+    changed = False
+    for item in letters:
+        if not isinstance(item, dict) or item.get("resolved") or item.get("retryable") is False:
+            continue
+        item.pop("delivery_reservation", None)
+        item.update(resolved=True, retryable=False, ops_managed=True,
+                    resolution=reason, resolved_at=now.isoformat())
+        changed = True
+    return changed
 
 
 def admit_dead_letter(run_id, max_replays, validate_binding, *, delivered=None):
     """Decide one retry while holding the row lock in the caller's transaction."""
     skip = {"enqueue": False, "step_key": ""}
     run = (recoverable_runs().select_for_update().only("id", "status", "run_id")
-           .annotate(letters=F("result___valley_meta__dead_letters"))
+           .annotate(letters=F("result___valley_meta__dead_letters"),
+                     used=F("result___valley_meta__automatic_recovery_count"))
            .filter(run_id=run_id).first())
     if run is None or not isinstance(run.letters, list):
         return skip
@@ -122,6 +144,18 @@ def admit_dead_letter(run_id, max_replays, validate_binding, *, delivered=None):
         return skip
 
     now = timezone.now()
+    if run.status in {"failed", "blocked"}:
+        reason = None
+        if superseded(run):
+            reason = "superseded"
+        elif access_refusal(run):
+            reason = "access_changed"
+        elif int(run.used or 0) >= MAX_AUTOMATIC_RETRIES:
+            reason = "budget_exhausted"
+        if reason:
+            if retire_retries(run.letters, reason, now):
+                _write_letters(run.pk, run.letters, activity=False)
+            return skip
     dirty = False
     due = None
     for letter in run.letters:
@@ -161,6 +195,14 @@ def admit_dead_letter(run_id, max_replays, validate_binding, *, delivered=None):
     if run.status in {"failed", "blocked"}:
         # Use the same membership, pinned-revision and retry-budget checks as
         # the worker execution endpoint, only for a due terminal recovery.
-        validate_binding(run)
+        from django.http import Http404
+        from rest_framework.exceptions import NotFound, PermissionDenied
+        from startup_updates.revisions import RevisionConflict
+        try:
+            validate_binding(run)
+        except (Http404, NotFound, PermissionDenied, RevisionConflict):
+            if retire_retries(run.letters, "access_changed", now):
+                _write_letters(run.pk, run.letters, activity=False)
+            return skip
         claim_execution(run, owner="dead-letter-recovery", resume=True)
     return decision
