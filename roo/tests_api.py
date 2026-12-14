@@ -2257,9 +2257,9 @@ class CoworkingCommitteeCoverageTests(APITestCase):
         self.assertEqual(self._book(self.committee, day).status_code, 201)
         get_cost = CoworkingService.get_coworking_cost
 
-        def price_after_role_revoked(**kwargs):
+        def price_after_role_revoked(*args, **kwargs):
             PointsAdmin.objects.filter(pk=role.pk).update(is_active=False)
-            return get_cost(**kwargs)
+            return get_cost(*args, **kwargs)
 
         with patch.object(CoworkingService, 'get_coworking_cost', side_effect=price_after_role_revoked):
             response = self._batch(day, target_slack_user_ids=[self.member.slack_id])
@@ -3192,8 +3192,12 @@ class CoworkingViewSetTests(APITestCase):
         self.assertEqual(response.data['created_count'], 2)
         check_availability.assert_called_once_with(booking_date)
         self.assertCountEqual(
-            [call.kwargs['user'].pk for call in get_cost.call_args_list],
-            [discounted_target.pk, standard_target.pk],
+            [
+                (call.args[0] if call.args else call.kwargs['user']).pk
+                for call in get_cost.call_args_list
+            ],
+            # Each attendee is quoted in preflight and repriced before writing.
+            [discounted_target.pk, standard_target.pk] * 2,
         )
         by_slack_id = {row['slack_user_id']: row for row in response.data['results']}
         self.assertEqual(by_slack_id[discounted_target.slack_id]['points_cost'], 4)
