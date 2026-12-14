@@ -247,6 +247,7 @@ def link_contact(actor, *, deal=None, account=None, contact_id, role):
     except Contact.DoesNotExist as exc:
         raise SalesError("contact_not_found", 404) from exc
     if deal is not None:
+        deal = lock_deal(actor, deal.pk)
         link, created = StudioDealContact.objects.get_or_create(deal=deal, contact=contact, role=role)
         if created:
             _activity(deal, actor, "contact_linked", contact_id=contact_id, role=role)
@@ -259,6 +260,7 @@ def link_contact(actor, *, deal=None, account=None, contact_id, role):
 def unlink_contact(actor, *, deal=None, account=None, link_id):
     require_shared_access(actor)
     if deal is not None:
+        deal = lock_deal(actor, deal.pk)
         link = StudioDealContact.objects.filter(deal=deal, pk=link_id).first()
         if link:
             _activity(deal, actor, "contact_unlinked", contact_id=link.contact_id, role=link.role)

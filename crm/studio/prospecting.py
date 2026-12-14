@@ -2,6 +2,7 @@
 from hashlib import sha256
 import json
 import re
+from unicodedata import category
 
 import requests
 from django.conf import settings
@@ -26,7 +27,10 @@ def configured():
 
 
 def _text(value, length):
-    return value.strip()[:length] if isinstance(value, str) else ""
+    if not isinstance(value, str):
+        return ""
+    clean = "".join(" " if category(char) in {"Cc", "Cs"} else char for char in value)
+    return " ".join(clean.split())[:length]
 
 
 def _domain(value):

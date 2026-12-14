@@ -111,7 +111,9 @@ def _dispatch_one(now):
     elif (not may_read_deal(email.actor, deal) or (email.sender, email.reply_to) != (sender, reply_to)
           or contact.email != email.recipient or not _eligible(contact)
           or not deal.contact_roles.filter(contact=contact).exists()):
-        email.status, email.failure_code = "cancelled", "eligibility_changed"
+        # A worker can lose its transaction after the provider accepted a send.
+        # Even zero recorded attempts does not prove no earlier delivery.
+        email.status, email.failure_code = "unknown", "eligibility_changed"
     else:
         key = f"studio-sales-{email.pk}"
         try:

@@ -1,6 +1,7 @@
 """Verified Chat Admin API for Studio sales."""
 import re
 
+from django.db import transaction
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from rest_framework import serializers
@@ -143,6 +144,11 @@ class StudioView(CrmView):
         if not actor_allowed(request.user):
             raise services.SalesError("studio_access_required", 403)
 
+    def finalize_response(self, request, response, *args, **kwargs):
+        response = super().finalize_response(request, response, *args, **kwargs)
+        response["Cache-Control"] = "private, no-store"
+        return response
+
     def handle_exception(self, exc):
         if isinstance(exc, services.SalesError):
             return Response({"error": exc.code}, status=exc.status)
@@ -178,9 +184,12 @@ class DealsView(StudioView):
 
 
 class DealView(StudioView):
+    @transaction.atomic
     def get(self, request, deal_id):
-        return Response(deal_detail(get_object_or_404(services.visible_deals(request.user), pk=deal_id)))
+        # Keep ownership stable until the complete private projection is read.
+        return Response(deal_detail(services.lock_deal(request.user, deal_id)))
 
+    @transaction.atomic
     def patch(self, request, deal_id):
         values = validated(DealUpdate, request.data)
         deal = services.edit_deal(request.user, deal_id, values.pop("revision"), values)
@@ -188,6 +197,7 @@ class DealView(StudioView):
 
 
 class TransitionView(StudioView):
+    @transaction.atomic
     def post(self, request, deal_id):
         values = validated(TransitionInput, request.data)
         deal = services.transition_deal(request.user, deal_id, **values)
@@ -195,8 +205,9 @@ class TransitionView(StudioView):
 
 
 class NotesView(StudioView):
+    @transaction.atomic
     def post(self, request, deal_id):
-        deal = get_object_or_404(services.visible_deals(request.user), pk=deal_id)
+        deal = services.lock_deal(request.user, deal_id)
         values = validated(NoteInput, request.data)
         services.add_note(request.user, deal, **values)
         return Response(deal_detail(deal), status=201)
@@ -214,13 +225,12 @@ class ProspectDiscoveryView(SharedStudioView):
     community_chat_throttle_scope = "community_chat_studio_prospecting"
 
     def get(self, request):
-        return Response({"enabled": prospecting.configured()}, headers={"Cache-Control": "no-store"})
+        return Response({"enabled": prospecting.configured()})
 
     def post(self, request):
         values = validated(ProspectSearchInput, request.data)
         return Response(
             {"results": prospecting.search(request.user, values["query"])},
-            headers={"Cache-Control": "no-store"},
         )
 
 
@@ -231,7 +241,6 @@ class ProspectImportView(SharedStudioView):
         return Response(
             {"account": account_row(account), "created": created},
             status=201 if created else 200,
-            headers={"Cache-Control": "no-store"},
         )
 
 
