@@ -125,10 +125,13 @@ def _private_tool(user, company, name, arguments):
         if name == "get_startup_account":
             return operations.private_startup_readiness(user, company)
         if name == "list_articles":
-            return operations.private_article_drafts(user, company, limit=arguments.get("limit", 20))
+            return private_drafts.article_list(
+                operations.private_article_drafts(user, company, limit=arguments.get("limit", 20)))
         if name == "get_article_draft":
             return private_drafts.article_result(operations.draft(user, company, arguments["runId"], private_only=True))
         if name == "revise_article_draft":
+            if any(not private_drafts.shareable(value) for edit in arguments["textEdits"] for value in edit.values()):
+                raise ValueError("Private media cannot be edited through this connection.")
             return private_drafts.article_result(operations.revise(user, company, arguments, private_only=True), saved=True)
     except (AuthenticationFailed, PermissionDenied):
         raise
