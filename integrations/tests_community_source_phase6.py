@@ -176,8 +176,11 @@ class CommunitySourceTests(SourceFixture, TransactionTestCase):
              'user':'UAUTHOR','reaction':'thumbsup','event_ts':target},
         ]):
             row=self.inbox(self.callback(app='AUSER',suffix=f'stale{n}',event=event),completed=False)
-            with override_settings(SLACK_COMMUNITY_SOURCE='members'):
+            with override_settings(SLACK_COMMUNITY_SOURCE='members'), patch(
+                "integrations.services.community_bridge.member_channels.queue_refresh"
+            ) as refresh:
                 self.assertEqual(process_inbox_once(),0)
+            refresh.assert_not_called()
             row.refresh_from_db()
             self.assertEqual((row.status,row.last_error_code),('pending','community_source_pending'))
             self.assertTrue(row.encrypted_payload)
@@ -185,6 +188,22 @@ class CommunitySourceTests(SourceFixture, TransactionTestCase):
         from integrations.models import BridgeSyncState
         state=BridgeSyncState.objects.get(public_channel=self.row)
         self.assertIn('wake_requested_at',state.head_cursor)
+        self.assertEqual(state.jobs.filter(kind="authority").count(), 1)
+
+    def test_stale_edit_without_a_joined_reader_still_requests_discovery(self):
+        self.row.slack_seen_at = timezone.now() - timedelta(minutes=10)
+        self.row.save(update_fields=["slack_seen_at"])
+        SlackChannelMembership.objects.update(state="left")
+        event = dict(type="message", subtype="message_changed", channel="CROOM1",
+                     message=self.callback()["event"])
+        row = self.inbox(self.callback(app="AUSER", event=event), completed=False)
+        with patch("integrations.services.community_bridge.member_channels.queue_refresh") as refresh:
+            self.assertEqual(process_inbox_once(), 0)
+        refresh.assert_called_once_with("TTEST", "CROOM1", reason="public_source_unverified")
+        row.refresh_from_db()
+        self.assertEqual(row.last_error_code, "community_source_pending")
+        self.assertTrue(row.encrypted_payload)
+        self.assertFalse(CommunityBridgeDelivery.objects.exists())
 
     def test_bot_copy_is_retired_and_zero_reader_member_copy_waits_for_recovery(self):
         # Synthetic cutover receipt; actual deployment requires a passing live

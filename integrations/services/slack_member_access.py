@@ -312,23 +312,22 @@ def community_reader_policy(payload):
 def community_source_needs_revalidation(row):
     """Identify an approved Community source whose sole missing proof is age.
 
-    This pure metadata hint may wake an existing durable history job. It grants
+    This pure metadata hint may wake a durable verification job. It grants
     no provider/content authority and does not discover unknown sources; the
     page still proves its complete reader cohort, owner-private exclusion and
     current public INFO under the ordered source/lease fence.
     """
     from .community_bridge.member_audiences import SOURCE_FRESH_SECONDS
     from .community_bridge.member_channels import member_channel_in_scope
+    from .community_bridge.community_source import public_room
 
     seen, now = row.slack_seen_at, timezone.now()
+    # Legacy Community registrations can omit the relay label. Their identity
+    # is the configured Slack workspace, source channel and registered Chat UUID.
     return bool(enabled()
                 and member_channel_in_scope(row.slack_workspace_id, row.slack_channel_id)
-                and row.audience == "community" and row.destination_platform == "buzz"
-                and row.destination_workspace_id and row.destination_channel_id
-                and row.enabled and row.slack_visibility == "public"
-                and not row.slack_archived and not row.slack_deleted
-                and isinstance(row.room_state, dict) and row.mirror_decision == "mirror"
-                and not row.hold_reason and not row.room_sync_pending and not row.room_sync_error
+                and public_room(row) and isinstance(row.room_state, dict)
+                and not row.room_sync_pending and not row.room_sync_error
                 and isinstance(seen, datetime) and timezone.is_aware(seen)
                 and seen < now - timedelta(seconds=SOURCE_FRESH_SECONDS))
 

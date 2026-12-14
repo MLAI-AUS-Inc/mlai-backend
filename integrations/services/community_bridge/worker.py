@@ -265,7 +265,7 @@ class CommunityBridgeDiscordClient(discord.Client):
             if time.monotonic() - self._history_seed_at >= 5:
                 await asyncio.to_thread(seed_states)
                 self._history_seed_at = time.monotonic()
-            completed = await asyncio.gather(*(asyncio.to_thread(process_history_once, seed=False) for _ in range(4)))
+            completed = await asyncio.gather(*(asyncio.to_thread(_history_turn, slot) for slot in range(4)))
             self._history_completed_count += sum(completed)
             if time.monotonic() - self._history_heartbeat_at >= 10:
                 await asyncio.to_thread(heartbeat, WORKER_ID, "history", completed=self._history_completed_count)
@@ -1093,10 +1093,15 @@ async def _run_headless_delivery_worker(client: CommunityBridgeDiscordClient) ->
         group.create_task(member_channel_loop())
 
 
+def _history_turn(slot):
+    """One slot checks for blocked live callbacks first, then joins ordinary repair."""
+    return process_history_once(seed=False, prefer_import=slot % 2 == 0, prefer_live=slot == 1)
+
+
 async def _run_history_workers():
-    """Reserve half the slots for initial imports; half retain ordinary fairness."""
+    """Share four slots across live verification, imports and ordinary repair."""
     await run_lane(
-        lambda slot: process_history_once(seed=False, prefer_import=slot % 2 == 0),
+        _history_turn,
         worker_id=WORKER_ID, lane="history", slots=4, seed=seed_states,
     )
 

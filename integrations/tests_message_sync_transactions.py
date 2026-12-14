@@ -140,6 +140,69 @@ class MessageSyncTransactionTests(TransactionTestCase):
 
 
 class MessageSyncHealthTests(TestCase):
+    def test_community_verification_counts_inflight_and_delayed_work_from_original_wait(self):
+        import json
+        from datetime import timedelta
+        from io import StringIO
+        from django.core.management import call_command
+        from django.utils import timezone
+        from integrations.models import BridgeSyncInbox, BridgeSyncJob, BridgeSyncState
+
+        now = timezone.now()
+
+        def report():
+            output = StringIO()
+            with patch("integrations.management.commands.message_sync_status.timezone.now", return_value=now):
+                call_command("message_sync_status", stdout=output)
+            for private_value in ("CVERIFY", "hidden-event", "synthetic body"):
+                self.assertNotIn(private_value, output.getvalue())
+            return json.loads(output.getvalue())
+
+        self.assertEqual(report()["community_verification"], {
+            "pending_jobs": 0, "oldest_job_age_seconds": 0,
+            "held_callbacks": 0, "oldest_held_callback_age_seconds": 0,
+        })
+        for index, (audience, status, age) in enumerate([
+            ("community", "current", 120), ("community", "current", 60),
+            ("community", "paused", 180), ("members", "current", 240),
+        ]):
+            channel = CommunityBridgeChannel.objects.create(
+                audience=audience, slack_workspace_id="TVERIFY", slack_channel_id=f"CVERIFY{index}",
+                destination_platform="buzz", destination_channel_id=f"target-{index}",
+            )
+            state = BridgeSyncState.objects.create(
+                public_channel=channel, workspace_id="TVERIFY",
+                source_channel_id=channel.slack_channel_id, status=status,
+            )
+            job = BridgeSyncJob.objects.create(
+                state=state, kind="authority", due_at=now + timedelta(seconds=30) if index == 0 else now,
+                lease_expires_at=now + timedelta(seconds=30) if index == 1 else None,
+            )
+            BridgeSyncJob.objects.filter(pk=job.pk).update(created_at=now - timedelta(seconds=age))
+            BridgeSyncJob.objects.create(state=state, kind="head")
+
+        for index, (status, code, age) in enumerate([
+            ("pending", "community_source_pending", 125),
+            ("processing", "community_source_pending", 95),
+            ("pending", "member_audience_pending", 200),
+            ("completed", "community_source_pending", 300),
+            ("pending", "", 60),
+        ]):
+            event = BridgeSyncInbox.objects.create(
+                workspace_id="TVERIFY", app_id="APP", source_event_id=f"hidden-event-{index}",
+                encrypted_payload="synthetic body", status=status, last_error_code=code,
+            )
+            BridgeSyncInbox.objects.filter(pk=event.pk).update(received_at=now - timedelta(seconds=age))
+
+        result = report()
+        self.assertEqual(result["community_verification"], {
+            "pending_jobs": 2, "oldest_job_age_seconds": 120,
+            "held_callbacks": 2, "oldest_held_callback_age_seconds": 125,
+        })
+        self.assertEqual(result["inbox_pending"], 4)
+        self.assertEqual(result["inbox_retrying"], 3)
+        self.assertEqual(result["oldest_inbox_age_seconds"], 200)
+
     def test_enabled_health_rejects_missing_or_stale_lanes(self):
         from io import StringIO
         from datetime import timedelta

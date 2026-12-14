@@ -138,9 +138,10 @@ class MessageSyncWorkerUnitTests(IsolatedAsyncioTestCase):
         import time
         lock = threading.Lock()
         active = peak = 0
-        def page(*, seed):
+        def page(*, seed, prefer_import, prefer_live):
             nonlocal active, peak
             self.assertFalse(seed)
+            self.assertFalse(prefer_import and prefer_live)
             with lock:
                 active += 1
                 peak = max(peak, active)
@@ -159,6 +160,8 @@ class MessageSyncWorkerUnitTests(IsolatedAsyncioTestCase):
         self.assertGreater(peak, 1)
         self.assertLessEqual(peak, 4)
         self.assertEqual(run.call_count, 8)
+        self.assertEqual(sum(c.kwargs["prefer_live"] for c in run.call_args_list), 2)
+        self.assertEqual(sum(c.kwargs["prefer_import"] for c in run.call_args_list), 4)
         seeder.assert_called_once()
 
     async def test_read_state_lane_warms_cache_and_reports_independent_health(self):

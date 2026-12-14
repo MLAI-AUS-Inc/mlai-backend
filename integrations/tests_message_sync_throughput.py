@@ -115,6 +115,7 @@ class IndependentSlotTests(IsolatedAsyncioTestCase):
             for slot in range(4):
                 lane.call_args.args[0](slot)
             self.assertEqual([c.kwargs['prefer_import'] for c in page.call_args_list], [True, False, True, False])
+            self.assertEqual([c.kwargs['prefer_live'] for c in page.call_args_list], [False, True, False, False])
             await worker._run_read_state_workers()
             self.assertEqual(lane.call_args.kwargs['slots'], 2)
             self.assertEqual(lane.call_args.kwargs['lane'], 'read_state')
