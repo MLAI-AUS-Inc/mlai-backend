@@ -1,0 +1,10 @@
+{% extends "system_email/base.html" %}
+{% block content %}
+<tr><td style="padding:32px;color:#131923;line-height:1.55;">
+  <h1 style="margin:0;font-size:24px;">Get your MLAI Chat code</h1>
+  <p>Creating a new account? Open this link on a phone or computer with a camera. Turn your head and blink when prompted. Your camera images stay on your device.</p>
+  <p style="margin:24px 0;"><a href="{{ check_url }}" style="display:inline-block;padding:14px 22px;background:#131923;color:#fff;font-weight:700;text-decoration:none;border-radius:12px;">Start human check</a></p>
+  <p>Enter the six-digit code you see afterwards in the app or tab where you started. The link and code expire {{ expires_minutes }} minutes after you requested them.</p>
+  <p style="font-size:14px;color:#525d64;">Keep this link and code private. If you didn’t request an account, ignore this email. <a href="https://mlai.au/support">Need help?</a></p>
+</td></tr>
+{% endblock %}

@@ -35,6 +35,14 @@ class MessageSpec:
 
 _SPECS = (
     MessageSpec(
+        key="chat_signup_face",
+        category=AUTH,
+        subject="Complete your human check to get your MLAI Chat code",
+        html_template="system_email/chat_signup_face.html",
+        text_template="system_email/chat_signup_face.txt",
+        required_context=("check_url", "expires_minutes"),
+    ),
+    MessageSpec(
         key="chat_sign_in_code",
         category=AUTH,
         subject="Your MLAI Chat code: {{ verification_code }}",

@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f8f8f3">
+  <title>Human check · MLAI Chat</title>
+  <link rel="icon" href="/static/chat-face/v1/brand.png">
+  <link rel="stylesheet" href="/static/chat-face/v1/screen.css">
+  <script type="module" src="/static/chat-face/v1/camera.mjs"></script>
+</head>
+<body>
+  <header>
+    <div class="brand"><img src="/static/chat-face/v1/brand.png" alt="">MLAI Chat</div>
+    <nav><a href="https://mlai.au/support" target="_blank" rel="noopener noreferrer">Need help?</a></nav>
+  </header>
+  <main>
+    <section id="viewer" aria-label="Camera preview">
+      <div class="dot-grid"></div>
+      <div class="halo"></div>
+      <img class="roo" src="/static/chat-face/v1/roo.png" alt="Roo wearing pixel sunglasses">
+      <video playsinline muted hidden></video>
+      <canvas hidden aria-label="Mirrored preview with face tracking and pixel sunglasses"></canvas>
+      <div id="cameraState"><i></i><span>Camera off</span></div>
+      <div id="corners" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+      <button id="stop" type="button" hidden>Stop camera</button>
+      <div id="cue" hidden></div>
+    </section>
+    <section class="instructions">
+      <div class="eyebrow"><img src="/static/chat-face/v1/shades.svg" alt=""> <span id="kind">New account</span></div>
+      <div role="status" aria-live="polite" aria-atomic="true">
+        <h1 id="title">Hello, human.</h1>
+        <p id="body">Bring your AI agents into MLAI Chat to work for you in their own space. This quick check helps keep our human spaces human. Follow the prompts to get your six-digit code.</p>
+      </div>
+      <ol id="steps" aria-label="Face check steps">
+        <li>Look straight ahead</li>
+        <li>Turn your head</li>
+        <li>Blink on cue</li>
+      </ol>
+      <div id="result" hidden>
+        <output aria-label="Your six-digit code" id="code"></output>
+        <button type="button" id="copy">Copy code</button>
+      </div>
+      <noscript>Open your email link in a browser with JavaScript and camera access.</noscript>
+      <button id="action" type="button" disabled>
+        <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round">
+          <path d="M4 6.5h3l1.7-3h6.6l1.7 3h3a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-10a2 2 0 0 1 2-2Z"/>
+          <circle cx="12" cy="13" r="4"/>
+        </svg>
+        <span>Start camera</span>
+      </button>
+      <p class="privacy">
+        <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9">
+          <rect x="4.5" y="10" width="15" height="12" rx="3"/><path d="M7 10V7a5 5 0 0 1 10 0v3m-5 5v3"/>
+        </svg>
+        <span>By starting, you agree to an on-device motion check. Your images stay on this device. Only completed gestures and their timing go to MLAI. If you can’t use a camera, <a href="https://mlai.au/support" target="_blank" rel="noopener noreferrer">get help</a>.</span>
+      </p>
+    </section>
+  </main>
+</body>
+</html>

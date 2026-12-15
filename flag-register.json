@@ -1055,6 +1055,12 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "COMMUNITY_CHAT_SIGNUP_FACE_CHECK_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
       "name": "COMMUNITY_CHAT_STARTUP_UPDATES_ENABLED",
       "default": "false",
       "owner": "platform",

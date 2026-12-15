@@ -203,3 +203,44 @@ regressions. PostgreSQL concurrency checks must cover simultaneous email
 verification and application submission. Exercise new signup, skip, resume,
 review/correction, old-client sign-in and cross-device approval against the
 deployed backend before enabling general signup.
+
+## Optional first-signup human check
+
+Enable `COMMUNITY_CHAT_SIGNUP_FACE_CHECK_ENABLED=true` on the production web
+service only after the updated email worker and page are running and
+`chat_sign_in_code` routes to Resend. The ordinary request, Turnstile,
+throttling, resend, device binding and verification contracts stay unchanged.
+Unknown eligible version-1 recipients get a single-use link in the
+`chat_signup_face` email. Returning members still receive their six digits
+directly. Earlier issued challenges keep their original flow.
+
+The link opens `/api/v1/community-chat/auth/email-code/face/` in a browser
+on any camera-equipped device. Its signed fragment is removed from the
+address bar. The page starts the camera only on request. The pinned
+MediaPipe model and WASM run locally, with remote connections restricted
+to the API origin. No face images, embeddings or landmark coordinates
+are sent. The signed link, prompt proofs and discrete movements with
+relative times go to the sibling `step/` endpoint. Treat the email link,
+POST data and code as secrets. Keep click tracking off for auth emails.
+
+The server asks for a random turn, then one or two blinks. It checks the
+sequence and timing and atomically swaps the pending digest for a single
+OTP digest. Only normal code consumption on the initiating installation
+can create an account. The original expiry and failed-attempt limits apply.
+A lost final response requires a new email. This is basic friction against
+static images. Scripted clients can fabricate gesture events. This feature
+cannot establish identity or a unique person.
+
+Use `?preview=1` without a fragment for a camera-only check that cannot issue
+a code. To test a fresh signup, open the email on a phone or computer,
+finish the prompts and enter the code back in the original app. Check
+resend, camera denial and a second sign-in. For rollback, turn off the
+issuance flag and roll the web service. Keep the updated page and worker
+serving outstanding links through the email TTL. There is no schema change.
+
+Local assets can be prepared with
+`python scripts/fetch_chat_face_assets.py community_chat/static/chat-face/v1/vendor`.
+The production build downloads and verifies the same pinned assets before
+static collection. The camera UI and gesture tracker are adapted from
+MLAI Chat's tools/human-check. MediaPipe license and notices ship under
+`/static/chat-face/v1/vendor/`.
