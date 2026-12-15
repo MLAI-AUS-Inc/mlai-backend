@@ -1,5 +1,4 @@
 """Explicitly register a first-party public authorization-code client."""
-from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 
 
@@ -12,8 +11,6 @@ class Command(BaseCommand):
         parser.add_argument('--redirect-uri', action='append', required=True)
 
     def handle(self, *args, **options):
-        if not settings.MLAI_UNIFIED_AUTH_ENABLED:
-            raise CommandError('Enable MLAI_UNIFIED_AUTH_ENABLED after applying its schema.')
         from unified_auth.redirects import valid_redirect
         from oauth2_provider.models import get_application_model
         if (not options['client_id'] or len(options['client_id']) > 100

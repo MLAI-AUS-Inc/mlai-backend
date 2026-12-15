@@ -266,6 +266,8 @@ INSTALLED_APPS = [
     'founder_tools',
     'data_access',
     'core',
+    'oauth2_provider',
+    'unified_auth.apps.UnifiedAuthConfig',
     'esafety',
     'generic_hackathons',
     'vibe_raising',
@@ -533,6 +535,24 @@ GMAIL_METADATA_PAGE_DEADLINE_SECONDS = float(os.getenv('GMAIL_METADATA_PAGE_DEAD
 
 AUTH_USER_MODEL = 'core.User'
 
+OAUTH2_PROVIDER = {
+    "OAUTH2_VALIDATOR_CLASS": "unified_auth.validators.UnifiedOAuthValidator",
+    "SCOPES": {"profile": "Read your MLAI identity"},
+    "DEFAULT_SCOPES": ["profile"],
+    "ACCESS_TOKEN_EXPIRE_SECONDS": 900,
+    "AUTHORIZATION_CODE_EXPIRE_SECONDS": 60,
+    "REFRESH_TOKEN_EXPIRE_SECONDS": 86400,
+    "ROTATE_REFRESH_TOKEN": True,
+    "REFRESH_TOKEN_REUSE_PROTECTION": True,
+    "PKCE_REQUIRED": True,
+    "COMPLIANT_BCP_RFC9700_PKCE_METHOD": True,
+    "ALLOW_URI_WILDCARDS": False,
+    "ALLOW_LOCALHOST_LOOPBACK": False,
+    "DCR_ENABLED": False,
+    "CIMD_ENABLED": False,
+    "OIDC_ENABLED": False,
+}
+
 # Client IP for rate limits (core.client_ip.trusted_client_ip): the number of
 # proxies in front of Django that write X-Forwarded-For. Production nginx sets
 # X-Forwarded-For to $remote_addr (the CF-Connecting-IP real IP), so the
@@ -553,6 +573,7 @@ AUTH_THROTTLE_IP_BOOTSTRAP_AUTHENTICATED_PER_10M = int(
 # (auth/device/start and auth/device/exchange), still bounded per device key.
 AUTH_THROTTLE_IP_DEVICE_AUTH_PER_10M = int(os.getenv('AUTH_THROTTLE_IP_DEVICE_AUTH_PER_10M', '300'))
 
+_auth_endpoint_rate = None if _RUNNING_TESTS else os.getenv('AUTH_ENDPOINT_RATE', '20/minute')
 REST_FRAMEWORK = {
     'DEFAULT_PERMISSION_CLASSES': [
         'rest_framework.permissions.IsAuthenticated',
@@ -574,7 +595,8 @@ REST_FRAMEWORK = {
         # credential-enumeration and magic-link email spam. Disabled under the
         # test runner so suites that issue many auth calls in a loop aren't
         # tripped; production/dev keep the limits.
-        'auth_endpoint': None if _RUNNING_TESTS else os.getenv('AUTH_ENDPOINT_RATE', '20/minute'),
+        'auth_endpoint': _auth_endpoint_rate,
+        'unified_login': _auth_endpoint_rate,
         'auth_magic_link': None if _RUNNING_TESTS else os.getenv('AUTH_MAGIC_LINK_RATE', '5/minute'),
         'community_chat_session': os.getenv('COMMUNITY_CHAT_SESSION_RATE', '120/minute'),
         'community_chat_link_preview': os.getenv('COMMUNITY_CHAT_LINK_PREVIEW_RATE', '300/minute'),
@@ -1064,6 +1086,9 @@ LOGGING = {
         },
     },
     'loggers': {
+        # OAuth debug output can contain credentials.
+        'oauthlib': {'handlers': ['console'], 'level': 'WARNING', 'propagate': False},
+        'oauth2_provider': {'handlers': ['console'], 'level': 'WARNING', 'propagate': False},
         'jobs': {
             'handlers': ['console'],
             'level': DJANGO_LOG_LEVEL,
@@ -3252,32 +3277,3 @@ KINDNESS_CREDITS_JSON = os.environ.get("KINDNESS_CREDITS_JSON", "")
 # The same content as URL-safe base64, which is how deploys carry it: raw JSON isn't safe
 # in a Docker Compose .env file ($ and " #" are interpreted). Used when the raw value is empty.
 KINDNESS_CREDITS_ENCODED = os.environ.get("KINDNESS_CREDITS_ENCODED", "")
-
-# Unified Auth provider for registered first-party applications. Chat remains
-# on its existing account/device flow. Enable only after provider migrations.
-MLAI_UNIFIED_AUTH_ENABLED = _env_is_true("MLAI_UNIFIED_AUTH_ENABLED", False)
-if MLAI_UNIFIED_AUTH_ENABLED:
-    INSTALLED_APPS += ["oauth2_provider", "unified_auth.apps.UnifiedAuthConfig"]
-OAUTH2_PROVIDER = {
-    "OAUTH2_VALIDATOR_CLASS": "unified_auth.validators.UnifiedOAuthValidator",
-    "SCOPES": {"profile": "Read your MLAI identity"},
-    "DEFAULT_SCOPES": ["profile"],
-    "ACCESS_TOKEN_EXPIRE_SECONDS": 900,
-    "AUTHORIZATION_CODE_EXPIRE_SECONDS": 60,
-    "REFRESH_TOKEN_EXPIRE_SECONDS": 86400,
-    "ROTATE_REFRESH_TOKEN": True,
-    "REFRESH_TOKEN_REUSE_PROTECTION": True,
-    "PKCE_REQUIRED": True,
-    "COMPLIANT_BCP_RFC9700_PKCE_METHOD": True,
-    "ALLOW_URI_WILDCARDS": False,
-    "ALLOW_LOCALHOST_LOOPBACK": False,
-    "DCR_ENABLED": False,
-    "CIMD_ENABLED": False,
-    "OIDC_ENABLED": False,
-}
-
-# OAuth protocol debug output can contain credentials. Keep it out of application logs.
-LOGGING['loggers']['oauthlib'] = {'handlers': ['console'], 'level': 'WARNING', 'propagate': False}
-LOGGING['loggers']['oauth2_provider'] = {'handlers': ['console'], 'level': 'WARNING', 'propagate': False}
-
-REST_FRAMEWORK['DEFAULT_THROTTLE_RATES']['unified_login'] = REST_FRAMEWORK['DEFAULT_THROTTLE_RATES']['auth_endpoint']

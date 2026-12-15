@@ -35,8 +35,8 @@ with `core`; Unified Auth's screen uses `/api/v1/auth/session/logout/`.
 
 ## Endpoints
 
-All endpoints are under `/api/v1/auth/` and enabled by
-`MLAI_UNIFIED_AUTH_ENABLED=true`:
+Unified Auth is installed with the backend. Its endpoints share the
+`/api/v1/auth/` prefix with the existing core routes.
 
 | Endpoint | Owner / behavior |
 | --- | --- |
@@ -76,11 +76,12 @@ provider limits. Client-specific behavior belongs in that application’s docume
 ## Setup and rollout
 
 1. Install the pinned requirements lock. Inspect the toolkit migration plan with
-   `MLAI_UNIFIED_AUTH_ENABLED=true python manage.py migrate oauth2_provider --plan`.
+   `python manage.py migrate oauth2_provider --plan`.
    Apply only the specifically approved plan. The schema inventory is
    [unified-auth-schema.json](unified-auth-schema.json).
-2. Enable `MLAI_UNIFIED_AUTH_ENABLED=true` after the schema is present. The default
-   is false, leaving existing login clients and backend behavior unchanged.
+2. Verify the provider schema is present before starting the updated web and
+   worker processes. Account changes can revoke credentials even before the
+   first client is registered.
 3. Explicitly register the first client:
 
    ```bash
