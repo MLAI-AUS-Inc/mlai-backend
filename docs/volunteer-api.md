@@ -1022,3 +1022,47 @@ pending committee decision". A zero leaves the cell empty, so media-intel shows 
 for it. The `… standing` columns give "Top N%" within the exported group only.
 media-intel accepts at most 5,000 rows; a larger selection returns a 400 (the
 command exits with an error) asking for a narrower scope.
+
+### Send to media-intel
+
+`POST /api/v1/community-chat/admin/wrapped-stats/media-intel/` builds the same
+sheet and uploads it to media-intel as a stat sheet in one step, so an admin
+doesn't download and re-upload the CSV. It uses the same gate, the same
+parameters (as a JSON body: `{"year": 2026, "scope": "committee", "member": []}`),
+the same columns and the same privacy rules as the export above, and answers
+with `Cache-Control: no-store`.
+
+The sheet is named `MLAI Wrapped <year> - <group>` (`Committee`,
+`Selected members` or `All members`). A `201` returns the export's fields
+except `csv` (`year`, `scope`, `as_of`, `selection`, `columns`, `rows`,
+`review`, `notes`) plus `media_intel`: the stat sheet's `id`, `name` and
+`rows`, the row names media-intel `matched` to someone in its People,
+`unmatched` (nobody has that name) and `ambiguous` (more than one person has
+it), `without_name` (CSV line numbers) and `repeated` names. media-intel never
+guesses a match; fix names in the sheet's source or in media-intel's People
+and send again, which creates a new sheet.
+
+media-intel accepts personal access tokens only on its MCP endpoint, so the
+backend calls the `upload_stat_sheet` tool with one JSON-RPC `tools/call` POST
+to `<MEDIA_INTEL_BASE_URL>/api/mcp`. media-intel saves the sheet in one
+transaction: a refused upload saves nothing.
+
+| Setting | Meaning |
+| --- | --- |
+| `MEDIA_INTEL_BASE_URL` | media-intel's origin, for example `https://media-intel.example` |
+| `MEDIA_INTEL_WORKSPACE_ID` | The media-intel workspace UUID that receives the sheets |
+| `MEDIA_INTEL_ACCESS_TOKEN` | Secret. A media-intel personal access token (`mi_pat_…`) of a workspace editor or owner with access to the whole workspace, at the token's suggest level or above. Never logged or returned. |
+| `MEDIA_INTEL_TIMEOUT_SECONDS` | Request timeout, default 20 |
+
+Errors answer `{"error": <code>, "message": <admin-facing text>}`:
+
+| Status | `error` | Meaning |
+| --- | --- | --- |
+| 503 | `media_intel_not_connected` | A setting above is missing. Nothing is read or sent; the CSV export still works. |
+| 400 | `media_intel_sheet_too_large` | The CSV is over media-intel's 1 MiB limit. Nothing is sent. |
+| 502 | `media_intel_unauthorised` | media-intel rejected the token. Nothing is saved. |
+| 502 | `media_intel_refused` | media-intel refused the sheet, with its reason. Nothing is saved. |
+| 502 | `media_intel_unavailable` | media-intel couldn't be reached (nothing saved) or answered unreadably (the sheet may have been saved: check before sending again). |
+| 504 | `media_intel_timeout` | No answer in time: the sheet may or may not have been saved, so check media-intel's stat sheets before sending again. |
+
+Validation and gate failures answer as the export does (400 and 403).
