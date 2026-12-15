@@ -388,12 +388,15 @@ def editor_approval_error(run, preview, data):
                 and preview.get("repository_id") == 1265229176):
             return Response({"detail": "Prepare and open the directory editing tools before approving this setup."}, status=409)
         return None
-    if not isinstance(data.get("reviewed_revision"), str) or not data["reviewed_revision"]:
+    # Existing Chat web and desktop submit reviewedRevision for the approval
+    # receipt. Both spellings must describe the same reviewed editor state.
+    revision = data.get("reviewed_revision", data.get("reviewedRevision"))
+    if not isinstance(revision, str) or not revision or data.get("reviewedRevision", revision) != revision:
         return Response({"detail": "Open the current directory editor before approving this setup."}, status=409)
     current = remote_review(run)
     if isinstance(current, Response):
         return current
-    if (not isinstance(current, dict) or current.get("revision") != data["reviewed_revision"]
+    if (not isinstance(current, dict) or current.get("revision") != revision
             or current.get("setupPreviewRevision") != preview["revision"] or current.get("previewPending")
             or current.get("pendingUpdate") or current.get("revisionRunId")
             or current.get("latestRunId")):

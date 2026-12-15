@@ -1,11 +1,11 @@
 Get your MLAI Chat code
 
-Creating a new account? Open this link on a phone or computer with a camera. Turn your head and blink when prompted. Your camera images stay on your device.
+Keep your MLAI Chat code screen open. Use the link below on any phone or computer with a camera. Turn your head and blink when prompted. Your camera images stay on your device.
 
 Start human check
 {{ check_url }}
 
 Enter the six-digit code you see afterwards in the app or tab where you started. The link and code expire {{ expires_minutes }} minutes after you requested them.
 
-Keep this link and code private. If you didn’t request an account, ignore this email.
+If your mail app blocks the camera, open the original link in Safari or Chrome. Keep this link and code private. If you didn’t request an account, ignore this email.
 Need help? https://mlai.au/support

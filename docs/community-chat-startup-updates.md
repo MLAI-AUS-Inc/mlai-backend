@@ -50,7 +50,7 @@ connector fields. No schema change or regeneration of past updates is required.
 
 The React desktop/browser Pulse screen now opens **Startups**. `/pulse` remains the route so existing profile-panel links continue to work. Flutter is unchanged. The default journey is My startup → Add/select startup → Write or generate → Save and review → Approve privately or publish to Community updates. Monthly periods default to the current month in the startup's timezone. The setup form includes timezone and currency; website is optional. Separate staff review, weekly scheduling, notification delivery, and a mobile port are outside this increment.
 
-Every request for startup-specific data must carry an explicit owned `company_id` (query) or `companyId` (JSON). Requests cannot fall back to the account's active startup. Account/community changes discard late client responses, and the backend independently checks ownership. The community reader is available to authenticated MLAI Chat accounts and reads approved community publications only.
+Every request for startup-specific data must carry an explicit owned `company_id` (query) or `companyId` (JSON). Requests cannot fall back to the account's active startup. Account/community changes discard late client responses, and the backend independently checks ownership. The shared feed requires an authenticated MLAI Chat account and checks the audience of each approved revision.
 
 ## API
 
@@ -70,7 +70,10 @@ All paths are under `/api/v1/community-chat/startups/`. Except the signed browse
 | `updates/` | GET/POST | Owner archive (50 per page, `offset`); save requires `saveMode: draft` |
 | `updates/<id>/` | GET | Current owner revision and community preview; `version=published` reads approved revision |
 | `updates/<id>/publish/` | POST | Requires `reviewed: true`, exact revision ID/hash and saved audience |
-| `community/` | GET | Approved community and public revisions with matching hash/disclosure receipt; 50 per page |
+| `community/` | GET | Approved updates this viewer may read, with matching hash and audience receipt, 50 per page |
+| `community/<id>/` | GET | Single readable publication, otherwise 404 |
+| `community/startups/<org id>/` | GET | Visible history and count, or 404 when empty |
+| `community/featured/` | GET | Ranked readable Community and Public updates, excluding Private |
 | `public/<id>/` | GET/HEAD | Anonymous read-only HTML for the exact approved public revision; private/community/draft updates return 404 |
 | `generate/` | POST | Explicit company, targetMonth, selected inputSources, optional notes/document IDs |
 | `runs/active/`, `runs/<id>/`, `runs/<id>/results/` | GET | Existing persisted run contract, restricted to this company's domain |
@@ -451,7 +454,7 @@ allowlisting and API-key confirmation. This is not evidence of deployed
 provider approval, live credential persistence or native OS callback delivery.
 
 
-## Three sharing audiences — 30 September 2026
+## Three sharing audiences
 
 The draft and exact-revision approval APIs accept `audienceVisibility` as
 `public`, `community`, or `just_me` (also their single-item array form). Public
@@ -468,15 +471,52 @@ allowlisted narrative and selected-metric projection as the community preview;
 source documents, raw evidence, provider identifiers, and private analysis are
 excluded. Narrative is rendered as escaped text dot points, including multiline
 points; arbitrary HTML is never rendered. Anonymous users cannot comment or
-edit. Existing community comments continue to use the member-authenticated relay.
+edit. Signed-in members can discuss Public posts in the open relay.
 
-`community` remains accessible only through MLAI Chat member sessions. `just_me`
-remains owner-scoped. Approving either of these audiences after a public version
-or deleting the update revokes its anonymous link immediately. Merely saving a
-new draft preserves the previous approved version until another approval. Public
-responses are `no-store`, disable indexing, and honor the same rollout flag.
-No schema changes or migrations are required. These are local source changes;
-compatible backend and frontend deployment is required before public links work.
+`community` means **MLAI Committee & Mentors**. The startup team can read its
+own posts. Other readers need an active committee assignment linked to their
+account (`PointsAdmin.role=committee`) or an active approved `MentorProfile`.
+A volunteer level, staff flag, admin assignment, invitation to Private updates
+or pending application does not grant this access. The API checks membership
+on each request before pagination, ranking, counting or attaching people.
+This applies to existing and new posts without rewriting approvals or rewards.
+
+`just_me` remains the default. Private updates are available in the team's
+workspace and through existing explicit viewer and group grants. Only invited
+readers receive `sharedWith: "you"` in their feed. Both restricted audiences
+return `commentsEnabled: false`. Open relay rooms cannot enforce these audiences.
+
+Approving a restricted version or deleting a post revokes its anonymous link.
+A saved draft leaves the last approved version in place. Responses use
+`no-store`. Existing read throttles apply. A best-effort cache counter warns
+with `pulse_bulk_read` when one account receives 150 restricted rows in five
+minutes, including repeat reads. Logs contain the account ID, count and window,
+without update identifiers or content. The counter makes no access decisions.
+
+### Closing legacy Pulse discussions
+
+The API change takes effect on rollout. Older comments live separately in open
+relay rooms. Closing them requires an authorised maintenance window. No schema
+migration or new founder approval is needed.
+
+1. Back up the relay. Pause publication and disable the startup surface via
+   `COMMUNITY_CHAT_STARTUP_UPDATES_ENABLED`. Drain all relay instances and
+   subscriptions for the cutover. Deploy the restricted reader before clients.
+2. Supply `PULSE_CUTOVER_RELAY_DSN` only to the operator process. Run
+   `python manage.py secure_pulse_discussions --community-id <uuid>`. This
+   read-only inventory checks the configured relay host, tenant, canonical room
+   IDs and names. It selects previously Community-approved updates except those
+   currently approved for Public. Review the IDs and digest for that tenant.
+3. With explicit approval, repeat the same command with
+   `--apply-digest <reviewed-digest>`. A changed room list aborts the transaction.
+   It archives the selected rooms as private and ends their memberships while
+   retaining messages. A later Public approval does not reopen an archived room.
+   Repeat the inventory and confirm it is empty. Remove the operator credential.
+4. Restart the relay, enable the updated clients and restore the startup surface.
+   Check an ordinary account, a committee member, a mentor, the startup team and
+   a Private invitee. Verify old rooms are inaccessible and Public discussions
+   still work. If validation fails, keep the affected surface disabled. Copies
+   people previously downloaded cannot be recalled.
 
 Database-free verification covers the three audience values, exact public
 approval, selective metric disclosure, generation audience persistence, anonymous

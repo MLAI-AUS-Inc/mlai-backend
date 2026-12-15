@@ -2,24 +2,38 @@ import { MotionCheck, measure, shadesPose } from "./motion.mjs";
 
 import { PromptCheck } from "./prompts.mjs";
 
-const ticket = location.hash.slice(1);
+// Some mail clients percent-encode the signature separator.
+const ticket = location.hash.slice(1).replace(/%3a/gi, ":");
 const preview =
   !ticket && new URLSearchParams(location.search).get("preview") === "1";
 if (ticket) history.replaceState(null, "", location.pathname);
 const assets = new URL("./vendor/", import.meta.url);
 let check;
 async function step(response = {}) {
-  const res = await fetch("./step/", {
-    method: "POST",
-    credentials: "omit",
-    redirect: "error",
-    cache: "no-store",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ ticket, ...response }),
-    signal: AbortSignal.timeout(12000),
-  });
-  if (!res.ok) throw new Error(res.status === 400 ? "expired" : "network");
-  return res.json();
+  // Keep the timeout effective while reading the body, including on WebViews
+  // which support AbortController but don't implement AbortSignal.timeout.
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12000);
+  try {
+    const res = await fetch("./step/", {
+      method: "POST",
+      credentials: "omit",
+      redirect: "error",
+      cache: "no-store",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ticket, ...response }),
+      signal: controller.signal,
+    });
+    if (res.status === 400) throw new Error("expired");
+    if (res.status === 429) throw new Error("limited");
+    if (!res.ok) throw new Error("network");
+    return await res.json();
+  } catch (error) {
+    if (error.message === "expired" || error.message === "limited") throw error;
+    throw new Error("network");
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 const $ = (selector) => document.querySelector(selector);
@@ -111,6 +125,11 @@ function failure(err) {
       "This check has expired or was already used. Request a new email in MLAI Chat and open the newest link.",
     );
     start.hidden = true;
+  } else if (err.message === "limited") {
+    message(
+      "Please wait a minute.",
+      "Then try the check again, or request a new email if the link has expired.",
+    );
   } else if (err.message === "restart") {
     message(
       "Let’s start again.",
@@ -121,15 +140,19 @@ function failure(err) {
       "Connection interrupted.",
       "Check your connection and try again. If the link has expired, request a new email in MLAI Chat.",
     );
-  } else if (err.name === "NotAllowedError") {
+  } else if (err.name === "NotAllowedError" || err.name === "SecurityError") {
     message(
       "Camera access is off.",
-      "Allow camera access for this site in your browser and system settings, then try again.",
+      "Allow camera access, then try again. In a mail app? Open the original link from your email in Safari or Chrome.",
     );
-  } else if (err.name === "NotFoundError" || err.name === "NotReadableError") {
+  } else if (
+    err.name === "NotFoundError" ||
+    err.name === "NotReadableError" ||
+    err.message === "camera"
+  ) {
     message(
       "Camera unavailable.",
-      "Check that a camera is connected and another app isn’t using it.",
+      "Close other apps using your camera, or open the original email on another device with a camera. Enter the code where you started.",
     );
   } else {
     message(
@@ -335,13 +358,16 @@ async function begin() {
     "Allow camera access, then centre your face. The model runs entirely on this device.",
   );
   try {
+    if (!navigator.mediaDevices?.getUserMedia) throw new Error("camera");
+    // Check the link before requesting camera access. A permission dialog
+    // may outlast the signed 65-second turn window, or even the email itself.
+    let requestedAt = performance.now();
+    let initial;
     if (preview) {
       motion = new MotionCheck();
     } else {
-      const initial = await step();
+      initial = await step();
       if (session !== id) return;
-      check = new PromptCheck(initial, performance.now());
-      motion = check.motion;
     }
     const media = await navigator.mediaDevices.getUserMedia({
       video: {
@@ -356,27 +382,48 @@ async function begin() {
       return;
     }
     stream = camera.srcObject = media;
+    // A track can start capturing before video.play() settles. Bound that
+    // interval too, and make a late completion harmless after stop or retry.
+    closeTimer = setTimeout(() => {
+      if (session === id) failure(new Error("camera"));
+    }, 15000);
     await camera.play();
     if (session !== id) return;
+    if (!preview) {
+      if (performance.now() - requestedAt > 3000) {
+        requestedAt = performance.now();
+        initial = await step();
+        if (session !== id) return;
+      }
+      check = new PromptCheck(initial, performance.now());
+      motion = check.motion;
+    }
+    clearTimeout(closeTimer);
     if (!detector) throw new Error("Tracker is not ready");
     labels[1].textContent = motion.left
       ? "Turn left, then back"
       : "Turn right, then back";
-    labels[2].textContent = motion.count === 1 ? "Blink once" : "Blink twice";
+    // The server chooses the blink count only after the turn succeeds.
+    if (preview)
+      labels[2].textContent = motion.count === 1 ? "Blink once" : "Blink twice";
     $("#cameraState span").textContent = "Camera on";
     view.classList.add("live");
     canvas.hidden = cue.hidden = false;
     if (matchMedia("(max-width:780px)").matches)
       view.scrollIntoView({ block: "start" });
     start.hidden = true;
+    const remaining = preview
+      ? 60000
+      : Math.min(60000, requestedAt + 62000 - performance.now());
     closeTimer = setTimeout(() => {
+      if (session !== id) return;
       release();
       mark(-1);
       message(
         "Time for a break.",
-        "Your camera switched off after a minute. Try again in even lighting.",
+        "Your camera switched off. Try again in even lighting.",
       );
-    }, 60000);
+    }, remaining);
     tick();
   } catch (err) {
     if (session === id) failure(err);

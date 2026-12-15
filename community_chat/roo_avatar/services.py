@@ -21,6 +21,7 @@ from roo.models import PointsAccount
 from roo.services import InsufficientBalanceError, PointsService
 
 from .models import CommunityRooAvatar
+from .portraits import portrait_url
 from .policy import (
     CATALOG,
     CATALOG_VERSION,
@@ -93,6 +94,7 @@ def _snapshot(user, scope, relay_url, row, rank):
     outfit = {slot: getattr(row, slot) for slot in SLOTS} if row else empty_outfit()
     level = rank["level"] if rank else None
     owned = _owned(row)
+    effective = effective_outfit(outfit, level, owned)
     account = PointsAccount.objects.filter(user=user).first()
     balance = 0
     if account:
@@ -109,7 +111,8 @@ def _snapshot(user, scope, relay_url, row, rank):
         "rank_name": rank["rank"]["name"] if rank else None,
         "history_reconciled": rank is not None,
         "outfit": outfit,
-        "effective_outfit": effective_outfit(outfit, level, owned),
+        "effective_outfit": effective,
+        "profile_avatar_url": portrait_url(effective),
         "catalog": catalog_for(level, owned),
         "updated_at": row.updated_at.isoformat() if row else None,
     }
@@ -191,3 +194,13 @@ def update_avatar(*, authenticated_session, values):
             except InsufficientBalanceError as exc:
                 raise RooAvatarError("roo_avatar_insufficient_points", 402) from exc
         return _snapshot(user, scope, relay_url, row, rank)
+
+
+def current_portrait(user):
+    """Check a profile selection against current ownership with the user lock held."""
+    row = CommunityRooAvatar.objects.filter(user=user, community=community_id()).first()
+    if row is None:
+        return portrait_url(empty_outfit())
+    rank = _rank(user)
+    outfit = {slot: getattr(row, slot) for slot in SLOTS}
+    return portrait_url(effective_outfit(outfit, rank["level"] if rank else None, _owned(row)))
