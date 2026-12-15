@@ -766,6 +766,12 @@ MLAI_CHAT_ACCOUNT_KEY_SECRET = os.getenv('MLAI_CHAT_ACCOUNT_KEY_SECRET', '')
 COMMUNITY_CHAT_ADAPTER_TIMEOUT_SECONDS = float(
     os.getenv('COMMUNITY_CHAT_ADAPTER_TIMEOUT_SECONDS', '5')
 )
+# media-intel workspace that admins send MLAI Wrapped stat sheets to. The token is a
+# media-intel personal access token (mi_pat_...), accepted on its MCP endpoint only.
+MEDIA_INTEL_BASE_URL = os.getenv('MEDIA_INTEL_BASE_URL', '').strip().rstrip('/')
+MEDIA_INTEL_WORKSPACE_ID = os.getenv('MEDIA_INTEL_WORKSPACE_ID', '').strip()
+MEDIA_INTEL_ACCESS_TOKEN = os.getenv('MEDIA_INTEL_ACCESS_TOKEN', '').strip()
+MEDIA_INTEL_TIMEOUT_SECONDS = float(os.getenv('MEDIA_INTEL_TIMEOUT_SECONDS', '20'))
 COMMUNITY_CHAT_CHALLENGE_TTL_SECONDS = int(
     os.getenv('COMMUNITY_CHAT_CHALLENGE_TTL_SECONDS', '300')
 )
