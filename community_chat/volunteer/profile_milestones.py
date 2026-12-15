@@ -289,10 +289,11 @@ def _levels(user, now, state):
     return rows
 
 
-def _badge_awards(user, now):
+def _badge_awards(user, now, *, complete=False):
     if not member.enabled():
         return []
-    names = {badge_id: entry["name"] for badge_id, entry in catalogue.badge_catalogue().items()}
+    entries = catalogue.badge_catalogue()
+    names = {badge_id: entry["name"] for badge_id, entry in entries.items()}
     query = member._own_rows(user).filter(
         metadata__badge_id__in=names,
     ).filter(
@@ -319,7 +320,9 @@ def _badge_awards(user, now):
     )
     query = query.exclude(Q(kind=keys.GRANT_KIND) & Exists(matching_tier))
     result = []
-    for row in query.order_by("-award_day", "-pk")[:LIMIT]:
+    # The collection is bounded by the configured base grants and tier grants.
+    limit = sum(1 + len(entry["tiers"]) for entry in entries.values()) if complete else LIMIT
+    for row in query.order_by("-award_day", "-pk")[:limit]:
         day = _badge_day(row.award_day)
         if day is None:
             continue
@@ -366,7 +369,7 @@ def _merge_attendance(rows, events):
 
 
 def profile_milestones(user, selected):
-    """Return ten eligible rows after applying the requested activity filter."""
+    """Return ten recent entries or the complete visible badge collection."""
     if selected not in FILTERS:
         raise VolunteerError("invalid_filter")
     now = timezone.now()
@@ -393,7 +396,7 @@ def profile_milestones(user, selected):
     if selected in {"all", "levels"}:
         items.extend(read("levels", lambda: _levels(user, now, state)))
     if selected in {"all", "badges"}:
-        items.extend(read("badges", lambda: _badge_awards(user, now)))
+        items.extend(read("badges", lambda: _badge_awards(user, now, complete=selected == "badges")))
     linked_ids = {item["_attendance_event"] for item in items if "_attendance_event" in item}
     if selected in {"all", "events"} or linked_ids:
         events = read("events", lambda: _events(user, now, event_ids=None if selected in {"all", "events"} else linked_ids))
@@ -407,4 +410,5 @@ def profile_milestones(user, selected):
                          if item["id"] not in known)
         items = list(_merge_attendance(items, events))
     matches = (item for item in items if selected == "all" or selected in item["categories"])
-    return {"items": sorted(matches, key=_sort_key, reverse=True)[:LIMIT], "unavailable_sources": unavailable}
+    limit = None if selected == "badges" else LIMIT
+    return {"items": sorted(matches, key=_sort_key, reverse=True)[:limit], "unavailable_sources": unavailable}

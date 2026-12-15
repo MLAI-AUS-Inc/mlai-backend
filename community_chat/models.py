@@ -517,8 +517,8 @@ class TokenUsageAccount(models.Model):
     )
     token_hash = models.CharField(max_length=64, unique=True)
     is_public = models.BooleanField(default=True)
-    # Separate from local analysis consent: existing tips remain local until
-    # the member explicitly opts in to account-private cross-device syncing.
+    # Legacy columns retained for existing rows and explicit owner opt-out.
+    # New reports and opt-ins are disabled.
     insights_enabled = models.BooleanField(default=False)
     insights_reports = models.JSONField(default=dict, blank=True)
     last_report_at = models.DateTimeField(blank=True, null=True)
