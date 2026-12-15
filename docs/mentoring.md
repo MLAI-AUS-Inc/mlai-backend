@@ -59,7 +59,7 @@ Everything returns 404 `mentor_booking_disabled` while the flag is off.
 | POST `mentor/calendar-connections/google/authorize/` | Start Google consent. A signed-in mobile client may request `native_return: true` while retaining `/mentoring/settings` as the web fallback. When the response advertises `native_return: true`, the callback uses `mlaichat://connections?intent=mentoring_calendar` with status only. The app refreshes its own connections. |
 | POST `mentor/sessions/` | Founder request: `mentor_id` (whole number), `starts_at`, `brief`, `client_request_id`, and `expected_price` (required, the whole-number price the founder was shown) |
 | GET `mentor/sessions/?role=founder\|mentor&status=` | My sessions |
-| POST `mentor/application/check/` | Invited user checks an invite `{token}`: `state` ready, submitted or approved. 404 `invite_invalid`, 403 `invite_wrong_user` (the detail names the invited address, masked, for an address-only invite), 410 `invite_expired` or `invite_revoked` |
+| POST `mentor/application/check/` | Invited user checks an invite `{token}`: `state` ready, submitted, approved, declined or paused. 404 `invite_invalid`, 403 `invite_wrong_user` (the detail names the invited address, masked, for an address-only invite), 410 `invite_expired` or `invite_revoked` |
 | POST `mentor/application/` | Invited user submits the profile form with `token`; creates or updates their profile with `is_active` false. 409 `invite_used`, 409 `already_a_mentor` |
 | POST `mentor/sessions/<uuid>/accept/` | Mentor accepts; the founder is charged now (409 `founder_insufficient_points` and the request stays open if they cannot pay) |
 | POST `mentor/sessions/<uuid>/meeting/retry/` | Mentor asks for the Meet link again when `meeting_status` is `failed` or `unavailable` (409 `meeting_pending` while one is being made) |
@@ -375,3 +375,12 @@ All routes are under `/api/v1/community-chat/` with trailing slashes. The direct
 Directory entries and the owner profile include `completed_sessions`, `rated_sessions`, `rating_average`, `level` and `rank_name`. The first counter includes sessions whose stored status is completed. Each eligible founder rating contributes one, two or three points for sad, neutral or happy. The aggregate uses the current rating on the completed session, excludes missing, no-show and suspected mail-scanner answers, and rounds to one decimal place. Both the rating count and average are withheld as null until three distinct founders have rated. When there is no eligible feedback the count is zero and the average is null. Neither the mentor’s owner endpoint nor the directory exposes individual votes or comments. Level and rank come from the same reviewed, published community progression used for member profiles. Unpublished or unreconciled values are null.
 
 The owner profile and a ready invitation expose `price_options_roo` in ascending order. Session length remains a separate field. Existing clients may echo an unchanged historical price, and new selections must use one of the offered tiers.
+
+## Mentor settings update contract
+
+The private profile includes application_state and profile_version. Return profile_version
+on partial PUT to detect stale edits. A conflict returns settings_changed. Only material
+scheduling changes advance booking_revision or trigger calendar verification. Preserve
+booking_revision on scheduling writes. Pausing and resuming preserve the saved meeting
+policy. Enabling capture from off requires confirm_capture set to true with the required
+policy. Older clients must update before enabling it. An omitted policy stays unchanged.
