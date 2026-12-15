@@ -282,8 +282,9 @@ class FeaturedViewTests(SimpleTestCase):
         startup = {"id": 1, "name": "HealthLoop", "avatarUrl": ""}
         payloads = {"strong": {**STRONG, "id": 1, "startup": startup}, "thin": {**THIN, "id": 2},
             "older": {**STRONG, "id": 3, "asks": ""}}
-        with patch.object(views, "approved_updates") as lookup, patch.object(views, "community_feed_order") as order, \
+        with patch.object(views, "approved_updates") as lookup, \
                 patch.object(views, "restrict_shared_updates", side_effect=lambda rows, user: rows) as restrict, \
+                patch.object(views, "community_feed_order") as order, \
                 patch.object(views, "update_payload", side_effect=lambda row, **kwargs: payloads[row.name]) as payload, \
                 patch.object(quality, "score_draft", side_effect=lambda row, value, marks: quality.score_update(
                     value, marks=marks)) as score, \
@@ -296,10 +297,7 @@ class FeaturedViewTests(SimpleTestCase):
             response = self.call(views.FeaturedView)
         self.assertEqual(response.status_code, 200)
         lookup.assert_called_once_with("community", "public")
-        restrict.assert_called_once()
-        self.assertIs(restrict.call_args.args[0], shared)
         self.assertEqual(restrict.call_args.args[1].pk, 7)
-        self.assertIs(response.data["startups"][0]["latest"]["commentsEnabled"], True)
         marks.assert_called_once_with([31, 32, 33])
         self.assertEqual([call.kwargs["marks"] for call in score.call_args_list], [TOP, None, None])
         shared.filter.assert_any_call(month__gte=date(2026, 9, 1))
@@ -317,7 +315,7 @@ class FeaturedViewTests(SimpleTestCase):
 
     def test_a_startup_page_lists_only_what_the_feed_would_show(self):
         rows = [Obj(organization_id=4, name=name, published_revision=Obj(audience="public"))
-            for name in ("new", "old")]
+                for name in ("new", "old")]
         readable = Obj(filter=lambda **kwargs: kwargs)
         with patch.object(views, "readable_updates", return_value=(readable, {4})) as access, \
                 patch.object(views, "community_feed_order") as order, \

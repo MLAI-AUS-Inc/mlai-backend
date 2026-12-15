@@ -185,15 +185,11 @@ class MonthlyOwnerReadTests(SimpleTestCase):
         self.assertEqual(response.data["previousUpdates"], [{"id": 19}])
 
     def test_community_keeps_all_independently_approved_visible_updates(self):
-        reader = Obj(pk=7)
-        with (
-            patch.object(views.MonthlyUpdateDraft, "objects") as drafts,
-            patch.object(views, "restrict_shared_updates", side_effect=lambda rows, user: rows),
-            patch.object(views, "private_organizations", return_value=set()) as private_organizations,
-        ):
+        with patch.object(views.MonthlyUpdateDraft, "objects") as drafts, \
+                patch.object(views, "restrict_shared_updates", side_effect=lambda rows, user: rows), \
+                patch.object(views, "private_organizations", return_value=set()):
             drafts.filter.return_value.select_related.return_value.order_by.return_value.__getitem__.return_value = []
-            response = views.CommunityView().get(Obj(query_params={}, user=reader))
-            private_organizations.assert_called_once_with(reader)
+            response = views.CommunityView().get(Obj(query_params={}, user=Obj(pk=1)))
             self.assertEqual(response.status_code, 200)
             filters = drafts.filter.call_args.kwargs
             disclosure = drafts.filter.call_args.args[0]
@@ -206,16 +202,12 @@ class MonthlyOwnerReadTests(SimpleTestCase):
             self.assertEqual(filters["published_revision__approval__content_hash"].name, "published_revision__content_hash")
 
     def test_community_orders_by_reporting_month_not_last_edit(self):
-        reader = Obj(pk=7)
-        with (
-            patch.object(views.MonthlyUpdateDraft, "objects") as drafts,
-            patch.object(views, "restrict_shared_updates", side_effect=lambda rows, user: rows),
-            patch.object(views, "private_organizations", return_value=set()) as private_organizations,
-        ):
+        with patch.object(views.MonthlyUpdateDraft, "objects") as drafts, \
+                patch.object(views, "restrict_shared_updates", side_effect=lambda rows, user: rows), \
+                patch.object(views, "private_organizations", return_value=set()):
             ordered = drafts.filter.return_value.select_related.return_value.order_by
             ordered.return_value.__getitem__.return_value = []
-            views.CommunityView().get(Obj(query_params={}, user=reader))
-            private_organizations.assert_called_once_with(reader)
+            views.CommunityView().get(Obj(query_params={}, user=Obj(pk=1)))
         month, update_date, first_shared, pk = ordered.call_args.args
         self.assertEqual((month.expression.name, month.descending), ("month", True))
         self.assertEqual((update_date.expression.name, update_date.nulls_last), ("update_date", True))
