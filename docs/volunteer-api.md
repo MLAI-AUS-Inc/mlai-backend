@@ -1062,7 +1062,7 @@ Errors answer `{"error": <code>, "message": <admin-facing text>}`:
 | 400 | `media_intel_sheet_too_large` | The CSV is over media-intel's 1 MiB limit. Nothing is sent. |
 | 502 | `media_intel_unauthorised` | media-intel rejected the token. Nothing is saved. |
 | 502 | `media_intel_refused` | media-intel refused the sheet, with its reason. Nothing is saved. |
-| 502 | `media_intel_unavailable` | media-intel couldn't be reached (nothing saved) or answered unreadably (the sheet may have been saved: check before sending again). |
+| 502 | `media_intel_unavailable` | media-intel couldn't be reached or answered with a 4xx status (nothing saved), or answered with a 5xx status or unreadably (the sheet may have been saved: check before sending again). |
 | 504 | `media_intel_timeout` | No answer in time: the sheet may or may not have been saved, so check media-intel's stat sheets before sending again. |
 
 Validation and gate failures answer as the export does (400 and 403).

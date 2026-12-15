@@ -4,7 +4,7 @@ import csv
 import io
 import json
 from datetime import date, datetime, timezone
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 from uuid import UUID
 
 from django.core.management import CommandError, call_command
@@ -347,9 +347,17 @@ CONNECTED = dict(
 )
 
 
-def mcp_answer(result, status=200):
-    response = Mock(status_code=status)
-    response.json.return_value = {"jsonrpc": "2.0", "id": 1, "result": result}
+def mcp_answer(result, status=200, stream=False):
+    message = json.dumps({"jsonrpc": "2.0", "id": 1, "result": result})
+    response = requests.Response()
+    response.status_code = status
+    if stream:
+        progress = json.dumps({"jsonrpc": "2.0", "method": "notifications/progress", "params": {"progress": 1}})
+        response.headers["Content-Type"] = "text/event-stream"
+        response._content = f"event: message\ndata: {progress}\n\nevent: message\ndata: {message}\n\n".encode()
+    else:
+        response.headers["Content-Type"] = "application/json"
+        response._content = message.encode()
     return response
 
 
@@ -409,6 +417,12 @@ class SendToMediaIntelTest(SimpleTestCase):
         self.assertNotIn("csv", response.data)
         self.assertNotIn(TOKEN, json.dumps(response.data, default=str))
 
+    def test_an_event_stream_answer_is_read_like_a_json_one(self):
+        response, _, _ = self.send(dict(year=2026), dict(return_value=mcp_answer(uploaded_sheet(), stream=True)))
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data["media_intel"]["id"], str(UUID(int=900)))
+        self.assertEqual(response.data["media_intel"]["unmatched"], ["Grace Hopper"])
+
     def test_sheet_name_follows_the_chosen_group(self):
         _, _, post = self.send(dict(year=2026, member=[str(UUID(int=5))]),
                                dict(return_value=mcp_answer(uploaded_sheet())))
@@ -429,7 +443,9 @@ class SendToMediaIntelTest(SimpleTestCase):
         cases = [
             (dict(return_value=mcp_answer(refused)), 502, "media_intel_refused", "Your role can't upload"),
             (dict(return_value=mcp_answer(None, status=401)), 502, "media_intel_unauthorised", "access token"),
-            (dict(return_value=mcp_answer(None, status=500)), 502, "media_intel_unavailable", "HTTP 500"),
+            (dict(return_value=mcp_answer(None, status=404)), 502, "media_intel_unavailable", "Nothing was saved"),
+            (dict(return_value=mcp_answer(None, status=500)), 502, "media_intel_unavailable", "may or may not"),
+            (dict(return_value=mcp_answer(None, status=504)), 502, "media_intel_unavailable", "may or may not"),
             (dict(return_value=mcp_answer({"content": []})), 502, "media_intel_unavailable", "may or may not"),
             (dict(side_effect=requests.ConnectionError("boom")), 502, "media_intel_unavailable", "Nothing was saved"),
             (dict(side_effect=requests.Timeout()), 504, "media_intel_timeout", "may or may not"),
@@ -450,7 +466,8 @@ class SendToMediaIntelTest(SimpleTestCase):
                 self.assertEqual(response.status_code, 403)
                 run.assert_not_called()
                 post.assert_not_called()
-        for body in ({}, dict(year=2030), dict(year=2026, scope="members")):
+        for body in ({}, dict(year=2030), dict(year=2026, scope="members"),
+                     dict(year=2026, member=str(UUID(int=5)))):
             with self.subTest(body=body):
                 response, run, post = self.send(body)
                 self.assertEqual(response.status_code, 400)

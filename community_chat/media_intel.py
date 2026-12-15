@@ -128,9 +128,9 @@ def upload_stat_sheet(csv_text, name):
         )
     if response.status_code != 200:
         logger.warning("media-intel stat sheet upload answered HTTP %s", response.status_code)
-        raise _unavailable(f"HTTP {response.status_code}")
+        raise _unavailable(f"HTTP {response.status_code}", saved_unknown=response.status_code >= 500)
     try:
-        body = response.json()
+        body = _message(response)
     except ValueError:
         raise _unavailable("unreadable answer", saved_unknown=True) from None
     if not isinstance(body, dict):
@@ -161,6 +161,21 @@ def upload_stat_sheet(csv_text, name):
         without_name=list(sheet.get("without_name") or []),
         repeated=_names(sheet.get("repeated")),
     )
+
+
+def _message(response):
+    """The JSON-RPC answer, sent as JSON or as the last message of an event stream."""
+    content_type = response.headers.get("Content-Type", "").split(";")[0].strip().lower()
+    if content_type != "text/event-stream":
+        return response.json()
+    events = [
+        "\n".join(line[5:].removeprefix(" ") for line in event.splitlines() if line.startswith("data:"))
+        for event in response.text.replace("\r\n", "\n").split("\n\n")
+    ]
+    events = [event for event in events if event]
+    if not events:
+        raise ValueError("no message in the event stream")
+    return json.loads(events[-1])
 
 
 def _text(result):

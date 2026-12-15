@@ -87,11 +87,10 @@ class AdminWrappedStatsSendView(MlaiAdminView):
 
     def post(self, request):
         data = request.data
-        member = data.getlist("member") if hasattr(data, "getlist") else data.get("member", [])
         params = parameters(request, {
             "year": data.get("year"),
             "scope": data.get("scope", "committee"),
-            "member": member if isinstance(member, list) else [member],
+            "member": data.get("member", []),
         })
         if not media_intel.configured():
             return self.media_intel_error(media_intel.not_connected())
