@@ -12,7 +12,6 @@ subsystem-specific contracts and runbooks.
 - [Daily startup grants scan](startup-grants.md) — Roo's grants and free-offers post in #help-and-startup-support, switches and manual runs
 
 - [Unified MLAI login and OAuth provider](unified-auth.md) — toolkit integration, clients and rollout
-- [Chat authentication investigation](chat-authentication-investigation.md) — current flow; no migration
 
 ## Backend maintenance
 
