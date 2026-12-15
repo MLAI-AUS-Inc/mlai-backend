@@ -151,6 +151,9 @@ class CommunityChatHomeFacadeTests(TestCase):
             response.data["points"],
             {
                 "balance": 17,
+                "perks_available_microroo": 17_000_000,
+                "tools_available_microroo": 17_000_000,
+                "tools_paused": False,
                 "earned_balance": 12,
                 "purchased_topup_balance": 5,
                 "lifetime_earned": 30,

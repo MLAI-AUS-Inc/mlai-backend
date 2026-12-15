@@ -298,6 +298,9 @@ class CommunityHomeTests(APITestCase):
             response.data["points"],
             {
                 "balance": 17,
+                "perks_available_microroo": 17_000_000,
+                "tools_available_microroo": 17_000_000,
+                "tools_paused": False,
                 "earned_balance": 17,
                 "purchased_topup_balance": 0,
                 "lifetime_earned": 25,
@@ -340,6 +343,38 @@ class CommunityHomeTests(APITestCase):
                 "mentor_booking": False,
             },
         )
+
+    def test_wallet_uses_the_same_holds_for_tools_and_community_perks(self):
+        PointsAccount.objects.filter(user=self.user).update(
+            balance=80, earned_balance=50, purchased_topup_balance=30,
+            balance_microroo=80_750_000, earned_balance_microroo=50_750_000,
+            purchased_topup_balance_microroo=30_000_000, digital_balance_microroo=20_000_000,
+        )
+        RewardsCatalog.objects.create(code="WALLET_DAY", name="Day pass", cost_points=81)
+        for coding, events, perks, tools in (
+            (0, 0, 80_750_000, 100_750_000),
+            (5_250_000, 3_000_000, 77_750_000, 92_500_000),
+            (25_000_000, 3_000_000, 72_750_000, 72_750_000),
+        ):
+            with self.subTest(coding=coding), patch(
+                "roo.services.PointsService._reservation_totals", return_value=(coding, events),
+            ) as holds:
+                result = self.client.get(self.url).data
+                holds.assert_called_once()
+                points = result["points"]
+                self.assertEqual(points["balance"], perks // 1_000_000)
+                self.assertEqual(points["perks_available_microroo"], perks)
+                self.assertEqual(points["tools_available_microroo"], tools)
+                self.assertFalse(points["tools_paused"])
+                day = next(row for row in result["rewards"] if row["code"] == "WALLET_DAY")
+                self.assertFalse(day["can_afford"])
+
+    def test_refund_debt_pauses_tools_without_hiding_community_points(self):
+        PointsAccount.objects.filter(user=self.user).update(digital_refund_debt_microroo=500_000)
+        points = self.client.get(self.url).data["points"]
+        self.assertEqual(points["perks_available_microroo"], 17_000_000)
+        self.assertEqual(points["tools_available_microroo"], 0)
+        self.assertTrue(points["tools_paused"])
 
     def test_response_does_not_expose_other_members_or_private_roo_fields(self):
         rival = get_user_model().objects.create_user(
