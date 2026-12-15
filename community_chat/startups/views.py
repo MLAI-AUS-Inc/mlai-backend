@@ -24,6 +24,7 @@ from startup_updates.monthly_groups import requested_month
 from vibe_raising import views as founder
 from workflow_runs.models import ContentFactoryRun
 from .people import attach_people
+from .readers import private_organizations, record_restricted_reads, restrict_shared_updates
 from .presentation import update_payload
 from .publication import approved_updates, community_feed_order
 from .lifecycle import delete_update, pulse_source_visible, source_capabilities, validate_generation_sources
@@ -270,17 +271,17 @@ class CommunityView(ChatStartupAccess, APIView):
         except (TypeError, ValueError):
             raise ValidationError({"offset": "Use a nonnegative integer."})
         # Approval must still refer to the same hash and audience as the publication.
-        rows, shared_with_you = readable_updates(getattr(request, "user", None))
+        rows, shared_with_you = readable_updates(request.user)
         page = list(community_feed_order(rows)[offset:offset + 51])
-        return Response({"updates": shared_rows(page[:50], shared_with_you),
+        return Response({"updates": shared_rows(request.user, page[:50], shared_with_you),
             "nextOffset": offset + 50 if len(page) > 50 else None})
 
 
 class FeaturedView(ChatStartupAccess, APIView):
     """Featured startups: the strongest recent updates, one card per startup.
 
-    Only updates already shared with the community or the public can appear;
-    Private updates are never read here, even for people invited to them.
+    Rank only the Public and committee posts available to this account.
+    Private updates are excluded even for people invited to them.
     Scores are not returned: readers see the order, founders see their own
     grade on their update.
     """
@@ -290,20 +291,21 @@ class FeaturedView(ChatStartupAccess, APIView):
         from django.db.models import Count
         from startup_updates import update_quality
         from . import quality as stored_quality
-        shared = approved_updates("community", "public")
+        shared = shared_publications(request.user)
         rows = community_feed_order(shared.filter(
             month__gte=update_quality.featured_since(timezone.localdate())))[:FEATURED_CANDIDATES]
         rows = list(rows)
         marks = stored_quality.stored_marks([row.published_revision_id for row in rows])
         scored, sources = [], {}
         for row in rows:
-            value = update_payload(row, published=True, community=True)
+            value = shared_row(row)
             report = update_quality.score_draft(row, value, marks=marks.get(row.published_revision_id))
             scored.append((row.organization_id, row.month, report, value))
             sources[id(value)] = row
         picked = update_quality.pick_featured(scored)
-        attach_people([sources[id(value)] for _organization_id, value in picked],
-            [value for _organization_id, value in picked])
+        selected = [sources[id(value)] for _organization_id, value in picked]
+        record_restricted_reads(request.user, selected)
+        attach_people(selected, [value for _organization_id, value in picked])
         counts = dict(shared.filter(organization_id__in=[organization_id for organization_id, _value in picked])
             .values_list("organization_id").annotate(total=Count("pk"))) if picked else {}
         return Response({"startups": [startup_card(organization_id, value, counts.get(organization_id, 1))
@@ -329,7 +331,7 @@ class StartupUpdatesView(ChatStartupAccess, APIView):
         page = list(community_feed_order(rows.filter(organization_id=organization_id))[:STARTUP_PAGE_UPDATES])
         if not page:
             raise NotFound("Startup not found.")
-        updates = shared_rows(page, shared_with_you)
+        updates = shared_rows(request.user, page, shared_with_you)
         return Response({"startup": startup_card(organization_id, updates[0], len(updates)), "updates": updates})
 
 
@@ -342,35 +344,40 @@ class CommunityUpdateView(ChatStartupAccess, APIView):
         row = rows.filter(pk=update_id).first()
         if row is None:
             raise NotFound("Update not found.")
-        return Response({"update": shared_rows([row], shared_with_you)[0]})
+        return Response({"update": shared_rows(request.user, [row], shared_with_you)[0]})
+
+
+def shared_publications(user):
+    """Only the Public and committee publications this account can discover."""
+    return restrict_shared_updates(approved_updates("community", "public"), user)
 
 
 def readable_updates(user):
-    """Shared updates plus Private updates of startups that invited this person.
-
-    Kept here (not in readers) so the feed reads ``approved_updates`` through this
-    module, which the existing facade tests patch."""
+    """Include explicit Private grants in the feed, never in Featured."""
     from .publication import approved_private
-    from .readers import private_organizations
-    shared = approved_updates("community", "public")
+    shared = shared_publications(user)
     organizations = private_organizations(user)
     if not organizations:
         return shared, set()
     return shared | approved_private(organization_ids=organizations), organizations
 
 
-def shared_rows(rows, shared_with_you):
+def shared_rows(user, rows, shared_with_you):
     """Community payloads for signed-in readers, with who wrote each and the team."""
     rows = list(rows)
+    record_restricted_reads(user, rows)
     return attach_people(rows, [shared_row(row, shared_with_you) for row in rows])
 
 
-def shared_row(row, shared_with_you):
+def shared_row(row, shared_with_you=()):
     """The community payload; Private rows say they were shared with this reader."""
     value = update_payload(row, published=True, community=True)
-    if row.organization_id in shared_with_you and row.published_revision and row.published_revision.audience == "private":
+    # Relay discussions are open to the entire community. Never direct a
+    # restricted reader there, even from Featured or an older publication.
+    audience = row.published_revision.audience
+    value["commentsEnabled"] = audience == "public"
+    if audience == "private" and row.organization_id in shared_with_you:
         value["sharedWith"] = "you"
-        value["commentsEnabled"] = False
     return value
 
 
