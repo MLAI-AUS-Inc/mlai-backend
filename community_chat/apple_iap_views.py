@@ -11,6 +11,7 @@ from roo.apple_verification import (
     AppleVerificationUnavailable, InvalidApplePurchase, MAX_SIGNED_PAYLOAD_BYTES,
     PRODUCT_MICROROO, verify_notification, verify_purchase,
 )
+from roo.models import PointsAccount
 from roo.services import PointsService
 from .authentication import CommunityChatAccountAuthentication
 from .onboarding import has_community_access
@@ -45,12 +46,16 @@ class AppleIapView(APIView):
         # Match admission at delivery. Keep read access to an existing balance
         # and transaction recovery independent of offering a new sale.
         products = _products(request.user) if has_community_access(request.user) else []
-        account = PointsService.get_or_create_account(request.user)
+        # Every signed-in iPhone asks for prices. A read must not open an empty
+        # financial account that then blocks identity erasure. Delivery owns creation.
+        balance = PointsAccount.objects.filter(user_id=request.user.pk).values(
+            "digital_balance_microroo", "digital_refund_debt_microroo",
+        ).first()
         return Response({
             "available": bool(products),
             "app_account_token": str(request.user.community_chat_profile_id),
-            "digital_balance_microroo": account.digital_balance_microroo,
-            "digital_refund_debt_microroo": account.digital_refund_debt_microroo,
+            "digital_balance_microroo": balance["digital_balance_microroo"] if balance else 0,
+            "digital_refund_debt_microroo": balance["digital_refund_debt_microroo"] if balance else 0,
             "products": products,
         })
 

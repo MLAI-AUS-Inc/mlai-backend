@@ -1239,11 +1239,13 @@ jobs:
           community_chat.tests.test_account_profiles.AccountProfileConcurrencyTests \
           community_chat.tests.test_account_privacy.AccountPrivacyConcurrencyTests \
           community_chat.tests.test_deletion_account \
+          community_chat.tests.test_review_lifecycle \
           community_chat.tests.test_deletion_notice \
           community_chat.tests.test_deletion_profile \
           community_chat.tests.test_deletion_slack_copy \
           community_chat.tests.test_deletion_startup \
           roo.tests_apple_iap.AppleConcurrencyTests \
+          roo.tests_review_delivery \
           community_chat.tests.test_onboarding.MemberOnboardingConcurrencyTests \
           integrations.tests_coworking_handoff.CoworkingConsentConcurrencyTests \
           integrations.tests_public_bridge_consent.PublicBridgeConsentConcurrencyTests \
