@@ -53,6 +53,8 @@ class AdminAccessMatrixDatabaseTests(CrmApiMixin, TestCase):
             sections.append("member_progress")
         if locations:
             sections.append("member_progress_locations")
+        if progress:
+            sections.append("monthly_update_checks")
         self.assertEqual((access.status_code, access.json()), (200, {
             "is_admin": True, "sections": sections, "can_access_projects": progress,
         }))
@@ -63,6 +65,44 @@ class AdminAccessMatrixDatabaseTests(CrmApiMixin, TestCase):
             self.assertEqual(response.status_code, 403)
             self.assertEqual(response.json(), {"error": "not_authorised", "outcome": "not_authorised"})
         self.assertEqual((access.status_code, access.json()), (200, {"is_admin": False, "sections": []}))
+
+    def test_monthly_report_keeps_private_memo_out_and_counts_credit_once(self):
+        from organizations.models import Organization
+        from roo.models import Ledger
+        from startup_updates.models import (
+            MonthlyEvidenceSnapshot, MonthlyUpdateApproval, MonthlyUpdateDraft, MonthlyUpdateRevision,
+        )
+        from startup_updates.rewards import MELBOURNE, STANDARD_POINTS
+
+        path = "/api/v1/community-chat/admin/monthly-update-checks/"
+        self.assertEqual(self.client.get(path).status_code, 403)
+        actor = self.chat_user("pulse-founder@example.test", "h")
+        admin = self.account_client(self.chat_user("pulse-admin@example.test", "i", role="admin"))
+        now = timezone.now()
+        month = now.astimezone(MELBOURNE).date().replace(day=1)
+        org = Organization.objects.create(name="Demo", domain="pulse.example.test")
+        snapshot = MonthlyEvidenceSnapshot.objects.create(organization=org, month=month, content_hash="a" * 64)
+        draft = MonthlyUpdateDraft.objects.create(
+            organization=org, month=month, published_at=now, first_published_at=now,
+        )
+        for number in (1, 2):
+            revision = MonthlyUpdateRevision.objects.create(
+                draft=draft, snapshot=snapshot, number=number, audience="private",
+                content_hash=str(number) * 64, structured_memo={"summary": "private memo withheld"},
+            )
+            MonthlyUpdateApproval.objects.create(
+                revision=revision, actor=actor, audience_visibility=["just_me"], content_hash=revision.content_hash,
+            )
+        Ledger.objects.create(
+            user=actor, kind="EARN", source="STARTUP_UPDATE", delta=STANDARD_POINTS,
+            reference_type="MONTHLY_UPDATE_DRAFT", reference_id=str(draft.pk),
+        )
+        response = admin.get(path)
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn(b"private memo withheld", response.content)
+        self.assertNotIn(actor.email.encode(), response.content)
+        self.assertEqual([(r["points"], r["reasons"][0]["code"]) for r in response.json()["results"]],
+                         [(0, "previously_approved"), (STANDARD_POINTS, "private")])
 
     def test_committee_admin_and_superusers_get_in(self):
         self.assert_admin(self.client)
