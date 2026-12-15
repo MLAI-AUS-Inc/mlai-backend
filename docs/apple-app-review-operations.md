@@ -1,8 +1,35 @@
 # MLAI Chat App Store operating decisions
 
-Sam authorized Apple IAP, dedicated reviewer access and the contact details below
-on 21 September 2026. This is a release handoff, not evidence that unfinished
-features are deployed or that Apple has approved the app.
+## Build 166 handoff, 16 December 2026
+
+The owner submitted iOS 1.0.0 (166) and all three consumables together.
+App Store Connect showed Waiting for Review and manual release. Distribution
+is Australia only. The Paid Apps Agreement, bank and tax entries were active.
+Keep the submitted version in place. Recheck the live status before release.
+
+- The reviewer signed in on iPhone, accepted the community rules and reached
+  Home and the shop. App Review has the dedicated credentials. Use a different
+  test identity for deletion and transaction tests. The reviewer had all 100
+  sandbox points available at the last check.
+- An initial shop load failed. A later visit displayed all three prices,
+  matching the US price schedule. The test storefront was unconfirmed.
+  Rehearse an Australian cold launch, interruption, redelivery and refunds
+  on a separate sandbox device. The price recovery change requires a newer
+  iOS build. On the backend, a catalogue GET alone must leave a new account
+  without a points wallet. Preserve the existing financial review of any
+  wallet already on file.
+- Production accepted deletion requests with the committee contact and
+  30-day timeframe. The deletion, inbox and completion notice jobs were off.
+  No request was pending at the check. Use the manual handoff below and
+  [account privacy runbook](community-chat-account-privacy.md) for each
+  case. Confirm external cleanup and delivery before closing the case.
+- Check the [personal Dot contract](mlai-mcp-native-dot.md#personal-requests-from-another-conversation)
+  on each deployed service. The owner-only filter should be tested with two
+  member identities. A personal request must exclude the other signer's text.
+
+The September and October observations below are historical. The owner
+authorised Apple IAP, reviewer access and the following contact details on
+21 September 2026.
 
 ## Contact and deletion commitment
 
@@ -21,15 +48,15 @@ features are deployed or that Apple has approved the app.
   and their limited use. Retention exceptions require a documented basis; they
   must not be invented by the cleanup code.
 
-Production values, to set **after** cleanup is implemented and verified:
+Original configuration example from September
 
 ```dotenv
 COMMUNITY_CHAT_DELETION_TIMEFRAME=within 30 days
 COMMUNITY_CHAT_DELETION_CONTACT=MLAI committee: hi@mlai.au
 ```
 
-The current deletion endpoint remains unconfigured because recording a request
-is not yet a complete erasure workflow. The additive task-tracking migration
+In September the deletion endpoint was unconfigured. Recording a request
+is only the first step of erasure. The additive task-tracking migration
 proposal is in [apple-iap-and-deletion-migrations.md](apple-iap-and-deletion-migrations.md).
 It does not itself erase anything. Verification must cover credentials, profile
 and onboarding answers, messages/media, bridge identity and copies under MLAI's
@@ -46,7 +73,7 @@ A production account named App Review MLAI was created on 21 September 2026:
   operator file. Never copy it into this document, PRs, logs or fixtures.
 - Normal onboarding remains required; no age, legal, marketing or AI consent
   has been manufactured on the reviewer's behalf.
-- Native password sign-in is being added through the ordinary account endpoint.
+- Native password sign-in was introduced through the ordinary account endpoint.
   It must produce the same installation-bound account session and onboarding
   contract as email-code sign-in. Do not use a fixed OTP or reviewer bypass.
 - A read-only runtime inspection on 3 October 2026 confirmed that production
@@ -62,10 +89,8 @@ onboarding, no recorded adult confirmation, and no owned Valley startup for
 this account. Its existence and usable password do not establish reviewer
 access; complete normal onboarding and test the actual review flow first.
 
-Before submission, enter the dedicated credentials in Apple's App Review
-Information, verify them using the release candidate on iPhone, and give Apple
-clear onboarding/purchase/deletion test instructions. Do not claim reviewer
-access is operational until that succeeds.
+For every new submission, verify the dedicated credentials on a physical
+iPhone and keep Apple's sign-in, purchase and deletion notes current.
 
 ## Apple purchases
 
@@ -74,13 +99,8 @@ schedule: 10 digital points for AUD 19.99, 20 for AUD 36.99, and 50 for AUD 63.9
 Use StoreKit's localized product price in the UI. Digital points do not expire
 and must not pay for coworking, events or physical rewards.
 
-The Paid Apps Agreement was `New` at inspection. Apple required a legal-entity
-update before signing it; the account holder has been asked to complete that
-business setup and any requested tax/banking steps. Draft product creation does
-not activate sales or submit those products for review.
-
-Release remains Australia-only, manual release after Apple approval, no France.
-No App Store submission has occurred as part of this work.
+The September inspection showed the agreement as `New`. See the build 166
+handoff above for the later activation and submission.
 
 ## Approved implementation and validation (22 September 2026)
 
