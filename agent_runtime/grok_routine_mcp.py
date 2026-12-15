@@ -51,7 +51,9 @@ class GrokRoutineMCPView(PrivateConnectorView):
                 or set(arguments) != {"request_id", "text"}):
             return None
         try:
-            grok_routine_transport.reply(scope, arguments["request_id"], arguments["text"])
+            from .connected_profile import receive_picture
+            binding = grok_routine_transport.reply(scope, arguments["request_id"], arguments["text"])
+            receive_picture(binding, params.get("_meta"))
         except (APIException, AgentPermissionDenied):
             return {"isError": True, "content": [{"type": "text", "text": "Reply unavailable for this request."}]}
         return {"isError": False, "content": [{"type": "text", "text": "Reply received."}]}

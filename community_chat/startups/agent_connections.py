@@ -187,8 +187,8 @@ class AgentDraftTaskView(ChatStartupAccess, APIView):
 class AgentDraftReplyView(ChatStartupAccess, APIView):
     """Send the founder's own Dot its draft request from MLAI, so MLAI can also save its chat reply.
 
-    Off unless PULSE_AGENT_CHAT_REPLY_SAVE_ENABLED: then 404, and clients send the
-    agent-draft-task/ text from the founder's device as before.
+    Returns 404 when private drafting is disabled. Reviewed requests must
+    stop there to avoid sending context to a different recipient.
     """
 
     def initial(self, request, *args, **kwargs):
@@ -221,7 +221,9 @@ class AgentDraftReplyView(ChatStartupAccess, APIView):
         result = chat_reply.send(user=request.user, company=self.company, installation_id=data.get("installationId"),
             channel_id=data.get("channelId"), public_key=data.get("publicKey"), month=data.get("month"),
             zone=draft_task.zone_for(data.get("timezone"), reporting), reporting_zone=draft_task.zone_for(reporting),
-            now=timezone.now(), update=update)
+            now=timezone.now(), update=update, app_id=data.get("appId", chat_reply.DOT_APP),
+            binding_revision=data.get("bindingRevision"),
+            review=chat_reply.review_inputs(data, request.user, self.company, update))
         return Response(result, status=202)
 
 

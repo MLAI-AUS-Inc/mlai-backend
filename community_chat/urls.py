@@ -17,7 +17,7 @@ from .member_entry_view import member_entry_status
 from .client_events import ClientEventsView
 from .desktop_installs import DesktopHeartbeatView
 from .admin_member_progress_views import AdminMemberProgressView
-from .admin_wrapped_stats_views import AdminWrappedStatsView
+from .admin_wrapped_stats_views import AdminWrappedStatsSendView, AdminWrappedStatsView
 from .admin_views import (
     AdminAccessView,
     AdminBadgeProposalsView,
@@ -216,6 +216,11 @@ urlpatterns = [
     path("admin/themes/<slug:theme_id>/accept/", ThemeAcceptanceView.as_view(), name="community_chat_theme_acceptance"),
     path("admin/member-progress/", AdminMemberProgressView.as_view(), name="community_chat_admin_member_progress"),
     path("admin/wrapped-stats/", AdminWrappedStatsView.as_view(), name="community_chat_admin_wrapped_stats"),
+    path(
+        "admin/wrapped-stats/media-intel/",
+        AdminWrappedStatsSendView.as_view(),
+        name="community_chat_admin_wrapped_stats_media_intel",
+    ),
     path("admin/team/", AdminTeamView.as_view(), name="community_chat_admin_team"),
     path("admin/team/search/", AdminTeamSearchView.as_view(), name="community_chat_admin_team_search"),
     path("admin/team/<int:member_id>/", AdminTeamMemberView.as_view(), name="community_chat_admin_team_member"),

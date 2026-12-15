@@ -1801,13 +1801,15 @@ def _founder_can_resume(run, user) -> bool:
     binding_id = (run.run_request or {}).get("binding_id")
     if not binding_id or run.organization_id is None:
         return False
+    if hasattr(run, "recovery_owner_id"):
+        return run.recovery_owner_id is not None and run.recovery_owner_id == user.pk
     return UserStartupBinding.objects.filter(pk=binding_id, user=user, organization_id=run.organization_id).exists()
 
 
 def _serialize_run_progress(run, user=None, *, step_states=None):
     if not run:
         return None
-    from startup_updates.execution import blocked_by_checkpoint_size
+    from startup_updates.execution import blocked_by_checkpoint_size, superseded
     from startup_updates.failure_kinds import failure_kind, is_founder_stop
     from content_factory.founder_outcomes import monthly_due_by, monthly_outcome
     from startup_updates.run_queue import acknowledged, liveness_payload, needs_redispatch
@@ -1819,6 +1821,7 @@ def _serialize_run_progress(run, user=None, *, step_states=None):
     target_month = get_startup_update_run_target_month(run)
     size_stopped = blocked_by_checkpoint_size(run)
     visible_status = ContentFactoryRunStatus.FAILED if size_stopped else run.status
+    obsolete = superseded(run)
     liveness = liveness_payload(run)
     outcome = monthly_outcome(status=visible_status, kind=failure_kind(run), founder_can_fix=is_founder_stop(run),
                               next_retry_at=liveness.get("nextRetryAt"))
@@ -1836,12 +1839,13 @@ def _serialize_run_progress(run, user=None, *, step_states=None):
             ContentFactoryRunStatus.DENIED,
         }) else False,
         # A fresh run for the same update always works once this one ended.
-        "canStartAgain": visible_status in {
+        "canStartAgain": not obsolete and visible_status in {
             ContentFactoryRunStatus.FAILED, ContentFactoryRunStatus.DENIED, ContentFactoryRunStatus.CANCELLED,
         },
         # "Restart now" for a run nobody is working on.
         "canRestart": needs_redispatch(run),
-        "acknowledged": acknowledged(run),
+        "acknowledged": obsolete or acknowledged(run),
+        "superseded": obsolete,
         # Why it stopped (startup_updates.failure_kinds). founderCanFix: the
         # founder's next step, shown as "add notes or a document", not as an error.
         "failureKind": failure_kind(run),
@@ -2211,6 +2215,7 @@ def _build_email_draft_payload(
         "waitingToStart": bool(progress_payload and progress_payload["waitingToStart"]),
         "held": bool(progress_payload and progress_payload["held"]),
         "queuePosition": progress_payload["queuePosition"] if progress_payload else None,
+        "superseded": bool(progress_payload and progress_payload.get("superseded")),
         "nextRetryAt": progress_payload["nextRetryAt"] if progress_payload else None,
         "automaticRetriesLeft": progress_payload["automaticRetriesLeft"] if progress_payload else 0,
         "acknowledged": bool(progress_payload and progress_payload["acknowledged"]),

@@ -94,6 +94,26 @@ class PrivateTimeline:
             event.payload = {**event.payload, "state": "replied"}
             event.save(update_fields=["payload"])
 
+    def reply_for(self, event_id):
+        """Read only the final agent reply to this exact owner request in this DM revision."""
+        if not isinstance(event_id, str) or not event_id.startswith(self.event_prefix):
+            raise PermissionDenied("The private conversation changed.")
+        key = event_id.removeprefix(self.event_prefix)
+        if not re.fullmatch("[1-9][0-9]{0,18}", key):
+            raise PermissionDenied("Invalid private message.")
+        request = self.messages().filter(pk=int(key), actor_kind="human", event_type="message.request").first()
+        if request is None or request.payload.get("state") in {"retired", "rejected"}:
+            raise PermissionDenied("The private request is no longer available.")
+        if request.payload.get("state") != "replied":
+            return None
+        reply = self.messages().filter(
+            source_event_id="reply-" + request.source_event_id.removeprefix("out-"),
+            chain_id=request.chain_id, actor_kind="agent", event_type="message.reply",
+            payload__reply_to=event_id).first()
+        if reply is None:
+            raise self.unavailable()
+        return self.decrypt(reply)
+
     def decrypt(self, event):
         try:
             return self._cipher.decrypt(event.payload["encrypted"].encode("ascii")).decode()

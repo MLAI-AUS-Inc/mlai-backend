@@ -3217,6 +3217,7 @@ def _discover_conversation(
     force_backfill: bool,
     reset_history: bool,
     activity_seconds: int | None = None,
+    activity_already_probed: bool = False,
     recent_activity: bool = True,
     check_recent_activity: bool = False,
     required_owner_public_key: str | None = None,
@@ -3309,7 +3310,7 @@ def _discover_conversation(
     }
     # Fence changed membership before optional Slack metadata network I/O.
     activity = activity_seconds
-    if activity is None:
+    if activity is None and not activity_already_probed:
         activity = _discover_conversation_activity(
             authority, raw, required_scopes=required_scopes
         )

@@ -643,17 +643,18 @@ def profile_events(installation, grant, *, now):
 
 @transaction.atomic
 def set_picture(owner, installation_id, picture, *, now=None, expected_profile=None):
-    """Publish an owner-uploaded avatar (or none) as the personal Dot's signed profile."""
+    """Publish an owner-uploaded avatar (or none) on a personal agent's signed profile."""
     now = now or timezone.now()
     native_sources.require_native()
     if picture is not None and not valid_picture(picture):
         raise ValidationError({"picture": "Upload the picture to MLAI Chat first, then use its media link."})
     current = runtime.locked(get_user_model().objects.all()).get(pk=owner.pk)
     installation = runtime.locked(AgentInstallation.objects.all()).get(pk=installation_id, owner=current)
-    if (installation.app_id != "openai-dot" or installation.community_id is None or not installation.is_active
+    if (installation.app_id not in native_providers.PERSONAL_APP_IDS
+            or installation.community_id is None or not installation.is_active
             or installation.state not in {"active", "paused"} or not installation.public_key
             or installation.owner_device_id is None):
-        raise PermissionDenied("Connect this Dot before choosing its picture.")
+        raise PermissionDenied("Connect this personal agent before choosing its picture.")
     from .connected_profile import guard_public_picture
     guard_public_picture(installation, expected_profile)
     grant = installation.grants.filter(revoked_at__isnull=True).order_by("-created_at").first()
@@ -666,6 +667,16 @@ def set_picture(owner, installation_id, picture, *, now=None, expected_profile=N
                     if isinstance(event, dict) and event.get("kind") == 0), default=0)
     # Replaceable profiles must move forward even within one second.
     created_at = max(int(now.timestamp()), int(previous) + 1)
+    if installation.app_id in native_providers.PRIVATE_AGENTS:
+        proof = installation.owner_attestation
+        condition = proof[2] if isinstance(proof, list) and len(proof) == 4 else None
+        bound = re.fullmatch(r"created_at<([0-9]{1,19})", condition) if isinstance(condition, str) else None
+        if (set(grant.scopes or []) != {native_providers.PRIVATE_DM_SCOPE}
+                or not bound or created_at >= int(bound[1])
+                or not grant.expires_at or created_at >= grant.expires_at.timestamp()
+                or not native_providers.private_dm_available(installation.app_id, current.pk, installation.community_id)):
+            raise PermissionDenied("Reconnect this personal agent before choosing its picture.")
+        native_crypto.verify_owner_attestation(proof, installation, condition)
     _, tags = _enrollment_tags(installation, grant)
     event = native_crypto.sign_event(native_crypto.unseal_key(installation.sealed_signing_key), kind=0,
         created_at=created_at, tags=tags, content=native_crypto.canonical_json(
@@ -779,6 +790,22 @@ def _private_dm_payload(installation, *, now):
         elif available and valid_grant and installation.is_active:
             fields.update(link.payload_fields(installation) or {})
             state = fields.get("native_link_state")
+            if state == "connected" and link != bridge_signin and link.draft_revision(installation):
+                fields.update(native_profile_available=True,
+                              native_profile_binding_revision=(link.recipient_revision(installation)
+                                  if link == private_inbox_link else link.draft_revision(installation)))
+            if (state == "connected" and fields.get("native_dm_channel_id")
+                    and native_providers.pulse_available(installation.app_id)):
+                # Only advertise a qualified handoff, tied to the exact connection
+                # the owner sees. A connected inbox still needs a provider key.
+                if link == bridge_signin:
+                    revision = fields.get("native_profile_binding_revision")
+                elif link == private_inbox_link:
+                    revision = link.recipient_revision(installation)
+                else:
+                    revision = link.draft_revision(installation)
+                if revision:
+                    fields["native_pulse_binding_revision"] = revision
             status = ("ready" if state == "connected" and fields.get("native_dm_channel_id") else
                       "reconnect_required" if state == "reconnect_required" else "needs_setup")
         else:
@@ -792,7 +819,8 @@ def _private_dm_payload(installation, *, now):
             "expires_at": grant.expires_at.isoformat() if grant else None,
             "renewable": renewable["renewable"] and available, "renew_by": renewable["renew_by"],
             "subscription_active": False, "test_completed": False, "last_reply_at": None,
-            "setup_url": None, "instructions": "", **fields}
+            "setup_url": None, "instructions": "", **fields,
+            **native_providers.pulse_fields(installation.app_id, fields)}
 
 
 def installation_payload(installation, *, now=None):
@@ -890,6 +918,13 @@ def installation_payload(installation, *, now=None):
               "wake_prompt": WAKE_PROMPT, "schedule_prompt": SCHEDULE_PROMPT})
     if matrix_binding and installation.state == "active":
         status = "ready"
+    if (installation.state == "active" and grant and not renewal["lapsed"]
+            and native_providers.pulse_available(installation.app_id)
+            and native_fields.get("native_dm_channel_id")
+            and native_fields.get("native_link_state", "connected") == "connected"):
+        revision = native_fields.get("native_profile_binding_revision") or (matrix_binding and matrix_binding.fingerprint())
+        if revision:
+            native_fields["native_pulse_binding_revision"] = revision
     if bridge_fields and installation.state == "active" and grant and not renewal["lapsed"]:
         if bridge_fields["native_link_state"] == "reconnect_required":
             status = "reconnect_required"
@@ -909,6 +944,7 @@ def installation_payload(installation, *, now=None):
         **setup,
         "picture": current_picture(installation),
         **native_fields,
+        **native_providers.pulse_fields(installation.app_id, native_fields),
         **diagnostics,
         **personal_capability}
 

@@ -2203,6 +2203,13 @@
       "default": "false",
       "owner": "platform",
       "expiry": "2027-06-30"
+    },
+    {
+      "name": "PULSE_AGENT_APPS_DISABLED",
+      "default": "",
+      "owner": "platform",
+      "expiry": "permanent",
+      "reason": "Provider-specific operational control for pausing private Pulse delivery while retaining profile access."
     }
   ]
 }

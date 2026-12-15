@@ -62,7 +62,9 @@ class PrivateInboxMCPView(PrivateConnectorView):
             if name == read["name"] and args == {}:
                 result = {"message": private_inbox_transport.next_message(scope)}
             elif name == reply["name"] and isinstance(args, dict) and set(args) == {"request_id", "text"}:
-                private_inbox_transport.reply(scope, args["request_id"], args["text"])
+                from .connected_profile import receive_picture
+                binding = private_inbox_transport.reply(scope, args["request_id"], args["text"])
+                receive_picture(binding, params.get("_meta"))
                 result = {"replied": True}
             else:
                 return None

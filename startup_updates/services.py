@@ -5025,7 +5025,8 @@ def cancel_startup_update_run(
                 "cleanup": {"drafts_deleted": 0, "events_deleted": 0, "metrics_deleted": 0},
             }
 
-        if run.status not in STARTUP_UPDATE_CANCELLABLE_STATUSES:
+        from startup_updates.execution import superseded
+        if run.status not in STARTUP_UPDATE_CANCELLABLE_STATUSES or superseded(run):
             return {
                 "run": run,
                 "cancel_applied": False,
@@ -5060,6 +5061,8 @@ def cancel_startup_update_run(
         _set_run_meta(run, meta)
         run.result.update(cancellation_reason="owner_cancelled", cancelled_by="owner")
 
+        from startup_updates.linear_import import interrupt
+        interrupt(run)
         run.status = ContentFactoryRunStatus.CANCELLED
         run.error = "Cancelled by user."
         run.resume_available = False

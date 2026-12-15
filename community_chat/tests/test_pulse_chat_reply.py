@@ -181,6 +181,27 @@ class StatusTests(SimpleTestCase):
     def status(self):
         return chat_reply.status(user=self.user, company=self.company, ticket=self.ticket, public_key=KEY)
 
+    def test_exact_private_reply_for_all_three_non_dot_providers(self):
+        from agent_runtime import grok_routine_link, grok_routine_transport, private_inbox_link, private_inbox_transport
+        for app in ("grok-bot", "meta-muse", "claude-duet"):
+            grok = app == "grok-bot"
+            transport = grok_routine_transport if grok else private_inbox_transport
+            room = (grok_routine_link.Binding(self.installation, None, CHANNEL, KEY, "bot", "", "", "")
+                    if grok else private_inbox_link.Binding(self.installation, None, CHANNEL, KEY))
+            self.ticket.update(app=app, binding=KEY, reviewed=True, r=str(uuid4()))
+            self.room.return_value = self.installation, room
+            with self.subTest(app=app), patch.object(transport, "read_reply", return_value=None) as read:
+                self.assertEqual(self.status()["state"], "waiting")
+                read.assert_called_with(room, "$request")
+                read.return_value = "wrong request"
+                self.assertEqual(self.status()["state"], "unreadable")
+                read.return_value = reply_text(self.code)
+                self.assertEqual(self.status()["state"], "unreadable")
+                read.return_value = reply_text(self.code, sections="[[SECTION summary]] Covered.\n")
+                self.assertEqual(self.status()["state"], "saved")
+                self.assertIsNone(self.drafts.rows[-1].published_revision_id)
+        self.reply.assert_not_called()
+
     def test_waiting_until_the_end_marker(self):
         self.reply.return_value = dot_reply.Reply(reply_text(self.code, end=False), None)
         self.assertEqual(self.status()["state"], "waiting")
@@ -315,6 +336,33 @@ class EndpointTests(SimpleTestCase):
     def send(self, body=None):
         return self.call(agent_connections.AgentDraftReplyView, "agent-draft-reply/",
             body or {"month": "2026-10", "installationId": INSTALLATION, "channelId": CHANNEL, "publicKey": KEY})
+
+    @override_settings(AGENT_RUNTIME_ENABLED=True, AGENT_RUNTIME_NATIVE_ENABLED=True,
+                       PULSE_AGENT_APPS_DISABLED=["grok-bot"])
+    def test_held_provider_cannot_receive_a_stale_review(self):
+        with patch("agent_runtime.grok_routine_transport.send_text") as webhook:
+            with self.assertRaises(NotFound):
+                chat_reply.owner_room(account()[0], INSTALLATION, CHANNEL, KEY, app_id="grok-bot",
+                                      binding_revision=KEY)
+            webhook.assert_not_called()
+
+    def test_reviewed_request_is_bounded_and_deduplicated(self):
+        data = {"month": "2026-10", "installationId": INSTALLATION, "channelId": CHANNEL, "publicKey": KEY,
+                "appId": "openai-dot", "bindingRevision": KEY, "expectedRevision": None,
+                "review": {"nonce": str(uuid4()), "notes": "A reviewed note", "sources": {"gmail": 1}, "documents": []}}
+        with patch.object(chat_reply, "owner_room", return_value=(Obj(pk=UUID(INSTALLATION), name="Dot"), binding())), \
+                patch.object(dot_matrix, "send_text", return_value={"event_id": "$request"}) as send, \
+                patch("agent_runtime.runtime.audit"):
+            first, second = self.send(data), self.send(data)
+            self.assertEqual(first.status_code, 202, first.data)
+            self.assertEqual(first.data["requestId"], second.data["requestId"])
+            self.assertIn("A reviewed note", first.data["prompt"])
+            self.assertNotIn("save_narrative_draft", first.data["prompt"])
+            self.assertNotIn("gmail", first.data["prompt"])
+            self.assertEqual(send.call_args_list[0], send.call_args_list[1])
+            self.assertEqual(self.send({**data, "expectedRevision": 29}).status_code, 409)
+            self.assertEqual(self.send({**data, "bindingRevision": None}).status_code, 400)
+            self.assertEqual(send.call_count, 2)
 
     def test_flag_off_answers_404_so_clients_fall_back(self):
         with override_settings(PULSE_AGENT_CHAT_REPLY_SAVE_ENABLED=False):

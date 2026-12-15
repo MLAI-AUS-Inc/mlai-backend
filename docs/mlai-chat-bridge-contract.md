@@ -1419,6 +1419,17 @@ upgrade preserves the active grant and import until OAuth completes.
 
 ### Thread references (September 2026)
 
+For a verified public community room, a non-audio Slack file share with a
+caption can anchor a thread. Only the authored caption is mirrored. File
+metadata, previews and download links stay out of the displayed message.
+Uncaptioned non-audio files stay excluded. If the original author removes an
+already mirrored caption, an explicit empty edit or an authorized history
+observation replaces it with “File caption removed.” and keeps the thread.
+Missing text alone never triggers a removal. Existing audio handling is unchanged.
+An authorized history page uses a separate receipt key for eligible captions
+so an older ignored receipt cannot strand replies. Existing deliveries, links
+and deletion records continue to prevent duplicate or resurrected posts.
+
 Slack message attachments with canonical `original_url`, `from_url`, or
 `title_link` permalinks are retained as `Thread` links in both public and private
 imports, including edits. Quoted bodies and quoted-author metadata are never
@@ -1921,10 +1932,25 @@ deduplication with current consent and verified-device authority.
 
 Inbound messages resolve their Slack identity from delivery links; native posts
 resolve their confirmed destination. Otherwise the latest inbound timestamp at
-or before the display frontier is used. Pending native deliveries leave the
-callback retryable so a post cannot be marked read in Slack before its link
-exists. Private lookups stay in the current owner audience and never use public
-message tables.
+or before the display frontier is used. When an outgoing native create is still
+pending, the backend commits a per-room `waiting_anchor` entry before returning
+`queued`. The relay can then deliver other rooms without waiting for that link.
+Storage or adapter failures still require callback retry. The waiting entry
+keeps its original revision, request time and applied fence. It is separate
+from resolved `pending` rows so older workers can safely ignore it during a
+rolling upgrade.
+
+The owner worker retries a missing link after 30 seconds on its normal turns.
+It checks the original account, consent, OAuth generation, device verification,
+room, private audience and write scope before each attempt. A deferred write
+requires the exact native Slack destination and never falls back to history.
+The waiting entry itself serves as the durable receipt. A newer relay revision
+replaces it, and a direct owner mark-unread cancels the same waiting read
+whether addressed by Slack ID or Chat room ID. With cursor push enabled,
+deferred reads and unreads recover the prior consent revision before writing
+to Slack. An unavailable Slack read position backs off only the affected room.
+Private lookups stay in the current owner audience and never use public message
+tables.
 
 The existing durable read receipt handles ordinary advance-only exports. An
 explicit unread cancels older read intents and uses the exact anchor position

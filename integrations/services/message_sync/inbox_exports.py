@@ -11,8 +11,13 @@ from django.db import transaction
 from integrations.services.slack_dm_mirror import SlackDmMirrorAuthorizationError
 
 KEY = 'message_sync_inbox_exports_v1'
+ANCHOR_RETRY_SECONDS = 30
 I64_MAX = 2**63 - 1
 HEX = re.compile(r'^[0-9a-f]{64}$')
+
+
+class _AnchorPending(RuntimeError):
+    """A known native create still needs its exact Slack timestamp."""
 
 
 def parse_export(payload):
@@ -67,9 +72,10 @@ def settle(state, key, revision, *, confirmation=None):
         previous.pop('confirmed_native', None)
     if confirmation is not None and revision == previous['applied']:
         previous['confirmed_native'] = confirmation
-    pending = previous.get('pending') or {}
-    if int(pending.get('revision') or 0) <= revision:
-        previous.pop('pending', None)
+    for field in ('pending', 'waiting_anchor'):
+        pending = previous.get(field) or {}
+        if int(pending.get('revision') or 0) <= revision:
+            previous.pop(field, None)
     previous['received'] = max(int(previous.get('received') or 0), revision)
     result[key] = previous
     return result
@@ -204,7 +210,7 @@ def _locked_owner_connection(grant):
     return ExternalServiceConnection.objects.select_for_update().get(pk=grant.connection_id, user_id=grant.user_id)
 
 
-def public_anchor_resolution(mapped, anchor, frontier_us, *, unread=False):
+def public_anchor_resolution(mapped, anchor, frontier_us, *, unread=False, require_native=False):
     """Wait for retryable native deliveries; permanently dead anchors use history."""
     from django.db.models import Q
     from .inbox_observations import timestamp
@@ -215,11 +221,19 @@ def public_anchor_resolution(mapped, anchor, frontier_us, *, unread=False):
         channel=mapped, source_deleted_at__isnull=True, destination_deleted_at__isnull=True)
     direct = list(links.filter(Q(source_platform='buzz', source_message_id=anchor)
                              | Q(destination_platform='buzz', destination_message_id=anchor))) if anchor else []
+    if require_native:
+        # Once an outgoing create is known, losing or deleting its link must
+        # never turn a deferred read into a write at an unrelated frontier.
+        direct = [link for link in direct if link.source_platform == 'buzz'
+                  and link.destination_platform == 'slack' and link.source_message_id == anchor
+                  and timestamp(link.destination_message_id) is not None]
+        if not direct:
+            raise _AnchorPending('inbox_delivery_link_pending')
     if not direct and anchor:
         if CommunityBridgeDelivery.objects.filter(
             channel=mapped, source_platform='buzz', source_message_id=anchor, delivery_type='create',
         ).exclude(status__in=[CommunityBridgeDeliveryStatus.COMPLETED, CommunityBridgeDeliveryStatus.DEAD]).exists():
-            raise RuntimeError('inbox_delivery_link_pending')
+            raise _AnchorPending('inbox_delivery_link_pending')
     inbound = latest_inbound_before(links.filter(source_platform='slack', destination_platform='buzz'), frontier_us) if not direct else None
     ts = resolve_link_timestamp(direct + ([inbound] if inbound else []), anchor, frontier_us, unread=unread)
     native_ts = next((stamp for link in direct
@@ -234,6 +248,65 @@ def public_anchor_timestamp(mapped, anchor, frontier_us, *, unread=False):
     return public_anchor_resolution(mapped, anchor, frontier_us, unread=unread)[0]
 
 
+def _resolve_anchor(target, export, *, require_native=False):
+    """Resolve a currently authorized room, without provider I/O."""
+    from integrations.models import CommunityBridgeDeliveryStatus
+    from integrations.services.slack_dm_mirror import _current_private_delivery_rows, _slack_destination_message_id
+    from .inbox_observations import timestamp
+    anchor = export['read_through_event']
+    frontier = export['read_through_us']
+    unread = export['op'] == 'unread'
+    private = target.conversation
+    if private is None:
+        return public_anchor_resolution(target.bridge, anchor, frontier, unread=unread, require_native=require_native)
+    if require_native:
+        # A deferred native post must resolve through the outgoing create in
+        # the same audience, never an inbound display-time approximation.
+        outgoing = _current_private_delivery_rows(private).filter(
+            source_platform='buzz', source_message_id=anchor, operation='create',
+            status=CommunityBridgeDeliveryStatus.COMPLETED,
+        ).order_by('-completed_at', '-id').first()
+        ts = timestamp((outgoing.metadata or {}).get('slack_ts')) if outgoing else None
+        if not ts:
+            raise _AnchorPending('private_inbox_anchor_pending')
+    else:
+        ts = _slack_destination_message_id(private, anchor)
+    if ts:
+        native_ts = ts if require_native or int(Decimal(ts) * 1_000_000) != frontier + unread else None
+        return format(max(Decimal(0), Decimal(ts) - (Decimal('0.000001') if unread else 0)), '.6f'), native_ts
+    rows = _current_private_delivery_rows(private)
+    if rows.filter(source_platform='buzz', source_message_id=anchor, operation='create').exclude(
+        status__in=[CommunityBridgeDeliveryStatus.COMPLETED, CommunityBridgeDeliveryStatus.DEAD],
+    ).exists():
+        raise _AnchorPending('private_inbox_anchor_pending')
+    inbound = latest_inbound_before(rows.filter(source_platform='slack', operation='create', status='completed'), frontier)
+    return (format(Decimal(inbound.source_message_id), '.6f') if inbound else '0.000000'), None
+
+
+def _device_binding(authority, public_key):
+    from integrations.services.slack_dm_mirror import _locked_active_verified_device
+    device = _locked_active_verified_device(authority.user_id, public_key)
+    if device is not None:
+        return {'device_id': str(device.pk), 'verified_at': str(device.verified_at)}
+    return None
+
+
+def cancel_waiting_read(connection, authority, target, context):
+    """Cancel just this owner's deferred read under the direct unread lock."""
+    from integrations.services import slack_chat_read_state as reads
+    state = (connection.sync_cursor or {}).get(KEY) or {}
+    for key, row in state.items():
+        waiting = row.get('waiting_anchor') or {}
+        # Direct unreads can address the mapped room or its Slack-only alias.
+        if (waiting.get('op') == 'read' and waiting.get('source_id') == target.slack_id
+                and waiting.get('authority') == reads._cache_key(authority, target)):
+            state = settle(state, key, waiting['revision'])
+            connection.sync_cursor = {**connection.sync_cursor, KEY: state}
+            if context and key == room_key(context['community_id'], context['channel_id']):
+                context = {**context, 'applied_revision': state[key]['applied']}
+    return context
+
+
 def accept(payload):
     """Enqueue only an HMAC-matched owner and currently authorized mapped room."""
     if not getattr(settings, 'MESSAGE_SYNC_INBOX_READ_EXPORT', False):
@@ -242,7 +315,7 @@ def accept(payload):
     from community_chat.models import CommunityChatDevice
     from community_chat import adapter
     from integrations.services import slack_chat_read_state as reads
-    from integrations.models import CommunityBridgeDeliveryStatus
+    from . import receipts
     export = parse_export(payload)
     capabilities, _ = adapter._request('GET', '/v1/capabilities')
     if str(capabilities.get('community_id')) != export['community_id']:
@@ -251,7 +324,7 @@ def accept(payload):
                   if hmac.compare_digest(account_key(export['community_id'], g.user_id), export['account_key'])), None)
     if match is None:
         return {'status': 'unmapped_account'}
-    grant, private, mapped = match
+    grant, _, _ = match
     with transaction.atomic():
         connection = _locked_owner_connection(grant)
         state, changed = coalesce((connection.sync_cursor or {}).get(KEY), export, now=time.time())
@@ -273,66 +346,115 @@ def accept(payload):
         except SlackDmMirrorAuthorizationError:
             save(connection, settle(state, key, export['revision']))
             return {'status': 'permanent_give_up'}
-        native_ts = None
-        if private is not None:
-            from integrations.services.slack_dm_mirror import _slack_destination_message_id, _current_private_delivery_rows
-            ts = _slack_destination_message_id(private, export['read_through_event'])
-            if ts:
-                anchor_us = export['read_through_us'] + (export['op'] == 'unread')
-                if int(Decimal(ts) * 1_000_000) != anchor_us:
-                    native_ts = ts
-                ts = format(max(Decimal(0), Decimal(ts) - (Decimal('0.000001') if export['op'] == 'unread' else 0)), '.6f')
-            else:
-                rows = _current_private_delivery_rows(private)
-                if rows.filter(source_platform='buzz', source_message_id=export['read_through_event'], operation='create').exclude(
-                    status__in=[CommunityBridgeDeliveryStatus.COMPLETED, CommunityBridgeDeliveryStatus.DEAD],
-                ).exists():
-                    raise RuntimeError('private_inbox_anchor_pending')
-                inbound = latest_inbound_before(rows.filter(source_platform='slack', operation='create', status='completed'), export['read_through_us'])
-                ts = format(Decimal(inbound.source_message_id), '.6f') if inbound else '0.000000'
-        else:
-            ts, native_ts = public_anchor_resolution(mapped, export['read_through_event'],
-                                                    export['read_through_us'], unread=export['op'] == 'unread')
         pending = state[key]['pending']
-        pending.update(source_ts=ts, public_key=public_key, source_id=target.slack_id)
-        if native_ts is not None:
-            pending['native_source_ts'] = native_ts
-        from .receipts import KEY as RECEIPTS_KEY, enqueue_read
-        if export['op'] == 'read':
-            pending['device'] = enqueue_read(authority, target, public_key=public_key, source_ts=ts)
+        pending.update(public_key=public_key, source_id=target.slack_id)
+        try:
+            ts, native_ts = _resolve_anchor(target, pending)
+        except _AnchorPending:
+            binding = _device_binding(authority, public_key)
+            if binding is None:
+                save(connection, settle(state, key, export['revision']))
+                return {'status': 'permanent_give_up'}
+            pending.update(device=binding, authority=reads._cache_key(authority, target),
+                           audience=getattr(target.conversation, 'participant_hash', None),
+                           due=pending['requested_at'] + ANCHOR_RETRY_SECONDS)
+            # Old workers assume every pending row has a Slack timestamp.
+            state[key]['waiting_anchor'] = state[key].pop('pending')
         else:
-            queue = {k: v for k, v in ((connection.sync_cursor or {}).get(RECEIPTS_KEY) or {}).items() if v.get('source_id') != target.slack_id}
-            connection.sync_cursor = {**(connection.sync_cursor or {}), RECEIPTS_KEY: queue}
-            connection.save(update_fields=['sync_cursor', 'updated_at'])
-        connection = _locked_owner_connection(grant)
-        save(connection, state)
+            pending['source_ts'] = ts
+            if native_ts is not None:
+                pending['native_source_ts'] = native_ts
+            if export['op'] == 'read':
+                pending['device'] = receipts.enqueue_read(authority, target, public_key=public_key, source_ts=ts)
+                connection = _locked_owner_connection(grant)
+        if export['op'] == 'unread':
+            # Cancel older reads immediately, even if this unread is deferred.
+            queue = {k: v for k, v in ((connection.sync_cursor or {}).get(receipts.KEY) or {}).items()
+                     if v.get('source_id') != target.slack_id}
+            connection.sync_cursor = {**(connection.sync_cursor or {}), receipts.KEY: queue}
         from .read_state import KEY as WORKER_KEY
-        connection.sync_cursor[WORKER_KEY] = {**(connection.sync_cursor.get(WORKER_KEY) or {}), 'due': 0}
-        connection.save(update_fields=['sync_cursor', 'updated_at'])
+        cursor = dict(connection.sync_cursor or {})
+        cursor[WORKER_KEY] = {**(cursor.get(WORKER_KEY) or {}), 'due': 0}
+        connection.sync_cursor = cursor
+        save(connection, state)
     return {'status': 'queued'}
+
+
+def _binding_current(authority, target, pending):
+    from community_chat.inbox_accounts import account_key
+    from integrations.services import slack_chat_read_state as reads
+    return (pending.get('authority') == reads._cache_key(authority, target)
+            and pending.get('audience') == getattr(target.conversation, 'participant_hash', None)
+            and hmac.compare_digest(account_key(pending['community_id'], authority.user_id), pending['account_key'])
+            and pending.get('device') is not None
+            and pending['device'] == _device_binding(authority, pending['public_key']))
 
 
 def flush_once(grant, authority, keys):
     """Retry the newest durable export through existing provider admission."""
     from integrations.services import slack_chat_read_state as reads
     with transaction.atomic():
-        _, connection = reads._lock_slack_grant_api_authority(authority, required_scopes={'im:read'})
+        locked_grant, connection = reads._lock_slack_grant_api_authority(authority, required_scopes={'im:read'})
         state = dict((connection.sync_cursor or {}).get(KEY) or {})
         now = time.time()
-        candidates = [(k, v['pending']) for k, v in state.items() if v.get('pending') and v['pending'].get('due', 0) <= now]
+        candidates = [(k, field, row[field]) for k, row in state.items()
+                      for field in ('pending', 'waiting_anchor')
+                      if row.get(field) and row[field].get('due', 0) <= now]
         if not candidates:
             return None
-        key, pending = min(candidates, key=lambda item: item[1]['requested_at'])
-        target = next((t for t in reads._targets_for_keys(grant, {pending['public_key']} & keys) if t.channel_id == pending['channel_id']), None)
+        key, field, pending = min(candidates, key=lambda item: (item[2].get('due', 0), item[2]['requested_at']))
+        row = state[key]
+        if pending['revision'] != row['received'] or pending['revision'] <= row['applied']:
+            # A previous-version worker may have recovered a consent fence
+            # without knowing about waiting_anchor. Never revive a settled row.
+            row.pop(field)
+            save(connection, state)
+            return 0
+        target = next((t for t in reads._targets_for_keys(locked_grant or grant, {pending['public_key']} & keys)
+                       if t.channel_id == pending['channel_id'] and t.slack_id == pending['source_id']), None)
         scope = {'im': 'im:write', 'mpim': 'mpim:write', 'private_channel': 'groups:write'}.get(getattr(target, 'kind', ''), 'channels:write')
-        if target is None or now - pending['requested_at'] >= 7 * 86400 or not {scope, target.read_scope}.issubset(authority.scopes):
+        if (target is None or pending['public_key'] not in keys or now - pending['requested_at'] >= 7 * 86400
+                or not {scope, target.read_scope}.issubset(authority.scopes)
+                or (field == 'waiting_anchor' and not _binding_current(authority, target, pending))):
             save(connection, settle(state, key, pending['revision']))
             return 0
+        intent = pending
+        read_options = {}
+        if field == 'waiting_anchor':
+            try:
+                ts, native_ts = _resolve_anchor(target, pending, require_native=True)
+            except _AnchorPending:
+                pending['due'] = now + ANCHOR_RETRY_SECONDS
+                save(connection, state)
+                return None
+            # The waiting row is itself the durable receipt. Never duplicate
+            # it in the generic queue where older workers lack this binding.
+            pending = {**intent, 'source_ts': ts, 'native_source_ts': native_ts}
+            read_options['waiting_export'] = (key, pending['revision'])
         result = None
         try:
             if pending['op'] == 'read':
-                result = reads.apply_read(authority, target, source_ts=pending['source_ts'], required={scope, target.read_scope}, public_key=pending['public_key'], device_binding=pending['device'])
+                result = reads.apply_read(
+                    authority, target, source_ts=pending['source_ts'], required={scope, target.read_scope},
+                    public_key=pending['public_key'], device_binding=pending['device'], **read_options,
+                )
             else:
+                if field == 'waiting_anchor':
+                    # An old callback can arrive after reconnect, before the
+                    # first source probe recovers pre-consent revisions.
+                    from .inbox_observations import capture
+                    context = capture(authority, target)
+                    _, connection = reads._lock_slack_grant_api_authority(
+                        authority, required_scopes={scope, target.read_scope})
+                    state = dict((connection.sync_cursor or {}).get(KEY) or {})
+                    row = state.get(key) or {}
+                    if (row.get('waiting_anchor') != intent or row.get('received') != intent['revision']
+                            or row.get('applied', 0) >= intent['revision']):
+                        return 0
+                    if context and (context['community_id'] != intent['community_id']
+                                    or context['applied_revision'] >= intent['revision']):
+                        save(connection, settle(state, key, intent['revision']))
+                        return 0
                 result = apply_unread(authority, target, pending, required={scope, target.read_scope})
         except SlackDmMirrorAuthorizationError:
             save(connection, settle(state, key, pending['revision']))
@@ -346,15 +468,21 @@ def flush_once(grant, authority, keys):
                 _, connection = reads._lock_slack_grant_api_authority(authority, required_scopes={target.read_scope})
                 save(connection, settle((connection.sync_cursor or {}).get(KEY), key, pending['revision']))
                 return 0
-            _, connection = reads._lock_slack_grant_api_authority(authority, required_scopes={target.read_scope})
-            current = dict((connection.sync_cursor or {}).get(KEY) or {})
-            if (current.get(key) or {}).get('pending') == pending:
-                current[key] = {**current[key], 'pending': {**pending, 'due': now + max(1, getattr(error, 'retry_after', 30))}}
-                save(connection, current)
-            return None
+            retry_delay = max(1, getattr(error, 'retry_after', ANCHOR_RETRY_SECONDS))
+        else:
+            retry_delay = ANCHOR_RETRY_SECONDS
         if result and (result.get('synced') or result.get('cancelled')):
             if pending['op'] == 'read' and result.get('synced'):
                 from .receipts import complete_read
+                if field == 'waiting_anchor':
+                    # confirmed_read only knows ordinary pending rows. Advance
+                    # this fence before complete_read captures the source echo.
+                    _, connection = reads._lock_slack_grant_api_authority(authority, required_scopes={target.read_scope})
+                    confirmation = native_confirmation(pending, result['last_read'], authority, target)
+                    save(connection, settle((connection.sync_cursor or {}).get(KEY), key, pending['revision'],
+                                            confirmation=confirmation))
+                    complete_read(authority, target, source_ts=result['last_read'])
+                    return 1
                 complete_read(authority, target, source_ts=result['last_read'])
             _, connection = reads._lock_slack_grant_api_authority(authority, required_scopes={target.read_scope})
             state = dict((connection.sync_cursor or {}).get(KEY) or {})
@@ -364,6 +492,13 @@ def flush_once(grant, authority, keys):
                 from .inbox_observations import confirmed_locked
                 confirmed_locked(connection, authority, target, result['last_read'], observed_at=time.time())
             return 1
+        # Slack can omit last_read without raising. Back off that room just
+        # like a retryable error, or it remains first on every worker turn.
+        _, connection = reads._lock_slack_grant_api_authority(authority, required_scopes={target.read_scope})
+        current = dict((connection.sync_cursor or {}).get(KEY) or {})
+        if (current.get(key) or {}).get(field) == intent:
+            current[key] = {**current[key], field: {**intent, 'due': now + retry_delay}}
+            save(connection, current)
         return None
 
 

@@ -768,6 +768,12 @@ MLAI_CHAT_ACCOUNT_KEY_SECRET = os.getenv('MLAI_CHAT_ACCOUNT_KEY_SECRET', '')
 COMMUNITY_CHAT_ADAPTER_TIMEOUT_SECONDS = float(
     os.getenv('COMMUNITY_CHAT_ADAPTER_TIMEOUT_SECONDS', '5')
 )
+# media-intel workspace that admins send MLAI Wrapped stat sheets to. The token is a
+# media-intel personal access token (mi_pat_...), accepted on its MCP endpoint only.
+MEDIA_INTEL_BASE_URL = os.getenv('MEDIA_INTEL_BASE_URL', '').strip().rstrip('/')
+MEDIA_INTEL_WORKSPACE_ID = os.getenv('MEDIA_INTEL_WORKSPACE_ID', '').strip()
+MEDIA_INTEL_ACCESS_TOKEN = os.getenv('MEDIA_INTEL_ACCESS_TOKEN', '').strip()
+MEDIA_INTEL_TIMEOUT_SECONDS = float(os.getenv('MEDIA_INTEL_TIMEOUT_SECONDS', '20'))
 COMMUNITY_CHAT_CHALLENGE_TTL_SECONDS = int(
     os.getenv('COMMUNITY_CHAT_CHALLENGE_TTL_SECONDS', '300')
 )
@@ -2699,6 +2705,8 @@ COMMUNITY_CHAT_COWORKING_ANNOUNCE_ENABLED = _env_is_true("COMMUNITY_CHAT_COWORKI
 # Slack-backed room archives its Slack channel. Needs the MLAI Bridge bot scopes
 # channels:manage, channels:write.invites and channels:join.
 COMMUNITY_CHAT_SLACK_CHANNEL_MIRROR_ENABLED = _env_is_true("COMMUNITY_CHAT_SLACK_CHANNEL_MIRROR_ENABLED", False)
+# Per-target Ed25519 public keys only. No external deletion authority by default.
+COMMUNITY_CHAT_DELETION_RECEIPT_KEYS = json.loads(os.getenv("COMMUNITY_CHAT_DELETION_RECEIPT_KEYS", "{}"))
 COMMUNITY_CHAT_DELETION_TIMEFRAME = os.getenv("COMMUNITY_CHAT_DELETION_TIMEFRAME", "")
 COMMUNITY_CHAT_DELETION_CONTACT = os.getenv("COMMUNITY_CHAT_DELETION_CONTACT", "")
 COMMUNITY_CHAT_ACCOUNT_DELETION_WORKER_ENABLED = _env_is_true("COMMUNITY_CHAT_ACCOUNT_DELETION_WORKER_ENABLED", False)
@@ -2739,6 +2747,7 @@ PULSE_QUALITY_MODEL = os.getenv("PULSE_QUALITY_MODEL", "gpt-6.2-sol")
 # when the Dot cannot use MLAI's tools (startup_updates/mcp/chat_reply.py). Off,
 # the agent-draft-reply/ endpoints answer 404 and clients send the request as before.
 PULSE_AGENT_CHAT_REPLY_SAVE_ENABLED = _env_is_true("PULSE_AGENT_CHAT_REPLY_SAVE_ENABLED", False)
+PULSE_AGENT_APPS_DISABLED = _env_list("PULSE_AGENT_APPS_DISABLED", [])
 
 # Enable after Chat startup routes and Roo link-origin configuration are deployed.
 ROO_FOUNDER_LINK_CHAT_ENABLED = _env_is_true("ROO_FOUNDER_LINK_CHAT_ENABLED", False)

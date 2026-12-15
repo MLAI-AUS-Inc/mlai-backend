@@ -1,5 +1,7 @@
 # Personal Muse and Claude Duet inboxes
 
+The installation name identifies the agent in Chat. Owners can choose or remove a community profile picture for Muse, Claude Duet and Grok through the same signed profile flow as OpenAI Dot. A community picture is visible to other members. Only an explicit owner upload can publish one. Private connector names and images stay private. Where a connector provides no photo, clients may display a local provider mark.
+
 Each invited member can open a separate private text DM with each service. The member's personal provider account checks the inbox when asked or on an approved cloud schedule. A check can use the provider's allowance and the provider may require approval for a reply. The connector does not receive instant notifications, import a provider's chat history or grant access to other MLAI rooms. The [Grok routine pilot](muse-grok-direct-pilots.md) uses its own webhook and reply credentials.
 
 ## Enable a private pilot

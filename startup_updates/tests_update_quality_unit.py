@@ -180,7 +180,7 @@ class JudgeTests(SimpleTestCase):
 @override_settings(COMMUNITY_CHAT_STARTUP_UPDATES_ENABLED=True, PULSE_QUALITY_MODEL_ENABLED=True, OPENAI_API_KEY="k",
     CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "pulse-grade-tests"}})
 class GradeViewTests(SimpleTestCase):
-    def grade(self, judged):
+    def grade(self, judged, *, data=None, method="post"):
         view = views.GradeView()
         view.company = Obj(organization=Obj(pk=7))
         draft = Obj(pk=12, run_id=None, published_revision=None,
@@ -191,12 +191,28 @@ class GradeViewTests(SimpleTestCase):
                 patch.object(stored, "stored_judgement", return_value=None), \
                 patch.object(stored, "save") as save, \
                 patch.object(stored, "community_standing", return_value={"strongerThanInTen": 7}) as standing:
-            response = view.post(Obj(data={}), update_id=12)
+            if data is None:
+                data = {"aiConsent": views.GRADE_CONSENT, "revisionId": 3, "revisionHash": "abc"}
+            response = getattr(view, method)(Obj(data=data), update_id=12)
         self.saved = save.call_args
         self.assertEqual(standing.call_args.args, (response.data["score"],))
         self.assertEqual(lookup.call_args.kwargs, {"pk": 12, "organization": view.company.organization})
         self.assertEqual(payload.call_args.kwargs, {"community": True})
         return response.data, judge
+
+    def test_grading_without_a_choice_never_sends_content(self):
+        for method in ("get", "post"):
+            result, judge = self.grade(AssertionError, data={}, method=method)
+            judge.assert_not_called()
+            self.assertIsNone(self.saved)
+            self.assertEqual(result["aiConsentVersion"], "pulse-openai-grade-v1")
+            self.assertEqual(result["judgedBy"], "rubric")
+
+    def test_rejects_stale_or_ambiguous_grants(self):
+        valid = {"aiConsent": views.GRADE_CONSENT, "revisionId": 3, "revisionHash": "abc"}
+        for changed in ({"revisionHash": "old"}, {"revisionId": 4}, {"aiConsent": True}, {"revisionId": 3.0}):
+            with self.assertRaises(views.ValidationError):
+                self.grade(AssertionError, data={**valid, **changed})
 
     def test_marks_the_working_draft_once_per_exact_content(self):
         from django.core.cache import cache
@@ -325,7 +341,7 @@ class StoredScoreTests(SimpleTestCase):
         with patch.object(stored.MonthlyUpdateQuality, "objects") as objects:
             objects.filter.return_value.first.return_value = existing
             stored.save(Obj(pk=3), report, judgement, failed=failed, now=self.NOW)
-        return objects.update_or_create.call_args.kwargs["defaults"]
+        return (objects.update_or_create if judgement else objects.get_or_create).call_args.kwargs["defaults"]
 
     def test_a_judgement_is_stored_with_its_model_and_prompt(self):
         values = self.saved(None, {"marks": TOP, "tip": "Name the segment."}, False)
@@ -334,11 +350,11 @@ class StoredScoreTests(SimpleTestCase):
         self.assertEqual((values["attempts"], values["next_attempt_at"]), (1, None))
         self.assertIsNotNone(values["model_score"])
 
-    def test_failed_calls_wait_longer_each_time_then_stop(self):
+    def test_failed_calls_never_schedule_external_retries(self):
         first = self.saved(None, None, True)
-        self.assertEqual((first["attempts"], first["next_attempt_at"]), (1, self.NOW + stored.timedelta(minutes=10)))
+        self.assertEqual((first["attempts"], first["next_attempt_at"]), (1, None))
         second = self.saved(Obj(attempts=1, model_score=None), None, True)
-        self.assertEqual(second["next_attempt_at"], self.NOW + stored.timedelta(minutes=60))
+        self.assertEqual(second["next_attempt_at"], None)
         last = self.saved(Obj(attempts=2, model_score=None), None, True)
         self.assertEqual((last["attempts"], last["next_attempt_at"]), (3, None))
         self.assertIsNone(last["model_score"])
@@ -364,7 +380,7 @@ class StoredScoreTests(SimpleTestCase):
         self.assertEqual(lookup.return_value.filter.call_args.kwargs,
             {"month__gte": date(2026, 9, 1), "published_revision__quality__isnull": False})
 
-    def test_the_sweep_judges_shared_updates_and_one_bad_row_does_not_stop_it(self):
+    def test_the_sweep_uses_only_local_rules_and_one_bad_row_does_not_stop_it(self):
         from django.core.cache import cache
         cache.clear()
         good = Obj(pk=1, run_id=None, published_revision=Obj(pk=31, content_hash="a", structured_memo={},
@@ -380,10 +396,10 @@ class StoredScoreTests(SimpleTestCase):
             lookup.return_value.filter.return_value.filter.return_value.order_by.return_value.__getitem__\
                 .return_value = [good, broken]
             result = stored.sweep(now=self.NOW)
-        self.assertEqual(result, {"status": "completed", "scored": 1, "judged": 1, "failed": 1})
+        self.assertEqual(result, {"status": "completed", "scored": 1, "judged": 0, "failed": 1})
         lookup.assert_called_once_with("community", "public")
         self.assertEqual(payload.call_args_list[0].kwargs, {"published": True, "community": True})
-        self.assertEqual(judge.call_args.kwargs, {"timeout": stored.SWEEP_MODEL_TIMEOUT})
+        judge.assert_not_called()
         self.assertEqual(save.call_args.args[0].pk, 31)
         self.assertEqual(lookup.return_value.filter.return_value.filter.return_value.order_by.return_value
-            .__getitem__.call_args.args[0], slice(None, stored.SWEEP_JUDGED))
+            .__getitem__.call_args.args[0], slice(None, stored.SWEEP_SCORED))
