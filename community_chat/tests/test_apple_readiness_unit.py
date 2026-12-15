@@ -11,13 +11,16 @@ from roo import apple_purchases
 @override_settings(APPLE_IAP_ENABLED=True)
 class CatalogueTests(SimpleTestCase):
     def catalogue(self, *, admitted=True, sandbox=False, remaining=None):
-        account = Obj(digital_balance_microroo=12000000, digital_refund_debt_microroo=0)
-        user = Obj(community_chat_profile_id="synthetic")
-        with patch.object(iap.PointsService, "get_or_create_account", return_value=account), \
+        account = {"digital_balance_microroo": 12000000, "digital_refund_debt_microroo": 0}
+        user = Obj(pk=7, community_chat_profile_id="synthetic")
+        with patch.object(iap.PointsAccount, "objects") as accounts, \
                 patch.object(iap, "has_community_access", return_value=admitted), \
                 patch.object(iap, "sandbox_account", return_value=sandbox), \
                 patch.object(iap, "remaining_sandbox_allowance", return_value=remaining) as check:
+            accounts.filter.return_value.values.return_value.first.return_value = account
             data = iap.AppleIapView().get(Obj(user=user)).data
+            accounts.filter.assert_called_once_with(user_id=user.pk)
+            accounts.get_or_create.assert_not_called()
         self.assertEqual(data["digital_balance_microroo"], 12000000)
         self.assertEqual(data["available"], bool(data["products"]))
         if not sandbox:

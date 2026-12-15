@@ -208,8 +208,9 @@ def read_invocation(invocation, *, limit=100, cursor=""):
     from . import personal_context
     if personal_context.is_resource(invocation.resource):
         context.pop("execution_mode")
-        return personal_context.relay_query(invocation.grant, invocation.resource, "thread",
+        result = personal_context.relay_query(invocation.grant, invocation.resource, "thread",
             owner_public_key=invocation.owner_public_key, limit=limit, **context)
+        return personal_context.owner_messages(result, invocation)
     return query(invocation.installation.owner, invocation.resource, "thread",
         owner_public_key=invocation.owner_public_key, limit=limit, **context)
 

@@ -78,6 +78,31 @@ def relay_query(grant, resource, operation, *, owner_public_key, **context):
     return native_sources._request(config, "/query", [{"native_agent": directive}])
 
 
+def owner_messages(result, invocation):
+    """Filter older relay responses before they reach either personal Dot transport."""
+    rows = result.get("messages")
+    if result.get("context_policy") != CONTEXT_POLICY or not isinstance(rows, list):
+        raise native_sources.SourceUnavailable()
+    messages = []
+    instructions = 0
+    for row in rows:
+        if not isinstance(row, dict) or row.get("author_id") != invocation.owner_public_key:
+            continue
+        is_trigger = row.get("id") == invocation.source_event_id
+        role = "owner_instruction" if is_trigger else "source_data"
+        if (row.get("context_role") != role or row.get("thread_id") != invocation.thread_id
+                or not isinstance(row.get("text"), str) or not HEX_ID.fullmatch(str(row.get("id", "")))):
+            raise native_sources.SourceUnavailable()
+        instructions += int(is_trigger)
+        messages.append({key: row[key] for key in ("id", "author_id", "text", "thread_id", "trust",
+            "origin", "created_at", "edited_at", "context_role") if key in row})
+    if instructions != 1:
+        raise native_sources.SourceUnavailable()
+    return {"messages": messages, "next_cursor": None, "truncated": result.get("truncated") is True,
+        "context_policy": CONTEXT_POLICY, "channel_type": result.get("channel_type"),
+        "visibility": result.get("visibility")}
+
+
 def validate_metadata(metadata, *, grant, resource, event_id, owner_public_key, root=None):
     community, channel = native_sources.parse_resource(actual_resource(resource))
     if (not isinstance(metadata, dict) or metadata.get("context_policy") != CONTEXT_POLICY
