@@ -1,3 +1,7 @@
+FROM python:3.11-slim AS chat-face
+COPY scripts/fetch_chat_face_assets.py /fetch.py
+RUN python /fetch.py /face-assets
+
 FROM python:3.11-slim AS dependencies
 
 WORKDIR /build
@@ -27,6 +31,7 @@ RUN python -m playwright install --with-deps chromium
 FROM base AS application
 
 COPY . /app/
+COPY --from=chat-face /face-assets /app/community_chat/static/chat-face/v1/vendor
 
 # Collect static files with the same storage backend used at runtime. The
 # build-only flag avoids loading production secrets while still creating the

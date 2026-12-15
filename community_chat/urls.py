@@ -8,6 +8,7 @@ from .slack_emoji_views import SlackEmojiDirectoryView
 from django.urls import include, path
 from .apple_iap_views import AppleIapView, AppleIapTransactionView, AppleIapNotificationView
 from .privacy_views import AccountDeletionView, AiConsentView
+from .face_check import face_page, face_step
 from .turnstile_widget import email_code_widget
 from .email_change_views import EmailChangeView
 from .device_management_views import AccountDevicesView, AccountDeviceView
@@ -324,6 +325,8 @@ urlpatterns = [
     ),
     path("auth/session/refresh/", AccountSessionRefreshView.as_view(), name="community_chat_session_refresh"),
     path("auth/session/logout/", AccountSessionLogoutView.as_view(), name="community_chat_session_logout"),
+    path("auth/email-code/face/", face_page, name="chat_face_page"),
+    path("auth/email-code/face/step/", face_step, name="chat_face_step"),
     path("auth/email-code/turnstile/", email_code_widget, name="community_chat_email_code_turnstile"),
     path("auth/email-code/request/", EmailCodeRequestView.as_view(), name="community_chat_email_code_request"),
     path("auth/email-code/verify/", EmailCodeVerifyView.as_view(), name="community_chat_email_code_verify"),

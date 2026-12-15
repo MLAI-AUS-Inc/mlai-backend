@@ -210,6 +210,86 @@ class MemberOnboardingTests(TestCase):
         self.assertEqual(self.basics(first_name="Alex").status_code, 200)
         self.assertTrue(self.client.get(self.url).data["onboarding"]["basics_complete"])
 
+    @override_settings(
+        COMMUNITY_CHAT_SIGNUP_FACE_CHECK_ENABLED=True,
+        SYSTEM_EMAIL_RESEND_MESSAGES=("chat_sign_in_code",),
+    )
+    def test_face_link_releases_only_the_original_installations_code(self):
+        from community_chat.email_codes import InvalidEmailCode, consume_email_code, issue_email_code_challenge
+
+        for platform, client_id in (("web", "mlai-chat-web"), ("macos", "mlai-chat-desktop"),
+                                    ("ios", "mlai-chat-ios"), ("android", "mlai-chat-android")):
+            with self.subTest(client=client_id):
+                address = f"fresh-{platform}@example.com"
+                installation = uuid.uuid4()
+                args = dict(email=address, client_id=client_id, installation_id=installation,
+                            platform=platform, device_name="Test", origin=ORIGIN,
+                            public_key="a" * 64, onboarding_version=1)
+                challenge = issue_email_code_challenge(**args)
+                with patch("system_email.api.send") as send:
+                    send.return_value.provider_message_id = "test"
+                    call_command("run_email_code_worker", "--once", stdout=StringIO())
+                self.assertEqual(send.call_args.args[0], "chat_signup_face")
+                context = send.call_args.kwargs["context"]
+                self.assertNotIn("verification_code", context)
+                ticket = context["check_url"].split("#")[1]
+                self.assertFalse(CommunityChatEmailCodeDelivery.objects.get(challenge=challenge).encrypted_code)
+                verify = dict(challenge_id=challenge.pk, client_id=client_id, installation_id=installation)
+                with self.assertRaises(InvalidEmailCode):
+                    consume_email_code(code="123456", **verify)
+                client = APIClient()
+                path = reverse("chat_face_step")
+
+                def post(**data):
+                    return client.post(path, {"ticket": ticket, **data}, format="json")
+
+                with patch("community_chat.face_check.time.time_ns", return_value=0) as clock:
+                    turn = post().json()
+                    clock.return_value = 2_000_000_000
+                    blink = post(proof=turn["proof"], events=[
+                        ["centre", 525], [turn["target"], 900], ["centre", 1300],
+                    ]).json()
+                    clock.return_value = 4_000_000_000
+                    events = [["closed", 250], ["open", 380], ["closed", 680], ["open", 840]]
+                    last = dict(proof=blink["proof"], events=events[:2 * blink["target"]])
+                    otp = post(**last).json()["code"]
+                    self.assertEqual(post(**last).status_code, 400)
+                self.assertFalse(get_user_model().objects.filter(email=address).exists())
+                with self.assertRaises(InvalidEmailCode):
+                    consume_email_code(code=otp, **{**verify, "installation_id": uuid.uuid4()})
+                user, _ = consume_email_code(code=otp, **verify)
+                self.assertEqual(user.email, address)
+                with self.assertRaises(InvalidEmailCode):
+                    consume_email_code(code=otp, **verify)
+                # Returning users still receive the ordinary email, even on a new device.
+                issue_email_code_challenge(**{**args, "installation_id": uuid.uuid4()})
+                with patch("system_email.api.send") as sign_in:
+                    sign_in.return_value.provider_message_id = "returning"
+                    call_command("run_email_code_worker", "--once", stdout=StringIO())
+                self.assertEqual(sign_in.call_args.args[0], "chat_sign_in_code")
+                self.assertRegex(sign_in.call_args.kwargs["context"]["verification_code"], r"^\d{6}$")
+
+    @override_settings(COMMUNITY_CHAT_SIGNUP_FACE_CHECK_ENABLED=True, SYSTEM_EMAIL_RESEND_MESSAGES=("chat_sign_in_code",))
+    def test_resend_and_expiry_fence_signup_links(self):
+        from community_chat.email_codes import issue_email_code_challenge
+
+        args = dict(email="newlink@example.com", client_id="mlai-chat-web", installation_id=uuid.uuid4(),
+                    platform="web", device_name="Test", origin=ORIGIN, public_key="b" * 64, onboarding_version=1)
+        client = APIClient()
+        for reason in ("resend", "expiry"):
+            challenge = issue_email_code_challenge(**args)
+            with patch("system_email.api.send") as send:
+                send.return_value.provider_message_id = "test"
+                call_command("run_email_code_worker", "--once", stdout=StringIO())
+            ticket = send.call_args.kwargs["context"]["check_url"].split("#")[1]
+            if reason == "resend":
+                issue_email_code_challenge(**args)
+            else:
+                CommunityChatEmailCodeChallenge.objects.filter(pk=challenge.pk).update(expires_at=timezone.now())
+            result = client.post(reverse("chat_face_step"), {"ticket": ticket}, format="json")
+            self.assertEqual(result.status_code, 400)
+        self.assertFalse(get_user_model().objects.filter(email=args["email"]).exists())
+
     def test_new_account_is_created_only_after_valid_code_and_without_bootstrap_access(self):
         self._verify_new_account_signup()
 
