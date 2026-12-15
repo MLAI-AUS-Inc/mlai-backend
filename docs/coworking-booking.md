@@ -59,7 +59,13 @@ endpoints use the same inclusive window, from today through seven days ahead
 or the configured backend limit if it is shorter. Outside that window, the
 listing still returns capacity and sets `is_bookable` to false. A bookable
 date still requires available capacity, any applicable committee coverage,
-and enough points when the booking is made.
+and enough points when the booking is made. For a known `slack_user_id`,
+`is_bookable` also reflects committee coverage: an ordinary member cannot book
+an uncovered restricted date, while a committee member can open it. Without a
+known requester, the flag continues to describe capacity and the date window
+only. Existing Roo clients use this flag for their availability indicators;
+no client update or new response field is required. Availability is a snapshot;
+booking rechecks coverage under the date lock before charging.
 
 The Slack booking endpoints return HTTP 400 with `code: committee_booking_required`
 and `error` when coverage is missing. On successful bookings that rely on
@@ -153,6 +159,17 @@ immutable `booking_id`. The owner or an active Points Admin can cancel. A
 points booking cancelled before the refund cutoff is refunded once, and a
 repeat call on a cancelled booking returns it unchanged with
 `already_cancelled: true`.
+
+Cancelling the last booked committee member on a weekend or Melbourne public
+holiday is allowed, even when other active members still have bookings. For
+today or a future date, the backend checks the remaining bookings under the
+date lock and, after the cancellation commits, sends the departing committee
+member a Slack DM asking them to arrange access or coordinate with another
+committee member. Other bookings stay valid and normal refund rules apply.
+No reminder is sent if another active committee member remains booked or no
+other active members are booked. Repeated cancellations do not send another
+reminder. Delivery is best effort, requires the departing member's linked
+Slack account, and never reverses the cancellation if Slack is unavailable.
 
 Bookings from the retired free-day pilot (`booking_source` other than
 `points`) cost nothing and stay as attendance history. Cancelling an active one

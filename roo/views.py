@@ -96,7 +96,7 @@ from .serializers import (
     # Quests
     QuestProgressSerializer, QuestProgressInputSerializer, QuestCompleteInputSerializer
 )
-from .coworking_calendar import CommitteeBookingRequired, booking_window
+from .coworking_calendar import CommitteeBookingRequired, booking_window, requires_committee_booking
 
 logger = logging.getLogger(__name__)
 FIRST_CHANNEL_POST_POINTS = 4
@@ -1888,13 +1888,19 @@ class CoworkingViewSet(viewsets.ViewSet):
                 )
             else:
                 cost_points, arcade_pass = standard_cost, False
+            is_bookable = available > 0 and window.includes(check_date)
+            if is_bookable and user is not None and requires_committee_booking(check_date):
+                try:
+                    CoworkingService._committee_check_in_required(user, check_date)
+                except CommitteeBookingRequired:
+                    is_bookable = False
             results.append({
                 'date': check_date.isoformat(),
                 'available_slots': available,
                 'total_capacity': capacity,
                 'cost_points': cost_points,
                 **({'arcade_pass': True} if arcade_pass else {}),
-                'is_bookable': available > 0 and window.includes(check_date),
+                'is_bookable': is_bookable,
             })
 
         return Response(results)

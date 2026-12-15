@@ -2149,6 +2149,84 @@ class CoworkingCommitteeCoverageTests(APITestCase):
         self.assertTrue(PointsAdmin.objects.get(pk=role.pk).is_active)
         self.assertEqual(CoworkingBooking.objects.get(pk=opener.data['id']).status, 'booked')
 
+    def test_personalised_availability_tracks_opener_booking_and_cancellation(self):
+        PointsAdmin.objects.create(slack_user_id=self.committee.slack_id, role='committee')
+        for day in ('2026-12-25', '2026-12-26', '2026-12-28'):
+            with self.subTest(day=day):
+                def listing(user):
+                    response = self.client.get(reverse('coworking-availability'), {
+                        'date': day, 'days': 1, 'slack_user_id': user.slack_id,
+                    })
+                    self.assertEqual(response.status_code, 200)
+                    self.assertGreater(response.data[0]['available_slots'], 0)
+                    return response.data[0]
+
+                self.assertFalse(listing(self.member)['is_bookable'])
+                self.assertTrue(listing(self.committee)['is_bookable'])
+                opener = self._book(self.committee, day)
+                self.assertEqual(opener.status_code, 201)
+                self.assertTrue(listing(self.member)['is_bookable'])
+                cancelled = self.client.post(reverse('coworking-cancel'), {
+                    'slack_user_id': self.committee.slack_id, 'booking_id': opener.data['id'],
+                }, format='json')
+                self.assertEqual(cancelled.status_code, 200)
+                self.assertFalse(listing(self.member)['is_bookable'])
+
+    def test_availability_without_known_requester_keeps_capacity_and_window_contract(self):
+        for actor in ('', 'UUNKNOWN'):
+            with self.subTest(actor=actor):
+                response = self.client.get(reverse('coworking-availability'), {
+                    'date': '2026-12-26', 'days': 1, 'slack_user_id': actor,
+                })
+                self.assertEqual(response.status_code, 200)
+                self.assertTrue(response.data[0]['is_bookable'])
+
+    def test_last_opener_cancels_normally_and_gets_one_reminder_after_commit(self):
+        day = '2026-12-26'
+        PointsAdmin.objects.create(slack_user_id=self.committee.slack_id, role='committee')
+        opener = self._book(self.committee, day)
+        member = self._book(self.member, day)
+        self.assertEqual(member.status_code, 201)
+        payload = {'slack_user_id': self.committee.slack_id, 'booking_id': opener.data['id']}
+
+        with patch('roo.services.CoworkingService._send_opener_cancellation_reminder') as remind:
+            with self.captureOnCommitCallbacks(execute=True):
+                response = self.client.post(reverse('coworking-cancel'), payload, format='json')
+                remind.assert_not_called()
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.data['booking']['status'], 'cancelled')
+            self.assertTrue(response.data['refunded'])
+            remind.assert_called_once_with(self.committee.slack_id, date(2026, 12, 26))
+            with self.captureOnCommitCallbacks(execute=True):
+                repeat = self.client.post(reverse('coworking-cancel'), payload, format='json')
+            self.assertTrue(repeat.data['already_cancelled'])
+            self.assertEqual(remind.call_count, 1)
+        self.assertEqual(CoworkingBooking.objects.get(pk=member.data['id']).status, 'booked')
+        self.assertEqual(PointsAccount.objects.get(user=self.member).balance, 42)
+        self.assertEqual(PointsAccount.objects.get(user=self.committee).balance, 50)
+
+    def test_opener_cancellation_needs_no_reminder_with_second_opener_or_no_members(self):
+        PointsAdmin.objects.create(slack_user_id=self.committee.slack_id, role='committee')
+        second = self._member('USECOND')
+        PointsAdmin.objects.create(user=second, slack_user_id='UROSTER', role='committee')
+        for day, covered in (('2026-12-26', True), ('2026-12-27', False)):
+            with self.subTest(day=day):
+                opener = self._book(self.committee, day)
+                self.assertEqual(opener.status_code, 201)
+                if covered:
+                    self.assertEqual(self._book(second, day).status_code, 201)
+                    self.assertEqual(self._book(self.member, day).status_code, 201)
+                with (
+                    patch('roo.services.CoworkingService._send_opener_cancellation_reminder') as remind,
+                    self.captureOnCommitCallbacks(execute=True),
+                ):
+                    response = self.client.post(reverse('coworking-cancel'), {
+                        'slack_user_id': self.committee.slack_id, 'booking_id': opener.data['id'],
+                    }, format='json')
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.data['booking']['status'], 'cancelled')
+                remind.assert_not_called()
+
     def test_default_availability_and_booking_agree_when_utc_is_still_yesterday(self):
         now = datetime(2026, 12, 1, 23, 59, tzinfo=datetime_timezone.utc)
         with patch('roo.coworking_calendar.timezone.now', return_value=now):

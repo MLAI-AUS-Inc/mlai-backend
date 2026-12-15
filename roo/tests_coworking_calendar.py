@@ -10,6 +10,69 @@ from .coworking_calendar import (
 
 
 class CoworkingCalendarTests(SimpleTestCase):
+    def test_availability_applies_coverage_only_to_known_requesters_on_bookable_restricted_days(self):
+        from rest_framework.request import Request
+        from rest_framework.test import APIRequestFactory
+        from .coworking_calendar import BookingWindow, CommitteeBookingRequired
+        from .views import CoworkingViewSet
+
+        day = date(2026, 12, 26)
+        for known, covered, available, in_window, restricted, expected in (
+            (True, False, 10, True, True, False),
+            (True, True, 10, True, True, True),
+            (False, False, 10, True, True, True),
+            (True, False, 0, True, True, False),
+            (True, False, 10, False, True, False),
+            (True, False, 10, True, False, True),
+        ):
+            with (
+                self.subTest(known=known, covered=covered, available=available,
+                             in_window=in_window, restricted=restricted),
+                patch('roo.views.booking_window', return_value=BookingWindow(day, 7 if in_window else 0)),
+                patch('roo.views.PointsService.get_user_by_slack_id', return_value=object() if known else None),
+                patch('roo.views.CoworkingService.get_standard_coworking_cost', return_value=8),
+                patch('roo.views.CoworkingService.quote', return_value=(8, False)),
+                patch('roo.views.CoworkingService.check_availability', return_value=(available, 10)),
+                patch('roo.views.requires_committee_booking', return_value=restricted),
+                patch('roo.views.CoworkingService._committee_check_in_required',
+                      side_effect=None if covered else CommitteeBookingRequired()) as coverage,
+            ):
+                request = Request(APIRequestFactory().get('/availability/', {
+                    'date': day.isoformat() if in_window else '2026-12-27',
+                    'days': 1, 'slack_user_id': 'UMEMBER',
+                }))
+                response = CoworkingViewSet().availability(request)
+                self.assertIs(response.data[0]['is_bookable'], expected)
+                self.assertEqual(response.data[0]['available_slots'], available)
+                self.assertEqual(response.data[0]['cost_points'], 8)
+                if known and available > 0 and in_window and restricted:
+                    coverage.assert_called_once()
+                else:
+                    coverage.assert_not_called()
+
+    def test_cancellation_reminder_identifies_date_and_requests_access_coordination(self):
+        from .services import CoworkingService
+
+        with patch('integrations.services.slack.SlackService.send_dm', return_value=(True, '123')) as send:
+            CoworkingService._send_opener_cancellation_reminder('UCOMMITTEE', date(2026, 12, 26))
+        recipient, text = send.call_args.args
+        self.assertEqual(recipient, 'UCOMMITTEE')
+        self.assertIn('2026-12-26', text)
+        self.assertIn('Other members may be relying on committee access', text)
+        self.assertIn('coworking channel', text)
+        self.assertIn('another committee member', text)
+
+    def test_cancellation_reminder_delivery_failures_do_not_raise(self):
+        from .services import CoworkingService
+
+        for result in ({'return_value': (False, None)}, {'side_effect': RuntimeError('Slack unavailable')}):
+            with (
+                self.subTest(result=result),
+                patch('integrations.services.slack.SlackService.send_dm', **result),
+                self.assertLogs('roo.services', level='WARNING'),
+            ):
+                CoworkingService._send_opener_cancellation_reminder('UCOMMITTEE', date(2026, 12, 26))
+
     def test_weekend_public_holiday_and_substitute_day_require_coverage(self):
         for day in (date(2026, 12, 5), date(2026, 12, 6), date(2026, 12, 25),
                     date(2026, 12, 28), date(2027, 10, 1), date(2027, 12, 27)):

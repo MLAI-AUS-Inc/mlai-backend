@@ -2145,6 +2145,24 @@ class CoworkingService:
         raise AssertionError("unreachable")
 
     @staticmethod
+    def _send_opener_cancellation_reminder(slack_user_id: str, booking_date: date):
+        """Best-effort reminder; delivery must never undo a cancellation."""
+        from integrations.services.slack import SlackService
+
+        text = (
+            f"Your coworking booking for {booking_date.isoformat()} has been cancelled. "
+            "Other members may be relying on committee access that day. "
+            "Please help arrange access or coordinate with another committee "
+            "member, and share any updates in the coworking channel."
+        )
+        try:
+            sent, _ = SlackService.send_dm(slack_user_id, text)
+            if not sent:
+                logger.warning("Coworking cancellation reminder was not delivered for %s", booking_date)
+        except Exception:
+            logger.exception("Coworking cancellation reminder failed for %s", booking_date)
+
+    @staticmethod
     @transaction.atomic
     def _cancel_once(
         booking_id: str,
@@ -2262,6 +2280,30 @@ class CoworkingService:
             refunded = True
         
         booking.save()
+
+        # Decide while holding the same date lock used by booking. Send only
+        # after commit, so rollbacks/retries cannot send a false cancellation.
+        owner = locked_users[booking.user_id]
+        if (
+            booking.date >= melbourne_today()
+            and requires_committee_booking(booking.date)
+            and owner.slack_id
+            and User.objects.filter(pk=owner.pk, is_active=True).filter(
+                CoworkingService._active_committee_attendee(
+                    user_id_field='pk', slack_id_field='slack_id',
+                )
+            ).exists()
+            and not CoworkingService._committee_is_booked(booking.date)
+        ):
+            members_remain = CoworkingBooking.objects.filter(
+                date=booking.date, status='booked', user__is_active=True,
+            ).exists()
+            if members_remain:
+                transaction.on_commit(
+                    lambda: CoworkingService._send_opener_cancellation_reminder(
+                        owner.slack_id, booking.date,
+                    )
+                )
         
         return booking, refunded
     
