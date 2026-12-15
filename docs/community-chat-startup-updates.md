@@ -551,6 +551,29 @@ on 16 November 2026 are described in
 
 The editor sends `displayConfig.coverImage`: watercolor artwork IDs, minimal month numbers (1–12), or a cropped HTTP(S) upload URL. Twelve watercolor designs are the default collection. Selections are validated, frozen with the reviewed revision, retained by older clients and regeneration, and included in owner and shared projections. No schema migration is required. Existing server-receipted `coverImage` assets continue to be supported.
 
+## Monthly update checks (Chat Admin)
+
+Verified, active MLAI admins and superusers receive the `monthly_update_checks`
+section in `admin/access/`. Committee-only accounts cannot access the report.
+`GET /api/v1/community-chat/admin/monthly-update-checks/` is read-only and
+not cacheable. It returns `month` (YYYY-MM), `timezone` (Australia/Melbourne),
+`full_points`, `standard_points` and `results` in most-recent-approval order.
+
+One row per approved revision this calendar month, including private approvals
+and other reporting months. No drafts or generated-but-unapproved updates.
+Rows contain `approval_id`, `submitter_id` (Chat profile UUID or null),
+`submitter_name`, `startup_name`, `approved_at`, `reporting_month`,
+`recipient_name` (nullable), `points`, `status` (full, shortfall or unknown)
+and `reasons` (code/message pairs). Points are credits linked to the original
+publication, not the member's wallet balance. Edits (`previously_approved`)
+do not earn an additional credit. Full reversals count as zero.
+
+No historical per-check decision log exists. Where immutable evidence cannot
+explain the award, the report states this rather than inferring a past result
+from today's profile. Current registration and website hints are labelled as
+such. Reads neither contact external registries nor disclose raw ABNs, account
+emails, ledger keys, update text or evidence.
+
 ## Startup Pulse rewards
 
 Any startup may publish. One substantive current-month approval can earn points

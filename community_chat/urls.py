@@ -19,6 +19,7 @@ from .client_events import ClientEventsView
 from .desktop_installs import DesktopHeartbeatView
 from .admin_member_progress_views import AdminMemberProgressView
 from .admin_wrapped_stats_views import AdminWrappedStatsSendView, AdminWrappedStatsView
+from .admin_monthly_update_checks import AdminMonthlyUpdateChecksView
 from .admin_views import (
     AdminAccessView,
     AdminBadgeProposalsView,
@@ -217,6 +218,7 @@ urlpatterns = [
     # MLAI Chat's Admin area; not Django's /admin/ site or the relay's /api/admin/v1.
     path("admin/access/", AdminAccessView.as_view(), name="community_chat_admin_access"),
     path("admin/themes/<slug:theme_id>/accept/", ThemeAcceptanceView.as_view(), name="community_chat_theme_acceptance"),
+    path("admin/monthly-update-checks/", AdminMonthlyUpdateChecksView.as_view(), name="community_chat_monthly_update_checks"),
     path("admin/member-progress/", AdminMemberProgressView.as_view(), name="community_chat_admin_member_progress"),
     path("admin/wrapped-stats/", AdminWrappedStatsView.as_view(), name="community_chat_admin_wrapped_stats"),
     path(

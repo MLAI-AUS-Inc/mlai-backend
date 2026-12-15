@@ -3,6 +3,7 @@
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import UUID
 
@@ -11,6 +12,7 @@ from django.urls import resolve
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from community_chat import admin_member_progress as reporting
+from community_chat import admin_monthly_update_checks as checks
 from community_chat.admin_member_progress_data import (
     BADGE_TRACKS, CATEGORY_DEFINITIONS, Activity, Person, _manual_track, _wallet_track, badge_category, categories,
     coworking_activities,
@@ -237,3 +239,141 @@ class MemberProgressTest(SimpleTestCase):
             response = get(dict(view="locations"), 8, "admin")
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response["Cache-Control"], "no-store")
+
+
+class MonthlyUpdateChecksTests(SimpleTestCase):
+    url = "/api/v1/community-chat/admin/monthly-update-checks/"
+
+    def setUp(self):
+        self.actor = User(pk=3, first_name="Test", last_name="Founder", email="private@example.test")
+        self.draft = SimpleNamespace(
+            pk=12, month=date(2026, 11, 1), organization_id=42,
+            organization=SimpleNamespace(name="Demo"), first_published_at=NOW,
+        )
+        self.revision = SimpleNamespace(
+            draft=self.draft, content_hash="a", audience="private",
+            structured_memo={"summary": "private details about exciting customer launches"},
+        )
+        self.approval = SimpleNamespace(
+            pk=4, first_id=4, actor=self.actor, actor_id=3, revision=self.revision, approved_at=NOW,
+            requires_shared_update=True, content_hash="a", audience_visibility=["just_me"],
+        )
+        self.credit = SimpleNamespace(
+            user=self.actor, user_id=3, delta_microroo=checks.STANDARD_POINTS * 1_000_000,
+            idempotency_key="monthly_update_reward:organization:42:update:12:month:2026-11",
+        )
+
+    def test_admin_role_and_verified_device_required_even_on_direct_read(self):
+        view = resolve(self.url).func
+
+        def fetch(role, verified=True, method="get"):
+            request = getattr(APIRequestFactory(), method)(self.url)
+            force_authenticate(request, user=self.actor)
+            with patch("community_chat.admin_access.has_verified_installation", return_value=verified), \
+                 patch("community_chat.admin_access.is_mlai_admin_user", return_value=bool(role)), \
+                 patch("community_chat.admin_access.mlai_admin_role", return_value=role):
+                return view(request)
+
+        with patch.object(checks, "monthly_checks", return_value={}) as report:
+            for role in (None, "committee"):
+                self.assertEqual(fetch(role).status_code, 403)
+            self.assertEqual(fetch("admin", verified=False).status_code, 403)
+            self.assertEqual(fetch("admin", method="post").status_code, 405)
+            report.assert_not_called()
+            for role in ("admin", "superuser"):
+                response = fetch(role)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response["Cache-Control"], "no-store")
+
+    def test_melbourne_window_and_approval_query_compiles(self):
+        now = datetime(2026, 12, 31, 13, tzinfo=timezone.utc)
+        start, end = checks.reward_month_bounds(now)
+        self.assertEqual((start.date(), end.date()), (date(2027, 1, 1), date(2027, 2, 1)))
+        from django.db.backends.sqlite3.base import DatabaseWrapper
+
+        # Compile only. The database-free CI harness deliberately installs a dummy default.
+        wrapper = DatabaseWrapper({"NAME": ":memory:", "TIME_ZONE": None})
+        sql, _ = checks._approvals(start, end).query.get_compiler(connection=wrapper).as_sql()
+        self.assertIsNone(wrapper.connection)
+        self.assertNotIn("rendered_markdown", sql)
+        self.assertNotIn("email", sql)
+        with patch.object(checks, "_approvals", return_value=[]) as approvals:
+            response = checks.monthly_checks(now)
+            approvals.assert_called_once_with(start, end)
+        self.assertEqual(response["results"], [])
+        self.assertEqual(response["month"], "2027-01")
+        self.assertEqual(response["full_points"], checks.MONTHLY_POINTS)
+
+    def test_published_audience_only_and_no_private_content_on_wire(self):
+        self.draft.audience_visibility = ["community"]
+        row = checks._row(self.approval, self.credit, [], {})
+        self.assertEqual((row["status"], row["points"]), ("shortfall", checks.STANDARD_POINTS))
+        self.assertEqual(row["reasons"][0]["code"], "private")
+        for hidden in ("private details", "private@example.test", "monthly_update_reward"):
+            self.assertNotIn(hidden, str(row))
+        self.revision.audience = "community"
+        self.approval.audience_visibility = ["community"]
+        shared = checks._row(self.approval, self.credit, [SimpleNamespace(domain="")], {})
+        self.assertEqual([r["code"] for r in shared["reasons"]], ["verification_unconfirmed", "website_missing"])
+
+    def test_actual_ledger_recipient_reversal_and_edit(self):
+        self.credit.delta_microroo = None
+        self.credit.delta = checks.MONTHLY_POINTS
+        self.credit.user, self.credit.user_id = User(pk=8, first_name="Other"), 8
+        row = checks._row(self.approval, self.credit, [], {})
+        self.assertEqual((row["status"], row["recipient_name"]), ("full", "Other"))
+        self.assertEqual(row["reasons"][0]["code"], "different_recipient")
+        self.credit.reversed_credit = True
+        row = checks._row(self.approval, self.credit, [], {})
+        self.assertEqual((row["points"], row["reasons"][0]["code"]), (0, "reversed"))
+        self.credit.reversed_credit = False
+        self.approval.pk += 1
+        row = checks._row(self.approval, self.credit, [], {})
+        self.assertEqual((row["points"], row["reasons"][0]["code"]), (0, "previously_approved"))
+
+    def test_missing_credit_is_not_assumed_to_be_failed_abn(self):
+        def reason(used=None):
+            return checks._row(self.approval, None, [], used or {})["reasons"][0]["code"]
+
+        row = checks._row(self.approval, None, [], {})
+        self.assertEqual(row["status"], "unknown")
+        self.assertEqual([r["code"] for r in row["reasons"]], ["registration_required", "not_recorded"])
+        self.assertEqual(reason({("org", "42"): NOW - timedelta(hours=1)}), "monthly_limit")
+        self.assertEqual(reason({("org", "42"): NOW + timedelta(hours=1)}), "registration_required")
+        self.revision.structured_memo = {"summary": "testing testing"}
+        self.assertEqual(reason(), "update_content")
+        self.approval.content_hash = "different"
+        self.assertEqual(reason(), "receipt_mismatch")
+        self.draft.month = date(2026, 10, 1)
+        self.assertEqual(reason(), "reporting_month")
+
+    def test_batch_matches_update_not_other_credit_and_keeps_prior_business_context(self):
+        from django.db.backends.sqlite3.base import DatabaseWrapper
+        from django.db.models import QuerySet
+
+        wrapper = DatabaseWrapper({"NAME": ":memory:", "TIME_ZONE": None})
+        prior = SimpleNamespace(
+            reference_type="MONTHLY_UPDATE_DRAFT", reference_id="9", created_at=NOW - timedelta(hours=1),
+            idempotency_key="monthly_update_reward:organization:7:update:9:business:opaque:month:2026-11",
+        )
+        self.credit.reference_type = "MONTHLY_UPDATE_DRAFT"
+        self.credit.reference_id = "12"
+        self.credit.created_at = NOW
+
+        def rows(queryset):
+            sql, _ = queryset.query.get_compiler(connection=wrapper).as_sql()
+            self.assertNotIn("email", sql)
+            if queryset.model is checks.Ledger:
+                self.assertIn("reversed_credit", sql)
+                return iter([prior, self.credit])
+            self.assertIs(queryset.model, checks.VibeRaisingCompany)
+            return iter([])
+
+        with patch.object(QuerySet, "__iter__", rows):
+            credits, used = checks._credits([self.draft], "2026-11")
+            self.assertEqual(credits, {"12": self.credit})
+            self.assertEqual(used[("business", "opaque")], prior.created_at)
+            with patch.object(checks, "_approvals", return_value=[self.approval]):
+                result = checks.monthly_checks(NOW)
+                self.assertEqual(result["results"][0]["points"], checks.STANDARD_POINTS)
+        self.assertIsNone(wrapper.connection)

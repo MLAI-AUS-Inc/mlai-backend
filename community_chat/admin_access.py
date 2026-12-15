@@ -62,6 +62,8 @@ def admin_sections(request) -> list[str]:
     if getattr(settings, "MY_STARTUP_STAFF_CONSOLE_ENABLED", False) and getattr(request.user, "is_staff", False):
         sections.append("startups")
     sections += member_progress_capabilities(request.user)
+    if monthly_checks_enabled(request.user):
+        sections.append("monthly_update_checks")
     if badge_proposals_enabled(request.user):
         sections.append("badge_proposals")
     return sections
@@ -104,3 +106,7 @@ def require_mlai_admin(user) -> None:
 
     if not is_mlai_admin_user(user):
         raise AdminError()
+
+
+def monthly_checks_enabled(user) -> bool:
+    return mlai_admin_role(user) in {"admin", "superuser"}
