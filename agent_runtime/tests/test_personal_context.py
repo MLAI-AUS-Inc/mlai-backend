@@ -126,10 +126,34 @@ class PersonalContextTests(SimpleTestCase):
             self.assertFalse(inv.invocation_deliverable(self.grant, self.invocation.pk,
                 expected_resource=pc.actual_resource(self.invocation.resource), now=NOW))
 
+    def _conversation(self):
+        request = {"id": self.invocation.source_event_id, "author_id": self.invocation.owner_public_key,
+            "text": "Add my meeting", "context_role": "owner_instruction", "thread_id": self.invocation.thread_id}
+        return {"messages": [
+            {**request, "id": "c" * 64, "text": "Invitation immediately before the mention",
+                "context_role": "source_data", "edited_at": 100, "quoted": "other member"},
+            {**request, "id": "d" * 64, "author_id": "e" * 64, "text": "other member", "context_role": "source_data"},
+            {"text": "other member"}, request],
+            "context_policy": pc.CONTEXT_POLICY, "truncated": False, "extra": "other member"}
+
+    def test_personal_context_requires_exactly_one_owner_instruction(self):
+        base = self._conversation()
+        rows = base["messages"]
+        for change in ({"messages": rows[:-1]}, {"messages": rows + [rows[-1]]}, {"messages": None},
+                       {"messages": [{**rows[-1], "author_id": "e" * 64}]},
+                       {"messages": [{**rows[-1], "thread_id": "f" * 64}]}, {"context_policy": "wrong"}):
+            self.transport.return_value = {**base, **change}
+            with self.subTest(change=change), self.assertRaises(native_sources.SourceUnavailable):
+                native_sources.read_invocation(self.invocation)
+
     def test_context_read_uses_original_private_channel_and_bounds(self):
-        self.transport.return_value = {"messages": [{"text": "Invitation immediately before the mention"}], "truncated": False}
+        self.transport.return_value = self._conversation()
         result = native_sources.read_invocation(self.invocation, limit=40)
         self.assertEqual(result["messages"][0]["text"], "Invitation immediately before the mention")
+        self.assertEqual(result["messages"][0]["edited_at"], 100)
+        self.assertEqual([row["text"] for row in result["messages"]],
+            ["Invitation immediately before the mention", "Add my meeting"])
+        self.assertNotIn("other member", json.dumps(result))
         directive = self.transport.call_args.args[2][0]["native_agent"]
         self.assertEqual((directive["operation"], directive["channel_id"], directive["limit"]), ("thread", OTHER_CHANNEL, 40))
         self.assertEqual(directive["execution_mode"], "personal_context")
@@ -286,7 +310,9 @@ class PersonalAdmissionTests(SimpleTestCase):
             self.assertEqual(directive["trigger_event_id"], event["id"])
             self.assertEqual(directive.get("root_event_id", root), root)
             if directive["operation"] == "thread":
-                return {"messages": [event]}
+                return {"messages": [{"id": event["id"], "author_id": event["pubkey"],
+                    "thread_id": root, "context_role": "owner_instruction", "text": event["content"]}],
+                    "context_policy": pc.CONTEXT_POLICY}
             self.assertEqual(directive["operation"], "trigger")
             key = PublicKeyXOnly(bytes.fromhex(event["pubkey"]))
             self.assertTrue(key.verify(bytes.fromhex(event["sig"]), bytes.fromhex(event["id"])))
@@ -330,7 +356,7 @@ class PersonalAdmissionTests(SimpleTestCase):
         for channel in reversed(rooms):
             row = asks[channel]
             thread = inv.read_invocation_thread.__wrapped__(principal, row.pk)
-            answer = calendar(thread["messages"][0]["content"])
+            answer = calendar(thread["messages"][0]["text"])
             receipt = inv.reply_to_invocation.__wrapped__(principal, row.pk, answer, str(row.pk))
             queued = replies.create.call_args.kwargs
             relay_receipt = native_sources.send_reply(SimpleNamespace(**queued))
