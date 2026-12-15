@@ -585,6 +585,7 @@ REST_FRAMEWORK = {
         'community_chat_slack_directory': os.getenv('COMMUNITY_CHAT_SLACK_DIRECTORY_RATE', '120/minute'),
         'community_chat_home': os.getenv('COMMUNITY_CHAT_HOME_RATE', '60/minute'),
         "mlai_arcade_verification": "6/hour",
+        'community_chat_studio_prospecting': os.getenv('STUDIO_SALES_PROSPECTING_RATE', '10/minute'),
         'community_chat_crm': os.getenv('COMMUNITY_CHAT_CRM_RATE', '240/minute'),
         'community_chat_mentoring': os.getenv('COMMUNITY_CHAT_MENTORING_RATE', '60/minute'),
         'community_chat_mentoring_write': os.getenv('COMMUNITY_CHAT_MENTORING_WRITE_RATE', '20/minute'),
@@ -612,6 +613,7 @@ REST_FRAMEWORK = {
         'token_usage_insights': os.getenv('TOKEN_USAGE_INSIGHTS_RATE', '120/minute'),
         'community_chat_home': os.getenv('COMMUNITY_CHAT_HOME_RATE', '60/minute'),
         "mlai_arcade_verification": "6/hour",
+        'community_chat_studio_prospecting': os.getenv('STUDIO_SALES_PROSPECTING_RATE', '10/minute'),
         'community_chat_crm': os.getenv('COMMUNITY_CHAT_CRM_RATE', '240/minute'),
         'community_chat_admin': os.getenv('COMMUNITY_CHAT_ADMIN_RATE', '120/minute'),
         'community_chat_slack_delete': os.getenv(
@@ -2625,10 +2627,13 @@ CRM_LUMA_WHATSAPP_QUESTION_LABELS = [
 # Off by default; the API answers 404 crm_disabled until an operator enables it.
 COMMUNITY_CHAT_CRM_ENABLED = _env_is_true('COMMUNITY_CHAT_CRM_ENABLED', False)
 STUDIO_SALES_ENABLED = _env_is_true('STUDIO_SALES_ENABLED', False)
-STUDIO_SALES_STAFF_IDS = tuple(
-    int(value) for item in os.getenv('STUDIO_SALES_STAFF_IDS', '').split(',')
+STUDIO_SALES_ASSIGNED_ONLY_ENABLED = _env_is_true('STUDIO_SALES_ASSIGNED_ONLY_ENABLED', False)
+STUDIO_SALES_LEAD_MANAGER_IDS = tuple(
+    int(value) for item in os.getenv('STUDIO_SALES_LEAD_MANAGER_IDS', '').split(',')
     if (value := item.strip()).isascii() and value.isdecimal()
 )
+STUDIO_SALES_CRUSTDATA_ENABLED = _env_is_true('STUDIO_SALES_CRUSTDATA_ENABLED', False)
+STUDIO_SALES_CRUSTDATA_API_KEY = os.getenv('STUDIO_SALES_CRUSTDATA_API_KEY', '').strip()
 STUDIO_SALES_SENDING_ENABLED = _env_is_true('STUDIO_SALES_SENDING_ENABLED', False)
 STUDIO_SALES_FROM_EMAIL = os.getenv('STUDIO_SALES_FROM_EMAIL', '').strip()
 STUDIO_SALES_REPLY_TO = os.getenv('STUDIO_SALES_REPLY_TO', '').strip()

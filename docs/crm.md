@@ -1035,8 +1035,9 @@ enquiry can have no account and no owner.
 ### Admin API
 
 The Studio API is under `/api/v1/community-chat/crm/studio/`. It requires the
-existing MLAI Admin session with a verified device and an active account in
-`STUDIO_SALES_STAFF_IDS` (comma-separated Django user IDs). Both
+existing MLAI Admin session with a verified device and an active Roo `admin`
+(or active superuser). The broader committee role does not grant Studio
+Sales access. Both
 `COMMUNITY_CHAT_CRM_ENABLED` and `STUDIO_SALES_ENABLED` must be on.
 
 - `GET/POST deals/` lists deals and records manual intake. Create accepts
@@ -1057,7 +1058,58 @@ existing MLAI Admin session with a verified device and an active account in
   status from the outbox and authenticated Resend receipts.
 
 Follow-up buckets and expected close date filters use Australia/Sydney dates.
-Expected close date and next-action date are independent.
+Expected close date and next-action date are independent. The
+`my_followups` filter includes only the signed-in owner’s open deals with a
+next action dated today or earlier.
+
+
+### Studio lead assignment and rollout
+
+With `STUDIO_SALES_ASSIGNED_ONLY_ENABLED=false` (default), active MLAI admins can
+view the shared Studio queue. Only the configured
+`STUDIO_SALES_LEAD_MANAGER_IDS` (comma-separated, already-active MLAI admin
+user IDs) and active superusers can assign or reassign owners. This does
+not grant any other MLAI permissions. `GET capabilities/` reports the two
+capabilities so Chat can hide unavailable controls.
+
+Set `STUDIO_SALES_ASSIGNED_ONLY_ENABLED=true` only after all required lead managers
+and access have been verified. Managers keep the full queue. Other admins
+can view and work only on their assigned deals; unassigned leads stay
+with managers. Account browsing, contact search, lead creation, and company
+prospecting stay manager-only in that mode. Individual deal details,
+notes, state changes and sending remain scoped to the deal owner. This
+does not change other, independently authorised CRM contact views.
+
+Before enabling assigned-only mode, review pending Studio outbox items with
+the lead managers. The worker rechecks the original actor’s access before
+dispatch. If access changed, it stops sending and records `unknown` with
+`eligibility_changed`. Even zero stored attempts cannot rule out a prior send
+that reached the provider before a worker crash. Verify unknown outcomes with
+the provider before a new owner reviews and confirms any follow-up; do not
+replay these messages automatically.
+
+Studio developer-application records are not a source for the sales queue.
+
+### Company prospecting
+
+Find prospects in Chat Admin → Studio Sales. It is off unless both
+`STUDIO_SALES_CRUSTDATA_ENABLED` and a server-side Studio-owned
+`STUDIO_SALES_CRUSTDATA_API_KEY` are configured. Do not use migration-client
+accounts or enter contact details in the search. Search sends the public
+company query to Crustdata and returns at most 15 company-level matches. The
+service uses a 10/minute scoped limit by default, configurable via
+`STUDIO_SALES_PROSPECTING_RATE`.
+
+- `GET prospects/` reports connection availability. `POST prospects/`
+  accepts `query` and returns name, domain, industry and a 15-minute,
+  actor-bound selection.
+- `POST prospects/import/` accepts `selection` after manual review. It
+  returns the existing Studio account at the same domain, or creates a new
+  prospect account. Conflicting existing accounts require manual review.
+  It does not create a contact, deal or outreach. A verified contact is
+  still required to create a deal using the existing intake flow.
+- Meta, Google, Dialpad and Twilio are not enabled or wired into this
+  prospecting flow. Existing sales email behavior remains unchanged.
 
 ### Sales email
 
