@@ -182,3 +182,51 @@ This is **not a complete account-erasure or universal AI-consent implementation*
    endpoints are unavailable.
 
 No production account, message, token or credential was used in local tests.
+
+## Scheduled work and external evidence for the iOS candidate
+
+The scheduled discovery loop has independent cleanup and notice jobs. Each runs
+at most five tasks per executor or five notices per tick under the existing
+flags. The cleanup worker backfills missing targets on older requests. The
+inbox executor additionally needs COMMUNITY_CHAT_INBOX_ERASURE_ENABLED and
+the adapter capability. The worker never deletes a shared identity itself.
+Run the existing notice command periodically for expiry if sending is paused.
+
+### External readback procedure
+
+The service owner must first erase the scoped data and independently read back
+every affected store. Keep the underlying service audit evidence in the
+restricted case register. The signed receipt attests to that work. It cannot
+perform the work or establish that an operator checked all stores. Never sign
+on the member's behalf or issue a receipt for an unverified or retained copy.
+
+1. Verify the request, scope, policy version and exact task UUID. Confirm
+   access revocation and check retention holds. Use the existing per-copy Slack
+   procedure for mapped messages. Verify all credentials and queued copies too.
+2. Configure COMMUNITY_CHAT_DELETION_RECEIPT_KEYS as a JSON mapping from the
+   external task name to its owner's base64 raw Ed25519 public key. Keep
+   private keys with the relevant service owner. Default configuration accepts
+   no receipts. Exercise the full test case before enabling workers.
+3. The owner signs the exact UTF-8 JSON bytes for the fields below and supplies
+   a JSON envelope with base64 payload and signature strings. Payload fields are
+   protocol (mlai-deletion-v1), request (UUID), task (UUID), scope, target,
+   policy (the case's policy_version), checked_at (ISO 8601 with timezone)
+   and remaining (the complete map of integer residual counts).
+4. Run the preview below. Verify the digest against the restricted record,
+   then use the same case, target and file with --apply. The web app must
+   never be given this operator command or a signing key.
+
+    python manage.py verify_deletion_receipt REQUEST_UUID TARGET RECEIPT_FILE
+
+| External task | Required keys in remaining |
+| --- | --- |
+| relay_messages_and_media | messages, media, search_indexes, caches |
+| bridge_copies_and_credentials | managed_copies, queued_copies, credentials, mapping_payloads |
+| backups_and_processor_copies | backups, processor_copies, restore_exclusions |
+
+Every count means outstanding items, including missing restore exclusions,
+and must be zero. The backup readback follows all other Chat targets. The
+command stores counts, logs the payload digest on commit and refuses stale
+or mismatched receipts. Shared-account removal still requires its separate
+dependency review and finaliser. Confirm the notice and try signing in again
+with a disposable member in an isolated environment before any live use.
