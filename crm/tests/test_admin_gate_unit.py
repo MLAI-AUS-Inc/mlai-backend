@@ -166,7 +166,7 @@ class AdminGateTests(SimpleTestCase):
             committee.return_value.exists.return_value = False
             response = self.call(AdminAccessView, signed_in(pk=123))
         self.assertEqual(response.data, {
-            "is_admin": True, "sections": ["team", "member_progress"], "can_access_projects": True,
+            "is_admin": True, "sections": ["team", "member_progress", "monthly_update_checks"], "can_access_projects": True,
         })
 
 
