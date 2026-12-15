@@ -1108,3 +1108,45 @@ class BusyTests(GoogleBase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class MentorEditTests(unittest.TestCase):
+    def setUp(self):
+        self.profile = SimpleNamespace(
+            bio='Before', location_type='video', session_minutes=30, price_roo=80,
+            accepting_bookings=False, meeting_artifact_policy={}, availability_rules=MagicMock(),
+            is_active=False, rejected_at=None, paused_at=None,
+        )
+
+    def test_paused_profile_cannot_implicitly_reenable_capture(self):
+        from mentoring.meeting_policy import REQUIRED_POLICY
+        payload = {'accepting_bookings': True, 'meeting_artifact_policy': REQUIRED_POLICY}
+        with self.assertRaises(MentoringError) as caught:
+            service._profile_changes(self.profile, payload)
+        self.assertEqual(caught.exception.code, 'capture_confirmation_required')
+        changes = service._profile_changes(self.profile, {**payload, 'confirm_capture': True})
+        self.assertEqual(changes['meeting_artifact_policy'], REQUIRED_POLICY)
+        self.assertEqual(service._profile_changes(self.profile, {'accepting_bookings': True}),
+                         {'accepting_bookings': True})
+
+    def test_full_form_bio_edit_ignores_unchanged_schedule(self):
+        window = {'weekday': 0, 'start': '09:00', 'end': '12:00'}
+        day, start, end = service.validate_availability([window])[0]
+        self.profile.availability_rules.all.return_value = [
+            SimpleNamespace(weekday=day, start_time=start, end_time=end)]
+        payload = {'availability': [window], 'bio': 'After', 'meeting_artifact_policy': {},
+                   'price_roo': 80, 'session_minutes': 30, 'accepting_bookings': False}
+        self.assertEqual(service._profile_changes(self.profile, payload), {'bio': 'After'})
+        payload.update(price_roo=130, availability=[])
+        self.assertEqual(service._profile_changes(self.profile, payload),
+                         {'bio': 'After', 'price_roo': 130, 'availability': []})
+
+    def test_used_invite_tracks_owner_state(self):
+        self.assertEqual(service._application_state(self.profile), 'submitted')
+        self.profile.rejected_at = NOW
+        self.assertEqual(service._application_state(self.profile), 'declined')
+        self.profile.rejected_at = None
+        self.profile.paused_at = NOW
+        self.assertEqual(service._application_state(self.profile), 'paused')
+        self.profile.is_active = True
+        self.assertEqual(service._application_state(self.profile), 'approved')
