@@ -1,6 +1,39 @@
-<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sign in to MLAI</title></head>
-<body><main><h1>Sign in to MLAI</h1><p>Use your MLAI account to continue to the application.</p>
-{% if user.is_authenticated %}<p>You are signed in. To use another account, sign out first.</p><form method="post" action="/api/v1/auth/session/logout/">{% csrf_token %}<button type="submit">Sign out of unified login</button></form>{% endif %}
-<form method="post">{% csrf_token %}{{ form.as_p }}<input type="hidden" name="next" value="{{ next }}"><button type="submit">Sign in</button></form>
-</main></body></html>
+{% load static %}<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign in to MLAI</title>
+  <link rel="stylesheet" href="{% static 'unified_auth/login.css' %}">
+</head>
+<body>
+  <main class="login-card" aria-labelledby="login-title">
+    <img class="roo" src="{% static 'unified_auth/roo.webp' %}" alt="" width="104" height="104">
+    <h1 id="login-title">Welcome to<br>MLAI</h1>
+    <p class="intro">Sign in with your MLAI account to continue.</p>
+    {% if user.is_authenticated %}
+    <p class="notice">You are signed in. To use another account, sign out first.</p>
+    <form method="post" action="/api/v1/auth/session/logout/">
+      {% csrf_token %}<button type="submit">Sign out of unified login</button>
+    </form>
+    {% else %}
+    <form method="post">
+      {% csrf_token %}
+      {% if form.non_field_errors %}<div class="errors" role="alert">{{ form.non_field_errors }}</div>{% endif %}
+      <div class="field">
+        <label for="id_username">Email</label>
+        <input id="id_username" name="username" type="text" inputmode="email" autocomplete="username" placeholder="you@example.com" value="{{ form.username.value|default_if_none:'' }}" required autofocus{% if form.username.errors %} aria-invalid="true" aria-describedby="username-errors"{% endif %}>
+        {% if form.username.errors %}<div class="errors" id="username-errors">{{ form.username.errors }}</div>{% endif %}
+      </div>
+      <div class="field">
+        <label for="id_password">Password</label>
+        <input id="id_password" name="password" type="password" autocomplete="current-password" required{% if form.password.errors %} aria-invalid="true" aria-describedby="password-errors"{% endif %}>
+        {% if form.password.errors %}<div class="errors" id="password-errors">{{ form.password.errors }}</div>{% endif %}
+      </div>
+      <input type="hidden" name="next" value="{{ next }}">
+      <button type="submit">Sign in</button>
+    </form>
+    {% endif %}
+  </main>
+</body>
+</html>
