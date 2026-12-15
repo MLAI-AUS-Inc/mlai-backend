@@ -6,6 +6,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
 
 from core.scheduling import run_runners
+from community_chat.deletion_schedule import scheduled_cleanup, scheduled_notices
 from core.slack_founder_link_retention import (
     run_scheduled_slack_founder_link_request_cleanup,
 )
@@ -183,6 +184,10 @@ class Command(BaseCommand):
             # the founder by Chat DM and email when a draft is ready or needs
             # them. Notices are off unless PULSE_RUN_NOTIFICATIONS_ENABLED.
             ("pulse_sweeps", scheduled_pulse_sweeps),
+            # Independent runners keep notification failures from delaying
+            # revocation. Both are off until their existing flags are enabled.
+            ("chat_deletion_cleanup", scheduled_cleanup),
+            ("chat_deletion_notices", scheduled_notices),
             ("founder_website_checks", scheduled_founder_website_checks),
             # Prunes stale GitHub App installations (founder uninstalled the
             # App) from the founder registry so dead rows stop poisoning the

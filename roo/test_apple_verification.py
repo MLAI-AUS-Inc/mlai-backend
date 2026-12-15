@@ -31,6 +31,20 @@ class AppleVerificationTests(TestCase):
         values.update(overrides)
         return JWSTransactionDecodedPayload(**values)
 
+    @patch("roo.apple_verification._verifier")
+    def test_apple_test_notifications_have_no_credit_and_do_not_cross_environments(self, factory):
+        notification = Mock(notificationUUID=str(uuid4()), version="2.0", subtype=None,
+                            signedDate=int(datetime.now(timezone.utc).timestamp() * 1000))
+        notification.notificationType.value = "TEST"
+        notification.data.signedTransactionInfo = None
+        factory.return_value.verify_and_decode_notification.return_value = notification
+        for sandbox, environment in ((True, Environment.SANDBOX), (False, Environment.PRODUCTION)):
+            result = verify_notification("header.payload.signature", sandbox=sandbox)
+            self.assertEqual(result.notification_type, "TEST")
+            self.assertIsNone(result.purchase)
+            factory.assert_called_with(environment)
+            factory.return_value.verify_and_decode_signed_transaction.assert_not_called()
+
     def test_real_verifier_rejects_unsigned_or_malformed_transactions(self):
         for value in (None, "", "x" * 100001, "not-a-jws", "a.b.c",
                       "eyJhbGciOiJub25lIn0.eyJidW5kbGVJZCI6ImF1Lm1sYWkuY2hhdCJ9."):

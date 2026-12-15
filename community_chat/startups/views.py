@@ -189,6 +189,7 @@ class UpdateView(ChatStartupAccess, APIView):
 # A draft's marks are kept this long, keyed by its exact content, so reopening
 # Review or pressing refresh never pays for the same judgement twice.
 GRADE_MODEL_TIMEOUT = 8
+GRADE_CONSENT = "pulse-openai-grade-v1"
 
 
 class GradeView(ChatStartupAccess, APIView):
@@ -196,22 +197,40 @@ class GradeView(ChatStartupAccess, APIView):
 
     Only the startup's own team can ask, and only for their own update. The
     grade is advice: it is never required to publish and readers never see it.
-    Marking is a POST because it can call a model; the write throttle bounds it.
+    GET and legacy empty POSTs never send content outside MLAI.
     """
 
+    def get(self, request, update_id):
+        return self._grade(update_id, {})
+
     def post(self, request, update_id):
-        from startup_updates import update_quality
+        return self._grade(update_id, request.data)
+
+    def _grade(self, update_id, consent):
+        from startup_updates import update_quality, update_quality_model
         from . import quality as stored
         draft = get_object_or_404(MonthlyUpdateDraft.objects.select_related(
             "organization", "current_revision__snapshot", "published_revision__snapshot"
         ), pk=update_id, organization=self.company.organization)
         preview = update_payload(draft, community=True)
         revision = draft.current_revision
-        judgement, failed = stored.judgement_for(revision, preview, timeout=GRADE_MODEL_TIMEOUT)
+        eligible = bool(revision and revision.content_hash and update_quality_model.enabled())
+        judgement, failed = None, False
+        if consent != {}:
+            if not isinstance(consent, dict) or consent.get("aiConsent") != GRADE_CONSENT:
+                raise ValidationError({"aiConsent": "Confirm the OpenAI review for this saved update."})
+            if (not eligible or type(consent.get("revisionId")) is not int
+                    or consent["revisionId"] != revision.pk or consent.get("revisionHash") != revision.content_hash):
+                raise ValidationError({"revisionId": "Review the latest saved update before asking OpenAI."})
+            judgement, failed = stored.judgement_for(revision, preview, timeout=GRADE_MODEL_TIMEOUT)
+        elif eligible:
+            judgement = stored.stored_judgement(revision)
         report = update_quality.score_draft(draft, preview, published=False, marks=(judgement or {}).get("marks"))
-        if revision is not None:
+        if consent:
             stored.save(revision, report, judgement, failed=failed)
         return Response({"updateId": draft.pk, "revisionId": getattr(revision, "pk", None),
+            "revisionHash": getattr(revision, "content_hash", None),
+            "aiConsentVersion": GRADE_CONSENT if eligible and not judgement else None,
             **update_quality.founder_feedback(report, tip=(judgement or {}).get("tip", ""),
                 standing=stored.community_standing(report["score"]))})
 

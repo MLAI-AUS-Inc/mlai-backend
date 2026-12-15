@@ -4,7 +4,7 @@ from datetime import timedelta
 
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
-from django.db.models import Q
+from django.db.models import Count, Q
 from django.utils import timezone
 
 from community_chat import deletion_access, deletion_profile, deletion_tasks, inbox_erasure
@@ -24,6 +24,17 @@ class Command(BaseCommand):
         if not settings.COMMUNITY_CHAT_ACCOUNT_DELETION_WORKER_ENABLED:
             self.stdout.write("Account deletion worker is disabled.")
             return
+        # Include requests that predate new targets. Scheduling is idempotent
+        # and retains the original request deadline and all verified evidence.
+        missing = AccountDeletionRequest.objects.exclude(status=AccountDeletionRequest.Status.COMPLETED)
+        missing = missing.annotate(
+            scheduled_chat_targets=Count("tasks__target", distinct=True, filter=Q(tasks__target__in=deletion_tasks.CHAT_TARGETS))
+        ).filter(Q(scheduled_chat_targets__lt=len(deletion_tasks.CHAT_TARGETS)) | (
+            Q(scope=AccountDeletionRequest.Scope.ACCOUNT) &
+            ~Q(tasks__target=deletion_tasks.SHARED_ACCOUNT_TARGET)
+        ))
+        for record in missing.order_by("requested_at", "pk")[:limit]:
+            deletion_tasks.schedule_deletion(record)
         eligible = AccountDeletionTask.objects.exclude(
             request__status=AccountDeletionRequest.Status.COMPLETED,
         ).exclude(status=AccountDeletionTask.Status.COMPLETED).filter(

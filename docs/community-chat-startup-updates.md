@@ -668,3 +668,16 @@ installed desktop and mobile apps reject other parameters; the app refreshes
 and finds the source not connected. Adding `error` there needs those parsers
 to accept it first.
 
+
+## Optional OpenAI grading of a saved Pulse update
+
+GET on updates/<id>/grade/ returns the local rubric or already-stored feedback.
+An empty POST from an older client also avoids network calls. The response
+includes revisionId, revisionHash and aiConsentVersion. Offer a separate
+choice only when the version equals pulse-openai-grade-v1 and both revision
+fields match the draft on screen. Send one POST containing aiConsent set to
+that version plus the exact revisionId and revisionHash after confirmation.
+Cancel, refresh, timeout and scheduled sweeps never start a new model review.
+Model failure leaves the rule-based score available. Publication is independent
+of the choice. Deploy server behaviour first. An older server without GET
+will leave the card hidden in the new client.

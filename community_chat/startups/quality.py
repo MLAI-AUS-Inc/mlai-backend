@@ -1,16 +1,8 @@
-"""Stored Pulse quality scores: judged once per revision, read by Featured.
-
-A revision is judged by the model at most once per prompt version. The grade
-view stores what it judged for the founder's draft, and the Pulse sweep scores
-shared updates that have no stored score yet, retrying a failed model call a
-few times with growing waits. Readers never see a score.
-"""
+"""Stored Pulse scores. Only a founder's explicit request may call OpenAI."""
 
 import logging
-from datetime import timedelta
 
 from django.core.cache import cache
-from django.db.models import Q
 from django.utils import timezone
 
 from startup_updates import update_quality, update_quality_model
@@ -21,18 +13,14 @@ from .publication import approved_updates
 
 logger = logging.getLogger(__name__)
 
-MODEL_ATTEMPTS = 3
-RETRY_MINUTES = (10, 60, 360)
-SWEEP_JUDGED = 4  # model calls per sweep tick
-SWEEP_SCORED = 50  # rubric-only rows per sweep tick
-SWEEP_MODEL_TIMEOUT = 20
+SWEEP_SCORED = 50
 STANDING_MINIMUM = 10  # stored shared scores needed before comparing
 CACHE_SECONDS = 7 * 24 * 60 * 60
 
 
 def cache_key(revision) -> str:
     return (f"pulse-grade:{update_quality_model.PROMPT_VERSION}:"
-        f"{update_quality_model.model_name()}:{revision.content_hash}")
+        f"{update_quality_model.model_name()}:{revision.pk}:{revision.content_hash}")
 
 
 def _current(row) -> bool:
@@ -61,21 +49,22 @@ def stored_marks(revision_ids) -> dict:
 
 
 def save(revision, report: dict, judgement, *, failed=False, now=None):
-    """Store the score of one revision. A failed model call is retried later."""
-    now = now or timezone.now()
+    """A local score must never replace feedback from a concurrent explicit request."""
     row = MonthlyUpdateQuality.objects.filter(revision=revision).first()
     stale = row is not None and row.model_score is not None and not _current(row)
     attempts = (0 if row is None or stale else row.attempts) + (1 if failed or judgement else 0)
-    wait = RETRY_MINUTES[min(attempts, len(RETRY_MINUTES)) - 1] if failed and attempts else None
     values = {
         "score": report["score"], "rubric_score": report["rubricScore"], "model_score": report["modelScore"],
         "grade": report["grade"], "marks": (judgement or {}).get("marks") or {}, "tip": (judgement or {}).get("tip", ""),
         "model": update_quality_model.model_name() if judgement else "",
         "prompt_version": update_quality_model.PROMPT_VERSION if judgement else 0,
         "attempts": attempts,
-        "next_attempt_at": now + timedelta(minutes=wait) if wait and attempts < MODEL_ATTEMPTS else None,
+        "next_attempt_at": None,
     }
-    MonthlyUpdateQuality.objects.update_or_create(revision=revision, defaults=values)
+    if judgement:
+        MonthlyUpdateQuality.objects.update_or_create(revision=revision, defaults=values)
+    else:
+        MonthlyUpdateQuality.objects.get_or_create(revision=revision, defaults=values)
 
 
 def judgement_for(revision, value, *, timeout):
@@ -110,41 +99,18 @@ def community_standing(score: int, *, today=None):
 
 
 def sweep(now=None) -> dict:
-    """Score recent shared updates that have no current stored score.
-
-    With the model on, also judges rows it has not judged (retrying failures
-    after a wait, at most three times) and rows judged by an older prompt or
-    model. One bad row never stops the rest.
-    """
-    now = now or timezone.now()
-    since = update_quality.featured_since(timezone.localdate())
+    """Fill missing scores with MLAI rules only, including after failed requests."""
+    since = update_quality.featured_since(timezone.localdate(now))
     shared = approved_updates("community", "public").filter(month__gte=since)
-    if update_quality_model.enabled():
-        due = Q(published_revision__quality__isnull=True) | Q(
-            published_revision__quality__model_score__isnull=True,
-            published_revision__quality__attempts__lt=MODEL_ATTEMPTS,
-        ) & (Q(published_revision__quality__next_attempt_at__isnull=True)
-            | Q(published_revision__quality__next_attempt_at__lte=now)) | Q(
-            published_revision__quality__model_score__isnull=False,
-        ) & ~Q(
-            published_revision__quality__model=update_quality_model.model_name(),
-            published_revision__quality__prompt_version=update_quality_model.PROMPT_VERSION,
-        )
-        limit = SWEEP_JUDGED
-    else:
-        due, limit = Q(published_revision__quality__isnull=True), SWEEP_SCORED
-    rows = list(shared.filter(due).order_by("-month", "-pk")[:limit])
-    scored = judged = failures = 0
+    rows = list(shared.filter(published_revision__quality__isnull=True).order_by("-month", "-pk")[:SWEEP_SCORED])
+    scored = failures = 0
     for row in rows:
         try:
             value = update_payload(row, published=True, community=True)
-            judgement, failed = judgement_for(row.published_revision, value, timeout=SWEEP_MODEL_TIMEOUT)
-            report = update_quality.score_draft(row, value, marks=(judgement or {}).get("marks"))
-            save(row.published_revision, report, judgement, failed=failed, now=now)
+            report = update_quality.score_draft(row, value)
+            save(row.published_revision, report, None)
             scored += 1
-            judged += judgement is not None
-            failures += failed
         except Exception as exc:  # noqa: BLE001
             failures += 1
             logger.warning("pulse_quality_sweep_row_failed draft=%s error=%s", row.pk, type(exc).__name__)
-    return {"status": "completed", "scored": scored, "judged": judged, "failed": failures}
+    return {"status": "completed", "scored": scored, "judged": 0, "failed": failures}
