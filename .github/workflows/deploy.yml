@@ -138,7 +138,7 @@ jobs:
     - name: Check Chat email code verification without database or network access
       run: |
         python scripts/test_without_database.py community_chat.tests.test_turnstile community_chat.tests.test_turnstile_widget community_chat.tests.test_face_check
-        node --test community_chat/tests/test_face_motion.mjs
+        node --test community_chat/tests/test_face_motion.mjs community_chat/tests/test_face_browser.mjs
 
     - name: Check test-module assignment
       run: python scripts/check_test_assignment.py
