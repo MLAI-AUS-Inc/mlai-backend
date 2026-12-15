@@ -82,6 +82,18 @@ class MyStartupFacadeTests(SimpleTestCase):
             self.assertEqual(self.call(views.CompaniesView, method="post", data={"name": "Changed"}).status_code, 404)
         save.assert_not_called()
 
+    def test_wallet_activity_is_a_private_account_read(self):
+        cls = resolve("/api/v1/my-startup/points/me/activity/").func.view_class
+        self.assertEqual(cls.authentication_classes, (MyStartupAuthentication,))
+        with patch.object(views, "wallet_activity", return_value={"results": [], "next_cursor": None}) as page:
+            self.assertIn(self.call(cls, authenticated=False).status_code, (401, 403))
+            response = self.call(cls, data={"user_id": 8, "filter": "spent", "cursor": "next"}, query=OTHER)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response["Cache-Control"], "private, no-store")
+            page.assert_called_once_with(self.user, scope="spent", cursor="next")
+            self.company_scope.assert_not_called()
+            self.assertEqual(self.call(cls, method="post").status_code, 405)
+
     def test_account_read_survives_a_foreign_selection_without_company_lookup(self):
         self.get_object_or_404.side_effect = Http404
         with patch.object(views.CurrentUserView, "get", return_value=Response({"id": 7})):

@@ -1,15 +1,15 @@
 """Read-only, member-scoped history for Profile and Roo Points."""
 
-from django.db.models import BigIntegerField, Q, Sum, Value
-from django.db.models.functions import Cast, Coalesce
+from django.db.models import Q, Sum
 
 from roo.models import Ledger
+from roo.wallet_activity import with_wallet_amount
 
 from .access import community_id
 from .credits import one_record_enabled, opening_entries, rank_activity
 from .ladder import level_for
 from .models import VolunteerMemberState
-from .policy import MICROROO, roo
+from .policy import roo
 
 
 def history_row(entry_id, title, amount, occurred_at, kind, detail=""):
@@ -99,15 +99,6 @@ def earned_wallet_credits(queryset):
         .exclude(reference_type__in=("POINTS_PURCHASE", "APPLE_IAP", "ACCOUNT_MERGE"))
         .filter(amount__gt=0)
     )
-
-
-def with_wallet_amount(queryset):
-    """Annotate signed microroo, preserving the exact amount of legacy rows."""
-    return queryset.annotate(amount=Coalesce(
-        "delta_microroo", "points_delta_microroo",
-        Cast(Coalesce("delta", "points_delta", Value(0)), BigIntegerField()) * MICROROO,
-        output_field=BigIntegerField(),
-    ))
 
 
 def wallet_page(user, offset, limit):
