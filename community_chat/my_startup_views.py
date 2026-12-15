@@ -7,6 +7,7 @@ from django.shortcuts import get_object_or_404
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
+from rest_framework.views import APIView
 
 from founder_tools.my_startup.api import MyStartupAuthentication, MyStartupViewMixin
 from content_factory.website_metrics import WebsiteMetricsView as ContentWebsiteMetricsView
@@ -24,6 +25,7 @@ from founder_tools.models import VibeRaisingCompany
 from founder_tools.services import user_may_use_organization
 from integrations.api_views_connectors import ConnectorSourcesStatusView
 from roo.views import CurrentUserBalanceView
+from roo.wallet_activity import wallet_activity
 
 
 # Exact facade identities, never inherited attributes or the legacy adapters.
@@ -142,6 +144,17 @@ class AccountView(MyStartupAccess, CurrentUserView):
 class BalanceView(MyStartupAccess, CurrentUserBalanceView):
     startup_read_bucket = "bootstrap"
     requires_company = False
+
+
+class PointsActivityView(MyStartupAccess, APIView):
+    requires_company = False
+
+    def get(self, request):
+        return Response(wallet_activity(
+            request.user,
+            scope=request.query_params.get("filter", "all"),
+            cursor=request.query_params.get("cursor", ""),
+        ))
 
 
 class FounderBootstrapView(MyStartupAccess, founder.FounderToolsBootstrapView):

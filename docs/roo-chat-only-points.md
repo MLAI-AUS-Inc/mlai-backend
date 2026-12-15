@@ -218,3 +218,36 @@ Enable the Roo native Slack-route lookup before enforcing native admissions.
 The existing consent checks still decide whether Chat can mirror a post into
 Slack. The read-only route API gives Roo the source decision for an exact Slack
 root or tells Roo to wait for an outstanding bridge link.
+
+## Personal wallet activity in My Startup
+
+`GET /api/v1/my-startup/points/me/activity/` uses the same Chat session as
+the balance read and the normal My Startup read throttle. The signed-in
+account owns the history across startups. Send an empty company hint as for
+the balance read. Supplied company IDs must pass the same ownership checks
+and cannot select another wallet. Responses are private and have no browser cache.
+
+`filter` accepts `all` (default), `earned` and `spent`. The first page contains
+up to five posted changes. Pass the opaque `next_cursor` as `cursor` with the
+same filter for up to ten older changes, ordered by timestamp then ID descending.
+A null cursor ends the list. An invalid filter or cursor returns HTTP 400.
+
+```json
+{
+  "results": [{
+    "id": "42",
+    "occurred_at": "2026-12-15T01:00:00+00:00",
+    "category": "spent",
+    "title": "Kimi coding",
+    "amount_roo": "-0.125000",
+    "digital_roo": "-0.050000"
+  }],
+  "next_cursor": null
+}
+```
+
+The optional signed digital amount is already included in the row total.
+Only the general portion affects the regular balance. The all filter also
+shows purchased, refunded, adjusted and transfer rows. Holds are visible
+separately as `reserved_roo` on the balance endpoint. The history excludes
+pending purchases and changes that moved no points.

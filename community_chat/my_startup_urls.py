@@ -6,6 +6,7 @@ from . import my_startup_views as views
 ROUTES = (
     ("auth/me", views.AccountView),
     ("points/me/balance", views.BalanceView),
+    ("points/me/activity", views.PointsActivityView),
     ("founder-tools/bootstrap", views.FounderBootstrapView),
     ("founder-tools/profile", views.ProfileView),
     ("founder-tools/companies", views.CompaniesView),
