@@ -227,6 +227,11 @@ The server asks for a random turn, then one or two blinks. It checks the
 sequence and timing and atomically swaps the pending digest for a single
 OTP digest. Only normal code consumption on the initiating installation
 can create an account. The original expiry and failed-attempt limits apply.
+Keep the initiating app or tab open. If a mail viewer blocks camera access,
+open the original email link in Safari or Chrome or use a second device.
+Camera permission waits over three seconds trigger a new turn prompt before
+the on-screen instructions start. Playback must begin within 15 seconds or
+the page stops the stream. The original email expiry still applies.
 A lost final response requires a new email. This is basic friction against
 static images. Scripted clients can fabricate gesture events. This feature
 cannot establish identity or a unique person.

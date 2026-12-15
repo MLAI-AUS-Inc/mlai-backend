@@ -1,4 +1,4 @@
-<!doctype html>
+{% load static %}<!doctype html>
 <html lang="en-AU">
 <head>
   <meta charset="utf-8">
@@ -7,7 +7,7 @@
   <title>Human check · MLAI Chat</title>
   <link rel="icon" href="/static/chat-face/v1/brand.png">
   <link rel="stylesheet" href="/static/chat-face/v1/screen.css">
-  <script type="module" src="/static/chat-face/v1/camera.mjs"></script>
+  <script type="module" src="{% static 'chat-face/v1/camera.mjs' %}"></script>
 </head>
 <body>
   <header>
