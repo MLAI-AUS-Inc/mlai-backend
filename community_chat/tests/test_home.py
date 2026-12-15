@@ -313,7 +313,7 @@ class CommunityHomeTests(APITestCase):
         update_description = response.data["earn_actions"][1]["description"]
         self.assertIn("publish without an ABN", update_description)
         self.assertIn("one reward per ABN per Melbourne calendar month across all profiles", update_description)
-        self.assertIn("10 Roo points if you share publicly or with the MLAI community", update_description)
+        self.assertIn("10 Roo points if you share publicly or with the MLAI committee and approved mentors", update_description)
         self.assertIn("5 Roo points, including for private updates", update_description)
         self.assertIn("Only shared updates unlock discounts", update_description)
         self.assertIn("30 days from first approval", update_description)
