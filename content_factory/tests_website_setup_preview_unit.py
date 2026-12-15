@@ -222,7 +222,13 @@ class SetupApprovalTests(SimpleTestCase):
             self.assertEqual(visual.editor_approval_error(self.run, preview, {}).status_code, 409)
             remote.assert_not_called()
             self.assertIsNone(visual.editor_approval_error(self.run, preview, request))
+            web = {"reviewedRevision": "current-draft"}
+            self.assertIsNone(visual.editor_approval_error(self.run, preview, web))
+            self.assertIsNone(visual.editor_approval_error(self.run, preview, {**request, **web}))
+            conflicting = {**request, "reviewedRevision": "different"}
+            self.assertEqual(visual.editor_approval_error(self.run, preview, conflicting).status_code, 409)
             snapshot["pendingUpdate"] = True
+            self.assertEqual(visual.editor_approval_error(self.run, preview, web).status_code, 409)
             self.assertEqual(visual.editor_approval_error(self.run, preview, request).status_code, 409)
             snapshot["pendingUpdate"] = False
             snapshot["setupPreviewRevision"] = "different"
