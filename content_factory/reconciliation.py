@@ -1545,6 +1545,21 @@ def _redrive_fixed_runs(*, limit, now):
     return count
 
 
+ENDED_RUN_STATUSES = frozenset({"failed", "cancelled", "blocked", "completed", "denied"})
+
+
+def _late_updates_after_the_run_ended(run, recent) -> bool:
+    """True when every recent refusal is Content Factory's late update for a run that has already ended.
+
+    A run that fails ends its website operation. Content Factory then sends a
+    few more status updates, each refused as ``website_operation_terminal``.
+    That is the fence working, not an incident (six such alerts in three
+    hours on 11 Dec 2026, one per failed setup run).
+    """
+    return (str(run.status) in ENDED_RUN_STATUSES and bool(recent)
+            and all(str(item.get("code") or "") == "website_operation_terminal" for item in recent))
+
+
 def report_repeated_refusals(*, limit, now):
     """Persist an actionable alert once per incident; delivery is an operator concern."""
     count = 0
@@ -1553,6 +1568,8 @@ def report_repeated_refusals(*, limit, now):
         events = result.get("authority_refusals") or []
         recent = [value for value in events if isinstance(value, dict) and (stamp := _timestamp(value.get("at")))
             and stamp >= now - timedelta(minutes=10)]
+        if _late_updates_after_the_run_ended(run, recent):
+            continue
         if len(recent) > 3 and not result.get("refusal_alert_reported"):
             ContentFactoryRun.objects.filter(pk=run.pk, updated_at=run.updated_at).update(
                 result={**result, "refusal_alert_reported": now.isoformat()})
