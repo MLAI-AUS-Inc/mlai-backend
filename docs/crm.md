@@ -323,6 +323,18 @@ access rules are in `crm/queries.py`, `crm/segments.py` and `crm/access.py`.
 - **Throttle:** scope `community_chat_crm` (`COMMUNITY_CHAT_CRM_RATE`, default `240/minute`).
 - **Responses:** `Cache-Control: no-store`.
 
+**Contact list filters**
+
+- `GET contacts/?attended_event_ids=<uuid>,<uuid>` matches a contact once if
+  they checked in at any selected CRM event. As in the Checked in guest list,
+  removed registrations are excluded. Other filters narrow the result. Omit
+  the parameter to clear it. Empty, invalid or more than ten IDs return
+  `400 invalid_filter`. Unknown UUIDs match nobody for that event.
+- `sort` accepts `recent` (default, newest added), `oldest`, `name`, `name_desc`,
+  `attended` (most first), `least_attended`, `last_attended` (latest check-in
+  first, missing dates last) and `engagement`. Attendance counts and dates
+  cover all events, even when filtering by specific events.
+
 **Routes**
 
 | Route | Purpose |
