@@ -58,6 +58,7 @@ class UnifiedAuthTests(TestCase):
         client = Client(enforce_csrf_checks=True)
         login = client.get(PREFIX+'login/', {'next':PREFIX+'authorize/'})
         self.assertEqual(login.status_code, 200)
+        self.assertEqual(login['Referrer-Policy'], 'same-origin')
         self.assertIn(b'csrfmiddlewaretoken', login.content)
         self.assertNotIn(b'Example Portal', login.content)
         self.assertEqual(client.post(PREFIX+'login/', {}).status_code,403)

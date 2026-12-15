@@ -24,7 +24,7 @@ class UnifiedLoginView(LoginView):
     def dispatch(self, request, *args, **kwargs):
         response = super().dispatch(request, *args, **kwargs)
         response['Cache-Control'] = 'no-store'
-        response['Referrer-Policy'] = 'no-referrer'
+        response['Referrer-Policy'] = 'same-origin'
         response['X-Frame-Options'] = 'DENY'
         return response
 
