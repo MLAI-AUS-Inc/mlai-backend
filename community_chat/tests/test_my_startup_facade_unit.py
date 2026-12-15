@@ -36,7 +36,7 @@ class MyStartupFacadeTests(SimpleTestCase):
         self.addCleanup(patcher.stop)
 
     def call(self, view, *, method="get", data=None, query=None, authenticated=True, **kwargs):
-        url = "/?company_id=" + (query or COMPANY)
+        url = "/?company_id=" + (COMPANY if query is None else query)
         request = getattr(self.factory, method)(url, data=data or {}, format="json")
         if authenticated:
             force_authenticate(request, user=self.user, token=Obj(pk="chat-session"))
@@ -87,12 +87,19 @@ class MyStartupFacadeTests(SimpleTestCase):
         self.assertEqual(cls.authentication_classes, (MyStartupAuthentication,))
         with patch.object(views, "wallet_activity", return_value={"results": [], "next_cursor": None}) as page:
             self.assertIn(self.call(cls, authenticated=False).status_code, (401, 403))
-            response = self.call(cls, data={"user_id": 8, "filter": "spent", "cursor": "next"}, query=OTHER)
+            response = self.call(cls, data={"user_id": 8, "filter": "spent", "cursor": "next"}, query="")
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response["Cache-Control"], "private, no-store")
             page.assert_called_once_with(self.user, scope="spent", cursor="next")
             self.company_scope.assert_not_called()
-            self.assertEqual(self.call(cls, method="post").status_code, 405)
+            self.assertEqual(self.call(cls, method="post", query="").status_code, 405)
+
+    def test_wallet_activity_rejects_foreign_company_hints_before_reading_the_ledger(self):
+        self.get_object_or_404.side_effect = Http404
+        with patch.object(views, "wallet_activity") as page:
+            response = self.call(views.PointsActivityView, query=OTHER)
+            self.assertEqual(response.status_code, 404)
+            page.assert_not_called()
 
     def test_account_read_survives_a_foreign_selection_without_company_lookup(self):
         self.get_object_or_404.side_effect = Http404

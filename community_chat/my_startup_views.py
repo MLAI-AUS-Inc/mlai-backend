@@ -148,7 +148,6 @@ class BalanceView(MyStartupAccess, CurrentUserBalanceView):
 
 class PointsActivityView(MyStartupAccess, APIView):
     requires_company = False
-    account_scoped_reads = True
 
     def get(self, request):
         return Response(wallet_activity(

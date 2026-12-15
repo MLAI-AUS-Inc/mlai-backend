@@ -223,8 +223,9 @@ root or tells Roo to wait for an outstanding bridge link.
 
 `GET /api/v1/my-startup/points/me/activity/` uses the same Chat session as
 the balance read and the normal My Startup read throttle. The signed-in
-account owns the history across startups. Company hints and user IDs cannot
-select another wallet. Responses are private and have no browser cache.
+account owns the history across startups. Send an empty company hint as for
+the balance read. Supplied company IDs must pass the same ownership checks
+and cannot select another wallet. Responses are private and have no browser cache.
 
 `filter` accepts `all` (default), `earned` and `spent`. The first page contains
 up to five posted changes. Pass the opaque `next_cursor` as `cursor` with the
