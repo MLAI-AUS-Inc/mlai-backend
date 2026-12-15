@@ -11,6 +11,10 @@ from .coding import MICROROO_PER_ROO, roo_decimal_string
 from .models import Ledger
 
 
+PURCHASE = Q(source="purchased_topup") | Q(reference_type__in=["POINTS_PURCHASE", "APPLE_IAP"])
+TRANSFER = Q(reference_type="ACCOUNT_MERGE")
+
+
 def with_wallet_amount(queryset):
     """Annotate signed microroo, preserving the exact amount of legacy rows."""
     return queryset.annotate(amount=Coalesce(
@@ -24,13 +28,9 @@ def with_wallet_amount(queryset):
 # corrections as SPEND. Older entries may have only a signed amount.
 def _category():
     return Case(
-        When(reference_type="ACCOUNT_MERGE", then=Value("transfer")),
+        When(TRANSFER, then=Value("transfer")),
         When(kind="REFUND", then=Value("refunded")),
-        When(
-            (Q(source="purchased_topup") | Q(reference_type__in=["POINTS_PURCHASE", "APPLE_IAP"]))
-            & Q(change__gt=0),
-            then=Value("purchased"),
-        ),
+        When(PURCHASE, change__gt=0, then=Value("purchased")),
         When(kind="ADJUST", then=Value("adjusted")),
         When(reference_type="MANUAL_ADJUSTMENT", change__lt=0, then=Value("adjusted")),
         When(Q(kind="EARN") | Q(kind__isnull=True), change__gt=0, then=Value("earned")),
@@ -62,6 +62,7 @@ _REFERENCE_TITLES = {
     "MONTHLY_UPDATE_DRAFT": "Startup update reward",
     "POINTS_REQUEST": "Approved points request",
     "REWARD_REDEMPTION": "Reward redemption",
+    "ROO_WARDROBE": "Roo wardrobe purchase",
     "TASK_ASSIGNMENT": "Volunteer task completed",
     "TASK_SUBMISSION": "Volunteer task completed",
     "VOLUNTEER_CONTRIBUTION": "Volunteer contribution",
@@ -90,6 +91,10 @@ _CATEGORY_TITLES = {
 
 
 def _title(entry):
+    if entry.reference_type == "CONTENT_FACTORY" and (entry.idempotency_key or "").startswith(
+        "content_factory:topic_generation:"
+    ):
+        return "Topic generation"
     if entry.reference_type == "APPLE_IAP":
         return "Apple digital top-up" if entry.change > 0 else "Apple top-up reversal"
     if entry.category == "purchased":
@@ -137,7 +142,7 @@ def wallet_activity(user, *, scope="all", cursor=""):
         rows = rows.filter(Q(created_at__lt=when) | Q(created_at=when, pk__lt=pk))
 
     limit = 10 if cursor else 5
-    page = list(rows.only("created_at", "source", "reference_type", "digital_delta_microroo")
+    page = list(rows.only("created_at", "source", "reference_type", "idempotency_key", "digital_delta_microroo")
                 .order_by("-created_at", "-pk")[:limit + 1])
     next_cursor = None
     if len(page) > limit:

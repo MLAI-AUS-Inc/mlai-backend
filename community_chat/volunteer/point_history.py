@@ -3,7 +3,7 @@
 from django.db.models import Q, Sum
 
 from roo.models import Ledger
-from roo.wallet_activity import with_wallet_amount
+from roo.wallet_activity import PURCHASE, TRANSFER, with_wallet_amount
 
 from .access import community_id
 from .credits import one_record_enabled, opening_entries, rank_activity
@@ -95,8 +95,7 @@ def earned_wallet_credits(queryset):
     """Filter positive earned wallet credits across both ledger formats."""
     return (
         with_wallet_amount(queryset.filter(Q(kind="EARN") | Q(kind__isnull=True)))
-        .exclude(source="purchased_topup")
-        .exclude(reference_type__in=("POINTS_PURCHASE", "APPLE_IAP", "ACCOUNT_MERGE"))
+        .exclude(PURCHASE | TRANSFER)
         .filter(amount__gt=0)
     )
 
