@@ -219,6 +219,31 @@ The existing consent checks still decide whether Chat can mirror a post into
 Slack. The read-only route API gives Roo the source decision for an exact Slack
 root or tells Roo to wait for an outstanding bridge link.
 
+## Mobile Roo Points wallet
+
+`GET /api/v1/community-chat/home/` returns one member's wallet in `points`.
+Home, profile and the Roo Points page share the same response. The two limits
+overlap. For example, a member with 80 general Roo and 20 Apple credits
+can use up to 100 on tools or up to 80 on perks. The total is 100.
+
+| Field | Meaning |
+| --- | --- |
+| `balance` | Whole Roo available for community perks, retained for existing clients |
+| `perks_available_microroo` | Exact community limit for bookings, events and other rewards |
+| `tools_available_microroo` | Exact limit for eligible digital tools, including usable general points |
+| `tools_paused` | An outstanding refund pauses digital use and leaves community spending available |
+
+The available total is the larger of the two limits. Each exact limit uses
+1,000,000 units per Roo. Both include the effect of pending holds. Coding
+reserves digital credits first and event discounts reserve general points.
+Keep `can_afford` and community bookings tied to `balance`. The transaction
+service rechecks funds at payment and restores the original funding sources
+on refund. Lifetime earnings and spending describe activity only.
+
+Deploy this additive response before rolling out the mobile wallet. Earlier
+responses only supply the whole community balance. The mobile client never
+adds a separate store catalogue balance to the Home response.
+
 ## Personal wallet activity in My Startup
 
 `GET /api/v1/my-startup/points/me/activity/` uses the same Chat session as

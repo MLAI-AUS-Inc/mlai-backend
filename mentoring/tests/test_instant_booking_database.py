@@ -275,6 +275,42 @@ class InstantBookingDatabaseTests(TransactionTestCase):
         self.assertNotIn('synthetic-calendar',str(response))
         self.assertIn('calendar_fingerprint',terms)
 
+    def test_in_person_session_accepts_purchased_topups_and_preserves_tool_credits(self):
+        from roo.models import PointsAccount
+        account = PointsAccount.objects.get(user=self.founder)
+        account.balance_microroo = account.purchased_topup_balance_microroo = 40_000_000
+        account.earned_balance_microroo = 0
+        account.digital_balance_microroo = 50_000_000
+        PointsService._sync_legacy_account(account)
+        account.save()
+
+        attempt = self.book()
+        self.assertEqual(attempt.session.location_type, "mlai_space")
+        self.assertEqual(attempt.session.purchased_points_cost_microroo, 40_000_000)
+        wallet = PointsService.wallet_summary(self.founder)
+        self.assertEqual(wallet["perks_available_microroo"], 0)
+        self.assertEqual(wallet["tools_available_microroo"], 50_000_000)
+        instant.cancel_attempt(attempt.pk, self.founder)
+        account.refresh_from_db()
+        self.assertEqual(account.purchased_topup_balance_microroo, 40_000_000)
+        self.assertEqual(account.earned_balance_microroo, 0)
+        self.assertEqual(account.digital_balance_microroo, 50_000_000)
+
+    def test_in_person_session_cannot_use_tool_credits_to_cover_a_shortfall(self):
+        from roo.models import PointsAccount
+        account = PointsAccount.objects.get(user=self.founder)
+        account.balance_microroo = account.earned_balance_microroo = 39_000_000
+        account.digital_balance_microroo = 50_000_000
+        PointsService._sync_legacy_account(account)
+        account.save()
+        with self.assertRaises(MentoringError) as caught:
+            self.book()
+        self.assertEqual(caught.exception.code, "founder_insufficient_points")
+        self.assertFalse(MentorSession.objects.filter(founder=self.founder).exists())
+        account.refresh_from_db()
+        self.assertEqual(account.balance_microroo, 39_000_000)
+        self.assertEqual(account.digital_balance_microroo, 50_000_000)
+
     def test_refund_restores_exact_purchased_and_earned_split(self):
         from roo.models import PointsAccount
         PointsAccount.objects.filter(user=self.founder).update(

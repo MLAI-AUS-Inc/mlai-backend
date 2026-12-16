@@ -116,6 +116,11 @@ The home endpoint exposes `feature_flags.mentor_booking`.
 
 ## Points flow
 
+Both in-person and video sessions use the [community spending limit](roo-chat-only-points.md#mobile-roo-points-wallet).
+Purchased website top-ups and earned points can pay for sessions. Apple
+in-app credits only fund digital tools. Both instant bookings and mentor
+acceptance check the eligible funds when charging the founder.
+
 An [Arcade mentorship pass](mlai-arcade.md) covers one session with a positive
 published price **below 100 Roo**. The signed-in founder sees `arcade_pass` on
 eligible directory entries and instant quotes. A true value means the founder
