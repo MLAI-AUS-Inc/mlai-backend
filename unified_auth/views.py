@@ -1,9 +1,11 @@
 """Unified login screens, authorization consent and current identity."""
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from django.contrib.auth.views import LoginView, LogoutView
 from django.http import JsonResponse
 from django.views import View
 from oauth2_provider.views import AuthorizationView
 from oauth2_provider.views.mixins import OAuthLibMixin
+from oauth2_provider.settings import oauth2_settings
 
 from .constants import PREFIX
 
@@ -37,6 +39,18 @@ class UnifiedLogoutView(LogoutView):
 
 class UnifiedAuthorizationView(AuthorizationView):
     login_url = PREFIX + 'login/'
+
+    def redirect(self, redirect_to, application):
+        # DOT 3.4.1 adds iss to successful responses but omits it from some
+        # error redirects. RFC 9207 requires it on both. Validate the callback
+        # with DOT before amending the response it accepted.
+        response = super().redirect(redirect_to, application)
+        parts = urlsplit(response['Location'])
+        query = [(key, value) for key, value in parse_qsl(parts.query, keep_blank_values=True)
+                 if key != 'iss']
+        query.append(('iss', oauth2_settings.OIDC_ISS_ENDPOINT))
+        response['Location'] = urlunsplit(parts._replace(query=urlencode(query)))
+        return response
 
 
 class UnifiedUserInfoView(OAuthLibMixin, View):

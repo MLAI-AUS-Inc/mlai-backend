@@ -46,6 +46,11 @@ Unified Auth is installed with the backend. Its endpoints share the
 | `revoke_token/` | Toolkit token revocation |
 | `userinfo/` | Toolkit bearer validation, then live MLAI identity claims |
 
+The authorization callback includes an `iss` parameter. Clients must compare it
+with their configured issuer (`MLAI_UNIFIED_AUTH_ISSUER`, default
+`https://api.mlai.au` in production) before exchanging the code. This OAuth
+issuer parameter is separate from an OpenID Connect ID token.
+
 The only initial scope is `profile`. Userinfo returns `id`, `name`,
 `is_superuser`, `client_id`, `audience` (the registered client ID), and `scope`.
 Consumers must verify their expected client/audience and enforce their own
@@ -53,7 +58,10 @@ permissions. Signing in does not imply admin status. Chat access, membership,
 relay identity and existing JWT APIs are not granted by these tokens.
 
 PKCE is required and only S256 may issue a code. Codes live for 60 seconds,
-access tokens for 15 minutes. Refresh tokens use rotation and reuse protection,
+access tokens for 15 minutes. New access and refresh tokens are stored as
+SHA-256 lookup checksums; their usable values are not retained in database rows.
+Existing plaintext token rows, if any, remain readable until they expire or are revoked.
+Refresh tokens use rotation and reuse protection,
 and expire after one day of inactivity measured from the paired access token's
 expiry. Each successful refresh starts a new window, so an active session can
 continue beyond one day. Wildcard callbacks, public HTTP callbacks, password grants,

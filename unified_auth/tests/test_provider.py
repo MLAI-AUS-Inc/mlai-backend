@@ -8,7 +8,9 @@ from django.contrib.auth import get_user_model
 from django.test import Client, TestCase, override_settings
 from django.urls import include, path
 from django.utils import timezone
-from oauth2_provider.models import get_access_token_model, get_application_model, get_grant_model
+from oauth2_provider.models import (
+    get_access_token_model, get_application_model, get_grant_model, get_refresh_token_model,
+)
 
 from unified_auth.constants import PREFIX
 from unified_auth.redirects import valid_redirect
@@ -46,7 +48,9 @@ class UnifiedAuthTests(TestCase):
         self.assertEqual(consent.status_code, 200, consent.content[:150])
         response = self.client.post(PREFIX+'authorize/', {**query, 'allow':'Authorize'})
         self.assertIn(response.status_code, (302,303), response.content[:150])
-        return parse_qs(urlsplit(response['Location']).query)['code'][0]
+        params = parse_qs(urlsplit(response['Location']).query)
+        self.assertEqual(params['iss'], ['http://testserver'])
+        return params['code'][0]
 
     def exchange(self, code, **overrides):
         return self.client.post(PREFIX+'token/', {'grant_type':'authorization_code',
@@ -115,6 +119,7 @@ class UnifiedAuthTests(TestCase):
         params = parse_qs(location.query)
         self.assertEqual(params['error'], ['access_denied'])
         self.assertEqual(params['state'], [self.query['state']])
+        self.assertEqual(params['iss'], ['http://testserver'])
         self.assertNotIn('code', params)
         self.assertFalse(get_grant_model().objects.filter(user=self.user).exists())
 
@@ -196,6 +201,28 @@ class UnifiedAuthTests(TestCase):
             'client_id':'example-portal','refresh_token':response['refresh_token']})
         self.assertEqual(refreshed.status_code,400)
 
+    def test_access_and_refresh_tokens_are_not_stored_in_plaintext(self):
+        packet = self.exchange(self.code()).json()
+        access_checksum = hashlib.sha256(packet['access_token'].encode()).hexdigest()
+        refresh_checksum = hashlib.sha256(packet['refresh_token'].encode()).hexdigest()
+        access = get_access_token_model().objects.get(token_checksum=access_checksum)
+        refresh = get_refresh_token_model().objects.get(token_checksum=refresh_checksum)
+        self.assertEqual(access.token, '')
+        self.assertEqual(refresh.token, '')
+        self.assertEqual(self.profile(packet['access_token']).status_code, 200)
+        refreshed = self.client.post(PREFIX + 'token/', {
+            'grant_type': 'refresh_token', 'client_id': 'example-portal',
+            'refresh_token': packet['refresh_token'],
+        })
+        self.assertEqual(refreshed.status_code, 200, refreshed.content)
+        rotated = refreshed.json()
+        self.assertEqual(get_access_token_model().objects.get(
+            token_checksum=hashlib.sha256(rotated['access_token'].encode()).hexdigest()
+        ).token, '')
+        self.assertEqual(get_refresh_token_model().objects.get(
+            token_checksum=hashlib.sha256(rotated['refresh_token'].encode()).hexdigest()
+        ).token, '')
+
     def test_refresh_and_revocation_are_owned_by_toolkit(self):
         response=self.exchange(self.code()).json()
         refreshed=self.client.post(PREFIX+'token/',{'grant_type':'refresh_token',
@@ -212,7 +239,9 @@ class UnifiedAuthTests(TestCase):
         get_grant_model().objects.filter(code=code).update(expires=timezone.now()-timedelta(seconds=1))
         self.assertEqual(self.exchange(code).status_code,400)
         packet=self.exchange(self.code()).json()
-        get_access_token_model().objects.filter(token=packet['access_token']).update(expires=timezone.now()-timedelta(seconds=1))
+        get_access_token_model().objects.filter(
+            token_checksum=hashlib.sha256(packet['access_token'].encode()).hexdigest()
+        ).update(expires=timezone.now()-timedelta(seconds=1))
         self.assertEqual(self.profile(packet['access_token']).status_code,401)
         for other in ('mlai_session_access_not-valid','generic-jwt-not-valid'):
             self.assertEqual(self.profile(other).status_code,401)

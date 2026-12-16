@@ -546,6 +546,16 @@ OAUTH2_PROVIDER = {
     "REFRESH_TOKEN_REUSE_PROTECTION": True,
     "PKCE_REQUIRED": True,
     "COMPLIANT_BCP_RFC9700_PKCE_METHOD": True,
+    "COMPLIANT_BCP_RFC9700_IMPLICIT_GRANT": True,
+    "COMPLIANT_BCP_RFC9700_PASSWORD_GRANT": True,
+    "COMPLIANT_BCP_RFC9700_ACCESS_TOKEN_TRANSPORT": True,
+    "COMPLIANT_BCP_RFC9700_AUTHZ_RESPONSE_ISS": True,
+    "COMPLIANT_BCP_RFC9700_TOKEN_STORAGE": True,
+    # DOT uses this issuer for OAuth RFC 9207 even while OIDC is disabled.
+    "OIDC_ISS_ENDPOINT": os.getenv(
+        "MLAI_UNIFIED_AUTH_ISSUER",
+        "http://localhost:8000" if IS_LOCAL_ENV else "https://api.mlai.au",
+    ).rstrip("/"),
     "ALLOW_URI_WILDCARDS": False,
     "ALLOW_LOCALHOST_LOOPBACK": False,
     "DCR_ENABLED": False,
