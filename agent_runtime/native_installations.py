@@ -131,8 +131,19 @@ def limits(owner, community, *, now=None):
     return {"personal_limit": limit, "personal_used": used}
 
 
+def unavailable_reason(*, invitable):
+    """Why a personal agent is closed to this member, with no member or provider identifiers.
+
+    ``service_off``: the native agent service is off. ``invite_required``: the provider
+    works for invited members only. ``setup_pending``: the operator has not finished setup.
+    """
+    if not (getattr(settings, "AGENT_RUNTIME_ENABLED", False) and getattr(settings, "AGENT_RUNTIME_NATIVE_ENABLED", False)):
+        return "service_off"
+    return "invite_required" if invitable else "setup_pending"
+
+
 def catalog(owner, *, relay_url):
-    from . import community as shared, grok_routine_link, personal_context, private_inbox_link
+    from . import bridge_signin, community as shared, grok_routine_link, personal_context, private_inbox_link
     community, config = native_sources.community_for_relay(relay_url)
     hosted_dot = hosted_dot_available(owner.pk)
     enabled = dot_available() or hosted_dot
@@ -144,16 +155,23 @@ def catalog(owner, *, relay_url):
             "status": "available" if enabled else "setup_required", "setup_url": setup_url(),
             "registration_consent_version": PERSONAL_MENTIONS_CONSENT_VERSION if enabled and personal_context.enabled() else None,
             "instructions": ("Sign in to ChatGPT to connect your existing Dot and its private conversation."
-                             if hosted_dot else SETUP_INSTRUCTIONS)}],
+                             if hosted_dot else SETUP_INSTRUCTIONS if enabled else "")}],
         "limits": limits(owner, community) if getattr(settings, "AGENT_RUNTIME_ENABLED", False) else
                   {"personal_limit": personal_limit(), "personal_used": 0},
         "channels": []}
+    if not enabled:
+        result["apps"][0]["unavailable_reason"] = unavailable_reason(
+            invitable=personal_context.enabled() and bridge_signin.switched_on("openai-dot"))
     for app_id, product in native_providers.PRIVATE_AGENTS.items():
         available = native_providers.private_dm_available(app_id, owner.pk, community)
         app = {"id": app_id, "name": product.name, "provider": product.company,
                "status": "available" if available else "coming_soon", "setup_url": None,
                "instructions": product.description,
                "native_connection": {"availability": "available" if available else "unavailable"}}
+        if not available:
+            app["unavailable_reason"] = unavailable_reason(invitable=(
+                private_inbox_link.configured(app_id) or bridge_signin.switched_on(app_id)
+                or (app_id == "grok-bot" and grok_routine_link.configured())))
         if private_inbox_link.available(app_id, owner.pk, community):
             app["native_connection"]["mode"] = private_inbox_link.MODE
             app["instructions"] = private_inbox_link.INSTRUCTIONS
