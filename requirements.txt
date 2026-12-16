@@ -6,7 +6,7 @@ certifi==2026.10.18
 charset-normalizer==3.4.1
 customerio==2.1
 dj-database-url==2.3.0
-Django==5.2.17
+Django==5.2.20
 django-cors-headers==4.6.0
 djangorestframework==3.18.2
 djangorestframework_simplejwt==5.5.1
@@ -55,3 +55,6 @@ app-store-server-library==3.1.2  # Apple's signed StoreKit transaction verifier
 # Bounded DNS reputation queries and offline bundled public-suffix classification.
 dnspython==2.9.2
 tldextract==5.4.0
+
+# Hosted apparel checkout and signed webhooks
+stripe==17.1.0

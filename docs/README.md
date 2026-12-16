@@ -28,6 +28,8 @@ subsystem-specific contracts and runbooks.
 
 ## Production API
 
+- [Chat apparel shop](shop.md) — product editor, cart, payments, pickup, email and refund operations
+
 - [Personal Muse and Claude Duet inboxes](private-agent-inboxes.md) — hosted invitations, pairing, reply verification and revocation
 
 - [Alternate sign-in emails and account repairs](email-aliases.md) — identity resolution, delivery policy, and reviewed merges

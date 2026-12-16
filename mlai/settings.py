@@ -239,6 +239,17 @@ APPEND_SLASH = False
 
 # Application definition
 
+# Separate operator and member visibility. Opening sales also requires a staff action.
+SHOP_ADMIN_ENABLED = _env_is_true("SHOP_ADMIN_ENABLED", False)
+SHOP_ENABLED = _env_is_true("SHOP_ENABLED", False)
+SHOP_REWARD_CODES = tuple(
+    code.strip() for code in os.getenv("SHOP_REWARD_CODES", "TSHIRT").split(",")
+    if code.strip() and SHOP_ENABLED
+)
+SHOP_STRIPE_KEY = os.getenv("SHOP_STRIPE_KEY", "")
+SHOP_STRIPE_WEBHOOK_SECRET = os.getenv("SHOP_STRIPE_WEBHOOK_SECRET", "")
+SHOP_STRIPE_LIVE = _env_is_true("SHOP_STRIPE_LIVE", False)
+
 # Schema-bearing training is opt-in at process startup, not a runtime UI toggle.
 # Until its specifically approved migrations exist, disabled deployments must not
 # register an unmigrated app that Django would sync before canonical core tables.
@@ -281,6 +292,7 @@ INSTALLED_APPS = [
     "integrations",
     "crm",
     "system_email",
+    "shop",
 ]
 if COMMUNITY_CHAT_TRAINING_ENABLED:
     INSTALLED_APPS.append("training.apps.TrainingConfig")
@@ -583,6 +595,7 @@ REST_FRAMEWORK = {
         'community_chat_slack_open': os.getenv('COMMUNITY_CHAT_SLACK_OPEN_RATE', '60/minute'),
         'community_chat_slack_read_receipt': os.getenv('COMMUNITY_CHAT_SLACK_READ_RECEIPT_RATE', '60/minute'),
         'community_chat_slack_directory': os.getenv('COMMUNITY_CHAT_SLACK_DIRECTORY_RATE', '120/minute'),
+        'community_chat_shop': os.getenv('COMMUNITY_CHAT_SHOP_RATE', '180/minute'),
         'community_chat_home': os.getenv('COMMUNITY_CHAT_HOME_RATE', '60/minute'),
         "mlai_arcade_verification": "6/hour",
         'community_chat_studio_prospecting': os.getenv('STUDIO_SALES_PROSPECTING_RATE', '10/minute'),
@@ -611,6 +624,7 @@ REST_FRAMEWORK = {
         'token_usage_token': os.getenv('TOKEN_USAGE_TOKEN_RATE', '10/minute'),
         'token_usage_leaderboard': os.getenv('TOKEN_USAGE_LEADERBOARD_RATE', '60/minute'),
         'token_usage_insights': os.getenv('TOKEN_USAGE_INSIGHTS_RATE', '120/minute'),
+        'community_chat_shop': os.getenv('COMMUNITY_CHAT_SHOP_RATE', '180/minute'),
         'community_chat_home': os.getenv('COMMUNITY_CHAT_HOME_RATE', '60/minute'),
         "mlai_arcade_verification": "6/hour",
         'community_chat_studio_prospecting': os.getenv('STUDIO_SALES_PROSPECTING_RATE', '10/minute'),
