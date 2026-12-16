@@ -684,6 +684,12 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "ARTICLES_ROO_ESCALATION_SHADOW_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
       "name": "ARTICLES_RUN_CONTROL_MODEL_TOKENS",
       "default": "0",
       "owner": "platform",
@@ -1325,6 +1331,20 @@
       "owner": "platform",
       "expiry": "permanent",
       "reason": "Operational setting (endpoint, credential, limit, timing or identity), not a rollout switch."
+    },
+    {
+      "name": "CONTENT_FACTORY_ROO_ESCALATION_ACCOUNT_ID",
+      "default": "",
+      "owner": "platform",
+      "expiry": "permanent",
+      "reason": "Identifies the one designated staff account for private Roo repair alerts."
+    },
+    {
+      "name": "CONTENT_FACTORY_ROO_ESCALATION_SINCE",
+      "default": "",
+      "owner": "platform",
+      "expiry": "permanent",
+      "reason": "Bounds private repair alerts to runs created on or after the authorized activation time."
     },
     {
       "name": "CONTENT_FACTORY_SETUP_DELIVERY_ENROLLED_ORGANIZATIONS",
