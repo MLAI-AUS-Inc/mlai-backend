@@ -13,6 +13,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from community_chat.admin_views import MlaiAdminView
+from community_chat.authentication import CommunityChatAccountAuthentication
 from system_email.models import SystemEmail
 
 from . import mail, operations, payments, store
@@ -29,6 +30,7 @@ def parse(form, request):
 
 
 class MemberView(MlaiAdminView):
+    authentication_classes = (CommunityChatAccountAuthentication,)
     admin_only = False
 
     def handle_exception(self, exc):
@@ -130,7 +132,7 @@ def orders(rows, staff=False):
                 "stock": operations.quantities(lines), "history": history.get(str(order.pk), []),
                 "emails": [{
                     "kind": m.kind, "status": m.status,
-                    "retryable": m.status in ("failed", "retry") and mail.eligible(order, m.kind),
+                    "retryable": mail.retryable(order, m),
                     "delivery": deliveries.get(f"shop/{order.pk}/{m.kind}"),
                 } for m in order.emails.all()],
             })
@@ -203,4 +205,6 @@ class WebhookView(APIView):
             return Response(status=400)
         except Order.DoesNotExist:
             return Response(status=404)
+        except stripe.StripeError:
+            return Response(status=503)
         return Response(status=200)

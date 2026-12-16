@@ -88,6 +88,14 @@ class QuoteTests(SimpleTestCase):
                 parse(CheckoutInput(data=data), Obj(data=data))
         self.assertEqual(parse(CheckoutInput(data=valid), Obj(data=valid))["fingerprint"], valid["quote"])
 
+    @override_settings(SHOP_ENABLED=True)
+    def test_member_view_requires_chat_session_even_with_account_bearer(self):
+        from community_chat.authentication import CommunityChatAccountAuthentication
+        self.assertEqual(StoreView.authentication_classes, (CommunityChatAccountAuthentication,))
+        request = APIRequestFactory().get("/", HTTP_AUTHORIZATION="Bearer ordinary-account-token")
+        with patch.object(StoreView, "throttle_classes", ()):
+            self.assertIn(StoreView.as_view()(request).status_code, (401, 403))
+
     def test_no_anonymous_or_disabled_store(self):
         with patch.object(StoreView, "throttle_classes", ()), override_settings(SHOP_ENABLED=False):
             factory = APIRequestFactory()
@@ -237,6 +245,24 @@ class PaymentTests(SimpleTestCase):
                 self.assertEqual(cart.quantities, {} if outcome == "paid" else {"TEE": 1})
                 self.assertEqual(cart.version, 3 if outcome == "unconfirmed" else 4)
 
+    @patch("shop.payments.transaction.atomic")
+    @patch("shop.payments.PaymentEvent.objects.get_or_create", return_value=(None, True))
+    @patch("shop.payments.Order.objects")
+    @patch("shop.payments.client")
+    def test_external_refund_before_payment_holds_fulfilment(self, provider, orders, events, atomic):
+        o = order()
+        orders.filter.return_value.values_list.return_value.first.return_value = None
+        orders.select_for_update.return_value.get.return_value = o
+        sessions = provider.return_value.checkout.sessions
+        sessions.list.return_value.auto_paging_iter.return_value = [Mock(to_dict=lambda: session(o))]
+        payments.review_external_refund("pi_123", "refund.created", "evt_early")
+        sessions.list.assert_called_once_with({"payment_intent": "pi_123"})
+        self.assertEqual(o.review, "Review external Stripe refund")
+        with patch("shop.payments.settle_reservation") as settle:
+            payments.apply_session.__wrapped__(o.pk, session(o))
+            settle.assert_not_called()
+        events.assert_called_once()
+
     def test_stripe_refund_confirms_exact_intent_before_restock(self):
         o = order()
         o.payment = "refund_pending"
@@ -260,13 +286,18 @@ class MailTests(SimpleTestCase):
         o = order()
         o.payment, o.paid_at, o.fulfilment = "refunded", timezone.now(), "ready"
         o.emails = Mock()
+        o.emails.select_for_update.return_value.filter.return_value = [
+            Obj(pk=1, kind="shop_receipt", status="failed", first_attempt=timezone.now()),
+            Obj(pk=2, kind="shop_pickup_ready", status="failed", first_attempt=timezone.now()),
+            Obj(pk=3, kind="shop_receipt", status="retry", first_attempt=timezone.now() - timedelta(hours=23)),
+        ]
         actor = Mock()
         actor.has_perm.return_value = True
         with (patch("shop.operations.Order.objects.select_for_update") as locked,
               patch("shop.operations.audit") as audit):
             locked.return_value.get.return_value = o
             operations.operate.__wrapped__(actor, o.pk, {"action": "retry_email"})
-            o.emails.filter.assert_called_once_with(kind__in=["shop_receipt"], status__in=("failed", "retry"))
+            o.emails.filter.assert_called_once_with(pk__in=[1])
             audit.assert_called_once_with(actor, o, action="retry_email")
             with self.assertRaises(Conflict):
                 operations.operate.__wrapped__(actor, o.pk, {"action": "collect"})

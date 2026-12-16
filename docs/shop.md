@@ -118,6 +118,7 @@ as the product editor.
   seen `updated` timestamp as `expected`. A failed receipt can be retried after
   a refund. Only paid, ready orders without a review flag can retry pickup mail.
   The staff response marks each eligible failed message with `retryable`.
+  After 23 hours from the first attempt, inspect provider history before taking further action.
 - Pack every line before confirming readiness. Verify the buyer's reference
   and hand over the whole order once. A collected order keeps its original receipt.
 - Refunds require a reason and `sellable` counts for every current SKU. Record

@@ -203,6 +203,30 @@ def sync_refund(order):
     apply_refund(order.pk, refund.to_dict())
 
 
+def review_external_refund(intent, kind, event_id):
+    # The Dashboard may refund a charge before the paid webhook records its
+    # intent locally. Resolve the provider reference before locking the order.
+    pk = Order.objects.filter(intent_id=intent, method="stripe").values_list("pk", flat=True).first()
+    if pk is None:
+        sessions = client().checkout.sessions.list({"payment_intent": intent})
+        for item in sessions.auto_paging_iter():
+            data = item.to_dict()
+            reference = (data.get("metadata") or {}).get("shop_order")
+            if reference and data.get("payment_intent") == intent:
+                pk = UUID(reference)
+                break
+    if pk is None:
+        return  # An unrelated charge in the same Stripe account.
+    with transaction.atomic():
+        order = Order.objects.select_for_update().get(pk=pk, method="stripe")
+        if not PaymentEvent.objects.get_or_create(
+            event_id=event_id, defaults={"order": order, "kind": kind}
+        )[1]:
+            return
+        if order.payment != "refunded" and not order.review:
+            mark_review(order, "Review external Stripe refund")
+
+
 def process_event(body, signature):
     secret = settings.SHOP_STRIPE_WEBHOOK_SECRET
     if not secret:
@@ -217,8 +241,7 @@ def process_event(body, signature):
     reference = (data.get("metadata") or {}).get("shop_order")
     if not reference:
         if kind in REFUND_EVENTS and data.get("payment_intent"):
-            Order.objects.filter(intent_id=data["payment_intent"]).exclude(payment="refunded").update(
-                review="Review external Stripe refund")
+            review_external_refund(data["payment_intent"], kind, event["id"])
         return
     pk = UUID(reference)
     if kind in SESSION_EVENTS:

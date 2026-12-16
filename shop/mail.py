@@ -59,6 +59,15 @@ def eligible(order, kind):
     return order.paid_at is not None
 
 
+def past_retry_window(row, now):
+    return row.first_attempt is not None and now - row.first_attempt >= timedelta(hours=23)
+
+
+def retryable(order, row):
+    return (row.status in ("failed", "retry") and eligible(order, row.kind)
+            and not past_retry_window(row, timezone.now()))
+
+
 def deliver(pk):
     now = timezone.now()
     with transaction.atomic():
@@ -69,7 +78,7 @@ def deliver(pk):
             row.status = "suppressed"
             row.save()
             return
-        if row.first_attempt and now - row.first_attempt >= timedelta(hours=23):
+        if past_retry_window(row, now):
             row.status = "review"
             row.save()
             return
