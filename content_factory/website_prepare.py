@@ -981,7 +981,8 @@ def _owner_request(op, context, config, step, *, user, journey=None):
         # ARTICLES_READINESS_PIN_ENABLED: replay what worked last time unless
         # the founder or staff chose to set up again (website_readiness_rules).
         from .website_readiness_rules import setup_pin
-        pin = setup_pin(connection, fresh=bool(op.payload.get("repair_setup") or op.payload.get("set_up_again")))
+        from .website_setup_restart import restarting
+        pin = setup_pin(connection, fresh=bool(op.payload.get("repair_setup") or op.payload.get("set_up_again") or restarting(op)))
         if "strategy_pin" in data:
             pin.pop("strategy_pin", None)  # A goal's own strategy pin wins.
         data.update(pin)

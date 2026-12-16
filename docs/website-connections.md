@@ -731,6 +731,28 @@ For verified GitHub access failures, the same preparation waits for its founder 
 
 Chat can project `receipt.verification_recovery` with its stage, state and support reference. Saved diagnostic evidence stays on the server. Valid post-merge verification clears the diagnostic from the founder's operation.
 
+## Restart a stopped articles setup
+
+For a stopped preparation the connecting owner can receive one recovery action in
+`websiteJourney.operation.receipt`. When the selected setup already has an eligible
+verified preview, `review_setup_run_id` opens that review. Otherwise `restart_setup`
+can offer a fresh check. Use the offer from the current company and website only.
+
+Post the unchanged `restart_setup` object to
+`/api/v1/my-startup/vibe-marketing/website-connection/prepare` with `company_id`,
+`website_connection_id`, `connection_generation`, `configuration_revision` and
+`repository_id`. The object contains `operation_id`, `operation_attempt` and, when
+a setup run exists, `setup_run_id`. A repeated request reuses the reserved
+attempt. Refresh the website journey if the server reports a changed setup.
+
+The restart clears the failed page selection and queues a fresh scan on the same
+connection. While that attempt is pending or running, the receipt includes
+`restarted_setup: true`. The scan and setup cost zero Roo points. Drafts,
+published pages, GitHub access, approval requirements and usage counters stay
+intact. Active work, unresolved outcomes, review decisions, staff holds and
+exhausted budgets can prevent a restart. Clients should only display **Reset and
+try again** when the server offers it.
+
 ## Setup doctor
 
 `content_factory/website_setup_doctor.py` names one cause, one owner (`us`, `founder` or `staff`) and one repair for every connected startup whose readiness record is not `ready`. It reads what is true (setup merged, marker on the live page, target present, the stop's failure class and action) and not the step the Prepare chain is on. `python manage.py diagnose_stuck_setups [--live]` prints the report and changes nothing.
