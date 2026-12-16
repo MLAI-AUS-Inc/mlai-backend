@@ -1,12 +1,11 @@
 
 from unittest import TestCase
 from unittest.mock import patch, MagicMock
-from datetime import date, timedelta
-
-from django.utils import timezone
+from datetime import date, datetime, timezone
 
 from community_chat import arcade_passes
 from core.models import User
+from roo.coworking_calendar import LastCommitteeCancellationBlocked
 from roo.services import CoworkingPriceChangedError, CoworkingService, PointsService
 from roo.models import CoworkingBooking, Ledger, PointsAccount, RewardsCatalog
 from roo.serializers import CoworkingBookingSerializer
@@ -54,7 +53,12 @@ class CoworkingArcadeTests(TestCase):
 
     def setUp(self):
         self.user = User(pk=33, slack_id="UOWNER")
-        self.day = timezone.now().date() + timedelta(days=3)
+        # Pricing/pass tests use an ordinary weekday; coverage has its own suite.
+        self.enterContext(patch(
+            "roo.coworking_calendar.timezone.now",
+            return_value=datetime(2026, 12, 21, tzinfo=timezone.utc),
+        ))
+        self.day = date(2026, 12, 22)
         users = self.enterContext(patch.object(User.objects, "select_for_update"))
         users.return_value.filter.return_value.first.return_value = self.user
         users.return_value.filter.return_value.order_by.return_value = [self.user]
@@ -176,5 +180,29 @@ class CoworkingArcadeTests(TestCase):
                     restore.assert_called_once_with(self.user, "coworking", str(booking.pk))
                 else:
                     restore.assert_not_called()
+
+    def test_blocked_committee_cancellation_does_not_change_booking_or_restore_pass(self):
+        booking, _ = self.book()
+        self.save.reset_mock()
+        with (
+            patch.object(CoworkingBooking.objects, "values") as snapshots,
+            patch.object(CoworkingBooking.objects, "select_for_update") as rows,
+            patch.object(User.objects, "filter") as owners,
+            patch("roo.services.is_points_admin", return_value=False),
+            patch.object(CoworkingService, "_check_cancellation_coverage",
+                         side_effect=LastCommitteeCancellationBlocked(self.day)),
+            patch.object(arcade_passes, "restore") as restore,
+            patch.object(PointsService, "refund") as refund,
+        ):
+            snapshots.return_value.get.return_value = {"date": self.day, "user_id": self.user.pk}
+            rows.return_value.get.return_value = booking
+            owners.return_value.values_list.return_value.first.return_value = self.user.pk
+            with self.assertRaises(LastCommitteeCancellationBlocked):
+                CoworkingService._cancel_once.__wrapped__(str(booking.pk), self.user.slack_id)
+        self.assertEqual(booking.status, "booked")
+        self.assertIsNone(booking.cancelled_at)
+        self.save.assert_not_called()
+        restore.assert_not_called()
+        refund.assert_not_called()
 
 

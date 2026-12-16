@@ -96,7 +96,10 @@ from .serializers import (
     # Quests
     QuestProgressSerializer, QuestProgressInputSerializer, QuestCompleteInputSerializer
 )
-from .coworking_calendar import CommitteeBookingRequired, booking_window, requires_committee_booking
+from .coworking_calendar import (
+    CommitteeBookingRequired, LastCommitteeCancellationBlocked, booking_window,
+    requires_committee_booking,
+)
 
 logger = logging.getLogger(__name__)
 FIRST_CHANNEL_POST_POINTS = 4
@@ -2395,6 +2398,11 @@ class CoworkingViewSet(viewsets.ViewSet):
                     getattr(booking, '_already_cancelled', False)
                 ),
             })
+        except LastCommitteeCancellationBlocked as e:
+            return Response(
+                {'error': str(e), 'code': e.code},
+                status=status.HTTP_409_CONFLICT,
+            )
         except HistoricalCoworkingBookingError as e:
             return Response(
                 {'error': e.message, 'code': e.code},

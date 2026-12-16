@@ -38,7 +38,8 @@ from .permissions import (
 from core.models import User
 
 from .coworking_calendar import (
-    CommitteeBookingRequired, booking_window, melbourne_midnight, melbourne_today,
+    CommitteeBookingRequired, LastCommitteeCancellationBlocked, booking_window,
+    melbourne_midnight, melbourne_today,
     requires_committee_booking,
 )
 
@@ -2145,89 +2146,29 @@ class CoworkingService:
         raise AssertionError("unreachable")
 
     @staticmethod
-    def _notify_coworking_coverage_gap(
-        booking_date: date, attendee_slack_ids: tuple[Optional[str], ...],
-        cancelling_opener_slack_id: Optional[str],
-    ):
-        """Notify the booking channel and remaining attendees after commit."""
-        from integrations.services.slack import SlackService
+    def _check_cancellation_coverage(booking: CoworkingBooking) -> None:
+        """Require a replacement before removing a relied-on committee booking.
 
-        channel_name = 'cowork-and-chill-melbourne'
-        problem = (
-            f"Coworking access update for {booking_date.isoformat()}: the last "
-            "booked committee member has cancelled, so there is currently no "
-            "committee member booked to open the space."
-        )
-        channel_id = None
-        try:
-            channel_id = SlackService.get_channel_id_by_name(channel_name)
-            if not channel_id:
-                logger.warning("Coworking coverage booking channel was not found for %s", booking_date)
-        except Exception:
-            logger.exception("Coworking coverage booking channel lookup failed for %s", booking_date)
-
-        channel_reference = f'<#{channel_id}>' if channel_id else f'#{channel_name}'
-        text = (
-            f"You have a coworking booking for {booking_date.isoformat()}. {problem} "
-            f"Please coordinate with another committee member in {channel_reference} "
-            "and post updates there. Access is not confirmed until a replacement "
-            "committee member books for that date. You can also cancel your "
-            "booking through Roo; the usual cancellation and refund rules apply. "
-            "Your booking has not been cancelled automatically."
-        )
-        unconfirmed_count = 0
-        # One entry per remaining attendee, including each member without Slack.
-        for slack_user_id in attendee_slack_ids:
-            if not slack_user_id:
-                unconfirmed_count += 1
-                logger.warning("Coworking coverage attendee DM unavailable: no Slack ID for %s", booking_date)
-                continue
-            try:
-                sent, _ = SlackService.send_dm(slack_user_id, text)
-                if not sent:
-                    unconfirmed_count += 1
-                    logger.warning("Coworking coverage attendee DM was not delivered for %s", booking_date)
-            except Exception:
-                unconfirmed_count += 1
-                logger.exception("Coworking coverage attendee DM failed for %s", booking_date)
-
-        follow_up = ''
-        if unconfirmed_count:
-            noun = 'member' if unconfirmed_count == 1 else 'members'
-            follow_up = (
-                f" We couldn't confirm private notification for {unconfirmed_count} "
-                f"{noun} booked for {booking_date.isoformat()} because they have no "
-                "linked Slack account or their DM delivery wasn't confirmed. "
-                "Please help contact them and coordinate access in the booking channel."
+        Called under the booking date lock, before changing the booking or wallet.
+        """
+        if booking.date < melbourne_today() or not requires_committee_booking(booking.date):
+            return
+        is_committee = User.objects.filter(pk=booking.user_id, is_active=True).filter(
+            CoworkingService._active_committee_attendee(
+                user_id_field='pk', slack_id_field='slack_id',
             )
-        channel_text = (
-            f"{problem} Please arrange access with another committee member and "
-            "share updates here. Access is not confirmed until a replacement "
-            f"committee member books for that date.{follow_up}"
-        )
-        try:
-            if channel_id:
-                sent, _ = SlackService.send_message(channel_id, channel_text)
-                if not sent:
-                    logger.warning("Coworking coverage channel notice was not delivered for %s", booking_date)
-        except Exception:
-            logger.exception("Coworking coverage channel notice failed for %s", booking_date)
-
-        if unconfirmed_count:
-            if not cancelling_opener_slack_id:
-                logger.warning("Coworking coverage opener DM unavailable: no Slack ID for %s", booking_date)
-                return
-            try:
-                sent, _ = SlackService.send_dm(
-                    cancelling_opener_slack_id,
-                    f"Your coworking booking for {booking_date.isoformat()} has been "
-                    f"cancelled. {problem}{follow_up} Please post updates in "
-                    f"{channel_reference} and help arrange another committee member to open.",
-                )
-                if not sent:
-                    logger.warning("Coworking coverage opener DM was not delivered for %s", booking_date)
-            except Exception:
-                logger.exception("Coworking coverage opener DM failed for %s", booking_date)
+        ).exists()
+        if not is_committee:
+            return
+        remaining = CoworkingBooking.objects.filter(
+            date=booking.date, status='booked', user__is_active=True,
+        ).exclude(pk=booking.pk)
+        if remaining.exists() and not remaining.filter(
+            CoworkingService._active_committee_attendee(
+                user_id_field='user_id', slack_id_field='user__slack_id',
+            )
+        ).exists():
+            raise LastCommitteeCancellationBlocked(booking.date)
 
     @staticmethod
     @transaction.atomic
@@ -2247,6 +2188,8 @@ class CoworkingService:
             
         Raises:
             ValueError: If booking not found
+            LastCommitteeCancellationBlocked: If other attendees still rely
+                on this committee booking for access on a restricted date.
             HistoricalCoworkingBookingError: If an active booking came from
                 the retired free-day pilot (anything other than a points
                 booking). Already-cancelled ones still return unchanged.
@@ -2313,6 +2256,8 @@ class CoworkingService:
         if booking.booking_source != 'points':
             raise HistoricalCoworkingBookingError()
 
+        CoworkingService._check_cancellation_coverage(booking)
+
         refunded = False
 
         booking.status = 'cancelled'
@@ -2348,29 +2293,6 @@ class CoworkingService:
         
         booking.save()
 
-        # Decide while holding the same date lock used by booking. Send only
-        # after commit, so rollbacks/retries cannot send a false cancellation.
-        owner = locked_users[booking.user_id]
-        if (
-            booking.date >= melbourne_today()
-            and requires_committee_booking(booking.date)
-            and User.objects.filter(pk=owner.pk, is_active=True).filter(
-                CoworkingService._active_committee_attendee(
-                    user_id_field='pk', slack_id_field='slack_id',
-                )
-            ).exists()
-            and not CoworkingService._committee_is_booked(booking.date)
-        ):
-            attendee_slack_ids = tuple(CoworkingBooking.objects.filter(
-                date=booking.date, status='booked', user__is_active=True,
-            ).order_by('user_id').values_list('user__slack_id', flat=True))
-            if attendee_slack_ids:
-                transaction.on_commit(
-                    lambda: CoworkingService._notify_coworking_coverage_gap(
-                        booking.date, attendee_slack_ids, owner.slack_id,
-                    )
-                )
-        
         return booking, refunded
     
     @staticmethod

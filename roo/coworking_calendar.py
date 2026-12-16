@@ -31,6 +31,20 @@ class CommitteeBookingRequired(ValueError):
         )
 
 
+class LastCommitteeCancellationBlocked(ValueError):
+    code = "last_committee_cancellation_blocked"
+
+    def __init__(self, booking_date: date):
+        super().__init__(
+            f"This coworking booking for {booking_date.isoformat()} cannot be "
+            "cancelled yet because other booked members are relying on the "
+            "last booked committee member for access. Please arrange for "
+            "another active committee member to book for the same date, then "
+            "try cancelling again. Coordinate in #cowork-and-chill-melbourne. "
+            "The booking is still active and no refund has been issued."
+        )
+
+
 def melbourne_today(at: datetime | None = None) -> date:
     return timezone.localdate(at, MELBOURNE)
 

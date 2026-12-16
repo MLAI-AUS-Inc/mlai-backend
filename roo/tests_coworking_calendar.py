@@ -1,5 +1,7 @@
 from datetime import date, datetime, timezone
+from types import SimpleNamespace
 from unittest.mock import patch
+from uuid import uuid4
 
 from django.core.checks import Error, Info
 from django.test import SimpleTestCase, override_settings
@@ -50,121 +52,67 @@ class CoworkingCalendarTests(SimpleTestCase):
                 else:
                     coverage.assert_not_called()
 
-    def test_coverage_gap_notifies_booking_channel_and_each_remaining_attendee(self):
+    def test_cancellation_requires_replacement_only_when_other_members_rely_on_last_committee(self):
+        from .coworking_calendar import LastCommitteeCancellationBlocked
         from .services import CoworkingService
 
-        with (
-            patch('integrations.services.slack.SlackService.get_channel_id_by_name', return_value='CBOOKINGS') as resolve,
-            patch('integrations.services.slack.SlackService.send_message', return_value=(True, '123')) as public,
-            patch('integrations.services.slack.SlackService.send_dm', return_value=(True, '456')) as private,
+        for day, committee, members, replacement, blocked in (
+            (date(2026, 12, 26), True, True, False, True),  # weekend
+            (date(2026, 12, 25), True, True, False, True),  # holiday
+            (date(2026, 12, 24), True, True, False, False),  # normal weekday
+            (date(2026, 12, 19), True, True, False, False),  # historical
+            (date(2026, 12, 26), False, True, False, False),  # ordinary attendee
+            (date(2026, 12, 26), True, False, False, False),  # nobody relies on opener
+            (date(2026, 12, 26), True, True, True, False),  # replacement booked
         ):
-            CoworkingService._notify_coworking_coverage_gap(
-                date(2026, 12, 26), ('UFIRST', 'USECOND'), 'UOPENER',
-            )
-        resolve.assert_called_once_with('cowork-and-chill-melbourne')
-        public.assert_called_once()
-        channel, text = public.call_args.args
-        self.assertEqual(channel, 'CBOOKINGS')
-        self.assertIn('2026-12-26', text)
-        self.assertIn('last booked committee member has cancelled', text)
-        self.assertIn('arrange access with another committee member', text)
-        self.assertNotIn("couldn't confirm private notification", text)
-        self.assertNotIn('UFIRST', text)
-        self.assertNotIn('USECOND', text)
-        self.assertEqual([call.args[0] for call in private.call_args_list], ['UFIRST', 'USECOND'])
-        for call in private.call_args_list:
-            text = call.args[1]
-            self.assertIn('2026-12-26', text)
-            self.assertIn('<#CBOOKINGS>', text)
-            self.assertIn('post updates there', text)
-            self.assertIn('Access is not confirmed', text)
-            self.assertIn('cancel your booking through Roo', text)
-            self.assertIn('usual cancellation and refund rules apply', text)
-
-    def test_channel_delivery_failure_or_missing_channel_does_not_prevent_attendee_dms(self):
-        from .services import CoworkingService
-
-        cases = (
-            ({'return_value': None}, {'return_value': (True, '123')}),
-            ({'side_effect': RuntimeError('Slack unavailable')}, {'return_value': (True, '123')}),
-            ({'return_value': 'CBOOKINGS'}, {'return_value': (False, None)}),
-            ({'return_value': 'CBOOKINGS'}, {'side_effect': RuntimeError('Slack unavailable')}),
-        )
-        for resolve_result, send_result in cases:
             with (
-                self.subTest(resolve=resolve_result, send=send_result),
-                patch('integrations.services.slack.SlackService.get_channel_id_by_name', **resolve_result),
-                patch('integrations.services.slack.SlackService.send_message', **send_result),
-                patch('integrations.services.slack.SlackService.send_dm', return_value=(True, '456')) as private,
-                self.assertLogs('roo.services', level='WARNING'),
+                self.subTest(day=day, committee=committee, members=members, replacement=replacement),
+                patch('roo.services.melbourne_today', return_value=date(2026, 12, 24)),
+                patch('roo.services.User.objects.filter') as users,
+                patch('roo.services.CoworkingBooking.objects.filter') as bookings,
             ):
-                CoworkingService._notify_coworking_coverage_gap(date(2026, 12, 26), ('UFIRST', 'USECOND'), 'UOPENER')
-                self.assertEqual(private.call_count, 2)
-                if resolve_result.get('return_value') is None:
-                    self.assertIn('#cowork-and-chill-melbourne', private.call_args.args[1])
+                users.return_value.filter.return_value.exists.return_value = committee
+                remaining = bookings.return_value.exclude.return_value
+                remaining.exists.return_value = members
+                remaining.filter.return_value.exists.return_value = replacement
+                booking = SimpleNamespace(pk=uuid4(), user_id=1, date=day)
+                if blocked:
+                    with self.assertRaises(LastCommitteeCancellationBlocked) as raised:
+                        CoworkingService._check_cancellation_coverage(booking)
+                    self.assertIn(day.isoformat(), str(raised.exception))
+                    self.assertIn('another active committee member to book for the same date', str(raised.exception))
+                    self.assertIn('booking is still active and no refund has been issued', str(raised.exception))
+                    bookings.return_value.exclude.assert_called_once_with(pk=booking.pk)
+                else:
+                    CoworkingService._check_cancellation_coverage(booking)
 
-    def test_failed_or_unavailable_attendee_dm_does_not_stop_other_notifications(self):
-        from .services import CoworkingService
+    def test_last_committee_cancellation_returns_actionable_conflict_without_slack_delivery(self):
+        from rest_framework.parsers import JSONParser
+        from rest_framework.request import Request
+        from rest_framework.test import APIRequestFactory
+        from .coworking_calendar import LastCommitteeCancellationBlocked
+        from .views import CoworkingViewSet
 
-        for failed in ((False, None), RuntimeError('Slack unavailable')):
-            with (
-                self.subTest(failed=failed),
-                patch('integrations.services.slack.SlackService.get_channel_id_by_name', return_value='CBOOKINGS'),
-                patch('integrations.services.slack.SlackService.send_message', return_value=(True, '123')) as public,
-                patch('integrations.services.slack.SlackService.send_dm', side_effect=[failed, (True, '456')]) as private,
-                self.assertLogs('roo.services', level='WARNING'),
-            ):
-                CoworkingService._notify_coworking_coverage_gap(
-                    date(2026, 12, 26), (None, '', 'UFIRST', 'USECOND'), None,
-                )
-                public.assert_called_once()
-                self.assertEqual([call.args[0] for call in private.call_args_list], ['UFIRST', 'USECOND'])
-                self.assertIn('private notification for 3 members', public.call_args.args[1])
-
-    def test_unconfirmed_attendee_count_is_shared_without_identities_with_channel_and_cancelling_opener(self):
-        from .services import CoworkingService
-
+        owner = object()
+        booking = SimpleNamespace(id=uuid4(), user=owner)
         with (
-            patch('integrations.services.slack.SlackService.get_channel_id_by_name', return_value='CBOOKINGS'),
-            patch('integrations.services.slack.SlackService.send_message', return_value=(True, '123')) as public,
-            patch('integrations.services.slack.SlackService.send_dm', side_effect=[
-                (False, None), RuntimeError('Slack unavailable'), (True, '456'), (True, '789'),
-            ]) as private,
-            self.assertLogs('roo.services', level='WARNING'),
+            patch('roo.views.PointsService.get_user_by_slack_id', return_value=owner),
+            patch('roo.views.CoworkingBooking.objects.get', return_value=booking),
+            patch('roo.views.CoworkingService.cancel', side_effect=LastCommitteeCancellationBlocked(date(2026, 12, 26))),
+            patch('integrations.services.slack.SlackService.send_message') as public,
+            patch('integrations.services.slack.SlackService.send_dm') as private,
         ):
-            CoworkingService._notify_coworking_coverage_gap(
-                date(2026, 12, 26), (None, None, '', 'UFAILED', 'UERROR', 'UOK'), 'UOPENER',
-            )
-        self.assertEqual([call.args[0] for call in private.call_args_list],
-                         ['UFAILED', 'UERROR', 'UOK', 'UOPENER'])
-        public.assert_called_once()
-        for text in (public.call_args.args[1], private.call_args.args[1]):
-            self.assertIn('private notification for 5 members booked for 2026-12-26', text)
-            self.assertIn('no linked Slack account', text)
-            self.assertIn("DM delivery wasn't confirmed", text)
-            self.assertIn('Please help contact them', text)
-            for recipient in ('UFAILED', 'UERROR', 'UOK', 'UOPENER'):
-                self.assertNotIn(recipient, text)
-            self.assertNotIn('@', text)
-        self.assertIn('<#CBOOKINGS>', private.call_args.args[1])
-
-    def test_failed_channel_and_opener_delivery_do_not_raise_or_stop_remaining_attendee_dms(self):
-        from .services import CoworkingService
-
-        for failed in ((False, None), RuntimeError('Slack unavailable')):
-            with (
-                self.subTest(failed=failed),
-                patch('integrations.services.slack.SlackService.get_channel_id_by_name', return_value='CBOOKINGS'),
-                patch('integrations.services.slack.SlackService.send_message', side_effect=RuntimeError('Slack unavailable')) as public,
-                patch('integrations.services.slack.SlackService.send_dm', side_effect=[(True, '456'), failed]) as private,
-                self.assertLogs('roo.services', level='WARNING'),
-            ):
-                CoworkingService._notify_coworking_coverage_gap(
-                    date(2026, 12, 26), (None, 'UOK'), 'UOPENER',
-                )
-                public.assert_called_once()
-                self.assertEqual([call.args[0] for call in private.call_args_list], ['UOK', 'UOPENER'])
-                self.assertIn('private notification for 1 member booked for 2026-12-26', private.call_args.args[1])
+            request = Request(APIRequestFactory().post('/cancel/', {
+                'slack_user_id': 'UCOMMITTEE', 'booking_id': str(booking.id),
+            }, format='json'), parsers=[JSONParser()])
+            response = CoworkingViewSet().cancel(request)
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.data['code'], 'last_committee_cancellation_blocked')
+        self.assertIn('2026-12-26', response.data['error'])
+        self.assertIn('#cowork-and-chill-melbourne', response.data['error'])
+        self.assertIn('try cancelling again', response.data['error'])
+        public.assert_not_called()
+        private.assert_not_called()
 
     def test_weekend_public_holiday_and_substitute_day_require_coverage(self):
         for day in (date(2026, 12, 5), date(2026, 12, 6), date(2026, 12, 25),

@@ -160,35 +160,35 @@ points booking cancelled before the refund cutoff is refunded once, and a
 repeat call on a cancelled booking returns it unchanged with
 `already_cancelled: true`.
 
-Cancelling the last booked committee member on a weekend or Melbourne public
-holiday is allowed, even when other active members still have bookings. For
-today or a future date, the backend checks the remaining bookings under the
-date lock and snapshots the remaining active attendees. After the cancellation
-commits, it posts one access-gap notice in `cowork-and-chill-melbourne` and
-sends each remaining attendee with a linked Slack ID a private message. The
-notice asks members to arrange access with another committee member and share
-updates in the booking channel. The private message explains that access is
-unconfirmed until a replacement committee member books for that date and that
-the attendee can cancel through Roo under the usual cancellation/refund rules.
-After attempting attendee DMs, the single channel notice includes the count of
-members who have no Slack ID or whose DM delivery was not confirmed, and asks
-for help contacting them and coordinating access. If this count is nonzero,
-the departing committee member also receives a DM with the count and a request
-to coordinate in the booking channel. This goes to the booking's departing
-opener, even when an admin cancelled on their behalf. These summaries include
-no attendee names, email addresses, Slack IDs, or payment details. Slack send
-success indicates acceptance, not that a member read the message.
+On weekends and Melbourne public holidays, the last active booked committee
+member cannot cancel while other active members remain booked for the same
+date. This applies to today and future dates, including admin cancellations
+on the committee member's behalf and members without Slack accounts. The
+backend checks under the same date lock used by booking, before changing the
+booking, returning a pass, or refunding points.
 
-Other bookings remain active; there is no automatic cancellation, refund,
-organiser assignment, or coverage-resolution cutoff. No notice is sent if
-another active committee member remains booked or no other active members are
-booked. Repeated cancellations do not send another notice. The departing
-opener does not need a linked Slack ID for the channel and attendee notices.
-Their follow-up DM is skipped and logged if their Slack ID is missing.
-Channel lookup/posting and each DM are
-independent best-effort attempts: failure in one does not stop the others or
-reverse cancellation. Failed deliveries and missing attendee Slack IDs are
-logged; there is no durable delivery queue or retry guarantee.
+A blocked cancellation returns HTTP 409 with
+`code: "last_committee_cancellation_blocked"` and an `error` explaining:
+
+> This coworking booking for [date] cannot be cancelled yet because other
+> booked members are relying on the last booked committee member for access.
+> Please arrange for another active committee member to book for the
+> same date, then try cancelling again. Coordinate in
+> #cowork-and-chill-melbourne. The booking is still active and no refund has
+> been issued.
+
+A replacement must have an active booking and an active committee role on an
+active MLAI account. A promise to cover, a booking on another date, or an
+inactive/cancelled replacement does not qualify. Once a replacement books, the
+original committee member can retry cancellation under the normal refund rules.
+Cancellation also remains available when no other active attendees remain, on
+normal weekdays, or for past dates. An ordinary attendee's cancellation is not
+blocked by this committee rule.
+
+A rejected cancellation sends no channel announcements, attendee DMs, committee
+follow-up DMs, or emails: nobody has cancelled and access coverage is unchanged.
+Clients should display the API error instead of confirming cancellation. The
+previous access-gap notifications and failed-delivery summaries are removed.
 
 Bookings from the retired free-day pilot (`booking_source` other than
 `points`) cost nothing and stay as attendance history. Cancelling an active one
