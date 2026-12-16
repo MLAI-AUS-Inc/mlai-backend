@@ -15,6 +15,7 @@ from rest_framework.exceptions import APIException, PermissionDenied, Validation
 
 from . import dot_matrix
 from .models import AgentEvent
+from .native_reactions import is_emoji, validate_reaction
 
 TURN_ID = re.compile(r"[A-Za-z0-9_-]{43}")
 
@@ -94,6 +95,57 @@ class PrivateTimeline:
             event.payload = {**event.payload, "state": "replied"}
             event.save(update_fields=["payload"])
 
+    def _reaction_cipher(self, event):
+        # Keep reactions separate from the text the connector is allowed to read.
+        key = self._digest("reaction", f"{self.resource}\0{event.pk}").digest()
+        return Fernet(base64.urlsafe_b64encode(key))
+
+    def _reaction(self, event):
+        value = event.payload.get("reaction")
+        if value is None:
+            return ""
+        try:
+            emoji = self._reaction_cipher(event).decrypt(value.encode("ascii")).decode()
+        except (AttributeError, TypeError, ValueError, InvalidToken, UnicodeError):
+            raise self.unavailable("Conversation history is unavailable.") from None
+        if not is_emoji(emoji):
+            raise self.unavailable("Conversation history is unavailable.")
+        return emoji
+
+    def react(self, event_id, emoji, transaction_id, *, visible=None):
+        """Set or remove the owner's private annotation under the caller's installation lock."""
+        validate_reaction(emoji, transaction_id)
+        key = event_id.removeprefix(self.event_prefix) if (
+            isinstance(event_id, str) and event_id.startswith(self.event_prefix)) else ""
+        if not re.fullmatch("[1-9][0-9]{0,18}", key) or int(key) > 2**63 - 1:
+            raise ValidationError("Invalid private message.")
+        events = self.messages()
+        if visible is not None:
+            events = events.filter(visible)
+        event = events.select_for_update().filter(pk=int(key)).first()
+        if event is None or (event.actor_kind, event.event_type) not in (
+                ("agent", "message.reply"), ("human", "message.request")):
+            raise PermissionDenied("This private message is unavailable.")
+
+        # Keep a bounded retry window so a delayed retry can't undo a newer
+        # reaction. Neither transaction IDs nor previous emoji are stored.
+        txn = self._digest("reaction-txn", f"{self.resource}\0{event.pk}\0{transaction_id}").hexdigest()
+        digest = self._digest("reaction-value", txn + "\0" + emoji).hexdigest()
+        recent = event.payload.get("reaction_receipts", [])
+        for previous, value in recent:
+            if previous == txn:
+                if not secrets.compare_digest(value, digest):
+                    raise ValidationError("This reaction transaction ID is already in use.")
+                return {"emoji": self._reaction(event)}
+        payload = {**event.payload, "reaction_receipts": [*recent[-7:], [txn, digest]]}
+        if emoji:
+            payload["reaction"] = self._reaction_cipher(event).encrypt(emoji.encode()).decode("ascii")
+        else:
+            payload.pop("reaction", None)
+        event.payload = payload
+        event.save(update_fields=["payload"])
+        return {"emoji": emoji}
+
     def reply_for(self, event_id):
         """Read only the final agent reply to this exact owner request in this DM revision."""
         if not isinstance(event_id, str) or not event_id.startswith(self.event_prefix):
@@ -142,6 +194,8 @@ class PrivateTimeline:
                     "at": int(event.occurred_at.timestamp() * 1000), "text": self.decrypt(event)}
             if rich:
                 item["kind"] = "text"
+                if emoji := self._reaction(event):
+                    item["my_reaction"] = emoji
                 if event.event_type == "message.reply":
                     item["reply_to"] = event.payload["reply_to"]
             messages.append(item)

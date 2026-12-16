@@ -6,7 +6,7 @@ from urllib.parse import quote, urlsplit
 from django.core import signing
 from rest_framework.exceptions import ValidationError
 
-from . import dot_matrix as matrix
+from . import dot_interactions, dot_matrix as matrix
 from .dot_assets import describe_asset
 from .native_providers import PRIVATE_AGENTS
 
@@ -209,7 +209,8 @@ def link_previews(content):
     return links
 
 
-def _room_message(binding, event, latest):
+def room_message(binding, event, latest):
+    """Project a verified original or edited message for both rendering and action checks."""
     content = _applied_content(binding, event, latest)
     relations = event["content"].get("m.relates_to")
     reply = relations.get("m.in_reply_to") if isinstance(relations, dict) else None
@@ -217,9 +218,11 @@ def _room_message(binding, event, latest):
     previews = link_previews(content)
     if previews:
         item["link_previews"] = previews
-    if isinstance(reply, dict) and not reply.get("com.beeper.cross_room_id"):
+    if (isinstance(reply, dict) and relations.get("is_falling_back", False) is False
+            and relations.get("rel_type") in (None, "m.thread")
+            and reply.get("room_id", binding.room) == binding.room and not reply.get("com.beeper.cross_room_id")):
         target = reply.get("event_id")
-        if isinstance(target, str) and matrix.EVENT_ID.fullmatch(target):
+        if isinstance(target, str) and target != event["event_id"] and matrix.EVENT_ID.fullmatch(target):
             item["reply_to"] = target
     body, msgtype = content.get("body"), content.get("msgtype")
     text = body.strip()[:16000] if isinstance(body, str) else ""
@@ -296,7 +299,7 @@ def recent_messages(binding, before=None, rich=False):
         if event["type"] == matrix.POLL_START and event["sender"] == binding.dot:
             item = _poll(binding, event, events, rich, poll_states.get(event["event_id"], []))
         elif event["type"] == "m.room.message":
-            item = _room_message(binding, event, latest)
+            item = room_message(binding, event, latest)
         else:
             continue
         if not rich:
@@ -305,6 +308,11 @@ def recent_messages(binding, before=None, rich=False):
                          "at": event["origin_server_ts"], **item})
     result = {"messages": messages}
     if rich:
+        if binding.app_id == "openai-dot":
+            result["native_replies"] = True
+        if dot_interactions.supports_reactions(binding):
+            result["reaction_mode"] = "matrix"
+            dot_interactions.hydrate(binding, result, events)
         token = page.get("end")
         within_link = all(not isinstance(e, dict) or type(e.get("origin_server_ts")) is not int
                           or e["origin_server_ts"] >= binding.since_ms for e in chunk)
