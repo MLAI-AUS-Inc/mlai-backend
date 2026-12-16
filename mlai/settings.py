@@ -266,6 +266,8 @@ INSTALLED_APPS = [
     'founder_tools',
     'data_access',
     'core',
+    'oauth2_provider',
+    'unified_auth.apps.UnifiedAuthConfig',
     'esafety',
     'generic_hackathons',
     'vibe_raising',
@@ -533,6 +535,34 @@ GMAIL_METADATA_PAGE_DEADLINE_SECONDS = float(os.getenv('GMAIL_METADATA_PAGE_DEAD
 
 AUTH_USER_MODEL = 'core.User'
 
+OAUTH2_PROVIDER = {
+    "OAUTH2_VALIDATOR_CLASS": "unified_auth.validators.UnifiedOAuthValidator",
+    "SCOPES": {"profile": "Read your MLAI identity"},
+    "DEFAULT_SCOPES": ["profile"],
+    "ACCESS_TOKEN_EXPIRE_SECONDS": 900,
+    "AUTHORIZATION_CODE_EXPIRE_SECONDS": 60,
+    "REFRESH_TOKEN_EXPIRE_SECONDS": 86400,
+    "ROTATE_REFRESH_TOKEN": True,
+    "REFRESH_TOKEN_REUSE_PROTECTION": True,
+    "PKCE_REQUIRED": True,
+    "COMPLIANT_BCP_RFC9700_PKCE_METHOD": True,
+    "COMPLIANT_BCP_RFC9700_IMPLICIT_GRANT": True,
+    "COMPLIANT_BCP_RFC9700_PASSWORD_GRANT": True,
+    "COMPLIANT_BCP_RFC9700_ACCESS_TOKEN_TRANSPORT": True,
+    "COMPLIANT_BCP_RFC9700_AUTHZ_RESPONSE_ISS": True,
+    "COMPLIANT_BCP_RFC9700_TOKEN_STORAGE": True,
+    # DOT uses this issuer for OAuth RFC 9207 even while OIDC is disabled.
+    "OIDC_ISS_ENDPOINT": os.getenv(
+        "MLAI_UNIFIED_AUTH_ISSUER",
+        "http://localhost:8000" if IS_LOCAL_ENV else "https://api.mlai.au",
+    ).rstrip("/"),
+    "ALLOW_URI_WILDCARDS": False,
+    "ALLOW_LOCALHOST_LOOPBACK": False,
+    "DCR_ENABLED": False,
+    "CIMD_ENABLED": False,
+    "OIDC_ENABLED": False,
+}
+
 # Client IP for rate limits (core.client_ip.trusted_client_ip): the number of
 # proxies in front of Django that write X-Forwarded-For. Production nginx sets
 # X-Forwarded-For to $remote_addr (the CF-Connecting-IP real IP), so the
@@ -553,6 +583,7 @@ AUTH_THROTTLE_IP_BOOTSTRAP_AUTHENTICATED_PER_10M = int(
 # (auth/device/start and auth/device/exchange), still bounded per device key.
 AUTH_THROTTLE_IP_DEVICE_AUTH_PER_10M = int(os.getenv('AUTH_THROTTLE_IP_DEVICE_AUTH_PER_10M', '300'))
 
+_auth_endpoint_rate = None if _RUNNING_TESTS else os.getenv('AUTH_ENDPOINT_RATE', '20/minute')
 REST_FRAMEWORK = {
     'DEFAULT_PERMISSION_CLASSES': [
         'rest_framework.permissions.IsAuthenticated',
@@ -574,7 +605,8 @@ REST_FRAMEWORK = {
         # credential-enumeration and magic-link email spam. Disabled under the
         # test runner so suites that issue many auth calls in a loop aren't
         # tripped; production/dev keep the limits.
-        'auth_endpoint': None if _RUNNING_TESTS else os.getenv('AUTH_ENDPOINT_RATE', '20/minute'),
+        'auth_endpoint': _auth_endpoint_rate,
+        'unified_login': _auth_endpoint_rate,
         'auth_magic_link': None if _RUNNING_TESTS else os.getenv('AUTH_MAGIC_LINK_RATE', '5/minute'),
         'community_chat_session': os.getenv('COMMUNITY_CHAT_SESSION_RATE', '120/minute'),
         'community_chat_link_preview': os.getenv('COMMUNITY_CHAT_LINK_PREVIEW_RATE', '300/minute'),
@@ -1076,6 +1108,9 @@ LOGGING = {
         },
     },
     'loggers': {
+        # OAuth debug output can contain credentials.
+        'oauthlib': {'handlers': ['console'], 'level': 'WARNING', 'propagate': False},
+        'oauth2_provider': {'handlers': ['console'], 'level': 'WARNING', 'propagate': False},
         'jobs': {
             'handlers': ['console'],
             'level': DJANGO_LOG_LEVEL,
@@ -1622,7 +1657,7 @@ MESSAGE_SYNC_UNREAD_PREFETCH_ENABLED = _env_is_true('MESSAGE_SYNC_UNREAD_PREFETC
 MESSAGE_SYNC_UNREAD_PREFETCH_PER_HOUR = int(os.getenv('MESSAGE_SYNC_UNREAD_PREFETCH_PER_HOUR', '6'))
 # Re-check parked group-DM/private-channel sources at the start of each owner's
 # discovery turn instead of waiting for the paced directory page. Requires
-# MESSAGE_SYNC_ENABLED for the durable lease and shared provider budgets.
+# MESSAGE_SYNC_ENABLED for the durable lease and unified provider budgets.
 MESSAGE_SYNC_TARGETED_STAGED_ROUTING = _env_is_true('MESSAGE_SYNC_TARGETED_STAGED_ROUTING', False)
 MESSAGE_SYNC_INBOX_READ_EXPORT = _env_is_true('MESSAGE_SYNC_INBOX_READ_EXPORT', False)
 MESSAGE_SYNC_INBOX_CURSOR_PUSH = _env_is_true('MESSAGE_SYNC_INBOX_CURSOR_PUSH', False)

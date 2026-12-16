@@ -34,7 +34,8 @@ the relevant deployment runbook, not in this document.
 
 | Package | Responsibility |
 | --- | --- |
-| `core` | Authentication, users, shared permissions, and common API behavior |
+| `core` | Users, existing authentication, shared permissions, and common API behavior |
+| `unified_auth` | Unified login screens, OAuth provider policy, client registration and lifecycle |
 | `organizations` | Organisation membership and organisation-owned state |
 | `founder_tools`, `startup_updates`, `vibe_raising` | Founder-facing product data and workflows |
 | `content_factory`, `content_analytics` | Content generation contracts, delivery, and analytics |

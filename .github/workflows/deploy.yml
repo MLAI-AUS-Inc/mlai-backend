@@ -102,6 +102,9 @@ jobs:
         python -m pip install --upgrade pip
         pip install --require-hashes -r requirements.lock
 
+    - name: Check unified MLAI OAuth provider in disposable SQLite
+      run: python scripts/test_unified_auth.py unified_auth.tests.test_provider
+
     - name: Verify pinned Articles failure and delivery contracts
       env:
         # Dedicated read-only Contents access to the private canonical CF repo.

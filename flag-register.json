@@ -26,6 +26,18 @@
   },
   "not_flags": [
     {
+      "name": "CIMD_ENABLED",
+      "reason": "Fixed Django OAuth Toolkit option in OAUTH2_PROVIDER. Client ID metadata document support is disabled."
+    },
+    {
+      "name": "DCR_ENABLED",
+      "reason": "Fixed Django OAuth Toolkit option in OAUTH2_PROVIDER. Dynamic client registration is disabled."
+    },
+    {
+      "name": "OIDC_ENABLED",
+      "reason": "Fixed Django OAuth Toolkit option in OAUTH2_PROVIDER. OpenID Connect is disabled."
+    },
+    {
       "name": "CONTENT_FACTORY_ARTICLES_COST_ACCOUNTING_ENABLED",
       "reason": "Content Factory setting named in the BE rollout inspection matrix; registered in content-factory's flag-register.json, not read here."
     },

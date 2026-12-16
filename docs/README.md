@@ -12,6 +12,8 @@ subsystem-specific contracts and runbooks.
 - [System email](system-email.md) — sign-in, reset and notification email through Resend on `notify.mlai.au`, per-message switch off Customer.io
 - [Daily startup grants scan](startup-grants.md) — Roo's grants and free-offers post in #help-and-startup-support, switches and manual runs
 
+- [Unified MLAI login and OAuth provider](unified-auth.md) — toolkit integration, clients and rollout
+
 ## Backend maintenance
 
 - [PostgreSQL off-host backup and restore](../ops/postgres-backup/README.md) — encrypted snapshots, the production timer and isolated restore verification
