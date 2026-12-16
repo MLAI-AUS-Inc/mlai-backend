@@ -479,6 +479,10 @@ def journey_for_context(context, config, *, capabilities=None, owner_view=False)
             user = getattr(getattr(context, "profile", None), "user", None)
             if (user is not None and user.pk == connection.authorized_by_id and operation is not None
                     and mapping(website.get("writePolicy")).get("allowed") is True):
+                from .website_setup_restart import offer as recovery_offer
+                recovery = recovery_offer(latest, config, company_id=context.company.pk, user=user)
+                if recovery:
+                    operation["receipt"] = {**operation["receipt"], **recovery}
                 from .website_setup_refresh import offer
                 refresh_setup = offer(latest, connection)
                 if refresh_setup:
