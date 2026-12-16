@@ -69,7 +69,15 @@ def collect_proofs(op, context, config, journey, *, now):
 
     if not source:
         return proofs, source
-    snapshot = connection.scan_snapshots.filter(generation=connection.generation, source_sha=source).exclude(
+    # A deliberate restart needs its own scan even when an older inventory
+    # matches HEAD. Let the normal goal planner enforce access and scan budgets.
+    from .website_setup_restart import restarting
+    scan_scope = {"generation": connection.generation, "source_sha": source}
+    if restarting(op):
+        if not op.receipt.get("scan_run_id"):
+            return proofs, source
+        scan_scope["run_id"] = op.receipt["scan_run_id"]
+    snapshot = connection.scan_snapshots.filter(**scan_scope).exclude(
         detector_version="github_head").order_by("-created_at", "-pk").first()
     if snapshot:
         raw = mapping(snapshot.evidence)

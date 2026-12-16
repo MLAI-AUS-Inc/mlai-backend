@@ -423,6 +423,10 @@ def prepare_receipt(op):
     """
     from .website_prepare_counters import at_cap, owner_can_retry, same_failure_stops
     receipt = without_stale_channel_options(op.receipt)
+    if op.state in {"pending", "running"}:
+        from .website_setup_restart import restarting
+        if restarting(op):
+            receipt["restarted_setup"] = True
     from .website_prepare_setup_cap import held_for_staff
     if op.state == "cancelled" and held_for_staff(op.state, receipt):
         receipt["message"] = "Website preparation is stopped. Select Try again to ask the MLAI team to review the setup attempt limit."

@@ -193,7 +193,11 @@ class WebsiteConnectionActionView(APIView):
             if action != "prepare" and not (action == "github-revoke" and request.data.get("phase", "plan") == "plan"):
                 observe_owner_http(request, context, config, action="connection:" + action)
             if action == "prepare":
-                if "refresh_setup" in request.data:
+                if "restart_setup" in request.data:
+                    from .website_setup_restart import restart
+                    operation = restart(config, expected=dict(request.data), company_id=context.company.pk,
+                        user=request.user, submitted=request.data["restart_setup"])
+                elif "refresh_setup" in request.data:
                     from .website_setup_refresh import refresh
                     operation = refresh(config, expected=dict(request.data), company_id=context.company.pk,
                         user=request.user, submitted=request.data["refresh_setup"])
