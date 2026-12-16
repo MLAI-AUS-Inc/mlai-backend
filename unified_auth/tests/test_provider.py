@@ -135,6 +135,23 @@ class UnifiedAuthTests(TestCase):
         self.assertEqual(self.exchange(code,client_id='another-portal',redirect_uri=self.other.redirect_uris).status_code,400)
         self.assertEqual(self.exchange(code).status_code,200)
 
+    def test_registered_loopback_ip_accepts_ephemeral_port(self):
+        self.application.redirect_uris = 'http://127.0.0.1:9000/auth/callback'
+        self.application.save(update_fields=['redirect_uris'])
+        request_uri = 'http://127.0.0.1:9010/auth/callback'
+        code = self.code(redirect_uri=request_uri)
+        packet = self.exchange(code, redirect_uri=request_uri)
+        self.assertEqual(packet.status_code, 200, packet.content)
+
+    def test_localhost_callback_keeps_registered_port(self):
+        self.application.redirect_uris = 'http://localhost:9000/auth/callback'
+        self.application.save(update_fields=['redirect_uris'])
+        self.client.force_login(self.user)
+        response = self.client.get(PREFIX + 'authorize/', {
+            **self.query, 'redirect_uri': 'http://localhost:9010/auth/callback'})
+        self.assertIn(response.status_code, (200, 400, 403))
+        self.assertFalse(get_grant_model().objects.filter(user=self.user).exists())
+
     def test_unauthorized_redirect_and_non_s256_pkce_are_rejected(self):
         self.client.force_login(self.user)
         for query in ({'redirect_uri':'https://evil.test/auth/callback'},

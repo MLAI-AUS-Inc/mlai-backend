@@ -3,7 +3,7 @@ from django.core.management.base import BaseCommand, CommandError
 
 
 class Command(BaseCommand):
-    help = "Register a unified-login client with exact callback URIs (no schema changes)."
+    help = "Register a unified-login client with registered callback URIs (no schema changes)."
 
     def add_arguments(self, parser):
         parser.add_argument('--client-id', required=True)
@@ -15,7 +15,7 @@ class Command(BaseCommand):
         from oauth2_provider.models import get_application_model
         if (not options['client_id'] or len(options['client_id']) > 100
                 or not all(valid_redirect(uri) for uri in options['redirect_uri'])):
-            raise CommandError('Use a client ID and exact HTTPS or HTTP loopback callbacks.')
+            raise CommandError('Use a client ID and HTTPS or HTTP loopback callbacks.')
         application = get_application_model()
         application.objects.update_or_create(client_id=options['client_id'], defaults={
             'name': options['name'], 'client_type': application.CLIENT_PUBLIC,

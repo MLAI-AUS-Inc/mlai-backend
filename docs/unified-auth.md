@@ -58,7 +58,10 @@ and expire after one day of inactivity measured from the paired access token's
 expiry. Each successful refresh starts a new window, so an active session can
 continue beyond one day. Wildcard callbacks, public HTTP callbacks, password grants,
 client-credentials grants, implicit grants and dynamic client registration are
-not exposed. HTTPS callbacks and exact HTTP loopback callbacks are supported.
+not exposed. HTTPS callbacks require an exact registered URI. HTTP callbacks
+use a registered loopback host and path. For registered 127.0.0.1 or [::1]
+callbacks, the toolkit accepts any port chosen at authorization time. Localhost
+requires the registered port because ALLOW_LOCALHOST_LOOPBACK is disabled.
 The toolkit's client-management UI is not mounted publicly; operators register
 clients using the command below or Django admin.
 
@@ -94,12 +97,13 @@ provider limits. Client-specific behavior belongs in that application’s docume
      --redirect-uri http://127.0.0.1:9000/auth/callback
    ```
 
-   Use the provisioned HTTPS callback in production. Multiple exact callbacks can
-   be supplied with repeated `--redirect-uri`. This command writes registration
+   Use the provisioned HTTPS callback in production. Multiple callbacks can
+   be supplied with repeated `--redirect-uri`. The port may vary for registered
+   loopback IP callbacks as described above. This command writes registration
    records only; it applies no migrations and prints no credentials. Public
    clients use PKCE rather than a shared client secret. Consent remains required.
 4. Configure the client application with the provider URL, registered client ID
-   and exact callback. Consumers must verify their expected client/audience and
+   and registered callback. Consumers must verify their expected client/audience and
    apply their own authorization policy. Application-specific integration
    instructions belong in the client repository.
 
