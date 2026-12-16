@@ -101,9 +101,27 @@ def authorize(proof, key, team, project, relay, version, *, admin, reader):
     require(reader and isinstance(access, dict) and row["lead"] == access["lead"]
             and isinstance(access["clients"], list) and access["clients"]
             and isinstance(access["builders"], list))
-    keys = [hex_id(k) for k in [access["lead"], *access["clients"], *access["builders"]]]
-    require(len(keys) == len(set(keys))
-            and (key in access["clients"] or (key == access["lead"] and role != "guest")))
+    # Only the current relay-signed roster may join a retired signing key to a
+    # verified installation. A human-readable name is never identity evidence.
+    people = {}
+    for entry in states[39002]["tags"]:
+        if entry[:1] == ["tracker-person"]:
+            require(len(entry) == 3)
+            device, person = hex_id(entry[1]), uuid(entry[2])
+            require(device not in people)
+            people[device] = person
+
+    def account(device):
+        device = hex_id(device)
+        return people.get(device, device)
+
+    lead = account(access["lead"])
+    clients = [account(k) for k in access["clients"]]
+    workers = [lead, *(account(k) for k in access["builders"])]
+    require(len(clients) == len(set(clients)) and len(workers) == len(set(workers))
+            and len(set(clients + workers)) <= 500)
+    viewer = account(key)
+    require(viewer in clients or (viewer == lead and role != "guest"))
 
 
 class ProjectReportView(APIView):
