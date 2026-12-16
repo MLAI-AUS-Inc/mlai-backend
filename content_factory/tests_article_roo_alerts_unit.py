@@ -271,3 +271,58 @@ class FounderEscalationProjectionTests(JourneyFixture, TestCase):
         self.assertEqual(next(s for s in sent["steps"] if s["id"] == sent["stage"])["copy"]["body"], notices.SENT)
         for key in ("stage", "state", "action", "next", "capabilities", "article", "deliveryMode", "holdingReason"):
             self.assertEqual(sent[key], baseline[key])
+
+
+@override_settings(ARTICLES_ROO_ESCALATION_SHADOW_ENABLED=True,
+                   ARTICLES_FOUNDER_JOURNEY_ALERTS_SINCE="2020-01-01",
+                   CONTENT_FACTORY_ROO_ESCALATION_ACCOUNT_ID="",
+                   CONTENT_FACTORY_ROO_ESCALATION_SINCE="")
+class ShadowTests(TestCase):
+    def setUp(self):
+        self.org = Organization.objects.create(domain="example.invalid", name="Example")
+        self.site = WebsiteConnection.objects.create(organization=self.org, github_repo="example/site")
+        OrganizationContentConfig.objects.create(organization=self.org, website_connection=self.site)
+        self.run = ContentFactoryRun.objects.create(organization=self.org, run_id="setup-1",
+            workflow="article_system_setup", status="failed",
+            run_request={"website_connection_id": str(self.site.pk), "connection_generation": 1},
+            result={"repair_receipt": {"exhausted": True, "rounds": 2, "stop": "repair_cap_reached"}})
+        self.op = WebsiteConnectionOperation.objects.create(action="prepare", state="needs_attention", connection=self.site,
+            generation=1, idempotency_key="prepare", attempts=1, payload={"attempt": 1}, receipt={
+                "status": "staff_fixing", "child_run_id": self.run.run_id,
+                "staff_fixing": {"since": timezone.now().isoformat(), "run_id": self.run.run_id,
+                                 "repair_stop": "repair_cap_reached", "exit": None}})
+        self.factory = self.enterContext(patch.object(notices, "_client"))
+        self.roster = self.enterContext(patch.object(notices, "_recipient"))
+        self.rows = WebsiteConnectionOperation.objects.filter(action="goal-alert")
+
+    def test_shadow_counts_current_holds_without_a_recipient_and_without_effects(self):
+        self.assertEqual(notices.sweep(), {"shadow": True, "sampled": 1, "setup": 1, "preview": 0})
+        self.op.state = "pending"
+        self.op.save()
+        self.assertEqual(notices.sweep()["setup"], 0)
+        self.assertFalse(self.rows.exists())
+        self.factory.assert_not_called()
+        self.roster.assert_not_called()
+
+    @override_settings(CONTENT_FACTORY_ROO_ESCALATION_ACCOUNT_ID="501",
+                       CONTENT_FACTORY_ROO_ESCALATION_SINCE="2020-01-01T00:00:00Z")
+    def test_shadow_overrides_live_reservation_and_drain(self):
+        notices.reserve_setup(self.op)
+        self.assertFalse(self.rows.exists())
+        with self.settings(ARTICLES_ROO_ESCALATION_SHADOW_ENABLED=False):
+            notices.reserve_setup(self.op)
+        self.assertEqual(notices.sweep()["setup"], 1)
+        self.assertEqual(self.rows.get().attempts, 0)
+        self.factory.assert_not_called()
+        self.roster.assert_not_called()
+
+    @override_settings(CONTENT_FACTORY_ROO_ESCALATION_ACCOUNT_ID="501",
+                       CONTENT_FACTORY_ROO_ESCALATION_SINCE="2020-01-01T00:00:00Z")
+    def test_history_horizon_and_later_activation_both_apply(self):
+        for cutoffs in ({"ARTICLES_FOUNDER_JOURNEY_ALERTS_SINCE": "2099-01-01"},
+                        {"CONTENT_FACTORY_ROO_ESCALATION_SINCE": "2099-01-01T00:00:00Z"}):
+            with self.settings(**cutoffs):
+                self.assertEqual(notices.sweep()["sampled"], 0)
+                with self.settings(ARTICLES_ROO_ESCALATION_SHADOW_ENABLED=False):
+                    notices.reserve_setup(self.op)
+                    self.assertFalse(self.rows.exists())

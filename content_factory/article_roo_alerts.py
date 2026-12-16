@@ -36,14 +36,30 @@ def _map(value):
     return value if isinstance(value, dict) else {}
 
 
+def _shadow():
+    return getattr(settings, "ARTICLES_ROO_ESCALATION_SHADOW_ENABLED", False) is True
+
+
+def _since():
+    """Both modes respect the global horizon and any later private cutoff."""
+    from .founder_journey_alerts import alerts_since
+
+    raw = getattr(settings, "CONTENT_FACTORY_ROO_ESCALATION_SINCE", "")
+    if not raw:
+        return alerts_since()
+    start = parse_datetime(raw)
+    if not start or not timezone.is_aware(start):
+        raise ValueError("Roo escalation needs an activation timestamp with time zone")
+    return max(start, alerts_since())
+
+
 def _target():
     """Require an explicit account and rollout time. Never page for historical failures."""
     account = getattr(settings, "CONTENT_FACTORY_ROO_ESCALATION_ACCOUNT_ID", "")
     since = getattr(settings, "CONTENT_FACTORY_ROO_ESCALATION_SINCE", "")
     try:
-        start = parse_datetime(since)
-        if start and timezone.is_aware(start) and re.fullmatch(r"[1-9][0-9]{0,17}", account):
-            return int(account), start
+        if not _shadow() and since and re.fullmatch(r"[1-9][0-9]{0,17}", account):
+            return int(account), _since()
     except (TypeError, ValueError, OverflowError):
         pass
     return None
@@ -119,7 +135,7 @@ def _setup_proof(op, run):
     return None
 
 
-def _incident(site, run, op=None):
+def _incident(site, run, op=None, *, shadow_since=None):
     """Bind to a single saved generation, worker and failure, with no page content."""
     from .founder_journey import is_hidden_run, is_retrying
     from .founder_journey_alerts import is_scheduler_run
@@ -131,8 +147,9 @@ def _incident(site, run, op=None):
     from .website_operations import deletion_epoch, workflow_operation_state
 
     target = _target()
-    if (not target or not site or not run or site.state != "connected"
-            or run.organization_id != site.organization_id or run.created_at < target[1]
+    since = shadow_since or (target and target[1])
+    if (not since or not site or not run or site.state != "connected"
+            or run.organization_id != site.organization_id or run.created_at < since
             or is_test_org(site.organization_id) or is_scheduler_run(run) or is_hidden_run(run)
             or is_retrying(run) or user_stop_intent(run) or _pending(_map(run.result))):
         return None
@@ -160,7 +177,7 @@ def _incident(site, run, op=None):
         kind = "preview"
     return {"version": 1, "kind": kind, "organization": str(site.organization_id),
             "connection": str(site.pk), "generation": site.generation, "deletion_epoch": deletion_epoch(site),
-            "owner": target[0], "run": run.pk, "proof": _digest([run.run_id, proof])}
+            "owner": target[0] if target else None, "run": run.pk, "proof": _digest([run.run_id, proof])}
 
 
 def _key(incident):
@@ -316,8 +333,38 @@ def _advance(pk, now):
     return _change(row, "roo_unknown")
 
 
+def _shadow_counts(limit):
+    """Read only recent potential holds. Never resolve the recipient or enqueue work."""
+    from django.db.models import Q
+    from workflow_runs.models import ContentFactoryRun
+    from .founder_journey_alerts import ARTICLE_WORKFLOWS
+    from .models import OrganizationContentConfig
+    from .website_journey import current_operation
+
+    since = _since()
+    candidates = ContentFactoryRun.objects.filter(
+        Q(workflow="article_system_setup", status__in=["failed", "blocked"]) |
+        Q(workflow__in=ARTICLE_WORKFLOWS, result__article_preview_quality__self_heal_exhausted=True),
+        created_at__gte=since, organization_id__isnull=False).order_by("-created_at", "-pk")
+    counts = {"shadow": True, "sampled": 0, "setup": 0, "preview": 0}
+    for run in candidates[:min(limit or 10, 10)]:
+        counts["sampled"] += 1
+        config = OrganizationContentConfig.objects.filter(organization_id=run.organization_id).select_related(
+            "website_connection").only("website_connection").first()
+        if not config or not config.website_connection_id:
+            continue
+        site = config.website_connection
+        op = current_operation(site) if run.workflow == "article_system_setup" else None
+        incident = _incident(site, run, op, shadow_since=since)
+        if incident:
+            counts[incident["kind"]] += 1
+    return counts
+
+
 def sweep(now=None, limit=None):
     """Deliver only private notices, with bounded retries before posting."""
+    if _shadow():
+        return _shadow_counts(limit)
     if not _target():
         return {"skipped": "flag_off"}
     start, now = monotonic(), now or timezone.now()

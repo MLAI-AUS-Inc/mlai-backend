@@ -231,7 +231,14 @@ this implementation.
 
 ## Private Roo escalation for exhausted website repairs
 
-The API, setup worker and scheduler read two server settings. Configure both
+Set `ARTICLES_ROO_ESCALATION_SHADOW_ENABLED=true` for a read-only sample
+of at most ten recent potential holds per tick. The scheduler reports sampled,
+eligible setup and eligible preview counts. It never resolves the recipient,
+reserves a notice or contacts Slack in shadow mode. This setting also pauses
+already queued notices. Both modes ignore runs created before UTC midnight
+on `ARTICLES_FOUNDER_JOURNEY_ALERTS_SINCE` or a later private activation time.
+
+With shadow mode off, the API, setup worker and scheduler read two server settings. Configure both
 only for an authorized rollout. Use the verified MLAI account primary key of
 the designated administrator in `CONTENT_FACTORY_ROO_ESCALATION_ACCOUNT_ID`
 and an ISO 8601 timestamp with timezone in `CONTENT_FACTORY_ROO_ESCALATION_SINCE`.

@@ -55,6 +55,11 @@
       "grandfathered": true,
       "reason": "Shipped before F4 rule 7 with an on/off switch but no shadow mode; gated by MY_STARTUP_ONE_FIELD_START_ENABLED."
     },
+    "self_heal:article_roo": {
+      "shadow_flag": "ARTICLES_ROO_ESCALATION_SHADOW_ENABLED",
+      "history_horizon": "ARTICLES_FOUNDER_JOURNEY_ALERTS_SINCE",
+      "reason": "Shadow counts a bounded sample of current exhausted website repairs without reserving notices or contacting Slack. Both modes respect the global alert horizon and any later private activation time."
+    },
     "self_heal:background_job_digest": {
       "grandfathered": true,
       "reason": "Shipped before F4 rule 7 with an on/off switch but no shadow mode; gated by ARTICLES_STAFF_ALERT_RULES_ENABLED."
