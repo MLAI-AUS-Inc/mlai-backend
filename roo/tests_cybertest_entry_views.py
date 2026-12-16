@@ -1,11 +1,16 @@
 """No-database endpoint contracts; real identity/storage is explicitly mocked."""
 from types import SimpleNamespace
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 from uuid import UUID
+from django.db import DatabaseError
 from django.test import SimpleTestCase, override_settings
 from django.core.cache import cache
 from rest_framework.test import APIRequestFactory, force_authenticate
 from rest_framework.exceptions import NotFound
+from community_chat.roo_avatar.models import CommunityRooAvatar
+from community_chat.roo_avatar.policy import empty_outfit
+from community_chat.roo_avatar.portraits import portrait_url
 from roo.cybertest_entry import EntryError
 from roo import cybertest_entry_views as views
 from roo.cybertest_checkout import _payer
@@ -151,7 +156,6 @@ class EntryViewTests(SimpleTestCase):
 
     @override_settings(CYBERTEST_BASE_PATH='/cybertest')
     def test_handoff_start_and_callback_use_the_same_reserved_path(self):
-        from urllib.parse import urlsplit
         with patch('community_chat.my_startup_views.get_object_or_404',return_value=self.company), patch.object(views,'authorize',return_value=self.identity):
             response=views.EntryView.as_view()(self.request())
             self.assertEqual(response.status_code,200)
@@ -231,6 +235,49 @@ class EntryViewTests(SimpleTestCase):
         with patch('community_chat.my_startup_views.get_object_or_404',return_value=self.company):
             response=views.AuthorizeView.as_view()(self.request('post',data={'return_url':'https://evil.test'}))
         self.assertEqual(response.status_code,400)
+
+    def authorize_company(self, native_company=None):
+        request = self.request('post', data={'state': 's' * 43, 'code_challenge': 'c' * 43})
+        if native_company is not None:
+            request.native_security_scope = {'company_id': native_company}
+        with (
+            patch('community_chat.my_startup_views.get_object_or_404', return_value=self.company),
+            patch.object(views, 'authorize', return_value=self.identity),
+        ):
+            return views.AuthorizeView.as_view()(request)
+
+    @override_settings(COMMUNITY_CHAT_VOLUNTEER_COMMUNITY='portrait-test')
+    def test_native_authorization_returns_only_the_members_saved_portrait(self):
+        dressed = {**empty_outfit(), 'fur': 'blue_flier', 'jacket': 'sage_bomber'}
+        for version, outfit in [(None, None), (0, empty_outfit()), (1, dressed), (2, empty_outfit())]:
+            with self.subTest(version=version), patch.object(CommunityRooAvatar.objects, 'filter') as lookup:
+                lookup.return_value.first.return_value = (
+                    CommunityRooAvatar(version=version, **outfit) if outfit else None
+                )
+                response = self.authorize_company(COMPANY)
+                lookup.assert_called_once_with(user=self.user, community='portrait-test')
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response['Cache-Control'], 'private, no-store')
+                self.assertEqual(set(parse_qs(urlsplit(response.data['callback_url']).query)), {'code', 'state'})
+                if version:
+                    self.assertEqual(response.data['roo_portrait_url'], portrait_url(outfit))
+                else:
+                    self.assertNotIn('roo_portrait_url', response.data)
+
+    def test_web_and_mismatched_company_never_read_the_wardrobe(self):
+        with patch.object(views, 'saved_portrait') as portrait:
+            web = self.authorize_company()
+            self.assertEqual(web.status_code, 200)
+            self.assertNotIn('roo_portrait_url', web.data)
+            self.assertEqual(self.authorize_company(WORKSPACE).status_code, 403)
+            portrait.assert_not_called()
+
+    def test_unavailable_portrait_does_not_block_native_authorization(self):
+        with patch.object(views, 'saved_portrait', side_effect=DatabaseError):
+            response = self.authorize_company(COMPANY)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('callback_url', response.data)
+        self.assertNotIn('roo_portrait_url', response.data)
 
     def test_nonlocal_or_live_configuration_is_rejected(self):
         for overrides in [dict(DEBUG=False),dict(CYBERTEST_APP_ORIGIN='https://cybertest.example'),dict(CYBERTEST_BILLING_MODE='live'),dict(CYBERTEST_ENTRY_LOCAL_ENABLED=False)]:

@@ -6,6 +6,7 @@ from uuid import UUID, uuid4
 
 from django.conf import settings
 from django.core.cache import cache
+from django.db import DatabaseError
 from django.utils import timezone
 from rest_framework.response import Response
 from rest_framework.throttling import SimpleRateThrottle
@@ -17,6 +18,7 @@ from .cybertest_native_session import NativeSecurityAuthentication, issue_native
 from community_chat.models import CommunityChatAccountSession
 from community_chat.my_startup_views import MyStartupAccess
 from community_chat.onboarding import require_community_access
+from community_chat.roo_avatar.services import saved_portrait
 from founder_tools.models import VibeRaisingCompany
 from founder_tools.services import user_may_use_organization
 from .cybertest_entry import EntryAuthority, EntryError
@@ -201,8 +203,19 @@ class AuthorizeView(EntryErrors, MyStartupAccess, PrivateView):
         require_native_company(request, self.company.pk)
         code = authority().issue(str(session.pk), str(request.user.pk), str(self.company.pk),
                                  request.data.get('state'), request.data.get('code_challenge'))
-        return Response({'callback_url': origin + base_path(getattr(settings,'CYBERTEST_BASE_PATH','')) + '/auth/mlai/callback?' + urlencode(
-            {'code': code, 'state': request.data['state']}), **entry_metadata()})
+        callback = origin + base_path(getattr(settings, 'CYBERTEST_BASE_PATH', '')) + '/auth/mlai/callback'
+        data = {'callback_url': callback + '?' + urlencode({'code': code, 'state': request.data['state']}),
+                **entry_metadata()}
+        # The embedded app has no wardrobe access. Keep this optional artwork
+        # in the private response, outside the scanner callback and grant.
+        if getattr(request, 'native_security_scope', None) is not None:
+            try:
+                portrait = saved_portrait(request.user)
+            except (DatabaseError, KeyError, TypeError, ValueError):
+                portrait = None
+            if portrait:
+                data['roo_portrait_url'] = portrait
+        return Response(data)
 
 
 class ExchangeView(EntryErrors, ServiceView):
