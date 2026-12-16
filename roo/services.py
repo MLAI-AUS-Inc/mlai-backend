@@ -3118,6 +3118,8 @@ class RewardsService:
         """
         rewards = RewardsCatalog.objects.filter(is_active=True, event_discount_offer__isnull=True)
         
+        if settings.SHOP_REWARD_CODES:
+            rewards = rewards.exclude(code__in=settings.SHOP_REWARD_CODES)
         result = []
         for reward in rewards:
             item = {
@@ -3172,6 +3174,8 @@ class RewardsService:
         # Principal-first ordering keeps this points mutation compatible with
         # account merges, which lock User before any owned/catalog rows.
         user = User.objects.select_for_update().get(pk=user.pk)
+        if reward_code in settings.SHOP_REWARD_CODES:
+            raise ValueError("Choose your size in the MLAI Chat shop at https://chat.mlai.au/shop")
         # Lock reward for update to handle stock concurrency
         try:
             reward = RewardsCatalog.objects.select_for_update().get(code=reward_code, is_active=True)

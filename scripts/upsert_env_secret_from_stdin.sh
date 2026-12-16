@@ -27,7 +27,7 @@ case "$key" in
   SYSTEM_EMAIL_RESEND_API_KEY|\
   SYSTEM_EMAIL_RESEND_WEBHOOK_SECRET|\
   KINDNESS_CREDITS_ENCODED|\
-  LISTMONK_API_TOKEN) ;;
+  SHOP_STRIPE_KEY|SHOP_STRIPE_WEBHOOK_SECRET|LISTMONK_API_TOKEN) ;;
   *)
     echo "Unsupported production secret key" >&2
     exit 64
@@ -39,6 +39,14 @@ cd "$repo_root"
 umask 077
 secret="$(cat)"
 minimum_length=32
+if [[ "$key" == "SHOP_STRIPE_KEY" && ! "$secret" =~ ^(rk|sk)_(live|test)_[[:alnum:]]+$ ]]; then
+  echo "Invalid Stripe API key." >&2
+  exit 1
+fi
+if [[ "$key" == "SHOP_STRIPE_WEBHOOK_SECRET" && ! "$secret" =~ ^whsec_[[:alnum:]]+$ ]]; then
+  echo "Invalid Stripe webhook secret." >&2
+  exit 1
+fi
 if [[ "$key" == "SPAMHAUS_DQS_KEY" ]]; then
   minimum_length=26
   if ! [[ "$secret" =~ ^[a-zA-Z0-9]{26}$ ]]; then

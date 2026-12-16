@@ -224,6 +224,8 @@ urlpatterns = [
         AdminWrappedStatsSendView.as_view(),
         name="community_chat_admin_wrapped_stats_media_intel",
     ),
+    path("shop/", include("shop.member_urls")),
+    path("admin/shop/", include("shop.urls")),
     path("admin/team/", AdminTeamView.as_view(), name="community_chat_admin_team"),
     path("admin/team/search/", AdminTeamSearchView.as_view(), name="community_chat_admin_team_search"),
     path("admin/team/<int:member_id>/", AdminTeamMemberView.as_view(), name="community_chat_admin_team_member"),

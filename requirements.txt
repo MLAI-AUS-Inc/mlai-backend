@@ -55,3 +55,6 @@ app-store-server-library==3.1.2  # Apple's signed StoreKit transaction verifier
 # Bounded DNS reputation queries and offline bundled public-suffix classification.
 dnspython==2.9.2
 tldextract==5.4.0
+
+# Hosted apparel checkout and signed webhooks
+stripe==17.1.0

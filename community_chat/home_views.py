@@ -66,8 +66,11 @@ class CommunityHomeView(APIView):
             .distinct()
             .order_by("due_date", "id")[:HOME_ITEM_LIMIT]
         )
+        rewards = RewardsCatalog.objects.filter(is_active=True, event_discount_offer__isnull=True)
+        if settings.SHOP_REWARD_CODES:
+            rewards = rewards.exclude(code__in=settings.SHOP_REWARD_CODES)
         rewards = (
-            RewardsCatalog.objects.filter(is_active=True, event_discount_offer__isnull=True)
+            rewards
             .filter(Q(stock_remaining__isnull=True) | Q(stock_remaining__gt=0))
             .order_by("cost_points", "name")[:100]
         )
@@ -136,6 +139,7 @@ class CommunityHomeView(APIView):
                     "event_discounts": event_discounts_enabled(),
                     "coworking_booking": coworking_booking_available(request.user),
                     "link_love": False,
+                    **({"shop": True} if settings.SHOP_ENABLED else {}),
                     "mentor_booking": bool(getattr(settings, "MENTOR_BOOKING_ENABLED", False)),
                     "meeting_rooms": bool(
                         getattr(settings, "MEETING_ROOM_BOOKING_ENABLED", False)

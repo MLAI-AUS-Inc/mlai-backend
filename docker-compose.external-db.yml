@@ -13,6 +13,9 @@ services:
   managed-channel-worker:
     <<: *external-database
     depends_on: !reset []
+  shop-worker:
+    <<: *external-database
+    depends_on: !reset []
   event-discount-worker:
     <<: *external-database
     depends_on: !reset []

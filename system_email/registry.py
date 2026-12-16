@@ -34,6 +34,8 @@ class MessageSpec:
 
 
 _SPECS = (
+    MessageSpec(key="shop_receipt", category=NOTIFICATION, prerendered=True),
+    MessageSpec(key="shop_pickup_ready", category=NOTIFICATION, prerendered=True),
     MessageSpec(
         key="chat_signup_face",
         category=AUTH,
