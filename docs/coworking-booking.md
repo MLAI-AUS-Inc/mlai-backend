@@ -170,13 +170,22 @@ notice asks members to arrange access with another committee member and share
 updates in the booking channel. The private message explains that access is
 unconfirmed until a replacement committee member books for that date and that
 the attendee can cancel through Roo under the usual cancellation/refund rules.
-The channel notice does not list attendees or their payment details.
+After attempting attendee DMs, the single channel notice includes the count of
+members who have no Slack ID or whose DM delivery was not confirmed, and asks
+for help contacting them and coordinating access. If this count is nonzero,
+the departing committee member also receives a DM with the count and a request
+to coordinate in the booking channel. This goes to the booking's departing
+opener, even when an admin cancelled on their behalf. These summaries include
+no attendee names, email addresses, Slack IDs, or payment details. Slack send
+success indicates acceptance, not that a member read the message.
 
 Other bookings remain active; there is no automatic cancellation, refund,
 organiser assignment, or coverage-resolution cutoff. No notice is sent if
 another active committee member remains booked or no other active members are
 booked. Repeated cancellations do not send another notice. The departing
-opener does not need a linked Slack ID. Channel lookup/posting and each DM are
+opener does not need a linked Slack ID for the channel and attendee notices.
+Their follow-up DM is skipped and logged if their Slack ID is missing.
+Channel lookup/posting and each DM are
 independent best-effort attempts: failure in one does not stop the others or
 reverse cancellation. Failed deliveries and missing attendee Slack IDs are
 logged; there is no durable delivery queue or retry guarantee.

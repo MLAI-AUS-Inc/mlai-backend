@@ -2196,7 +2196,7 @@ class CoworkingCommitteeCoverageTests(APITestCase):
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.data['booking']['status'], 'cancelled')
             self.assertTrue(response.data['refunded'])
-            remind.assert_called_once_with(date(2026, 12, 26), (self.member.slack_id,))
+            remind.assert_called_once_with(date(2026, 12, 26), (self.member.slack_id,), self.committee.slack_id)
             with self.captureOnCommitCallbacks(execute=True):
                 repeat = self.client.post(reverse('coworking-cancel'), payload, format='json')
             self.assertTrue(repeat.data['already_cancelled'])
@@ -2221,7 +2221,7 @@ class CoworkingCommitteeCoverageTests(APITestCase):
             }, format='json')
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.data['refunded'])
-        notify.assert_called_once_with(date(2026, 12, 26), (self.member.slack_id,))
+        notify.assert_called_once_with(date(2026, 12, 26), (self.member.slack_id,), None)
 
     def test_coverage_notifications_only_include_remaining_active_bookings_on_same_date(self):
         PointsAdmin.objects.create(user=self.committee, role='committee')
@@ -2248,7 +2248,8 @@ class CoworkingCommitteeCoverageTests(APITestCase):
             }, format='json')
         self.assertEqual(response.status_code, 200)
         notify.assert_called_once()
-        day, recipients = notify.call_args.args
+        day, recipients, opener_slack_id = notify.call_args.args
+        self.assertEqual(opener_slack_id, self.committee.slack_id)
         self.assertEqual(day, date(2026, 12, 26))
         self.assertCountEqual(recipients, (self.member.slack_id, None))
 
@@ -2268,7 +2269,8 @@ class CoworkingCommitteeCoverageTests(APITestCase):
             }, format='json')
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.data['refunded'])
-        private.assert_called_once()
+        self.assertEqual([call.args[0] for call in private.call_args_list],
+                         [self.member.slack_id, self.committee.slack_id])
         self.assertEqual(CoworkingBooking.objects.get(pk=opener.data['id']).status, 'cancelled')
         self.assertEqual(CoworkingBooking.objects.get(pk=member.data['id']).status, 'booked')
         self.assertEqual(PointsAccount.objects.get(user=self.committee).balance, 50)

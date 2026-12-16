@@ -2147,6 +2147,7 @@ class CoworkingService:
     @staticmethod
     def _notify_coworking_coverage_gap(
         booking_date: date, attendee_slack_ids: tuple[Optional[str], ...],
+        cancelling_opener_slack_id: Optional[str],
     ):
         """Notify the booking channel and remaining attendees after commit."""
         from integrations.services.slack import SlackService
@@ -2157,24 +2158,13 @@ class CoworkingService:
             "booked committee member has cancelled, so there is currently no "
             "committee member booked to open the space."
         )
-        coordination = (
-            "Please arrange access with another committee member and share "
-            "updates in the booking channel. Access is not confirmed until "
-            "a replacement committee member books for that date."
-        )
         channel_id = None
         try:
             channel_id = SlackService.get_channel_id_by_name(channel_name)
-            if channel_id:
-                sent, _ = SlackService.send_message(
-                    channel_id, f"{problem} {coordination}",
-                )
-                if not sent:
-                    logger.warning("Coworking coverage channel notice was not delivered for %s", booking_date)
-            else:
+            if not channel_id:
                 logger.warning("Coworking coverage booking channel was not found for %s", booking_date)
         except Exception:
-            logger.exception("Coworking coverage channel notice failed for %s", booking_date)
+            logger.exception("Coworking coverage booking channel lookup failed for %s", booking_date)
 
         channel_reference = f'<#{channel_id}>' if channel_id else f'#{channel_name}'
         text = (
@@ -2185,16 +2175,59 @@ class CoworkingService:
             "booking through Roo; the usual cancellation and refund rules apply. "
             "Your booking has not been cancelled automatically."
         )
-        for slack_user_id in dict.fromkeys(attendee_slack_ids):
+        unconfirmed_count = 0
+        # One entry per remaining attendee, including each member without Slack.
+        for slack_user_id in attendee_slack_ids:
             if not slack_user_id:
+                unconfirmed_count += 1
                 logger.warning("Coworking coverage attendee DM unavailable: no Slack ID for %s", booking_date)
                 continue
             try:
                 sent, _ = SlackService.send_dm(slack_user_id, text)
                 if not sent:
+                    unconfirmed_count += 1
                     logger.warning("Coworking coverage attendee DM was not delivered for %s", booking_date)
             except Exception:
+                unconfirmed_count += 1
                 logger.exception("Coworking coverage attendee DM failed for %s", booking_date)
+
+        follow_up = ''
+        if unconfirmed_count:
+            noun = 'member' if unconfirmed_count == 1 else 'members'
+            follow_up = (
+                f" We couldn't confirm private notification for {unconfirmed_count} "
+                f"{noun} booked for {booking_date.isoformat()} because they have no "
+                "linked Slack account or their DM delivery wasn't confirmed. "
+                "Please help contact them and coordinate access in the booking channel."
+            )
+        channel_text = (
+            f"{problem} Please arrange access with another committee member and "
+            "share updates here. Access is not confirmed until a replacement "
+            f"committee member books for that date.{follow_up}"
+        )
+        try:
+            if channel_id:
+                sent, _ = SlackService.send_message(channel_id, channel_text)
+                if not sent:
+                    logger.warning("Coworking coverage channel notice was not delivered for %s", booking_date)
+        except Exception:
+            logger.exception("Coworking coverage channel notice failed for %s", booking_date)
+
+        if unconfirmed_count:
+            if not cancelling_opener_slack_id:
+                logger.warning("Coworking coverage opener DM unavailable: no Slack ID for %s", booking_date)
+                return
+            try:
+                sent, _ = SlackService.send_dm(
+                    cancelling_opener_slack_id,
+                    f"Your coworking booking for {booking_date.isoformat()} has been "
+                    f"cancelled. {problem}{follow_up} Please post updates in "
+                    f"{channel_reference} and help arrange another committee member to open.",
+                )
+                if not sent:
+                    logger.warning("Coworking coverage opener DM was not delivered for %s", booking_date)
+            except Exception:
+                logger.exception("Coworking coverage opener DM failed for %s", booking_date)
 
     @staticmethod
     @transaction.atomic
@@ -2334,7 +2367,7 @@ class CoworkingService:
             if attendee_slack_ids:
                 transaction.on_commit(
                     lambda: CoworkingService._notify_coworking_coverage_gap(
-                        booking.date, attendee_slack_ids,
+                        booking.date, attendee_slack_ids, owner.slack_id,
                     )
                 )
         
