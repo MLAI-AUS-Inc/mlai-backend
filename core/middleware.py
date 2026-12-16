@@ -104,6 +104,9 @@ class DesktopAuthCorsMiddleware:
 def safe_request_path(request) -> str:
     """Return a log-safe request path with OAuth credentials redacted."""
 
+    if request.path.startswith("/api/v1/auth/"):
+        return request.path
+
     full_path = request.get_full_path()
     try:
         parsed = urlsplit(full_path)
