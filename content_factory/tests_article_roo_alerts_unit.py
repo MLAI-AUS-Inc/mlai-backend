@@ -149,6 +149,84 @@ class RooEscalationTests(TestCase):
         self.assertEqual(notices.sweep(self.now), {"roo_fenced": 1})
         self.factory.assert_not_called()
 
+    def capture_rejection(self):
+        from .website_connections import contract_for
+        from . import website_setup_preview_views as views
+        from .tests_website_setup_preview_unit import HEAD, SOURCE
+
+        self.site.repository_id, self.site.branch = 123, "main"
+        self.site.save()
+        self.cfg.github_repo = self.site.github_repo
+        self.cfg.save()
+        workflow = WebsiteConnectionOperation.objects.create(connection=self.site, generation=self.site.generation,
+            action="workflow", state="running", idempotency_key="capture-setup", payload={
+                "workflow": self.run.workflow, "run_id": self.run.run_id, "attempt": 1, "expected_source_sha": SOURCE})
+        self.run.domain, self.run.github_repo = self.org.domain, self.site.github_repo
+        self.run.status, self.run.approval_state = "awaiting_approval", "approval_required"
+        self.run.run_request = {**contract_for(self.site), "operation_id": str(workflow.pk), "operation_attempt": 1,
+                                "expected_source_sha": SOURCE, "deletion_epoch": 0}
+        self.run.result = {"status": "design_preview_ready", "source_sha": SOURCE,
+                           "setup_ladder": {"head_sha": HEAD, "tier": "agentic"}}
+        self.run.created_at = timezone.now() - timedelta(minutes=10)
+        self.run.save()
+        self.op.state = "running"
+        self.op.receipt = {"child_run_id": self.run.run_id, "setup_run_id": self.run.run_id}
+        ended = timezone.now() - timedelta(minutes=6)
+        # Build the worker's payload independently of the backend's scope resolver.
+        binding = {"run_id": self.run.run_id, "operation_id": str(workflow.pk), "operation_attempt": 1,
+                   "execution_id": "", "website_connection_id": str(self.site.pk), "connection_generation": 1,
+                   "repository_id": 123, "source_sha": SOURCE, "candidate_sha": HEAD}
+        payload = {"capture_refusal": {"response_class": "proof_rejected", "binding_sha256": digest(binding)}}
+        with patch.object(timezone, "now", return_value=ended):
+            rejection = views._capture_rejection(self.run, payload)
+        response = SimpleNamespace(status_code=409, capture_rejection=rejection)
+        with patch.object(views.WebsiteSetupPreviewRecoveryView, "recover", return_value=response) as recover, \
+                patch("content_factory.website_staff_fixing._alert"):
+            self.assertTrue(views.await_exact_setup(self.op, self.run, None, user=None, now=ended))
+            self.assertEqual(self.op.state, "pending")
+            self.assertTrue(views.await_exact_setup(self.op, self.run, None, user=None, now=timezone.now()))
+            recover.assert_called_once()
+        self.assertEqual(self.op.receipt["staff_fixing"]["repair_stop"], "setup_capture_rejected")
+        return self.op.payload[views.CAPTURE_CLAIM]
+
+    @override_settings(ARTICLES_SETUP_VISUAL_PREVIEW_REQUIRED=True)
+    def test_rejected_capture_is_private_deduplicated_and_bound_to_current_candidate(self):
+        claim = self.capture_rejection()
+        self.save()
+        notices.reserve_setup(self.op)
+        self.assertEqual(self.rows.count(), 1)
+        self.assertFalse(notices.acknowledged(op=self.op))
+        self.assertEqual(notices.sweep(self.now), {"roo_sent": 1})
+        self.assertTrue(notices.acknowledged(op=self.op))
+        self.client_stub.chat_postMessage.assert_called_once()
+        self.assertNotIn(claim["result"]["candidate_sha"], str(self.rows.get().payload))
+        self.run.result["setup_ladder"]["head_sha"] = "4" * 40
+        self.run.save()
+        self.assertFalse(notices.acknowledged(op=self.op))
+
+    @override_settings(ARTICLES_SETUP_VISUAL_PREVIEW_REQUIRED=True)
+    def test_unattempted_unsettled_ambiguous_or_stale_capture_cannot_page(self):
+        from .tests_website_setup_preview_unit import preview
+        claim = self.capture_rejection()
+        for row, key, value in (
+                (self.op.receipt["staff_fixing"], "repair_rounds", 0),
+                (claim, "attempted", False), (claim, "until", (self.now + timedelta(minutes=5)).isoformat()), (claim, "result", {}),
+                (claim["result"], "response_class", "timeout"), (claim["result"], "execution_id", "stale"),
+                (claim["result"], "operation_attempt", 2), (claim["result"], "operation_id", "old"),
+                (claim["result"], "connection_generation", True), (claim["result"], "run_id", "replaced"),
+                (claim["result"], "candidate_sha", "5" * 40), (claim["result"], "source_sha", "5" * 40)):
+            with self.subTest(key=key):
+                original, row[key] = row[key], value
+                notices.reserve_setup(self.op)
+                self.assertFalse(self.rows.exists())
+                row[key] = original
+        self.save()
+        self.run.result["setup_preview_v1"] = preview(run_id=self.run.run_id, website_connection_id=str(self.site.pk),
+            connection_generation=1, repository_id=123, github_repo=self.site.github_repo)
+        self.run.save()
+        self.assertEqual(notices.sweep(self.now), {"roo_fenced": 1})
+        self.factory.assert_not_called()
+
     def test_ambiguous_or_wrong_channel_never_acknowledges_or_retries(self):
         self.save()
         self.client_stub.chat_postMessage.return_value["channel"] = "D9999999999"

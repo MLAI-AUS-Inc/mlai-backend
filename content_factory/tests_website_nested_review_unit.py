@@ -203,7 +203,7 @@ class NestedReviewScopeTests(SimpleTestCase):
         from .website_contract import SetupSourceScanRequired
 
         scope = contract_for(self.site)
-        evidence = {**scope, "scan_purpose": "inventory",
+        evidence = {**scope, "scan_purpose": "inventory", "scan_scope": "inventory", "scan_complete": True,
                     "repository_inventory": {"discovery_complete": True, "source_sha": self.sha}}
         run = SimpleNamespace(run_id="verified-inventory", organization_id=17, status="completed",
                               workflow="repo_scan", result={"result": evidence})
@@ -235,7 +235,7 @@ class NestedReviewScopeTests(SimpleTestCase):
             for source, folder, complete, valid in ((self.sha, "other", True, False), ("b" * 40, "huynh-site", True, False),
                     (self.sha, "huynh-site", False, False), (self.sha, "huynh-site", True, True)):
                 evidence.update(app_root=folder, repository_inventory={"source_sha": source, "discovery_complete": complete})
-                rows.iterator.return_value = [run]
+                rows.__getitem__.return_value = [run]
                 with self.subTest(source=source, root=folder, complete=complete):
                     with self.assertRaises(StopIteration if valid else SetupSourceScanRequired):
                         views.VibeMarketingArticleSystemSetupView.post.__wrapped__(None, request)

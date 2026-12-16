@@ -52,6 +52,10 @@ def current_setup_scan_source(website, *, scan_run_id=None):
     if source:
         return source
     observed = observed_source_sha(website)
+    if not observed and scan_run_id and getattr(website, "app_root", None) == "":
+        # Before the first push webhook, a digest-keyed inventory may be the
+        # only snapshot. Require its latest known source and exact scan below.
+        observed = current_scan_source(website)
     if not isinstance(observed, str) or not goals.SHA.fullmatch(observed):
         return None
     if scan_run_id:

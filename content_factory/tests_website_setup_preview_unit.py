@@ -1,10 +1,14 @@
 """Review revisions, retained captures, and setup mutation gates."""
 
 from hashlib import sha256
+from datetime import timedelta
+from contextlib import nullcontext
+import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
 
 from django.test import SimpleTestCase, override_settings
+from django.utils import timezone
 
 from . import website_setup_preview as visual
 from . import website_setup_preview_views as views
@@ -142,9 +146,9 @@ class SetupApprovalTests(SimpleTestCase):
         with self.assertRaises(WebsiteAuthorityError):
             visual.require_reviewed_revision(self.run, self.organization, revision)
 
-    def test_design_is_visible_but_approval_action_refuses_before_effects(self):
+    def test_design_stays_private_and_approval_action_refuses_before_effects(self):
         self.run.result[visual.KEY] = preview(kind="design")
-        self.assertFalse(visual.founder_preview(self.run, self.organization)["approval_eligible"])
+        self.assertIsNone(visual.founder_preview(self.run, self.organization))
         from .vibe_marketing_views import control_article_run
         with (patch("founder_tools.services.user_may_use_organization", return_value=True),
               patch("content_factory.vibe_marketing_views._call_content_factory_run_action") as remote,
@@ -155,24 +159,27 @@ class SetupApprovalTests(SimpleTestCase):
             remote.assert_not_called()
             owner.assert_not_called()
 
-    def test_a_setup_that_waits_with_only_a_drawing_says_so_and_offers_a_restart(self):
+    def test_a_drawing_is_recovery_state_only_even_when_run_is_waiting(self):
         from .website_verified_setup_publication import LINEAGE
 
         self.run.result[visual.KEY] = preview(kind="design")
-        waiting = visual.founder_preview(self.run, self.organization)
-        self.assertEqual(waiting["approval_blocked_reason"], visual.NO_REAL_PREVIEW_BLOCKER)
-        self.assertIs(waiting["approval_restart_required"], True)
-        self.assertFalse(waiting["approval_eligible"])
-        # A setup that is still working, or one staff are recovering, is not told to start again.
+        context = SimpleNamespace(organization=self.organization)
+        self.assertEqual(visual.projection(self.run, context), {"setupPreviewRequired": True})
+        self.assertEqual(visual.retained(self.run.result), preview(kind="design"))
+        self.assertFalse(visual.merge_allowed(self.run))
         self.run.run_request[LINEAGE] = {"version": 1}
-        recovering = visual.founder_preview(self.run, self.organization)
+        self.assertIsNone(visual.founder_preview(self.run, self.organization))
         self.run.run_request.pop(LINEAGE)
         self.run.status, self.run.approval_state = "running", "not_required"
-        working = visual.founder_preview(self.run, self.organization)
-        for still_preparing in (recovering, working):
-            self.assertEqual(still_preparing["approval_blocked_reason"], "The verified website preview is still being prepared.")
-            self.assertNotIn("approval_restart_required", still_preparing)
-            self.assertFalse(still_preparing["approval_eligible"])
+        self.assertEqual(visual.projection(self.run, context), {"setupPreviewRequired": True})
+
+    @override_settings(ARTICLES_SETUP_VISUAL_PREVIEW_REQUIRED=False)
+    def test_changing_rollout_cannot_approve_a_saved_connected_design(self):
+        self.run.result[visual.KEY] = preview(kind="design")
+        self.assertTrue(visual.required(self.run))
+        self.assertFalse(visual.merge_allowed(self.run))
+        self.run.run_request = {}
+        self.assertFalse(visual.required(self.run))
 
     def test_real_pictures_of_a_waiting_setup_can_be_approved_and_a_moved_website_asks_for_a_restart(self):
         self.run.result[visual.KEY] = preview(capture="live_preview")
@@ -272,7 +279,7 @@ class SetupApprovalTests(SimpleTestCase):
         self.assertIsNone(visual.founder_preview(self.run, self.organization))
         self.assertTrue(visual.projection(self.run, SimpleNamespace(organization=self.organization))["setupPreviewRequired"])
 
-    def test_automatic_path_holds_missing_and_offers_visible_design_without_posting_approval(self):
+    def test_automatic_path_holds_missing_or_design_without_posting_approval(self):
         from .website_prepare import _setup_owner_action, approve_prepared_setup
         context = SimpleNamespace(organization=self.organization)
         config = SimpleNamespace(website_connection=self.site)
@@ -280,11 +287,14 @@ class SetupApprovalTests(SimpleTestCase):
         self.assertEqual(approve_prepared_setup(self.run, context, config, user=Mock()), {"status": "pending"})
         self.run.result[visual.KEY] = preview(kind="design")
         response = approve_prepared_setup(self.run, context, config, user=Mock())
-        self.assertEqual(response["user_action"]["id"], "review_setup")
+        self.assertEqual(response, {"status": "pending"})
         self.site.organization = self.organization
         action = _setup_owner_action(self.run, {"status": "design_preview_ready"}, self.site)
-        self.assertEqual(action, {"id": "review_setup", "label": "Review setup preview",
-                                  "run_id": self.run.run_id, "integration_pending": True})
+        self.assertIsNone(action)
+        self.run.result[visual.KEY] = preview()
+        self.assertEqual(_setup_owner_action(self.run, {"status": "preview_ready"}, self.site),
+                         {"id": "review_setup", "label": "Review setup preview",
+                          "run_id": self.run.run_id, "integration_pending": False})
 
     def test_scaffold_worker_checks_same_visual_revision_before_merge(self):
         from .publish_merge_worker import _consent
@@ -347,6 +357,9 @@ class SetupAssetProxyTests(SimpleTestCase):
         self.assertEqual(self.remote.call_count, 2)
 
     def test_unlisted_asset_or_old_revision_never_contacts_worker(self):
+        self.visual.return_value = (preview(kind="design"), Mock())
+        self.assertEqual(self.get().status_code, 404)
+        self.visual.return_value = (self.record, Mock())
         self.assertEqual(self.get(digest="6" * 64).status_code, 404)
         self.assertEqual(self.get(asset="9" * 64).status_code, 404)
         self.remote.assert_not_called()
@@ -360,6 +373,37 @@ class SetupAssetProxyTests(SimpleTestCase):
 
 
 class SetupRecoveryProxyTests(SimpleTestCase):
+    def test_bound_worker_refusal_remains_private_and_mismatched_proof_is_uncertain(self):
+        run = run_data(preview(kind="design"))
+        run.run_request.update(operation_id="operation-7", operation_attempt=1)
+        scope = views.capture_rejection_scope(run)
+        self.assertEqual(scope, {**{key: value for key, value in SCOPE.items() if key != "github_repo"},
+                                 "source_sha": SOURCE, "candidate_sha": HEAD, "operation_id": "operation-7",
+                                 "execution_id": "", "operation_attempt": 1})
+        digest = sha256(json.dumps(scope, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        payload = {"capture_refusal": {"response_class": "proof_rejected", "binding_sha256": digest}}
+        with (patch("founder_tools.services.user_may_use_organization", return_value=True),
+              patch.object(visual, "bound_site", return_value=(Mock(), run.run_request)),
+              patch("content_factory.website_connections.verify_repository_head"),
+              patch("content_factory.vibe_marketing_views._content_factory_remote_config",
+                    return_value={"base_url": "https://fixture.test", "enabled": True}),
+              patch.object(views.http_client, "post", return_value=Mock(status_code=409, json=Mock(return_value=payload)))):
+            response = views.WebsiteSetupPreviewRecoveryView.recover(Mock(), run, user=Mock())
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(list(response.data), ["detail"])
+        self.assertEqual(response.capture_rejection["response_class"], "proof_rejected")
+        self.assertEqual(response.capture_rejection["source_sha"], SOURCE)
+        self.assertIn("ended_at", response.capture_rejection)
+        self.assertIsNone(views._capture_rejection(run, {"detail": "conflict"}))
+        run.result["setup_ladder"]["head_sha"] = "a" * 40
+        self.assertIsNone(views._capture_rejection(run, payload))
+        run.result["setup_ladder"]["head_sha"] = HEAD
+        run.run_request["operation_attempt"] = 2
+        self.assertIsNone(views._capture_rejection(run, payload))
+        run.run_request["operation_attempt"] = 1
+        run.run_request["operation_id"] = "different"
+        self.assertIsNone(views._capture_rejection(run, payload))
+
     def test_editor_request_upgrades_an_exact_saved_preview(self):
         run = run_data(preview())
         organization = SimpleNamespace(pk=3, domain="example.test")
@@ -395,7 +439,7 @@ class SetupRecoveryProxyTests(SimpleTestCase):
         self.assertEqual(views._recovery_control(run), {WIRE_REQUEST_KEY: {"dispatch_key": "original", "event_protocol": 1},
             WIRE_EXECUTION_KEY: ticket})
 
-    def test_queued_response_retains_design_and_does_not_send_approval(self):
+    def test_queued_response_retains_design_privately_and_does_not_send_approval(self):
         design = preview(kind="design")
         run = run_data(design)
         organization = SimpleNamespace(pk=3, domain="example.test")
@@ -411,8 +455,111 @@ class SetupRecoveryProxyTests(SimpleTestCase):
               patch.object(views, "_save_recovery", return_value=design) as save):
             response = views.WebsiteSetupPreviewRecoveryView().post(Mock(), run.run_id)
         self.assertEqual(response.status_code, 202)
-        self.assertEqual(response.data, {"status": "preparing", "setupPreview": design})
+        self.assertEqual(response.data, {"status": "preparing"})
         self.assertEqual(verify.call_args.args[1], SOURCE)
         self.assertTrue(post.call_args.args[0].endswith("/setup-preview/recover"))
         self.assertEqual(post.call_args.kwargs["json"], {})
         save.assert_called_once_with(run, organization, queued)
+
+
+@override_settings(ARTICLES_SETUP_VISUAL_PREVIEW_REQUIRED=True)
+class SetupCaptureRecoveryTests(SimpleTestCase):
+    def setUp(self):
+        self.now = timezone.now()
+        self.child = run_data(preview(kind="design"))
+        self.child.result.update(status="design_preview_ready")
+        self.child.result["setup_ladder"].update(tier="agentic")
+        self.child.run_request.update(operation_id="original-operation", operation_attempt=1)
+        self.op = SimpleNamespace(pk=8, generation=SCOPE["connection_generation"], attempts=4,
+            connection_id=SCOPE["website_connection_id"], state="running", _claimed_at=self.now,
+            receipt={"child_run_id": self.child.run_id, "setup_run_id": self.child.run_id}, payload={})
+        self.row = Mock(payload={})
+        self.lock = self.enterContext(patch("content_factory.website_models.WebsiteConnectionOperation.objects.select_for_update"))
+        self.lock.return_value.filter.return_value.first.return_value = self.row
+        self.enterContext(patch.object(views.transaction, "atomic", side_effect=nullcontext))
+        self.recover = self.enterContext(patch.object(views.WebsiteSetupPreviewRecoveryView, "recover",
+                                                     return_value=Mock(status_code=202)))
+        self.alert = self.enterContext(patch("content_factory.website_staff_fixing._alert"))
+
+    def advance(self, elapsed=timedelta()):
+        return views.await_exact_setup(self.op, self.child, Mock(), user=Mock(), now=self.now + elapsed)
+
+    def test_single_claim_held_through_restart_and_exact_callback_becomes_reviewable(self):
+        self.assertTrue(self.advance())
+        self.row.save.assert_called_once_with(update_fields=["payload"])
+        self.op.payload = dict(self.row.payload)
+        self.assertTrue(self.advance(timedelta(minutes=32)))
+        self.assertEqual(self.op.state, "pending")
+        self.assertIsNone(self.op.receipt["user_action"])
+        self.child.result[visual.KEY] = preview()
+        self.assertFalse(self.advance(views.CAPTURE_WINDOW))
+        self.recover.assert_called_once()
+        self.alert.assert_not_called()
+
+    def test_transport_timeout_observes_full_lease_then_hands_off_once(self):
+        self.recover.return_value.status_code = 502
+        self.assertTrue(self.advance())
+        self.assertTrue(self.advance(views.CAPTURE_WINDOW - timedelta(seconds=1)))
+        self.alert.assert_not_called()
+        self.assertTrue(self.advance(views.CAPTURE_WINDOW))
+        self.assertEqual(self.op.state, "needs_attention")
+        self.assertEqual(self.op.receipt["status"], "staff_fixing")
+        self.assertIsNone(self.op.next_attempt_at)
+        self.assertNotIn("user_action", self.op.receipt)
+        self.assertEqual(self.op.receipt["staff_fixing"]["reason"], "setup_capture_unconfirmed")
+        self.assertEqual(self.alert.call_args.args[1], "our_team_item")
+        self.recover.assert_called_once()
+        self.alert.assert_called_once()
+
+    def test_bound_refusal_ends_after_callback_window_without_exposing_scope(self):
+        proof = {**views.capture_rejection_scope(self.child), "response_class": "proof_rejected",
+                 "ended_at": self.now.isoformat()}
+        self.recover.return_value = Mock(status_code=409, capture_rejection=proof)
+        self.assertTrue(self.advance())
+        self.assertEqual(self.op.payload[views.CAPTURE_CLAIM]["result"], proof)
+        self.assertNotIn(SOURCE, str(self.op.receipt))
+        self.alert.assert_not_called()
+        self.assertTrue(self.advance(views.CALLBACK_WINDOW))
+        self.assertEqual(self.op.receipt["staff_fixing"]["repair_stop"], "setup_capture_rejected")
+        self.assertEqual(self.alert.call_args.args[1], "repair_loop_exhausted")
+        self.recover.assert_called_once()
+
+    def test_conflict_without_proof_may_still_be_an_active_worker(self):
+        self.recover.return_value = Mock(status_code=409, capture_rejection=None)
+        self.assertTrue(self.advance())
+        self.assertTrue(self.advance(views.CALLBACK_WINDOW))
+        self.assertEqual(self.op.state, "pending")
+        self.alert.assert_not_called()
+        self.assertTrue(self.advance(views.CAPTURE_WINDOW))
+        self.assertEqual(self.op.receipt["staff_fixing"]["repair_stop"], "setup_capture_unconfirmed")
+        self.recover.assert_called_once()
+
+    def test_no_claim_or_changed_lease_cannot_dispatch(self):
+        self.lock.return_value.filter.return_value.first.return_value = None
+        self.assertIsNone(self.advance())
+        self.lock.return_value.filter.return_value.first.return_value = self.row
+        self.row.payload = {views.CAPTURE_CLAIM: {"run": self.child.run_id}}
+        self.assertIsNone(self.advance())
+        self.recover.assert_not_called()
+        self.alert.assert_not_called()
+
+    def test_unrecoverable_capture_allows_late_mirror_and_then_exits(self):
+        self.child.result.pop("setup_ladder")
+        self.assertTrue(self.advance())
+        self.assertTrue(self.advance(views.CALLBACK_WINDOW))
+        self.assertEqual(self.op.receipt["status"], "staff_fixing")
+        self.recover.assert_not_called()
+        self.alert.assert_called_once()
+
+    def test_active_closed_approved_and_unbound_runs_never_queue_or_stop(self):
+        for status in ("running", "cancelled", "denied", "completed", "blocked", "failed"):
+            self.child.status = status
+            self.assertFalse(self.advance())
+        self.child.status = "awaiting_approval"
+        self.child.approval_state = "approved"
+        self.assertFalse(self.advance())
+        self.child.approval_state = "approval_required"
+        self.child.run_request = {}
+        self.assertFalse(self.advance())
+        self.recover.assert_not_called()
+        self.alert.assert_not_called()

@@ -1,12 +1,15 @@
 """Founder-scoped access to verified setup preview captures."""
 
 from copy import copy
+from datetime import timedelta
 from hashlib import sha256
 import json
 import struct
 
 from django.db import transaction
 from django.http import HttpResponse
+from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -141,16 +144,62 @@ def _save_recovery(run, organization, payload):
         return visual.founder_preview(current, current_org)
 
 
+def capture_rejection_scope(run):
+    """Reconstruct the original candidate binding using the current server-owned ticket."""
+    from .run_ownership import RunOwnershipConflict, WIRE_EXECUTION_KEY
+    from .website_connections import scoped_run_contract
+
+    control = _recovery_control(run)
+    if control is None or run.status != "awaiting_approval" or not visual.recoverable(run):
+        return None
+    try:
+        saved = scoped_run_contract(run)
+    except (RunOwnershipConflict, WebsiteAuthorityError):
+        return None
+    source = saved.get("expected_source_sha")
+    candidate = visual.candidate_head(run.result)
+    execution = control.get(WIRE_EXECUTION_KEY, {}).get("execution_id", "")
+    if (not visual._match(visual.SHA_PATTERN, source) or source == candidate
+            or not isinstance(execution, str) or (control and not execution)
+            or any(not isinstance(saved.get(key), str) or not saved[key]
+                   for key in ("operation_id", "website_connection_id"))
+            or any(type(saved.get(key)) is not int or saved[key] <= 0
+                   for key in ("repository_id", "connection_generation", "operation_attempt"))):
+        return None
+    return {"run_id": run.run_id, "operation_id": saved["operation_id"], "execution_id": execution,
+            "operation_attempt": saved["operation_attempt"],
+            "website_connection_id": saved["website_connection_id"], "connection_generation": saved["connection_generation"],
+            "repository_id": saved["repository_id"], "source_sha": source, "candidate_sha": candidate}
+
+
+def _capture_rejection(run, payload):
+    from .setup_delivery_contract import digest
+    refusal = payload.get("capture_refusal") if isinstance(payload, dict) else None
+    if not isinstance(refusal, dict) or refusal.get("response_class") != "proof_rejected":
+        return None
+    scope = capture_rejection_scope(run)
+    if not scope or refusal.get("binding_sha256") != digest(scope):
+        return None
+    return {**scope, "response_class": "proof_rejected", "ended_at": timezone.now().isoformat()}
+
+
 class WebsiteSetupPreviewRecoveryView(APIView):
     def post(self, request, run_id):
+        context, run, error = _resolve_run(request, run_id)
+        if error is not None:
+            return error
+        want_editor = isinstance(request.data, dict) and request.data.get("editor") is True
+        return self.recover(context, run, user=request.user, want_editor=want_editor)
+
+    @staticmethod
+    def recover(context, run, *, user, want_editor=False):
+        """Share owner, execution and source checks with the leased preparation worker."""
         from founder_tools.services import user_may_use_organization
         from .vibe_marketing_views import _content_factory_headers, _content_factory_remote_config
         from .website_connections import verify_repository_head
 
-        context, run, error = _resolve_run(request, run_id)
-        if error is not None:
-            return error
-        if not user_may_use_organization(request.user, context.organization):
+        run_id = run.run_id
+        if not visual._match(visual.IDENTIFIER, run_id) or not user_may_use_organization(user, context.organization):
             return Response({"detail": "Only the startup owner can recover this setup preview."}, status=403)
         site, saved = visual.bound_site(run, context.organization)
         source = saved.get("expected_source_sha") if site else None
@@ -164,7 +213,6 @@ class WebsiteSetupPreviewRecoveryView(APIView):
         except WebsiteAuthorityError as exc:
             return Response(exc.as_dict(), status=exc.status)
         preview = visual.founder_preview(run, context.organization)
-        want_editor = isinstance(request.data, dict) and request.data.get("editor") is True
         if want_editor and not (preview and preview.get("editor_available")):
             return Response({"detail": "This setup is not available for editing."}, status=409)
         if preview and preview["kind"] == "exact" and (not want_editor or visual.has_editor_assets(preview)):
@@ -181,12 +229,107 @@ class WebsiteSetupPreviewRecoveryView(APIView):
             return Response({"detail": "The preview service is temporarily unavailable."}, status=502)
         if response.status_code == 202 and isinstance(payload, dict) and payload.get("run_id") == run_id:
             preview = _save_recovery(run, context.organization, payload) if visual.retained(payload) else None
-            return Response({"status": "preparing", **({"setupPreview": preview} if preview else {})}, status=202)
+            return Response({"status": "preparing", **({"setupPreview": preview}
+                if preview and preview.get("kind") == "exact" else {})}, status=202)
         record = visual.retained(payload)
         if (response.status_code != 200 or not isinstance(payload, dict) or payload.get("run_id") != run_id
-                or not record or (want_editor and not visual.has_editor_assets(record))):
-            return Response({"detail": "The reviewed setup preview has changed or is still being prepared."},
-                status=409 if response.status_code == 409 else 502)
+                or record.get("kind") != "exact" or (want_editor and not visual.has_editor_assets(record))):
+            error = Response({"detail": "The reviewed setup preview has changed or is still being prepared."},
+                             status=409 if response.status_code == 409 else 502)
+            # Never serialize a staff receipt into the public recovery response.
+            if response.status_code == 409 and not want_editor:
+                error.capture_rejection = _capture_rejection(run, payload)
+            return error
         result = _save_recovery(run, context.organization, payload)
-        return Response({"setupPreview": result}) if result else Response(
+        return Response({"setupPreview": result}) if result and result.get("kind") == "exact" else Response(
             {"detail": "The reviewed setup preview changed during recovery."}, status=409)
+
+
+# Match Content Factory's queue, capture and notification leases. The worker
+# owns the capture. Polling never requeues it or extends this deadline.
+CALLBACK_WINDOW = timedelta(minutes=5)
+CAPTURE_WINDOW = timedelta(minutes=5 + 30) + CALLBACK_WINDOW
+CAPTURE_CLAIM = "setup_capture_claim_v1"
+
+
+def _reserve_capture(op, claim):
+    """Persist the one attempt before transport, including across worker redelivery."""
+    from .website_models import WebsiteConnectionOperation
+
+    with transaction.atomic():
+        query = WebsiteConnectionOperation.objects.select_for_update().filter(
+            pk=op.pk, action="prepare", state="running", attempts=op.attempts, updated_at=op._claimed_at,
+            generation=op.generation, connection__generation=op.generation, connection__state="connected",
+        )
+        if hasattr(op, "_claimed_goal_revision"):
+            query = query.filter(receipt__goal__revision=op._claimed_goal_revision,
+                                 connection__configuration_version=op.connection.configuration_version)
+        current = query.first()
+        if not current or current.payload.get(CAPTURE_CLAIM) != op.payload.get(CAPTURE_CLAIM):
+            return False
+        # Keep the original lease timestamp for _persist_prepare_claim.
+        current.payload = {**current.payload, CAPTURE_CLAIM: claim}
+        current.save(update_fields=["payload"])
+        op.payload = {**op.payload, CAPTURE_CLAIM: claim}
+    return True
+
+
+def await_exact_setup(op, child, context, *, user, now):
+    """Recover a saved setup drawing once without creating or approving another setup."""
+    from .activation import mapping
+    from .website_staff_fixing import enter
+    from .website_verified_setup_publication import is_recovered
+
+    result = mapping(child.result)
+    setup = mapping(result.get("article_system_setup"))
+    request = mapping(getattr(child, "run_request", None))
+    status = setup.get("status") or result.get("setup_status") or result.get("status")
+    if (child.workflow != "article_system_setup" or status not in ("design_preview_ready", "code_review_ready", "preview_ready")
+            or not request.get("website_connection_id") or not visual.required(child)
+            or not visual._awaits_owner(child) or is_recovered(child)
+            or any(row.get(key) for row in (result, setup)
+                   for key in ("pr_number", "pr_url", "draft_pr_number", "draft_pr_url", "merge_sha"))
+            or result.get(visual.APPROVED)
+            or visual.retained(result).get("kind") == "exact"):
+        return False
+
+    # Only the assigned child may consume the recovery slot. A native build
+    # can still be mirroring its final images. Only the model-led reviewer
+    # can reconstruct a retained candidate via the recovery endpoint.
+    claim = mapping(op.payload.get(CAPTURE_CLAIM))
+    if claim.get("run") != child.run_id:
+        eligible = (visual._model_led(result) and visual.recoverable(child)
+                    and request["website_connection_id"] == str(op.connection_id)
+                    and request.get("connection_generation") == op.generation
+                    and op.receipt.get("child_run_id") == child.run_id
+                    and op.receipt.get("setup_run_id") in (None, "", child.run_id))
+        window = CAPTURE_WINDOW if eligible else CALLBACK_WINDOW
+        claim = {"run": child.run_id, "until": (now + window).isoformat(), "attempted": eligible}
+        if eligible:
+            if not _reserve_capture(op, claim):
+                return None  # No dispatch or stale write after losing the lease.
+            response = WebsiteSetupPreviewRecoveryView.recover(context, child, user=user)
+            # An ordinary conflict can mean another capture is in progress.
+            # Even confirmed refusals allow one window for a racing callback.
+            rejection = mapping(getattr(response, "capture_rejection", None))
+            if response.status_code == 409 and rejection:
+                claim["result"] = rejection
+                claim["until"] = (now + CALLBACK_WINDOW).isoformat()
+        else:
+            op.payload = {**op.payload, CAPTURE_CLAIM: claim}
+    try:
+        until = parse_datetime(str(claim.get("until", "")))
+    except (OverflowError, ValueError):
+        until = None
+    if until and timezone.is_aware(until) and now < until <= now + CAPTURE_WINDOW:
+        op.state, op.next_attempt_at = "pending", min(now + timedelta(minutes=1), until)
+        op.receipt.update(status="working", message="Preparing the website preview.", user_action=None)
+    else:
+        refusal = mapping(claim.get("result"))
+        binding = capture_rejection_scope(child) if refusal.get("response_class") == "proof_rejected" else None
+        rejected = bool(binding and claim.get("attempted") is True
+                        and all(refusal.get(key) == value for key, value in binding.items()))
+        enter(op, now=now, code="setup_preview_verification_required", step="verify", run_id=child.run_id,
+              repair_receipt={"stop": "setup_capture_rejected" if rejected else "setup_capture_unconfirmed",
+                              "rounds": int(claim.get("attempted") is True)})
+    return True

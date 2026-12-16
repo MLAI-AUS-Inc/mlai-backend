@@ -81,6 +81,48 @@ def _pending(value):
             or bool(healing.get("next_at") or healing.get("pending_action")))
 
 
+def _capture_rejection(op, run, staff):
+    """A worker explicitly rejected proof for this candidate after a real recovery attempt."""
+    from . import website_setup_preview as visual
+    from .website_connections import observed_source_sha
+    from .website_goal import stamp
+    from .website_setup_preview_views import CAPTURE_CLAIM, capture_rejection_scope
+    from .website_verified_setup_publication import is_recovered
+
+    claim = _map(_map(op.payload).get(CAPTURE_CLAIM))
+    proof = _map(claim.get("result"))
+    ended, until = stamp(proof.get("ended_at")), stamp(claim.get("until"))
+    result = _map(run.result)
+    setup = _map(result.get("article_system_setup"))
+    status = setup.get("status") or result.get("setup_status") or result.get("status")
+    if (staff.get("repair_stop") != "setup_capture_rejected" or staff.get("step") != "verify"
+            or type(staff.get("repair_rounds")) is not int or staff["repair_rounds"] != 1
+            or op.receipt.get("hold_owner") != "staff" or op.receipt.get("child_run_id") != run.run_id
+            or op.receipt.get("setup_run_id") not in (None, "", run.run_id)
+            or claim.get("run") != run.run_id or claim.get("attempted") is not True
+            or not ended or not until or not run.created_at <= ended <= until <= timezone.now()
+            or proof.get("response_class") != "proof_rejected"
+            or status not in {"design_preview_ready", "code_review_ready", "preview_ready"}
+            or not visual._model_led(result) or not visual.required(run) or not visual.recoverable(run)
+            or is_recovered(run) or result.get(visual.APPROVED) or visual.retained(result).get("kind") == "exact"
+            or any(row.get(key) for row in (result, setup)
+                   for key in ("pr_number", "pr_url", "draft_pr_number", "draft_pr_url", "merge_sha"))):
+        return None
+    scope = capture_rejection_scope(run)
+    if not scope or _digest(proof) != _digest({**scope, "response_class": "proof_rejected", "ended_at": proof["ended_at"]}):
+        return None
+    site, saved = visual.bound_site(run, op.connection.organization)
+    if (not site or site.pk != op.connection_id or saved.get("dispatch_pending_resolution")
+            or type(saved.get("operation_attempt")) is not int or saved["operation_attempt"] <= 0
+            or observed_source_sha(site) not in ("", scope["source_sha"])):
+        return None
+    if site.operations.filter(pk=scope["operation_id"], generation=op.generation, action="workflow",
+            state="running", payload__workflow=run.workflow, payload__run_id=run.run_id,
+            payload__attempt=saved["operation_attempt"], payload__expected_source_sha=scope["source_sha"]).exists():
+        return [str(op.pk), staff["since"], _digest(proof)]
+    return None
+
+
 def _setup_proof(op, run):
     from .website_staff_fixing import active, record, repair_exhausted
 
@@ -88,9 +130,13 @@ def _setup_proof(op, run):
     staff = record(op) or {}
     if (op.action != "prepare" or op.state != "needs_attention" or op.next_attempt_at
             or receipt.get("status") != "staff_fixing" or not active(op) or _pending(receipt)
-            or run.status not in {"blocked", "failed"} or run.workflow != "article_system_setup"
+            or run.workflow != "article_system_setup"
             or staff.get("run_id") != run.run_id
             or run.run_id not in {receipt.get("child_run_id"), receipt.get("setup_run_id")}):
+        return None
+    if run.status == "awaiting_approval":
+        return _capture_rejection(op, run, staff)
+    if run.status not in {"blocked", "failed"}:
         return None
     exhausted = repair_exhausted(run.result)
     if (exhausted and staff.get("repair_stop") == exhausted["stop"]
@@ -343,7 +389,7 @@ def _shadow_counts(limit):
 
     since = _since()
     candidates = ContentFactoryRun.objects.filter(
-        Q(workflow="article_system_setup", status__in=["failed", "blocked"]) |
+        Q(workflow="article_system_setup", status__in=["failed", "blocked", "awaiting_approval"]) |
         Q(workflow__in=ARTICLE_WORKFLOWS, result__article_preview_quality__self_heal_exhausted=True),
         created_at__gte=since, organization_id__isnull=False).order_by("-created_at", "-pk")
     counts = {"shadow": True, "sampled": 0, "setup": 0, "preview": 0}
@@ -398,6 +444,7 @@ def acknowledged(*, site=None, run=None, op=None):
             run = ContentFactoryRun.objects.filter(organization_id=site.organization_id,
                                                     run_id=(record(op) or {}).get("run_id")).first()
         if not site or not run or not (run.status in {"blocked", "failed"}
+                                      or run.workflow == "article_system_setup" and run.status == "awaiting_approval"
                                       or _map(_map(run.result).get("article_preview_quality")).get("self_heal_exhausted")):
             return False
         if run.workflow == "article_system_setup":

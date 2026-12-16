@@ -44,6 +44,23 @@ def certify_live_target_fixture(target):
             "public_url": f"https://{website.organization.domain}/articles", "checked_at": timezone.now().isoformat()})
 
 
+def completed_setup_inventory(website):
+    """Seed the scoped worker scan and digest-keyed config observed before a setup POST."""
+    from content_factory.website_contract import evidence_digest
+    from workflow_runs.models import ContentFactoryRun
+    sha = website.verified_sha or "a" * 40
+    request = {**contract_for(website), "scan_purpose": "inventory"}
+    evidence = {"repository_inventory": {"discovery_complete": True, "source_sha": sha}}
+    digest = evidence_digest(evidence)
+    website.scan_snapshots.get_or_create(generation=website.generation, run_id="config:" + digest,
+        fingerprint=digest, source_sha=sha, defaults={"evidence": evidence})
+    run, _ = ContentFactoryRun.objects.get_or_create(run_id=f"scan-{website.pk}-{website.generation}",
+        organization=website.organization, domain=website.organization.domain, github_repo=website.github_repo,
+        workflow="repo_scan", status="completed", defaults={"run_request": request, "result": {"result": {
+            **request, **evidence, "scan_scope": "inventory", "scan_complete": True, "repo_head_sha": sha}}})
+    return run
+
+
 def bind_config_fixture(config, *, repo=None):
     website = WebsiteConnection.objects.create(organization=config.organization,
         github_repo=repo or config.github_repo or 'example/site', repository_id=12345,
