@@ -200,6 +200,35 @@ class ProjectReportTests(SimpleTestCase):
         self.admin = "committee"
         self.assertEqual(self.post().status_code, 403)
 
+    def test_client_can_also_build_or_lead_without_bypassing_reader_approval(self):
+        self.role = "member"
+        self.access["builders"] = [self.actor]
+        self.assertEqual(self.post().status_code, 200)
+        self.lead = self.actor
+        self.access["lead"] = self.actor
+        self.assertEqual(self.post().status_code, 403)
+        self.access["builders"] = []
+        self.assertEqual(self.post().status_code, 200)
+        with patch.dict(self.mapping, {"readers": []}):
+            self.assertEqual(self.post().status_code, 403)
+        self.access["clients"].append(self.actor)
+        self.assertEqual(self.post().status_code, 403)
+
+    def test_only_signed_current_person_aliases_grant_report_access(self):
+        historical = public(PrivateKey())
+        self.access["clients"] = [historical]
+        self.assertEqual(self.post().status_code, 403)
+        events = self.state()
+        person = str(uuid4())
+        tags = [*events[1]["tags"], ["tracker-person", self.actor, person],
+                ["tracker-person", historical, person]]
+        events[1] = sign(self.relay, 39002, tags)
+        self.assertEqual(self.post(events=events).status_code, 200)
+        events[1] = sign(self.relay, 39002, [*tags, ["tracker-person", historical, str(uuid4())]])
+        self.assertEqual(self.post(events=events).status_code, 403)
+        events[1] = sign(self.relay, 39002, [tags[0], *tags[2:]])
+        self.assertEqual(self.post(events=events).status_code, 403)
+
     def test_builders_and_unverified_device_proofs_do_not_read_work(self):
         self.role = "member"
         self.access.update(clients=[public(PrivateKey())], builders=[self.actor])

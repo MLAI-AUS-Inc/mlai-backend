@@ -356,7 +356,9 @@ class VibeMarketingComponentCommentTests(_PublishRetryApprovalFixture, TestCase)
         return config, account
 
     def test_website_preparation_is_free_with_zero_roo_balance(self):
-        _config, account = self._prepare_billable_vibe_context(balance=0)
+        config, account = self._prepare_billable_vibe_context(balance=0)
+        from tests.website_fixtures import completed_setup_inventory
+        completed_setup_inventory(config.website_connection)
         queued_payloads = {}
 
         def fake_queue(endpoint, workflow, context, config, payload, **kwargs):
@@ -396,7 +398,9 @@ class VibeMarketingComponentCommentTests(_PublishRetryApprovalFixture, TestCase)
         self.assertEqual(account.lifetime_spent, 0)
 
     def test_vibe_configuration_routes_authorize_without_spending(self):
-        _config, account = self._prepare_billable_vibe_context(balance=6)
+        config, account = self._prepare_billable_vibe_context(balance=6)
+        from tests.website_fixtures import completed_setup_inventory
+        completed_setup_inventory(config.website_connection)
         queued_payloads = {}
 
         def fake_queue(endpoint, workflow, context, config, payload, **kwargs):

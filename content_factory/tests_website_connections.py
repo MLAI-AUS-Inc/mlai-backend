@@ -339,6 +339,72 @@ class WebsiteDatabaseFixture:
         self.addCleanup(native_metadata.stop)
 
 
+class RootSetupInventoryTests(WebsiteDatabaseFixture, TestCase):
+    def setUp(self):
+        super().setUp()
+        from .website_contract import evidence_digest
+        inventory = {"discovery_complete": True, "source_sha": SHA}
+        evidence = {"repository_inventory": inventory}
+        digest = evidence_digest(evidence)
+        self.ref = "config:" + digest
+        self.website.scan_snapshots.create(generation=self.website.generation, run_id=self.ref,
+            fingerprint=digest, source_sha=SHA, evidence=evidence)
+        self.request = {**self.binding, "scan_purpose": "inventory"}
+        self.result = {**self.request, **evidence, "scan_complete": True, "scan_scope": "inventory",
+                       "repo_head_sha": SHA}
+
+    def scan(self, name="scan-1", *, request=None, result=None, status="completed"):
+        return ContentFactoryRun.objects.create(run_id=name, organization=self.org, domain=self.org.domain,
+            workflow="repo_scan", github_repo=self.website.github_repo, status=status,
+            run_request=request or self.request, result={"result": result or self.result})
+
+    def test_config_reference_and_empty_both_pin_a_real_scan_and_replay_keeps_it(self):
+        from .website_nested_review import setup_inventory_id
+        from .website_operations import reserve_workflow_operation
+        self.scan()
+        for ref in ("", self.ref):
+            self.assertEqual(setup_inventory_id(self.website, ref, "owner"), "scan-1")
+        def reserve():
+            scan = setup_inventory_id(self.website, "", "owner")
+            payload = {**self.binding, "source_scan_run_id": scan, "scan_run_id": scan, "client_request_id": "owner"}
+            return reserve_workflow_operation(self.website, workflow="article_system_setup", payload=payload,
+                                              pin_setup_source=True)
+        initial = reserve()
+        self.assertEqual(initial.payload["source_scan_run_id"], "scan-1")
+        self.assertEqual(initial.payload["expected_source_sha"], SHA)
+        self.scan("scan-2")
+        self.assertEqual(setup_inventory_id(self.website, "", "other"), "scan-2")
+        self.assertEqual(setup_inventory_id(self.website, self.ref, "owner"), "scan-1")
+        self.assertEqual(reserve().pk, initial.pk)
+        self.assertEqual(self.website.operations.count(), 1)
+
+    def test_missing_incomplete_stale_and_foreign_scans_require_fresh_inventory(self):
+        from .website_contract import SetupSourceScanRequired
+        from .website_nested_review import setup_inventory_id
+        self.scan("incomplete", result={**self.result, "scan_complete": False})
+        self.scan("partial", result={**self.result, "repository_inventory": {"source_sha": SHA}})
+        self.scan("bad-request", request={**self.request, "connection_generation": True})
+        self.scan("wrong-repo", request={**self.request, "repository_id": 999})
+        self.scan("foreign", result={**self.result, "app_root": "other"})
+        self.scan("old", result={**self.result, "repo_head_sha": "b" * 40})
+        self.scan("stale", result={**self.result, "repo_head_sha": "b" * 40,
+            "repository_inventory": {"source_sha": "b" * 40, "discovery_complete": True}})
+        self.scan(self.ref)
+        self.scan("unfinished", status="running")
+        for ref in ("", self.ref, "bad/id", "config:missing"):
+            with self.subTest(ref=ref), self.assertRaises(SetupSourceScanRequired):
+                setup_inventory_id(self.website, ref, "owner")
+        self.scan()
+        with self.assertRaises(SetupSourceScanRequired):
+            setup_inventory_id(self.website, "wrong-repo", "owner")
+        self.website.scan_snapshots.create(generation=self.website.generation, run_id="head",
+            detector_version="github_head", source_sha="c" * 40, fingerprint="b" * 64, evidence={})
+        for ref in ("", self.ref, "scan-1"):
+            with self.subTest(ref=ref), self.assertRaises(SetupSourceScanRequired):
+                setup_inventory_id(self.website, ref, "owner")
+        self.assertFalse(self.website.operations.exists())
+
+
 @override_settings(ROO_API_KEY='synthetic-test-key', INTERNAL_API_KEY='synthetic-test-key')
 class WebsiteLifecycleTests(WebsiteDatabaseFixture, TestCase):
     def test_disconnect_keeps_financial_outbox_rows_and_their_original_leases(self):

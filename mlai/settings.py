@@ -1378,6 +1378,10 @@ CONTENT_FACTORY_SETUP_DELIVERY_ENROLLED_ORGANIZATIONS = tuple(
     if identifier.strip()
 )
 CONTENT_FACTORY_OPS_SLACK_CHANNEL_ID = os.getenv('CONTENT_FACTORY_OPS_SLACK_CHANNEL_ID', '').strip()
+# One verified account for private Roo repair escalations, independent of the ops channel.
+ARTICLES_ROO_ESCALATION_SHADOW_ENABLED = _env_is_true('ARTICLES_ROO_ESCALATION_SHADOW_ENABLED', False)
+CONTENT_FACTORY_ROO_ESCALATION_ACCOUNT_ID = os.getenv('CONTENT_FACTORY_ROO_ESCALATION_ACCOUNT_ID', '').strip()
+CONTENT_FACTORY_ROO_ESCALATION_SINCE = os.getenv('CONTENT_FACTORY_ROO_ESCALATION_SINCE', '').strip()
 # Founder-journey ops alerts (content_factory/founder_journey_alerts.py): one
 # alert per stuck founder run or startup, for every org (no goal enrolment or
 # website connection needed). Posts to CONTENT_FACTORY_OPS_SLACK_CHANNEL_ID and

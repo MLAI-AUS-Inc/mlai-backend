@@ -341,6 +341,7 @@ class PrepareJourneyReplayTests(SimpleTestCase):
             stack.enter_context(patch.object(views, "owner_write_guard", side_effect=lambda *a, **kw: nullcontext()))
             stack.enter_context(patch("content_factory.website_views.authority_guard", side_effect=lambda *a, **kw: nullcontext(self.op.connection)))
             stack.enter_context(patch("content_factory.website_views.owner_operation_scope", side_effect=lambda *a, **kw: nullcontext()))
+            stack.enter_context(patch("content_factory.website_nested_review.setup_inventory_id", return_value="original-scan"))
             queue = stack.enter_context(patch.object(views, "_queue_content_factory_run", return_value=run))
             for step, view in (("scan", views.VibeMarketingScanView), ("setup", views.VibeMarketingArticleSystemSetupView)):
                 request = prepare._owner_request(self.op, self.context, self.config, step, user=self.user, journey=self.journey())
@@ -398,6 +399,7 @@ class PrepareJourneyReplayTests(SimpleTestCase):
             stack.enter_context(patch.object(prepare, "authority_guard", side_effect=lambda *a, **kw: nullcontext(self.op.connection)))
             stack.enter_context(patch("content_factory.website_views.authority_guard", side_effect=lambda *a, **kw: nullcontext(self.op.connection)))
             stack.enter_context(patch("content_factory.website_views.owner_operation_scope", side_effect=lambda *a, **kw: nullcontext()))
+            stack.enter_context(patch("content_factory.website_nested_review.setup_inventory_id", return_value="original-scan"))
             rows = stack.enter_context(patch("workflow_runs.models.ContentFactoryRun.objects.filter"))
             rows.return_value.first.return_value = run
             queue = stack.enter_context(patch.object(views, "_queue_content_factory_run", side_effect=queue_child))
@@ -607,6 +609,41 @@ class SourceChangedRepinTests(SimpleTestCase):
         self.assertEqual(self.op.state, "needs_user")
         self.assertIsNone(self.op.next_attempt_at)
         self.assertEqual(self.op.receipt["user_action"]["id"], "scan")
+
+    def test_missing_worker_scan_rechecks_then_prefers_this_attempt_over_pending_config(self):
+        from . import vibe_marketing_views as views
+        self.replay.config.article_system = {"pending_article_system_setup": {
+            "source_scan_run_id": "config:old", "mode": "existing", "route_path": "/stories"}}
+        response = SimpleNamespace(status_code=409, data={"error_code": "SETUP_SCAN_CONTEXT_MISSING",
+                                                        "retryable": False, "next_action": "scan"})
+        with patch.object(views.VibeMarketingArticleSystemSetupView, "post", return_value=response) as post:
+            self.replay.advance()
+            post.assert_called_once()
+            self.assertEqual((self.op.state, self.op.receipt["current_step"]), ("pending", "scan"))
+            self.assertEqual(self.op.receipt["source_repins"], 1)
+            scan = Mock(return_value={"run_id": "current-scan"})
+            with self.replay.source_facts_unchanged():
+                self.replay.advance({"scan": scan})
+            scan.assert_called_once()
+            post.assert_called_once()
+        captured = []
+        self.replay.advance({"setup": self.replay.setup_handler(captured)},
+                            SimpleNamespace(status="completed", result={}, workflow="repo_scan"))
+        self.assertEqual(captured[0]["source_scan_run_id"], "current-scan")
+        self.assertEqual(captured[0]["article_surface_url"], "/stories")
+
+    def test_worker_scan_failure_must_be_settled_and_still_within_budget(self):
+        for pending, count, rescan in ((False, 0, True), (True, 0, False), (False, prepare.SOURCE_REPIN_LIMIT, False)):
+            with self.subTest(pending=pending, count=count):
+                self.setUp()
+                self.op.receipt.update(child_run_id="setup", current_step="setup", source_repins=count)
+                child = SimpleNamespace(run_id="setup", status="failed", workflow="article_system_setup",
+                    run_request={"dispatch_pending_resolution": pending},
+                    result={"error_code": "SETUP_SCAN_CONTEXT_MISSING", "retryable": False})
+                with patch.object(prepare, "_queue_superseded_setup_cleanup"):
+                    self.replay.advance(child=child)
+                self.assertEqual(self.op.receipt.get("current_step") == "scan", rescan)
+                self.assertEqual(self.op.receipt["source_repins"], count + int(rescan))
 
     def test_the_worker_upper_case_code_from_a_setup_child_re_pins_and_queues_its_cleanup(self):
         self.op.receipt = {"child_run_id": "refused-setup", "current_step": "setup", "scan_run_id": "old-scan"}

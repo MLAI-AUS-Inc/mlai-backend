@@ -431,8 +431,16 @@ def _persist_prepare_claim(op, *, now):
     if owns_goal(op):
         query = query.filter(receipt__goal__revision=op._claimed_goal_revision,
             connection__configuration_version=op.connection.configuration_version)
-    changed = query.update(
-            state=op.state, receipt=op.receipt, payload=op.payload, next_attempt_at=op.next_attempt_at, updated_at=now)
+    fields = dict(state=op.state, receipt=op.receipt, payload=op.payload, next_attempt_at=op.next_attempt_at, updated_at=now)
+    if op.state == "needs_attention" and op.receipt.get("status") == "staff_fixing":
+        # Only the winning setup lease can reserve a private repair escalation.
+        from .article_roo_alerts import reserve_setup
+        with transaction.atomic():
+            changed = query.update(**fields)
+            if changed == 1:
+                reserve_setup(op)
+    else:
+        changed = query.update(**fields)
     if owns_goal(op) and changed != 1:
         return None
     return op
@@ -913,9 +921,9 @@ def _chosen_existing_page(run):
 def _setup_scan_run_id(op, config):
     """The scan this preparation's setup request names; empty when it names none."""
     pending = (config.article_system or {}).get("pending_article_system_setup") or {}
-    connection = getattr(config, "website_connection", None)
+    # This attempt's completed scan outranks an earlier pending setup's ID.
     if (op.payload.get("manual_setup_example_cleanup_retry") or op.payload.get("source_reverify")
-            or (getattr(connection, "app_root", "") and op.receipt.get("scan_run_id"))):
+            or op.receipt.get("scan_run_id")):
         pending = {**pending, "source_scan_run_id": op.receipt.get("scan_run_id") or ""}
     return pending.get("source_scan_run_id") or op.receipt.get("scan_run_id") or ""
 
@@ -1084,7 +1092,9 @@ def _dispatch_prepare_step(op, context, config, step, *, user, journey=None):
         response = view().post(request)
         body = dict(response.data)
         if response.status_code >= 400:
-            if step == "setup" and body.get("code") == "scan_required" and body.get("next_action") == "scan":
+            code = body.get("code") or body.get("error_code")
+            if (step == "setup" and code in {"scan_required", "SETUP_SCAN_CONTEXT_MISSING"}
+                    and body.get("next_action") == "scan" and not body.get("run_id") and not body.get("runId")):
                 raise SetupSourceScanRequired()
             raise WebsiteAuthorityError(body.get("code") or body.get("error_code") or "website_prepare_unavailable",
                 body.get("detail") or "Website preparation could not start.", status=response.status_code,
@@ -1382,6 +1392,11 @@ def _advance_claimed_prepare(op, *, now, handlers):
                 from .website_content_files import settle_prepare
                 settle_prepare(op, child, content_files, now=now)
                 return _finish_prepare(op, now=now)
+            if child and child.workflow == "article_system_setup":
+                from .website_setup_preview_views import await_exact_setup
+                waiting = await_exact_setup(op, child, context, user=user, now=now)
+                if waiting is not False:
+                    return _finish_prepare(op, now=now) if waiting else None
             owner_action = _setup_owner_action(child, setup, op.connection) if child and child.workflow == "article_system_setup" else None
             if owner_action:
                 if (owns_goal(op) and not owner_action.get("integration_pending")
@@ -1417,7 +1432,12 @@ def _advance_claimed_prepare(op, *, now, handlers):
                     op.state, op.next_attempt_at = "pending", now + timedelta(minutes=1)
                     op.receipt.update(status="working", message="Resuming the saved website setup.")
                     return _finish_prepare(op, now=now)
-                error = WebsiteAuthorityError(code, message, retryable=classification == "transient")
+                if (step == "setup" and code == "SETUP_SCAN_CONTEXT_MISSING" and child.workflow == "article_system_setup"
+                        and child.status in {"failed", "blocked"}
+                        and not (getattr(child, "run_request", None) or {}).get("dispatch_pending_resolution")):
+                    error = SetupSourceScanRequired()
+                else:
+                    error = WebsiteAuthorityError(code, message, retryable=classification == "transient")
                 error.result = {**result, "failure_class": classification}
                 error.user_action = result.get("user_action") or setup.get("user_action")
                 prepare_failure(op, step, error, now=now)

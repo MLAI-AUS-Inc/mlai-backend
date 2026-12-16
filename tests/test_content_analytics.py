@@ -686,6 +686,10 @@ class ContentAnalyticsContractTests(TestCase):
     @patch("content_factory.vibe_marketing_views._queue_content_factory_run")
     @patch("content_factory.vibe_marketing_views._require_roo_points_for_ai_agent")
     def test_article_setup_payload_contains_existing_article_manifest(self, require_points, queue):
+        from tests.website_fixtures import completed_setup_inventory
+
+        request = self._connected_website_request()
+        scan = completed_setup_inventory(self.config.website_connection)
         captured = {}
         require_points.return_value = (None, 100)
 
@@ -704,7 +708,7 @@ class ContentAnalyticsContractTests(TestCase):
         response = self.client.post(
             "/api/v1/vibe-marketing/article-system-setup/",
             {
-                **self._connected_website_request(),
+                **request,
                 "articleSurfaceMode": "existing",
                 "articleSurfaceUrl": "https://www.example.com/articles",
             },
@@ -712,6 +716,7 @@ class ContentAnalyticsContractTests(TestCase):
         )
 
         self.assertEqual(response.status_code, 202, response.data)
+        self.assertEqual((captured["scan_run_id"], captured["source_scan_run_id"]), (scan.run_id, scan.run_id))
         self.assertEqual(
             captured["analytics_article_manifest"],
             [

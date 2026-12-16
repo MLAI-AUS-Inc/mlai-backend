@@ -30,6 +30,7 @@ SWEEPS: tuple[tuple[str, str, str], ...] = (
     ("repo_health", "content_factory.repo_health_operations", "sweep"),
     ("deployment_watch", "content_factory.publish_merge_worker", "run_deployment_watch_sweep"),     # be-merge
     ("staff_fixing", "content_factory.website_staff_fixing", "run_staff_fixing_sweep"),            # B25
+    ("article_roo", "content_factory.article_roo_alerts", "sweep"),
     ("capability_record", "content_factory.website_capability_record", "run_capability_record_sweep"),  # C10
     ("readiness_weekly_look", "content_factory.website_readiness_rules", "run_weekly_look_sweep"),       # readiness B
     ("readiness_nightly_compare", "content_factory.website_readiness_rules", "run_nightly_compare_sweep"),  # readiness B

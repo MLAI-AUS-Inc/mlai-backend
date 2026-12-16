@@ -478,6 +478,8 @@ class ReadinessGapTests(TalaThriveSite, TestCase):
         WebsiteReadiness.objects.filter(connection=self.connection).update(
             pinned_contract={**self.row().pinned_contract, "routePath": "/stories", "generation": self.connection.generation})
         sent = []
+        from tests.website_fixtures import completed_setup_inventory
+        completed_setup_inventory(self.connection)
         run = SimpleNamespace(run_id="direct-setup-1", status="queued", result={})
 
         def queue(**kwargs):
