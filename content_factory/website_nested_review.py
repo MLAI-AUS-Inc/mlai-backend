@@ -1,5 +1,7 @@
 """Review scopes for enrolled sites with a website inside a shared repository."""
 
+import re
+
 from django.conf import settings
 
 from .activation import mapping
@@ -179,8 +181,8 @@ def verify_repository(connection, metadata):
         raise WebsiteAuthorityError("APPLICATION_ROOT_VERIFICATION_REQUIRED", "The selected app-folder review target changed.")
 
 
-def inventory_run_source(connection, run):
-    """Read the exact saved inventory source only from this pilot's completed run."""
+def inventory_run_source(connection, run, *, for_setup=False, allow_setup_scan=False):
+    """Corroborate the completed scan against both saved consent and its result."""
     from .website_connections import contract_for, scoped_run_contract
     from .website_discovery import discovery_snapshot
 
@@ -188,10 +190,33 @@ def inventory_run_source(connection, run):
             or run.workflow != "repo_scan"):
         return None
     scope = contract_for(connection)
-    saved = scoped_run_contract(run)
+    from .run_ownership import RunOwnershipConflict
+    try:
+        saved = scoped_run_contract(run)
+    except (RunOwnershipConflict, WebsiteAuthorityError):
+        return None
     evidence = mapping(mapping(run.result).get("result"))
+    inventory = mapping(evidence.get("repository_inventory"))
     for key, value in scope.items():
-        if saved.get(key) != value or evidence.get(key) != value:
+        for row in (saved, evidence, inventory):
+            if row is inventory and key not in row:
+                continue
+            actual = row.get(key)
+            if type(actual) is not type(value) or (
+                    actual.casefold() != value.casefold() if key == "github_repo" else actual != value):
+                return None
+    if for_setup:
+        # Discovery alone is sufficient for display. The worker must also be
+        # able to open the completed scan and use its original source.
+        source = inventory.get("source_sha") or inventory.get("repo_head_sha")
+        if (evidence.get("scan_complete") is not True or inventory.get("discovery_complete") is not True
+                or not isinstance(source, str) or not SHA_PATTERN.fullmatch(source) or source != source.lower()
+                or any(row.get(key) and row[key] != source for row in (inventory, evidence)
+                       for key in ("repo_head_sha", "source_sha", "commit_sha"))):
+            return None
+        if allow_setup_scan and saved.get("scan_purpose") == evidence.get("scan_purpose") == "setup":
+            return source
+        if evidence.get("scan_scope") != "inventory" or saved.get("scan_purpose") not in (None, "inventory"):
             return None
     snapshot = discovery_snapshot(evidence)
     source = snapshot.get("sourceSha")
@@ -201,35 +226,53 @@ def inventory_run_source(connection, run):
     return None
 
 
+# Same single path component as Content Factory's harness.setup_inventory.valid_scan_id.
+_SCAN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,199}")
+
+
 def setup_inventory_id(connection, requested_id, request_key):
-    """Resolve the completed inventory the worker must open for a nested setup."""
-    if not getattr(connection, "app_root", None) or not scope_for(connection):
+    """Bind an owner setup to a worker scan, never to a config fingerprint."""
+    if connection is None or (connection.app_root and not scope_for(connection)):
         return requested_id
     from workflow_runs.models import ContentFactoryRun
     from .website_connections import contract_for
     from .website_contract import SetupSourceScanRequired
     from .website_hosted_build import current_setup_scan_source
 
-    if not requested_id and request_key:
+    config_ref = requested_id.startswith("config:")
+    if requested_id and not config_ref and not _SCAN_ID.fullmatch(requested_id):
+        raise SetupSourceScanRequired()
+    if request_key:
         # A redelivery of the same setup must use its originally reserved scan,
         # even if a newer inventory has since been observed for the same source.
         saved = connection.operations.filter(
             generation=connection.generation, action="workflow", payload__workflow="article_system_setup",
             idempotency_key=f"{connection.pk}:workflow:{request_key}").values_list(
                 "payload__source_scan_run_id", flat=True).first()
-        if saved:
+        if isinstance(saved, str) and saved:
+            if not _SCAN_ID.fullmatch(saved) or (requested_id and not config_ref and saved != requested_id):
+                raise SetupSourceScanRequired()
             return saved
     source = current_setup_scan_source(connection, scan_run_id=requested_id or None)
+    if config_ref:
+        # Never promote an old config reference onto a different source.
+        if not source or source != current_setup_scan_source(connection):
+            raise SetupSourceScanRequired()
+        requested_id = ""
     if source:
         # Config snapshots can attest a source without carrying the worker's run ID.
         # Only a completed inventory with matching saved result and consent can supply it.
-        filters = {"result__result__" + key: value for key, value in contract_for(connection).items()}
+        filters = {"result__result__" + key: value for key, value in contract_for(connection).items()
+                   if key != "github_repo"}
+        if requested_id:
+            filters["run_id"] = requested_id
+        else:
+            filters["result__result__scan_purpose"] = "inventory"
         runs = ContentFactoryRun.objects.filter(
             organization_id=connection.organization_id, domain=connection.organization.domain,
-            workflow="repo_scan", status="completed", result__result__scan_purpose="inventory", **filters)
-        if requested_id:
-            runs = runs.filter(run_id=requested_id)
-        for run in runs.order_by("-created_at", "-pk").iterator(chunk_size=8):
-            if inventory_run_source(connection, run) == source:
+            workflow="repo_scan", status="completed", **filters)
+        for run in runs.order_by("-created_at", "-pk")[:16]:
+            if (_SCAN_ID.fullmatch(run.run_id) and inventory_run_source(connection, run,
+                    for_setup=True, allow_setup_scan=bool(requested_id and not connection.app_root)) == source):
                 return run.run_id
     raise SetupSourceScanRequired()

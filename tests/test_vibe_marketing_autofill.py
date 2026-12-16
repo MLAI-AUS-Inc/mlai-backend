@@ -4002,10 +4002,13 @@ class VibeMarketingAutofillTests(TestCase):
             self.assertEqual(url, "https://content-factory.test/api/runs/article-system-setup")
             self.assertEqual(json["github_repo"], "acme/site")
             self.assertEqual(json["scan_purpose"], "setup")
+            self.assertEqual((json["scan_run_id"], json["source_scan_run_id"]), (scan.run_id, scan.run_id))
+            self.assertEqual(json["expected_source_sha"], "a" * 40)
             self.assertEqual(json["article_surface_hint"]["route_path"], "/articles")
             return FakeResponse()
 
-        self._connected_website_fixture(verified=False)
+        from tests.website_fixtures import completed_setup_inventory
+        scan = completed_setup_inventory(self._connected_website_fixture(verified=False).website_connection)
         with patch("content_factory.vibe_marketing_views.http_client.post", side_effect=fake_post):
             response = self.client.post(
                 "/api/v1/vibe-marketing/article-system-setup/",

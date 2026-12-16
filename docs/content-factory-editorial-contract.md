@@ -518,6 +518,21 @@ receiver-first release. Local verification totals 136 no-database backend tests,
 delivery and browser behavior remain unproven. No migration or production effect
 occurred. See the [callback implementation record](../../mlai-au/docs/article-audit-2026-09-10/article-admission-callback-review.md).
 
+## Connected setup preview recovery
+
+The founder can review a connected setup only from its exact rendered capture.
+A drawing stays in the private worker record. Recovery returns HTTP 202 while
+the images are pending and includes `setupPreview` only for the exact capture.
+The existing approval, source and execution checks still apply.
+
+An already leased preparation can ask once for the same saved model-led
+candidate to be captured. This creates no new setup, approval or publication.
+An acknowledgement loss or ordinary conflict leaves the worker its full
+40-minute queue, execution and callback window. A proof rejection bound to
+the same candidate allows five minutes for late evidence. Only a verified
+refusal can count as a rejected recovery. Missing evidence goes to staff
+for reconciliation. Previously parked operations are not replayed.
+
 ## Drafting during setup
 
 Inventory scans send `generate_components=false`. Topic discovery can proceed while website setup is pending. An implicit article request in that state resolves to `content_only`, allowing research and drafting to proceed. An explicitly requested `publish_code` delivery still returns the setup readiness block.

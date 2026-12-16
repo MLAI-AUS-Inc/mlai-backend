@@ -22,6 +22,19 @@ class GeneratedModuleTests(SimpleTestCase):
         self.assertEqual(script.target(), ROOT / "content_factory" / "run_status_contract.py")
         self.assertEqual(script.target().read_text(encoding="utf-8"), script.render(script.load()))
 
+    def test_setup_consent_is_blocking_until_independent_deployment_proof(self):
+        from . import vibe_marketing_views as views
+
+        statuses = set(generator().load()["setup_statuses_factory"])
+        self.assertIn("approved", statuses)
+        self.assertIn("approved", views.ARTICLE_SYSTEM_SETUP_BLOCKING_STATUSES)
+        self.assertNotIn("approved", views.ARTICLE_SYSTEM_SETUP_MERGED_STATUSES)
+        self.assertNotIn("approved", views.ARTICLE_SYSTEM_SETUP_NONBLOCKING_STATUSES)
+        self.assertFalse(statuses - (views.ARTICLE_SYSTEM_SETUP_BLOCKING_STATUSES |
+                                     views.ARTICLE_SYSTEM_SETUP_NONBLOCKING_STATUSES))
+        self.assertFalse(views.ARTICLE_SYSTEM_SETUP_BLOCKING_STATUSES &
+                         views.ARTICLE_SYSTEM_SETUP_NONBLOCKING_STATUSES)
+
     def test_lifecycle_partitions_every_run_status(self):
         from workflow_runs.models import ContentFactoryRunStatus
         from . import run_status_contract as contract

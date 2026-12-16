@@ -49,6 +49,8 @@ def _held_review(run):
 
 def queue_hosted_quality_review_alert(run):
     """Queue only a current held review after commit; the existing sweep delivers it."""
+    from .article_roo_alerts import reserve_preview
+    reserve_preview(run)
     if not getattr(settings, "ARTICLES_FOUNDER_JOURNEY_ALERTS_ENABLED", False):
         return
     expected = _held_review(run)

@@ -125,6 +125,9 @@ class RetiredRunWriterTests(TransactionTestCase):
         provider = Mock(status_code=200)
         provider.json.return_value = {"id": 42, "full_name": website.github_repo, "default_branch": "main", "sha": "a" * 40}
         for index, endpoint in enumerate((views.VibeMarketingScanView, views.VibeMarketingArticleSystemSetupView)):
+            if endpoint is views.VibeMarketingArticleSystemSetupView:
+                from tests.website_fixtures import completed_setup_inventory
+                completed_setup_inventory(website)
             seen = []
 
             def post(url, **kwargs):

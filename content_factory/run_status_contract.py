@@ -1,4 +1,4 @@
-"""Run status lifecycle, generated from contracts/run-statuses.json (version 4).
+"""Run status lifecycle, generated from contracts/run-statuses.json (version 5).
 
 Do not edit by hand. Change the contract in both repos, then run
 ``python scripts/generate_run_status_contract.py``.
@@ -10,7 +10,7 @@ TERMINAL: stopped; only an explicit resume or recovery transition reopens it.
 """
 from types import MappingProxyType
 
-CONTRACT_VERSION = 4
+CONTRACT_VERSION = 5
 
 RUN_STATUSES = frozenset({
     "awaiting_approval",

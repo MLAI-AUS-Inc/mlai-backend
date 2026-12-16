@@ -321,22 +321,23 @@ def reserve_workflow_operation(connection, *, workflow, payload, pin_setup_sourc
 
                 if source_error is not None:
                     raise source_error
-                resolve_scan = current_setup_scan_source if verified_sha else current_scan_source
+                root_setup = getattr(connection, "app_root", None) == ""
+                resolve_scan = current_setup_scan_source if verified_sha or root_setup else current_scan_source
                 source_sha = resolve_scan(connection, scan_run_id=payload.get("source_scan_run_id"))
-                if verified_sha and source_sha != verified_sha:
+                if (verified_sha and source_sha != verified_sha) or (root_setup and not source_sha):
                     # Raising inside the website transaction rolls back this empty reservation.
                     # Existing operations retain their original pre-rollout pin on replay.
                     raise SetupSourceScanRequired()
             if source_sha:
                 payload["expected_source_sha"] = source_sha
                 if created:
-                    op.payload = {**op.payload, "expected_source_sha": source_sha}
+                    op.payload = {**op.payload, "expected_source_sha": source_sha,
+                                  "source_scan_run_id": payload.get("source_scan_run_id") or ""}
                     from .website_nested_review import scope_for
 
                     nested_review = scope_for(connection)
                     if nested_review:
                         op.payload["nested_model_led_review"] = nested_review
-                        op.payload["source_scan_run_id"] = payload.get("source_scan_run_id") or ""
         payload.update(operation_id=str(op.pk), operation_attempt=op.payload.get("attempt", 1), deletion_epoch=deletion_epoch(connection))
         if enroll_setup_delivery(op, payload, connection, workflow, new_run=created) or (created and source_sha):
             fields.insert(0, "payload")
@@ -437,6 +438,10 @@ def prepare_receipt(op):
         for key in ("failure", "failure_class", "blocked_step", "error_code", "last_error"):
             receipt.pop(key, None)
         return receipt
+    if receipt.get("status") == "staff_fixing":
+        from .article_roo_alerts import SENT, acknowledged
+        if acknowledged(op=op):
+            receipt["message"] = SENT
     if receipt.get("status") in {"staff_fixing", "cant_be_done_yet", "delivered_not_live", "handoff_prepared"}:
         # B11/B25: ours to fix, or an honest closed-list answer; never "Try again".
         # C7: delivered as content files, not yet live; a retry cannot change that.

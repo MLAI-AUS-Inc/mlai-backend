@@ -108,11 +108,13 @@ def enter(op, *, now, code, step, repair_receipt, run_id=""):
     receipt = dict(op.receipt or {})
     escalations = dict(previous.get("escalations") or {}) if previous and previous.get("exit") is None else {}
     finding_codes = [str(item)[:80] for item in (repair_receipt or {}).get("finding_codes") or [] if isinstance(item, str)][:20]
+    uncertain = (repair_receipt or {}).get("stop") == "setup_capture_unconfirmed"
     receipt[KEY] = {
         "version": 1, "since": since.isoformat(), "deadline_at": (since + LIFETIME).isoformat(),
         "owner_due_at": next_working_day(since).isoformat(),
         "founder_update_due_at": (since + FOUNDER_UPDATE_AFTER).isoformat(),
-        "reason": "repair_exhausted", "stop_code": str(code or "")[:80], "step": str(step or "")[:80],
+        "reason": "setup_capture_unconfirmed" if uncertain else "repair_exhausted",
+        "stop_code": str(code or "")[:80], "step": str(step or "")[:80],
         "run_id": str(run_id or receipt.get("child_run_id") or "")[:120],
         "repair_stop": str((repair_receipt or {}).get("stop") or "")[:40],
         "repair_rounds": int((repair_receipt or {}).get("rounds") or 0),
@@ -125,7 +127,7 @@ def enter(op, *, now, code, step, repair_receipt, run_id=""):
     op.receipt = receipt
     op.state, op.next_attempt_at = "needs_attention", None
     if "entered" not in escalations:
-        _alert(op, "repair_loop_exhausted", "entered", now=now, details={
+        _alert(op, "our_team_item" if uncertain else "repair_loop_exhausted", "entered", now=now, details={
             "stop_code": receipt[KEY]["stop_code"] or "unknown", "step": receipt[KEY]["step"] or "setup",
             "repair_stop": receipt[KEY]["repair_stop"] or "unknown", "repair_rounds": receipt[KEY]["repair_rounds"],
             "finding_count": len(finding_codes), "first_finding_code": finding_codes[0] if finding_codes else "none"})
