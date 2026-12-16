@@ -466,6 +466,9 @@ ARTICLE_SYSTEM_SETUP_BLOCKING_STATUSES = {
     "manual_blocked",
     "completed",
     *ARTICLE_SYSTEM_SETUP_MERGED_STATUSES,
+    # Approval of a read-only connection proves consent only. Keep the
+    # setup pending until the deployment itself has been verified.
+    "approved",
     # Adoption proves the existing pages; a missing verification kit can still
     # require its PR to merge before the website becomes publish-ready.
     "adopted",

@@ -551,6 +551,60 @@ class SetupCaptureRecoveryTests(SimpleTestCase):
         self.recover.assert_not_called()
         self.alert.assert_called_once()
 
+    def sparse_mirror(self):
+        ladder = self.child.result.pop("setup_ladder")
+        self.assertTrue(self.advance())
+        self.assertTrue(self.advance(timedelta(minutes=2)))
+        self.recover.assert_not_called()
+        claim = self.op.payload[views.CAPTURE_CLAIM]
+        self.assertIs(claim["attempted"], False)
+        self.assertEqual(claim["until"], (self.now + views.CALLBACK_WINDOW).isoformat())
+        self.row.payload = dict(self.op.payload)  # Saved by the previous prepare poll.
+        self.child.result["setup_ladder"] = ladder
+
+    def test_late_candidate_upgrade_claims_once_without_extending_the_original_limit(self):
+        self.sparse_mirror()
+        self.assertTrue(self.advance(views.CALLBACK_WINDOW - timedelta(seconds=1)))
+        claim = self.row.payload[views.CAPTURE_CLAIM]
+        self.assertIs(claim["attempted"], True)
+        self.assertEqual(claim["until"], (self.now + views.CAPTURE_WINDOW).isoformat())
+        self.op.payload = dict(self.row.payload)
+        self.assertTrue(self.advance(views.CALLBACK_WINDOW))
+        self.assertTrue(self.advance(views.CAPTURE_WINDOW - timedelta(seconds=1)))
+        self.alert.assert_not_called()
+        self.assertTrue(self.advance(views.CAPTURE_WINDOW))
+        self.assertEqual(self.op.receipt["staff_fixing"]["repair_stop"], "setup_capture_unconfirmed")
+        self.recover.assert_called_once()
+        self.row.save.assert_called_once()
+
+    def test_late_candidate_cannot_reopen_expired_grace_or_displace_a_winning_claim(self):
+        self.sparse_mirror()
+        self.row.payload = {views.CAPTURE_CLAIM: {**self.row.payload[views.CAPTURE_CLAIM], "attempted": True}}
+        self.assertIsNone(self.advance(timedelta(minutes=3)))
+        self.alert.assert_not_called()
+        self.row.payload = dict(self.op.payload)
+        self.assertTrue(self.advance(views.CALLBACK_WINDOW))
+        self.assertEqual(self.op.receipt["staff_fixing"]["repair_rounds"], 0)
+        self.recover.assert_not_called()
+        self.row.save.assert_not_called()
+
+    def test_late_candidate_refusal_preserves_the_original_callback_deadline(self):
+        self.sparse_mirror()
+        proof = {**views.capture_rejection_scope(self.child), "response_class": "proof_rejected",
+                 "ended_at": (self.now + timedelta(minutes=3)).isoformat()}
+        self.recover.return_value = Mock(status_code=409, capture_rejection=proof)
+        self.assertTrue(self.advance(timedelta(minutes=3)))
+        self.assertTrue(self.advance(views.CALLBACK_WINDOW))
+        self.assertEqual(self.op.receipt["staff_fixing"]["repair_stop"], "setup_capture_rejected")
+        self.recover.assert_called_once()
+
+    def test_late_candidate_exact_mirror_needs_no_recovery(self):
+        self.sparse_mirror()
+        self.child.result[visual.KEY] = preview()
+        self.assertFalse(self.advance(timedelta(minutes=3)))
+        self.recover.assert_not_called()
+        self.alert.assert_not_called()
+
     def test_active_closed_approved_and_unbound_runs_never_queue_or_stop(self):
         for status in ("running", "cancelled", "denied", "completed", "blocked", "failed"):
             self.child.status = status

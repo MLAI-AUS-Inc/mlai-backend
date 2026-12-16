@@ -7538,8 +7538,8 @@
     {
       "path": "content_factory/website_setup_preview_views.py",
       "function": "await_exact_setup",
-      "function_sha256": "4baec8b4ba13324bb826aec67964b20d8cc43a7e2444756dbc96776a98fdae0a",
-      "reason": "Only a pending, unapproved model-led setup with the assigned child and matching connection generation can make one capture request. Lost leases return without dispatch. Pending or ambiguous observations wait without retrying. A staff hold cannot approve, merge or advance a Run.",
+      "function_sha256": "f181239c8e85a6dc1c09ea02ac8a09af72798b939e163a8611428949346e6b93",
+      "reason": "Only a pending, unapproved model-led setup with the assigned child and matching connection generation can make one capture request. Lost leases return without dispatch. A late candidate can claim an unused slot within the original callback window. Neither a sent nor an ambiguous attempt can be sent again. The original observation sets the hard deadline. A staff hold cannot approve, merge or advance a Run.",
       "test_refs": [
         "content_factory/tests_website_setup_preview_unit.py",
         "content_factory/tests_article_roo_alerts_unit.py"

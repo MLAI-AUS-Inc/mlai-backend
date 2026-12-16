@@ -297,15 +297,26 @@ def await_exact_setup(op, child, context, *, user, now):
     # can still be mirroring its final images. Only the model-led reviewer
     # can reconstruct a retained candidate via the recovery endpoint.
     claim = mapping(op.payload.get(CAPTURE_CLAIM))
-    if claim.get("run") != child.run_id:
+    first = claim.get("run") != child.run_id
+    try:
+        until = now + CALLBACK_WINDOW if first else parse_datetime(str(claim.get("until", "")))
+    except (OverflowError, ValueError):
+        until = None
+    # A sparse mirror can precede the pinned candidate. Only an explicitly
+    # unused slot can upgrade, inside the original callback window. Never
+    # restart either clock or repeat transport after an ambiguous response.
+    if first or (claim.get("attempted") is False and "result" not in claim
+                 and until and timezone.is_aware(until) and now < until <= now + CALLBACK_WINDOW):
         eligible = (visual._model_led(result) and visual.recoverable(child)
                     and request["website_connection_id"] == str(op.connection_id)
+                    and type(request.get("connection_generation")) is int
                     and request.get("connection_generation") == op.generation
                     and op.receipt.get("child_run_id") == child.run_id
                     and op.receipt.get("setup_run_id") in (None, "", child.run_id))
-        window = CAPTURE_WINDOW if eligible else CALLBACK_WINDOW
-        claim = {"run": child.run_id, "until": (now + window).isoformat(), "attempted": eligible}
         if eligible:
+            mirror_until = until
+            until = mirror_until - CALLBACK_WINDOW + CAPTURE_WINDOW
+            claim = {"run": child.run_id, "until": until.isoformat(), "attempted": True}
             if not _reserve_capture(op, claim):
                 return None  # No dispatch or stale write after losing the lease.
             response = WebsiteSetupPreviewRecoveryView.recover(context, child, user=user)
@@ -314,13 +325,11 @@ def await_exact_setup(op, child, context, *, user, now):
             rejection = mapping(getattr(response, "capture_rejection", None))
             if response.status_code == 409 and rejection:
                 claim["result"] = rejection
-                claim["until"] = (now + CALLBACK_WINDOW).isoformat()
-        else:
+                until = mirror_until
+                claim["until"] = until.isoformat()
+        elif first:
+            claim = {"run": child.run_id, "until": until.isoformat(), "attempted": False}
             op.payload = {**op.payload, CAPTURE_CLAIM: claim}
-    try:
-        until = parse_datetime(str(claim.get("until", "")))
-    except (OverflowError, ValueError):
-        until = None
     if until and timezone.is_aware(until) and now < until <= now + CAPTURE_WINDOW:
         op.state, op.next_attempt_at = "pending", min(now + timedelta(minutes=1), until)
         op.receipt.update(status="working", message="Preparing the website preview.", user_action=None)
