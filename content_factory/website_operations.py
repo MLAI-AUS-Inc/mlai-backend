@@ -437,6 +437,10 @@ def prepare_receipt(op):
         for key in ("failure", "failure_class", "blocked_step", "error_code", "last_error"):
             receipt.pop(key, None)
         return receipt
+    if receipt.get("status") == "staff_fixing":
+        from .article_roo_alerts import SENT, acknowledged
+        if acknowledged(op=op):
+            receipt["message"] = SENT
     if receipt.get("status") in {"staff_fixing", "cant_be_done_yet", "delivered_not_live", "handoff_prepared"}:
         # B11/B25: ours to fix, or an honest closed-list answer; never "Try again".
         # C7: delivered as content files, not yet live; a retry cannot change that.

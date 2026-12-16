@@ -1,0 +1,371 @@
+"""Private Public Roo notices for exhausted, current website and preview repairs.
+
+Use the internal goal-alert ledger so purge, erasure and public receipt exclusion
+apply. The distinct roo_* states are never eligible for the ops-channel sender.
+No request or worker chooses the recipient, copy or Slack destination.
+"""
+from __future__ import annotations
+
+import logging
+import re
+from datetime import timedelta
+from time import monotonic
+from uuid import NAMESPACE_URL, uuid5
+
+from django.conf import settings
+from django.db import transaction
+from django.utils import timezone
+from django.utils.dateparse import parse_datetime
+
+from .setup_delivery_contract import digest as _digest
+from .website_models import WebsiteConnectionOperation
+from .website_operational_alert_delivery import ACTION
+
+logger = logging.getLogger(__name__)
+PREFIX = "articles:roo:v1:"
+WAITING = ("roo_queued", "roo_checking")
+MAX_ATTEMPTS = 3
+SENT = "We couldn't finish the website preview. We've sent the issue to the MLAI tech team."
+REASONS = {
+    "setup": "Website setup exhausted automatic repairs.",
+    "preview": "A staff-owned article preview check exhausted automatic repairs.",
+}
+
+
+def _map(value):
+    return value if isinstance(value, dict) else {}
+
+
+def _target():
+    """Require an explicit account and rollout time. Never page for historical failures."""
+    account = getattr(settings, "CONTENT_FACTORY_ROO_ESCALATION_ACCOUNT_ID", "")
+    since = getattr(settings, "CONTENT_FACTORY_ROO_ESCALATION_SINCE", "")
+    try:
+        start = parse_datetime(since)
+        if start and timezone.is_aware(start) and re.fullmatch(r"[1-9][0-9]{0,17}", account):
+            return int(account), start
+    except (TypeError, ValueError, OverflowError):
+        pass
+    return None
+
+
+def _recipient(account):
+    from community_chat.volunteer.badges.recipients import coverage_for
+
+    recipient = coverage_for([account]).get(account)
+    if recipient and recipient.role in {"admin", "superuser"} and recipient.slack_id:
+        return recipient.slack_id
+    return None
+
+
+def _pending(value):
+    healing = _map(value.get("self_heal_v1"))
+    return (any(value.get(k) for k in ("remote_outcome_unknown", "delivery_pending", "reconciliation_required",
+                                       "child_resume_pending", "retryable", "user_action"))
+            or bool(healing.get("next_at") or healing.get("pending_action")))
+
+
+def _setup_proof(op, run):
+    from .website_staff_fixing import active, record, repair_exhausted
+
+    receipt = _map(op.receipt)
+    staff = record(op) or {}
+    if (op.action != "prepare" or op.state != "needs_attention" or op.next_attempt_at
+            or receipt.get("status") != "staff_fixing" or not active(op) or _pending(receipt)
+            or run.status not in {"blocked", "failed"} or run.workflow != "article_system_setup"
+            or staff.get("run_id") != run.run_id
+            or run.run_id not in {receipt.get("child_run_id"), receipt.get("setup_run_id")}):
+        return None
+    exhausted = repair_exhausted(run.result)
+    if (exhausted and staff.get("repair_stop") == exhausted["stop"]
+            and type(exhausted.get("rounds")) is int and exhausted["rounds"] > 0):
+        return [str(op.pk), staff["since"], exhausted["stop"]]
+    # Private setup may use a terminal team-owned stop instead of a legacy repair
+    # receipt. Only a current, enrolled worker observation can establish it.
+    hold = _map(receipt.get("adapter_hold"))
+    if hold and hold.get("reason") in {"original_failed", "verification_failed", "capacity_exhausted",
+                                       "missing_assets", "missing_dependencies", "service_unavailable", "unsupported"}:
+        projection = _map(_map(run.result).get("delivery_v1"))
+        progress = _map(projection.get("adapter_progress_v1"))
+        outcome = _map(progress.get("outcome"))
+        latest = _map(projection.get("latest"))
+        generation = progress.get("generation")
+        reason = hold["reason"]
+        scope = _map(latest.get("scope"))
+        request = _map(run.run_request)
+        # Enrollment belongs to the server's workflow reservation. A worker
+        # request cannot self-enroll by echoing private setup flags.
+        workflow = op.connection.operations.filter(
+            pk=request.get("operation_id"), generation=op.generation, action="workflow").first()
+        enrollment = _map(getattr(workflow, "payload", None))
+        if (projection.get("enrolled") is True and type(generation) is int and generation == run.result.get("generation")
+                and latest.get("execution") == [generation, run.result.get("state_version")]
+                and scope and progress.get("scope") == _digest(scope)
+                and all(request.get(k) == v for k, v in scope.items() if k not in {"domain", "github_repo"})
+                and workflow and workflow.state not in {"cancelled", "deleted", "denied"}
+                and enrollment.get("private_setup_review_v2") is True
+                and enrollment.get("adapter_pool") == "astra-private-v2"
+                and enrollment.get("run_id") == run.run_id and type(request.get("operation_attempt")) is int
+                and enrollment.get("attempt") == request["operation_attempt"]
+                and type(outcome.get("progress")) is int and 0 < outcome["progress"] < 100
+                and outcome.get("checkpoint") in {"discovery", "original", "editing", "verification"}
+                and outcome.get("owner") == "team" and outcome.get("next_action") == "none"
+                and outcome.get("stage") in {"preparation", "original", "editing", "verification", "review"}
+                and reason == outcome.get("reason") == staff.get("repair_stop")
+                and progress.get("binding") == _digest([latest["scope"], run.run_id, generation, outcome])
+                and hold.get("key") == _digest([run.run_id, progress["binding"], reason])
+                and hold.get("attempt") == op.payload.get("attempt")):
+            return [str(op.pk), staff["since"], hold["key"]]
+    return None
+
+
+def _incident(site, run, op=None):
+    """Bind to a single saved generation, worker and failure, with no page content."""
+    from .founder_journey import is_hidden_run, is_retrying
+    from .founder_journey_alerts import is_scheduler_run
+    from .founder_test_orgs import is_test_org
+    from .hosted_quality_alerts import _held_review
+    from .hosted_quality_state import staff_fixing
+    from .run_ownership import user_stop_intent
+    from .website_connections import scoped_run_contract
+    from .website_operations import deletion_epoch, workflow_operation_state
+
+    target = _target()
+    if (not target or not site or not run or site.state != "connected"
+            or run.organization_id != site.organization_id or run.created_at < target[1]
+            or is_test_org(site.organization_id) or is_scheduler_run(run) or is_hidden_run(run)
+            or is_retrying(run) or user_stop_intent(run) or _pending(_map(run.result))):
+        return None
+    source = scoped_run_contract(run)
+    if (type(source.get("connection_generation")) is not int
+            or type(source.get("deletion_epoch", 0)) is not int
+            or source.get("website_connection_id") != str(site.pk)
+            or source.get("connection_generation") != site.generation
+            or source.get("deletion_epoch", 0) != deletion_epoch(site)):
+        return None
+    if op:
+        if op.connection_id != site.pk or op.generation != site.generation:
+            return None
+        proof = _setup_proof(op, run)
+        if not proof:
+            return None
+        kind = "setup"
+    else:
+        if (run.approval_state in {"approved", "denied"} or not staff_fixing(_map(run.result).get("article_preview_quality"))
+                or run.status in {"failed", "blocked"} and workflow_operation_state(run) == "running"):
+            return None
+        proof = _held_review(run)
+        if not proof or proof[0] != "article_quality_review_required":
+            return None
+        kind = "preview"
+    return {"version": 1, "kind": kind, "organization": str(site.organization_id),
+            "connection": str(site.pk), "generation": site.generation, "deletion_epoch": deletion_epoch(site),
+            "owner": target[0], "run": run.pk, "proof": _digest([run.run_id, proof])}
+
+
+def _key(incident):
+    # A recipient change fences the old row. It cannot trigger a second notice
+    # for an already sent or ambiguous post.
+    return PREFIX + _digest({k: v for k, v in incident.items() if k != "owner"})
+
+
+def _reserve(site, run, op=None):
+    incident = _incident(site, run, op)
+    if incident:
+        WebsiteConnectionOperation.objects.get_or_create(
+            idempotency_key=_key(incident),
+            defaults=dict(action=ACTION, connection=site, generation=site.generation, state="roo_queued",
+                          payload=incident, receipt={}, next_attempt_at=timezone.now()))
+
+
+def reserve_setup(op):
+    """Run only after the saved prepare claim wins. Never change the preparation."""
+    from workflow_runs.models import ContentFactoryRun
+    from .website_staff_fixing import record
+
+    if not _target() or op.state != "needs_attention" or not record(op):
+        return
+    try:
+        with transaction.atomic():
+            run = ContentFactoryRun.objects.filter(organization_id=op.connection.organization_id,
+                                                    run_id=record(op).get("run_id")).first()
+            _reserve(op.connection, run, op)
+    except Exception:
+        logger.error("articles_roo_setup_reservation_failed")
+
+
+def reserve_preview(run):
+    """Reserve a private notice independently of the general ops-channel switch."""
+    from .models import OrganizationContentConfig
+
+    if not _target() or not _map(_map(getattr(run, "result", None)).get("article_preview_quality")).get("self_heal_exhausted"):
+        return
+    try:
+        with transaction.atomic():
+            config = OrganizationContentConfig.objects.select_related("website_connection").filter(
+                organization_id=run.organization_id).first()
+            if config:
+                _reserve(config.website_connection, run)
+    except Exception:
+        logger.error("articles_roo_preview_reservation_failed")
+
+
+def _current(row):
+    """Read the current tenant, authority, source and hold again at delivery."""
+    from workflow_runs.models import ContentFactoryRun
+    from .models import OrganizationContentConfig
+    from .website_journey import current_operation
+
+    payload = _map(row.payload)
+    if row.idempotency_key != _key(payload) or row.generation != row.connection.generation:
+        return False
+    if not OrganizationContentConfig.objects.filter(organization_id=row.connection.organization_id,
+                                                      website_connection_id=row.connection_id).exists():
+        return False
+    run = ContentFactoryRun.objects.filter(pk=payload.get("run"), organization_id=row.connection.organization_id).first()
+    op = current_operation(row.connection) if payload.get("kind") == "setup" else None
+    return payload == _incident(row.connection, run, op)
+
+
+def _client():
+    from slack_sdk import WebClient
+    from integrations.services.slack import SlackService
+
+    return WebClient(token=SlackService.get_client().token, timeout=5, retry_handlers=[])
+
+
+def _open(client, user):
+    from integrations.services.slack_roo import public_roo_target
+
+    target = public_roo_target()
+    auth = client.auth_test()
+    if not target or auth.get("ok") is not True or (auth.get("team_id"), auth.get("user_id")) != target:
+        raise ValueError("Roo identity unavailable")
+    opened = client.conversations_open(users=[user], return_im=True)
+    channel = _map(opened.get("channel"))
+    if (opened.get("ok") is not True or not re.fullmatch(r"D[A-Z0-9]{8,}", str(channel.get("id")))
+            or channel.get("user") != user or channel.get("is_im") is not True):
+        raise ValueError("Private destination unavailable")
+    return channel["id"]
+
+
+def _change(row, state, **receipt):
+    """Compare the attempt and phase before each effect. Sending is never reclaimed."""
+    now = timezone.now()
+    retry = state == "roo_queued" and row.attempts < MAX_ATTEMPTS
+    if not retry and state == "roo_queued":
+        state = "roo_exhausted"
+    query = WebsiteConnectionOperation.objects.filter(pk=row.pk, action=ACTION, generation=row.generation,
+        idempotency_key=row.idempotency_key, state=row.state, attempts=row.attempts)
+    if state == "roo_sending":
+        query = query.filter(payload=row.payload, connection_id=row.connection_id,
+                             connection__state="connected", connection__generation=row.generation)
+    changed = query.update(
+            state=state, receipt=receipt, next_attempt_at=now + timedelta(minutes=row.attempts) if retry else None,
+            updated_at=now)
+    if not changed:
+        return "lost_claim"
+    row.state = state
+    return state
+
+
+def _advance(pk, now):
+    from slack_sdk.errors import SlackApiError
+
+    with transaction.atomic():
+        row = WebsiteConnectionOperation.objects.select_for_update().filter(
+            pk=pk, action=ACTION, state__in=WAITING, next_attempt_at__lte=now,
+            idempotency_key__startswith=PREFIX).first()
+        if not row:
+            return "skipped"
+        if row.attempts >= MAX_ATTEMPTS:
+            return _change(row, "roo_exhausted")
+        row.state, row.attempts = "roo_checking", row.attempts + 1
+        row.next_attempt_at = now + timedelta(minutes=5)
+        row.save(update_fields=["state", "attempts", "next_attempt_at", "updated_at"])
+    try:
+        if not _current(row):
+            return _change(row, "roo_fenced")
+        recipient = _recipient(row.payload["owner"])
+        if not recipient:
+            return _change(row, "roo_queued")
+        client = _client()
+        channel = _open(client, recipient)
+        # Re-read authority after remote calls, without holding locks over I/O.
+        row.connection.refresh_from_db()
+        if not _current(row) or recipient != _recipient(row.payload["owner"]):
+            return _change(row, "roo_fenced")
+    except Exception:
+        return _change(row, "roo_queued")
+    if _change(row, "roo_sending") != "roo_sending":
+        return "lost_claim"
+    text = (f"{REASONS[row.payload['kind']]} Inspect startup {row.payload['organization']} "
+            f"and run record {row.payload['run']} in the staff console. Check the rendered preview before retrying.")
+    try:
+        reply = client.chat_postMessage(channel=channel, text=text, mrkdwn=False, unfurl_links=False, unfurl_media=False,
+                                        client_msg_id=str(uuid5(NAMESPACE_URL, row.idempotency_key)))
+        ts = reply.get("ts")
+        if (reply.get("ok") is True and reply.get("channel") == channel and isinstance(ts, str)
+                and re.fullmatch(r"[0-9]{8,16}\.[0-9]{1,12}", ts)):
+            return _change(row, "roo_sent", acknowledgement=_digest([channel, ts]), at=timezone.now().isoformat())
+    except SlackApiError as exc:
+        if exc.response.get("error") == "ratelimited":
+            return _change(row, "roo_queued")
+    except Exception:
+        pass
+    return _change(row, "roo_unknown")
+
+
+def sweep(now=None, limit=None):
+    """Deliver only private notices, with bounded retries before posting."""
+    if not _target():
+        return {"skipped": "flag_off"}
+    start, now = monotonic(), now or timezone.now()
+    due = WebsiteConnectionOperation.objects.filter(action=ACTION, state__in=WAITING,
+        idempotency_key__startswith=PREFIX, next_attempt_at__lte=now).order_by("next_attempt_at", "pk")
+    counts = {}
+    for pk in due.values_list("pk", flat=True)[:min(limit or 10, 10)]:
+        if monotonic() - start > 20:
+            break
+        try:
+            state = _advance(pk, now)
+        except Exception:
+            state = "error"
+        counts[state] = counts.get(state, 0) + 1
+        if state in {"roo_exhausted", "roo_unknown", "lost_claim", "error"}:
+            logger.warning("article_roo_delivery outcome=%s", state)
+    return counts
+
+
+def acknowledged(*, site=None, run=None, op=None):
+    """Read a matching acknowledgement. No queueing, repair or network access."""
+    from workflow_runs.models import ContentFactoryRun
+    from .website_journey import current_operation
+    from .website_staff_fixing import record
+
+    if not _target():
+        return False
+    try:
+        if op:
+            site = op.connection
+            run = ContentFactoryRun.objects.filter(organization_id=site.organization_id,
+                                                    run_id=(record(op) or {}).get("run_id")).first()
+        if not site or not run or not (run.status in {"blocked", "failed"}
+                                      or _map(_map(run.result).get("article_preview_quality")).get("self_heal_exhausted")):
+            return False
+        if run.workflow == "article_system_setup":
+            current = current_operation(site)
+            if not current or op and current.pk != op.pk:
+                return False
+            op = current
+        incident = _incident(site, run, op)
+        if not incident:
+            return False
+        row = WebsiteConnectionOperation.objects.filter(
+            connection_id=site.pk, generation=site.generation, idempotency_key=_key(incident),
+            action=ACTION, state="roo_sent").first()
+        return bool(row and row.payload == incident and _current(row)
+                    and re.fullmatch(r"[0-9a-f]{64}", str(_map(row.receipt).get("acknowledgement"))))
+    except Exception:
+        logger.warning("article_roo_acknowledgement_unavailable")
+        return False

@@ -431,8 +431,16 @@ def _persist_prepare_claim(op, *, now):
     if owns_goal(op):
         query = query.filter(receipt__goal__revision=op._claimed_goal_revision,
             connection__configuration_version=op.connection.configuration_version)
-    changed = query.update(
-            state=op.state, receipt=op.receipt, payload=op.payload, next_attempt_at=op.next_attempt_at, updated_at=now)
+    fields = dict(state=op.state, receipt=op.receipt, payload=op.payload, next_attempt_at=op.next_attempt_at, updated_at=now)
+    if op.state == "needs_attention" and op.receipt.get("status") == "staff_fixing":
+        # Only the winning setup lease can reserve a private repair escalation.
+        from .article_roo_alerts import reserve_setup
+        with transaction.atomic():
+            changed = query.update(**fields)
+            if changed == 1:
+                reserve_setup(op)
+    else:
+        changed = query.update(**fields)
     if owns_goal(op) and changed != 1:
         return None
     return op

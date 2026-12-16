@@ -131,7 +131,7 @@ COPY = {
     "fixing_free": ("We're fixing this", "Your free article is still waiting for you.", "Write my first article · free"),
     "fixing_refunded": ("We're fixing this", "Your points are back.", "Write an article · {price} points"),
     "fixing_refund_pending": ("We're fixing this", "We're returning your points.", "Write an article · {price} points"),
-    "fixing": ("We're fixing this", "Our team has been told.", "Write an article · {price} points"),
+    "fixing": ("We're fixing this", "Our team needs to check this.", "Write an article · {price} points"),
     "describe_customer": ("Who is your typical customer?", "We'll write your first article for them.",
                           "Describe your customer"),
     "buy_points": ("This article uses {price} points. You have {balance}.", None, "Get {shortfall} more points"),
@@ -1044,6 +1044,13 @@ def project_founder_journey(organization, *, user, company, now=None, run_id=Non
     action_id = (payload["action"] or {}).get("id")
     logger.info("founder_journey_projection org=%s stage=%s state=%s action=%s", organization.pk,
                 payload["stage"], payload["state"], action_id or "")
+    # Keep every action, preview and stage intact. Only an accepted private
+    # notice for this exact repair can change the explanation.
+    if payload.get("state") == "working" and not payload.get("action") and payload.get("runId"):
+        from .article_roo_alerts import SENT, acknowledged
+        current = run if payload["runId"] == getattr(run, "run_id", None) else setup_run
+        if payload["runId"] == getattr(current, "run_id", None) and acknowledged(site=connection, run=current):
+            payload["body"] = SENT
     from .founder_journey_contract import enrich_journey
     payload = enrich_journey(payload, organization=organization, company=company, config=config,
         user=user, run=run, connection=connection, setup_run=setup_run)

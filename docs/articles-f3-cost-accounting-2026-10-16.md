@@ -228,3 +228,39 @@ record unavailable meters as unavailable. Add the company/doctor read and its
 lazy client with appropriate tests, then validate budget/stall/repair delivery
 and replay behavior. Keep F2's endpoint budget and all rollout flags off during
 this implementation.
+
+## Private Roo escalation for exhausted website repairs
+
+The API, setup worker and scheduler read two server settings. Configure both
+only for an authorized rollout. Use the verified MLAI account primary key of
+the designated administrator in `CONTENT_FACTORY_ROO_ESCALATION_ACCOUNT_ID`
+and an ISO 8601 timestamp with timezone in `CONTENT_FACTORY_ROO_ESCALATION_SINCE`.
+Leave either empty to disable new reservations and sends. A release alone
+does not enable this route. The daily badge roster, Points manager and
+general ops channel cannot specify this recipient.
+
+Only setup runs and preview runs created from the activation time onward
+qualify. A successful prepare lease records a private incident alongside a
+current staff repair hold. A current review observation can also reserve one
+for staff-owned exhausted article preview checks. The scheduler's
+`article_roo` sweep uses internal `goal-alert` operations with the
+`articles:roo:v1:` idempotency prefix. The existing ops channel is independent.
+The sweep rechecks the selected connection, generation, deletion watermark,
+organization, current run evidence, stop intent and staff account. Test
+organizations, automatic retries and founder or safety decisions stay out.
+
+The Public Roo Slack client verifies its workspace and actor and the
+one-person DM destination. The notification includes internal startup and
+run record identifiers and a fixed description. Review the exact rendered
+preview in the staff console before any separately authorized recovery. The
+founder gets confirmation in existing status copy only after the matching
+private delivery receives the right channel and a valid message timestamp.
+No approval, publication, retry or website permission follows from delivery.
+
+The scheduler retries preflight failures and explicit rate limits up to three
+claims. A superseded failure becomes `roo_fenced`. Inspect
+`article_roo_delivery` warnings and private ledger records in
+`roo_exhausted`, `roo_unknown` or a long-running `roo_sending` state.
+For uncertain posts reconcile with the intended recipient before any manual
+follow-up. The scheduler never resends those posts. Clearing the settings
+pauses queued notices. Re-enabling with a later cutoff fences older runs.
