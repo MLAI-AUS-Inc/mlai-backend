@@ -2025,6 +2025,18 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "SHOP_ADMIN_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
+      "name": "SHOP_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
       "name": "SLACK_OWNER_INVENTORY_ENABLED",
       "default": "false",
       "owner": "platform",
