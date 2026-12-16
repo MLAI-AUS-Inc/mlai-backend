@@ -2820,6 +2820,11 @@ AGENT_RUNTIME_BRIDGE_MATRIX_SERVER = os.getenv("AGENT_RUNTIME_BRIDGE_MATRIX_SERV
 AGENT_RUNTIME_BRIDGE_GHOST_PREFIX = os.getenv("AGENT_RUNTIME_BRIDGE_GHOST_PREFIX", "@chatgpt-dots_")
 # Hosted API reads the private registry on demand. A single-owner JSON setting supports existing pilots.
 AGENT_RUNTIME_PRIVATE_INBOX_FILE = os.getenv("AGENT_RUNTIME_PRIVATE_INBOX_FILE", "")
+# Member rollout for private inboxes: any verified member may enroll the listed providers
+# without an invitation. Off by default; the invitation file keeps working either way.
+AGENT_RUNTIME_PRIVATE_INBOX_ALL_MEMBERS_ENABLED = _env_is_true("AGENT_RUNTIME_PRIVATE_INBOX_ALL_MEMBERS_ENABLED", False)
+AGENT_RUNTIME_PRIVATE_INBOX_ALL_MEMBERS_PROVIDERS = frozenset(filter(None, (
+    item.strip() for item in os.getenv("AGENT_RUNTIME_PRIVATE_INBOX_ALL_MEMBERS_PROVIDERS", "claude-duet").split(","))))
 AGENT_RUNTIME_GROK_ROUTINE_FILE = os.getenv("AGENT_RUNTIME_GROK_ROUTINE_FILE", "")
 try:
     AGENT_RUNTIME_GROK_ROUTINE_PILOT = json.loads(os.getenv("AGENT_RUNTIME_GROK_ROUTINE_PILOT") or "{}")
