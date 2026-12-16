@@ -88,13 +88,22 @@ def reply(scope, request_id, text):
         return binding
 
 
+def _visible_messages():
+    # A rejected or unconfirmed trigger is never visible or eligible for annotation.
+    return Q(payload__state__in=["accepted", "replied"]) | Q(event_type="message.reply")
+
+
+def react(binding, reaction_to, emoji, transaction_id):
+    """Record a private owner reaction without triggering the Grok routine."""
+    with transaction.atomic():
+        grok_routine_link.require_current(binding)
+        return _timeline(binding).react(reaction_to, emoji, transaction_id, visible=_visible_messages())
+
+
 def recent_messages(binding, before=None, rich=False):
     timeline = _timeline(binding)
-    # The composer reports rejected or unconfirmed sends as errors. Publish the
-    # owner message to history only with a confirmed trigger or an actual reply.
-    visible = Q(payload__state__in=["accepted", "replied"]) | Q(event_type="message.reply")
     limit = dot_timeline.PAGE_SIZE if rich else dot_timeline.LEGACY_PAGE_SIZE
-    return timeline.history(binding.revision, before, rich, limit, visible=visible)
+    return timeline.history(binding.revision, before, rich, limit, visible=_visible_messages())
 
 
 @transaction.atomic

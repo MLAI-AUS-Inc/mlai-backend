@@ -53,6 +53,13 @@ def send_text(binding, text, transaction_id):
         return timeline.receipt(event)
 
 
+def react(binding, reaction_to, emoji, transaction_id):
+    """Record a private owner reaction without queuing a connector request."""
+    with transaction.atomic():
+        private_inbox_link.require_current(binding)
+        return _timeline(binding).react(reaction_to, emoji, transaction_id)
+
+
 def _callback_timeline(scope):
     binding = private_inbox_link.callback_binding(scope)
     if binding is None:
