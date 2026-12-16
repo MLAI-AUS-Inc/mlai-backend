@@ -11,6 +11,8 @@ from .models import Cart, Order, PaymentEvent
 from .operations import quantities, refund_stock
 from .store import inventory, move, settle, stripe_enabled
 
+SESSION_LIFETIME = timedelta(minutes=40)
+MINIMUM_SESSION_LIFETIME = timedelta(minutes=30)
 SESSION_EVENTS = {
     "checkout.session.completed", "checkout.session.async_payment_succeeded",
     "checkout.session.expired", "checkout.session.async_payment_failed",
@@ -42,7 +44,7 @@ def session_params(order):
         "customer_email": order.email, "client_reference_id": str(order.id),
         "metadata": {"shop_order": str(order.id)}, "integration_identifier": f"mlai_shop_{suffix}",
         "payment_intent_data": {"metadata": {"shop_order": str(order.id)}},
-        "expires_at": int((order.created_at + timedelta(minutes=40)).timestamp()),
+        "expires_at": int((order.created_at + SESSION_LIFETIME).timestamp()),
     }
 
 
@@ -92,6 +94,11 @@ def apply_session(pk, session, kind="sync", event_id=None):
             mark_review(order, "Missing payment reference")
             return order
         order.intent_id = session["payment_intent"]
+    return settle_reservation(order, paid)
+
+
+def settle_reservation(order, paid):
+    """Caller holds the order lock and has verified the provider outcome."""
     cart = Cart.objects.select_for_update().get(buyer_id=order.buyer_id)
     counts = quantities(order.lines.all())
     rows = inventory(counts, lock=True)
@@ -101,6 +108,35 @@ def apply_session(pk, session, kind="sync", event_id=None):
     return order
 
 
+@transaction.atomic
+def release_missing_session(pk):
+    order = Order.objects.select_for_update().get(pk=pk, method="stripe")
+    # A webhook or another worker may have recorded the session during the scan.
+    if (order.payment != "pending" or order.review or order.session_id
+            or timezone.now() < order.created_at + SESSION_LIFETIME):
+        return order
+    return settle_reservation(order, False)
+
+
+def recover_session(sessions, order):
+    """Read the entire closed creation window. A failed page never frees stock."""
+    reference = str(order.pk)
+    window = {
+        "gte": int((order.created_at - timedelta(minutes=5)).timestamp()),
+        "lte": int((order.created_at + SESSION_LIFETIME).timestamp()),
+    }
+    found = None
+    for candidate in sessions.list({"created": window, "limit": 100}).auto_paging_iter():
+        data = candidate.to_dict()
+        if (data.get("client_reference_id") != reference
+                and (data.get("metadata") or {}).get("shop_order") != reference):
+            continue
+        if found is not None:
+            raise ValueError("Multiple Stripe sessions reference this order.")
+        found = data
+    return found
+
+
 def sync_session(order, cancel=False):
     """Retry an interrupted create with exactly the same key and immutable arguments."""
     if order.payment != "pending" or order.method != "stripe" or order.review:
@@ -108,10 +144,13 @@ def sync_session(order, cancel=False):
     sessions = client().checkout.sessions
     if order.session_id:
         session = sessions.retrieve(order.session_id).to_dict()
+    elif timezone.now() >= order.created_at + SESSION_LIFETIME - MINIMUM_SESSION_LIFETIME:
+        # Stripe no longer accepts a new session with the original expiration.
+        # Never extend it under the same key or assume a lost response was a failure.
+        session = recover_session(sessions, order)
+        if session is None:
+            return release_missing_session(order.pk), None
     else:
-        if timezone.now() - order.created_at >= timedelta(hours=23):
-            mark_review(order, "Check Stripe before releasing this unresolved reservation")
-            return order, None
         session = sessions.create(session_params(order), options={
             "idempotency_key": f"shop/session/{order.pk}",
         }).to_dict()

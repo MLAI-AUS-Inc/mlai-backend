@@ -96,8 +96,12 @@ restores the cart at a new version. A completed but unpaid session stays pending
 A paid session commits stock once. The signed event handler and worker share
 the same locked transitions. Repeated session and refund requests use stable
 provider keys. If the provider outcome is uncertain, inspect the original order,
-event history and Stripe references before taking any manual action. Creation
-retries stop after 23 hours without a recorded provider identifier.
+event history and Stripe references before taking any manual action. Stripe
+requires 30 minutes of remaining lifetime on creation. After ten minutes the
+worker looks up the original session across all pages of the creation window.
+A missing session releases the cart only after the full 40 minutes and a
+successful lookup. Failed lookups retain stock for the next attempt.
+Keep the same Stripe account and mode throughout reconciliation.
 
 ## Staff and operations
 
@@ -110,7 +114,9 @@ as the product editor.
 - GET `orders/` shows search and filter data, payment references, staff actions
   and email delivery status. POST `orders/<uuid>/` accepts `ready`, `collect`,
   `refund`, `exchange` or `retry_email` in `action`. The client includes the last
-  seen `updated` timestamp as `expected`.
+  seen `updated` timestamp as `expected`. A failed receipt can be retried after
+  a refund. Only paid, ready orders without a review flag can retry pickup mail.
+  The staff response marks each eligible failed message with `retryable`.
 - Pack every line before confirming readiness. Verify the buyer's reference
   and hand over the whole order once. A collected order keeps its original receipt.
 - Refunds require a reason and `sellable` counts for every current SKU. Record
@@ -135,7 +141,7 @@ as the product editor.
    explicitly for any other shared batch. Reserve physical units for outstanding
    legacy requests before counting opening stock.
 3. Use a dedicated Stripe sandbox first. Supply a restricted `SHOP_STRIPE_KEY`
-   with Checkout session creation, retrieval and expiration plus refund creation
+   with Checkout session creation, listing, retrieval and expiration plus refund creation
    and retrieval. Register a snapshot webhook at
    `/api/v1/community-chat/shop/stripe/webhook/` and set the corresponding
    `SHOP_STRIPE_WEBHOOK_SECRET`. Subscribe to `checkout.session.completed`,

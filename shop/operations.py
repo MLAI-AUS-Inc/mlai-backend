@@ -7,7 +7,7 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from roo.services import PointsService
 from .catalogue import Conflict
-from .mail import enqueue
+from .mail import eligible, enqueue
 from .models import Order, ShopAuditEvent
 from .store import inventory, move
 
@@ -78,6 +78,15 @@ def operate(actor, pk, data):
     order = Order.objects.select_for_update().get(pk=pk)
     if data.get("expected") and data["expected"] != order.updated_at.isoformat():
         raise Conflict("This order changed. Check its current status.")
+    if action == "retry_email":
+        kinds = [kind for kind in ("shop_receipt", "shop_pickup_ready") if eligible(order, kind)]
+        if not order.emails.filter(kind__in=kinds, status__in=("failed", "retry")).update(
+            status="queued", next_attempt=timezone.now(),
+        ):
+            raise Conflict("No eligible failed deliveries to retry.")
+        order.save(update_fields=["updated_at"])
+        audit(actor, order, **data)
+        return order
     if order.payment != "paid" or order.review:
         raise Conflict("This order cannot be changed. Check its current status.")
     if action == "ready" and order.fulfilment == "preparing":
@@ -113,11 +122,6 @@ def operate(actor, pk, data):
         exchange(order, actor, data)
         order.save()
         return order
-    elif action == "retry_email":
-        if not order.emails.filter(status__in=("failed", "retry")).update(
-            status="queued", next_attempt=timezone.now(),
-        ):
-            raise Conflict("No failed deliveries to retry.")
     else:
         raise Conflict("Check the order status and provide a reason for returns.")
     order.save()

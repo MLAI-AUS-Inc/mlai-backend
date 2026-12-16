@@ -15,7 +15,7 @@ from rest_framework.views import APIView
 from community_chat.admin_views import MlaiAdminView
 from system_email.models import SystemEmail
 
-from . import operations, payments, store
+from . import mail, operations, payments, store
 from .catalogue import Conflict
 from .models import Order, ProductImage, ShopAuditEvent, ShopSettings
 from .views import ShopAdminView
@@ -130,6 +130,7 @@ def orders(rows, staff=False):
                 "stock": operations.quantities(lines), "history": history.get(str(order.pk), []),
                 "emails": [{
                     "kind": m.kind, "status": m.status,
+                    "retryable": m.status in ("failed", "retry") and mail.eligible(order, m.kind),
                     "delivery": deliveries.get(f"shop/{order.pk}/{m.kind}"),
                 } for m in order.emails.all()],
             })

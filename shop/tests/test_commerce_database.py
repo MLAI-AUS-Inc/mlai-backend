@@ -115,6 +115,20 @@ class CommerceTests(TestCase):
                 "metadata": {"shop_order": str(order.pk)}})
         self.assertEqual(ProductVariant.objects.get(sku="TEE-M").on_hand, 0)
 
+    def test_refund_allows_only_failed_receipt_retry(self):
+        order = store.checkout(*self.args, "points")
+        operations.operate(self.actor, order.pk, {"action": "ready"})
+        order.emails.update(status="failed")
+        operations.operate(self.actor, order.pk, {"action": "refund", "reason": "Cancelled",
+                                                  "sellable": {"TEE-M": 1}})
+        record = orders(Order.objects.filter(pk=order.pk), staff=True)[0]
+        self.assertEqual([m["kind"] for m in record["emails"] if m["retryable"]], ["shop_receipt"])
+        operations.operate(self.actor, order.pk, {"action": "retry_email"})
+        self.assertEqual(order.emails.get(kind="shop_receipt").status, "queued")
+        self.assertEqual(order.emails.get(kind="shop_pickup_ready").status, "failed")
+        with self.assertRaises(Conflict):
+            operations.operate(self.actor, order.pk, {"action": "retry_email"})
+
     def test_unpaid_expiry_restores_cart_and_allows_new_attempt(self):
         order = store.checkout(*self.args, "stripe")
         with self.assertRaises(Conflict):

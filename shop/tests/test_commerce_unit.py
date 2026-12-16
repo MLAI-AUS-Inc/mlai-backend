@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import json
 import time
+from datetime import timedelta
 from types import SimpleNamespace as Obj
 from unittest.mock import Mock, patch
 from uuid import uuid4
@@ -128,6 +129,67 @@ class PaymentTests(SimpleTestCase):
         self.assertTrue(store.stripe_enabled())
         self.assertIsNotNone(payments.client().checkout.sessions)
 
+    @patch("shop.payments.client")
+    def test_missing_session_after_expiry_releases_once_and_preserves_cart(self, client):
+        o = order()
+        o.session_id = ""
+        o.created_at -= timedelta(minutes=41)
+        sessions = client.return_value.checkout.sessions
+        sessions.list.return_value.auto_paging_iter.return_value = []
+        cart = Cart(version=3, quantities={"TEE": 1})
+        cart.save = Mock()
+        row = ProductVariant(sku="TEE", on_hand=1, held=1)
+        row.save = Mock()
+        with (
+            patch("shop.payments.Order.objects.select_for_update") as locked,
+            patch("shop.payments.Cart.objects.select_for_update") as carts,
+            patch("shop.payments.inventory", return_value={"TEE": row}),
+            patch("shop.payments.release_missing_session", payments.release_missing_session.__wrapped__),
+        ):
+            locked.return_value.get.return_value = o
+            carts.return_value.get.return_value = cart
+            self.assertEqual(payments.sync_session(o, cancel=True), (o, None))
+            payments.release_missing_session(o.pk)
+        self.assertEqual((o.payment, row.held, cart.version), ("expired", 0, 4))
+        self.assertEqual(cart.quantities, {"TEE": 1})
+        sessions.create.assert_not_called()
+
+    @patch("shop.payments.client")
+    def test_recover_lost_response_and_do_not_release_on_partial_lookup(self, client):
+        o = order()
+        o.session_id = ""
+        o.created_at -= timedelta(minutes=42)
+        sessions = client.return_value.checkout.sessions
+        pages = sessions.list.return_value
+        found = dict(session(o), id="cs_original")
+        pages.auto_paging_iter.return_value = [Mock(to_dict=lambda: session(order())),
+                                               Mock(to_dict=lambda: found)]
+        with patch("shop.payments.apply_session", return_value=o) as apply:
+            payments.sync_session(o)
+            apply.assert_called_once_with(o.pk, found)
+        def partial():
+            yield Mock(to_dict=lambda: session(order()))
+            raise stripe.APIConnectionError("page unavailable")
+        pages.auto_paging_iter.return_value = partial()
+        with patch("shop.payments.release_missing_session") as release:
+            with self.assertRaises(stripe.APIConnectionError):
+                payments.sync_session(o)
+            release.assert_not_called()
+        sessions.create.assert_not_called()
+
+    def test_missing_session_rechecks_expiry_and_racing_webhook_under_lock(self):
+        o = order()
+        o.session_id = ""
+        o.created_at -= timedelta(minutes=12)
+        with (patch("shop.payments.Order.objects.select_for_update") as locked,
+              patch("shop.payments.settle_reservation") as settle):
+            locked.return_value.get.return_value = o
+            payments.release_missing_session.__wrapped__(o.pk)
+            o.created_at -= timedelta(hours=1)
+            o.session_id = "cs_recovered"
+            payments.release_missing_session.__wrapped__(o.pk)
+            settle.assert_not_called()
+
     def test_reject_inconsistent_payment_identifiers(self):
         o = order()
         self.assertTrue(payments.matches(o, session(o)))
@@ -194,6 +256,25 @@ class PaymentTests(SimpleTestCase):
 
 
 class MailTests(SimpleTestCase):
+    def test_retry_after_refund_only_queues_receipts(self):
+        o = order()
+        o.payment, o.paid_at, o.fulfilment = "refunded", timezone.now(), "ready"
+        o.emails = Mock()
+        actor = Mock()
+        actor.has_perm.return_value = True
+        with (patch("shop.operations.Order.objects.select_for_update") as locked,
+              patch("shop.operations.audit") as audit):
+            locked.return_value.get.return_value = o
+            operations.operate.__wrapped__(actor, o.pk, {"action": "retry_email"})
+            o.emails.filter.assert_called_once_with(kind__in=["shop_receipt"], status__in=("failed", "retry"))
+            audit.assert_called_once_with(actor, o, action="retry_email")
+            with self.assertRaises(Conflict):
+                operations.operate.__wrapped__(actor, o.pk, {"action": "collect"})
+            actor.has_perm.return_value = False
+            from rest_framework.exceptions import PermissionDenied
+            with self.assertRaises(PermissionDenied):
+                operations.operate.__wrapped__(actor, o.pk, {"action": "retry_email"})
+
     def test_receipt_and_pickup_are_distinct_and_html_escaped(self):
         o = order()
         o.paid_at = timezone.now()
