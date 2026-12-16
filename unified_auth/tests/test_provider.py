@@ -71,6 +71,19 @@ class UnifiedAuthTests(TestCase):
         self.assertEqual(response.status_code,302)
         self.assertIn('_auth_user_id',client.session)
 
+    def test_signed_in_login_post_rejects_credentials_before_authentication(self):
+        self.client.force_login(self.user)
+        session_user = self.client.session['_auth_user_id']
+        with patch('unified_auth.throttles.UnifiedLoginRateThrottle.allow_request') as throttle, \
+             patch('django.contrib.auth.forms.authenticate') as authenticate:
+            response = self.client.post(PREFIX + 'login/', {
+                'username': 'other@example.test', 'password': 'synthetic-password'})
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json(), {'error': 'sign_out_required'})
+        self.assertEqual(self.client.session['_auth_user_id'], session_user)
+        throttle.assert_not_called()
+        authenticate.assert_not_called()
+
     def test_existing_login_is_reused_for_two_registered_clients(self):
         self.client.force_login(self.user)
         for client,redirect in [('example-portal',self.application.redirect_uris),('another-portal',self.other.redirect_uris)]:

@@ -13,6 +13,8 @@ class UnifiedLoginView(LoginView):
     next_page = PREFIX + 'login/'
 
     def post(self, request, *args, **kwargs):
+        if request.user.is_authenticated:
+            return UnifiedUserInfoView.reply({'error': 'sign_out_required'}, 403)
         from .throttles import UnifiedLoginRateThrottle
         try:
             if not UnifiedLoginRateThrottle().allow_request(request, self):
