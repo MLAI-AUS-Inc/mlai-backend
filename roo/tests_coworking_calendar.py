@@ -50,28 +50,74 @@ class CoworkingCalendarTests(SimpleTestCase):
                 else:
                     coverage.assert_not_called()
 
-    def test_cancellation_reminder_identifies_date_and_requests_access_coordination(self):
+    def test_coverage_gap_notifies_booking_channel_and_each_remaining_attendee(self):
         from .services import CoworkingService
 
-        with patch('integrations.services.slack.SlackService.send_dm', return_value=(True, '123')) as send:
-            CoworkingService._send_opener_cancellation_reminder('UCOMMITTEE', date(2026, 12, 26))
-        recipient, text = send.call_args.args
-        self.assertEqual(recipient, 'UCOMMITTEE')
+        with (
+            patch('integrations.services.slack.SlackService.get_channel_id_by_name', return_value='CBOOKINGS') as resolve,
+            patch('integrations.services.slack.SlackService.send_message', return_value=(True, '123')) as public,
+            patch('integrations.services.slack.SlackService.send_dm', return_value=(True, '456')) as private,
+        ):
+            CoworkingService._notify_coworking_coverage_gap(
+                date(2026, 12, 26), ('UFIRST', 'USECOND', 'UFIRST'),
+            )
+        resolve.assert_called_once_with('cowork-and-chill-melbourne')
+        public.assert_called_once()
+        channel, text = public.call_args.args
+        self.assertEqual(channel, 'CBOOKINGS')
         self.assertIn('2026-12-26', text)
-        self.assertIn('Other members may be relying on committee access', text)
-        self.assertIn('coworking channel', text)
-        self.assertIn('another committee member', text)
+        self.assertIn('last booked committee member has cancelled', text)
+        self.assertIn('arrange access with another committee member', text)
+        self.assertNotIn('UFIRST', text)
+        self.assertNotIn('USECOND', text)
+        self.assertEqual([call.args[0] for call in private.call_args_list], ['UFIRST', 'USECOND'])
+        for call in private.call_args_list:
+            text = call.args[1]
+            self.assertIn('2026-12-26', text)
+            self.assertIn('<#CBOOKINGS>', text)
+            self.assertIn('post updates there', text)
+            self.assertIn('Access is not confirmed', text)
+            self.assertIn('cancel your booking through Roo', text)
+            self.assertIn('usual cancellation and refund rules apply', text)
 
-    def test_cancellation_reminder_delivery_failures_do_not_raise(self):
+    def test_channel_delivery_failure_or_missing_channel_does_not_prevent_attendee_dms(self):
         from .services import CoworkingService
 
-        for result in ({'return_value': (False, None)}, {'side_effect': RuntimeError('Slack unavailable')}):
+        cases = (
+            ({'return_value': None}, {'return_value': (True, '123')}),
+            ({'side_effect': RuntimeError('Slack unavailable')}, {'return_value': (True, '123')}),
+            ({'return_value': 'CBOOKINGS'}, {'return_value': (False, None)}),
+            ({'return_value': 'CBOOKINGS'}, {'side_effect': RuntimeError('Slack unavailable')}),
+        )
+        for resolve_result, send_result in cases:
             with (
-                self.subTest(result=result),
-                patch('integrations.services.slack.SlackService.send_dm', **result),
+                self.subTest(resolve=resolve_result, send=send_result),
+                patch('integrations.services.slack.SlackService.get_channel_id_by_name', **resolve_result),
+                patch('integrations.services.slack.SlackService.send_message', **send_result),
+                patch('integrations.services.slack.SlackService.send_dm', return_value=(True, '456')) as private,
                 self.assertLogs('roo.services', level='WARNING'),
             ):
-                CoworkingService._send_opener_cancellation_reminder('UCOMMITTEE', date(2026, 12, 26))
+                CoworkingService._notify_coworking_coverage_gap(date(2026, 12, 26), ('UFIRST', 'USECOND'))
+                self.assertEqual(private.call_count, 2)
+                if resolve_result.get('return_value') is None:
+                    self.assertIn('#cowork-and-chill-melbourne', private.call_args.args[1])
+
+    def test_failed_or_unavailable_attendee_dm_does_not_stop_other_notifications(self):
+        from .services import CoworkingService
+
+        for failed in ((False, None), RuntimeError('Slack unavailable')):
+            with (
+                self.subTest(failed=failed),
+                patch('integrations.services.slack.SlackService.get_channel_id_by_name', return_value='CBOOKINGS'),
+                patch('integrations.services.slack.SlackService.send_message', return_value=(True, '123')) as public,
+                patch('integrations.services.slack.SlackService.send_dm', side_effect=[failed, (True, '456')]) as private,
+                self.assertLogs('roo.services', level='WARNING'),
+            ):
+                CoworkingService._notify_coworking_coverage_gap(
+                    date(2026, 12, 26), (None, '', 'UFIRST', 'USECOND'),
+                )
+                public.assert_called_once()
+                self.assertEqual([call.args[0] for call in private.call_args_list], ['UFIRST', 'USECOND'])
 
     def test_weekend_public_holiday_and_substitute_day_require_coverage(self):
         for day in (date(2026, 12, 5), date(2026, 12, 6), date(2026, 12, 25),

@@ -2145,22 +2145,56 @@ class CoworkingService:
         raise AssertionError("unreachable")
 
     @staticmethod
-    def _send_opener_cancellation_reminder(slack_user_id: str, booking_date: date):
-        """Best-effort reminder; delivery must never undo a cancellation."""
+    def _notify_coworking_coverage_gap(
+        booking_date: date, attendee_slack_ids: tuple[Optional[str], ...],
+    ):
+        """Notify the booking channel and remaining attendees after commit."""
         from integrations.services.slack import SlackService
 
-        text = (
-            f"Your coworking booking for {booking_date.isoformat()} has been cancelled. "
-            "Other members may be relying on committee access that day. "
-            "Please help arrange access or coordinate with another committee "
-            "member, and share any updates in the coworking channel."
+        channel_name = 'cowork-and-chill-melbourne'
+        problem = (
+            f"Coworking access update for {booking_date.isoformat()}: the last "
+            "booked committee member has cancelled, so there is currently no "
+            "committee member booked to open the space."
         )
+        coordination = (
+            "Please arrange access with another committee member and share "
+            "updates in the booking channel. Access is not confirmed until "
+            "a replacement committee member books for that date."
+        )
+        channel_id = None
         try:
-            sent, _ = SlackService.send_dm(slack_user_id, text)
-            if not sent:
-                logger.warning("Coworking cancellation reminder was not delivered for %s", booking_date)
+            channel_id = SlackService.get_channel_id_by_name(channel_name)
+            if channel_id:
+                sent, _ = SlackService.send_message(
+                    channel_id, f"{problem} {coordination}",
+                )
+                if not sent:
+                    logger.warning("Coworking coverage channel notice was not delivered for %s", booking_date)
+            else:
+                logger.warning("Coworking coverage booking channel was not found for %s", booking_date)
         except Exception:
-            logger.exception("Coworking cancellation reminder failed for %s", booking_date)
+            logger.exception("Coworking coverage channel notice failed for %s", booking_date)
+
+        channel_reference = f'<#{channel_id}>' if channel_id else f'#{channel_name}'
+        text = (
+            f"You have a coworking booking for {booking_date.isoformat()}. {problem} "
+            f"Please coordinate with another committee member in {channel_reference} "
+            "and post updates there. Access is not confirmed until a replacement "
+            "committee member books for that date. You can also cancel your "
+            "booking through Roo; the usual cancellation and refund rules apply. "
+            "Your booking has not been cancelled automatically."
+        )
+        for slack_user_id in dict.fromkeys(attendee_slack_ids):
+            if not slack_user_id:
+                logger.warning("Coworking coverage attendee DM unavailable: no Slack ID for %s", booking_date)
+                continue
+            try:
+                sent, _ = SlackService.send_dm(slack_user_id, text)
+                if not sent:
+                    logger.warning("Coworking coverage attendee DM was not delivered for %s", booking_date)
+            except Exception:
+                logger.exception("Coworking coverage attendee DM failed for %s", booking_date)
 
     @staticmethod
     @transaction.atomic
@@ -2287,7 +2321,6 @@ class CoworkingService:
         if (
             booking.date >= melbourne_today()
             and requires_committee_booking(booking.date)
-            and owner.slack_id
             and User.objects.filter(pk=owner.pk, is_active=True).filter(
                 CoworkingService._active_committee_attendee(
                     user_id_field='pk', slack_id_field='slack_id',
@@ -2295,13 +2328,13 @@ class CoworkingService:
             ).exists()
             and not CoworkingService._committee_is_booked(booking.date)
         ):
-            members_remain = CoworkingBooking.objects.filter(
+            attendee_slack_ids = tuple(CoworkingBooking.objects.filter(
                 date=booking.date, status='booked', user__is_active=True,
-            ).exists()
-            if members_remain:
+            ).order_by('user_id').values_list('user__slack_id', flat=True))
+            if attendee_slack_ids:
                 transaction.on_commit(
-                    lambda: CoworkingService._send_opener_cancellation_reminder(
-                        owner.slack_id, booking.date,
+                    lambda: CoworkingService._notify_coworking_coverage_gap(
+                        booking.date, attendee_slack_ids,
                     )
                 )
         

@@ -163,13 +163,23 @@ repeat call on a cancelled booking returns it unchanged with
 Cancelling the last booked committee member on a weekend or Melbourne public
 holiday is allowed, even when other active members still have bookings. For
 today or a future date, the backend checks the remaining bookings under the
-date lock and, after the cancellation commits, sends the departing committee
-member a Slack DM asking them to arrange access or coordinate with another
-committee member. Other bookings stay valid and normal refund rules apply.
-No reminder is sent if another active committee member remains booked or no
-other active members are booked. Repeated cancellations do not send another
-reminder. Delivery is best effort, requires the departing member's linked
-Slack account, and never reverses the cancellation if Slack is unavailable.
+date lock and snapshots the remaining active attendees. After the cancellation
+commits, it posts one access-gap notice in `cowork-and-chill-melbourne` and
+sends each remaining attendee with a linked Slack ID a private message. The
+notice asks members to arrange access with another committee member and share
+updates in the booking channel. The private message explains that access is
+unconfirmed until a replacement committee member books for that date and that
+the attendee can cancel through Roo under the usual cancellation/refund rules.
+The channel notice does not list attendees or their payment details.
+
+Other bookings remain active; there is no automatic cancellation, refund,
+organiser assignment, or coverage-resolution cutoff. No notice is sent if
+another active committee member remains booked or no other active members are
+booked. Repeated cancellations do not send another notice. The departing
+opener does not need a linked Slack ID. Channel lookup/posting and each DM are
+independent best-effort attempts: failure in one does not stop the others or
+reverse cancellation. Failed deliveries and missing attendee Slack IDs are
+logged; there is no durable delivery queue or retry guarantee.
 
 Bookings from the retired free-day pilot (`booking_source` other than
 `points`) cost nothing and stay as attendance history. Cancelling an active one
