@@ -1,6 +1,7 @@
 """Unified Auth integration tests against DOT's real models and protocol."""
 import base64
 import hashlib
+from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 from django.contrib.auth import get_user_model
@@ -11,6 +12,7 @@ from oauth2_provider.models import get_access_token_model, get_application_model
 
 from unified_auth.constants import PREFIX
 from unified_auth.redirects import valid_redirect
+from unified_auth.validators import UnifiedOAuthValidator
 
 urlpatterns = [path('api/v1/auth/', include('unified_auth.urls'))]
 
@@ -80,6 +82,28 @@ class UnifiedAuthTests(TestCase):
         response=self.client.get(PREFIX+'authorize/',self.query)
         self.assertEqual(response.status_code,302)
         self.assertTrue(response['Location'].startswith(PREFIX+'login/?next='))
+
+    def test_account_change_during_consent_prevents_code_issuance(self):
+        self.client.force_login(self.user)
+        save_code = UnifiedOAuthValidator.save_authorization_code
+
+        def change_before_save(validator, client_id, code, request, *args, **kwargs):
+            # The consent POST has authenticated, but no grant has been written yet.
+            self.user.set_password('replacement-synthetic-password')
+            self.user.save(update_fields=['password'])
+            return save_code(validator, client_id, code, request, *args, **kwargs)
+
+        with patch.object(UnifiedOAuthValidator, 'save_authorization_code', change_before_save):
+            response = self.client.post(PREFIX + 'authorize/', {**self.query, 'allow': 'Authorize'})
+
+        self.assertEqual(response.status_code, 302)
+        location = urlsplit(response['Location'])
+        self.assertEqual(location.netloc, 'example.test')
+        params = parse_qs(location.query)
+        self.assertEqual(params['error'], ['access_denied'])
+        self.assertEqual(params['state'], [self.query['state']])
+        self.assertNotIn('code', params)
+        self.assertFalse(get_grant_model().objects.filter(user=self.user).exists())
 
     def test_code_exchange_is_pkce_bound_and_single_use(self):
         code=self.code()

@@ -53,8 +53,10 @@ permissions. Signing in does not imply admin status. Chat access, membership,
 relay identity and existing JWT APIs are not granted by these tokens.
 
 PKCE is required and only S256 may issue a code. Codes live for 60 seconds,
-access tokens for 15 minutes, refresh tokens for at most one day with rotation
-and reuse protection. Wildcard callbacks, public HTTP callbacks, password grants,
+access tokens for 15 minutes. Refresh tokens use rotation and reuse protection,
+and expire after one day of inactivity measured from the paired access token's
+expiry. Each successful refresh starts a new window, so an active session can
+continue beyond one day. Wildcard callbacks, public HTTP callbacks, password grants,
 client-credentials grants, implicit grants and dynamic client registration are
 not exposed. HTTPS callbacks and exact HTTP loopback callbacks are supported.
 The toolkit's client-management UI is not mounted publicly; operators register
@@ -66,9 +68,11 @@ separate issuer/key configuration. This must not be advertised as an OIDC provid
 Existing MCP authorization discovery routes are untouched.
 
 Account deactivation and current privileges are checked for every profile request.
-Password or session-version changes revoke this provider's grants and tokens;
-issuance uses the same user-first locking fence as account changes. Those hooks
-change no Chat token/session models. Unified Django logout ends the shared browser
+Password or session-version changes revoke this provider's grants and tokens.
+Before saving an authorization code or issuing tokens, the provider locks the
+user row and rechecks the authenticated account in the same transaction.
+The lock is held only during issuance, never while the consent page is open.
+These hooks leave Chat token and session models alone. Unified Django logout ends the shared browser
 session; individual applications also own their local sessions and token logout.
 Each client chooses its session lifetime and refresh strategy within the
 provider limits. Client-specific behavior belongs in that application’s documentation.

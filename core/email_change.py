@@ -45,6 +45,9 @@ def commit_verified_email_locked(user, new_email, *, now):
         auth_version=user.auth_version + 1,
         updated_at=now_for_profile,
     )
+    # QuerySet.update bypasses the account-save signal, so revoke explicitly.
+    from unified_auth.signals import revoke_account_credentials
+    revoke_account_credentials(user.pk, using=user._state.db or "default")
     cancel_password_resets_locked(user, now=now)
     return True
 
