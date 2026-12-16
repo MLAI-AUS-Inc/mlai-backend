@@ -159,6 +159,9 @@ def catalog(owner, *, relay_url):
         "limits": limits(owner, community) if getattr(settings, "AGENT_RUNTIME_ENABLED", False) else
                   {"personal_limit": personal_limit(), "personal_used": 0},
         "channels": []}
+    if hosted_dot:
+        # The owner signs in to ChatGPT next; clients disclose the hosted session before setup.
+        result["apps"][0]["native_link_method"] = bridge_signin.METHOD
     if not enabled:
         result["apps"][0]["unavailable_reason"] = unavailable_reason(
             invitable=personal_context.enabled() and bridge_signin.switched_on("openai-dot"))

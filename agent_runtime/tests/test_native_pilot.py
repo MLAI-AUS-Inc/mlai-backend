@@ -435,6 +435,12 @@ class NativeCatalogSafetyTests(SimpleTestCase):
                     {"openai-dot": "service_off", "grok-bot": "service_off",
                      "claude-duet": "service_off", "meta-muse": "service_off"})
                 self.assertEqual(apps[0]["instructions"], "")
+                self.assertNotIn("native_link_method", apps[0])
+            with patch.object(native_installations, "hosted_dot_available", return_value=True), \
+                    self.settings(AGENT_RUNTIME_ENABLED=False, AGENT_RUNTIME_NATIVE_ENABLED=False):
+                dot = catalog()["apps"][0]
+                self.assertEqual(dot["native_link_method"], "bridge-signin-v1")
+                self.assertNotIn("unavailable_reason", dot)
             with self.settings(AGENT_RUNTIME_ENABLED=True, AGENT_RUNTIME_NATIVE_ENABLED=True,
                                AGENT_RUNTIME_PRIVATE_INBOX_FILE="", AGENT_RUNTIME_GROK_ROUTINE_FILE="",
                                AGENT_RUNTIME_GROK_ROUTINE_PILOT={}, AGENT_RUNTIME_BRIDGE_SIGNIN_ENABLED=False,
