@@ -12,8 +12,9 @@ Member pages live at `/shop`, `/shop/products/<slug>`, `/shop/cart` and
 Member photo reads require the requested revision to still be published.
 
 The initial catalogue migration `shop.0001_initial` and the checkout migration
-`shop.0002_orders` are approved for file creation only. Obtain separate specific
-approval before applying either one, including to any disposable database.
+`shop.0002_orders` have been approved for disposable GitHub Actions test
+databases on PR #1638 with the migration chain at `9e83d746`. Obtain separate
+specific approval before applying either migration in any other environment.
 No configuration in this guide grants migration or deployment approval.
 
 ## Editor API
