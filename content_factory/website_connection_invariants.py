@@ -161,7 +161,7 @@ def check_connection(connection, config, *, now) -> list[Violation]:
         except Exception:
             projected = []
         source = _mapping(_mapping(projected[0]).get("verification")).get("source_sha") if len(projected) == 1 else None
-        if len(projected) != 1 or (isinstance(source, str) and source and source != connection.verified_sha):
+        if len(projected) != 1 or projected[0].get("provisional") or (isinstance(source, str) and source and source != connection.verified_sha):
             add("worker_projection_invalid_while_ready", f"{connection.pk}-{connection.verified_sha[:12]}",
                 projected=len(projected))
     observed = observed_source_sha(connection)

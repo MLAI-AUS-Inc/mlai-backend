@@ -139,3 +139,163 @@ class PortableRunControlTests(SimpleTestCase):
                 patch.object(views, "_sync_local_run_from_remote_locked") as sync:
             self.assertIs(views._sync_local_run_from_remote(run, {"result": {"pr_url": "https://github.com/example/site/pull/1"}}), run)
             sync.assert_not_called()
+
+
+class ReverifiedDraftTests(SimpleTestCase):
+    """A failed setup scan may leave a paid article blocked, even after verification."""
+
+    def setUp(self):
+        from uuid import uuid4
+        from .website_connections import contract_for
+        run = self.run_row = draft_run()
+        run.workflow, run.status, run.current_step = "confirmed_topic", "blocked", "blocked"
+        run.resume_available = False
+        run.github_repo, run.organization_id = "example/site", 42
+        run.created_at = run.updated_at = None
+        run.acceptance_summary = {}
+        run.steps = SimpleNamespace(all=lambda: [])
+        run.result = {"error_code": "ARTICLE_SYSTEM_SETUP_REQUIRED", "repair_status": "failed",
+                      "precondition_status": "precondition_failed", "blocking_reason_code": "verified_target_required",
+                      "next_action": "retry_scan", "retry_available": True, "repair_error": "Scan failed.",
+                      "auto_recovery_state": {"exhausted": True}}
+        site = self.site = SimpleNamespace(pk=uuid4(), generation=4, repository_id=89, branch="main",
+            app_root="", github_repo=run.github_repo, organization=SimpleNamespace(domain=run.domain),
+            organization_id=42, verified_sha="a" * 40, blockers=[], operations=Mock())
+        self.op = SimpleNamespace(pk=uuid4(), state="running", action="workflow", generation=4,
+            payload={"attempt": 1, "run_id": run.run_id}, save=Mock())
+        site.operations.filter.return_value.first.return_value = self.op
+        run.run_request = {**contract_for(site), "expected_source_sha": site.verified_sha,
+            "connection_target_id": "articles", "operation_id": str(self.op.pk), "operation_attempt": 1,
+            "deletion_epoch": 0, "roo_points_billing_status": "charged", "roo_points_ledger_id": "42",
+            "roo_points_cost": 6, "delivery_mode": "review_draft", "client_request_id": "article-1",
+            "editorial_admission": {"run_id": run.run_id}}
+        self.config = SimpleNamespace(website_connection=site, default_publish_target_id="articles")
+        self.proof = self.enterContext(patch("content_factory.activation.integration_evidence",
+            return_value={"verified": True}))
+        self.spend = self.enterContext(patch("content_factory.billing_lineage.original_article_spend_for_run"))
+        self.spend.return_value.service_refunds.exists.return_value = False
+        lookup = self.enterContext(patch("content_factory.models.OrganizationContentConfig.objects.select_related"))
+        lookup.return_value.filter.return_value.first.return_value = self.config
+
+    def test_current_website_proof_offers_same_run_without_writing_worker_status(self):
+        from .run_user_resume import project_reverified_draft
+        run = self.run_row
+        projected = project_reverified_draft(run)
+        self.assertTrue(projected.resume_available)
+        self.assertEqual(views._compact_result_for_run(projected)["next_action"], "resume_article")
+        self.assertEqual(projected.status, "blocked")
+        self.assertFalse(run.resume_available)
+        self.assertEqual(run.result["next_action"], "retry_scan")
+        run.save.assert_not_called()
+        self.spend.assert_called_once_with(run)
+        card = views._serialize_article_draft(run, written_keys={})
+        self.assertEqual(card["actionKind"], "resume")
+        self.assertTrue(card["resumeAvailable"])
+        self.assertEqual(card["runId"], run.run_id)
+
+    def test_scope_changes_and_refunds_keep_resume_unavailable(self):
+        from .run_user_resume import original_draft_ready
+        run = self.run_row
+        for key, value in (("expected_source_sha", "b" * 40), ("branch", "other"),
+                           ("connection_target_id", "other"), ("connection_generation", 5),
+                           ("operation_attempt", 3), ("website_connection_id", "other"),
+                           ("roo_points_billing_status", "refunded"), ("pending_billing_refund", True)):
+            with self.subTest(key=key), patch.dict(run.run_request, {key: value}):
+                self.assertFalse(original_draft_ready(run))
+        for changed in ({"restart_child_run_id": "new"}, {"repair_status": "running"},
+                        {"recovery": {"state": "pending"}}, {"retry_available": False}):
+            with self.subTest(changed=changed), patch.dict(run.result, changed):
+                self.assertFalse(original_draft_ready(run))
+        with patch.object(self.op, "state", "cancelled"):
+            self.assertFalse(original_draft_ready(run))
+        with patch.dict(self.op.payload, {"run_id": "other"}):
+            self.assertFalse(original_draft_ready(run))
+        self.proof.assert_not_called()
+        self.proof.return_value = {"verified": False}
+        self.assertFalse(original_draft_ready(run))
+        self.spend.assert_not_called()
+        self.proof.return_value = {"verified": True}
+        self.spend.return_value.service_refunds.exists.return_value = True
+        self.assertFalse(original_draft_ready(run))
+        self.spend.return_value = None
+        self.assertFalse(original_draft_ready(run))
+
+    def test_original_attempt_reserved_once_and_payment_rechecked_before_dispatch(self):
+        run = self.run_row
+        original = deepcopy(run.run_request)
+        response = SimpleNamespace(status_code=202, content=b"{}", json=lambda: {"status": "queued", "run_id": run.run_id})
+        with patch.object(views.ContentFactoryRun.objects, "filter") as rows, \
+                patch.object(views.ContentFactoryRun.objects, "select_for_update") as locked, \
+                patch("content_factory.website_connections.authority_guard", side_effect=lambda *a, **kw: nullcontext(self.site)), \
+                patch.object(views, "authority_guard", side_effect=lambda *a, **kw: nullcontext(self.site)), \
+                patch("content_factory.website_connections.extend_owner_operation_contract"), \
+                patch("content_factory.website_operations.WebsiteConnectionOperation.objects.select_for_update") as ops, \
+                patch.object(views, "_content_factory_remote_config", return_value={"enabled": True, "base_url": "https://factory.example"}), \
+                patch.object(views, "_content_factory_headers", return_value={}), \
+                patch.object(views.http_client, "post", return_value=response) as post:
+            rows.return_value.first.return_value = locked.return_value.get.return_value = run
+            ops.return_value.get.return_value = self.op
+            for _ in range(2):
+                result = views._call_content_factory_run_action(run_id=run.run_id, action="resume", workflow=run.workflow, payload={})
+                self.assertEqual(result["status"], "queued")
+                self.assertEqual(post.call_args.args[0], f"https://factory.example/api/runs/{run.run_id}/resume")
+                self.assertEqual(post.call_args.kwargs["json"]["operation_attempt"], 2)
+                self.assertEqual(run.run_request, {**original, "operation_attempt": 2})
+            self.spend.return_value.service_refunds.exists.return_value = True
+            result = views._call_content_factory_run_action(run_id=run.run_id, action="resume", workflow=run.workflow, payload={})
+            self.assertEqual(result["content_factory_status_code"], 409)
+            self.assertEqual(post.call_count, 2)
+
+    def test_only_a_matching_queued_article_acknowledgement_clears_block(self):
+        run = self.run_row
+        original = deepcopy(run.run_request)
+        for response in ({"status": "blocked", "repair_redriven": True, "content_factory_status_code": 200},
+                         {"status": "queued", "run_id": "different"},
+                         {"status": "queued", "run_id": run.run_id, "recovery_claimed": True}):
+            with self.subTest(response=response):
+                self.assertEqual(PortableRunControlTests.control(self, run, response).status_code, 409)
+                self.assertEqual(run.status, "blocked")
+                run.save.assert_not_called()
+        response = PortableRunControlTests.control(self, run, {"status": "queued", "run_id": run.run_id})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(run.status, "queued")
+        self.assertNotIn("precondition_status", run.result)
+        self.assertEqual(run.run_request, original)
+
+    def test_retired_child_attempt_is_fenced_and_only_a_new_parent_attempt_can_run(self):
+        from .website_operations import validate_operation, advance_workflow_attempt
+        run, op, site = self.run_row, self.op, self.site
+        run.run_request["run_id"] = run.run_id
+        run.result.update(scan_run_id="repair", repair_run_id="repair")
+        op.payload.update(attempt=2, resume_pending=True)
+        op.receipt = {"remote_outcome_unknown": False}
+        child = SimpleNamespace(run_id="repair", workflow="repo_scan", run_request={
+            **run.run_request, "run_id": "repair", "operation_attempt": 2,
+            "scan_purpose": "setup_repair", "blocked_article_run_ids": [run.run_id],
+            "scaffold_if_missing": False, "auto_setup_preview": False,
+        })
+        def lookup(**filters):
+            return SimpleNamespace(first=lambda: run if filters["run_id"] == run.run_id else child)
+        with patch.object(views.ContentFactoryRun.objects, "filter", side_effect=lookup), \
+                patch.object(views.ContentFactoryRun.objects, "select_for_update") as locked, \
+                patch("content_factory.website_connections.authority_guard", return_value=nullcontext(site)) as guard, \
+                patch("content_factory.website_operations.WebsiteConnectionOperation.objects.select_for_update") as ops:
+            ops.return_value.get.return_value = op
+            locked.return_value.get.return_value = run
+            with self.assertRaises(WebsiteAuthorityError):
+                validate_operation(site, run.run_request)
+            with self.assertRaises(WebsiteAuthorityError):
+                advance_workflow_attempt(child)
+            op.save.assert_not_called()
+            for bad in ({"operation_id": "wrong"}, {"blocked_article_run_ids": ["other"]},
+                        {"operation_attempt": 3}, {"connection_generation": 1}, {"scaffold_if_missing": True}):
+                with patch.dict(child.run_request, bad), self.assertRaises(WebsiteAuthorityError):
+                    validate_operation(site, run.run_request, draft_resume_id=run.run_id)
+            with patch.dict(op.receipt, remote_outcome_unknown=True), self.assertRaises(WebsiteAuthorityError):
+                validate_operation(site, run.run_request, draft_resume_id=run.run_id)
+            self.assertIs(validate_operation(site, run.run_request, draft_resume_id=run.run_id), op)
+            self.assertEqual(advance_workflow_attempt(run)["operation_attempt"], 3)
+            self.assertEqual(guard.call_args.kwargs["draft_resume_id"], run.run_id)
+            self.assertEqual(advance_workflow_attempt(run)["operation_attempt"], 3)
+            self.assertEqual(child.run_request["operation_attempt"], 2)
+            self.assertEqual(run.run_request["roo_points_ledger_id"], "42")

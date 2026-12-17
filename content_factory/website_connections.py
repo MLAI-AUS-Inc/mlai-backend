@@ -273,7 +273,9 @@ def summary_for(config, *, company_id=None):
     selected = connection.targets.filter(generation=connection.generation, target_key=config.default_publish_target_id).first() if config.default_publish_target_id else None
     from .website_content_files import has_static_deployment_proof
     from . import website_model_led_setup as model_led
-    if selected and ((selected.adapter == "static_dropin_v1" and not has_static_deployment_proof(connection, selected))
+    from .website_setup_merge_proof import provisional_target_pending
+    if selected and (provisional_target_pending(config, selected)
+                     or (selected.adapter == "static_dropin_v1" and not has_static_deployment_proof(connection, selected))
                      or (selected.adapter == model_led.ADAPTER and not model_led.verified_target(connection, selected))):
         capabilities.update(generationReady=False, publishingReady=False)
         actions = [action for action in actions if action not in {"generate", "publish"}]
@@ -471,7 +473,7 @@ def require_run_not_stopped(payload, *, lock=False):
 
 @contextmanager
 def authority_guard(data, *, action="read", domain="", github_repo="", require_selected=True,
-                    require_current_head=False, follow_moved_preview=False, nested_review_dispatch=False):
+                    require_current_head=False, follow_moved_preview=False, nested_review_dispatch=False, draft_resume_id=None):
     """Verify provider evidence outside locks, then conditionally fence persistence.
 
     The second phase repeats consent and operation checks. A concurrent revoke,
@@ -519,6 +521,7 @@ def authority_guard(data, *, action="read", domain="", github_repo="", require_s
         source_action = (guard_source_action(action, payload, follow_moved_preview=follow_moved_preview)
                          if not cleanup and single_source_resolver_enabled() else None)
         operation = None
+        resume_check = {"draft_resume_id": draft_resume_id} if action == "read" and draft_resume_id else {}
         if cleanup:
             validate_operation(candidate, {**payload, "action": action}, worker_cleanup=action == "worker_cleanup",
                 restoration=action in {"restoration", "restoration_read"}, cancellation=action == "cancel_operation", cancellation_receipt=action == "cancel_receipt")
@@ -527,7 +530,7 @@ def authority_guard(data, *, action="read", domain="", github_repo="", require_s
         else:
             github_repo = followed_repository_name(source_action, payload, contract, candidate, github_repo)
             validate_authority(candidate, payload, action=action, domain=domain, github_repo=github_repo)
-            operation = validate_operation(candidate, payload)
+            operation = validate_operation(candidate, payload, **resume_check)
             require_repository_write_policy(action=action, domain=candidate.organization.domain)
         expected = str(payload.get("expected_source_sha") or payload.get("source_sha") or payload.get("repo_head_sha") or payload.get("last_scanned_sha") or "").lower()
         if expected and not SHA_PATTERN.fullmatch(expected):
@@ -630,7 +633,7 @@ def authority_guard(data, *, action="read", domain="", github_repo="", require_s
                     restoration=action in {"restoration", "restoration_read"}, cancellation=action == "cancel_operation", cancellation_receipt=action == "cancel_receipt")
             else:
                 validate_authority(connection, payload, action=action, domain=domain, github_repo=github_repo)
-                locked_operation = validate_operation(connection, payload)
+                locked_operation = validate_operation(connection, payload, **resume_check)
                 if nested_review != website_nested_review.authorized_scope(connection, action, locked_operation, expected,
                                                                              dispatch=nested_review_dispatch):
                     raise WebsiteAuthorityError("website_connection_changed", "App-folder review authority changed during verification.")
@@ -660,6 +663,12 @@ def authority_guard(data, *, action="read", domain="", github_repo="", require_s
                 if (required(connection, target) and not live_url_accepted(connection, target)
                         and current_ci_attestation(connection, target) is None):
                     raise WebsiteAuthorityError("ci_attestation_required", "The selected target needs its current execution proof.")
+            if action in {"publish", "merge"} and target and (target.contract or {}).get("provisional"):
+                from .website_setup_merge_proof import provisional_target_pending
+                config = OrganizationContentConfig.objects.filter(website_connection=connection,
+                    organization_id=connection.organization_id).first()
+                if provisional_target_pending(config, target):
+                    raise WebsiteAuthorityError("website_target_verification_required", "Verify the selected articles target.")
             if action in {"publish", "merge"} and target and target.adapter == "static_dropin_v1":
                 from .website_content_files import has_static_deployment_proof
                 if not has_static_deployment_proof(connection, target):

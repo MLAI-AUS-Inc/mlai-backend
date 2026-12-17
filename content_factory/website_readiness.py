@@ -583,11 +583,21 @@ def projection(readiness, *, site_url="", reads_enabled=False):
             "readsEnabled": bool(reads_enabled)}
 
 
+def _founder_record(config, connection):
+    """An older readiness record cannot authorize a still-provisional writer."""
+    row = stored(connection)
+    if row and (row.can_draft or row.can_publish):
+        from .website_setup_merge_proof import provisional_target_pending
+        if provisional_target_pending(config, _default_target(config, connection)):
+            return None
+    return row
+
+
 def founder_payload(config):
     """``websiteReadiness`` for the founder page and bootstrap; None without a stored record. Never raises."""
     try:
         connection = getattr(config, "website_connection", None) if getattr(config, "website_connection_id", None) else None
-        row = stored(connection)
+        row = _founder_record(config, connection)
         if row is None:
             return None
         return projection(row, site_url=connection.site_url,
@@ -603,7 +613,7 @@ def for_reads(config, organization):
         return None
     try:
         connection = getattr(config, "website_connection", None) if getattr(config, "website_connection_id", None) else None
-        return stored(connection)
+        return _founder_record(config, connection)
     except Exception:  # noqa: BLE001 - fall back to today's computed answer
         logger.warning("website_readiness_read_failed organization=%s", getattr(organization, "pk", None), exc_info=True)
         return None

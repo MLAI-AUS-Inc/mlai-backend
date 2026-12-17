@@ -588,8 +588,14 @@ class ContentFactoryOrgConfigView(APIView):
             from .website_setup_merge_proof import worker_publish_targets
 
             website = config.website_connection
-            response_data["publish_targets"] = worker_publish_targets(config)
-            response_data["website_connection"] = {**contract_for(website), "state": website.state, "capabilities": website.capabilities}
+            targets = worker_publish_targets(config)
+            response_data["publish_targets"] = targets
+            capabilities = website.capabilities
+            if any(isinstance(row, dict) and row.get("target_id") == config.default_publish_target_id
+                   and row.get("provisional") for row in targets or []):
+                # A carried listing check alone cannot certify a provisional writer.
+                capabilities = {**(capabilities or {}), "generationReady": False, "publishingReady": False}
+            response_data["website_connection"] = {**contract_for(website), "state": website.state, "capabilities": capabilities}
             response_data.update(contract_for(website))
             if (domain and github_repo and self._normalize_domain(domain) == org.domain
                     and github_repo.casefold() == website.github_repo.casefold()):

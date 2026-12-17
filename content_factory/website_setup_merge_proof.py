@@ -275,17 +275,25 @@ def worker_publish_targets(config):
     build = mapping(selected.get("verification"))
     if build.get("attestation_origin") != "setup_merge_carry":
         return targets
-    # A setup-merge proof is projected below only with its own evidence; any
-    # refusal serves the cache exactly as before.
-    targets = cached
+    resolved = _project_setup_target(config, selected)
+    if resolved is None:
+        return cached
+    return [resolved if row is selected else row for row in projected]
 
+
+def _project_setup_target(config, selected):
+    """Derive a worker proof from the current default and the approved setup."""
+    build = mapping(selected.get("verification"))
+    key = config.default_publish_target_id
+    if not key or build.get("attestation_origin") != "setup_merge_carry":
+        return None
     website = config.website_connection
     if (website.state != "connected" or website.organization_id != config.organization_id
             or not website.verified_sha or observed_source_sha(website) != website.verified_sha):
-        return targets
+        return None
     target = website.targets.filter(generation=website.generation, target_key=key).first()
     if target is None or target.contract != selected or not live.accepted(website, target):
-        return targets
+        return None
     setup = ContentFactoryRun.objects.filter(
         run_id=build.get("setup_run_id"), organization_id=website.organization_id,
         workflow="article_system_setup", status="completed", approval_state="approved",
@@ -302,13 +310,13 @@ def worker_publish_targets(config):
         # carriable target, along a chain of carries the backend recorded.
         carried = _carried_chain(website, target, merge_sha=reviewed[1], build=build)
         if carried is None:
-            return targets
+            return None
     if (not reviewed
             or not SHA_PATTERN.fullmatch(str(build.get("source_tree_sha") or ""))
             or adapter != target.adapter
             or any(selected.get(field) != value for field, value in reviewed[2].items()
                    if field not in {"verification", "live_verification"})):
-        return targets
+        return None
 
     binding = {**scope, "source_sha": source, "target_id": key, "contract_digest": digest, "method": live.METHOD}
     operation = website.operations.filter(
@@ -323,7 +331,7 @@ def worker_publish_targets(config):
             ))
             or receipt.get("artifact_digest") != live.artifact_digest(selected)
             or receipt.get("public_url") != live.live_proof(target).get("public_url")):
-        return targets
+        return None
 
     # This completed synchronous observation has a single execution attempt.
     evidence = {"binding": binding, "build": build, "deployment": receipt}
@@ -332,7 +340,30 @@ def worker_publish_targets(config):
     proof = {**build, **scope, "target_id": key, "adapter_id": adapter,
         "operation_id": str(operation.pk), "operation_attempt": 1, "deletion_epoch": deletion_epoch(website),
         "contract_digest": digest, "evidence_digest": evidence_digest(evidence)}
-    return [{**row, "verification": proof} if row is selected else row for row in projected]
+    resolved = {**selected, "verification": proof}
+    if selected.get("provisional"):
+        from .website_registry_verification import verified_registry_render
+        if (not _row_current(website, target) or not verified_registry_render(
+                selected, mapping(setup.result), reviewed[0], receipt, website.organization.domain)):
+            return None
+        # Keep the reviewed setup and stored contract immutable. Recompute this
+        # on every read, so a withdrawn carry or missed deployment blocks again.
+        resolved.pop("provisional")
+    return resolved
+
+
+def provisional_target_pending(config, target):
+    """A provisional default is usable only with a current worker projection."""
+    if not mapping(getattr(target, "contract", None)).get("provisional"):
+        return False
+    if (not config or not getattr(config, "website_connection", None)
+            or config.website_connection_id != target.connection_id
+            or config.website_connection.generation != target.generation
+            or config.default_publish_target_id != target.target_key
+            or target.contract.get("target_id") != target.target_key):
+        return True
+    matches = [row for row in config.publish_targets or [] if mapping(row).get("target_id") == target.target_key]
+    return len(matches) > 1 or _project_setup_target(config, target.contract) is None
 
 
 # Pushes a carried setup-merge proof may follow before it needs a fresh setup

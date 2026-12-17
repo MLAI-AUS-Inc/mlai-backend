@@ -59,6 +59,28 @@ shows an automatic retry only when the server records a pending attempt.
 Terminal verification failures use the existing no-delivery settlement path,
 which checks the original charge and the worker's stop evidence.
 
+### Recovering an adopted registry after a merge
+
+A verified listing alone cannot clear a provisional publishing target. For an
+adopted registry, the approved setup must show that the listing linked to a
+temporary article, its detail page rendered correctly on both screen sizes,
+and the final build passed after removing the temporary entry. The registry,
+route, approved commit, merged tree, connection generation and any later
+source checks must match the current selected target.
+
+Use the existing **Verify website** step on that connection. It checks the
+repository head and the live listing marker, then requests a fresh random slug
+under the reviewed article route. A real HTTP 404 must be recorded in the
+same deployment receipt. An older listing-only receipt or a fallback page
+with status 200 leaves the target blocked. No article or repository change
+is needed for this check.
+
+The worker configuration and founder capabilities derive the usable target
+from those receipts on every read. The original setup and its provisional
+flag remain as history. A saved Ready badge cannot override missing proof.
+After verifying, resume the original paid draft only if it still belongs to
+the same target and source and the original charge remains available.
+
 ## Keyed first-article topic switches
 
 For the admitted founder journey, `POST /api/v1/my-startup/first-article/switch-topic/`

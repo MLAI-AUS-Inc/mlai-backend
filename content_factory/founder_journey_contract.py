@@ -245,4 +245,5 @@ def _resume_available(run, user):
     if event_owned(run):
         from .run_user_resume import can_request_user_resume
         return can_request_user_resume(run, user=user)
-    return bool(run.resume_available)
+    from .run_user_resume import original_draft_ready
+    return bool(run.resume_available) or original_draft_ready(run)

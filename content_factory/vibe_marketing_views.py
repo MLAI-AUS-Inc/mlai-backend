@@ -905,12 +905,12 @@ def _validate_article_start_reservation(context, payload, *, require_website=Fal
     # generation, so recheck its stored authority before spending or dispatching.
     from .activation import durable_integration_evidence
     if (not durable_integration_evidence(config, website).get("verified")
-            and not _readiness_allows_draft_start(context.organization, website, payload)):
+            and not _readiness_allows_draft_start(context.organization, config, website, payload)):
         raise WebsiteAuthorityError("website_publish_verification_required",
             "Verify the current articles integration before starting this article.")
 
 
-def _readiness_allows_draft_start(organization, website, payload):
+def _readiness_allows_draft_start(organization, config, website, payload):
     """With ARTICLES_READINESS_READS_ENABLED for the organisation, a draft start stands on the stored record.
 
     The start gate already answers ``canGenerateArticle`` from the record's
@@ -919,10 +919,8 @@ def _readiness_allows_draft_start(organization, website, payload):
     """
     if payload.get("delivery_mode") == "publish_code":
         return False
-    from .website_readiness import readiness_enabled, stored
-    if not readiness_enabled("reads", organization):
-        return False
-    row = stored(website)
+    from .website_readiness import for_reads
+    row = for_reads(config, organization)
     return bool(row is not None and row.can_draft and row.verified_sha == website.verified_sha)
 
 
@@ -3564,6 +3562,8 @@ def _serialize_article_draft(run, *, written_keys):
     title, keyword = _article_draft_title_keyword(run)
     if not title and not keyword:
         title = "Untitled article draft"
+    from .run_user_resume import project_reverified_draft
+    run = project_reverified_draft(run)
     action_kind, action_label = _article_draft_action(run)
     return {
         "runId": run.run_id,
@@ -10939,12 +10939,13 @@ def _article_system_publish_targets_provisional(config) -> bool:
     structural evidence alone, without a seeded detail-route proof. The wizard
     should temper its green tick ("provisional — first article may need fixes")
     instead of presenting a fully-verified surface."""
-    targets = [
-        target
-        for target in (getattr(config, "publish_targets", None) or [])
-        if isinstance(target, dict) and not is_bundle_only_fallback_target(target)
-    ]
-    return bool(targets) and any(bool(target.get("provisional")) for target in targets)
+    targets = getattr(config, "publish_targets", None) or []
+    if getattr(config, "website_connection_id", None) and any(
+            isinstance(row, dict) and row.get("provisional") for row in targets):
+        from .website_setup_merge_proof import worker_publish_targets
+        targets = worker_publish_targets(config)
+    return any(target.get("provisional") for target in targets
+               if isinstance(target, dict) and not is_bundle_only_fallback_target(target))
 
 
 def _article_system_setup_gate(config, latest_runs, article_system: dict) -> dict:
@@ -12240,7 +12241,9 @@ def _serialize_run(
     from .run_ownership import public_run_value
     from .hosted_quality_state import current_preview_target, founder_result
     from .setup_status_projection import terminal_setup_projection
+    from .run_user_resume import project_reverified_draft
     run = terminal_setup_projection(_setup_pr_creation_failure_view(run))
+    run = project_reverified_draft(run, config=config)
     compact = mode in {"summary", "status"}
     original_request = _run_mapping(run.run_request)
     from .article_publish_approval import effective_approval_state
@@ -21459,6 +21462,14 @@ def control_article_run(*, user, context, run, action, data, run_id=None, goal_o
             )
             return Response({"detail": detail, "error": detail, "runId": run.run_id},
                             status=status.HTTP_409_CONFLICT)
+        if (action == "resume" and run.workflow in ARTICLE_WORKFLOWS and remote_status_code < 400
+                and (run.result or {}).get("precondition_status") == "precondition_failed"
+                and (remote_data.get("status") != "queued" or remote_data.get("run_id") != run.run_id
+                     or remote_data.get("recovery_claimed"))):
+            # A repair or claim may be in progress while the article remains
+            # blocked. Only a matching article acknowledgement can queue it.
+            return Response({"detail": remote_data.get("message") or "Article recovery is not confirmed yet.",
+                             "runId": run.run_id, "code": "article_system_setup_blocked"}, status=409)
         if action != "approve" and (
             remote_status_code >= 400 or remote_data.get("allowed") is False
             or (remote_data.get("error") and not (
