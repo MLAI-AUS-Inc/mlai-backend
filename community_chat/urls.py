@@ -398,6 +398,7 @@ urlpatterns[_admin_access + 1:_admin_access + 1] = [
 
 urlpatterns[_admin_access + 1:_admin_access + 1] = [
     path(route, lazy_view("community_chat.startup_portfolio_views", view)) for route, view in (
+        ("admin/startups/security/", "SecurityScansView"),
         ("admin/startups/portfolio/", "ListView"),
         ("admin/startups/portfolio/trends/", "TrendsView"),
         ("admin/startups/portfolio/reminders/preview/", "ReminderPreviewView"),
