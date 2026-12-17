@@ -136,3 +136,56 @@ def validate_roo_channel_access(conversation, channel, members, bot):
         and {conversation.grant.slack_user_id, target[1]}.issubset(members)
         and is_public_roo_user(bot, workspace_id=conversation.slack_workspace_id)
     )
+
+
+def chat_mentions_for_slack(text, tags, *, workspace_id, conversation_kind):
+    """Slack mention tags for people and Roo picked as MLAI Chat accounts.
+
+    A person picked from the Chat list carries an ``mlai-mention`` tag, which
+    Slack cannot read. Before a message is posted to Slack through a member's
+    own connection, each such pick becomes a Slack mention when the account has
+    a verified Slack identity in this workspace. Roo's Chat account becomes the
+    Roo bot, only in private channels; sending checks Roo is in the channel.
+    Labels already sent as Slack mentions, and labels that would name more than
+    one Slack person, are left as plain text.
+    """
+    from integrations.services.community_bridge.identity import verified_identity_for_buzz
+    from integrations.services.community_bridge.native_mentions import native_mention_tags
+    from integrations.services.slack_roo import public_roo_points_alias
+
+    try:
+        native = native_mention_tags(text, tags)
+    except ValueError:
+        return []
+    existing = [tag for tag in tags if isinstance(tag, list) and tag[:1] == ["slack-mention"]]
+    taken = {str(tag[2]).casefold() for tag in existing if len(tag) == 3}
+    target = public_roo_target()
+    roo = (
+        target[1]
+        if target and target[0] == workspace_id and conversation_kind == "private_channel"
+        else None
+    )
+    alias = public_roo_points_alias(workspace_id) if roo else None
+    found = {}
+    for _, key, label in native:
+        if label.casefold() in taken:
+            continue
+        if alias and key == alias:
+            slack_id = roo if label.casefold() == "roo" else None
+        else:
+            identity = verified_identity_for_buzz(slack_workspace_id=workspace_id, buzz_pubkey=key)
+            slack_id = (
+                identity.get("slack_user_id")
+                if identity and identity.get("identity_source") == "mlai_account"
+                else None
+            )
+        if not isinstance(slack_id, str) or not _ID.fullmatch(slack_id):
+            continue
+        found.setdefault(label.casefold(), {}).setdefault(slack_id, label)
+    added = [
+        ["slack-mention", slack_id, label]
+        for people in found.values()
+        if len(people) == 1
+        for slack_id, label in people.items()
+    ]
+    return added if len(existing) + len(added) <= 20 else []
