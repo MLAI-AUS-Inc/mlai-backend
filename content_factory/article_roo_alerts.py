@@ -27,6 +27,7 @@ WAITING = ("roo_queued", "roo_checking")
 MAX_ATTEMPTS = 3
 SENT = "We couldn't finish the website preview. We've sent the issue to the MLAI tech team."
 REASONS = {
+    "recovery": "The founder requested help with a blocked Articles preview.",
     "setup": "Website setup exhausted automatic repairs.",
     "preview": "A staff-owned article preview check exhausted automatic repairs.",
 }
@@ -285,6 +286,9 @@ def _current(row):
     if not OrganizationContentConfig.objects.filter(organization_id=row.connection.organization_id,
                                                       website_connection_id=row.connection_id).exists():
         return False
+    if payload.get("kind") == "recovery":
+        from .article_recovery import current_incident
+        return current_incident(row)
     run = ContentFactoryRun.objects.filter(pk=payload.get("run"), organization_id=row.connection.organization_id).first()
     op = current_operation(row.connection) if payload.get("kind") == "setup" else None
     return payload == _incident(row.connection, run, op)
@@ -362,8 +366,15 @@ def _advance(pk, now):
         return _change(row, "roo_queued")
     if _change(row, "roo_sending") != "roo_sending":
         return "lost_claim"
-    text = (f"{REASONS[row.payload['kind']]} Inspect startup {row.payload['organization']} "
+    detail = ""
+    if row.payload["kind"] == "recovery":
+        detail = (f" Check {row.payload['stage']} for {row.payload['category']} "
+                  "and confirm the signed-out inputs.")
+    text = (f"{REASONS[row.payload['kind']]}{detail} Inspect startup {row.payload['organization']} "
             f"and run record {row.payload['run']} in the staff console. Check the rendered preview before retrying.")
+    from .article_recovery import enabled as recovery_enabled
+    if recovery_enabled(row.payload["organization"]):
+        text += f" Reference {row.idempotency_key[-12:]}."
     try:
         reply = client.chat_postMessage(channel=channel, text=text, mrkdwn=False, unfurl_links=False, unfurl_media=False,
                                         client_msg_id=str(uuid5(NAMESPACE_URL, row.idempotency_key)))

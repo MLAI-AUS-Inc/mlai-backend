@@ -14,6 +14,10 @@ from . import website_goal as goals
 
 _POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="articles-goal-wake")
 _SLOTS = threading.BoundedSemaphore(32)
+# Browser jobs can span minutes. Never consume an ordinary wake slot or
+# queue a backlog in memory. Unclaimed jobs remain durable for the sweep.
+_CHECK_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="articles-recheck")
+_CHECK_SLOTS = threading.BoundedSemaphore(2)
 CHECK_STATES = {"success", "failure", "cancelled", "timed_out", "neutral", "skipped", "action_required"}
 
 
@@ -111,6 +115,9 @@ def queue_wake(connection_id, *, signal, expected_generation=None):
         if connection.state!="connected" or expected_generation is not None and connection.generation!=expected_generation:
             return None
         parent = connection.operations.select_for_update().filter(generation=connection.generation,action="prepare").order_by("-created_at","-pk").first()
+        from .article_recovery_checks import holds_push
+        if holds_push(connection, parent):
+            return None
         if parent and parent.state in {"pending", "running", "needs_user", "needs_attention"} and not goals.valid_goal(goals.mapping(parent.receipt).get("goal"),goals.scope_for(connection,parent.payload.get("company_id"))):
             from .website_goal_scope import rebind_source_scope
             rebound=rebind_source_scope(goals.mapping(parent.receipt).get("goal"),connection,company_id=parent.payload.get("company_id"),now=now)
@@ -151,9 +158,10 @@ def submit_immediate(identifier):
     return submit_operation(advance_with_jitter, identifier)
 
 
-def submit_operation(advance, identifier):
+def submit_operation(advance, identifier, *, recheck=False):
     """Submit a committed, independently leased operation; the scheduler owns overflow and retries."""
-    if not _SLOTS.acquire(blocking=False):
+    slots, pool = (_CHECK_SLOTS, _CHECK_POOL) if recheck else (_SLOTS, _POOL)
+    if not slots.acquire(blocking=False):
         return False
 
     def run():
@@ -164,11 +172,11 @@ def submit_operation(advance, identifier):
             try:
                 close_old_connections()
             finally:
-                _SLOTS.release()
+                slots.release()
     try:
-        _POOL.submit(run)
+        pool.submit(run)
     except (RuntimeError, OSError):
-        _SLOTS.release()
+        slots.release()
         return False
     return True
 
@@ -191,7 +199,11 @@ def advance_wake(identifier, *, now=None):
         with transaction.atomic():
             wake=WebsiteConnectionOperation.objects.select_for_update().select_related("connection").get(pk=identifier)
             parent=WebsiteConnectionOperation.objects.select_for_update().filter(pk=wake.payload.get("prepare_operation_id"),connection_id=wake.connection_id,generation=wake.generation,action="prepare").first()
-            if not parent or wake.connection.generation!=wake.generation or wake.connection.state!="connected" or not goals.enrolled(wake.connection.organization_id) or not goals.valid_goal(goals.mapping(parent.receipt).get("goal"),goals.scope_for(wake.connection,parent.payload.get("company_id"))) or not policy_allows(parent,goals.mapping(wake.payload.get("signal"))):
+            from .article_recovery_checks import holds_push
+            if wake.state != "pending" or wake.next_attempt_at and wake.next_attempt_at > now:
+                return None
+            held = holds_push(wake.connection, parent)
+            if held or not parent or wake.connection.generation!=wake.generation or wake.connection.state!="connected" or not goals.enrolled(wake.connection.organization_id) or not goals.valid_goal(goals.mapping(parent.receipt).get("goal"),goals.scope_for(wake.connection,parent.payload.get("company_id"))) or not policy_allows(parent,goals.mapping(wake.payload.get("signal"))):
                 wake.state,wake.next_attempt_at="cancelled",None
             elif parent.state=="running" and parent.next_attempt_at and parent.next_attempt_at>now:
                 wake.next_attempt_at=min(parent.next_attempt_at,now+timedelta(seconds=60))
@@ -202,6 +214,8 @@ def advance_wake(identifier, *, now=None):
                 parent.save(update_fields=["state","next_attempt_at","updated_at"])
                 wake.state,wake.next_attempt_at="completed",None
             wake.receipt={"status":wake.state,"signal_digest":wake.payload.get("signal_digest")}
+            if held:
+                wake.receipt["held_by_recovery"] = True
             wake.save(update_fields=["state","next_attempt_at","receipt","updated_at"])
         if wake.state=="completed":
             advance_prepare(parent.pk,now=now)

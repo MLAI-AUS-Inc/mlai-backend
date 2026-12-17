@@ -126,8 +126,28 @@ def _retired_repair_attempt(run, op, attempt):
             "repository_id", "connection_target_id", "github_repo", "domain")))
 
 
+_CHECK_READ_REQUIRED = frozenset({"action", "domain", "github_repo", "repository_id", "website_connection_id",
+                                  "connection_generation", "expected_source_sha", *OPERATION_FIELDS})
+_CHECK_READ_FIELDS = _CHECK_READ_REQUIRED | {"connection_target_id", "permission_mode", "permission_profile",
+                                            "app_root", "branch"}
+
+
+def plain_recovery_read(payload, *, token=False):
+    """Accept only the independent verifier's plain read grammar, never a run or reservation.
+
+    Inspect the original query before flattening it. In particular, job_id
+    aliases run_id and neither belongs to this short-lived operation. The
+    second credential check also carries the server's branch and app root.
+    """
+    return (_CHECK_READ_REQUIRED <= payload.keys() <= _CHECK_READ_FIELDS
+            and (not hasattr(payload, "getlist") or all(len(payload.getlist(k)) == 1 for k in payload))
+            and payload.get("action") == "read"
+            and payload.get("permission_mode", None if token else "read") == "read"
+            and payload.get("permission_profile", "repository") == "repository")
+
+
 def validate_operation(connection, payload, *, worker_cleanup=False, restoration=False, cancellation=False,
-                       cancellation_receipt=False, draft_resume_id=None):
+                       cancellation_receipt=False, draft_resume_id=None, recovery_read=False):
     """Deny cancelled/deleted work, including legacy callbacks with a run ID."""
     from workflow_runs.models import ContentFactoryRun
     run = None
@@ -158,6 +178,22 @@ def validate_operation(connection, payload, *, worker_cleanup=False, restoration
     op = connection.operations.filter(pk=identifier).first()
     if op is None:
         raise WebsiteAuthorityError("website_operation_changed", "The operation does not belong to this website.")
+    if op.action == "article-recheck":
+        from .article_recovery_checks import permits_read
+        if (recovery_read is True and not (worker_cleanup or restoration or cancellation or cancellation_receipt
+                                         or draft_resume_id or run_id)
+                and plain_recovery_read(payload)
+                and str(payload["operation_id"]) == str(op.pk)
+                and str(payload["website_connection_id"]) == str(connection.pk)
+                and str(payload["connection_generation"]) == str(connection.generation)
+                and str(payload["repository_id"]) == str(connection.repository_id)
+                and payload["github_repo"] == connection.github_repo
+                and payload["domain"] == connection.organization.domain
+                and payload.get("branch", connection.branch) == connection.branch
+                and payload.get("app_root", connection.app_root) == connection.app_root
+                and permits_read(connection, op, payload)):
+            return op
+        raise WebsiteAuthorityError("website_operation_changed", "This operation only checks the original website.")
     if op.action in {"saved-preview-recovery","preview-review-observation"}:
         raise WebsiteAuthorityError("website_operation_changed", "This operation only restores a read-only saved preview.")
     if op.action == "reviewed-article-pr":
@@ -299,7 +335,7 @@ def reserve_workflow_operation(connection, *, workflow, payload, pin_setup_sourc
     # Like the Roo authorization fields, it is separately validated billing
     # metadata and must not change the original execution identity at dispatch.
     digest = evidence_digest({key: value for key, value in payload.items() if not key.startswith("roo_points_") and key not in {
-        "client_request_id", "idempotency_key", "roo_points_gate", "roo_points_authorized", "free_domain", "article_delivery_v1", "workflow_order_v1", "operation_id", "operation_attempt", "deletion_epoch", "dispatch_outbox_reserved"}})
+        "client_request_id", "idempotency_key", "roo_points_gate", "roo_points_authorized", "free_domain", "article_delivery_v1", "workflow_order_v1", "repair_facts_v1", "operation_id", "operation_attempt", "deletion_epoch", "dispatch_outbox_reserved"}})
     key = f"{connection.pk}:workflow:{payload['client_request_id']}"
     verified_sha, source_error = (None, None)
     if pin_setup_source:

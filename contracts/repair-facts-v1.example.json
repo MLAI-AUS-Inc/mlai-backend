@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "kind": "setup_callback",
+  "event_id": "event-1",
+  "event_type": "article_system_setup_failed",
+  "run_id": "setup-one",
+  "workflow": "article_system_setup",
+  "emitted_at": "2026-12-17T00:00:00Z",
+  "scope": {
+    "domain": "fixture.test",
+    "github_repo": "fixture/site",
+    "website_connection_id": "fcb13798-de52-4dd0-a1b8-6636bb7f2cc2",
+    "connection_generation": 1,
+    "repository_id": 7,
+    "operation_id": "cdf32198-9745-4dd0-a1b8-6636bb7f2cc2",
+    "operation_attempt": 1,
+    "deletion_epoch": 0,
+    "client_request_id": "fixture-one",
+    "branch": "main",
+    "expected_source_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "execution": {
+    "generation": 0,
+    "state_version": 2
+  },
+  "state_sha256": "cecd4b0d7fd8bb085906bcfa2156dd28bb83ae07438b54ebb10a9b516b458348",
+  "body": {
+    "state_projection": {
+      "status": "failed",
+      "current_step": "verify_directory_build",
+      "generation": 0,
+      "state_version": 2,
+      "approval_state": "not_required",
+      "resume_available": false,
+      "failure": {
+        "schema_version": 1,
+        "registry_version": 1,
+        "registry_sha256": "841b9acdb33ef53ada9b202784d4134c9e4f5302ae9da6e39fb30357ddc714de",
+        "fingerprint_version": 1,
+        "code": "DIRECTORY_BUILD_BASELINE_FAILED",
+        "failure_class": "strategy",
+        "failure_fingerprint": "sha256:cf454075711a6cc2c3b52bc696e0283120c5549e47e1b12add8c9b87d2ee27e9",
+        "stage": "verify_directory_build",
+        "retryable": false,
+        "user_message": "MLAI is trying another way to finish this. You don't need to do anything.",
+        "action": null,
+        "evidence_refs": []
+      },
+      "failure_occurrence_id": "33333333-3333-4333-8333-333333333333",
+      "result": {
+        "repair_facts_v1": {
+          "version": 1,
+          "observed": "build_failed",
+          "subject": "original",
+          "stage": "build",
+          "expected": "build_succeeds",
+          "role": "site",
+          "device": "none",
+          "inputs": "complete",
+          "repair": "out_of_scope",
+          "requires": "public_build",
+          "evidence_digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        }
+      },
+      "step_states": {},
+      "verification_summary": {},
+      "acceptance_summary": {}
+    }
+  },
+  "payload_sha256": "45505834a99543d4b541f0c6aa8cf10b22e9fa4a5c80b829e9431b84cc342390"
+}

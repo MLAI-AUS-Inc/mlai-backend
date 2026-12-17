@@ -178,7 +178,10 @@ def issue_website_token(request):
     if mode == "write" and action not in {"setup", "preview", "publish", "merge", "cleanup", "restoration"}:
         return Response({"error": "invalid_write_action"}, status=400)
     try:
-        return Response(mint_website_token(data, permission_mode=mode, action=action))
+        from .website_operations import plain_recovery_read
+        check = {"recovery_read": True} if (
+            request.method == "GET" and plain_recovery_read(request.query_params, token=True)) else {}
+        return Response(mint_website_token(data, permission_mode=mode, action=action, **check))
     except WebsiteAuthorityError as exc:
         payload = exc.as_dict()
         if exc.code == "github_workflow_permission_required":
@@ -192,7 +195,7 @@ def issue_website_token(request):
         return Response({"allowed": False, "error": "github_repository_unavailable", "detail": "GitHub access could not be verified. Reconnect the selected repository.", "retryable": False}, status=409)
 
 
-def mint_website_token(data, *, permission_mode="read", action="read"):
+def mint_website_token(data, *, permission_mode="read", action="read", recovery_read=False):
     """Issue and track one ephemeral token under the same lock as revocation."""
     from integrations.services.github_app import (create_installation_access_token, GitHubAppTokenError,
         GitHubWorkflowPermissionRequired, GitHubCIEvidencePermissionRequired, CI_EVIDENCE_PERMISSION_DETAIL,
@@ -219,7 +222,11 @@ def mint_website_token(data, *, permission_mode="read", action="read"):
     preflight = raw_preflight in ("1", "true", True)
     if preflight and profile != "workflow_files":
         raise WebsiteAuthorityError("invalid_permission_preflight", "Permission preflight requires the workflow-files profile.", status=400)
-    with authority_guard(data, action=action) as connection:
+    # A verification read is a worker HTTP capability, never an implicit
+    # privilege of the ordinary in-process token helper. Repeat both checks.
+    check = {"recovery_read": True} if (recovery_read is True and action == permission_mode == "read"
+                                       and profile == "repository" and not preflight) else {}
+    with authority_guard(data, action=action, **check) as connection:
         from .website_connections import current_nested_review_scope
 
         if current_nested_review_scope() and (profile != "repository" or (action == "preview" and permission_mode == "write")):
@@ -239,6 +246,7 @@ def mint_website_token(data, *, permission_mode="read", action="read"):
         elif profile == "ci_evidence":
             _ci_evidence_operation(connection, data)
         binding = {**dict(data), **contract_for(connection)}
+        read_lease = getattr(connection, "_article_recheck_binding", None) if check else None
         installation_id, repository, repository_id = connection.installation_id, connection.github_repo, connection.repository_id
     from .website_connections import require_unlocked_remote_call
     require_unlocked_remote_call()
@@ -271,25 +279,34 @@ def mint_website_token(data, *, permission_mode="read", action="read"):
         from .website_github_failure import github_failure
         raise github_failure(exc, legacy_code="github_repository_unavailable", legacy_message="GitHub access could not be verified. Reconnect the selected repository.") from exc
     try:
-        with authority_guard(binding, action=action) as connection:
+        with authority_guard(binding, action=action, **check) as connection:
+            if check and getattr(connection, "_article_recheck_binding", None) != read_lease:
+                raise WebsiteAuthorityError("website_operation_changed", "The website check changed during credential issuance.")
             if profile == "workflow_files":
                 _workflow_operation(connection, binding, action)
             elif profile == "ci_evidence":
                 _ci_evidence_operation(connection, binding)
             reference = str(uuid.uuid4())
-            cache.set(f"website-issued-token:{reference}", token.token, timeout=3600)
+            credential_key = f"website-issued-token:{reference}"
+            cache.set(credential_key, token.token, timeout=3600)
             for index in (token_index_key(connection.pk, connection.generation),
                     token_index_key(connection.pk, f"operation:{data.get('operation_id')}")):
                 if "operation:None" in index:
                     continue
                 references = cache.get(index) or []
                 cache.set(index, [*references, reference], timeout=3600)
+                if read_lease and reference not in (cache.get(index) or []):
+                    raise WebsiteAuthorityError("website_operation_changed", "The website check could not register its credential.")
+            if read_lease and cache.get(credential_key) != token.token:
+                raise WebsiteAuthorityError("website_operation_changed", "The website check could not register its credential.")
             return {**token.as_content_factory_payload(domain=connection.organization.domain),
                 **_token_contract(connection, binding), "credential_reference": reference, "permission_mode": permission_mode,
                 "permission_profile": profile}
-    except WebsiteAuthorityError:
-        # Minting can race disconnect. Do not deliver a credential after consent
-        # changed; revoke the just-created token outside the failed transaction.
+    except Exception as exc:
+        if not read_lease and not isinstance(exc, WebsiteAuthorityError):
+            raise
+        # Minting can race disconnect or loss of the revocation index.
+        # A check must not retain a token after a failed final fence.
         from integrations import http_client
         try:
             http_client.delete("https://api.github.com/installation/token", headers={"Authorization": f"Bearer {token.token}"}, timeout=(3, 10))

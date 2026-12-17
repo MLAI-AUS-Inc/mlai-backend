@@ -304,7 +304,7 @@ class WebsiteConnectionOperationView(APIView):
         from .website_models import WebsiteConnectionOperation
         from .website_operations import operation_summary
         operation = WebsiteConnectionOperation.objects.filter(pk=operation_id, connection__organization=context.organization).first()
-        if operation is None or operation.action in {"goal-usage", "goal-alert", "usage-refresh"}:
+        if operation is None or operation.action in {"goal-usage", "goal-alert", "usage-refresh", "article-recheck"}:
             return Response({"detail": "Operation not found."}, status=404)
         return Response({"operation": operation_summary(operation)})
 
@@ -447,7 +447,10 @@ class WebsiteConnectionAuthorizeView(APIView):
                 require_run_not_stopped(dict(request.query_params.items()))
             binding = dict(request.query_params.items())
             guard_action = "read" if action in {"ci_attestation", "verified_setup_recovery"} else action
-            with authority_guard(binding, action=guard_action) as connection:
+            from .website_operations import plain_recovery_read
+            check = {"recovery_read": True} if (
+                request.method == "GET" and plain_recovery_read(request.query_params)) else {}
+            with authority_guard(binding, action=guard_action, **check) as connection:
                 if action not in {"worker_cleanup", "restoration", "restoration_read", "cancel_operation", "cancel_receipt"}:
                     require_run_not_stopped(dict(request.query_params.items()), lock=True)
                 if action == "ci_attestation":
@@ -468,9 +471,14 @@ class WebsiteConnectionAuthorizeView(APIView):
 
                 nested = current_nested_review_scope()
                 render_scope = setup_public_origin(connection) if action in {"setup", "preview"} else {}
+                recheck = getattr(connection, "_article_recheck_binding", None) if action == "read" else None
+                if recheck and connection.app_root:
+                    from .website_nested_review import scope_for
+                    nested = scope_for(connection)
                 return Response({"allowed": True, **contract_for(connection), "state": connection.state,
                     **({"default_branch": nested["branch"], "nested_model_led_review": nested} if nested else {}),
                     **({"setup_public_origin": render_scope} if render_scope else {}),
+                    **({"article_recheck_binding": recheck} if recheck else {}),
                     "operation_id": request.query_params.get("operation_id"), "operation_attempt": request.query_params.get("operation_attempt", 1),
                     "deletion_epoch": deletion_epoch(connection), "authorized_action": action,
                     "permission_mode": "none" if portable else "read", "capabilities": {} if portable else connection.capabilities,

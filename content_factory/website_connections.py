@@ -11,6 +11,7 @@ import logging
 import re
 import uuid
 
+from django.conf import settings
 from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
@@ -308,7 +309,7 @@ def summary_for(config, *, company_id=None):
     if (selected and selected.verified_at and connection.verified_sha == selected.source_sha
             and capabilities["publishingReady"]):
         blockers = [row for row in blockers if row.get("code") != "website_data_deleted"]
-    latest = connection.operations.exclude(action__in=["goal-usage", "goal-alert", "usage-refresh"]).order_by("-created_at").first()
+    latest = connection.operations.exclude(action__in=["goal-usage", "goal-alert", "usage-refresh", "article-recheck"]).order_by("-created_at").first()
     summary = {
         "latestOperation": {"id": str(latest.pk), "action": latest.action, "state": latest.state, "receipt": latest.receipt} if latest else None,
         "connectionId": str(connection.pk), "connectionGeneration": connection.generation,
@@ -473,7 +474,8 @@ def require_run_not_stopped(payload, *, lock=False):
 
 @contextmanager
 def authority_guard(data, *, action="read", domain="", github_repo="", require_selected=True,
-                    require_current_head=False, follow_moved_preview=False, nested_review_dispatch=False, draft_resume_id=None):
+                    require_current_head=False, follow_moved_preview=False, nested_review_dispatch=False,
+                    draft_resume_id=None, recovery_read=False):
     """Verify provider evidence outside locks, then conditionally fence persistence.
 
     The second phase repeats consent and operation checks. A concurrent revoke,
@@ -522,6 +524,12 @@ def authority_guard(data, *, action="read", domain="", github_repo="", require_s
                          if not cleanup and single_source_resolver_enabled() else None)
         operation = None
         resume_check = {"draft_resume_id": draft_resume_id} if action == "read" and draft_resume_id else {}
+        # Many commands (including reservations) begin with a generic read.
+        # Only the worker's two explicit repository-read endpoints opt in.
+        if (recovery_read is True and action == "read" and require_selected and payload.get("operation_id")
+                and not (draft_resume_id or follow_moved_preview or nested_review_dispatch)
+                and getattr(settings, "ARTICLES_RECOVERY_CHECK_ENABLED", False)):
+            resume_check["recovery_read"] = True
         if cleanup:
             validate_operation(candidate, {**payload, "action": action}, worker_cleanup=action == "worker_cleanup",
                 restoration=action in {"restoration", "restoration_read"}, cancellation=action == "cancel_operation", cancellation_receipt=action == "cancel_receipt")
@@ -633,7 +641,20 @@ def authority_guard(data, *, action="read", domain="", github_repo="", require_s
                     restoration=action in {"restoration", "restoration_read"}, cancellation=action == "cancel_operation", cancellation_receipt=action == "cancel_receipt")
             else:
                 validate_authority(connection, payload, action=action, domain=domain, github_repo=github_repo)
+                # The expiry sweep changes the operation independently of the
+                # website. Serialize its revocation with the token index write.
+                if (resume_check.get("recovery_read") and operation is not None and operation.action == "article-recheck"
+                        and not connection.operations.select_for_update().filter(
+                            pk=operation.pk, action="article-recheck", state="ac_verifying").exists()):
+                    raise WebsiteAuthorityError("website_operation_changed", "The website check ended.")
                 locked_operation = validate_operation(connection, payload, **resume_check)
+                if resume_check.get("recovery_read") and any(
+                        op is not None and op.action == "article-recheck" for op in (operation, locked_operation)):
+                    if (operation is None or locked_operation is None or operation.action != locked_operation.action
+                            or operation.payload["binding"] != locked_operation.payload["binding"]):
+                        raise WebsiteAuthorityError("website_operation_changed", "The website check changed.")
+                    # Read lease only. The independent check must never write a head snapshot.
+                    connection._article_recheck_binding = locked_operation.payload["binding"]
                 if nested_review != website_nested_review.authorized_scope(connection, action, locked_operation, expected,
                                                                              dispatch=nested_review_dispatch):
                     raise WebsiteAuthorityError("website_connection_changed", "App-folder review authority changed during verification.")
@@ -695,7 +716,8 @@ def authority_guard(data, *, action="read", domain="", github_repo="", require_s
             depth_token = _authority_depth.set(_authority_depth.get() + 1)
             try:
                 with reviewed_source_scope(payload, connection, reviewed_source):
-                    if needs_head and not followed and reviewed_source is None and observed and expected != observed:
+                    if (needs_head and not followed and reviewed_source is None and observed and expected != observed
+                            and not getattr(connection, "_article_recheck_binding", None)):
                         check_source_identity(connection, payload)
                     yield connection
             finally:
@@ -1590,10 +1612,14 @@ def transition_connection(config, *, action, expected, idempotency_key="", verif
         config.daily_discovery_enabled = False
         config.article_system = {**(config.article_system or {}), "publish_disconnected_at": timezone.now().isoformat()}
         config.save(update_fields=["publish_targets", "default_publish_target_id", "auto_publish", "daily_discovery_enabled", "article_system", "updated_at"])
+        from .article_recovery_agents import purge as clear_recovery
+        from .article_recovery_metrics import purge as clear_metrics
+        clear_recovery(connection.pk)
+        clear_metrics(connection.pk)
         if action in {"reset", "reconnect", "purge"}:
             invalidate_repository_config(config)
         if action == "purge":
-            connection.operations.filter(action__in=["goal-usage", "usage-refresh", "goal-alert"]).delete()
+            connection.operations.filter(action__in=["goal-usage", "usage-refresh", "goal-alert", "article-recheck"]).delete()
             connection.scan_snapshots.all().delete()
             connection.template_revisions.all().delete()
             connection.targets.all().delete()
@@ -1846,6 +1872,10 @@ def offboard_website_connections(organization, *, user=None, purge=False):
                 WebsiteConnectionOperation.objects.create(connection=website, generation=website.generation,
                     idempotency_key=f"{website.pk}:offboard:{uuid.uuid4()}", action="revoke",
                     payload={"previous_generation": previous_generation, "cancel_run_ids": [], "disable_auto_merge_prs": []})
+            from .article_recovery_agents import purge as clear_recovery
+            from .article_recovery_metrics import purge as clear_metrics
+            clear_recovery(website.pk)
+            clear_metrics(website.pk)
             if not purge:
                 continue
             from .website_operations import deletion_epoch
@@ -1853,7 +1883,7 @@ def offboard_website_connections(organization, *, user=None, purge=False):
             website.blockers = [item for item in website.blockers if isinstance(item, dict) and item.get("code") != "website_data_deleted"] + [
                 {"code": "website_data_deleted", "deletion_epoch": watermark, "message": "Previous website data was removed."}]
             website.save(update_fields=["blockers", "updated_at"])
-            website.operations.filter(action__in=["goal-usage", "usage-refresh", "goal-alert", "live-status"]).delete()
+            website.operations.filter(action__in=["goal-usage", "usage-refresh", "goal-alert", "live-status", "article-recheck"]).delete()
             website.scan_snapshots.all().delete()
             website.template_revisions.all().delete()
             website.targets.all().delete()

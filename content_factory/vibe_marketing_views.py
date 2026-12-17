@@ -14719,6 +14719,14 @@ def _create_local_run_authorized(*, workflow, domain, github_repo="", actor_id="
         run.slack_user_id = run.slack_user_id or actor_id
         run.run_request = run.run_request or payload or {}
         update_fields = ["workflow", "domain", "github_repo", "slack_user_id", "run_request", "updated_at"]
+        if run.workflow == "article_system_setup":
+            from .repair_facts_contract import admitted as observes_repairs
+            # The HTTP queue acknowledgement has no execution clock. A
+            # callback can already have committed a complete B5 observation.
+            delivery = run.result.get("delivery_v1") if isinstance(run.result, dict) else None
+            if (observes_repairs(run.run_request) and isinstance(delivery, dict)
+                    and delivery.get("enrolled") is True and delivery.get("latest")):
+                preserve_existing = True
         if projection and not preserve_existing:
             run.status = _normalize_remote_run_status(remote_data.get("status") or run.status)
             run.current_step = remote_data.get("current_step") or remote_data.get("step") or run.current_step or "queued"
