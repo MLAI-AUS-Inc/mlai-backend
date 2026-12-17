@@ -404,6 +404,8 @@ class FirstArticleBillingTests(SimpleTestCase):
                     patch.object(WebsiteConnectionOperation.objects, "filter") as selected, \
                     patch.object(WebsiteConnectionOperation.objects, "create"), \
                     patch.object(WebsiteConnectionOperation.objects, "get_or_create", side_effect=reserve_credit) as reserved, \
+                    patch("content_factory.article_recovery_agents.purge") as erase_private, \
+                    patch("content_factory.article_recovery_metrics.purge") as erase_metrics, \
                     patch.object(ResearchAutomation.objects, "filter"), \
                     patch.object(ContentFactoryRun.objects, "filter") as runs, \
                     patch("roo.services.PointsService.refund", return_value=(SimpleNamespace(id=22, pk=22), True)) as credit:
@@ -414,6 +416,8 @@ class FirstArticleBillingTests(SimpleTestCase):
                         "website_connection_id": self.connection.pk, "connection_generation": 3,
                         "configuration_revision": 1, "repository_id": "12"})
                     reserved.assert_called_once()
+                    erase_private.assert_called_once_with(self.connection.pk)
+                    erase_metrics.assert_called_once_with(self.connection.pk)
                     self.assertEqual(self.connection.generation, 4)
                     self.assertEqual(self.op.state, "cancelled")
                     self.assertEqual(scan.state, "cancelled")

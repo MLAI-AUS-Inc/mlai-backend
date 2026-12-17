@@ -69,6 +69,13 @@ FLAG_KEYS = (
     # ARTICLES_SELF_HEAL_CLASS_BEFORE_WALL_ENABLED and
     # ARTICLES_SELF_HEAL_PRESERVE_CODE_ENABLED are on by default.
     "ARTICLES_FOUNDER_STUCK_ALERTS_ENABLED",
+    "CONTENT_FACTORY_REPAIR_FACTS_V1_ENABLED",
+    "ARTICLES_RECOVERY_ENABLED",
+    "ARTICLES_RECOVERY_SHADOW_ENABLED",
+    "ARTICLES_RECOVERY_SEND_ENABLED",
+    "ARTICLES_RECOVERY_CHECK_ENABLED",
+    "ARTICLES_RECOVERY_CONTINUE_ENABLED",
+    "ARTICLES_RECOVERY_SUPPORT_ENABLED",
     "ARTICLES_SETUP_DOCTOR_REPAIRS_ENABLED",
     "ARTICLES_FOUNDER_ALERT_THREADS_ENABLED",
     "ARTICLES_FOUNDER_ALERT_SUMMARY_ENABLED",
@@ -225,7 +232,8 @@ NIGHTLY_RECONCILIATION_SINCE = "CONTENT_FACTORY_NIGHTLY_REFRESH_RECONCILIATION_S
 RECOVERY_DOMAINS = "ARTICLES_SAVED_PREVIEW_RECOVERY_DOMAINS"
 READINESS_DOMAINS = "ARTICLES_READINESS_DOMAINS"
 SETUP_VISUAL_PREVIEW_DOMAINS = "ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS"
-KEYS = (RECOVERY_DOMAINS, READINESS_DOMAINS, SETUP_VISUAL_PREVIEW_DOMAINS, *FLAG_KEYS, *COUNT_KEYS, *POSITIVE_KEYS, ALERTS_SINCE, WORKSHOP_WINDOWS, CONTROL_USD, CONTROL_TOKENS,
+PILOT_KEYS = ("ARTICLES_RECOVERY_ORGANIZATIONS", "ARTICLES_RECOVERY_PROVIDERS", "ARTICLES_RECOVERY_DIRECT_PROVIDERS")
+KEYS = (*PILOT_KEYS, RECOVERY_DOMAINS, READINESS_DOMAINS, SETUP_VISUAL_PREVIEW_DOMAINS, *FLAG_KEYS, *COUNT_KEYS, *POSITIVE_KEYS, ALERTS_SINCE, WORKSHOP_WINDOWS, CONTROL_USD, CONTROL_TOKENS,
         JOURNEY_LAUNCHED_AT, ONBOARDING_LAUNCHED_AT, JOURNEY_DISABLED_ORGANIZATIONS, INVITE_RESOLVE_RATE, DISCOVERY_RECONCILIATION_SINCE, NIGHTLY_RECONCILIATION_SINCE)
 MAX_DISABLED_ORGANIZATIONS_LENGTH = 2000
 
@@ -273,7 +281,18 @@ def validate_single(key: str, value: str, *, optional: bool = False) -> None:
         return
     if not isinstance(value, str) or not value or "\n" in value or "\r" in value:
         raise ValueError(f"{key} must be a non-empty single-line value")
-    if key in FLAG_KEYS:
+    if key in PILOT_KEYS:
+        parts = value.split(",")
+        if key.endswith("ORGANIZATIONS"):
+            valid = all(re.fullmatch(r"[1-9][0-9]{0,18}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", p) for p in parts)
+        else:
+            routes = {"meta-muse", "grok-bot"}
+            if "DIRECT" not in key:
+                routes |= {"openai-dot", "claude-duet"}
+            valid = set(parts) <= routes
+        if not valid or len(parts) != len(set(parts)):
+            raise ValueError(f"{key} requires unique approved IDs")
+    elif key in FLAG_KEYS:
         if value not in {"true", "false"}:
             raise ValueError(f"{key} must be true or false")
     elif key in COUNT_KEYS:

@@ -236,7 +236,7 @@ def _copy(event, state, organization):
         "staff_fixing_update": ("We're still fixing your blog setup", "This one is on us and nothing is needed from you. "
             "Within a week of it stopping you'll have a working blog page or a straight answer.", "Open your startup"),
         "staff_fixing_cant_be_done": ("We couldn't set up your blog yet", "We couldn't make your website work with MLAI "
-            "articles yet. Anything you paid for this setup is refunded, and we'll tell you when that changes.", "Open your startup"),
+            "articles yet. Check your points activity for any refund. We'll let you know when we can help.", "Open your startup"),
         "team_resolved": ("All sorted", "We fixed the problem and picked up where we left off.", "Open your startup"),
         "join_approved": ("You're on the team", "You're on the team for " + str(organization.name)[:120] + ".", "Open your startup"),
         "member_joined": ("Someone joined your team", str(state.get("first_name") or "Someone")[:100] + " joined " + str(organization.name)[:120] + ".", "Review your team"),

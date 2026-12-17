@@ -61,6 +61,22 @@ class DesktopAgentRuntimeCorsTests(SimpleTestCase):
         )
         self.assertNotIn("Access-Control-Allow-Origin", response)
 
+    def test_only_the_exact_startup_recovery_route_accepts_a_desktop_device_binding(self):
+        base = "/api/v1/my-startup/vibe-marketing/website-connection/"
+        headers = "Authorization, Content-Type, X-MLAI-Public-Key"
+        for origin in ("tauri://localhost", "http://tauri.localhost"):
+            for suffix in ("recovery", "recovery/?company_id=123"):
+                for method in ("GET", "POST"):
+                    response = self.preflight(base + suffix, origin=origin, method=method, headers=headers)
+                    self.assertEqual(response["Access-Control-Allow-Origin"], origin)
+                    self.assertIn("x-mlai-public-key", response["Access-Control-Allow-Headers"].split(", "))
+                    self.assertNotIn("Access-Control-Allow-Credentials", response)
+            for suffix in ("", "recovery/other/", "recoverys/", "prepare/"):
+                response = self.preflight(base + suffix, origin=origin, headers=headers)
+                self.assertNotIn("Access-Control-Allow-Origin", response)
+        response = self.preflight(base + "recovery/", origin="https://other.example.invalid", headers=headers)
+        self.assertNotIn("Access-Control-Allow-Origin", response)
+
     def test_service_only_agent_routes_are_not_opened_to_desktop(self):
         for path in (
             "/api/v1/agent-runtime/internal/tasks/claim/",

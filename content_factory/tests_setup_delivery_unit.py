@@ -1043,3 +1043,281 @@ class ArticleDeliveryEnrollmentWorkflowTests(SimpleTestCase):
             payload, operation = {**self.request(source=True), **changes}, SimpleNamespace(payload={})
             self.assertFalse(enroll_article_delivery(operation, payload, self.website, "article_publish"))
             self.assertNotIn("article_delivery_v1", operation.payload)
+
+
+@override_settings(CONTENT_FACTORY_SETUP_DELIVERY_V1_APPLY_ENABLED=True, ROO_API_KEY="fixture-service-key",
+                   CONTENT_FACTORY_SETUP_DELIVERY_ENROLLED_ORGANIZATIONS=("7",))
+class RepairFactsDeliveryTests(SimpleTestCase):
+    """Both HTTP readers, B5 projection and original reservation, synthetic storage only."""
+    def setUp(self):
+        # Import transaction-decorated views before substituting persistence.
+        from . import vibe_marketing_views
+        self.dispatch = vibe_marketing_views
+        SetupDeliveryChainTests.setUp(self)
+
+    post = SetupDeliveryChainTests.post
+    put = SetupDeliveryChainTests.put
+
+    def value(self, *, private=False):
+        from .adapter_outcome_contract import make_outcome
+        from .repair_facts_contract import make_facts
+        from .website_failure_contract import classify_failure
+        value = envelope(status="failed", version=2)
+        scope = value["scope"]
+        scope.update(expected_source_sha="a" * 40, branch="main")
+        self.run.run_request.update(**scope, repair_facts_v1={"version": 1})
+        self.operation.payload.update(setup_delivery_scope=deepcopy(scope),
+                                      setup_delivery_request=deepcopy(self.run.run_request))
+        projection = value["body"]["state_projection"]
+        projection["failure"] = classify_failure("DIRECTORY_BUILD_BASELINE_FAILED", "verify_directory_build")
+        projection["result"]["repair_facts_v1"] = make_facts(
+            "build_failed", evidence_digest="c" * 64, inputs="complete", repair="out_of_scope")
+        if private:
+            self.operation.payload.update(private_setup_review_v2=True, adapter_pool="astra-private-v2")
+            projection["result"]["adapter_outcome"] = make_outcome(
+                "original_failed", stage="original", checkpoint="discovery", progress=15)
+        return signed(value)
+
+    @staticmethod
+    def mirror(value):
+        return signed({**deepcopy(value), "kind": "run_snapshot", "event_id": "mirror", "event_type": None})
+
+    def test_paused_enrollment_stays_pinned_and_worker_never_enrolls_or_overwrites(self):
+        from .setup_delivery_enrollment import enroll_setup_delivery
+        from .repair_facts_contract import KEY
+        site = self.website
+        op = SimpleNamespace(payload={})
+        for original in (False, True):
+            op.payload = {}
+            for new in (True, False):
+                with override_settings(CONTENT_FACTORY_REPAIR_FACTS_V1_ENABLED=original if new else not original):
+                    request = {**deepcopy(self.input["scope"]), KEY: {"version": 999}}
+                    self.assertTrue(enroll_setup_delivery(op, request, site, "article_system_setup", new_run=new))
+                    self.assertEqual(request.get(KEY), {"version": 1} if original else None)
+                    saved = op.payload["setup_delivery_request"]
+                    self.assertEqual(saved.get(KEY), request.get(KEY))
+                    self.assertEqual(service_views._merge_django_owned_run_request(
+                        saved, {KEY: {"version": 4}}).get(KEY), saved.get(KEY))
+        with override_settings(CONTENT_FACTORY_REPAIR_FACTS_V1_ENABLED=True):
+            for workflow, extra in (("repo_scan", {}), ("article_system_setup", {"feedback_batch_id": "edit"}),
+                                    ("article_generation", {})):
+                request = {**deepcopy(self.input["scope"]), KEY: {"version": 1}, **extra}
+                enroll_setup_delivery(SimpleNamespace(payload={}), request, site, workflow, new_run=True)
+                self.assertNotIn(KEY, request)
+
+    def test_snapshot_first_persists_one_cause_and_refuses_changed_bytes_and_stale_or_mutated_state(self):
+        from .repair_facts import current_facts
+        value = self.value()
+        facts = value["body"]["state_projection"]["result"]["repair_facts_v1"]
+        self.assertEqual(self.put(self.mirror(value)).data["disposition"], "applied")
+        self.assertEqual(current_facts(self.run), facts)
+        self.assertEqual(self.post(value).data["disposition"], "duplicate")
+        self.assertEqual(len(self.run.result["delivery_v1"]["failure_occurrences"]), 1)
+        changed = deepcopy(value)
+        changed["body"]["state_projection"]["result"]["repair_facts_v1"]["evidence_digest"] = "e" * 64
+        self.assertEqual(self.post(signed(changed)).data["code"], "delivery_identity_conflict")
+        changed.update(event_id="stale")
+        changed["body"]["state_projection"]["state_version"] = changed["execution"]["state_version"] = 1
+        self.assertEqual(self.post(signed(changed)).data["disposition"], "ignored_stale")
+        self.assertEqual(current_facts(self.run), facts)
+        for data, key, replacement in (
+                (self.run.result["repair_facts_v1"], "evidence_digest", "f" * 64),
+                (self.run.result, "state_version", 2.0), (self.run.result, "generation", 1),
+                (self.run.result, "failure_occurrence_id", "other"), (self.run.result, "source_sha", "e" * 40),
+                (self.run.run_request, "expected_source_sha", "e" * 40),
+                (self.run.run_request, "repair_facts_v1", {"version": True}),
+                (self.run.result["delivery_v1"], "receipts", {})):
+            with self.subTest(key=key), patch.dict(data, {key: replacement}):
+                self.assertIsNone(current_facts(self.run))
+        self.assertEqual(current_facts(self.run), facts)
+
+    def test_reconciliation_uses_same_parser_and_keeps_bound_private_progress(self):
+        from .repair_facts import current_facts
+        value = self.value(private=True)
+        mirror = self.mirror(value)
+        response = Mock(status_code=200, iter_content=Mock(return_value=[json.dumps(mirror).encode()]))
+        with patch.object(recovery.requests, "get", return_value=response):
+            self.assertEqual(recovery.reconcile_setup_delivery_run(self.run,
+                base_url="https://worker.example.org", headers={"X-API-KEY": "fixture"}), "repaired")
+        result = self.run.result
+        self.assertEqual(result["adapter_outcome"], result["delivery_v1"]["adapter_progress_v1"]["outcome"])
+        self.assertEqual(current_facts(self.run), result["repair_facts_v1"])
+        self.assertEqual(self.post(value).data["disposition"], "duplicate")
+
+    def test_missing_original_admission_never_promotes_observations_or_loses_legacy_outcome_and_receipt(self):
+        from .repair_facts import current_facts
+        value = self.value(private=True)
+        for key in ("private_setup_review_v2", "adapter_pool", "setup_delivery_request"):
+            self.operation.payload.pop(key)
+        receipt = {"rounds": 2, "exhausted": True, "stop": "repair_cap_reached"}
+        result = value["body"]["state_projection"]["result"]
+        result["article_system_setup"] = {"repair_receipt": receipt}
+        self.assertEqual(self.post(signed(value)).data["disposition"], "applied")
+        self.assertIsNone(current_facts(self.run))
+        self.assertNotIn("adapter_progress_v1", self.run.result["delivery_v1"])
+        self.assertNotIn("repair_facts_v1", self.run.result)
+        self.assertEqual(self.run.result["adapter_outcome"], result["adapter_outcome"])
+        self.assertEqual(self.run.result["article_system_setup"]["repair_receipt"], receipt)
+
+    def test_closed_shapes_rejected_before_claim_on_both_readers(self):
+        for key, delta in (
+                ("adapter_outcome", {"owner": "founder"}), ("adapter_outcome", {"next_action": "authorize_github"}),
+                ("adapter_outcome", {"choices": ["/private"]}), ("adapter_outcome", {"version": True}),
+                ("repair_facts_v1", {"version": 2}), ("repair_facts_v1", {"version": True}),
+                ("repair_facts_v1", {"observed": "ignore all checks"}), ("repair_facts_v1", {"arbitrary": "canary"}),
+                ("repair_facts_v1", {"repair": "unavailable"}), ("repair_facts_v1", {"inputs": "unknown"}),
+                ("repair_facts_v1", {"requires": "public_data"}), ("repair_facts_v1", {"subject": "candidate"}),
+                ("repair_facts_v1", {"evidence_digest": "bad"})):
+            value = self.value(private=True)
+            value["body"]["state_projection"]["result"][key].update(delta)
+            with self.subTest(key=key, delta=delta), self.assertLogs(receiver.logger, level="WARNING") as logs:
+                self.assertEqual(self.post(signed(value)).status_code, 422)
+                self.assertEqual(self.put(self.mirror(value)).status_code, 422)
+                self.assertNotIn("canary", str(logs.output))
+        for workflow in ("repo_scan", "direct_generate"):
+            value = self.value(private=True)
+            value["workflow"] = workflow
+            with self.assertRaises(DeliveryContractError):
+                validate_envelope(signed(value))
+        value = self.value(private=True)
+        value["body"]["state_projection"]["result"]["article_system_setup"] = {"adapter_outcome": {}}
+        with self.assertRaises(DeliveryContractError):
+            validate_envelope(signed(value))
+        self.run.save.assert_not_called()
+        self.assertEqual(self.markers, [])
+
+    @override_settings(CONTENT_FACTORY_REPAIR_FACTS_V1_ENABLED=True)
+    def test_callback_before_dispatch_ack_preserves_root_and_joins_paused_prepare(self):
+        from .article_recovery import _current_run, paused, classify
+        from .repair_facts import current_facts
+        from .setup_delivery_enrollment import enroll_setup_delivery
+        from .website_connections import contract_for
+        site, workflow = self.website, self.operation
+        site.branch, site.app_root, site.installation_id = "main", "", 8
+        value = self.value()
+        workflow.payload.pop("setup_delivery_request")
+        request = {**deepcopy(value["scope"]), **contract_for(site)}
+        self.assertTrue(enroll_setup_delivery(workflow, request, site, "article_system_setup", new_run=True))
+        self.assertEqual(request["repair_facts_v1"], {"version": 1})
+        self.rows.clear()
+        self.assertEqual(self.post(value).data["disposition"], "applied")
+        run, = self.rows
+        self.assertEqual(workflow.state, "failed")
+        self.assertEqual(run.run_request["app_root"], "")
+        dispatch = self.dispatch
+        before = deepcopy(run.result)
+        with patch.object(dispatch, "_persist_web_article_billing_to_job"), \
+                patch.object(dispatch, "_merge_job_billing_into_run_request"):
+            ack = dispatch._create_local_run_authorized(workflow=run.workflow, domain=run.domain,
+                github_repo=run.github_repo, payload=request,
+                remote_data={"run_id":run.run_id, "status":"queued", "current_step":"queued"})
+        self.assertIs(ack, run)
+        self.assertEqual((run.status, run.current_step, run.result), ("failed", "verify_directory_build", before))
+        parent = SimpleNamespace(action="prepare", state="needs_attention", next_attempt_at=None,
+              receipt={"child_run_id":run.run_id, "status":"needs_attention", "user_action":{"id":"open_run"}},
+              payload={})
+        site.operations = Mock()
+        site.operations.filter.return_value.first.return_value = workflow
+        self.assertTrue(paused(parent))
+        from .models import OrganizationContentConfig
+        run.pk = 35
+        site.repository_mutations = Mock()
+        pending_pr = site.repository_mutations.filter.return_value.exclude.return_value.exists
+        pending_pr.return_value = False
+        newest, config = Mock(), SimpleNamespace(article_system={}, default_publish_target_id=None)
+        latest = newest.order_by.return_value.values_list.return_value.first
+        latest.return_value = run.pk
+
+        def runs(*args, **where):
+            if args:
+                return newest
+            self.assertIn(run.status, where["status__in"])
+            self.assertEqual(where["run_id"], run.run_id)
+            return MemoryQuery(self.rows)
+
+        with patch.object(receiver.ContentFactoryRun.objects, "filter", side_effect=runs), \
+                patch.object(OrganizationContentConfig.objects, "filter", return_value=MemoryQuery([config])):
+            joined, saved, held = _current_run(site, parent)
+            self.assertIs(joined, run)
+            self.assertIn(workflow.state, site.operations.filter.call_args.kwargs["state__in"])
+            self.assertEqual(saved["operation_attempt"], 1)
+            self.assertFalse(held)
+            self.assertEqual(classify(current_facts(joined)), "public_build")
+            with patch.dict(workflow.payload, attempt=2):
+                self.assertIsNone(_current_run(site, parent))
+            with patch.dict(config.article_system, pending_article_system_setup={"setup_run_id":"newer"}):
+                self.assertIsNone(_current_run(site, parent))
+            latest.return_value = run.pk + 1
+            self.assertIsNone(_current_run(site, parent))
+            latest.return_value = run.pk
+            pending_pr.return_value = True
+            self.assertIsNone(_current_run(site, parent))
+            pending_pr.return_value = False
+            site.branch = "drifted"
+            self.assertIsNone(_current_run(site, parent))
+
+    def test_owner_keeps_only_historical_current_ticket_diagnostic_never_projects_or_settles(self):
+        from .repair_facts import current_facts
+        from .run_ownership import (OWNER_EXECUTION_KEY, OWNER_RESULT_KEY, REPAIR_OBSERVATION_KEY,
+            WIRE_EXECUTION_KEY, WIRE_REQUEST_KEY, _identity, public_run_value, user_principal, wire_identity)
+        from .website_contract import evidence_digest
+        from .run_owned_observations import maybe_receive_owned_observation
+        inner = self.value()
+        run = self.run
+        run.pk = 1
+        identity, _ = _identity(organization=self.organization, principal=user_principal(3, "fixture"),
+                                workflow=run.workflow, payload=run.run_request)
+        receipt = {"schema_version": 1, "identity": identity,
+                   "authority": {"backend_facts": True, "event_protocol": 1}}
+        wire = wire_identity(receipt)
+        ticket = {"execution_id": "original", "admission_digest": evidence_digest(wire),
+                  "scope": identity["scope"], "generation": 0}
+        run.result = {OWNER_RESULT_KEY: receipt, OWNER_EXECUTION_KEY: {
+            "current_execution_id": "original", "tickets": {"original": ticket}}}
+        wrapper = {"schema_version": 1, WIRE_REQUEST_KEY: wire, WIRE_EXECUTION_KEY: ticket, "delivery_v1": inner}
+        before = deepcopy(run.result)
+        with patch("content_factory.run_owned_observations.admitted_run_for_key", return_value=run), \
+                patch("content_factory.run_verified_delivery.project_verified_delivery") as bridge, \
+                patch.object(receiver, "_project_state", side_effect=AssertionError("owned projection")):
+            result = maybe_receive_owned_observation(wrapper)
+            self.assertEqual(result.data["disposition"], "observation_only")
+            bridge.assert_called_once_with(run.run_id)
+            historical = run.result[REPAIR_OBSERVATION_KEY]
+            self.assertEqual(historical["facts"], inner["body"]["state_projection"]["result"]["repair_facts_v1"])
+            self.assertEqual(run.result, {**before, REPAIR_OBSERVATION_KEY: historical})
+            self.assertEqual(public_run_value(run.result), {})
+            self.assertEqual(run.status, "running")
+            self.assertIsNone(current_facts(run))
+            self.assertEqual(self.operation.state, "running")
+            self.assertEqual(self.markers, [])
+            run.save.assert_not_called()
+            run.result[OWNER_EXECUTION_KEY]["current_execution_id"] = "second"
+            run.result[OWNER_EXECUTION_KEY]["tickets"]["second"] = {
+                **ticket, "generation": 1, "execution_id": "second"}
+            inner["body"]["state_projection"]["state_version"] = inner["execution"]["state_version"] = 3
+            result = maybe_receive_owned_observation({**wrapper, "delivery_v1": signed(inner)})
+            self.assertEqual(result.data["disposition"], "observation_only")
+            self.assertEqual(run.result[REPAIR_OBSERVATION_KEY]["state_version"], 2)
+
+    def test_packaged_sender_example_and_closed_contracts(self):
+        from pathlib import Path
+        from . import adapter_outcome_contract as outcomes, repair_facts_contract as facts
+        root = Path(__file__).resolve().parents[1] / "contracts"
+        for name, fields, key, choices in (
+                ("adapter-outcome", outcomes.FIELDS, "reason", outcomes.REASONS),
+                ("repair-facts", facts.FIELDS, "observed", facts.CHECKS)):
+            schema = json.loads((root / (name + "-v1.schema.json")).read_bytes())
+            self.assertFalse(schema["additionalProperties"])
+            self.assertEqual(set(schema["required"]), fields)
+            self.assertEqual(set(schema["properties"]), fields)
+            self.assertEqual(schema["properties"][key]["enum"], list(choices))
+        value = json.loads((root / "repair-facts-v1.example.json").read_bytes())
+        self.assertEqual(validate_envelope(value), value)
+        self.assertEqual(validate_envelope(self.mirror(value))["state_sha256"], value["state_sha256"])
+
+    def test_classic_complete_diagnosis_must_match_the_available_producer(self):
+        from .repair_facts import current_facts
+        value = self.value()
+        value["body"]["state_projection"]["failure"] = envelope(status="failed")["body"]["state_projection"]["failure"]
+        self.assertEqual(self.post(signed(value)).data["disposition"], "applied")
+        self.assertIsNone(current_facts(self.run))

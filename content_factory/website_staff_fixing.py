@@ -177,8 +177,8 @@ def close(op, exit, *, now=None, reason=None, user_action=None):
         op.state, op.next_attempt_at = "stopped", None
         receipt.pop("user_action", None)
         receipt.update(status="cant_be_done_yet", retryable=False,
-            message="We couldn't make your website work with MLAI articles yet. Anything you paid for this "
-                    "setup is refunded, and we'll tell you when that changes.")
+            message="We couldn't make your website work with MLAI articles yet. Check your points activity "
+                    "for any refund. We'll let you know when we can help.")
         receipt.pop("hold_owner", None)
     else:
         # Ready, or delivered not live (the caller wrote its own state).
