@@ -143,7 +143,7 @@ class AdminGateTests(SimpleTestCase):
         ):
             response = self.call(AdminAccessView, signed_in())
         self.assertEqual((response.status_code, response.data), (200, {
-            "is_admin": True, "sections": ["crm", "team"], "can_access_projects": False,
+            "is_admin": True, "sections": ["crm", "shop", "team"], "can_access_projects": False,
         }))
         self.assertEqual(response["Cache-Control"], "no-store")
 
@@ -154,6 +154,17 @@ class AdminGateTests(SimpleTestCase):
 
         response = self.call(AdminAccessView, signed_in(installation=False, is_superuser=True))
         self.assertEqual(response.data, {"is_admin": False, "sections": []})
+
+    @override_settings(SHOP_ADMIN_ENABLED=False)
+    def test_shop_can_be_hidden_without_revoking_admin_access(self, _throttle):
+        device, role = admin_gate()
+        with device, role, patch("community_chat.admin_access.mlai_admin_role", return_value="committee"), patch(
+            "community_chat.admin_views.mlai_admin_role", return_value="committee",
+        ):
+            response = self.call(AdminAccessView, signed_in())
+        self.assertTrue(response.data["is_admin"])
+        self.assertIn("team", response.data["sections"])
+        self.assertNotIn("shop", response.data["sections"])
 
     @override_settings(COMMUNITY_CHAT_CRM_ENABLED=False)
     def test_admin_access_keeps_member_progress_while_crm_is_off(self, _throttle):
@@ -166,7 +177,7 @@ class AdminGateTests(SimpleTestCase):
             committee.return_value.exists.return_value = False
             response = self.call(AdminAccessView, signed_in(pk=123))
         self.assertEqual(response.data, {
-            "is_admin": True, "sections": ["team", "member_progress"], "can_access_projects": True,
+            "is_admin": True, "sections": ["shop", "team", "member_progress"], "can_access_projects": True,
         })
 
 

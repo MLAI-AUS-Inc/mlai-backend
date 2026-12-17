@@ -1,10 +1,12 @@
 # MLAI Chat apparel shop
 
 The private Chat editor lives at `/admin/shop/products` under Admin → Sales → Shop.
-The backend defaults to `SHOP_ADMIN_ENABLED=false`. This flag grants editor access
-to active MLAI admin and superuser accounts using their own verified Chat device.
-Committee membership alone does not grant access. The normal account authentication,
-device checks, admin throttle and no-store headers apply to every endpoint, including photos.
+The editor uses the same verified MLAI Admin access as Users and teams. Active
+accounts with a linked, active admin or committee role and active superusers
+can manage the catalogue from their own verified Chat device. Set
+`SHOP_ADMIN_ENABLED=false` to hide the editor and block its API for everyone.
+The normal account authentication, device checks, admin throttle and no-store
+headers apply to every endpoint, including photos.
 
 Member pages live at `/shop`, `/shop/products/<slug>`, `/shop/cart` and
 `/shop/orders`. They require a signed-in active MLAI Chat account and
@@ -136,7 +138,7 @@ as the product editor.
 
 1. After separate database approval, verify both migrations and run the PostgreSQL
    suites on an isolated test database. Keep sales closed during setup.
-2. Set `SHOP_ADMIN_ENABLED` for the editor and `SHOP_ENABLED` for signed-in members.
+2. The editor defaults to `SHOP_ADMIN_ENABLED=true`. Set `SHOP_ENABLED=true` separately for signed-in members.
    Set `COMMUNITY_CHAT_FRONTEND_URL` to the correct Chat origin. Check the
    `SHOP_REWARD_CODES` list. With the shop enabled the default `TSHIRT` is hidden
    in old reward lists and blocked for new redemption requests. Set the list

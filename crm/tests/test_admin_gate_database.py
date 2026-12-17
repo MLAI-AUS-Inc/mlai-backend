@@ -18,6 +18,7 @@ from roo.models import PointsAdmin
 
 from .api_fixtures import PREFIX, CrmApiMixin, crm_enabled, crm_view_routes, make_contact
 
+SHOP_PRODUCTS = "/api/v1/community-chat/admin/shop/products/"
 ADMIN_ACCESS = "/api/v1/community-chat/admin/access/"
 METHODS = ("get", "post", "put", "patch", "delete")
 OPEN_VIEWS = {views.AccessView, AdminAccessView}
@@ -48,7 +49,8 @@ class AdminAccessMatrixDatabaseTests(CrmApiMixin, TestCase):
     def assert_admin(self, client, *, progress=False, locations=False):
         overview, preview, access = self.requests(client)
         self.assertEqual((overview.status_code, preview.status_code), (200, 200))
-        sections = ["crm", "team"]
+        self.assertEqual(client.get(SHOP_PRODUCTS).status_code, 200)
+        sections = ["crm", "shop", "team"]
         if progress:
             sections.append("member_progress")
         if locations:
@@ -59,7 +61,7 @@ class AdminAccessMatrixDatabaseTests(CrmApiMixin, TestCase):
 
     def assert_refused(self, client):
         overview, preview, access = self.requests(client)
-        for response in (overview, preview):
+        for response in (overview, preview, client.get(SHOP_PRODUCTS)):
             self.assertEqual(response.status_code, 403)
             self.assertEqual(response.json(), {"error": "not_authorised", "outcome": "not_authorised"})
         self.assertEqual((access.status_code, access.json()), (200, {"is_admin": False, "sections": []}))
@@ -131,7 +133,7 @@ class AdminAccessMatrixDatabaseTests(CrmApiMixin, TestCase):
             member_access = self.member_client.get(ADMIN_ACCESS).json()
         self.assertEqual((admin.status_code, admin.json()["error"]), (404, "crm_disabled"))
         self.assertEqual((member.status_code, member.json()["error"]), (403, "not_authorised"))
-        self.assertEqual(admin_access, {"is_admin": True, "sections": ["team"], "can_access_projects": False})
+        self.assertEqual(admin_access, {"is_admin": True, "sections": ["shop", "team"], "can_access_projects": False})
         self.assertEqual(member_access, {"is_admin": False, "sections": []})
 
 
