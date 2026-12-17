@@ -4089,14 +4089,15 @@
         "op"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "7f8abaf171bb09dcab57cbc875091358714c6561e62ac20ced1dce5479186309",
+      "function_sha256": "f0c81613190ca2a8f2e097ee42aa6ea1272198d53d6872f68c9f0092d3fb3c59",
       "classification": "non_cf_model",
       "test_refs": [
         "content_factory/tests_run_owned_cancellation.py",
-        "content_factory/tests_run_goal_authority.py"
+        "content_factory/tests_run_goal_authority.py",
+        "content_factory/tests_portable_run_controls_unit.py"
       ],
       "reason": "This save is WebsiteConnectionOperation derived state/receipt, not CFRun; owned branch derives state from typed current event projection and preserves original Run clocks.",
-      "guard": "Explicit op argument and state/receipt save; event_owned branches; actual R3 owned operation tests.",
+      "guard": "Explicit op argument and state/receipt save; event_owned branches; actual R3 owned operation tests. A manual claim on an active article resume does not settle the operation before the worker queues the draft or reports a stop.",
       "pending_owner": null
     },
     {

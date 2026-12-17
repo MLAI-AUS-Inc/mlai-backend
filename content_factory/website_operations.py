@@ -657,6 +657,17 @@ def observe_workflow_status(run, payload=None):
         incoming = payload if isinstance(payload, dict) else {}
         incoming_request = incoming.get("run_request") if isinstance(incoming.get("run_request"), dict) else {}
         attempt = incoming.get("operation_attempt", incoming_request.get("operation_attempt"))
+        # The worker mirrors its manual claim while the article is still
+        # blocked. Closing the attempt here would refuse the queued snapshot.
+        # A rollback removes the claim, so a real stop still settles normally.
+        result = run.result if isinstance(run.result, dict) else {}
+        claim = result.get("precondition_resume_claim")
+        if (state == "blocked" and attempt == op.payload.get("attempt")
+                and getattr(run, "workflow", "") in {"article_generation", "direct_generate", "confirmed_topic"}
+                and result.get("precondition_status") == "precondition_failed"
+                and isinstance(claim, dict) and str(claim.get("owner") or "").startswith("manual:")
+                and claim.get("claimed_at") and not claim.get("scan_run_id")):
+            return
         version = execution_version(run.result or {})
         baseline = op.payload.get("resume_execution_version")
         if attempt != op.payload.get("attempt") and (not version or not baseline or tuple(version) <= tuple(baseline)):

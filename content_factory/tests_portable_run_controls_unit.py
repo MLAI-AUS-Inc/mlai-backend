@@ -304,6 +304,100 @@ class ReverifiedDraftTests(SimpleTestCase):
             self.assertEqual(child.run_request["operation_attempt"], 2)
             self.assertEqual(run.run_request["roo_points_ledger_id"], "42")
 
+    def test_owner_resume_retires_stopped_scan_then_checks_current_authority_before_dispatch(self):
+        from . import website_views
+        from .website_operations import validate_operation
+        run, op, site = self.run_row, self.op, self.site
+        run.run_request["run_id"] = run.run_id
+        run.result.update(scan_run_id="repair", repair_run_id="repair")
+        op.payload.update(attempt=2, resume_pending=True)
+        op.receipt = {"remote_outcome_unknown": True}
+        child = SimpleNamespace(run_id="repair", workflow="repo_scan", status="cancelled", run_request={
+            **run.run_request, "run_id": "repair", "operation_attempt": 2, "scan_purpose": "setup_repair",
+            "blocked_article_run_ids": [run.run_id], "scaffold_if_missing": False, "auto_setup_preview": False,
+        })
+        context = SimpleNamespace(organization=site.organization)
+        request = SimpleNamespace(headers={}, data={}, user=SimpleNamespace(pk=7))
+        reply = SimpleNamespace(status_code=202, content=b"{}", json=lambda: {"status": "queued", "run_id": run.run_id})
+        guards = []
+
+        def lookup(**filters):
+            return SimpleNamespace(first=lambda: run if filters["run_id"] == run.run_id else child)
+
+        def guard(payload, *, action, draft_resume_id=None):
+            guards.append((action, payload["operation_attempt"], draft_resume_id))
+            validate_operation(site, payload, draft_resume_id=draft_resume_id)
+            return nullcontext(site)
+
+        def stub(target, name, **kwargs):
+            return self.enterContext(patch.object(target, name, **kwargs))
+
+        stub(website_views, "_context", return_value=(context, self.config, None))
+        stub(website_views, "authority_guard", side_effect=guard)
+        self.enterContext(patch("content_factory.website_connections.authority_guard", side_effect=guard))
+        self.enterContext(patch("content_factory.website_goal_audit.observe_owner_http"))
+        ops = self.enterContext(patch("content_factory.website_operations.WebsiteConnectionOperation.objects.select_for_update"))
+        ops.return_value.get.return_value = op
+        stub(views.ContentFactoryRun.objects, "filter", side_effect=lookup)
+        stub(views.ContentFactoryRun.objects, "select_for_update").return_value.get.return_value = run
+        stub(views, "_resolve_context_or_response", return_value=(context, None))
+        stub(views, "get_object_or_404", return_value=run)
+        stub(views, "_run_belongs_to_context", return_value=True)
+        self.config.github_repo = run.github_repo
+        stub(views, "_get_config", return_value=self.config)
+        stub(views, "_article_capabilities_for_context", return_value={"canGenerateArticle": True})
+        stub(views, "founder_actor_id_for_user", return_value="synthetic-actor")
+        stub(views, "authority_guard", side_effect=guard)
+        stub(views, "_serialize_run", side_effect=lambda value, **kw: {"status": value.status})
+        stub(views, "_content_factory_remote_config", return_value={"enabled": True, "base_url": "https://factory.example"})
+        stub(views, "_content_factory_headers", return_value={})
+        post = stub(views.http_client, "post", return_value=reply)
+        view = views.VibeMarketingRunControlView()
+        self.assertEqual(view.post(request, run_id=run.run_id, action="resume").status_code, 409)
+        post.assert_not_called()
+        op.save.assert_not_called()
+        op.receipt["remote_outcome_unknown"] = False
+        guards.clear()
+        response = view.post(request, run_id=run.run_id, action="resume")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(guards[0], ("read", 1, run.run_id))
+        self.assertIn(("setup", 3, None), guards)
+        self.assertEqual(guards[-1], ("read", 3, None))
+        post.assert_called_once()
+        self.assertEqual(post.call_args.kwargs["json"]["operation_attempt"], 3)
+        self.assertEqual(run.status, "queued")
+        self.assertEqual(child.status, "cancelled")
+
+    def test_intermediate_manual_claim_does_not_close_the_resumed_operation(self):
+        from .website_operations import observe_workflow_status, validate_operation
+        run, op = self.run_row, self.op
+        op.connection_id = self.site.pk
+        op.payload.update(attempt=3, resume_pending=True)
+        op.receipt = {}
+        run.run_request.update(run_id=run.run_id, operation_attempt=3)
+        run.result["precondition_resume_claim"] = {
+            "owner": "manual:example", "claimed_at": timezone.now().isoformat(), "scan_run_id": None}
+        snapshot = {"run_request": run.run_request, "status": "blocked", "result": run.result}
+        with patch("content_factory.website_operations.WebsiteConnectionOperation.objects.select_for_update") as ops, \
+                patch.object(views.ContentFactoryRun.objects, "filter") as rows:
+            rows.return_value.first.return_value = run
+            ops.return_value.filter.return_value.first.return_value = op
+            observe_workflow_status(run, snapshot)
+            op.save.assert_not_called()
+            self.assertTrue(op.payload["resume_pending"])
+            run.result.pop("precondition_resume_claim")
+            validate_operation(self.site, {**run.run_request, "status": "queued"})
+            run.status = "queued"
+            observe_workflow_status(run, {**snapshot, "status": "queued"})
+            self.assertEqual(op.state, "running")
+            self.assertFalse(op.payload["resume_pending"])
+            # A real rollback without the claim must still close that attempt.
+            op.payload["resume_pending"] = True
+            run.status = "blocked"
+            observe_workflow_status(run, snapshot)
+            self.assertEqual(op.state, "blocked")
+            self.assertFalse(op.payload["resume_pending"])
+
     def test_reverified_draft_rejects_restart_before_and_after_reserving_resume(self):
         run = self.run_row
         context = SimpleNamespace(organization=SimpleNamespace(pk=run.organization_id))

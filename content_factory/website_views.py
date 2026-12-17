@@ -128,6 +128,14 @@ def guarded_owner_operation(action, *, bind_selected=False, run_operation=False,
                 # The owner's preview retry may follow a moved site commit;
                 # Content Factory re-pins the run before it builds.
                 follow = {"follow_moved_preview": True} if run_operation and effective_action == "preview" else {}
+                if run_operation and run_action == "resume":
+                    from .run_user_resume import failed_target_repair
+                    if failed_target_repair(run):
+                        # Only preflight may read through a stopped repair's newer
+                        # attempt. Dispatch rechecks ordinary authority after the
+                        # original draft has reserved its own current attempt.
+                        effective_action = "read"
+                        follow["draft_resume_id"] = run.run_id
                 if nested_review_dispatch:
                     follow["nested_review_dispatch"] = True
                 with authority_guard(payload, action=effective_action, **follow):
