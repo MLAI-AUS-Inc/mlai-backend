@@ -5,6 +5,7 @@ from django.db import transaction
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
+from roo.permissions import is_mlai_admin_user
 from roo.services import PointsService
 from .catalogue import Conflict
 from .mail import enqueue, retryable
@@ -14,7 +15,7 @@ from .store import inventory, move
 
 def capabilities(actor):
     return {
-        "handover": actor.has_perm("shop.change_order"),
+        "handover": actor.has_perm("shop.change_order") or is_mlai_admin_user(actor),
         "refund": actor.has_perm("shop.change_paymentevent"),
     }
 

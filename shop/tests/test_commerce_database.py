@@ -9,7 +9,7 @@ from django.test import TestCase, TransactionTestCase, override_settings
 from rest_framework.exceptions import PermissionDenied
 
 from core.models import User
-from roo.models import Ledger, PointsAccount
+from roo.models import Ledger, PointsAccount, PointsAdmin
 from shop import mail, operations, payments, store
 from shop.catalogue import Conflict, ProductInput, prepare_photos, save_product
 from shop.commerce_views import orders
@@ -166,6 +166,20 @@ class CommerceTests(TestCase):
         self.assertEqual(operations.quantities(order.lines.all()), {"TEE-L": 1})
         self.assertEqual(ProductVariant.objects.get(sku="TEE-M").available, 1)
         self.assertEqual(ProductVariant.objects.get(sku="TEE-L").available, 0)
+
+    def test_committee_admin_can_handle_orders_but_cannot_refund(self):
+        order = store.checkout(*self.args, "points")
+        committee = User.objects.create_user("committee@example.test")
+        PointsAdmin.objects.create(
+            slack_user_id="U_COMMITTEE_SHOP", user=committee, role="committee", is_active=True,
+        )
+        self.assertEqual(operations.capabilities(committee), {"handover": True, "refund": False})
+        operations.operate(committee, order.pk, {"action": "ready"})
+        operations.operate(committee, order.pk, {"action": "collect"})
+        with self.assertRaises(PermissionDenied):
+            operations.operate(committee, order.pk, {
+                "action": "refund", "reason": "Returned", "sellable": {"TEE-M": 1},
+            })
 
 
 @enabled
