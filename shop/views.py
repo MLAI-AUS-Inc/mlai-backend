@@ -2,6 +2,7 @@
 import base64
 import json
 
+from django.conf import settings
 from django.db import IntegrityError, transaction
 from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404
@@ -11,7 +12,6 @@ from rest_framework.response import Response
 from community_chat.admin_access import AdminError
 from community_chat.admin_views import MlaiAdminView
 
-from .access import can_manage_shop
 from .catalogue import (
     ChangeInput, Conflict, PickupInput, ProductInput, catalogue_data,
     change_product, prepare_photos, save_product,
@@ -22,7 +22,7 @@ from .models import ProductImage, ShopAuditEvent, ShopSettings
 class ShopAdminView(MlaiAdminView):
     def initial(self, request, *args, **kwargs):
         super().initial(request, *args, **kwargs)
-        if not can_manage_shop(request.user):
+        if not settings.SHOP_ADMIN_ENABLED:
             raise AdminError()
 
     def handle_exception(self, exc):

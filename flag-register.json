@@ -2026,7 +2026,7 @@
     },
     {
       "name": "SHOP_ADMIN_ENABLED",
-      "default": "false",
+      "default": "true",
       "owner": "platform",
       "expiry": "2027-02-28"
     },
