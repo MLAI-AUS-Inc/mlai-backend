@@ -107,3 +107,23 @@ Apply the approved `founder_tools.0014_admin_startup_portfolio` migration in the
 Staff endpoints are under `/api/v1/community-chat/admin/startups/`. Use `portfolio/` for the list and `portfolio/trends/` for weekly and monthly cohorts. Numeric organisation paths expose `portfolio/`, `timeline/`, `follow-up/` and `interactions/`. Reminder operations use `portfolio/reminders/preview/`, `portfolio/reminders/confirm/` and `portfolio/reminders/<batch>/`. The preview identifies the reporting month and contact. Confirmation queues a request, and the batch endpoint reports individual outcomes.
 
 The founder's optional blocker is shared through the existing company-scoped Pulse access at `/api/v1/community-chat/startups/blocker/`. It is stored outside draft revisions and publication payloads.
+
+### Startup security scans
+
+The Security scans tab reads `GET /api/v1/community-chat/admin/startups/security/?offset=0`
+under the startup staff gate. Follow `next` until null, including on empty pages. A page
+covers up to 40 dispatched live receipts for active, verified startup workspaces.
+Personal checkouts, closed companies and marked test organisations are excluded.
+MLAI signs the receipt list for the scanner. The history service checks each
+receipt and actor under its existing workspace access rules. Deploy the history
+service and scanner before enabling this backend and the Chat tab.
+
+Only startup ID, display name, scan start time and counts reach the tab. No new
+analytics tables, copies of reports or tracking events are created. A deleted
+report disappears on refresh. A resumed report counts once, only after the
+latest attempt completes its review. The overview takes the newest scan per
+startup, even when a team scans multiple apps. The history lists all qualifying
+scans. Severity totals count supported findings. A null severe count means no
+separate Severe rating was supplied. Possible issues are separate. Verified
+fixes require explicit checked evidence linked to a previous finding. A drop
+in totals does not establish a fix. A scanner error is reported as unavailable.
