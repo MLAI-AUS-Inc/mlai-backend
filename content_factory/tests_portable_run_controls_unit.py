@@ -1,10 +1,12 @@
 """Actual control/poll seams with synthetic persistence; no DB or network."""
 from contextlib import nullcontext
+from datetime import timedelta
 from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
+from django.utils import timezone
 
 from . import vibe_marketing_views as views
 from .portable_drafts import portable_run_control_allowed
@@ -168,6 +170,7 @@ class ReverifiedDraftTests(SimpleTestCase):
             "connection_target_id": "articles", "operation_id": str(self.op.pk), "operation_attempt": 1,
             "deletion_epoch": 0, "roo_points_billing_status": "charged", "roo_points_ledger_id": "42",
             "roo_points_cost": 6, "delivery_mode": "review_draft", "client_request_id": "article-1",
+            "topic": "The original draft",
             "editorial_admission": {"run_id": run.run_id}}
         self.config = SimpleNamespace(website_connection=site, default_publish_target_id="articles")
         self.proof = self.enterContext(patch("content_factory.activation.integration_evidence",
@@ -191,6 +194,7 @@ class ReverifiedDraftTests(SimpleTestCase):
         card = views._serialize_article_draft(run, written_keys={})
         self.assertEqual(card["actionKind"], "resume")
         self.assertTrue(card["resumeAvailable"])
+        self.assertFalse(card["restartAvailable"])
         self.assertEqual(card["runId"], run.run_id)
 
     def test_scope_changes_and_refunds_keep_resume_unavailable(self):
@@ -299,3 +303,57 @@ class ReverifiedDraftTests(SimpleTestCase):
             self.assertEqual(advance_workflow_attempt(run)["operation_attempt"], 3)
             self.assertEqual(child.run_request["operation_attempt"], 2)
             self.assertEqual(run.run_request["roo_points_ledger_id"], "42")
+
+    def test_reverified_draft_rejects_restart_before_and_after_reserving_resume(self):
+        run = self.run_row
+        context = SimpleNamespace(organization=SimpleNamespace(pk=run.organization_id))
+        with patch.object(views, "_reserve_article_start_connection") as reserve:
+            _, error = views._restart_article_run(run=run, context=context)
+            self.assertEqual(error.status_code, 409)
+            reserve.assert_not_called()
+        with patch.object(views.transaction, "atomic", side_effect=nullcontext), \
+                patch.object(views.Organization.objects, "select_for_update"), \
+                patch.object(views.ContentFactoryRun.objects, "select_for_update") as locked:
+            current = deepcopy(run)
+            locked.return_value.get.return_value = current
+            for stage in ("verified", "reserved", "queued"):
+                if stage == "reserved":
+                    current.run_request["operation_attempt"] = 3
+                if stage == "queued":
+                    current.status = "queued"
+                with self.subTest(stage=stage):
+                    response = views._reserve_article_restart(
+                        run=run, context=context, payload={}, receipt={"state": "pending"})
+                    self.assertEqual(response.status_code, 409)
+                    current.save.assert_not_called()
+                    self.assertNotIn("restart_receipt", current.result)
+
+    @override_settings(ARTICLES_REGISTRY_REFUNDS_ENABLED=True)
+    def test_only_recent_matching_parent_resume_defers_refund_and_restart(self):
+        from . import no_delivery_refunds as refunds
+        now, run = timezone.now(), self.run_row
+        run.created_at = now - timedelta(days=3)
+        self.proof.return_value = {"verified": False}
+        self.spend.return_value.idempotency_key = "original-spend"
+        self.spend.return_value.delta_microroo = -6000000
+        def pending(**query):
+            self.assertEqual(query["pk"], self.op.pk)
+            self.assertEqual(query["connection_id"], self.site.pk)
+            self.assertEqual(query["connection__organization_id"], run.organization_id)
+            self.assertEqual(query["generation"], self.site.generation)
+            self.assertEqual(query["state"], "running")
+            self.assertEqual(query["action"], "workflow")
+            self.assertEqual(query["payload__run_id"], run.run_id)
+            self.assertIs(query["payload__resume_pending"], True)
+            return SimpleNamespace(exists=lambda: query["payload__attempt"] == 3 and query["updated_at__gte"] <= now)
+
+        with patch("content_factory.website_models.WebsiteConnectionOperation.objects.filter", side_effect=pending) as ops, \
+                patch.object(refunds, "_delivery", return_value=False), \
+                patch.object(refunds, "_original_spend", return_value=self.spend.return_value):
+            # The child owns attempt two. Its pending flag cannot hold a refund.
+            self.assertEqual(refunds.refund_decision(run, now=now)["action"], "refund")
+            ops.assert_not_called()
+            run.run_request["operation_attempt"] = 3
+            self.assertEqual(refunds.refund_decision(run, now=now)["why"], "dispatch_unresolved")
+            self.assertTrue(views._draft_recovery_blocks_restart(run))
+            self.assertEqual(refunds.refund_decision(run, now=now + timedelta(minutes=16))["action"], "refund")

@@ -39,6 +39,21 @@ def observe_missing_article(contract, domain):
     return {"kind": "unknown_slug", "path": path, "status": 404}
 
 
+def _observed_registry_routes(route, receipt):
+    observed = receipt.get("verified_routes")
+    return (isinstance(observed, list)
+        and {"kind": "listing", "path": route, "status": 200} in observed
+        and any(isinstance(row, dict) and row.get("kind") == "unknown_slug" and row.get("status") == 404
+                and re.fullmatch(fr"{re.escape(route)}/{_MISSING_PREFIX}[0-9a-f]{{32}}", str(row.get("path") or ""))
+                for row in observed))
+
+
+def needs_registry_recheck(contract, receipt):
+    """Offer a live recheck for a carried registry with an older listing-only receipt."""
+    route = _registry_route(contract)
+    return bool(route and not _observed_registry_routes(route, receipt))
+
+
 def verified_registry_render(contract, result, head, receipt, domain):
     """Resolve a stale provisional stamp only after both render phases and a live 404.
 
@@ -58,7 +73,6 @@ def verified_registry_render(contract, result, head, receipt, domain):
     slug = mapping(contract.get("seed_detail_proof")).get("seed_slug")
     seeded = check.get("seeded_commit_sha")
     nested = mapping(contract.get("contract"))
-    observed = receipt.get("verified_routes")
     return bool(
         nested.get("contract_digest") == contract.get("contract_digest")
         and nested.get("live_marker") == contract.get("live_marker")
@@ -74,9 +88,5 @@ def verified_registry_render(contract, result, head, receipt, domain):
         and all(detail.get(k) is True for k in ("success", "route_rendered", "runtime_clean", "h1_ok", "body_marker_present"))
         and all(checks.get(k) is True for k in ("canonical", "assets", "narrow_layout", "wide_layout"))
         and receipt.get("public_url") == f"https://{domain}{route}"
-        and isinstance(observed, list)
-        and {"kind": "listing", "path": route, "status": 200} in observed
-        and any(isinstance(row, dict) and row.get("kind") == "unknown_slug" and row.get("status") == 404
-                and re.fullmatch(fr"{re.escape(route)}/{_MISSING_PREFIX}[0-9a-f]{{32}}", str(row.get("path") or ""))
-                for row in observed)
+        and _observed_registry_routes(route, receipt)
     )

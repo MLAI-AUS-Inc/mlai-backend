@@ -26,6 +26,7 @@ class SetupMergeFixture:
     def setUp(self):
         super().setUp()
         built = make_new_journey_org(domain="squash.example.test")
+        self.company, self.owner = built.company, built.owner
         self.website = _connect(built, verified_sha="")
         self.config = built.config
         self.website.blockers = [{"code": "website_data_deleted", "deletion_epoch": 12}]
@@ -506,6 +507,63 @@ class CarriedSetupMergeProofTests(SetupMergeFixture, TestCase):
         self.assertEqual(carry.worker_publish_targets(self.config), projected)
         self.assertEqual(projected[0]["verification"]["source_sha"], PUSHED)
         self.assertEqual(self.website.operations.filter(action="deployment-verify", payload__source_sha=PUSHED).count(), 1)
+
+    def test_completed_preparation_reopens_for_a_listing_only_receipt(self):
+        from datetime import timedelta
+        from django.utils import timezone
+        from .website_journey import journey_for_context
+        from .website_prepare import advance_prepare, start_prepare
+        self.adopted_registry()
+        self.ready_then_push()
+        self.recheck()
+        self.website.scan_snapshots.create(generation=self.website.generation, run_id="current-scan",
+            source_sha=PUSHED, detector_version="legacy", fingerprint="current", evidence={"scan_complete": True})
+        deployment = self.website.operations.get(action="deployment-verify", payload__source_sha=PUSHED)
+        deployment.receipt["verified_routes"] = [{"kind": "listing", "status": 200, "path": "/articles"}]
+        deployment.save(update_fields=["receipt"])
+        self.op.idempotency_key = f"{self.website.pk}:prepare:{self.website.generation}"
+        self.op.state = "completed"
+        self.op.payload.update(company_id=str(self.company.pk), requested_by_user_id=str(self.owner.pk))
+        self.op.save(update_fields=["idempotency_key", "state", "payload"])
+        context = SimpleNamespace(company=self.company, organization=self.org)
+
+        def current_access(context, config, **kwargs):
+            proof = durable_integration_evidence(config, config.website_connection)
+            return {"repositoryAccessVerified": True, "repositoryWriteVerified": True,
+                "repositorySourceSha": PUSHED, "canGenerateArticle": proof["verified"]}
+
+        self.enterContext(patch("content_factory.website_github_permissions.installation_grants", return_value={}))
+        self.enterContext(patch("content_factory.vibe_marketing_views._article_capabilities_for_context",
+            side_effect=current_access))
+        self.fetch.reset_mock()
+        uncached = journey_for_context(context, self.config, owner_view=True,
+            capabilities={"reasonCode": "github_verification_required", "repositoryWriteVerified": False})
+        self.assertEqual(uncached["nextAction"]["id"], "verify-access")
+        self.assertNotIn("prepare", uncached["allowedActions"])
+        journey = journey_for_context(context, self.config, owner_view=True)
+        self.assertEqual(journey["prerequisites"]["deployment"]["status"], "needs_action")
+        self.assertEqual(journey["nextAction"]["id"], "prepare")
+        self.assertTrue(journey["nextAction"]["params"]["retry"])
+        self.assertNotIn("verify", journey["allowedActions"])
+        self.fetch.assert_not_called()
+        reopened = start_prepare(self.config, expected=contract_for(self.website), company_id=self.company.pk,
+            user=self.owner, **journey["nextAction"]["params"])
+        self.assertEqual(reopened.pk, self.op.pk)
+        self.assertEqual(reopened.state, "pending")
+        advanced = advance_prepare(reopened.pk)
+        self.assertEqual(advanced.receipt["current_step"], "ci-attestation")
+        self.assertEqual([call.kwargs["expected_status"] for call in self.fetch.call_args_list], [200, 404])
+        self.config.refresh_from_db()
+        journey = journey_for_context(context, self.config, owner_view=True)
+        self.assertTrue(journey["capabilities"]["canPublishArticle"])
+        self.assertIsNone(journey["nextAction"])
+        self.assertTrue(_worker_accepts(carry.worker_publish_targets(self.config), self.config, self.website))
+        # A proven registry keeps ordinary Ready-on-merge behavior when the
+        # journey stops displaying an older live receipt.
+        deployment.refresh_from_db()
+        deployment.receipt["checked_at"] = (timezone.now() - timedelta(days=10)).isoformat()
+        deployment.save(update_fields=["receipt"])
+        self.assertIsNone(journey_for_context(context, self.config, owner_view=True)["nextAction"])
 
     def test_live_404_alone_cannot_repair_incomplete_proof_or_changed_approval(self):
         from copy import deepcopy

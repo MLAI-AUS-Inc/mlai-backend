@@ -68,8 +68,10 @@ and the final build passed after removing the temporary entry. The registry,
 route, approved commit, merged tree, connection generation and any later
 source checks must match the current selected target.
 
-Use the existing **Verify website** step on that connection. It checks the
-repository head and the live listing marker, then requests a fresh random slug
+Use **Check website again** on that connection. For a carried registry with
+an older listing-only receipt, the website journey offers this preparation
+action so the server can renew the live proof without a CI upload. It checks
+the repository head and the live listing marker, then requests a fresh random slug
 under the reviewed article route. A real HTTP 404 must be recorded in the
 same deployment receipt. An older listing-only receipt or a fallback page
 with status 200 leaves the target blocked. No article or repository change
