@@ -59,7 +59,14 @@ def project_journey(*, company_id, domain, website=None, capabilities=None, disc
     proof = mapping(proof)
     authoring_supported = target.get("adapter") != "custom_contract_v1" and target_contract.get("delivery_adapter") != "custom_contract_v1"
     grants = mapping(permissions) if permissions is not None else {"workflows": True, "checks": True, "statuses": True}
-    verified = bool(capabilities.get("canGenerateArticle") and authoring_supported)
+    from .website_registry_verification import needs_registry_recheck
+    deployment = mapping(target.get("deployment_receipt"))
+    # A completed live receipt can age out of the journey while the verified
+    # target is still Ready on merge. Only reopen an unresolved target.
+    registry_recheck = (proof.get("liveVerificationSelected") is True
+        and not mapping(website.get("capabilities")).get("publishingReady")
+        and needs_registry_recheck(target_contract, deployment))
+    verified = bool(capabilities.get("canGenerateArticle") and authoring_supported and not registry_recheck)
     access = bool(capabilities.get("repositoryAccessVerified"))
     account_access = bool(capabilities.get("accountAccessVerified", access))
     # A read that made no GitHub check (bootstrap never probes; a verified
@@ -75,8 +82,7 @@ def project_journey(*, company_id, domain, website=None, capabilities=None, disc
     connected = website.get("status") == "connected"
     policy = mapping(website.get("writePolicy"))
     write_allowed = connected and policy.get("allowed") is True
-    deployment = mapping(target.get("deployment_receipt"))
-    deployed = bool(deployment.get("status") == "passed" and deployment.get("source_sha") == website.get("verifiedSha")
+    deployed = bool(not registry_recheck and deployment.get("status") == "passed" and deployment.get("source_sha") == website.get("verifiedSha")
         and deployment.get("connection_generation") == website.get("connectionGeneration") and deployment.get("target_id") == target.get("key")
         and deployment.get("public_url") and deployment.get("checked_at"))
     # MLAI's own proof stands in for the host's deployment (plan step 8).
@@ -164,7 +170,7 @@ def project_journey(*, company_id, domain, website=None, capabilities=None, disc
         allowed += ["scan", "pause"] if connected else ["reconnect"]
         if write_allowed and write_access:
             allowed.append("setup")
-            if not verification_stale:
+            if not verification_stale and not registry_recheck:
                 allowed.append("verify")
         if website.get("hasMutationHistory"):
             allowed.append("cleanup")
@@ -184,6 +190,10 @@ def project_journey(*, company_id, domain, website=None, capabilities=None, disc
     next_step = next((step for step in steps if step["status"] != "complete"), None)
     action_id = {"github": "verify-access", "repository": "verify-access", "scan": "scan", "permissions": "permissions", "integration": "setup",
         "preview": "ci-attestation" if verification_stale else "verify", "activation": "verify"}.get(next_step["id"] if next_step else "")
+    if action_id == "verify" and registry_recheck:
+        # The direct verify endpoint requires saved CI. Preparation checks the
+        # live listing and missing article together under the owner's consent.
+        action_id = "verify-access" if saved_access else "prepare"
     if action_id == "ci-attestation" and "prepare" in allowed:
         # Expired proof of an installed integration is renewed by the server's
         # own re-check: preparation re-reads the sealed CI check and the live

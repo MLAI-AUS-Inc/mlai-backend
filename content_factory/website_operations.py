@@ -95,7 +95,39 @@ def _approved_publish_child_continuation(connection, operation, run):
     )
 
 
-def validate_operation(connection, payload, *, worker_cleanup=False, restoration=False, cancellation=False, cancellation_receipt=False):
+def _retired_repair_attempt(run, op, attempt):
+    """Recognize one older scan retry that consumed the original draft's attempt.
+
+    Only a server-side draft resume can ask for this check. No callback,
+    worker request or new article may adopt the out-of-date attempt.
+    """
+    from workflow_runs.models import ContentFactoryRun
+    from .run_user_resume import failed_target_repair
+
+    if (not run or not failed_target_repair(run) or op.action != "workflow" or op.state != "running"
+            or op.payload.get("run_id") != run.run_id or op.payload.get("resume_pending") is not True
+            or op.payload.get("attempt") != attempt + 1 or op.receipt.get("remote_outcome_unknown") is not False
+            or op.receipt.get("repository_modified")):
+        return False
+    scan_id = run.result.get("scan_run_id")
+    if not scan_id or run.result.get("repair_run_id") != scan_id:
+        return False
+    request = run.run_request
+    scan = ContentFactoryRun.objects.filter(run_id=scan_id, workflow="repo_scan",
+        organization_id=run.organization_id, domain=run.domain, github_repo=run.github_repo,
+        status__in=("cancelled", "failed")).first()
+    child = scan.run_request if scan else {}
+    return bool(child and child.get("scan_purpose") == "setup_repair"
+        and child.get("blocked_article_run_ids") == [run.run_id]
+        and child.get("scaffold_if_missing") is False and child.get("auto_setup_preview") is False
+        and child.get("operation_attempt") == attempt + 1
+        and all(child.get(k) == request.get(k) for k in (
+            "operation_id", "deletion_epoch", "website_connection_id", "connection_generation",
+            "repository_id", "connection_target_id", "github_repo", "domain")))
+
+
+def validate_operation(connection, payload, *, worker_cleanup=False, restoration=False, cancellation=False,
+                       cancellation_receipt=False, draft_resume_id=None):
     """Deny cancelled/deleted work, including legacy callbacks with a run ID."""
     from workflow_runs.models import ContentFactoryRun
     run = None
@@ -153,7 +185,10 @@ def validate_operation(connection, payload, *, worker_cleanup=False, restoration
         epoch = int(raw_epoch)
     except (ValueError, TypeError) as exc:
         raise WebsiteAuthorityError("website_operation_changed", "The operation attempt and deletion watermark must be integers.") from exc
-    if attempt < 1 or attempt != op.payload.get("attempt", 1) or epoch != deletion_epoch(connection):
+    same_attempt = attempt == op.payload.get("attempt", 1)
+    if not same_attempt and draft_resume_id and run_id == draft_resume_id:
+        same_attempt = _retired_repair_attempt(run, op, attempt)
+    if attempt < 1 or not same_attempt or epoch != deletion_epoch(connection):
         raise WebsiteAuthorityError("website_operation_changed", "The operation attempt or deletion watermark changed.")
     if op.state in {"cancelled", "deleted", "denied"} and not (cancellation or cancellation_receipt):
         raise WebsiteAuthorityError("website_operation_cancelled", "This operation was cancelled.")
@@ -622,6 +657,17 @@ def observe_workflow_status(run, payload=None):
         incoming = payload if isinstance(payload, dict) else {}
         incoming_request = incoming.get("run_request") if isinstance(incoming.get("run_request"), dict) else {}
         attempt = incoming.get("operation_attempt", incoming_request.get("operation_attempt"))
+        # The worker mirrors its manual claim while the article is still
+        # blocked. Closing the attempt here would refuse the queued snapshot.
+        # A rollback removes the claim, so a real stop still settles normally.
+        result = run.result if isinstance(run.result, dict) else {}
+        claim = result.get("precondition_resume_claim")
+        if (state == "blocked" and attempt == op.payload.get("attempt")
+                and getattr(run, "workflow", "") in {"article_generation", "direct_generate", "confirmed_topic"}
+                and result.get("precondition_status") == "precondition_failed"
+                and isinstance(claim, dict) and str(claim.get("owner") or "").startswith("manual:")
+                and claim.get("claimed_at") and not claim.get("scan_run_id")):
+            return
         version = execution_version(run.result or {})
         baseline = op.payload.get("resume_execution_version")
         if attempt != op.payload.get("attempt") and (not version or not baseline or tuple(version) <= tuple(baseline)):
@@ -647,6 +693,7 @@ def advance_workflow_attempt(run, *, preserve_run_clock=False, follow_moved_prev
     ``follow_moved_preview`` is only for the owner's preview retry, which
     Content Factory re-pins to a moved site commit (see authority_guard).
     """
+    from workflow_runs.models import ContentFactoryRun
     from .website_connections import authority_guard, scoped_run_contract, contract_for, extend_owner_operation_contract
     binding = scoped_run_contract(run)
     from .run_ownership import owner_receipt
@@ -657,11 +704,13 @@ def advance_workflow_attempt(run, *, preserve_run_clock=False, follow_moved_prev
         follow["require_current_head"] = True
     # A staff continuation needs the original setup source even when ordinary reads can follow a moved head.
     authority = "setup" if expected_stopped_attempt is not None else "read"
+    from .run_user_resume import failed_target_repair, original_draft_ready
+    if authority == "read" and sweep_redrive_version is None and failed_target_repair(run):
+        follow["draft_resume_id"] = run.run_id
     with authority_guard(binding, action=authority, **follow) as website:
         identifier = binding.get("operation_id")
         op = None
         if sweep_redrive_version is not None:
-            from workflow_runs.models import ContentFactoryRun
             from .failure_policy_engine import owns_recovery
             from .run_reconciliation import authoritative_run
 
@@ -675,7 +724,6 @@ def advance_workflow_attempt(run, *, preserve_run_clock=False, follow_moved_prev
                     or (run.result or {}).get("sweep_redrive_attempted") or owns_recovery(run)):
                 raise WebsiteAuthorityError("website_operation_changed", "The blocked run changed before automatic resume.")
         if owned:
-            from workflow_runs.models import ContentFactoryRun
             from .run_ownership import current_execution_ticket, RunOwnershipConflict
             expected_ticket = current_execution_ticket(run)
             run = ContentFactoryRun.objects.select_for_update().get(pk=run.pk)
@@ -696,6 +744,17 @@ def advance_workflow_attempt(run, *, preserve_run_clock=False, follow_moved_prev
             identifier = legacy.pk
         if op is None:
             op = WebsiteConnectionOperation.objects.select_for_update().get(pk=identifier, connection=website)
+        if (getattr(run, "workflow", "") == "repo_scan" and binding.get("scan_purpose") == "setup_repair"
+                and op.payload.get("run_id") != run.run_id):
+            raise WebsiteAuthorityError("website_operation_changed",
+                "Resume the original article after checking the website connection.")
+        if failed_target_repair(run):
+            # Recheck under the existing website and operation fences. A
+            # restart, cancellation or refund may have won since the page load.
+            current = ContentFactoryRun.objects.select_for_update().get(pk=run.pk)
+            if current.run_request != run.run_request or not original_draft_ready(current):
+                raise WebsiteAuthorityError("website_operation_changed",
+                    "Check the saved draft and website setup before resuming this article.")
         if expected_stopped_attempt is not None and (op.state != "blocked"
                 or op.payload.get("attempt") != expected_stopped_attempt or binding.get("operation_attempt") != expected_stopped_attempt):
             raise WebsiteAuthorityError("website_operation_changed", "The stopped website attempt changed.")
