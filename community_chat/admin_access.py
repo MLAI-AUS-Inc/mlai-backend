@@ -51,12 +51,10 @@ def admin_sections(request) -> list[str]:
 
     # Imported here: ``crm.access`` imports this module for its gate.
     from crm.access import crm_enabled
-    from shop.access import can_manage_shop
-
     from crm.studio.access import actor_allowed
 
     sections = ["crm"] if crm_enabled() else []
-    if can_manage_shop(request.user):
+    if settings.SHOP_ADMIN_ENABLED:
         sections.append("shop")
     if actor_allowed(request.user):
         sections.append("studio_sales")

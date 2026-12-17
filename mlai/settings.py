@@ -240,7 +240,7 @@ APPEND_SLASH = False
 # Application definition
 
 # Separate operator and member visibility. Opening sales also requires a staff action.
-SHOP_ADMIN_ENABLED = _env_is_true("SHOP_ADMIN_ENABLED", False)
+SHOP_ADMIN_ENABLED = _env_is_true("SHOP_ADMIN_ENABLED", True)
 SHOP_ENABLED = _env_is_true("SHOP_ENABLED", False)
 SHOP_REWARD_CODES = tuple(
     code.strip() for code in os.getenv("SHOP_REWARD_CODES", "TSHIRT").split(",")

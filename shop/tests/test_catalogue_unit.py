@@ -13,7 +13,6 @@ from PIL import Image
 from rest_framework.exceptions import ValidationError
 from rest_framework.test import APIRequestFactory, force_authenticate
 
-from shop.access import can_manage_shop
 from shop.catalogue import ProductInput, current_pack, prepare_photos, replace_photos
 from shop.images import MAX_BYTES, derivatives
 from shop.models import ProductVariant
@@ -141,16 +140,27 @@ class ShopAccessTests(SimpleTestCase):
             match = resolve("/api/v1/community-chat/admin/shop/" + path)
             self.assertIs(match.func.view_class, view)
 
+    def catalogue_response(self, role):
+        request = APIRequestFactory().get("/")
+        force_authenticate(request, user=SimpleNamespace(is_authenticated=True, is_active=True, pk=1))
+        with (
+            patch.object(CatalogueView, "throttle_classes", ()),
+            patch("community_chat.admin_access.has_verified_installation", return_value=True),
+            patch("roo.permissions.mlai_admin_role", return_value=role),
+            patch("shop.views.catalogue_data", return_value={}) as read,
+        ):
+            response = CatalogueView.as_view()(request)
+        self.assertEqual(read.called, response.status_code == 200)
+        return response
+
     @override_settings(SHOP_ADMIN_ENABLED=False)
     def test_disabled_even_for_admin(self):
-        with patch("shop.access.mlai_admin_role", return_value="superuser"):
-            self.assertFalse(can_manage_shop(object()))
+        self.assertEqual(self.catalogue_response("superuser").status_code, 403)
 
-    @override_settings(SHOP_ADMIN_ENABLED=True)
-    def test_grants(self):
-        for role in ["committee", None, "admin", "superuser"]:
-            with patch("shop.access.mlai_admin_role", return_value=role):
-                self.assertEqual(can_manage_shop(object()), role in ("admin", "superuser"))
+    def test_catalogue_follows_verified_admin_access_by_default(self):
+        for role in ("committee", "admin", "superuser", None):
+            with self.subTest(role=role):
+                self.assertEqual(self.catalogue_response(role).status_code, 200 if role else 403)
 
     def test_unverified_device_cannot_read_catalogue(self):
         request = APIRequestFactory().get("/")
@@ -169,11 +179,11 @@ class ShopAccessTests(SimpleTestCase):
                 "product": json.dumps(product_fields()),
                 "photo_0": upload() if valid else SimpleUploadedFile("bad.png", b"corrupt"),
             }, format="multipart")
-            force_authenticate(request, user=SimpleNamespace(is_authenticated=True, pk=1))
+            force_authenticate(request, user=SimpleNamespace(is_authenticated=True, is_active=True, pk=1))
             with (
                 patch.object(ProductView, "throttle_classes", ()),
-                patch("community_chat.admin_views.is_mlai_admin_request", return_value=True),
-                patch("shop.access.mlai_admin_role", return_value="admin"),
+                patch("community_chat.admin_access.has_verified_installation", return_value=True),
+                patch("roo.permissions.mlai_admin_role", return_value="committee"),
                 patch("shop.views.save_product") as save,
                 patch("shop.views.catalogue_data", return_value={}),
             ):
