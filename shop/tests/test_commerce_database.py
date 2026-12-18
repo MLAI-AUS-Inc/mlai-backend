@@ -197,10 +197,10 @@ class CommerceTests(TestCase):
         order.emails.filter(kind="shop_pickup_ready").update(status="failed")
         operations.operate(admin, order.pk, {"action": "retry_email"})
         self.assertEqual(order.emails.get(kind="shop_pickup_ready").status, "queued")
-        operations.operate(committee, order.pk, {"action": "collect"})
+        order = operations.operate(committee, order.pk, {"action": "collect"})
         operations.operate(admin, order.pk, {
             "action": "exchange", "to": "TEE-L", "sku": "TEE-M", "quantity": 1,
-            "sellable_return": True, "reason": "Size",
+            "sellable_return": True, "reason": "Size", "expected": order.updated_at.isoformat(),
         })
         for actor in (committee, admin):
             with self.assertRaises(PermissionDenied):
