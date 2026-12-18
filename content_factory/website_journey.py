@@ -2,7 +2,8 @@
 
 from .activation import mapping
 from .website_contract import evidence_digest
-from .website_discovery import discovery_snapshot
+from .website_discovery import discovery_snapshot, current_inventory
+from .website_article_preview import preview_choice
 from .website_operations import deletion_epoch, operation_summary
 from .website_prepare_setup_cap import held_for_staff
 from .activation import VERIFICATION_MAX_AGE
@@ -250,6 +251,7 @@ def project_journey(*, company_id, domain, website=None, capabilities=None, disc
         "allowedActions": list(dict.fromkeys(allowed)), "actions": actions, "nextAction": next_action,
         "setupPullRequest": setup_pr or None,
         "liveStatus": live_status_projection(deployed=deployed, ready=live_ready, watch=live_watch),
+        "articlePreview": preview_choice(discovery, stale=inventory_stale),
         "discovery": discovery, "githubPermissions": grants, "operation": operation, "sourceRuns": source_runs or [], "ciSourceRuns": ci_source_runs or source_runs or [],
         "support": {"native": {"available": native_certified or native_path.get("status") == "available", "certified": native_certified,
                 "reasonCode": "" if native_certified else "native_verification_required" if native_path.get("status") == "available" else "adapter_required",
@@ -419,16 +421,7 @@ def journey_for_context(context, config, *, capabilities=None, owner_view=False)
     live_watch = None
     if connection:
         website["hasMutationHistory"] = connection.repository_mutations.exists()
-        from django.db.models import Q
-        inventory_rows = connection.scan_snapshots.filter(generation=connection.generation).exclude(detector_version="github_head").filter(
-            Q(evidence__repository_inventory__discovery_complete=True) | Q(evidence__repository_discovery__discovery_complete=True)
-            | Q(evidence__scan_summary__repository_inventory__discovery_complete=True) | Q(evidence__scan_summary__repository_discovery__discovery_complete=True)
-            | Q(evidence__scan_complete=True))
-        snapshot = inventory_rows.order_by("-created_at").first()
-        evidence = mapping(snapshot.evidence) if snapshot else {}
-        discovery = discovery_snapshot({**mapping(evidence.get("scan_summary")), **evidence})
-        if snapshot:
-            discovery["sourceSha"] = snapshot.source_sha
+        discovery = current_inventory(connection)
         selected = connection.targets.filter(generation=connection.generation, target_key=config.default_publish_target_id).first() if config.default_publish_target_id else None
         preview_target = selected or connection.targets.filter(generation=connection.generation, source_sha=connection.verified_sha).order_by("-updated_at").first()
         deployment = connection.operations.filter(generation=connection.generation, action="deployment-verify", state="completed",

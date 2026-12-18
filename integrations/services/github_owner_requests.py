@@ -98,7 +98,7 @@ def login_from_code(code) -> str:
         return ""
 
 
-def record_request(*, organization, user_id, company_id, github_logins=()) -> None:
+def record_request(*, organization, user_id, company_id, github_logins=(), inventory_only=False) -> None:
     """Remember that this founder asked a GitHub organisation owner for the app.
 
     ``github_logins`` are the founder's own GitHub logins; the approval is
@@ -112,6 +112,7 @@ def record_request(*, organization, user_id, company_id, github_logins=()) -> No
     with transaction.atomic():
         config = OrganizationContentConfig.objects.select_for_update().get(organization=organization)
         config.article_system = {**(config.article_system or {}), KEY: {
+            **({"inventory_only": True} if inventory_only else {}),
             "user_id": user_id, "company_id": str(company_id), "requested_at": timezone.now().isoformat(),
             "github_logins": [str(login).casefold() for login in github_logins if login]}}
         config.save(update_fields=["article_system", "updated_at"])
@@ -262,6 +263,10 @@ def match_requests(repositories, *, requester="", now=None, ambiguous=None):
         if requester not in [str(login).casefold() for login in request.get("github_logins") or []]:
             continue
         matches = _named_like(config.organization.domain, repositories)
+        if request.get("inventory_only") is True:
+            from integrations.services.github_callback_reasons import has_repository_setup
+            if has_repository_setup(config):
+                matches = []
         if len(matches) == 1:
             candidates.append((config, request, matches[0]))
         elif ambiguous is not None:
@@ -346,7 +351,8 @@ def _connect(config, request, repo, *, installation_id, account) -> int:
     try:
         reason = reasons.bind_repository(config=config, user=user, company=company, repo=repo,
                                          installation_id=installation_id,
-                                         owner_click=reasons.is_new_journey_organization(organization))
+                                         owner_click=reasons.is_new_journey_organization(organization),
+                                         inventory_only=request.get("inventory_only") is True)
     except Exception:
         logger.exception("github_owner_request_bind_failed org=%s", organization.pk)
         reason = reasons.UNAVAILABLE

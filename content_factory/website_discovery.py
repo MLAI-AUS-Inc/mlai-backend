@@ -3,6 +3,21 @@
 from .activation import mapping
 
 
+def current_inventory(connection):
+    """Read the same completed inventory for display and owner selection."""
+    from django.db.models import Q
+    rows = connection.scan_snapshots.filter(generation=connection.generation).exclude(detector_version="github_head").filter(
+        Q(evidence__repository_inventory__discovery_complete=True) | Q(evidence__repository_discovery__discovery_complete=True)
+        | Q(evidence__scan_summary__repository_inventory__discovery_complete=True) | Q(evidence__scan_summary__repository_discovery__discovery_complete=True)
+        | Q(evidence__scan_complete=True))
+    snapshot = rows.order_by("-created_at", "-pk").first()
+    evidence = mapping(snapshot.evidence) if snapshot else {}
+    discovery = discovery_snapshot({**mapping(evidence.get("scan_summary")), **evidence})
+    if snapshot:
+        discovery["sourceSha"] = snapshot.source_sha
+    return discovery
+
+
 def scan_payload(value):
     """Read historical flat and durable nested scan envelopes consistently."""
     payload = mapping(value)

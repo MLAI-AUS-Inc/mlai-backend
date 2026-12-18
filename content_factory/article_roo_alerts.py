@@ -29,6 +29,7 @@ SENT = "We couldn't finish the website preview. We've sent the issue to the MLAI
 REASONS = {
     "recovery": "The founder requested help with a blocked Articles preview.",
     "setup": "Website setup exhausted automatic repairs.",
+    "handoff": "The Articles preview stopped without a reviewable change.",
     "preview": "A staff-owned article preview check exhausted automatic repairs.",
 }
 
@@ -124,6 +125,57 @@ def _capture_rejection(op, run, staff):
     return None
 
 
+def handoff_proof(op, run):
+    """Only a saved, terminal setup with matching ladder evidence can alert.
+
+    Merely seeing a server message or a worker error code is insufficient.
+    In particular a valid review path remains the founder's decision.
+    """
+    from .website_content_files import HANDOFF, RECEIPT_KEY, setup_delivered_not_live
+
+    receipt = _map(op.receipt)
+    marker = _map(receipt.get(RECEIPT_KEY))
+    ladder = _map(setup_delivered_not_live(run.result))
+    if (op.action != "prepare" or op.state != "needs_attention" or op.next_attempt_at
+            or receipt.get("status") != HANDOFF or receipt.get("current_step") != "setup"
+            or marker.get("version") != 1 or marker.get("run_id") != run.run_id
+            or run.run_id not in (receipt.get("child_run_id"), receipt.get("setup_run_id"))
+            or any(receipt.get(k) not in (None, "", run.run_id) for k in ("child_run_id", "setup_run_id"))
+            or run.workflow != "article_system_setup" or run.status not in ("failed", "blocked")
+            or run.approval_state != "not_required" or run.pr_url or ladder.get("outcome") != HANDOFF
+            or _pending(receipt) or receipt.get("prompt") or receipt.get("review_setup_run_id")
+            or _map(run.run_request).get("dispatch_pending_resolution")
+            or any(item.get(k) for item in (receipt, marker, _map(ladder.get("content_files")), _map(run.result),
+                                            _map(_map(run.result).get("article_system_setup")))
+                   for k in ("pr_url", "setup_pr_url", "pr_number", "draft_pr_url", "draft_pr_number",
+                             "review_ready", "cancel_requested", "merge_sha"))):
+        return None
+    return [str(op.pk), HANDOFF, marker["run_id"]]
+
+
+def _handoff_incident(op, run, source):
+    from .website_connections import _current_run_scope_filter, observed_source_sha
+    from .website_journey import current_operation
+    from workflow_runs.models import ContentFactoryRun
+
+    proof = handoff_proof(op, run)
+    if not proof:
+        return None
+    site = op.connection
+    current = current_operation(site)
+    head = observed_source_sha(site)
+    if (not current or current.pk != op.pk or handoff_proof(current, run) != proof
+            or (head and source.get("expected_source_sha") != head)
+            or site.repository_mutations.filter(run_id=run.run_id).exists()
+            or site.operations.filter(generation=site.generation, action__in=("workflow", "setup", "publish", "merge"),
+                                      state__in=("pending", "running", "queued", "unknown", "awaiting_approval")).exists()):
+        return None
+    latest = ContentFactoryRun.objects.filter(
+        _current_run_scope_filter(site), organization_id=site.organization_id,
+        workflow="article_system_setup").order_by("-created_at", "-pk").values_list("pk", flat=True).first()
+    return proof if latest == run.pk else None
+
+
 def _setup_proof(op, run):
     from .website_staff_fixing import active, record, repair_exhausted
 
@@ -210,10 +262,10 @@ def _incident(site, run, op=None, *, shadow_since=None):
     if op:
         if op.connection_id != site.pk or op.generation != site.generation:
             return None
-        proof = _setup_proof(op, run)
+        kind = "handoff" if _map(op.receipt).get("status") == "handoff_prepared" else "setup"
+        proof = _handoff_incident(op, run, source) if kind == "handoff" else _setup_proof(op, run)
         if not proof:
             return None
-        kind = "setup"
     else:
         if (run.approval_state in {"approved", "denied"} or not staff_fixing(_map(run.result).get("article_preview_quality"))
                 or run.status in {"failed", "blocked"} and workflow_operation_state(run) == "running"):
@@ -242,17 +294,23 @@ def _reserve(site, run, op=None):
                           payload=incident, receipt={}, next_attempt_at=timezone.now()))
 
 
+def _setup_run_id(op):
+    from .website_staff_fixing import record
+    receipt = _map(op.receipt)
+    if receipt.get("status") == "handoff_prepared":
+        return _map(receipt.get("content_files")).get("run_id")
+    return (record(op) or {}).get("run_id")
+
+
 def reserve_setup(op):
     """Run only after the saved prepare claim wins. Never change the preparation."""
     from workflow_runs.models import ContentFactoryRun
-    from .website_staff_fixing import record
-
-    if not _target() or op.state != "needs_attention" or not record(op):
+    if not _target() or op.state != "needs_attention" or not _setup_run_id(op):
         return
     try:
         with transaction.atomic():
             run = ContentFactoryRun.objects.filter(organization_id=op.connection.organization_id,
-                                                    run_id=record(op).get("run_id")).first()
+                                                    run_id=_setup_run_id(op)).first()
             _reserve(op.connection, run, op)
     except Exception:
         logger.error("articles_roo_setup_reservation_failed")
@@ -290,7 +348,7 @@ def _current(row):
         from .article_recovery import current_incident
         return current_incident(row)
     run = ContentFactoryRun.objects.filter(pk=payload.get("run"), organization_id=row.connection.organization_id).first()
-    op = current_operation(row.connection) if payload.get("kind") == "setup" else None
+    op = current_operation(row.connection) if payload.get("kind") in ("setup", "handoff") else None
     return payload == _incident(row.connection, run, op)
 
 
@@ -414,7 +472,7 @@ def _shadow_counts(limit):
         op = current_operation(site) if run.workflow == "article_system_setup" else None
         incident = _incident(site, run, op, shadow_since=since)
         if incident:
-            counts[incident["kind"]] += 1
+            counts[incident["kind"]] = counts.get(incident["kind"], 0) + 1
     return counts
 
 
@@ -441,36 +499,54 @@ def sweep(now=None, limit=None):
     return counts
 
 
-def acknowledged(*, site=None, run=None, op=None):
-    """Read a matching acknowledgement. No queueing, repair or network access."""
+def notice_state(row):
+    """Distinguish a queued or in-flight request from delivery or uncertainty."""
+    if row.state == "roo_sent" and re.fullmatch(r"[0-9a-f]{64}", str(_map(row.receipt).get("acknowledgement"))):
+        return "acknowledged"
+    if ((row.state in WAITING and row.next_attempt_at is not None)
+            or (row.state == "roo_sending" and row.updated_at >= timezone.now() - timedelta(minutes=5))):
+        return "queued"
+    return "paused"
+
+
+def delivery_status(*, site=None, run=None, op=None):
+    """Read the current, scoped notice without triggering delivery."""
     from workflow_runs.models import ContentFactoryRun
     from .website_journey import current_operation
-    from .website_staff_fixing import record
 
     if not _target():
-        return False
+        return None
     try:
         if op:
             site = op.connection
             run = ContentFactoryRun.objects.filter(organization_id=site.organization_id,
-                                                    run_id=(record(op) or {}).get("run_id")).first()
+                                                    run_id=_setup_run_id(op)).first()
         if not site or not run or not (run.status in {"blocked", "failed"}
                                       or run.workflow == "article_system_setup" and run.status == "awaiting_approval"
                                       or _map(_map(run.result).get("article_preview_quality")).get("self_heal_exhausted")):
-            return False
+            return None
         if run.workflow == "article_system_setup":
             current = current_operation(site)
-            if not current or op and current.pk != op.pk:
-                return False
+            # A winning lease persists via QuerySet.update, so its in-memory
+            # timestamp can lag. Require the actual saved stop to still match.
+            if (not current or op and (current.pk != op.pk or current.receipt != op.receipt
+                                       or current.state != op.state)):
+                return None
             op = current
         incident = _incident(site, run, op)
         if not incident:
-            return False
+            return None
         row = WebsiteConnectionOperation.objects.filter(
             connection_id=site.pk, generation=site.generation, idempotency_key=_key(incident),
-            action=ACTION, state="roo_sent").first()
-        return bool(row and row.payload == incident and _current(row)
-                    and re.fullmatch(r"[0-9a-f]{64}", str(_map(row.receipt).get("acknowledgement"))))
+            action=ACTION).first()
+        if not row or row.payload != incident or not _current(row):
+            return None
+        return {"state": notice_state(row), "reference": row.idempotency_key[-12:]}
     except Exception:
         logger.warning("article_roo_acknowledgement_unavailable")
-        return False
+        return None
+
+
+def acknowledged(*, site=None, run=None, op=None):
+    """Return true only for an acknowledged current delivery."""
+    return _map(delivery_status(site=site, run=run, op=op)).get("state") == "acknowledged"

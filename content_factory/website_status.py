@@ -209,6 +209,8 @@ def status_for_context(context, config, *, journey, now=None):
     scope, source = goals.scope_for(connection, context.company.pk), source_for(connection, journey)
     result = project_status(op, scope=scope, source_sha=source, journey=journey, now=now)
     result = add_p2_fields(result, op, organization=connection.organization)
+    from .website_preview_recovery import apply_to_status
+    apply_to_status(result, journey, op)
     from .website_native_inventory import add_display
     result = add_display(result, op)
     if getattr(settings, "ARTICLES_WEBSITE_DOCTOR_ENABLED", False):

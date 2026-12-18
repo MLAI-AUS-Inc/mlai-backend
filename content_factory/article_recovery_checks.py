@@ -48,6 +48,15 @@ def _target(case):
             or goal.get("goal_id") != str(op.pk) or not site.organization.domain):
         return None
     values = goal["consent"]["answers"]
+    # A private preview has both a sealed owner choice and a source-bound
+    # dispatch record. Never advance the source of a missing or changed choice.
+    preview = mapping(op.payload.get("article_preview"))
+    deferred = values["billing"]["policy"] == "deferred"
+    if deferred or "article_preview" in op.payload:
+        if (not deferred or type(preview.get("version")) is not int or preview != {
+                "version": 1, "mode": values["page_mode"], "route": values["page_route"],
+                "source_sha": case["sourceSha"]}):
+            return None
     origin = "https://" + site.organization.domain
     route = values["page_route"]
     if (site.site_url.rstrip("/") != origin or not re.fullmatch(r"/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+(?:\.html?)?", route)):
@@ -414,9 +423,9 @@ def _eligible(case, job, now, *, lock=False):
     site, op = case["site"], case["op"]
     goal = mapping(op.receipt.get("goal"))
     if (job.state != "ac_verified" or job.updated_at + TTL <= now or not _verified(job)
-            or job.payload["binding"] != recovery.digest(_body(job, case, job.payload["sha"]))
             or job.payload["revision"] != case["revision"] or job.payload["case"] != case["id"]
-            or not _resumable(case, now)):
+            or not _resumable(case, now)
+            or job.payload["binding"] != recovery.digest(_body(job, case, job.payload["sha"]))):
         return None
     scope = _scope(case, job)
     if not scope:
@@ -498,9 +507,15 @@ def consume(company, user, revalidate, data):
         goal["consent"] = consent.seal(goal, original["answers"], user_id=user.pk, now=goals.stamp(original["accepted_at"]))
         if not consent.valid(goal):
             raise Changed()
+        payload = {**parent.payload, "recovery_check": str(job.pk)}
+        if "article_preview" in payload:
+            # Only this explicit, single-use handback verified sha and the
+            # original choice under lock. The setup worker must still find
+            # that exact destination in a fresh inventory at the new source.
+            payload["article_preview"] = {**payload["article_preview"], "source_sha": sha}
         successor = WebsiteConnectionOperation.objects.create(pk=identifier, connection=site, generation=site.generation,
             action="prepare", state="pending", idempotency_key="articles:continue:" + str(job.pk),
-            attempts=parent.attempts, payload={**parent.payload, "recovery_check": str(job.pk)},
+            attempts=parent.attempts, payload=payload,
             receipt={**parent.receipt, "goal": goal})
         seed(successor, from_start=False, now=now)
         website_setup_restart._restart(successor, config, restart)

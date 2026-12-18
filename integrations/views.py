@@ -808,13 +808,27 @@ def github_callback(request):
         config.github_user_name = github_login
         config.connected_slack_user_id = slack_user_id or config.connected_slack_user_id
         # OAuth refresh cannot select a repository or revive website consent.
-        if not config.website_connection_id:
+        if not config.website_connection_id and flow and flow.inventory_only:
+            if not previous_repo:
+                config.github_installation_id = installation_id
+        elif not config.website_connection_id:
             # A new-journey Chat flow saves a repository only through its bind
             # below (push access, the domain match, the ownership check).
             config.github_repo = repo_to_store if repo_to_store and (flow is None or not flow.new_journey) else None
             config.github_installation_id = installation_id
         config.github_scopes = []
-        config.save()
+        if flow and flow.inventory_only:
+            # Do not write an old snapshot of website consent over simultaneous
+            # user actions while exchanging OAuth credentials.
+            credentials = ["github_token_encrypted", "github_refresh_token_encrypted",
+                           "github_token_expires_at", "github_user_name", "github_scopes",
+                           "connected_slack_user_id", "updated_at"]
+            if not config.website_connection_id and not previous_repo:
+                credentials.append("github_installation_id")
+            config.save(update_fields=credentials)
+            config.refresh_from_db()
+        else:
+            config.save()
 
         logger.info(
             "Org-level GitHub %s for %s: repo=%s, user=%s",
@@ -839,7 +853,7 @@ def github_callback(request):
                     github_refresh_token=refresh_token,
                     github_token_expires_at=token_expires_at,
                     github_user_name=github_login,
-                    github_repo=selected_repo,
+                    github_repo=None if flow and flow.inventory_only else selected_repo,
                     github_installation_id=installation_id,
                     github_scopes=[],
                 )
@@ -915,6 +929,13 @@ def github_callback(request):
             except Exception as e:
                 logger.error(f"Failed to auto-retry job {job_id}: {e}")
 
+    if flow and flow.inventory_only and is_org_oauth and chat_company is not None:
+        if repos_data.get("total_count", len(repos)) != len(repos):
+            # A second matching website may be on an unseen installation page.
+            return flow.redirect(github_callback_reasons.MULTIPLE_REPOS)
+        return flow.redirect(github_callback_reasons.bind_inventory_repository(
+            config=config, user=chat_user, company=chat_company, repositories=repos,
+            installation_id=installation_id, owner_click=flow.new_journey))
     if flow is not None and not flow.new_journey and is_org_oauth and chat_company is not None \
             and legacy_auto_bind_allowed:
         # A legacy Chat flow with no repository setup yet binds and starts

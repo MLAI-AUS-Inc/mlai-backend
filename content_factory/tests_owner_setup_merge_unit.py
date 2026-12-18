@@ -174,6 +174,9 @@ class OwnerSetupMergeFixture(SimpleTestCase):
             stack.enter_context(patch.object(reconciliation.WebsiteScanSnapshot.objects, "get_or_create", return_value=(object(), True)))
             queued = stack.enter_context(patch.object(reconciliation.WebsiteConnectionOperation.objects, "get_or_create"))
             wake = stack.enter_context(patch.object(prepare, "wake_prepare_for_source"))
+            # The optional readiness shadow writes a separate savepoint. Keep
+            # this database-free fixture focused on the ownership transaction.
+            stack.enter_context(patch("content_factory.website_readiness.shadow"))
             reconciliation.handle_website_github_event("push", {"repository": {"id": 42}, "ref": "refs/heads/main", "after": source_sha})
         return queued.call_args.kwargs["defaults"]["payload"], wake
 

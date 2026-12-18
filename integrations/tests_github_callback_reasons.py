@@ -525,6 +525,147 @@ class ConnectBrowserTests(CallbackReasonTestBase):
         payload = signing.loads(state, salt="integrations.github.oauth.state")
         self.assertEqual(payload["return_url"], f"{FRONTEND}/my-startup/website?company_id={self.new.company.pk}")
 
+    def test_inventory_handoff_cannot_fall_back_to_preparing_another_startup(self):
+        from rest_framework.exceptions import ValidationError
+        view = connections.ConnectView()
+        view.company = self.new.company
+        path = f"/my-startup/onboarding?step=repository&company_id={self.new.company.pk}"
+        request = Obj(user=self.new.owner, auth=self.session_for(self.new.owner), data={},
+                      build_absolute_uri=lambda target: "https://api.example" + target)
+        for url in ("https://foreign.example" + path, FRONTEND + path + "&step=articles",
+                    FRONTEND + path.replace(str(self.new.company.pk), str(uuid.uuid4()))):
+            request.data["returnUrl"] = url
+            with self.assertRaises(ValidationError):
+                view.post(request, "github")
+        request.data["returnUrl"] = FRONTEND + path
+        url = view.post(request, "github").data["authorizationUrl"]
+        ticket = parse_qs(urlsplit(url).query)["ticket"][0]
+        payload = signing.loads(ticket, salt=connections.SALT)
+        self.assertEqual(payload["github_settings_return"], path)
+        state = _query(self.browse(ticket))["state"]
+        self.assertEqual(signing.loads(state, salt="integrations.github.oauth.state")["return_url"],
+                         FRONTEND + path)
+
+    def test_articles_inventory_return_is_scoped_and_does_not_start_preview(self):
+        company = self.new.company
+        path = f"/my-startup/onboarding?step=repository&company_id={company.pk}"
+        self.assertEqual(connections.github_settings_return(FRONTEND + path, company.pk), path)
+        for wrong in ("https://elsewhere.example" + path, path + "&step=articles", path + "#other",
+                      path.replace(str(company.pk), str(uuid.uuid4()))):
+            self.assertIsNone(connections.github_settings_return(wrong, company.pk))
+        handoff = self.browse(self.ticket(self.new, editor=path))
+        state = _query(handoff)["state"]
+        with patch("content_factory.vibe_marketing_views.VibeMarketingScanView.post") as scan:
+            scan.return_value.status_code = 202
+            response = self.callback(self.params(Obj(raw=state)))
+            self.assertEqual(response["Location"], FRONTEND + path + "&github=connected")
+            self.prepare.assert_not_called()
+            scan.assert_called_once()
+            request = scan.call_args.args[0]
+            self.new.config.refresh_from_db()
+            bound = self.new.config.website_connection
+            self.assertEqual(request.data["website_connection_id"], str(bound.pk))
+            self.assertEqual(request.data["company_id"], str(company.pk))
+            self.assertEqual(request.data["connection_generation"], bound.generation)
+            self.assertEqual(request.data["scan_purpose"], "inventory")
+            self.assertFalse(request.data["auto_setup_preview"])
+            self.assertFalse(request.data["scaffold_if_missing"])
+            self.assertFalse(request.data["force_refresh"])
+            # A second legitimate return to an existing website does not scan again.
+            self.callback(self.params(self.chat_state(self.new, return_url=FRONTEND + path)))
+            self.prepare.assert_not_called()
+            scan.assert_called_once()
+
+    @override_settings(MY_STARTUP_GITHUB_CALLBACK_REDIRECTS_ENABLED=False,
+                       MY_STARTUP_GITHUB_CALLBACK_RETURN_FOR_ALL_ENABLED=False)
+    def test_inventory_safety_does_not_depend_on_founder_redirect_flags(self):
+        from integrations.models import UserIntegration
+        url = f"{FRONTEND}/my-startup/onboarding?step=repository&company_id={self.new.company.pk}"
+        page = {**_repos("founder/banksia-studio"), "total_count": 31}
+        response = self.callback(self.params(self.chat_state(self.new, return_url=url)),
+                                 get=[_json(USER), _json(page)])
+        self.assertEqual(response["Location"], url + "&github=multiple_repos")
+        self.new.config.refresh_from_db()
+        self.assertFalse(self.new.config.github_repo)
+        self.assertFalse(UserIntegration.objects.get(slack_user_id=f"user:{self.new.owner.pk}").github_repo)
+        self.prepare.assert_not_called()
+        self.verify.assert_not_called()
+
+    def test_articles_callback_reaches_the_guarded_scan_dispatch(self):
+        url = f"{FRONTEND}/my-startup/onboarding?step=repository&company_id={self.new.company.pk}"
+        run = Obj(run_id="inventory-test", status="queued", result={})
+        with patch("content_factory.vibe_marketing_views._queue_content_factory_run", return_value=run) as queue, \
+                patch("content_factory.run_provider_facts.save_provider_result"):
+            response = self.callback(self.params(self.chat_state(self.new, return_url=url)))
+            self.assertEqual(response["Location"], url + "&github=connected")
+            self.prepare.assert_not_called()
+            queue.assert_called_once()
+            self.assertEqual(queue.call_args.kwargs["workflow"], "repo_scan")
+            payload = queue.call_args.kwargs["payload"]
+            self.assertEqual(payload["scan_purpose"], "inventory")
+            self.assertFalse(payload["scaffold_if_missing"])
+            self.assertFalse(payload["auto_setup_preview"])
+            self.assertFalse(payload["force_refresh"])
+
+    def test_delayed_inventory_grant_does_not_revive_disconnected_website(self):
+        url = f"{FRONTEND}/my-startup/onboarding?step=repository&company_id={self.new.company.pk}"
+        with patch.object(reasons, "_start_inventory") as check:
+            self.callback(self.params(self.chat_state(self.new, return_url=url)))
+            self.new.config.refresh_from_db()
+            bound = self.new.config.website_connection
+            bound.state = "disconnected"
+            bound.save(update_fields=["state"])
+            late = self.callback(self.params(self.chat_state(self.new, return_url=url)))
+            self.assertEqual(late["Location"], url + "&github=multiple_repos")
+            self.prepare.assert_not_called()
+            self.verify.assert_not_called()
+            bound.refresh_from_db()
+            self.assertEqual(bound.state, "disconnected")
+            check.assert_called_once()
+
+    def test_inventory_grant_cannot_overwrite_an_intervening_choice(self):
+        from content_factory.website_connections import prepare_website_binding
+
+        def concurrent_selection(config, **kwargs):
+            result = prepare_website_binding(config, **kwargs)
+            type(config).objects.filter(pk=config.pk).update(github_repo="org/other-site")
+            return result
+
+        url = f"{FRONTEND}/my-startup/onboarding?step=repository&company_id={self.new.company.pk}"
+        with patch.object(reasons, "_start_inventory") as check, \
+                patch("content_factory.website_connections.prepare_website_binding", side_effect=concurrent_selection):
+            response = self.callback(self.params(self.chat_state(self.new, return_url=url)))
+            self.assertEqual(response["Location"], url + "&github=multiple_repos")
+            self.new.config.refresh_from_db()
+            self.assertEqual(self.new.config.github_repo, "org/other-site")
+            self.assertFalse(self.new.config.website_connection_id)
+            check.assert_not_called()
+            self.prepare.assert_not_called()
+
+    def test_inventory_grant_cannot_check_another_repository_with_a_reused_name(self):
+        url = f"{FRONTEND}/my-startup/onboarding?step=repository&company_id={self.new.company.pk}"
+        repos = _repos("founder/banksia-studio")
+        repos["repositories"][0]["id"] = 123456
+        with patch.object(reasons, "_start_inventory") as check:
+            response = self.callback(self.params(self.chat_state(self.new, return_url=url)),
+                                     get=[_json(USER), _json(repos)])
+            self.assertEqual(response["Location"], url + "&github=multiple_repos")
+            check.assert_not_called()
+            self.prepare.assert_not_called()
+
+    def test_ambiguous_or_unmatched_articles_grant_requires_choice(self):
+        url = f"{FRONTEND}/my-startup/onboarding?step=repository&company_id={self.new.company.pk}"
+        with patch.object(reasons, "_start_inventory") as check:
+            for repos in [_repos("org/unknown"), _repos("a/banksia-studio", "b/banksia-studio")]:
+                response = self.callback(self.params(self.chat_state(self.new, return_url=url)),
+                                         get=[_json(USER), _json(repos)])
+                self.assertEqual(response["Location"], url + "&github=multiple_repos")
+                self.verify.assert_not_called()
+                self.prepare.assert_not_called()
+                check.assert_not_called()
+                self.new.config.refresh_from_db()
+                self.assertFalse(self.new.config.github_repo)
+
     def test_unavailable_branches_redirect(self):
         with override_settings(GITHUB_OAUTH_CLIENT_ID=""):
             response = self.browse(self.ticket(self.new))

@@ -15,6 +15,19 @@ Check actual configuration and credentials before enabling anything. These are o
 
 ## Client contract
 
+Both marketing bootstrap views advertise `articleSetupExperience: 2`. This describes the server's Articles sequencing contract. It grants no access to the private pilot. Older servers without this field still require the legacy entry points. The live overlay returns `articleGithubOwnerApproval` as `waiting`, `ambiguous` or `expired` only for the current actor’s request on the selected company. All other reads return null.
+
+When a preview stops, check `websiteJourney.operation.previewRecovery`. The same object appears on `websiteStatus` when that projection is enabled and describes the same saved operation. The server rechecks the current site and child setup. A read never contacts Roo or creates a support request.
+
+| State | Founder action |
+| --- | --- |
+| `review_required` | Open the named `runId` for review or use the validated `reviewUrl` on the selected GitHub repository. Neither is evidence of a rendered preview. |
+| `paused` | Show the stop. Offer only actions available from the private recovery endpoint. Uncertain delivery also pauses and must never be replayed. |
+| `queued` | A durable request awaits delivery. Show the opaque `reference` when present. |
+| `acknowledged` | Roo confirmed posting to the configured admin. This establishes delivery only. There is no inferred staff response or deadline. |
+
+The winning preparation lease may reserve a Roo incident for an exhausted staff repair or a verified, terminal content-files handoff with no review, pending work or pull request. This uses the existing escalation recipient, eligibility date and scheduler. A founder’s support request for the same handoff reuses the same incident. Historical stops remain read-only until an authorized action. A handoff alone grants no private agent, recheck, billing or publishing authority. Terminal operations have no `nextAttemptAt`. Only display a scheduled retry when the operation is pending or running and the server supplies a timestamp.
+
 The owner bootstrap can include `articleRecoveryEnabled`. Read the selected company via `GET /api/v1/my-startup/vibe-marketing/website-connection/recovery/?company_id=…` using the existing Chat session and device. Keep the envelope out of shared bootstrap caches. Responses carry version 1, companyId and one case or null. A deliberate refresh can request `refresh=1`. A read cannot dispatch, reserve, approve or record a reply as verification.
 
 POST to the same path with JSON containing only `caseId`, `revision`, `idempotencyKey` (UUID v4) and `action`. Only `send` takes another field, the per-choice `token`. The server recomputes the message and current recipient. Do not accept user-supplied destinations, URLs, code, claims or model instructions. `support` requests one private staff incident. `check` requests an independent source observation. `continue` consumes one fresh proof and reserves a successor. On a conflict refetch the current company. Never replay an ambiguous request with a new key.
@@ -25,6 +38,7 @@ POST to the same path with JSON containing only `caseId`, `revision`, `idempoten
 * The saved branch must advance from the original pin with a relevant change. A broker claim has a six-minute lease. Client requests are separated by at least 15 seconds, with at most eight observations and two verification attempts per case. Only status reads follow the first submission. A late webhook invalidates the old proof. A recorded source-only change can permit a new bounded check of that same commit. Uncertain outcomes cannot retry automatically.
 * The worker receives a single-use challenge scoped to the predecessor run, operation, branch, repository, host, target and changed commit. It must reauthorize, reproduce the build and compare signed-out browser observations from two independent copies. Only matching, current evidence can authorize a handback for 30 minutes. Credentials are read-only and revocation is attempted by operation after settlement or lease expiry.
 * Paid or staff-controlled work can remain held even after a successful free check. Continue is limited to the review-only setup target with explicit consent, known remaining allowance, no outstanding effects and a current rendered-review requirement. The old receipt remains intact. A verified original cannot stand in for an article or its review.
+* For a private preview, Continue checks the saved destination against the owner's sealed choice and the original source. Only the new preparation adopts the verified commit. Its fresh inventory must still support the exact page and mode before dispatch. An ordinary push, a changed page or an unverified commit cannot move this choice automatically.
 * The existing scheduler runs `article_rechecks`. The read-only management command `article_recovery_report` counts observed stops, attempts, confirmed originals and reserved continuations. Current exact offers count only matching successors awaiting approval. An offer cannot prove a founder opened the preview. Unknown costs and rendered-review conversions remain null. Track message delivery, founder-visible review and publication independently.
 
 ## Stop and rollback

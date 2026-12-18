@@ -753,6 +753,35 @@ intact. Active work, unresolved outcomes, review decisions, staff holds and
 exhausted budgets can prevent a restart. Clients should only display **Reset and
 try again** when the server offers it.
 
+## Choosing a page for a private preview
+
+Read `websiteJourney.articlePreview` alongside the current scoped website.
+Older servers can omit it. A null value or `mode: "unknown"` means the
+current scan cannot establish a destination. A partial scan must never create a
+duplicate page. In version 1, `mode: "existing"` requires an exact entry in
+`candidates`. With multiple entries the founder chooses one. Only an explicit
+missing listing permits `mode: "none"` and an editable new route. Reject known
+`occupied` routes, reserved endpoints, query strings and traversal. The scan
+does not guarantee that an address absent from this list is unused.
+
+On **Create private preview**, submit the normal scoped
+`website-connection/prepare` fields with `goal_target: "ready"` and
+`article_preview: {version: 1, mode, route, source_sha}`. Copy `source_sha`
+from the projection's `sourceSha`. Omit setup consent. The server checks the
+website, configuration, latest completed scan and observed head under lock.
+An identical retry returns the existing preparation. A competing selection or
+changed source requires a status refresh. Dispatch checks the evidence again.
+
+An enrolled goal keeps explicit page selection, review before publishing and
+deferred billing with zero accepted points. This grant cannot start paid
+writing. The child retains `article_preview_required` across rollout changes.
+Without matching rendered preview evidence, a code diff alone cannot authorize
+approval. The owner must explicitly review the result before delivery.
+
+For a coordinated rollback, revert the client before removing preview support
+from the API. Preserve outstanding private-preview guards and receipts until
+those operations finish. No database schema changes are needed.
+
 ## Setup doctor
 
 `content_factory/website_setup_doctor.py` names one cause, one owner (`us`, `founder` or `staff`) and one repair for every connected startup whose readiness record is not `ready`. It reads what is true (setup merged, marker on the live page, target present, the stop's failure class and action) and not the step the Prepare chain is on. `python manage.py diagnose_stuck_setups [--live]` prints the report and changes nothing.

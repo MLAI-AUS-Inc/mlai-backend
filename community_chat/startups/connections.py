@@ -116,6 +116,9 @@ def github_settings_return(value, company_id):
     except ValueError:
         return None
     query = parse_qs(parsed.query)
+    if parsed.path == "/my-startup/onboarding":
+        from integrations.services.github_callback_reasons import inventory_return
+        return inventory_return(value, company_id)
     if parsed.path == "/my-startup/website":
         # P1.14: the new-journey website page (accepted only while the
         # GitHub callback redirects are on; see github_callback_reasons).
@@ -234,14 +237,26 @@ class ConnectView(ChatStartupAccess, APIView):
             raise ValidationError("This source does not support browser connection.")
         if provider in HIDDEN_PULSE_PROVIDERS:
             raise ValidationError({"detail": "Pulse does not read this tool yet."})
+        github_return = None
         if provider == "github":
             refusal = _new_journey_github_refusal(self.company)
             if refusal is not None:
                 return refusal
+            requested = getattr(request, "data", {}).get("returnUrl")
+            github_return = github_settings_return(requested, self.company.pk)
+            # Never downgrade a malformed inventory handoff to the older
+            # connect-and-prepare flow, which has different consent.
+            if not github_return and isinstance(requested, str):
+                try:
+                    parsed = urlsplit(requested)
+                except ValueError:
+                    parsed = None
+                if parsed and parsed.path == "/my-startup/onboarding" and "repository" in parse_qs(parsed.query).get("step", ()):
+                    raise ValidationError({"detail": "Refresh the selected startup before connecting GitHub."})
         ticket = signing.dumps({"uid": request.user.pk, "company": str(self.company.pk),
             "session": str(request.auth.pk), "provider": provider,
             "return_to": getattr(request, "data", {}).get("returnTo") if getattr(request, "data", {}).get("returnTo") in {"mobile", "desktop-dev"} else None,
-            "github_settings_return": github_settings_return(getattr(request, "data", {}).get("returnUrl"), self.company.pk) if provider == "github" else None,
+            "github_settings_return": github_return,
             "return_context": pulse_return_context(getattr(request, "data", {})) or None,
             "nonce": secrets.token_urlsafe(24)}, salt=SALT)
         url = request.build_absolute_uri(reverse("chat_startups_connect_browser"))
