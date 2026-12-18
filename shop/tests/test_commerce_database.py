@@ -181,7 +181,9 @@ class CommerceTests(TestCase):
         PointsAdmin.objects.create(
             slack_user_id="U_FORMER_SHOP", user=inactive_role, role="committee", is_active=False,
         )
-        inactive_user = User.objects.create_user("disabled@example.test", is_active=False)
+        inactive_user = User.objects.create_user("disabled@example.test")
+        inactive_user.is_active = False
+        inactive_user.save(update_fields=["is_active"])
         PointsAdmin.objects.create(
             slack_user_id="U_DISABLED_SHOP", user=inactive_user, role="admin", is_active=True,
         )
