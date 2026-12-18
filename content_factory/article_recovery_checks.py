@@ -332,7 +332,7 @@ def sweep():
     if settings.ARTICLES_RECOVERY_ENABLED and settings.ARTICLES_RECOVERY_CHECK_ENABLED:
         for identifier in jobs.filter(state="ac_queued").order_by("created_at").values_list("pk", flat=True)[:2]:
             scheduled += int(submit_operation(advance, identifier, recheck=True))
-    return {"submitted": scheduled, "expired": expired}
+    return {"status": "completed", "submitted": scheduled, "expired": expired}
 
 
 def permits_read(site, job, payload):

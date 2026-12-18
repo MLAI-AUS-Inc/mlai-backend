@@ -636,7 +636,7 @@ class RecoveryJourneyTests(TestCase):
         self.assertEqual(self.post(self.action("check")).status_code, 200)
         job = self.site.operations.get(action=checks.ACTION)
         with self.settings(ARTICLES_RECOVERY_CHECK_ENABLED=False):
-            self.assertEqual(checks.sweep(), {"submitted": 0, "expired": 1})
+            self.assertEqual(checks.sweep(), {"status": "completed", "submitted": 0, "expired": 1})
         job.refresh_from_db()
         self.assertEqual(job.state, "ac_stale")
         self.assertIsNone(job.next_attempt_at)
