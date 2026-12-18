@@ -44,6 +44,76 @@ is created. A replay returns the original booking.
 Cancellation before the usual cutoff returns the same pass once. Later
 cancellation does not return it. The wallet refund flag stays false and
 `refund_amount` stays zero in both cases.
+## Melbourne weekend and public holiday coverage
+
+On Saturdays, Sundays, and full-day Melbourne public holidays, a member with
+an active MLAI account and an active committee role can book first. Other
+attendees can book once a member who meets both conditions has an active
+booking for that date. An admin batch can open the day by booking a committee
+attendee in the same atomic transaction. The rule runs before charging points
+and applies to the Slack APIs and MLAI Chat.
+
+When no date is supplied, `GET /api/v1/points/coworking/availability/` starts
+on the current Australia/Melbourne date. The listing and all Roo booking
+endpoints use the same inclusive window, from today through seven days ahead
+or the configured backend limit if it is shorter. Outside that window, the
+listing still returns capacity and sets `is_bookable` to false. A bookable
+date still requires available capacity, any applicable committee coverage,
+and enough points when the booking is made. For a known `slack_user_id`,
+`is_bookable` also reflects committee coverage: an ordinary member cannot book
+an uncovered restricted date, while a committee member can open it. Without a
+known requester, the flag continues to describe capacity and the date window
+only. Existing Roo clients use this flag for their availability indicators;
+no client update or new response field is required. Availability is a snapshot;
+booking rechecks coverage under the date lock before charging.
+
+The Slack booking endpoints return HTTP 400 with `code: committee_booking_required`
+and `error` when coverage is missing. On successful bookings that rely on
+committee coverage, `committee_check_in_required: true` appears on the single
+booking response or in the attendee's nested `booking` object in the admin
+batch. The existing operation receipt preserves the flag for retries.
+
+If the requested year is missing or the calendar file fails to load, the
+backend logs the problem. Weekends and fixed-date holidays (1 January,
+26 January, 25 April, 25 December, and 26 December) still require committee
+coverage. Other weekdays follow the usual booking rules. A weekday substitute
+or variable holiday can be missed while the fallback is active. The Django
+deployment check reports missing years and fails for an invalid or unreadable file.
+
+The [calendar refresh workflow](../.github/workflows/refresh-melbourne-holidays.yml)
+runs every 1 December at 9:17 am Melbourne time. It proposes changes to
+[`roo/melbourne_public_holidays.json`](../roo/melbourne_public_holidays.json)
+in one PR after validating the Victorian Government iCal feed. Repeated runs
+with identical dates leave the PR and branch as they are. To preview a refresh,
+select **Refresh Melbourne coworking holidays** in GitHub Actions and run it
+from the default branch with **publish** unchecked. Check **publish** to propose
+an update. The repository must allow GitHub Actions to create pull requests.
+
+Review the run summary for missing data, conflicts, and provisional AFL dates.
+Run the workflow again once a date is confirmed in the feed, or submit a
+calendar PR with the official source if the feed still differs. Keep the 2027
+AFL Grand Final holiday on Friday 1 October as published by the City of Melbourne.
+[Business Victoria 2026](https://business.vic.gov.au/business-information/public-holidays/victorian-public-holidays-2026) · [Business Victoria 2027](https://business.vic.gov.au/business-information/public-holidays/victorian-public-holidays-2027) · [City of Melbourne](https://whatson.melbourne.vic.gov.au/article/whats-open-on-the-grand-final-public-holiday-long-weekend)
+
+## Roo group check-ins
+
+`POST /api/v1/points/coworking/book-many/` accepts `target_user_keys` for
+groups that include verified MLAI Chat profiles. A key is either a Slack user
+ID or `profile:<MLAI profile UUID>`. Send this field on its own in place of
+`target_slack_user_ids`, which remains available to existing Slack-only clients.
+The endpoint requires Roo's service credential and a full Points Admin for a
+new group booking.
+
+The backend resolves every key to an active MLAI account before booking the
+group. Unknown accounts and two different keys for the same account reject the
+whole request. A committee attendee can open the day using either kind of key.
+Bookings, points debits, and the operation receipt commit together. Reuse the
+same `operation_id` and target list when retrying. Result rows and per-attendee
+errors use `slack_user_id` or `profile_id` according to the submitted key.
+
+Release the backend before Roo. This group API serves Roo commands, including
+commands in bridged MLAI Chat. The browser's **Book today** button continues to
+book the signed-in member individually.
 
 ## Slack account resolution
 
@@ -89,6 +159,48 @@ immutable `booking_id`. The owner or an active Points Admin can cancel. A
 points booking cancelled before the refund cutoff is refunded once, and a
 repeat call on a cancelled booking returns it unchanged with
 `already_cancelled: true`.
+
+On weekends and Melbourne public holidays, the last active booked committee
+member cannot cancel while other members remain booked for the same
+date. This applies to today and future dates, including admin cancellations
+on the committee member's behalf and members without Slack accounts. The
+backend checks under the same date lock used by booking, before changing the
+booking, returning a pass, or refunding points.
+
+A blocked cancellation returns HTTP 409 with
+`code: "last_committee_cancellation_blocked"` and an `error` explaining:
+
+1. Arrange for another active committee member to book the same date using
+   their own account, then retry cancellation once their booking is confirmed.
+2. If nobody can open, post in `#cowork-and-chill-melbourne` that access cannot
+   be provided for that date, and privately notify affected attendees before
+   they travel. Ask everyone to cancel their own booking.
+3. Once all other bookings for that date have been cancelled, retry cancellation.
+
+The message makes clear that the committee booking stays active and its Roo
+points remain committed until cancellation succeeds. Posting a notice alone
+does not unlock cancellation. Refunds follow the existing cutoff rules; gaining
+the ability to cancel does not extend the refund window.
+
+A replacement must have an active booking and an active committee role on an
+active MLAI account. A promise to cover, a booking on another date, or an
+inactive/cancelled replacement does not qualify. Once a replacement books, the
+original committee member can retry cancellation under the normal refund rules.
+Cancellation also remains available when no other bookings remain, on
+normal weekdays, or for past dates. An ordinary attendee's cancellation is not
+blocked by this committee rule. An uncancelled attendee booking still counts
+if the attendee's account is inactive; a Points Admin can cancel it on their
+behalf. Replacement cover still requires an active account.
+
+The backend verifies booking state only. It does not record or require proof
+of replacement requests, channel posts, private notifications, or organiser
+approval. Committee members follow the instructions themselves; the backend
+does not send those notifications or automatically cancel attendees' bookings.
+
+A rejected cancellation sends no channel announcements, attendee DMs, committee
+follow-up DMs, or emails: nobody has cancelled and access coverage is unchanged.
+Clients should display the API error instead of confirming cancellation. The
+previous access-gap notifications and failed-delivery summaries are removed.
 
 Bookings from the retired free-day pilot (`booking_source` other than
 `points`) cost nothing and stay as attendance history. Cancelling an active one
