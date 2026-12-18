@@ -25,7 +25,12 @@ def required_grants(*, channel="repository", ci_mode="hosted", strategy=None):
 
 def answers(value, *, expected_points):
     """Reject partial/coerced answers and changed price before reserving any work."""
+    return _validated(value, expected_points=expected_points, preview=False)
+
+
+def _validated(value, *, expected_points, preview):
     value=goals.mapping(value)
+    accepted = not preview
     billing=goals.mapping(value.get("billing"))
     keys={"version","publish_mode","page_policy","page_mode","page_route","ci_mode","billing"}
     if (set(value)!=keys or type(value.get("version")) is not int or value["version"]!=1
@@ -34,9 +39,9 @@ def answers(value, *, expected_points):
         or not isinstance(value.get("page_mode"),str) or value["page_mode"] not in {"existing","none"}
         or not route(value.get("page_route"))
         or not isinstance(value.get("ci_mode"),str) or value["ci_mode"] not in {"hosted","repository"}
-        or set(billing)!={"policy","expected_points","accepted"} or billing.get("policy")!="reserved"
+        or set(billing)!={"policy","expected_points","accepted"} or billing.get("policy")!=("deferred" if preview else "reserved")
         or type(billing.get("expected_points")) is not int or billing["expected_points"]!=expected_points
-        or billing.get("accepted") is not True):
+        or billing.get("accepted") is not accepted):
         raise WebsiteAuthorityError("website_prepare_blocked","Review the setup choices and current article price before starting.",status=422)
     return {**deepcopy(value),"page_route":route(value["page_route"])}
 
@@ -58,7 +63,15 @@ def valid(goal):
         or not isinstance(consent.get("owner_user_id"),str) or not consent["owner_user_id"] or len(consent["owner_user_id"])>100
         or not goals.stamp(consent.get("accepted_at")) or type(billing.get("expected_points")) is not int or billing["expected_points"]<0):return False
     try:
-        return answers(value,expected_points=billing["expected_points"])==value and consent["digest"]==goals.digest({key:value for key,value in consent.items() if key!="digest"})
+        preview = billing.get("policy") == "deferred"
+        if preview:
+            # A preview choice can never be a first-article purchase, even if
+            # a stale client attempts to reuse it as an accepted quote.
+            if (goal.get("target") != "ready" or value.get("publish_mode") != "review"
+                    or value.get("page_policy") != "explicit" or billing.get("accepted") is not False
+                    or billing != {"policy": "deferred", "accepted": False, "expected_points": 0}):
+                return False
+        return _validated(value,expected_points=billing["expected_points"],preview=preview)==value and consent["digest"]==goals.digest({key:value for key,value in consent.items() if key!="digest"})
     except (ValueError,TypeError,OverflowError):return False
 
 
@@ -70,6 +83,14 @@ def rebind_trusted_source(goal, new_scope):
     return result
 
 
+def verification_mode(organization):
+    """Choose verification from server policy for both setup and preview requests."""
+    from .website_live_verification import selected as live_url_selected
+    hosted = (getattr(settings, "ARTICLES_HOSTED_ATTESTATION_ENABLED", False)
+              and getattr(settings, "ARTICLES_HOSTED_VERIFICATION_ENABLED", False))
+    return "hosted" if hosted or live_url_selected(organization) else "repository"
+
+
 def setup_plan(context, config, journey):
     """A bounded local plan; grant evidence is already in the read-only journey."""
     connection=config.website_connection
@@ -77,12 +98,7 @@ def setup_plan(context, config, journey):
     from .billing import get_content_factory_article_cost_points
     selection=choose_page(goals.mapping(journey).get("discovery"))
     grants=goals.mapping(goals.mapping(journey).get("githubPermissions"))
-    ci_mode="hosted" if getattr(settings,"ARTICLES_HOSTED_ATTESTATION_ENABLED",False) and getattr(settings,"ARTICLES_HOSTED_VERIFICATION_ENABLED",False) else "repository"
-    from .website_live_verification import selected as live_url_selected
-    if live_url_selected(context.organization):
-        # New-journey sites are verified by MLAI's build and their live pages,
-        # so GitHub is never asked for Workflows, Checks or Statuses (IF-P1-16).
-        ci_mode="hosted"
+    ci_mode=verification_mode(context.organization)
     required=required_grants(ci_mode=ci_mode)
     url=grants.get("settingsUrl")
     from urllib.parse import urlsplit

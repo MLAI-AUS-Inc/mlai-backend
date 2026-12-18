@@ -18,7 +18,7 @@ from .tests_article_publish_approval_unit import _review_run
 from .tests_founder_journey_unit import JourneyFixture, make_run
 from .website_journey import current_operation
 from .website_models import WebsiteConnection, WebsiteConnectionOperation
-from .website_operations import prepare_receipt
+from .website_operations import operation_summary, prepare_receipt
 from .website_prepare import _persist_prepare_claim
 
 
@@ -88,6 +88,127 @@ class RooEscalationTests(TestCase):
         self.op.attempts += 1
         self.save()
         self.assertFalse(self.rows.exists())
+
+    def handoff(self, *, url="", status="failed"):
+        from .website_content_files import settle_prepare
+
+        ladder = {"outcome": "handoff_prepared", "tier": "content_files", "counts_as_published": False,
+                  "content_files": {"pr_url": url} if url else {}}
+        self.run.status = status
+        self.run.result = {"setup_ladder": ladder}
+        self.run.save()
+        settle_prepare(self.op, self.run, ladder, now=timezone.now())
+
+    def test_no_review_handoff_schedules_one_private_notice_only_on_claim_and_confirms_after_delivery(self):
+        from .website_status import status_for_context
+        self.op.payload.update(company_id="7")
+        self.handoff()
+        self.save()
+        self.save()
+        self.op.refresh_from_db()
+        original = deepcopy(self.op.receipt)
+        self.assertEqual(self.rows.count(), 1)
+        queued = operation_summary(self.op)
+        expected = {"state": "queued", "reference": self.rows.get().idempotency_key[-12:], "runId": self.run.run_id}
+        self.assertEqual(queued["previewRecovery"], expected)
+        self.assertIsNone(queued["nextAttemptAt"])
+        self.assertFalse(queued["receipt"]["owner_can_retry"])
+        self.assertNotIn("wiring", queued["receipt"]["message"].lower())
+        self.factory.assert_not_called()
+        self.assertEqual(notices.sweep(self.now), {"roo_sent": 1})
+        self.assertEqual(notices.sweep(self.now), {})
+        self.client_stub.chat_postMessage.assert_called_once()
+        sent = operation_summary(self.op)
+        self.assertEqual(sent["previewRecovery"], {**expected, "state": "acknowledged"})
+        stale = deepcopy(self.op)
+        stale.receipt["child_run_id"] = stale.receipt["content_files"]["run_id"] = "another-child"
+        self.assertEqual(operation_summary(stale)["previewRecovery"]["state"], "paused")
+        with self.settings(ARTICLES_WEBSITE_STATUS_V1_ENABLED=True):
+            context = SimpleNamespace(company=SimpleNamespace(pk=7))
+            status = status_for_context(context, self.cfg, journey={"operation": sent})
+        self.assertEqual(status["previewRecovery"], sent["previewRecovery"])
+        self.assertEqual(status["message"], sent["receipt"]["message"])
+        self.assertEqual(status["state"], "stopped")
+        self.assertIsNone(status["action"])
+        self.op.refresh_from_db()
+        self.assertEqual(self.op.receipt, original)
+
+    def test_read_only_and_unknown_delivery_do_not_claim_a_review_or_issue_a_second_notice(self):
+        self.handoff()
+        self.op.save()
+        for _ in range(2):
+            self.assertEqual(operation_summary(self.op)["previewRecovery"]["state"], "paused")
+        self.assertFalse(self.rows.exists())
+        notices.reserve_setup(self.op)
+        self.client_stub.chat_postMessage.side_effect = TimeoutError
+        self.assertEqual(notices.sweep(self.now), {"roo_unknown": 1})
+        notices.reserve_setup(self.op)
+        self.assertEqual(notices.sweep(self.now), {})
+        self.assertEqual(operation_summary(self.op)["previewRecovery"]["state"], "paused")
+        self.client_stub.chat_postMessage.assert_called_once()
+
+    def test_only_the_current_review_link_or_scoped_approval_is_an_action(self):
+        url = "https://github.com/private/website/pull/41"
+        self.handoff(url=url)
+        self.save()
+        self.op.refresh_from_db()
+        self.assertEqual(operation_summary(self.op)["previewRecovery"],
+                         {"state": "review_required", "reviewUrl": url, "runId": self.run.run_id})
+        self.assertFalse(self.rows.exists())
+        for bad in ("https://github.com/other/website/pull/41", url+"?token=private", url+"\n", url+"/files",
+                    "https://github.com/private/website/pull/40"):
+            self.op.receipt["content_files"]["pr_url"] = bad
+            self.op.save()
+            card = operation_summary(self.op)
+            self.assertEqual(card["previewRecovery"], {"state": "paused"})
+            self.assertNotIn("pr_url", card["receipt"]["content_files"])
+            self.assertEqual(self.op.receipt["content_files"]["pr_url"], bad)
+        self.handoff(url=url)
+        self.op.save()
+        self.run.result["setup_ladder"]["content_files"]["pr_number"] = 42
+        self.run.save()
+        self.assertEqual(operation_summary(self.op)["previewRecovery"], {"state": "paused"})
+        self.run.result["setup_ladder"]["content_files"].pop("pr_number")
+        self.run.run_request["request"] = {"website_connection_id": str(self.site.pk), "connection_generation": 2}
+        self.run.save()
+        self.assertEqual(operation_summary(self.op)["previewRecovery"], {"state": "paused"})
+        self.run.run_request.pop("request")
+        self.handoff(status="awaiting_approval")
+        self.op.save()
+        self.assertEqual(operation_summary(self.op)["previewRecovery"],
+                         {"state": "review_required", "runId": self.run.run_id})
+        self.run.status = "failed"
+        self.run.save()
+        self.assertEqual(operation_summary(self.op)["previewRecovery"], {"state": "paused"})
+        self.assertFalse(self.rows.exists())
+
+    def test_handoff_effects_are_fenced_by_current_source_child_operation_and_absence_of_a_pending_action(self):
+        self.handoff()
+        self.save()
+        self.op.refresh_from_db()
+        self.assertEqual(self.rows.count(), 1)
+        for key in ("user_action", "remote_outcome_unknown", "retryable", "review_setup_run_id", "delivery_pending"):
+            self.op.receipt[key] = True
+            self.op.save()
+            self.assertEqual(operation_summary(self.op)["previewRecovery"]["state"], "paused")
+            del self.op.receipt[key]
+        self.op.save()
+        self.site.scan_snapshots.create(generation=1, detector_version="github_head", source_sha="e"*40)
+        self.assertEqual(operation_summary(self.op)["previewRecovery"]["state"], "paused")
+        self.assertEqual(notices.sweep(self.now), {"roo_fenced": 1})
+        self.factory.assert_not_called()
+
+    def test_superseding_preview_blocks_handoff_delivery_and_review_actions(self):
+        self.handoff()
+        self.save()
+        self.op.refresh_from_db()
+        ContentFactoryRun.objects.create(organization=self.org, run_id="newer", workflow="article_system_setup",
+            run_request=self.run.run_request, status="awaiting_approval")
+        self.assertEqual(notices.sweep(self.now), {"roo_fenced": 1})
+        self.handoff(url="https://github.com/private/website/pull/41")
+        self.op.save()
+        self.assertEqual(operation_summary(self.op)["previewRecovery"], {"state": "paused"})
+        self.factory.assert_not_called()
 
     def test_disabled_unknown_audience_and_stale_generation_do_not_reserve(self):
         for options in ({"CONTENT_FACTORY_ROO_ESCALATION_ACCOUNT_ID": ""},

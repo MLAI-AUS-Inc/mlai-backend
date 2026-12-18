@@ -69,12 +69,12 @@ class AgentCapabilityTests(SimpleTestCase):
         staff = {"since": now.isoformat(), "founder_update_due_at": "2026-12-17T11:00:00+11:00"}
         op = Obj(updated_at=now, receipt={KEY: staff})
         self.assertEqual(_review_at(op), "2026-12-17T00:00:00+00:00")
-        expected = (now + timedelta(days=1)).isoformat()
+        # A missing or closed staff deadline cannot promise a review tomorrow.
         for raw in (CANARY, [CANARY], {}, "2026-12-17T01:00:00", "0001-01-01T00:00:00+10:00"):
             staff["founder_update_due_at"] = raw
-            self.assertEqual(_review_at(op), expected)
+            self.assertIsNone(_review_at(op))
         staff.update(exit="ready", founder_update_due_at="2026-12-17T11:00:00+11:00")
-        self.assertEqual(_review_at(op), expected)
+        self.assertIsNone(_review_at(op))
 
     def test_invalid_device_hides_even_existing_private_status(self):
         for key in (None, "", DEVICE[:-1], "G" * 64):

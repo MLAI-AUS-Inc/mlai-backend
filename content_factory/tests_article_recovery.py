@@ -203,6 +203,69 @@ class RecoveryJourneyTests(TestCase):
         self.assertEqual(self.parent.receipt, original)
         self.verify_original.assert_called_once()
 
+    def _preview_selection(self):
+        goal = self.parent.receipt["goal"]
+        values = {**goal["consent"]["answers"],
+                  "billing": {"policy": "deferred", "accepted": False, "expected_points": 0}}
+        goal["consent"] = consent.seal(goal, values, user_id=self.owner.pk, now=self.clock)
+        self.parent.payload["article_preview"] = {
+            "version": 1, "mode": "existing", "route": "/blog", "source_sha": "a"*40}
+        self.parent.save()
+        self.run.run_request["article_preview_required"] = True
+        self.run.save(update_fields=["run_request"])
+
+    def test_verified_continue_repins_only_the_selected_preview_and_rechecks_the_new_inventory(self):
+        from types import SimpleNamespace
+        from .website_prepare import _owner_request
+        self._preview_selection()
+        original = deepcopy(self.parent.payload)
+        self.check("verified")
+        body = self.action("continue")
+        for _ in range(2):
+            self.assertEqual(self.post(body).status_code, 200)
+        self.parent.refresh_from_db()
+        self.assertEqual(self.parent.payload, original)
+        next_op = self.site.operations.filter(action="prepare").exclude(pk=self.parent.pk).get()
+        self.assertEqual(next_op.payload["article_preview"], {**original["article_preview"], "source_sha": "b"*40})
+        before, after = self.parent.receipt["goal"], next_op.receipt["goal"]
+        self.assertTrue(consent.valid(after))
+        self.assertEqual(after["consent"]["answers"], before["consent"]["answers"])
+        self.assertEqual(after["budget_used"], before["budget_used"])
+        self.assertEqual(after["target"], "ready")
+        self.assertNotIn("first_article_billing", next_op.receipt)
+        self.config.refresh_from_db()
+        context = SimpleNamespace(company=self.company, organization=self.org)
+        def dispatch(sha, route):
+            inventory = {"complete": True, "sourceSha": sha,
+                         "resolution": {"existence_state": "confirmed", "listing_surface": {"route": route}}}
+            return _owner_request(next_op, context, self.config, "setup", user=self.owner,
+                                  journey={"discovery": inventory}).data
+        for sha, route in (("a"*40, "/blog"), ("b"*40, "/other"), ("c"*40, "/blog")):
+            with self.subTest(sha=sha, route=route), self.assertRaises(WebsiteAuthorityError):
+                dispatch(sha, route)
+        request = dispatch("b"*40, "/blog")
+        self.assertIs(request["article_preview_required"], True)
+        self.assertEqual(request["expected_source_sha"], "b"*40)
+        self.assertEqual(request["article_surface_url"], "/blog")
+
+    def test_changed_preview_selection_blocks_verified_handoff_without_consuming_it(self):
+        self._preview_selection()
+        job = self.check("verified")
+        body = self.action("continue")
+        original = self.parent.payload["article_preview"]
+        for change in ({"source_sha": "b"*40}, {"route": "/other"}, {"mode": "none"}, {"version": True}, None):
+            with self.subTest(change=change):
+                if change is None:
+                    self.parent.payload.pop("article_preview")
+                else:
+                    self.parent.payload["article_preview"] = {**original, **change}
+                self.parent.save()
+                self.assertFalse(self.get()["check"]["canContinue"])
+                self.assertEqual(self.post(body).status_code, 409)
+                self.assertEqual(self.site.operations.filter(action="prepare").count(), 1)
+                job.refresh_from_db()
+                self.assertEqual(job.state, "ac_verified")
+
     def test_diagnosis_without_qualified_verifier_cannot_offer_or_schedule_checks(self):
         case = recovery.selected(self.company, self.owner)
         self.assertTrue(checks.status(case)["canCheck"])
@@ -573,7 +636,7 @@ class RecoveryJourneyTests(TestCase):
         self.assertEqual(self.post(self.action("check")).status_code, 200)
         job = self.site.operations.get(action=checks.ACTION)
         with self.settings(ARTICLES_RECOVERY_CHECK_ENABLED=False):
-            self.assertEqual(checks.sweep(), {"submitted": 0, "expired": 1})
+            self.assertEqual(checks.sweep(), {"status": "completed", "submitted": 0, "expired": 1})
         job.refresh_from_db()
         self.assertEqual(job.state, "ac_stale")
         self.assertIsNone(job.next_attempt_at)
@@ -632,11 +695,69 @@ class RecoveryJourneyTests(TestCase):
         self.assertEqual(self.post(self.action("continue")).status_code, 409)
 
     @override_settings(CONTENT_FACTORY_ROO_ESCALATION_ACCOUNT_ID="501",
+                       CONTENT_FACTORY_ROO_ESCALATION_SINCE="2020-01-01T00:00:00Z")
+    def test_unreviewable_handoff_is_support_only_and_shares_the_same_automatic_receipt(self):
+        from .website_content_files import settle_prepare
+        from .website_operations import operation_summary
+
+        self.enterContext(patch("content_factory.founder_test_orgs.is_test_org", return_value=False))
+        stale = self.get()
+        ladder = {"tier": "content_files", "outcome": "handoff_prepared", "counts_as_published": False}
+        self.run.result = {"setup_ladder": ladder}
+        self.run.save(update_fields=["result"])
+        settle_prepare(self.parent, self.run, ladder, now=timezone.now())
+        self.parent.save()
+        panel = self.get()
+        self.assertEqual(panel["category"], "platform")
+        self.assertFalse(panel["agents"])
+        self.assertFalse(panel["check"]["canContinue"])
+        self.assertFalse(panel["check"]["canCheck"])
+        self.assertIsNone(panel["reviewAt"])
+        self.assertEqual(panel["support"], "available")
+        self.assertNotIn("MLAI support reference", panel["detail"])
+        self.assertFalse(self.site.operations.filter(action=alerts.ACTION).exists())
+        self.assertEqual(self.post(self.action("support", stale)).status_code, 409)
+        self.assertEqual(self.post(self.action("check", panel)).status_code, 409)
+        self.assertEqual(self.post(self.action("continue", panel)).status_code, 409)
+        self.assertEqual(self.post(self.request_body(stale)).status_code, 409)
+        for _ in range(2):
+            response = self.post(self.action("support", panel))
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["case"]["support"], "requested")
+        alerts.reserve_setup(self.parent)
+        row = self.site.operations.get(action=alerts.ACTION)
+        self.assertEqual(row.payload["kind"], "handoff")
+        self.assertEqual(operation_summary(self.parent)["previewRecovery"]["state"], "queued")
+        self.company.domain = self.org.domain
+        self.company.save(update_fields=["domain"])
+        with self.settings(ARTICLES_WEBSITE_STATUS_V1_ENABLED=True, VIBE_MARKETING_BOOTSTRAP_CACHE_SECONDS=60), \
+                patch("content_factory.vibe_marketing_views._refresh_website_verification_for_page"):
+            for view in ("summary", "full"):
+                reply = self.client.get("/vibe-marketing/bootstrap/",
+                    {"company_id": str(self.company.pk), "view": view}, **self.headers[0])
+                self.assertEqual(reply.status_code, 200)
+                data = reply.json()
+                self.assertEqual(data["articleSetupExperience"], 2)
+                self.assertTrue(data["articleRecoveryEnabled"])
+                self.assertEqual(data["websiteJourney"]["operation"]["previewRecovery"],
+                                 data["websiteStatus"]["previewRecovery"])
+                self.assertEqual(data["websiteStatus"]["previewRecovery"]["state"], "queued")
+                self.assertNotIn(row.idempotency_key, reply.content.decode())
+        self.assertIn(row.idempotency_key[-12:], self.get()["detail"])
+        self.send_dm.assert_not_called()
+        row.state = "roo_unknown"
+        row.save()
+        self.assertEqual(self.get()["support"], "unavailable")
+        self.assertEqual(self.post(self.action("support", panel)).status_code, 409)
+        self.assertEqual(self.site.operations.filter(action=alerts.ACTION).count(), 1)
+
+    @override_settings(CONTENT_FACTORY_ROO_ESCALATION_ACCOUNT_ID="501",
                        CONTENT_FACTORY_ROO_ESCALATION_SINCE="2020-01-01T00:00:00Z",
                        COMMUNITY_CHAT_RELAY_URL="wss://chat.mlai.au",
                        COMMUNITY_CHAT_ROO_SLACK_WORKSPACE_ID="T0000000000",
                        COMMUNITY_CHAT_ROO_SLACK_USER_ID="U0000000001")
     def test_private_roo_support_requires_a_received_ack_and_preserves_deadline(self):
+        from .website_operations import operation_summary
         from unittest.mock import Mock
         from . import article_recovery_metrics as metrics
         from agent_runtime.models import AgentEvent
@@ -656,13 +777,18 @@ class RecoveryJourneyTests(TestCase):
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.json()["case"]["support"], "requested")
         self.assertEqual(self.site.operations.filter(action="goal-alert").count(), 1)
+        self.parent.refresh_from_db()
+        self.assertEqual(operation_summary(self.parent)["previewRecovery"]["state"], "queued")
         self.assertEqual(alerts.sweep(timezone.now() + timedelta(seconds=1)), {"roo_sent": 1})
         client.chat_postMessage.assert_called_once()
         self.assertEqual(self.get()["support"], "acknowledged")
         reference = self.site.operations.get(action="goal-alert").idempotency_key[-12:]
+        self.assertEqual(operation_summary(self.parent)["previewRecovery"],
+                         {"state": "acknowledged", "reference": reference, "runId": self.run.run_id})
         self.assertIn(reference, self.get()["detail"])
         self.assertIn(reference, client.chat_postMessage.call_args.kwargs["text"])
         self.assertEqual(self.get()["reviewAt"], deadline)
+        self.assertIsNone(deadline)
         self.assertNotIn(self.site.github_repo, str(client.chat_postMessage.call_args))
         rows = AgentEvent.objects.filter(source=metrics.SOURCE)
         report = metrics.summarize(rows.values_list("payload", flat=True))

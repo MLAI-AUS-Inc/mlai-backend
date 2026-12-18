@@ -1,5 +1,5 @@
 """Private recovery action surface. No writes on bootstrap, card reads or refresh."""
-from datetime import timedelta, timezone as dt_timezone
+from datetime import timezone as dt_timezone
 import logging
 import re
 from uuid import UUID
@@ -81,8 +81,7 @@ def _agent_key(request, *, revalidate=False):
 
 
 def _review_at(op):
-    # No free-form receipt field can be echoed as a date. Keep the saved staff
-    # deadline in UTC, or the original one-day review window for a new case.
+    # No receipt means no promised review deadline.
     staff = recovery.mapping(record(op))
     raw = staff.get("founder_update_due_at")
     if staff.get("exit") is None and isinstance(raw, str) and len(raw) <= 64:
@@ -92,7 +91,7 @@ def _review_at(op):
                 return due.astimezone(dt_timezone.utc).isoformat()
         except (OverflowError, ValueError):
             pass
-    return (op.updated_at + timedelta(hours=24)).astimezone(dt_timezone.utc).isoformat()
+    return None
 
 
 def project(case, user, key, *, refresh=False):

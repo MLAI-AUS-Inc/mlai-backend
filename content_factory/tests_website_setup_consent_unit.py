@@ -6,6 +6,7 @@ from django.test import SimpleTestCase,override_settings
 from django.utils import timezone
 from . import website_setup_consent as consent,website_goal as goals,website_goal_runner as runner
 from .website_article_page import choose_page
+from .website_article_preview import checked_selection, preview_answers, preview_choice, reserve_selection
 from .website_contract import WebsiteAuthorityError
 from . import tests_website_goal_unit as fixtures
 from . import tests_prepare_journey_unit as journey_fixtures
@@ -20,6 +21,96 @@ class ConsentTests(SimpleTestCase):
     def setUp(self):
         self.now=timezone.now();self.goal=goals.new_goal("prepare",fixtures.scope(),now=self.now)
         self.goal["consent"]=consent.seal(self.goal,answers(),user_id=4,now=self.now)
+
+    def test_preview_is_never_a_purchase_or_a_publish_grant(self):
+        op = self.operation()
+        data = preview_answers({"mode":"existing", "route":"/news"}, op.connection)
+        self.assertEqual(data["billing"], {"policy":"deferred", "expected_points":0, "accepted":False})
+        self.assertEqual(data["publish_mode"], "review")
+        self.assertEqual(data["page_policy"], "explicit")
+        with self.assertRaises(WebsiteAuthorityError):
+            consent.answers(data, expected_points=0)
+        self.goal["consent"] = consent.seal(self.goal, data, user_id=4, now=self.now)
+        self.assertTrue(consent.valid(self.goal))
+        self.assertFalse(consent.valid({**self.goal, "target":"first_article_live"}))
+        for changed in ({"publish_mode":"auto"}, {"page_policy":"auto"},
+                        {"billing": {**data["billing"], "accepted":True}}):
+            self.goal["consent"] = consent.seal(self.goal, {**data, **changed}, user_id=4, now=self.now)
+            self.assertFalse(consent.valid(self.goal))
+
+    def test_checked_preview_rejects_occupied_unsafe_and_stale_paths(self):
+        inventory = {"complete":True, "sourceSha":"a"*40,
+                     "resolution":{"existence_state":"missing"}, "candidates":[{"route":"/Contact"}]}
+        selection = {"version":1, "source_sha":"a"*40, "route":"/resources/new-posts", "mode":"none"}
+        self.assertEqual(checked_selection(selection, inventory), selection)
+        for bad in ({"version":True}, {"source_sha":"b"*40}, {"mode":"existing"}, {"publish":True},
+                    *({"route":p} for p in ["/contact", "/../blog", "/api/posts", "//example.org", "/blog%2f", "/blog?a"])):
+            with self.subTest(bad=bad), self.assertRaises(WebsiteAuthorityError):
+                checked_selection({**selection, **bad}, inventory)
+        for bad in ({"complete":False}, {"resolution":{}}, {"sourceSha":None}, {"sourceSha":"0"*40},
+                    {"resolution":{"existence_state":"missing","listing_surface":{"metadata":{"route_path":"/blog"}}}}):
+            with self.subTest(bad=bad), self.assertRaises(WebsiteAuthorityError):
+                checked_selection(selection, {**inventory, **bad})
+        self.assertIsNone(preview_choice(inventory, stale=True))
+
+    def test_explicit_listing_choice_matches_current_inventory_and_connection_only(self):
+        inventory = {"complete":True, "sourceSha":"a"*40, "resolution":{"existence_state":"ambiguous",
+            "ranked_candidates":{"listing_surface_candidates":[{"metadata":{"route_path":path}} for path in ["/news","/blog"]]}}}
+        selection = {"version":1, "source_sha":"a"*40, "route":"/blog", "mode":"existing"}
+        params = {"configuration_revision":5, "article_preview":selection}
+        connection = SimpleNamespace(configuration_version=5)
+        self.assertEqual(preview_choice(inventory)["candidates"], ["/news", "/blog"])
+        with patch("content_factory.website_discovery.current_inventory", return_value=inventory), \
+                patch("content_factory.website_connections.observed_source_sha", return_value="a"*40) as source:
+            self.assertEqual(reserve_selection(connection, params, "ready", None), selection)
+            for changed, target, grant in [({"configuration_revision":4}, "ready", None),
+                    ({"article_preview":{**selection, "route":"/posts"}}, "ready", None),
+                    ({}, "first_article_live", None), ({}, "ready", answers())]:
+                with self.assertRaises(WebsiteAuthorityError):
+                    reserve_selection(connection, {**params, **changed}, target, grant)
+            source.return_value = "b"*40
+            with self.assertRaises(WebsiteAuthorityError):
+                reserve_selection(connection, params, "ready", None)
+
+    @override_settings(ARTICLES_SETUP_VISUAL_PREVIEW_REQUIRED=False)
+    def test_private_preview_cannot_fall_back_to_code_only_approval(self):
+        from .website_setup_preview import required
+        run = SimpleNamespace(workflow="article_system_setup", run_request={"article_preview_required":True})
+        self.assertTrue(required(run))
+
+    def test_enrolled_preview_reserves_one_ready_operation_without_accepting_a_quote(self):
+        from contextlib import nullcontext
+        from . import website_prepare
+        from .website_models import WebsiteConnectionOperation
+        op = self.operation()
+        op.connection.github_repo = "fixture/site"
+        rows = journey_fixtures.FrozenPrepareContextTests.rows(first=None)
+        op.connection.operations = rows
+        config = SimpleNamespace(website_connection=op.connection)
+        user = SimpleNamespace(pk=4)
+        choice = {"version":1, "source_sha":"a"*40, "mode":"none", "route":"/updates"}
+        inventory = {"complete":True, "sourceSha":"a"*40, "resolution":{"existence_state":"missing"}}
+        args = {"configuration_revision":1, "article_preview":choice}
+        with patch.object(website_prepare, "authority_guard", return_value=nullcontext(op.connection)), \
+                patch("content_factory.website_setup_owner_approval.require_owner_click"), \
+                patch("content_factory.website_discovery.current_inventory", return_value=inventory), \
+                patch("content_factory.website_connections.observed_source_sha", return_value="a"*40), \
+                patch.object(WebsiteConnectionOperation.objects,"get_or_create",return_value=(op, True)) as create:
+            created = website_prepare.start_prepare(config, expected=args, company_id=9, user=user, retry=True)
+            created.payload = create.call_args.kwargs["defaults"]["payload"]
+            self.assertEqual(created.payload["article_preview"], choice)
+            self.assertEqual(created.receipt["goal"]["target"], "ready")
+            self.assertTrue(consent.valid(created.receipt["goal"]))
+            self.assertNotIn("first_article_billing",created.receipt)
+            rows.first.return_value = created
+            self.assertIs(website_prepare.start_prepare(config, expected=args, company_id=9, user=user, retry=True), created)
+            with self.assertRaises(WebsiteAuthorityError):
+                website_prepare.start_prepare(config, expected={**args,"article_preview":{**choice,"route":"/changed"}},
+                                              company_id=9, user=user, retry=True)
+            with self.assertRaises(WebsiteAuthorityError):
+                runner.start_goal(op.connection,company_id=9,user=user,retry=True,target="first_article_live",
+                                  now=self.now,preview=choice)
+            create.assert_called_once()
 
     def test_exact_goal_scope_digest_and_typed_answers_are_required(self):
         self.assertTrue(consent.valid(self.goal))

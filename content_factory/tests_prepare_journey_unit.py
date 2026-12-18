@@ -304,6 +304,27 @@ class PrepareJourneyReplayTests(SimpleTestCase):
             prepare._setup_surface(self.config, self.journey())
         self.assertEqual(raised.exception.code, "article_surface_unresolved")
 
+    def test_preview_checks_the_current_source_before_dispatch_and_cannot_reuse_an_old_page(self):
+        preview = {"version":1, "mode":"existing", "route":"/stories", "source_sha":"a"*40}
+        self.op.payload["article_preview"] = preview
+        self.config.article_system = {"pending_article_system_setup": {"mode":"existing", "route_path":"/journal"}}
+        inventory = {"complete":True, "sourceSha":"a"*40, "resolution":self.facts["resolution"]}
+        def request():
+            return prepare._owner_request(self.op, self.context, self.config, "setup", user=self.user,
+                journey={"discovery":inventory}).data
+        with patch("content_factory.website_connections.observed_source_sha", return_value="a"*40) as head:
+            data = request()
+            self.assertEqual(data["article_surface_url"], "/stories")
+            self.assertEqual(data["expected_source_sha"], "a"*40)
+            self.assertIs(data["article_preview_required"], True)
+            inventory["appRoot"] = "wrong/site"
+            with self.assertRaises(prepare.WebsiteAuthorityError):
+                request()
+            inventory.pop("appRoot")
+            head.return_value = "b"*40
+            with self.assertRaises(prepare.WebsiteAuthorityError):
+                request()
+
     def test_saved_setup_choice_wins(self):
         self.config.article_system = {"pending_article_system_setup": {"mode": "existing", "route_path": "/journal"}}
         self.assertEqual(prepare._setup_surface(self.config, self.journey()), ("existing", "/journal"))

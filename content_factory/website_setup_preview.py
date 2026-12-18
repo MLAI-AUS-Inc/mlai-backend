@@ -41,7 +41,7 @@ def required(run):
     # An old, connected setup must not become approvable by branch diff
     # when its drawing disappears or the visual rollout changes.
     saved = mapping(getattr(run, "run_request", None))
-    if is_recovered(run) or (saved.get("website_connection_id")
+    if saved.get("article_preview_required") is True or is_recovered(run) or (saved.get("website_connection_id")
             and retained(getattr(run, "result", None)).get("kind") == "design"):
         return True
     if getattr(settings, "ARTICLES_SETUP_VISUAL_PREVIEW_REQUIRED", False) is not True:

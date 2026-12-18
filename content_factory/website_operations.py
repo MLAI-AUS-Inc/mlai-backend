@@ -486,7 +486,7 @@ def without_stale_channel_options(receipt):
     return receipt
 
 
-def prepare_receipt(op):
+def prepare_receipt(op, *, preview_recovery=None):
     """Describe saved preparation without promising an unscheduled retry.
 
     The returned copy also corrects historical terminal receipts on read;
@@ -512,6 +512,18 @@ def prepare_receipt(op):
         receipt.update(owner_can_retry=False, retryable=False)
         for key in ("failure", "failure_class", "blocked_step", "error_code", "last_error"):
             receipt.pop(key, None)
+        return receipt
+    if preview_recovery:
+        from .website_preview_recovery import COPY
+        receipt["message"] = COPY[preview_recovery["state"]][1]
+        receipt.update(owner_can_retry=False, retryable=False)
+        if preview_recovery["state"] != "review_required":
+            # Older clients also follow the legacy action and link. A stale
+            # review must disappear from both places, without rewriting history.
+            receipt.pop("user_action", None)
+            if isinstance(receipt.get("content_files"), dict):
+                receipt["content_files"] = {k: v for k, v in receipt["content_files"].items()
+                                            if k not in ("pr_url", "pr_number")}
         return receipt
     if receipt.get("status") == "staff_fixing":
         from .article_roo_alerts import SENT, acknowledged
@@ -572,7 +584,9 @@ def operation_summary(op):
         run = ContentFactoryRun.objects.filter(run_id=op.payload["run_id"]).first()
         if run and run.status in {"completed", "failed", "cancelled", "denied", "blocked"}:
             state = workflow_operation_state(run)
-    receipt = prepare_receipt(op) if op.action == "prepare" else op.receipt
+    from .website_preview_recovery import project
+    recovery = project(op)
+    receipt = prepare_receipt(op, preview_recovery=recovery) if op.action == "prepare" else op.receipt
     if op.action == "workflow" and "setup_authorization_incident_v1" in (receipt or {}):
         receipt = dict(receipt)
         receipt.pop("setup_authorization_incident_v1")
@@ -587,6 +601,7 @@ def operation_summary(op):
     if op.action == "prepare" and state not in {"pending", "running"}:
         next_attempt = None
     return {"id": str(op.pk), "action": op.action, "state": state, "attempt": op.payload.get("attempt", 1),
+        **({"previewRecovery": recovery} if recovery else {}),
         "runId": op.payload.get("run_id"), "updatedAt": op.updated_at.isoformat(), "receipt": receipt,
         "nextAttemptAt": next_attempt.isoformat() if next_attempt else None}
 

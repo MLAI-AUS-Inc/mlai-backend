@@ -12912,6 +12912,16 @@ def _overlay_live_bootstrap_fields(payload, *, context, request, config=None, la
     payload["articleCapabilities"] = capabilities
     lap("capabilities")
     from .website_journey import journey_for_context
+    from integrations.services.github_owner_requests import KEY as owner_request_key, wait_status
+    # Recompute on cache hits so a rolling release advertises this server's contract.
+    payload["articleSetupExperience"] = 2
+    payload["articleGithubOwnerApproval"] = None
+    owner_request = (getattr(website_config, "article_system", None) or {}).get(owner_request_key)
+    if (isinstance(owner_request, dict) and owner_request.get("company_id") == str(context.company.pk)
+            and owner_request.get("user_id") == getattr(getattr(request, "user", None), "pk", None)
+            and owner_request.get("user_id") is not None):
+        # Share only the current actor's state. Logins and pickup metadata stay private.
+        payload["articleGithubOwnerApproval"] = (wait_status(website_config) or {}).get("state")
     payload["websiteJourney"] = journey_for_context(context, website_config, capabilities=capabilities, owner_view=True)
     lap("journey")
     from .website_readiness import founder_payload as website_readiness_payload
@@ -13308,6 +13318,8 @@ def _serialize_bootstrap_without_domain(company, *, user=None):
     }
     guided_steps, current_guided_step = _guided_steps(checks)
     payload = {
+        "articleSetupExperience": 2,
+        "articleGithubOwnerApproval": None,
         "company": {
             "id": str(company.id),
             "name": company.name,
@@ -18557,6 +18569,11 @@ class VibeMarketingArticleSystemSetupView(APIView):
             "analytics_article_manifest": analytics_article_manifest(context.organization),
         }
         payload["client_request_id"] = request_key
+        # A preview request is never an authorization to approve a branch.
+        # Preserve this safety requirement on the saved child across retries.
+        if (getattr(request, "_website_prepare_dispatch", False) and request.data.get("article_preview_required") is True
+                or request.data.get("auto_setup_preview") is True):
+            payload["article_preview_required"] = True
         if getattr(request, "_website_prepare_dispatch", False):
             payload["retry_epoch"] = request.data.get("retry_epoch", "initial")
             for field in ("strategy_pin", "strategy_goal_id", "strategy_revision", "strategy_binding", "goal_budget", "verification_mode",

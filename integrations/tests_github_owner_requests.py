@@ -97,6 +97,19 @@ class OwnerApprovalTests(CallbackReasonTestBase):
                    "repositories_added": [{"id": 9, "full_name": "agency/banksia-studio"}]}
         self.assertEqual(handle_website_github_event("installation_repositories", payload)["owner_requests_connected"], 1)
 
+    def test_owner_grant_keeps_articles_check_separate_from_preparation(self):
+        url = f"/my-startup/onboarding?step=repository&company_id={self.new.company.pk}"
+        with patch.object(owner_requests, "login_from_code", return_value=FOUNDER_LOGIN):
+            self.callback(self.params(self.chat_state(self.new, return_url="https://chat.example" + url),
+                                      setup_action="request", installation_id=None))
+        grant = installation_created("agency/banksia-studio")
+        grant["repositories"][0]["id"] = 4242  # Same permanent ID as the authorized lookup.
+        with patch.object(reasons, "_start_inventory") as scan, patch.object(reasons, "_start_prepare") as prepare:
+            result = handle_website_github_event("installation", grant)
+        self.assertEqual(result["owner_requests_connected"], 1)
+        scan.assert_called_once()
+        prepare.assert_not_called()
+
     def test_a_legacy_founder_is_connected_too(self):
         legacy = make_named_legacy_org("mlai", domain="legacy-banksia.studio")
         legacy.config.website_connection = None

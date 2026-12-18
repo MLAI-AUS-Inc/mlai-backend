@@ -119,7 +119,11 @@ def _current_run(site, op):
                    for key in SETUP_PR_RESULT_KEYS)
             or site.repository_mutations.filter(run_id=run_id).exclude(pr_url="").exists()):
         return None
-    request = scoped_run_contract(run)
+    try:
+        request = scoped_run_contract(run)
+    except (TypeError, ValueError):
+        # Historical requests may have conflicting nested connection scopes.
+        return None
     # B5 omits the empty root from its wire scope. This never infers a nested application.
     request.setdefault("app_root", "")
     if (not site.branch or not site.repository_id or not site.installation_id
@@ -176,8 +180,13 @@ def resolve(site, *, company_id, user_id, shadow=False):
     if not result:
         return None
     run, request, held = result
-    facts = current_facts(run)
-    if not facts and not held:
+    handoff = mapping(op.receipt).get("status") == "handoff_prepared"
+    if handoff and not alerts.handoff_proof(op, run):
+        return None
+    # A wiring handoff is a platform review. Prior evidence about the original
+    # build cannot turn it into a request for personal advice or more work.
+    facts = None if handoff else current_facts(run)
+    if not facts and not held and not handoff:
         return None
     sha = request.get("expected_source_sha") or ""
     if not isinstance(sha, str) or not SHA.fullmatch(sha) or not sha.strip("0"):
@@ -239,7 +248,8 @@ def incident(case):
     if not target or run.created_at < target[1] or is_test_org(site.organization_id):
         return None
     saved = alerts._incident(site, run, case["op"])
-    if saved:
+    if saved or mapping(case["op"].receipt).get("status") == "handoff_prepared":
+        # A fenced automatic handoff cannot be resent under the manual key.
         return saved
     if not settings.ARTICLES_RECOVERY_SUPPORT_ENABLED:
         return None
@@ -263,7 +273,6 @@ def support(case, *, request=False):
     if not proof:
         return "unavailable"
     key = alerts._key(proof)
-    case["support_reference"] = key[-12:]
     site = case["site"]
     if request and settings.ARTICLES_RECOVERY_SUPPORT_ENABLED:
         from .article_recovery_metrics import record
@@ -276,6 +285,32 @@ def support(case, *, request=False):
         return "available" if settings.ARTICLES_RECOVERY_SUPPORT_ENABLED else "unavailable"
     if row.payload != proof:
         return "unavailable"
-    if row.state == "roo_sent" and re.fullmatch("[a-f0-9]{64}", str(mapping(row.receipt).get("acknowledgement"))):
-        return "acknowledged"
-    return "requested" if row.state in (*alerts.WAITING, "roo_sending") else "unavailable"
+    case["support_reference"] = key[-12:]
+    return {"acknowledged": "acknowledged", "queued": "requested"}.get(alerts.notice_state(row), "unavailable")
+
+
+def requested_review(op):
+    """Project only an existing, still-current support request on the shared task.
+
+    Private advice, recipient details and diagnostics stay on the actor-bound
+    endpoint. Skip diagnosis entirely when no support event exists.
+    """
+    company_id = mapping(op.payload).get("company_id")
+    site = getattr(op, "connection", None)
+    if (not company_id or not site or not enabled(site.organization_id) or not alerts._target()
+            or not paused(op) or op.generation != site.generation):
+        return None
+    try:
+        UUID(str(company_id))
+    except ValueError:
+        return None
+    rows = site.operations.filter(action=alerts.ACTION, generation=op.generation,
+                                  payload__kind="recovery", payload__company=company_id)
+    row = rows.order_by("-created_at", "-pk").first()
+    if not row or not alerts._current(row):
+        return None
+    from .website_journey import current_operation
+    current = current_operation(site)
+    if not current or current.pk != op.pk or current.updated_at != op.updated_at:
+        return None
+    return {"state": alerts.notice_state(row), "reference": row.idempotency_key[-12:]}
