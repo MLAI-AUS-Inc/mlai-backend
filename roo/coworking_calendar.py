@@ -36,12 +36,15 @@ class LastCommitteeCancellationBlocked(ValueError):
 
     def __init__(self, booking_date: date):
         super().__init__(
-            f"This coworking booking for {booking_date.isoformat()} cannot be "
-            "cancelled yet because other booked members are relying on the "
-            "last booked committee member for access. Please arrange for "
-            "another active committee member to book for the same date, then "
-            "try cancelling again. Coordinate in #cowork-and-chill-melbourne. "
-            "The booking is still active and no refund has been issued."
+            f"You’re the only committee opener for {booking_date.isoformat()}, "
+            "and others are still booked.\n\n"
+            "1. Ask another active committee member to book the same date.\n"
+            "2. If nobody can open, alert attendees in #cowork-and-chill-melbourne "
+            "and privately. Ask them to cancel, or ask a Points Admin to help.\n"
+            "3. Once a replacement is booked or all other bookings are cancelled, "
+            "try cancelling again.\n\n"
+            "Your booking is still active and your points stay committed until you cancel. "
+            "Refunds follow the usual cutoff."
         )
 
 

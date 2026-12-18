@@ -161,7 +161,7 @@ repeat call on a cancelled booking returns it unchanged with
 `already_cancelled: true`.
 
 On weekends and Melbourne public holidays, the last active booked committee
-member cannot cancel while other active members remain booked for the same
+member cannot cancel while other members remain booked for the same
 date. This applies to today and future dates, including admin cancellations
 on the committee member's behalf and members without Slack accounts. The
 backend checks under the same date lock used by booking, before changing the
@@ -170,20 +170,33 @@ booking, returning a pass, or refunding points.
 A blocked cancellation returns HTTP 409 with
 `code: "last_committee_cancellation_blocked"` and an `error` explaining:
 
-> This coworking booking for [date] cannot be cancelled yet because other
-> booked members are relying on the last booked committee member for access.
-> Please arrange for another active committee member to book for the
-> same date, then try cancelling again. Coordinate in
-> #cowork-and-chill-melbourne. The booking is still active and no refund has
-> been issued.
+1. Arrange for another active committee member to book the same date using
+   their own account, then retry cancellation once their booking is confirmed.
+2. If nobody can open, post in `#cowork-and-chill-melbourne` that access cannot
+   be provided for that date, and privately notify affected attendees before
+   they travel. Ask attendees to cancel; an authorised Points Admin can help
+   cancel bookings and arrange applicable refunds.
+3. Once all other bookings for that date have been cancelled, retry cancellation.
+
+The message makes clear that the committee booking stays active and its Roo
+points remain committed until cancellation succeeds. Posting a notice alone
+does not unlock cancellation. Refunds follow the existing cutoff rules; gaining
+the ability to cancel does not extend the refund window.
 
 A replacement must have an active booking and an active committee role on an
 active MLAI account. A promise to cover, a booking on another date, or an
 inactive/cancelled replacement does not qualify. Once a replacement books, the
 original committee member can retry cancellation under the normal refund rules.
-Cancellation also remains available when no other active attendees remain, on
+Cancellation also remains available when no other bookings remain, on
 normal weekdays, or for past dates. An ordinary attendee's cancellation is not
-blocked by this committee rule.
+blocked by this committee rule. An uncancelled attendee booking still counts
+if the attendee's account is inactive; a Points Admin can cancel it on their
+behalf. Replacement cover still requires an active account.
+
+The backend verifies booking state only. It does not record or require proof
+of replacement requests, channel posts, private notifications, or organiser
+approval. Committee members follow the instructions themselves; the backend
+does not send those notifications or automatically cancel attendees' bookings.
 
 A rejected cancellation sends no channel announcements, attendee DMs, committee
 follow-up DMs, or emails: nobody has cancelled and access coverage is unchanged.

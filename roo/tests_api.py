@@ -2199,7 +2199,7 @@ class CoworkingCommitteeCoverageTests(APITestCase):
                         response = self.client.post(reverse('coworking-cancel'), payload, format='json')
                         self.assertEqual(response.status_code, 409)
                         self.assertEqual(response.data['code'], 'last_committee_cancellation_blocked')
-                        self.assertIn('another active committee member to book for the same date', response.data['error'])
+                        self.assertIn('another active committee member to book the same date', response.data['error'])
                         self.assertIn('booking is still active', response.data['error'])
                 public.assert_not_called()
                 private.assert_not_called()
@@ -2283,6 +2283,59 @@ class CoworkingCommitteeCoverageTests(APITestCase):
             self.assertEqual(response.status_code, 200)
             self.assertTrue(response.data['refunded'])
             self.assertEqual(PointsAccount.objects.get(user=user).balance, 50)
+
+    def test_last_committee_unlocks_only_after_all_three_attendees_cancel(self):
+        PointsAdmin.objects.create(user=self.committee, role='committee')
+        day = '2026-12-26'
+        opener = self._book(self.committee, day)
+        attendees = [self.member, self._member('UMEMBER2'), self._member('UMEMBER3')]
+        bookings = [(user, self._book(user, day)) for user in attendees]
+        for _, booking in bookings:
+            self.assertEqual(booking.status_code, 201)
+        payload = {'slack_user_id': self.committee.slack_id, 'booking_id': opener.data['id']}
+        with (
+            patch('integrations.services.slack.SlackService.send_message') as public,
+            patch('integrations.services.slack.SlackService.send_dm') as private,
+        ):
+            for user, booking in bookings:
+                blocked = self.client.post(reverse('coworking-cancel'), payload, format='json')
+                self.assertEqual(blocked.status_code, 409)
+                self.assertEqual(PointsAccount.objects.get(user=self.committee).balance, 42)
+                self.assertIsNone(CoworkingBooking.objects.get(pk=opener.data['id']).refund_ledger_entry_id)
+                cancelled = self.client.post(reverse('coworking-cancel'), {
+                    'slack_user_id': user.slack_id, 'booking_id': booking.data['id'],
+                }, format='json')
+                self.assertEqual(cancelled.status_code, 200)
+                self.assertTrue(cancelled.data['refunded'])
+            # Booking state alone unlocks cancellation; no notification proof is needed.
+            for _ in range(2):
+                cancelled = self.client.post(reverse('coworking-cancel'), payload, format='json')
+                self.assertEqual(cancelled.status_code, 200)
+                self.assertTrue(cancelled.data['refunded'])
+            public.assert_not_called()
+            private.assert_not_called()
+        self.assertEqual(PointsAccount.objects.get(user=self.committee).balance, 50)
+        self.assertEqual(Ledger.objects.filter(
+            reference_type='COWORKING_REFUND', reference_id=str(opener.data['id']),
+        ).count(), 1)
+
+    def test_inactive_attendee_booking_must_be_cancelled_before_last_committee(self):
+        PointsAdmin.objects.create(user=self.committee, role='committee')
+        opener = self._book(self.committee, '2026-12-26')
+        member = self._book(self.member, '2026-12-26')
+        self.member.is_active = False
+        self.member.save(update_fields=['is_active'])
+        payload = {'slack_user_id': self.committee.slack_id, 'booking_id': opener.data['id']}
+        self.assertEqual(self.client.post(reverse('coworking-cancel'), payload, format='json').status_code, 409)
+        cancelled = self.client.post(reverse('coworking-cancel'), {
+            'slack_user_id': self.admin.slack_id, 'booking_id': member.data['id'],
+        }, format='json')
+        self.assertEqual(cancelled.status_code, 200)
+        self.assertTrue(cancelled.data['refunded'])
+        cancelled = self.client.post(reverse('coworking-cancel'), payload, format='json')
+        self.assertEqual(cancelled.status_code, 200)
+        self.assertTrue(cancelled.data['refunded'])
+        self.assertEqual(PointsAccount.objects.get(user=self.committee).balance, 50)
 
     def test_committee_cancellation_allowed_on_normal_weekday_or_past_date(self):
         PointsAdmin.objects.create(user=self.committee, role='committee')

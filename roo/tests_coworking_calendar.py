@@ -80,9 +80,10 @@ class CoworkingCalendarTests(SimpleTestCase):
                     with self.assertRaises(LastCommitteeCancellationBlocked) as raised:
                         CoworkingService._check_cancellation_coverage(booking)
                     self.assertIn(day.isoformat(), str(raised.exception))
-                    self.assertIn('another active committee member to book for the same date', str(raised.exception))
-                    self.assertIn('booking is still active and no refund has been issued', str(raised.exception))
+                    self.assertIn('another active committee member to book the same date', str(raised.exception))
+                    self.assertIn('booking is still active', str(raised.exception))
                     bookings.return_value.exclude.assert_called_once_with(pk=booking.pk)
+                    bookings.assert_called_once_with(date=day, status='booked')
                 else:
                     CoworkingService._check_cancellation_coverage(booking)
 
@@ -111,6 +112,11 @@ class CoworkingCalendarTests(SimpleTestCase):
         self.assertIn('2026-12-26', response.data['error'])
         self.assertIn('#cowork-and-chill-melbourne', response.data['error'])
         self.assertIn('try cancelling again', response.data['error'])
+        self.assertIn('Once a replacement is booked or all other bookings are cancelled', response.data['error'])
+        self.assertIn('and privately', response.data['error'])
+        self.assertIn('Points Admin to help', response.data['error'])
+        self.assertIn('points stay committed until you cancel', response.data['error'])
+        self.assertIn('Refunds follow the usual cutoff', response.data['error'])
         public.assert_not_called()
         private.assert_not_called()
 

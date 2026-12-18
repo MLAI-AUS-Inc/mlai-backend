@@ -2147,7 +2147,7 @@ class CoworkingService:
 
     @staticmethod
     def _check_cancellation_coverage(booking: CoworkingBooking) -> None:
-        """Require a replacement before removing a relied-on committee booking.
+        """Allow cancellation once cover exists or all other bookings are cancelled.
 
         Called under the booking date lock, before changing the booking or wallet.
         """
@@ -2161,12 +2161,12 @@ class CoworkingService:
         if not is_committee:
             return
         remaining = CoworkingBooking.objects.filter(
-            date=booking.date, status='booked', user__is_active=True,
+            date=booking.date, status='booked',
         ).exclude(pk=booking.pk)
         if remaining.exists() and not remaining.filter(
             CoworkingService._active_committee_attendee(
                 user_id_field='user_id', slack_id_field='user__slack_id',
-            )
+            ), user__is_active=True,
         ).exists():
             raise LastCommitteeCancellationBlocked(booking.date)
 
