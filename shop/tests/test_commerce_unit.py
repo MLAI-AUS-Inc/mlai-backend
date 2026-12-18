@@ -303,8 +303,9 @@ class MailTests(SimpleTestCase):
                 operations.operate.__wrapped__(actor, o.pk, {"action": "collect"})
             actor.has_perm.return_value = False
             from rest_framework.exceptions import PermissionDenied
-            with self.assertRaises(PermissionDenied):
-                operations.operate.__wrapped__(actor, o.pk, {"action": "retry_email"})
+            with patch("shop.operations.is_mlai_admin_user", return_value=False):
+                with self.assertRaises(PermissionDenied):
+                    operations.operate.__wrapped__(actor, o.pk, {"action": "retry_email"})
 
     def test_receipt_and_pickup_are_distinct_and_html_escaped(self):
         o = order()
@@ -401,13 +402,68 @@ class CheckoutContractTests(SimpleTestCase):
             self.assertEqual(send.call_args_list[0], send.call_args_list[1])
             self.assertEqual(send.call_args.kwargs["idempotency_key"], f"shop/{o.pk}/shop_receipt")
 
-    def test_order_gate_blocks_catalogue_only_staff(self):
-        denied = Mock()
-        denied.has_perm.return_value = False
+    def test_order_capabilities_grant_handover_to_mlai_admins_and_keep_refunds_separate(self):
         from rest_framework.exceptions import PermissionDenied
-        for action in ("ready", "collect", "refund", "exchange"):
+        from shop.commerce_views import AdminOrdersView
+
+        member = Mock()
+        member.has_perm.return_value = False
+        with patch("shop.operations.is_mlai_admin_user", return_value=False):
+            self.assertEqual(operations.capabilities(member), {"handover": False, "refund": False})
+            for action in ("ready", "collect", "refund", "exchange", "retry_email"):
+                with self.assertRaises(PermissionDenied):
+                    operations.operate.__wrapped__(member, uuid4(), {"action": action})
             with self.assertRaises(PermissionDenied):
-                operations.operate.__wrapped__(denied, uuid4(), {"action": action})
+                AdminOrdersView().get(Obj(user=member))
+
+        committee = Mock()
+        committee.has_perm.return_value = False
+        with patch("shop.operations.is_mlai_admin_user", return_value=True):
+            self.assertEqual(operations.capabilities(committee), {"handover": True, "refund": False})
+            with self.assertRaises(PermissionDenied):
+                operations.operate.__wrapped__(committee, uuid4(), {"action": "refund"})
+            with patch("shop.commerce_views.Order.objects.all"), patch(
+                "shop.commerce_views.orders", return_value=[]
+            ):
+                response = AdminOrdersView().get(Obj(user=committee))
+                self.assertEqual(response.data, {"orders": [], "handover": True, "refund": False})
+
+        refund_staff = Mock()
+        refund_staff.has_perm.side_effect = lambda perm: perm == "shop.change_paymentevent"
+        with patch("shop.operations.is_mlai_admin_user", return_value=False):
+            self.assertEqual(operations.capabilities(refund_staff), {"handover": False, "refund": True})
+
+    def test_admin_orders_http_gate_enforces_verified_admin_and_flag(self):
+        from rest_framework.test import APIRequestFactory, force_authenticate
+        from shop.commerce_views import AdminOrdersView
+
+        def call(role, *, active=True, verified=True, has_refund=False):
+            user = Mock(is_authenticated=True, is_active=active, pk=7)
+            user.has_perm.side_effect = lambda perm: has_refund and perm == "shop.change_paymentevent"
+            request = APIRequestFactory().get("/")
+            force_authenticate(request, user=user)
+            with (
+                patch.object(AdminOrdersView, "throttle_classes", ()),
+                patch("community_chat.admin_access.has_verified_installation", return_value=verified),
+                patch("roo.permissions.mlai_admin_role", return_value=role),
+                patch("shop.commerce_views.Order.objects.all"),
+                patch("shop.commerce_views.orders", return_value=[]),
+            ):
+                return AdminOrdersView.as_view(http_method_names=["get", "head", "options"])(request)
+
+        for role in ("committee", "admin", "superuser"):
+            with self.subTest(role=role):
+                response = call(role, has_refund=(role == "superuser"))
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.data["handover"], True)
+                self.assertEqual(response.data["refund"], role == "superuser")
+                self.assertEqual(response["Cache-Control"], "no-store")
+
+        self.assertEqual(call(None).status_code, 403)
+        self.assertEqual(call("committee", active=False).status_code, 403)
+        self.assertEqual(call("committee", verified=False).status_code, 403)
+        with override_settings(SHOP_ADMIN_ENABLED=False):
+            self.assertEqual(call("superuser", has_refund=True).status_code, 403)
 
 
 class AccountBoundaryTests(SimpleTestCase):

@@ -9,7 +9,7 @@ from django.test import TestCase, TransactionTestCase, override_settings
 from rest_framework.exceptions import PermissionDenied
 
 from core.models import User
-from roo.models import Ledger, PointsAccount
+from roo.models import Ledger, PointsAccount, PointsAdmin
 from shop import mail, operations, payments, store
 from shop.catalogue import Conflict, ProductInput, prepare_photos, save_product
 from shop.commerce_views import orders
@@ -166,6 +166,50 @@ class CommerceTests(TestCase):
         self.assertEqual(operations.quantities(order.lines.all()), {"TEE-L": 1})
         self.assertEqual(ProductVariant.objects.get(sku="TEE-M").available, 1)
         self.assertEqual(ProductVariant.objects.get(sku="TEE-L").available, 0)
+
+    def test_committee_admin_can_handle_orders_but_cannot_refund(self):
+        order = store.checkout(*self.args, "points")
+        committee = User.objects.create_user("committee@example.test")
+        PointsAdmin.objects.create(
+            slack_user_id="U_COMMITTEE_SHOP", user=committee, role="committee", is_active=True,
+        )
+        admin = User.objects.create_user("admin@example.test")
+        PointsAdmin.objects.create(
+            slack_user_id="U_ADMIN_SHOP", user=admin, role="admin", is_active=True,
+        )
+        inactive_role = User.objects.create_user("former@example.test")
+        PointsAdmin.objects.create(
+            slack_user_id="U_FORMER_SHOP", user=inactive_role, role="committee", is_active=False,
+        )
+        inactive_user = User.objects.create_user("disabled@example.test")
+        inactive_user.is_active = False
+        inactive_user.save(update_fields=["is_active"])
+        PointsAdmin.objects.create(
+            slack_user_id="U_DISABLED_SHOP", user=inactive_user, role="admin", is_active=True,
+        )
+
+        self.assertEqual(operations.capabilities(committee), {"handover": True, "refund": False})
+        self.assertEqual(operations.capabilities(admin), {"handover": True, "refund": False})
+        self.assertEqual(operations.capabilities(inactive_role), {"handover": False, "refund": False})
+        self.assertEqual(operations.capabilities(inactive_user), {"handover": False, "refund": False})
+
+        operations.operate(committee, order.pk, {"action": "ready"})
+        order.emails.filter(kind="shop_pickup_ready").update(status="failed")
+        operations.operate(admin, order.pk, {"action": "retry_email"})
+        self.assertEqual(order.emails.get(kind="shop_pickup_ready").status, "queued")
+        order = operations.operate(committee, order.pk, {"action": "collect"})
+        operations.operate(admin, order.pk, {
+            "action": "exchange", "to": "TEE-L", "sku": "TEE-M", "quantity": 1,
+            "sellable_return": True, "reason": "Size", "expected": order.updated_at.isoformat(),
+        })
+        for actor in (committee, admin):
+            with self.assertRaises(PermissionDenied):
+                operations.operate(actor, order.pk, {
+                    "action": "refund", "reason": "Returned", "sellable": {"TEE-L": 1},
+                })
+        for denied in (inactive_role, inactive_user):
+            with self.assertRaises(PermissionDenied):
+                operations.operate(denied, order.pk, {"action": "ready"})
 
 
 @enabled
