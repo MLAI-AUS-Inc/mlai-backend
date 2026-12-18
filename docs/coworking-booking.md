@@ -174,8 +174,7 @@ A blocked cancellation returns HTTP 409 with
    their own account, then retry cancellation once their booking is confirmed.
 2. If nobody can open, post in `#cowork-and-chill-melbourne` that access cannot
    be provided for that date, and privately notify affected attendees before
-   they travel. Ask attendees to cancel; an authorised Points Admin can help
-   cancel bookings and arrange applicable refunds.
+   they travel. Ask everyone to cancel their own booking.
 3. Once all other bookings for that date have been cancelled, retry cancellation.
 
 The message makes clear that the committee booking stays active and its Roo

@@ -40,7 +40,7 @@ class LastCommitteeCancellationBlocked(ValueError):
             "and others are still booked.\n\n"
             "1. Ask another active committee member to book the same date.\n"
             "2. If nobody can open, alert attendees in #cowork-and-chill-melbourne "
-            "and privately. Ask them to cancel, or ask a Points Admin to help.\n"
+            "and privately. Ask everyone to cancel their own booking.\n"
             "3. Once a replacement is booked or all other bookings are cancelled, "
             "try cancelling again.\n\n"
             "Your booking is still active and your points stay committed until you cancel. "

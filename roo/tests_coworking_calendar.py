@@ -114,7 +114,7 @@ class CoworkingCalendarTests(SimpleTestCase):
         self.assertIn('try cancelling again', response.data['error'])
         self.assertIn('Once a replacement is booked or all other bookings are cancelled', response.data['error'])
         self.assertIn('and privately', response.data['error'])
-        self.assertIn('Points Admin to help', response.data['error'])
+        self.assertIn('Ask everyone to cancel their own booking', response.data['error'])
         self.assertIn('points stay committed until you cancel', response.data['error'])
         self.assertIn('Refunds follow the usual cutoff', response.data['error'])
         public.assert_not_called()
