@@ -108,13 +108,14 @@ Keep the same Stripe account and mode throughout reconciliation.
 
 ## Staff and operations
 
-The private editor and order handover views use the verified MLAI Admin gate
-above. Verified MLAI Admins (active admins, committee members and superusers)
-and staff with Django permission `shop.change_order` have handover access
-(`ready`, `collect`, `exchange` and `retry_email`). Full refunds remain
-separately gated on Django permission `shop.change_paymentevent`, which
-superusers also hold. Use the **Orders** tab at `/admin/shop/orders`. The admin
-API prefix is the same as the product editor.
+The private editor and `/admin/shop/orders` API share the verified MLAI Admin
+gate above (active admin, committee member or superuser on a verified Chat
+device, with `SHOP_ADMIN_ENABLED=true`). Verified MLAI Admins have handover
+access (`ready`, `collect`, `exchange` and `retry_email`); direct service calls
+to `shop.operations` also accept Django permission `shop.change_order` for
+handover. Full refunds remain separately gated on Django permission
+`shop.change_paymentevent`, which superusers also hold. Use the **Orders** tab
+at `/admin/shop/orders`. The admin API prefix is the same as the product editor.
 
 - GET `orders/` shows search and filter data, payment references, staff actions
   and email delivery status. POST `orders/<uuid>/` accepts `ready`, `collect`,

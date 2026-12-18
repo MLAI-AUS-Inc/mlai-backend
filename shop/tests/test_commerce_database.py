@@ -173,13 +173,41 @@ class CommerceTests(TestCase):
         PointsAdmin.objects.create(
             slack_user_id="U_COMMITTEE_SHOP", user=committee, role="committee", is_active=True,
         )
+        admin = User.objects.create_user("admin@example.test")
+        PointsAdmin.objects.create(
+            slack_user_id="U_ADMIN_SHOP", user=admin, role="admin", is_active=True,
+        )
+        inactive_role = User.objects.create_user("former@example.test")
+        PointsAdmin.objects.create(
+            slack_user_id="U_FORMER_SHOP", user=inactive_role, role="committee", is_active=False,
+        )
+        inactive_user = User.objects.create_user("disabled@example.test", is_active=False)
+        PointsAdmin.objects.create(
+            slack_user_id="U_DISABLED_SHOP", user=inactive_user, role="admin", is_active=True,
+        )
+
         self.assertEqual(operations.capabilities(committee), {"handover": True, "refund": False})
+        self.assertEqual(operations.capabilities(admin), {"handover": True, "refund": False})
+        self.assertEqual(operations.capabilities(inactive_role), {"handover": False, "refund": False})
+        self.assertEqual(operations.capabilities(inactive_user), {"handover": False, "refund": False})
+
         operations.operate(committee, order.pk, {"action": "ready"})
+        order.emails.filter(kind="shop_pickup_ready").update(status="failed")
+        operations.operate(admin, order.pk, {"action": "retry_email"})
+        self.assertEqual(order.emails.get(kind="shop_pickup_ready").status, "queued")
         operations.operate(committee, order.pk, {"action": "collect"})
-        with self.assertRaises(PermissionDenied):
-            operations.operate(committee, order.pk, {
-                "action": "refund", "reason": "Returned", "sellable": {"TEE-M": 1},
-            })
+        operations.operate(admin, order.pk, {
+            "action": "exchange", "to": "TEE-L", "sku": "TEE-M", "quantity": 1,
+            "sellable_return": True, "reason": "Size",
+        })
+        for actor in (committee, admin):
+            with self.assertRaises(PermissionDenied):
+                operations.operate(actor, order.pk, {
+                    "action": "refund", "reason": "Returned", "sellable": {"TEE-L": 1},
+                })
+        for denied in (inactive_role, inactive_user):
+            with self.assertRaises(PermissionDenied):
+                operations.operate(denied, order.pk, {"action": "ready"})
 
 
 @enabled
