@@ -6,7 +6,7 @@ from django.core.cache import cache
 from rest_framework.response import Response
 
 from .website_contract import WebsiteAuthorityError, connection_contract, SHA_PATTERN
-from .website_connections import authority_guard, contract_for
+from .website_connections import contract_for
 
 
 def _workflow_operation(connection, data, action):
@@ -25,7 +25,7 @@ def _workflow_operation(connection, data, action):
         if recorded_run and recorded_run != (data.get("run_id") or data.get("job_id")):
             valid = False
     else:
-        valid = operation.action == "cleanup"
+        valid = operation.action == "cleanup" or (action == "restoration" and operation.action == "remove-articles")
         if action == "cleanup":
             approved = operation.payload.get("approved_cleanup") or {}
             valid = (valid and operation.state in {"applying", "awaiting_merge", "awaiting_deployment", "completed"}
@@ -197,6 +197,7 @@ def issue_website_token(request):
 
 def mint_website_token(data, *, permission_mode="read", action="read", recovery_read=False):
     """Issue and track one ephemeral token under the same lock as revocation."""
+    from .website_connections import authority_guard
     from integrations.services.github_app import (create_installation_access_token, GitHubAppTokenError,
         GitHubWorkflowPermissionRequired, GitHubCIEvidencePermissionRequired, CI_EVIDENCE_PERMISSION_DETAIL,
         GitHubPermissionLookupUnavailable, require_installation_workflow_permissions)

@@ -1427,6 +1427,7 @@ ARTICLES_SETUP_DOCTOR_REPAIRS_ENABLED = _env_is_true('ARTICLES_SETUP_DOCTOR_REPA
 ARTICLES_FOUNDER_ALERT_THREADS_ENABLED = _env_is_true('ARTICLES_FOUNDER_ALERT_THREADS_ENABLED', True)
 # The 9 am founder-problem summary. Off under tests so sweep tests count only alerts.
 ARTICLES_FOUNDER_ALERT_SUMMARY_ENABLED = _env_is_true('ARTICLES_FOUNDER_ALERT_SUMMARY_ENABLED', not _RUNNING_TESTS)
+ARTICLES_WEBSITE_LIFECYCLE_ENABLED = os.getenv('ARTICLES_WEBSITE_LIFECYCLE_ENABLED', 'true').lower() == 'true'
 ARTICLES_WEBSITE_STATUS_V1_ENABLED = os.getenv('ARTICLES_WEBSITE_STATUS_V1_ENABLED', 'false').lower() == 'true'
 ARTICLES_WEBSITE_CONSISTENCY_ENABLED = os.getenv('ARTICLES_WEBSITE_CONSISTENCY_ENABLED', 'false').lower() == 'true'
 ARTICLES_WEBSITE_GOAL_RUNNER_ENABLED = os.getenv('ARTICLES_WEBSITE_GOAL_RUNNER_ENABLED', 'false').lower() == 'true'
@@ -3308,3 +3309,8 @@ KINDNESS_CREDITS_JSON = os.environ.get("KINDNESS_CREDITS_JSON", "")
 # The same content as URL-safe base64, which is how deploys carry it: raw JSON isn't safe
 # in a Docker Compose .env file ($ and " #" are interpreted). Used when the raw value is empty.
 KINDNESS_CREDITS_ENCODED = os.environ.get("KINDNESS_CREDITS_ENCODED", "")
+
+
+# Opt in after deploying Content Factory removal preview and reconciliation support.
+ARTICLES_WEBSITE_REMOVAL_ENABLED = _env_is_true("ARTICLES_WEBSITE_REMOVAL_ENABLED", False)
+ARTICLES_WEBSITE_BULK_REMOVAL_ENABLED = _env_is_true("ARTICLES_WEBSITE_BULK_REMOVAL_ENABLED", False)

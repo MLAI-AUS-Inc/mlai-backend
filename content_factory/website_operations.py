@@ -178,6 +178,8 @@ def validate_operation(connection, payload, *, worker_cleanup=False, restoration
     op = connection.operations.filter(pk=identifier).first()
     if op is None:
         raise WebsiteAuthorityError("website_operation_changed", "The operation does not belong to this website.")
+    if op.action == "remove-articles" and not restoration:
+        raise WebsiteAuthorityError("website_operation_changed", "This approval only covers the reviewed removal.")
     if op.action == "article-recheck":
         from .article_recovery_checks import permits_read
         if (recovery_read is True and not (worker_cleanup or restoration or cancellation or cancellation_receipt
@@ -287,6 +289,13 @@ def validate_operation(connection, payload, *, worker_cleanup=False, restoration
                 or not isinstance(requested, list) or not set(requested).issubset(set(allowed))):
             raise WebsiteAuthorityError("worker_cleanup_scope_mismatch", "Cleanup is limited to the approved removal manifest.")
     elif restoration:
+        if op.action == "remove-articles":
+            from .website_removal import validate_worker_scope
+            if (op.generation != connection.generation or payload.get("action") not in {"restoration", "restoration_read"}
+                    or (payload["action"] == "restoration" and op.state != "applying")):
+                raise WebsiteAuthorityError("restoration_scope_mismatch", "Review the current removal before applying it.")
+            validate_worker_scope(op, payload)
+            return op
         if (op.action != "cleanup" or op.generation != connection.generation
                 or payload.get("setup_run_id") not in op.payload.get("setup_run_ids", [])):
             raise WebsiteAuthorityError("restoration_scope_mismatch", "Restoration is limited to the owned integration manifest.")
@@ -587,6 +596,10 @@ def operation_summary(op):
     from .website_preview_recovery import project
     recovery = project(op)
     receipt = prepare_receipt(op, preview_recovery=recovery) if op.action == "prepare" else op.receipt
+    if op.action == "reset" and op.payload.get("recheck"):
+        receipt = {**receipt, "recheck": True}
+        if state == "rechecking":
+            state = "running"
     if op.action == "workflow" and "setup_authorization_incident_v1" in (receipt or {}):
         receipt = dict(receipt)
         receipt.pop("setup_authorization_incident_v1")

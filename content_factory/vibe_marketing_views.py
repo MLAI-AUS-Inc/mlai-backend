@@ -117,6 +117,7 @@ from content_analytics.services.config import (
     analytics_article_manifest,
     analytics_config_for_content_factory,
 )
+from content_factory.website_removal_manifest import archived_run, current_articles
 from content_factory.article_publish_status import (
     advance_publish_status,
     article_bucket,
@@ -2900,7 +2901,7 @@ def _written_topic_memory(organization, *, keyword_limit=None):
     if keyword_limit:
         keyword_qs = keyword_qs.order_by("-metrics_updated_at")[:keyword_limit]
     keywords = {keyword.keyword_normalized: keyword for keyword in keyword_qs}
-    articles = list(WrittenArticle.objects.filter(organization=organization).order_by("-created_at")[:50])
+    articles = list(current_articles(organization).order_by("-created_at")[:50])
     written_by_keyword = {
         _normalize_keyword_memory(article.primary_keyword): article
         for article in articles
@@ -3270,7 +3271,7 @@ def _recent_written_topics(organization, *, limit=8):
     # by slug changes) still yields up to `limit` cards.
     articles = _collapse_written_articles_by_topic(
         list(
-            WrittenArticle.objects.filter(organization=organization)
+            current_articles(organization)
             .order_by("-created_at")[: max(limit * 5, 40)]
         )
     )[:limit]
@@ -4122,7 +4123,7 @@ def _apply_publish_child_evidence_to_article_inner(organization, source_run, chi
             break
     if not slug:
         return None
-    article = WrittenArticle.objects.filter(organization=organization, slug=slug).first()
+    article = current_articles(organization).filter(slug=slug).first()
     if article is None:
         return None
     if article.source_run_id and source_run and article.source_run_id != source_run.run_id:
@@ -17230,7 +17231,7 @@ class VibeMarketingWrittenArticleDiscardView(APIView):
             return library.external(request=request, context=context, action="discard", resource=article_id,
                 invoke=lambda: self.post(request, article_id))
 
-        article = WrittenArticle.objects.filter(organization=context.organization, id=article_id).first()
+        article = current_articles(context.organization).filter(id=article_id).first()
         if article is None:
             # Also the double-click case: the first request deleted the row.
             return Response({"detail": "Article not found."}, status=status.HTTP_404_NOT_FOUND)
@@ -17947,7 +17948,7 @@ def _baseline_published_articles(organization, *, limit=8):
 
     articles = []
     rows = (
-        WrittenArticle.objects.filter(organization=organization)
+        current_articles(organization)
         .filter(
             Q(live_url__isnull=False) & ~Q(live_url="")
             | Q(
@@ -20899,6 +20900,10 @@ def _project_setup_pr_creation_failure(run, config, remote_data):
 
 def control_article_run(*, user, context, run, action, data, run_id=None, goal_operation_id=None, idempotency_key=None, staff_setup_recovery=None):
     """Execute the canonical owned operation for HTTP and MCP transports."""
+    if (action in {"promote-bundle", "publish-pr", "approve", "merge-publish-pr", "resume", "restart", "revise"}
+            and run.workflow in ARTICLE_WORKFLOWS | {"article_publish", "publish_article"}
+            and archived_run(getattr(context.organization, 'pk', None), run)):
+        return Response({"detail": "This article is archived. Its saved copy is read-only."}, status=409)
     from .website_verified_setup_publication import is_recovered
     if is_recovered(run) and action in {"resume", "restart", "revise", "retry-preview-quality"}:
         return Response({"detail": "This setup is limited to review of its verified preview."}, status=409)

@@ -27,7 +27,7 @@ from django.utils.dateparse import parse_datetime
 from integrations import http_client as http_requests
 from integrations.services.github_app import GitHubAppTokenError, create_installation_access_token
 
-from .models import ArticlePublishStatus, WrittenArticle
+from .models import ArticlePublishStatus
 
 logger = logging.getLogger(__name__)
 
@@ -207,7 +207,8 @@ def refresh_publish_statuses(organization, config=None, *, limit=6, force=False,
     """
     now = timezone.now()
     deadline = time.monotonic() + max_seconds
-    selected=WrittenArticle.objects.filter(organization=organization)
+    from .website_removal_manifest import current_articles
+    selected = current_articles(organization)
     if source_run_ids is not None:
         selected=selected.filter(source_run_id__in=source_run_ids)
     candidates = list(selected.order_by(F("live_checked_at").asc(nulls_first=True), "created_at")[:25])
