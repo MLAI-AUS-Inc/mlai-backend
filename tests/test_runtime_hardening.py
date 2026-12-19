@@ -551,7 +551,7 @@ with patch('dotenv.load_dotenv', return_value=False), \
         self.assertLess(
             deploy.index('docker compose stop "\\${all_runtime_writer_services[@]}"'),
             deploy.index(
-                'docker compose up -d --no-deps --force-recreate "\\${runtime_services[@]}"'
+                'docker compose up -d --no-deps --force-recreate "\\${runtime_start_services[@]}"'
             ),
         )
 
