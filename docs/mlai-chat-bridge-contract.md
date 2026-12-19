@@ -775,6 +775,34 @@ Community Chat exposes these owner-authenticated endpoints:
   sharing consent, and Roo's replies in that group DM are mirrored. If Slack
   refuses to add Roo, the 400 carries `code: "roo_group_dm_refused"`. Brief
   shared-budget waits (up to 4 seconds in total) are absorbed before answering.
+- Clients can opt in with `resumable: true`. Enable
+  `MESSAGE_SYNC_DM_COMPOSE_ENABLED` on bridge workers before web servers.
+  The default is off and legacy opens stay synchronous. A busy connection
+  returns HTTP 202 with `state: waiting` before any work is queued. Repeat
+  the original request in this case. HTTP 202 with `state: provisioning`
+  includes a `request_id`. Poll the same endpoint with `resumable: true`,
+  `action: compose_status`, `recipients` and `request_id`. Omit the ID to
+  recover a lost first response. This lookup never enqueues work.
+  The Slack connection's sync cursor holds up to eight intents for three
+  minutes. The last sixteen results are reusable for five minutes. Matching
+  requires the same recipients, workspace, consenting owner, OAuth generation
+  and verified device. Workers never replay an interrupted claim automatically.
+  HTTP 409 requires explicit user action. HTTP 200 with `state: ready`
+  returns both conversation IDs and the display name. Verify relay membership
+  before entering the room. Opening a room sends no message and does not wait
+  for history. For rollback, disable web admission first and let the workers
+  finish pending claims before disabling the worker flag.
+- On the same endpoint, `action: delivery_receipts` accepts `channel_id` and
+  up to twenty hex `event_ids`. The `deliveries` map reports `pending`,
+  `confirmed`, `stopped` or `unconfirmed` for the authenticated device's own
+  creates in the current room audience. Only a completed record with a Slack
+  timestamp confirms delivery. Missing evidence never authorizes a resend.
+  This action works independently of the compose flag.
+- `MESSAGE_SYNC_DM_PRIORITY_ENABLED` defaults off. Enable on web and workers
+  together to let background pages yield briefly during interactive work,
+  bound history read timeouts, prefer outgoing private deliveries and settle
+  a matching Slack owner echo before retry. Disable to restore the prior
+  scheduling policy.
 - When MLAI's own Slack request budget defers a call (or Slack itself returns
   429), both `slack/users/` and `slack/dms/` answer `429` with
   `{"error": "slack_rate_limited", "retry_after_seconds": N, "detail": "..."}`

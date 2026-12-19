@@ -752,6 +752,7 @@ jobs:
           community_chat.tests.test_password_auth \
           community_chat.tests.test_slack_dm_ineligible_retirement \
           community_chat.tests.test_slack_dm_io_authority \
+          community_chat.tests.test_slack_dm_operations.ComposeTests \
           community_chat.tests.test_slack_dm_mirror \
           community_chat.tests.test_slack_dm_registration_ledger \
           community_chat.tests.test_slack_endpoint_errors \
@@ -1267,6 +1268,7 @@ jobs:
           community_chat.tests.test_badge_daily.DailyJobTests.test_shadow_run_writes_no_receipts_and_takes_no_locks \
           community_chat.tests.test_badge_grants.GrantBadgeTests.test_dry_run_validates_takes_no_lock_and_writes_nothing \
           roo.tests_api.FirstChannelPostAwardConcurrencyTests \
+          community_chat.tests.test_slack_dm_operations.ComposeContentionTests \
           community_chat.tests.test_slack_dm_io_authority.SlackDmIoAuthorityTransactionTests \
           community_chat.tests.test_slack_dm_registration_ledger.SlackDmDeliveryLeaseTransactionTests \
           integrations.tests_slack_connector_authority.SlackConnectorAuthorityPostgresTests \
@@ -2157,6 +2159,8 @@ jobs:
         MLAI_CHAT_ACCOUNT_KEY_SECRET: ${{ secrets.MLAI_CHAT_ACCOUNT_KEY_SECRET }}
         MESSAGE_SYNC_TARGETED_READ_POLLING: ${{ vars.MESSAGE_SYNC_TARGETED_READ_POLLING || 'false' }}
         MESSAGE_SYNC_OPEN_PRIORITY_ENABLED: ${{ vars.MESSAGE_SYNC_OPEN_PRIORITY_ENABLED || 'true' }}
+        MESSAGE_SYNC_DM_COMPOSE_ENABLED: ${{ vars.MESSAGE_SYNC_DM_COMPOSE_ENABLED || 'false' }}
+        MESSAGE_SYNC_DM_PRIORITY_ENABLED: ${{ vars.MESSAGE_SYNC_DM_PRIORITY_ENABLED || 'false' }}
         MESSAGE_SYNC_UNREAD_PREFETCH_ENABLED: ${{ vars.MESSAGE_SYNC_UNREAD_PREFETCH_ENABLED || 'false' }}
         MESSAGE_SYNC_DEVICE_FANOUT_BATCH: ${{ vars.MESSAGE_SYNC_DEVICE_FANOUT_BATCH || '0' }}
         MESSAGE_SYNC_UNREAD_PREFETCH_PER_HOUR: ${{ vars.MESSAGE_SYNC_UNREAD_PREFETCH_PER_HOUR || '6' }}

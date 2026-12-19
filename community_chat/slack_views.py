@@ -723,7 +723,18 @@ class SlackDmStartView(SlackDmMirrorApiView):
                     )
                 }
             )
-        slack_user_ids = request.data.get("slack_user_ids")
+        if request.data.get("action") == "delivery_receipts":
+            from integrations.services.slack_dm_operations import delivery_receipts
+            try:
+                payload = delivery_receipts(
+                    request.user, public_key.lower(), request.data.get("channel_id"),
+                    request.data.get("event_ids"),
+                )
+            except SlackDmMirrorAuthorizationError:
+                return Response({"error": "slack_authority_changed"}, status=403)
+            return Response(payload, headers={"Cache-Control": "private, no-store"})
+        lookup_only = request.data.get("action") == "compose_status"
+        slack_user_ids = request.data.get("recipients" if lookup_only else "slack_user_ids")
         if slack_user_ids is None and request.data.get("slack_user_id"):
             slack_user_ids = [request.data.get("slack_user_id")]
         if not isinstance(slack_user_ids, list):
@@ -732,6 +743,14 @@ class SlackDmStartView(SlackDmMirrorApiView):
             )
         try:
             grant = active_grant_for_user(request.user)
+            if request.data.get("resumable") is True and settings.MESSAGE_SYNC_DM_COMPOSE_ENABLED:
+                from integrations.services.slack_dm_operations import request_compose
+                code, payload = request_compose(
+                    grant, public_key, slack_user_ids, request.data.get("request_id"), lookup_only=lookup_only,
+                )
+                return Response(payload, status=code, headers={"Cache-Control": "private, no-store"})
+            if lookup_only or request.data.get("request_id"):
+                return Response({"error": "dm_request_unavailable"}, status=409)
             payload = open_slack_dm(
                 grant,
                 slack_user_ids=slack_user_ids,

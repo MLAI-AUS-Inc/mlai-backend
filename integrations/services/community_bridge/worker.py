@@ -121,6 +121,8 @@ class CommunityBridgeDiscordClient(discord.Client):
                 self.slack_dm_history_loop.change_interval(seconds=1.0)
             self.slack_dm_history_loop.start()
             self.slack_dm_delivery_loop.start()
+            if settings.MESSAGE_SYNC_DM_COMPOSE_ENABLED:
+                self.dm_compose_loop.start()
             self.sync_inbox_loop.start()
             self.slack_read_state_loop.start()
             self._slack_dm_maintenance_started = True
@@ -138,6 +140,7 @@ class CommunityBridgeDiscordClient(discord.Client):
                      self.slack_user_directory_loop):
             loop.cancel()
         self.member_channel_maintenance_loop.cancel()
+        self.dm_compose_loop.cancel()
         await super().close()
 
     async def on_message(self, message: discord.Message) -> None:
@@ -232,6 +235,11 @@ class CommunityBridgeDiscordClient(discord.Client):
             await self._dispatch_public_deliveries(limit=20, continuous=True)
             return
         await self.process_public_deliveries_once(limit=20)
+
+    @tasks.loop(seconds=0.75)
+    async def dm_compose_loop(self):
+        """Keep user-initiated provisioning separate from background history."""
+        await _run_compose_workers()
 
     @tasks.loop(seconds=5.0)
     async def slack_dm_discovery_loop(self) -> None:
@@ -1122,6 +1130,8 @@ async def _run_headless_delivery_worker(client: CommunityBridgeDiscordClient) ->
             await asyncio.sleep(5.0)
 
     async with asyncio.TaskGroup() as group:
+        if settings.MESSAGE_SYNC_DM_COMPOSE_ENABLED:
+            group.create_task(_run_compose_workers())
         group.create_task(inbox_loop())
         group.create_task(read_state_loop())
         group.create_task(_run_discovery_loop())
@@ -1130,6 +1140,13 @@ async def _run_headless_delivery_worker(client: CommunityBridgeDiscordClient) ->
         group.create_task(private_delivery_loop())
         group.create_task(user_directory_loop())
         group.create_task(member_channel_loop())
+
+
+async def _run_compose_workers():
+    from integrations.services.slack_dm_operations import process_compose
+
+    # Independent slots keep a single slow Slack account from blocking others.
+    await run_slots(lambda _: process_compose(), slots=2, idle_seconds=0.75)
 
 
 def _history_turn(slot):
