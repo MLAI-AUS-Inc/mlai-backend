@@ -17,6 +17,7 @@ from .account_ban_views import AccountBanView
 from .member_entry_view import member_entry_status
 from .client_events import ClientEventsView
 from .desktop_installs import DesktopHeartbeatView
+from .socials_views import SocialsCalendarView, SocialsCancelView, SocialsMoveView
 from .admin_member_progress_views import AdminMemberProgressView
 from .admin_wrapped_stats_views import AdminWrappedStatsSendView, AdminWrappedStatsView
 from .admin_views import (
@@ -226,6 +227,9 @@ urlpatterns = [
     ),
     path("shop/", include("shop.member_urls")),
     path("admin/shop/", include("shop.urls")),
+    path("admin/socials/", SocialsCalendarView.as_view(), name="community_chat_socials"),
+    path("admin/socials/<slug:post_id>/move/", SocialsMoveView.as_view(), name="community_chat_socials_move"),
+    path("admin/socials/<slug:post_id>/cancel/", SocialsCancelView.as_view(), name="community_chat_socials_cancel"),
     path("admin/team/", AdminTeamView.as_view(), name="community_chat_admin_team"),
     path("admin/team/search/", AdminTeamSearchView.as_view(), name="community_chat_admin_team_search"),
     path("admin/team/<int:member_id>/", AdminTeamMemberView.as_view(), name="community_chat_admin_team_member"),
