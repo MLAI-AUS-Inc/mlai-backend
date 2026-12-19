@@ -57,7 +57,9 @@ class ComposeTests(SlackDmIoAuthorityFixture, TestCase):
         }
         with self.assertRaisesRegex(dm.SlackDmMirrorError, "unsupported conversation"):
             open_group()
-        client.conversations_info.return_value = {"channel": {"id": "CGROUP", "is_mpim": True}}
+        client.conversations_info.return_value = {
+            "channel": {"id": "CGROUP", "is_channel": True, "is_mpim": True, "members": []},
+        }
         client.conversations_members.return_value = {"members": ["UOWNER", "UOTHER", "UUNEXPECTED"]}
         with self.assertRaisesRegex(dm.SlackDmMirrorError, "unsupported conversation"):
             open_group()

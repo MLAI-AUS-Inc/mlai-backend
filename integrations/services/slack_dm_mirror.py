@@ -1071,7 +1071,6 @@ def open_slack_dm(
             or raw_channel.get("id") != channel_id
             or raw_channel.get("is_mpim") is not True
             or raw_channel.get("is_im")
-            or raw_channel.get("is_channel")
             or _is_external_shared_conversation(raw_channel)
         ):
             raise SlackDmMirrorError("Slack returned an unsupported conversation.")
