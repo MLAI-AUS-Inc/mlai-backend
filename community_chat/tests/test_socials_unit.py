@@ -182,6 +182,44 @@ class SocialCalendarTests(SimpleTestCase):
                 self.assertEqual(self.call()["posts"], [])
         self.assertEqual([w[0] for w in self.provider.writes], ["POST", "PATCH", "DELETE"] * 2)
 
+    def test_x_distinct_owners_move_both_ways_and_cancel(self):
+        rows = [dict(ACCOUNTS[1], platform="twitter", publishers=[SAM, EDITOR]),
+                dict(ACCOUNTS[2], platform="twitter")]
+        window = {"start": self.today.isoformat(), "end": (self.today + timedelta(days=14)).isoformat(),
+                  "include_x": "1"}
+        with patch(__name__ + ".ACCOUNTS", rows), override_settings(SOCIALS_ACCOUNTS=json.dumps(rows)):
+            self.call(dict(self.payload, account_id="ig", content="a" * 281), expect=400)
+            self.assertFalse(self.provider.writes)
+            for account in ("ig", "private"):
+                post = self.call(dict(self.payload, account_id=account, content="a" * 280))["post"]
+                raw = self.provider.posts[post["id"]]
+                self.assertEqual(raw["platforms"][0]["platform"], "twitter")
+                self.assertEqual(raw["platforms"][0]["accountId"], account)
+                self.assertNotIn("publishNow", raw)
+                self.move(post)
+                self.assertEqual(raw["scheduledFor"], instant(5))
+                raw["scheduledFor"] = instant(6)
+            result = self.call(window=window)
+            self.assertEqual([a["owner"] for a in result["accounts"]], ["mlai", "personal"])
+            shared, personal = result["posts"]
+            self.user = EDITOR
+            self.assertEqual(self.call(window=window)["posts"], [shared])
+            self.cancel(personal, expect=403)
+            self.user = SAM
+            for item in (shared, personal):
+                self.assertEqual(item["scheduled_for"], instant(6))
+                self.assertTrue(self.cancel(item)["confirmed"])
+            self.assertFalse(self.provider.posts)
+
+    def test_x_compatibility_and_permalinks(self):
+        rows = [ACCOUNTS[0], dict(ACCOUNTS[1], platform="twitter")]
+        with patch(__name__ + ".ACCOUNTS", rows), override_settings(SOCIALS_ACCOUNTS=json.dumps(rows)):
+            self.assertEqual([a["platform"] for a in self.call()["accounts"]], ["linkedin"])
+        for host in ("x.com", "twitter.com"):
+            link = f"https://{host}/example/status/42"
+            self.assertEqual(socials._permalink(link, "twitter"), link)
+            self.assertIsNone(socials._permalink(f"https://{host}.invalid/", "twitter"))
+
     def test_page_and_tiktok_are_mlai_only_and_recheck_before_writing(self):
         rows = [dict(ACCOUNTS[1], id="fb", platform="facebook", platform_user_id="123:page:13"), dict(ACCOUNTS[1], id="tt", platform="tiktok")]
         with patch(__name__ + ".ACCOUNTS", rows), override_settings(SOCIALS_ACCOUNTS=json.dumps(rows)):

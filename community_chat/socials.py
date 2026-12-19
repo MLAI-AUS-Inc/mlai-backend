@@ -26,7 +26,7 @@ MELBOURNE = ZoneInfo("Australia/Melbourne")
 LEAD = timedelta(minutes=10)
 RESOURCE = re.compile(r"[A-Za-z0-9_-]{1,100}")
 PLATFORMS = {"linkedin": "linkedin.com", "instagram": "instagram.com",
-             "facebook": "facebook.com", "tiktok": "tiktok.com"}
+             "facebook": "facebook.com", "tiktok": "tiktok.com", "twitter": "x.com"}
 PUBLIC_URL = URLValidator(schemes=["https"])
 
 
@@ -226,7 +226,8 @@ def _permalink(value, platform):
     try:
         host = _https(value).hostname
         domain = PLATFORMS[platform]
-        if host == domain or host.endswith("." + domain):
+        domains = (domain, "twitter.com") if platform == "twitter" else (domain,)
+        if any(host == d or host.endswith("." + d) for d in domains):
             return value
     except CalendarError:
         pass
@@ -279,6 +280,7 @@ def _snapshot(grant, post):
     recycling = post.get("recycling") or {}
     editable = (
         grant.can_publish and status == "scheduled" and actual == common
+        and not (grant.platform == "twitter" and (options.get("threadItems") or options.get("article")))
         and not post.get("fromQueue") and not post.get("recycledFromPostId")
         and isinstance(recycling, dict) and not recycling.get("enabled") and not post.get("warnings")
         and images is not None and (grant.platform not in ("instagram", "tiktok") or len(images) == 1)
@@ -325,10 +327,13 @@ def _load(grant, start, end):
         return account, []
 
 
-def calendar(user, start, end):
+def calendar(user, start, end, *, include_x=False):
     """Read the effective times on every refresh, including changes made outside Chat."""
     require_mlai_admin(user)
     grants = destinations_for(user)
+    # Older clients reject the entire response on an unknown network.
+    if not include_x:
+        grants = {k: g for k, g in grants.items() if g.platform != "twitter"}
     if not grants:
         raise AdminError()
     start, end = _window(start, end)
@@ -361,7 +366,8 @@ def _verify(grant, client, post_id, target, marker, content, images, expected_op
 
 def _create(grant, data):
     target = _when(data.get("scheduled_for"))
-    content = _text(data.get("content"), 2200 if grant.platform == "instagram" else 3000)
+    limit = {"instagram": 2200, "twitter": 280}.get(grant.platform, 3000)
+    content = _text(data.get("content"), limit)
     image = data.get("image_url") or None
     expected_options = {}
     if grant.platform == "tiktok":
