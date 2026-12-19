@@ -54,6 +54,11 @@ def admin_sections(request) -> list[str]:
     from crm.studio.access import actor_allowed
 
     sections = ["crm"] if crm_enabled() else []
+    if settings.SOCIALS_ENABLED:
+        from .socials import destinations_for
+
+        if destinations_for(request.user):
+            sections.append("socials")
     if settings.SHOP_ADMIN_ENABLED:
         sections.append("shop")
     if actor_allowed(request.user):

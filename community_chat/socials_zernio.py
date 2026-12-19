@@ -1,0 +1,213 @@
+"""Small Zernio v2 client for the Socials pilot.
+
+The caller authorises the account and post, checks revisions and verifies
+writes by reading them back. Never retry a write implicitly here.
+"""
+
+import json
+import re
+from datetime import datetime, timedelta, timezone
+from time import monotonic
+
+import requests
+
+_BASE = "https://api.zernio.com/v2"
+_MAX_BYTES = 2 * 1024 * 1024
+_MAX_PAGES = 10
+_ERRORS = {
+    400: "invalid", 401: "unauthorized", 403: "unauthorized", 404: "not_found",
+    408: "timeout", 409: "conflict", 412: "conflict", 422: "invalid",
+    429: "rate_limited", 504: "timeout",
+}
+
+
+class ZernioError(Exception):
+    """A safe error code, without provider text, post data or credentials."""
+
+    def __init__(self, code: str):
+        self.code = code
+        super().__init__(code)
+
+
+def _resource_id(value: str) -> str:
+    if not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,255}", value):
+        raise ZernioError("invalid")
+    return value
+
+
+def _future(value: str) -> str:
+    # Zernio publishes immediately if a scheduled time is in the past.
+    try:
+        when = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        raise ZernioError("invalid") from None
+    if when.tzinfo is None or when <= datetime.now(timezone.utc) + timedelta(minutes=1):
+        raise ZernioError("invalid")
+    return value
+
+
+class ZernioClient:
+    """Access only the v2 scheduling endpoints using a server-held API key."""
+
+    def __init__(self, api_key: str):
+        if not api_key or not api_key.isascii() or not api_key.isprintable() or " " in api_key:
+            raise ZernioError("unauthorized")
+        self._key = api_key
+
+    def _request(self, method, path, *, params=None, body=None, key=None, expected_id=None):
+        headers = {"Authorization": f"Bearer {self._key}", "Accept": "application/json"}
+        if key is not None:
+            headers["Idempotency-Key"] = key
+        try:
+            with requests.Session() as session:
+                session.trust_env = False
+                with session.request(
+                    method, _BASE + path, params=params, json=body, headers=headers,
+                    timeout=(2, 6), stream=True, allow_redirects=False,
+                ) as response:
+                    if not 200 <= response.status_code < 300:
+                        raise ZernioError(_ERRORS.get(response.status_code, "unavailable"))
+                    data = bytearray()
+                    for chunk in response.iter_content(65536):
+                        if len(data) + len(chunk) > _MAX_BYTES:
+                            raise ZernioError("incomplete")
+                        data.extend(chunk)
+            result = json.loads(data)
+        except requests.Timeout:
+            raise ZernioError("timeout") from None
+        except requests.RequestException:
+            raise ZernioError("unavailable") from None
+        except (ValueError, RecursionError):
+            raise ZernioError("incomplete") from None
+        if not isinstance(result, dict) or "error" in result:
+            raise ZernioError("incomplete")
+        if expected_id is not None and result.get("id") != expected_id:
+            raise ZernioError("incomplete")
+        return result
+
+    def get_account(self, account_id: str) -> dict:
+        """Return a single connection, including metadata for identity checks."""
+        return self._request(
+            "GET", f"/accounts/{_resource_id(account_id)}",
+            params={"include": "metadata"}, expected_id=account_id,
+        )
+
+    def get_post(self, post_id: str) -> dict:
+        """Read the provider's current job and destination-specific settings."""
+        return self._request(
+            "GET", f"/posts/{_resource_id(post_id)}",
+            params={"include": "platformOptions"}, expected_id=post_id,
+        )
+
+    def list_posts(self, account_id: str, from_date: str, to_date: str) -> list[dict]:
+        """List all states for one account in an ISO-8601 date-time window."""
+        return self._post_pages(account_id, fromDate=from_date, toDate=to_date)
+
+    def find_posts(self, account_id: str, external_id: str) -> list[dict]:
+        """Find potential matches after a create whose result was uncertain."""
+        if not external_id:
+            raise ZernioError("invalid")
+        return self._post_pages(account_id, externalId=external_id)
+
+    def default_destination(self, account_id: str) -> dict:
+        """Require exactly one default Page or member, across all destination pages."""
+        rows = self._pages(f"/accounts/{_resource_id(account_id)}/destinations", {"limit": 100})
+        defaults = [row for row in rows if row.get("isDefault") is True]
+        if len(defaults) != 1:
+            raise ZernioError("unavailable")
+        return defaults[0]
+
+    def photo_audiences(self, account_id: str) -> list[str]:
+        """Read the TikTok creator's current photo audience choices."""
+        data = self._request("GET", f"/accounts/{_resource_id(account_id)}/publishing-limits",
+                             params={"mediaType": "photo"})
+        levels = data.get("privacyLevels")
+        if data.get("platform") != "tiktok" or not isinstance(levels, list):
+            raise ZernioError("unavailable")
+        if data.get("canPostMore") is not True:
+            return []
+        known = ("PUBLIC_TO_EVERYONE", "MUTUAL_FOLLOW_FRIENDS", "FOLLOWER_OF_CREATOR", "SELF_ONLY")
+        return [name for name in known if any(isinstance(x, dict) and x.get("value") == name for x in levels)]
+
+    def _post_pages(self, account_id, **filters):
+        params = {
+            "accountId": _resource_id(account_id), "limit": 100,
+            "include": "platformOptions", **filters,
+        }
+        return self._pages("/posts", params)
+
+    def _pages(self, path, params):
+        results = []
+        seen = set()
+        deadline = monotonic() + 12
+        for _ in range(_MAX_PAGES):
+            if monotonic() >= deadline:
+                raise ZernioError("timeout")
+            page = self._request("GET", path, params=params)
+            rows, pagination = page.get("data"), page.get("pagination")
+            if (not isinstance(rows, list) or not isinstance(pagination, dict)
+                    or len(rows) > params["limit"] or not all(isinstance(row, dict) for row in rows)):
+                raise ZernioError("incomplete")
+            results.extend(rows)
+            # A filtered page can be empty while there are still matches ahead.
+            more, cursor = pagination.get("hasMore"), pagination.get("nextCursor")
+            if more is False and cursor is None:
+                return results
+            if (more is not True or not isinstance(cursor, str) or not cursor
+                    or len(cursor) > 8192 or cursor in seen):
+                raise ZernioError("incomplete")
+            seen.add(cursor)
+            params = {**params, "cursor": cursor}
+        raise ZernioError("incomplete")
+
+    def create_post(
+        self, *, account_id: str, platform: str, content: str, scheduled_for: str,
+        external_id: str, idempotency_key: str, image_url: str | None = None,
+        organization_urn: str | None = None, page_id: str | None = None,
+        audience: str | None = None, consent: bool = False, own_brand: bool = False,
+    ) -> dict:
+        """Create one scheduled single-destination post."""
+        if (platform not in ("linkedin", "instagram", "facebook", "tiktok") or (platform in ("instagram", "tiktok") and not image_url)
+                or not isinstance(external_id, str) or not 1 <= len(external_id) <= 255
+                or not isinstance(idempotency_key, str) or not re.fullmatch(r"[!-~]{1,255}", idempotency_key)):
+            raise ZernioError("invalid")
+        target = {"platform": platform, "accountId": _resource_id(account_id)}
+        if platform == "facebook":
+            if not page_id or not page_id.isdecimal():
+                raise ZernioError("invalid")
+            target["platformOptions"] = {"pageId": page_id}
+        if platform == "tiktok":
+            if consent is not True or not audience or audience not in self.photo_audiences(account_id):
+                raise ZernioError("invalid")
+            target["platformOptions"] = {
+                "privacyLevel": audience, "allowComment": False, "autoAddMusic": False,
+                "commercialContentType": "brand_organic" if own_brand else "none",
+                "description": content, "contentPreviewConfirmed": True, "expressConsentGiven": True,
+            }
+        if organization_urn is not None:
+            if platform != "linkedin" or not re.fullmatch(r"urn:li:organization:[0-9]+", organization_urn):
+                raise ZernioError("invalid")
+            target["platformOptions"] = {"organizationUrn": organization_urn}
+        body = {
+            "content": content, "platforms": [target], "externalId": external_id,
+            "scheduledFor": _future(scheduled_for), "timezone": "Australia/Melbourne",
+        }
+        if image_url:
+            body["mediaItems"] = [{"type": "image", "url": image_url}]
+        post = self._request("POST", "/posts", body=body, key=idempotency_key)
+        if not isinstance(post.get("id"), str) or not post["id"]:
+            raise ZernioError("incomplete")
+        return post
+
+    def reschedule_post(self, post_id: str, scheduled_for: str) -> dict:
+        """Move an existing job without replacing its destinations or content."""
+        return self._request(
+            "PATCH", f"/posts/{_resource_id(post_id)}",
+            body={"scheduledFor": _future(scheduled_for)}, expected_id=post_id,
+        )
+
+    def cancel_post(self, post_id: str) -> None:
+        """Remove the queued job and require explicit deletion of the same ID."""
+        receipt = self._request("DELETE", f"/posts/{_resource_id(post_id)}", expected_id=post_id)
+        if receipt.get("deleted") is not True:
+            raise ZernioError("incomplete")
