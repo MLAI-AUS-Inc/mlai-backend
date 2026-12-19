@@ -1,6 +1,6 @@
 # Socials calendar pilot
 
-**Admin → Socials calendar** shows new LinkedIn, Instagram, Facebook Page and TikTok jobs created in MLAI Chat.
+**Admin → Socials calendar** shows new LinkedIn, Instagram, Facebook Page, TikTok and X jobs created in MLAI Chat.
 Zernio holds the only delivery queue. A move in Chat updates the same Zernio job.
 Moving that job in Zernio changes the time shown on the next Chat refresh.
 Desktop refreshes on focus, once a minute while active and on manual refresh.
@@ -115,8 +115,8 @@ use the [MLAI admin gate](../community_chat/admin_access.py), throttling and
 
 | Method and relative path | Request | Successful response |
 | --- | --- | --- |
-| `GET ?start=YYYY-MM-DD&end=YYYY-MM-DD` | 1–42 Melbourne calendar days, start inclusive and end exclusive | `accounts`, `posts`, `checked_at` |
-| `POST` at the base path | `account_id`, `request_id` (UUID), `content`, `scheduled_for`, optional `image_url` for LinkedIn and Facebook, required for Instagram and TikTok | `confirmed: true` and `post` |
+| `GET ?start=YYYY-MM-DD&end=YYYY-MM-DD&include_x=1` | 1–42 Melbourne calendar days, start inclusive and end exclusive | `accounts`, `posts`, `checked_at` |
+| `POST` at the base path | `account_id`, `request_id` (UUID), `content`, `scheduled_for`, optional `image_url` for X, LinkedIn and Facebook, required for Instagram and TikTok | `confirmed: true` and `post` |
 | `POST {post_id}/move/` | `account_id`, `revision`, `scheduled_for` | `confirmed: true` and `post` |
 | `POST {post_id}/cancel/` | `account_id`, `revision` | `confirmed: true` after deletion and a subsequent provider 404 |
 
@@ -130,6 +130,15 @@ Send an ISO 8601 time with an explicit offset or
 supports 1–3,000 characters with at most one JPEG. Instagram feed posts require
 1–2,200 characters and one JPEG. Use a stable, public HTTPS URL ending in
 `.jpg` or `.jpeg`. Keep it available through delivery. Avoid signed or private URLs.
+
+X uses the Zernio platform value `twitter`. Clients must request `include_x=1`
+to see X accounts and posts. Older clients retain their existing networks.
+Use a separate posting-only connection for each handle. Pin its exact username,
+profile and platform user ID. Use a dedicated restricted key and profile for a
+personal handle and verify who administers the Zernio workspace. Leave paid
+analytics and inbox polling off. Check prepaid balance before real delivery.
+Chat accepts one post up to 280 characters and an optional JPEG. X also applies
+its own weighted character limit. Threads and articles are outside this pilot.
 
 Facebook and TikTok accept only `owner=mlai` in this pilot. Use the Instagram
 grant format with the correct platform, account identifiers and publisher list.

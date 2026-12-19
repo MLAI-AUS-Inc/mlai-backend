@@ -26,7 +26,9 @@ class SocialsCalendarView(_SocialsView):
     """Read a calendar period or queue one new post for one destination."""
 
     def get(self, request):
-        return Response(socials.calendar(request.user, request.query_params.get("start"), request.query_params.get("end")))
+        params = request.query_params
+        return Response(socials.calendar(request.user, params.get("start"), params.get("end"),
+                                         include_x=params.get("include_x") == "1"))
 
     def post(self, request):
         return Response(socials.write(request.user, request.data))

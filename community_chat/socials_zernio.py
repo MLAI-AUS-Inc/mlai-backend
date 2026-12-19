@@ -167,7 +167,7 @@ class ZernioClient:
         audience: str | None = None, consent: bool = False, own_brand: bool = False,
     ) -> dict:
         """Create one scheduled single-destination post."""
-        if (platform not in ("linkedin", "instagram", "facebook", "tiktok") or (platform in ("instagram", "tiktok") and not image_url)
+        if (platform not in ("linkedin", "instagram", "facebook", "tiktok", "twitter") or (platform in ("instagram", "tiktok") and not image_url)
                 or not isinstance(external_id, str) or not 1 <= len(external_id) <= 255
                 or not isinstance(idempotency_key, str) or not re.fullmatch(r"[!-~]{1,255}", idempotency_key)):
             raise ZernioError("invalid")
