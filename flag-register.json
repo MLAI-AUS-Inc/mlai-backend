@@ -2115,6 +2115,13 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "SOCIALS_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "permanent",
+      "reason": "Operational switch for Admin social scheduling and emergency suspension of queue writes."
+    },
+    {
       "name": "STARTUP_PROGRESS_ENABLED",
       "default": "0",
       "owner": "platform",

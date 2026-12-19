@@ -79,6 +79,7 @@ subsystem-specific contracts and runbooks.
 
 ## Community chat APIs
 
+- [Socials calendar](socials-calendar.md) — private LinkedIn and Instagram scheduling pilot
 - [Admin startup portfolio](p3-founder-funnel-and-returns.md#admin-startup-portfolio) — access, reports, follow-up, and reminders
 
 - [Dependency signals and polling callers](community-chat-dependency-signals.md) — source-level G3 tracing for preview, Slack storage and cursor callback waits

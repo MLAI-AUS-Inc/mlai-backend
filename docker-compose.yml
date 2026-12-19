@@ -139,6 +139,8 @@ services:
         required: false
       - path: /etc/mlai/chat-turnstile/runtime.env
         required: false
+      - path: /etc/mlai/socials/runtime.env
+        required: false
     volumes:
       - ${STUDIO_REPORT_SOURCE_DIR:-./data/studio-report-source}:/app/studio-report-source
       - ${AGENT_RUNTIME_GROK_ROUTINE_SECRET_DIR:-/etc/mlai/grok-routines}:/run/mlai/grok:ro
@@ -178,6 +180,8 @@ services:
       - path: /etc/mlai/private-reviews/runtime.env
         required: false
       - path: /etc/mlai/chat-turnstile/runtime.env
+        required: false
+      - path: /etc/mlai/socials/runtime.env
         required: false
     volumes:
       - ${STUDIO_REPORT_SOURCE_DIR:-./data/studio-report-source}:/app/studio-report-source
