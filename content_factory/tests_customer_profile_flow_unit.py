@@ -60,6 +60,7 @@ class ArticlePersistenceLogicTests(unittest.TestCase):
         import uuid
         self.org=SimpleNamespace(pk=1,domain='example.com')
         self.articles=[]; self.runs=[]; self.config=SimpleNamespace(pillar_strategy={})
+        self.inactive_placements = {}
         class Query:
             def __init__(self, rows): self.rows=rows
             def select_for_update(self): return self
@@ -82,6 +83,9 @@ class ArticlePersistenceLogicTests(unittest.TestCase):
             'workflow_runs.models':{'ContentFactoryRun':SimpleNamespace(objects=Query(self.runs))},
             'content_factory.models':{'WrittenArticle':Article,'OrganizationContentConfig':SimpleNamespace(objects=Query([SimpleNamespace(organization=self.org,**self.config.__dict__)]))},
             'content_factory.article_publish_status':{'advance_publish_status':lambda a,s,**kw:setattr(a,'publish_status',s)},
+            'content_factory.website_removal_manifest':{
+                'inactive_placements':lambda organization:self.inactive_placements if organization is self.org else {},
+            },
         }.items():
             module=ModuleType(name);module.__dict__.update(attrs);modules[name]=module
         context=patch.dict(sys.modules,modules);context.start();self.addCleanup(context.stop)
@@ -127,6 +131,15 @@ class ArticlePersistenceLogicTests(unittest.TestCase):
         self.write(self.run_fixture('sparse',parent='first',brief=False,workflow='article_revision'),title='Unknown replacement',pr_url='https://example.test/pr')
         self.assertEqual(article.source_run_id,'first');self.assertEqual(article.title,'first');self.assertEqual(article.editorial_snapshot,original)
         self.assertEqual(article.pr_url,'https://example.test/pr')
+
+    def test_retained_placement_is_read_only(self):
+        run = self.run_fixture("first")
+        article = self.write(run, title="Saved copy")
+        self.inactive_placements[str(article.pk)] = {"sourceRunId": run.run_id}
+        self.assertIs(self.write(run, title="Late callback"), article)
+        self.assertEqual(article.title, "Saved copy")
+        with self.assertRaises(ArticleEditorialConflict):
+            self.write(self.run_fixture("replacement", parent=run.run_id))
 
     def test_publishing_child_uses_parent_writing_snapshot(self):
         first=self.run_fixture('first');article=self.write(first)
