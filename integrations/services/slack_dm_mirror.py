@@ -13,6 +13,7 @@ import hashlib
 import hmac
 import json
 import logging
+import re
 import time
 import uuid
 from dataclasses import dataclass
@@ -1055,11 +1056,35 @@ def open_slack_dm(
         if str(value or "").strip()
     }
     expected_members = {grant.slack_user_id, *requested_ids}
+    # Slack can allocate C-prefixed IDs to group DMs. A C prefix is also
+    # used for channels, so require Slack's type and complete membership
+    # before registering one as a private mirror.
+    modern_group_id = len(requested_ids) > 1 and bool(re.fullmatch(r"C[A-Z0-9]+", channel_id))
+    if modern_group_id and not _is_external_shared_conversation(raw_channel):
+        if raw_channel.get("is_mpim") is not True:
+            info = _call_slack_interactive(
+                authority, "conversations_info", required_scopes=required_scopes, channel=channel_id,
+            )
+            raw_channel = info.get("channel") or {}
+        if (
+            not isinstance(raw_channel, dict)
+            or raw_channel.get("id") != channel_id
+            or raw_channel.get("is_mpim") is not True
+            or raw_channel.get("is_im")
+            or raw_channel.get("is_channel")
+            or _is_external_shared_conversation(raw_channel)
+        ):
+            raise SlackDmMirrorError("Slack returned an unsupported conversation.")
+        returned_members = set(_conversation_participant_ids(
+            authority, raw_channel, owner_slack_user_id=grant.slack_user_id,
+        ))
+        if returned_members != expected_members:
+            raise SlackDmMirrorError("Slack returned an unsupported conversation.")
     if (
         not channel_id
         or _is_external_shared_conversation(raw_channel)
         or (len(requested_ids) == 1 and not channel_id.startswith("D"))
-        or (len(requested_ids) > 1 and not channel_id.startswith("G"))
+        or (len(requested_ids) > 1 and not (channel_id.startswith("G") or modern_group_id))
         or (
             len(requested_ids) == 1
             and returned_counterpart
@@ -1083,7 +1108,10 @@ def open_slack_dm(
         required_scopes=required_scopes,
         slack_conversation_id=channel_id,
         participant_slack_ids=participant_ids,
-        channel_metadata={OWNER_OPENED_KEY: owner_open_intent(grant, authenticated_public_key)},
+        channel_metadata={
+            "kind": "im" if len(requested_ids) == 1 else "mpim",
+            OWNER_OPENED_KEY: owner_open_intent(grant, authenticated_public_key),
+        },
         participant_profiles={
             slack_user_id: profile_cache[slack_user_id]
             for slack_user_id in participant_ids

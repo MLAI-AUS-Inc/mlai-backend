@@ -35,6 +35,42 @@ class ComposeTests(SlackDmIoAuthorityFixture, TestCase):
         self.grant.conversations.filter(slack_conversation_id="DNEW").update(participant_hash="changed")
         self.assertEqual(self.request(["UNEW"], op["request_id"])[0], 409)
 
+    @patch.object(dm.BuzzBridgeClient, "provision_private_conversation")
+    @patch.object(dm, "WebClient")
+    def test_c_prefixed_group_requires_slack_type_and_exact_participants(self, web, provision):
+        client = web.return_value
+        client.users_info.side_effect = lambda user: {"user": {"id": user, "team_id": "TIOAUTH"}}
+        client.conversations_open.return_value = {"channel": {"id": "CGROUP"}}
+        client.conversations_info.return_value = {"channel": {"id": "CGROUP", "is_channel": True}}
+        provision.return_value = {"channel_id": str(uuid.uuid4())}
+        def open_group():
+            return dm.open_slack_dm(
+                self.grant, slack_user_ids=["UOTHER", "UNEW"],
+                authenticated_public_key=self.owner_key,
+            )
+
+        with self.assertRaisesRegex(dm.SlackDmMirrorError, "unsupported conversation"):
+            open_group()
+        client.conversations_members.assert_not_called()
+        client.conversations_info.return_value = {
+            "channel": {"id": "CGROUP", "is_mpim": True, "is_ext_shared": True},
+        }
+        with self.assertRaisesRegex(dm.SlackDmMirrorError, "unsupported conversation"):
+            open_group()
+        client.conversations_info.return_value = {"channel": {"id": "CGROUP", "is_mpim": True}}
+        client.conversations_members.return_value = {"members": ["UOWNER", "UOTHER", "UUNEXPECTED"]}
+        with self.assertRaisesRegex(dm.SlackDmMirrorError, "unsupported conversation"):
+            open_group()
+        provision.assert_not_called()
+        client.conversations_members.return_value = {"members": ["UOWNER", "UOTHER", "UNEW"]}
+        result = open_group()
+        self.assertEqual(result["slack_conversation_id"], "CGROUP")
+        room = self.grant.conversations.get(slack_conversation_id="CGROUP")
+        self.assertEqual(dm.conversation_kind(room), "mpim")
+        self.assertEqual(set(room.participant_slack_ids), {"UOWNER", "UOTHER", "UNEW"})
+        provision.assert_called_once()
+        client.chat_postMessage.assert_not_called()
+
     @patch.object(dm, "open_slack_dm")
     def test_revoked_device_never_reaches_provider(self, open_dm):
         self.request()
