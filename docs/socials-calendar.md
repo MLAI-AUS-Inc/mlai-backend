@@ -27,7 +27,9 @@ was read back from Zernio and was still editable. Delivery can still fail later.
    URN in `GET /v2/accounts/{accountId}/destinations`. Verify the intended Page
    has `kind: organization` and `isDefault: true`. Copy the full `urn` only for
    MLAI LinkedIn. Changing the default can change the account's platform ID.
-3. Set `SOCIALS_ZERNIO_KEYS` in the backend secret store. Its value is a JSON
+3. Set `SOCIALS_ZERNIO_KEYS` in the backend secret store. Both production web slots read
+   the owner-only `/etc/mlai/socials/runtime.env`. Store all three Socials settings
+   there so only the web slots receive the key. Its value is a JSON
    object mapping each Zernio profile ID to a key scoped to that profile.
    Use `scope: profiles`, `permission: read-write`, `canCreateProfiles: false`
    and restrict resource groups to `accounts` and `publishing`. The dashboard
@@ -77,7 +79,7 @@ owner in a private Zernio profile with a separate key and restrict dashboard
 membership independently of Chat. Verify personal LinkedIn defaults to the member.
 
 Enable `SOCIALS_ENABLED=true` only for the approved pilot environment. All workers
-need the same [settings](../mlai/settings.py) and shared cache for edit conflicts.
+serving this API need the same [settings](../mlai/settings.py) and shared cache for edit conflicts.
 Check that `GET /api/v1/community-chat/admin/access/` includes `socials` for the
 intended operator only. The flag defaults off, the account list defaults to `[]`
 and the key map to `{}`. Invalid grants or missing keys can hide the entire section.
