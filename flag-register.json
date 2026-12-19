@@ -1750,6 +1750,18 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "MESSAGE_SYNC_DM_COMPOSE_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
+      "name": "MESSAGE_SYNC_DM_PRIORITY_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
       "name": "MESSAGE_SYNC_ENABLED",
       "default": "false",
       "owner": "platform",

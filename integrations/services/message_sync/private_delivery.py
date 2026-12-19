@@ -21,6 +21,9 @@ def fair_private_candidate(now, registration_prefix):
             default=Value(1),
         ))
         order.insert(0, "open_rank")
+    if getattr(settings, "MESSAGE_SYNC_DM_PRIORITY_ENABLED", False):
+        # Preserve the normal rotation among conversations of equal priority.
+        order.insert(0, Exists(ready.filter(source_platform="buzz")).desc())
     return candidates.order_by(*order).values_list("id", flat=True).first()
 
 

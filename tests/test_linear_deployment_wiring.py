@@ -256,6 +256,8 @@ class LinearDeploymentWiringTests(unittest.TestCase):
             "MESSAGE_SYNC_RECENT_HISTORY_ENABLED": "false",
             "MESSAGE_SYNC_QUIET_HEAD_BACKOFF_ENABLED": "false",
             "MESSAGE_SYNC_OPEN_PRIORITY_ENABLED": "true",
+            "MESSAGE_SYNC_DM_COMPOSE_ENABLED": "true",
+            "MESSAGE_SYNC_DM_PRIORITY_ENABLED": "true",
             "MESSAGE_SYNC_UNREAD_PREFETCH_ENABLED": "false",
             "MESSAGE_SYNC_UNREAD_PREFETCH_PER_HOUR": "6",
             "MESSAGE_SYNC_DEVICE_FANOUT_BATCH": "0",

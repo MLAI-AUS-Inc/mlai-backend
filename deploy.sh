@@ -27,6 +27,8 @@ SLACK_MEMBER_CHANNEL_ALLOWED_IDS="${SLACK_MEMBER_CHANNEL_ALLOWED_IDS:-}"
 SLACK_VOICE_UPLOAD_CHANNELS="${SLACK_VOICE_UPLOAD_CHANNELS:-}"
 SLACK_AGENT_BOTS="${SLACK_AGENT_BOTS:-}"
 MESSAGE_SYNC_OPEN_PRIORITY_ENABLED="${MESSAGE_SYNC_OPEN_PRIORITY_ENABLED:-true}"
+MESSAGE_SYNC_DM_COMPOSE_ENABLED="${MESSAGE_SYNC_DM_COMPOSE_ENABLED:-false}"
+MESSAGE_SYNC_DM_PRIORITY_ENABLED="${MESSAGE_SYNC_DM_PRIORITY_ENABLED:-false}"
 MESSAGE_SYNC_UNREAD_PREFETCH_ENABLED="${MESSAGE_SYNC_UNREAD_PREFETCH_ENABLED:-false}"
 MESSAGE_SYNC_TARGETED_STAGED_ROUTING="${MESSAGE_SYNC_TARGETED_STAGED_ROUTING:-false}"
 MESSAGE_SYNC_DEVICE_FANOUT_BATCH="${MESSAGE_SYNC_DEVICE_FANOUT_BATCH:-0}"
@@ -164,7 +166,7 @@ case "$MESSAGE_SYNC_QUIET_HEAD_BACKOFF_ENABLED" in
     *) echo "MESSAGE_SYNC_QUIET_HEAD_BACKOFF_ENABLED must be true or false." >&2; exit 1 ;;
 esac
 export MESSAGE_SYNC_QUIET_HEAD_BACKOFF_ENABLED
-for responsiveness_flag in MESSAGE_SYNC_OPEN_PRIORITY_ENABLED MESSAGE_SYNC_UNREAD_PREFETCH_ENABLED MESSAGE_SYNC_RECENT_HISTORY_ENABLED MESSAGE_SYNC_TARGETED_STAGED_ROUTING; do
+for responsiveness_flag in MESSAGE_SYNC_OPEN_PRIORITY_ENABLED MESSAGE_SYNC_DM_COMPOSE_ENABLED MESSAGE_SYNC_DM_PRIORITY_ENABLED MESSAGE_SYNC_UNREAD_PREFETCH_ENABLED MESSAGE_SYNC_RECENT_HISTORY_ENABLED MESSAGE_SYNC_TARGETED_STAGED_ROUTING; do
     case "${!responsiveness_flag}" in
         true|TRUE|True) printf -v "$responsiveness_flag" '%s' true ;;
         false|FALSE|False) printf -v "$responsiveness_flag" '%s' false ;;
@@ -630,6 +632,8 @@ install_remote_env_value SLACK_AGENT_BOTS "$SLACK_AGENT_BOTS"
 install_remote_env_value COMMUNITY_BRIDGE_DEPENDENCY_VERDICTS_ENABLED "$COMMUNITY_BRIDGE_DEPENDENCY_VERDICTS_ENABLED"
 install_remote_env_value MESSAGE_SYNC_QUIET_HEAD_BACKOFF_ENABLED "$MESSAGE_SYNC_QUIET_HEAD_BACKOFF_ENABLED"
 install_remote_env_value MESSAGE_SYNC_OPEN_PRIORITY_ENABLED "$MESSAGE_SYNC_OPEN_PRIORITY_ENABLED"
+install_remote_env_value MESSAGE_SYNC_DM_COMPOSE_ENABLED "$MESSAGE_SYNC_DM_COMPOSE_ENABLED"
+install_remote_env_value MESSAGE_SYNC_DM_PRIORITY_ENABLED "$MESSAGE_SYNC_DM_PRIORITY_ENABLED"
 install_remote_env_value MESSAGE_SYNC_UNREAD_PREFETCH_ENABLED "$MESSAGE_SYNC_UNREAD_PREFETCH_ENABLED"
 install_remote_env_value MESSAGE_SYNC_UNREAD_PREFETCH_PER_HOUR "$MESSAGE_SYNC_UNREAD_PREFETCH_PER_HOUR"
 install_remote_env_value MESSAGE_SYNC_TARGETED_STAGED_ROUTING "$MESSAGE_SYNC_TARGETED_STAGED_ROUTING"
@@ -1954,6 +1958,33 @@ PY
     echo "🚩 Applying the reviewed Slack owner inventory activation state..."
     upsert_env_value SLACK_OWNER_INVENTORY_ENABLED "\$slack_owner_inventory_enabled"
 
+
+    runtime_start_services=("\${runtime_services[@]}")
+    if [ "$MESSAGE_SYNC_DM_COMPOSE_ENABLED" = "true" ]; then
+        if [ "\$bridge_worker_enabled" != "1" ] || [ "$MESSAGE_SYNC_ENABLED" != "true" ]; then
+            echo "Resumable DM creation requires the production bridge worker and durable sync." >&2
+            false
+        fi
+        verify_current_main_release_on_host
+        new_runtime_replacement_started=1
+        docker compose up -d --no-deps --force-recreate bridge-worker
+        dm_worker_ready=0
+        for dm_attempt in {1..20}; do
+            if docker compose exec -T bridge-worker python manage.py message_sync_status --check --local-worker </dev/null >/dev/null 2>&1; then
+                dm_worker_ready=1
+                break
+            fi
+            sleep 3
+        done
+        [ "\$dm_worker_ready" = "1" ] || { echo "Bridge worker did not become ready for resumable DMs." >&2; false; }
+        runtime_start_services=()
+        for runtime_service in "\${runtime_services[@]}"; do
+            if [ "\$runtime_service" != "bridge-worker" ]; then
+                runtime_start_services+=("\$runtime_service")
+            fi
+        done
+    fi
+
     echo "🌐 Starting runtime services: \${runtime_services[*]}..."
     if [ "\$migrations_pending" != "1" ]; then
         verify_current_main_release_on_host
@@ -2003,7 +2034,7 @@ PY
         verify_current_main_release_on_host
     fi
     new_runtime_replacement_started=1
-    docker compose up -d --no-deps --force-recreate "\${runtime_services[@]}"
+    docker compose up -d --no-deps --force-recreate "\${runtime_start_services[@]}"
     if [ "\$migrations_pending" != "1" ]; then
         wait_for_origin_web_health 8001 "$APP_RELEASE"
         verify_current_main_release_on_host
@@ -2047,6 +2078,16 @@ PY
         echo "Expected running web container SLACK_OWNER_INVENTORY_ENABLED=$SLACK_OWNER_INVENTORY_ENABLED but found \$running_inventory_enabled"
         false
     fi
+
+    for dm_service in web bridge-worker; do
+        if [ "\$dm_service" = "bridge-worker" ] && [ "\$bridge_worker_enabled" != "1" ]; then continue; fi
+        dm_flags=\$(docker compose exec -T "\$dm_service" sh -lc 'printf "%s:%s" "\$MESSAGE_SYNC_DM_COMPOSE_ENABLED" "\$MESSAGE_SYNC_DM_PRIORITY_ENABLED"' </dev/null)
+        if [ "\$dm_flags" != "$MESSAGE_SYNC_DM_COMPOSE_ENABLED:$MESSAGE_SYNC_DM_PRIORITY_ENABLED" ]; then
+            echo "Unexpected Slack DM flags on \$dm_service." >&2
+            false
+        fi
+        echo "Slack DM compose and priority flags on \$dm_service are \$dm_flags."
+    done
 
     if [ "$MESSAGE_SYNC_ENABLED" = "true" ]; then
         if [ "$SLACK_OWNER_INVENTORY_ENABLED" = "true" ]; then
