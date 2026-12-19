@@ -33,7 +33,7 @@ Turning off the lifecycle switch stops new reviewed reset requests. The reconcil
 
 ## Reviewed article removal
 
-This capability requires the matching Content Factory restoration contract v3 and the existing website reconciliation worker. The defaults for `ARTICLES_WEBSITE_REMOVAL_ENABLED` and `ARTICLES_WEBSITE_BULK_REMOVAL_ENABLED` are both false. Enable the first for single removal and withdrawal, then both for bulk. The repository write policy still applies. Disabling admission keeps receipts readable and already submitted requests eligible for read-only reconciliation. Never replace an unavailable worker with a generic cleanup or draft deletion.
+This capability requires the matching Content Factory restoration contract v3 and the existing website reconciliation worker. The defaults for `ARTICLES_WEBSITE_REMOVAL_ENABLED` and `ARTICLES_WEBSITE_BULK_REMOVAL_ENABLED` are both false. Set `ARTICLES_WEBSITE_REMOVAL_CANARY_CONNECTION` to the exact disposable website connection UUID to test both scopes while the public switches are off. Set it to `none` to clear it. For public rollout, enable the first switch for single removal and withdrawal, then both for bulk. The repository write policy still applies. Disabling admission keeps receipts readable and already submitted requests eligible for read-only reconciliation. Never replace an unavailable worker with a generic cleanup or draft deletion.
 
 Use `/api/v1/my-startup/vibe-marketing/website-connection/removal/` with an explicit `company_id`. Both forms of the URL resolve through Chat's startup authorization.
 

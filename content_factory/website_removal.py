@@ -2,7 +2,6 @@
 from datetime import timedelta
 from uuid import UUID, uuid4
 
-from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 from rest_framework.response import Response
@@ -16,7 +15,7 @@ from .website_connections import contract_for
 from .website_contract import WebsiteAuthorityError, connection_contract
 from .website_models import WebsiteConnection, WebsiteConnectionOperation
 from .website_removal_manifest import (
-    ACTION, IN_FLIGHT, archive_records, binding, can_manage, digest, invalid, inventory, validate_plan,
+    ACTION, IN_FLIGHT, archive_records, binding, can_manage, digest, invalid, inventory, removal_enabled, validate_plan,
 )
 from .website_rollout import require_repository_write_policy
 
@@ -24,9 +23,8 @@ ACTIVE = ("planning", *IN_FLIGHT)
 REVIEW_TTL = timedelta(minutes=20)
 
 
-def _allowed(scope):
-    if (not settings.ARTICLES_WEBSITE_REMOVAL_ENABLED
-            or (scope == "all" and not settings.ARTICLES_WEBSITE_BULK_REMOVAL_ENABLED)):
+def _allowed(site, scope):
+    if not removal_enabled(site, bulk=scope == "all"):
         raise WebsiteAuthorityError("website_writes_paused", "This removal isn’t available yet.", status=403)
 
 
@@ -121,8 +119,8 @@ def stop_for_revocation(connection):
 @transaction.atomic
 def plan(config, user, company_id, data):
     scope, article_id = _selection(data)
-    _allowed(scope)
     site, config = _locks(config.organization_id)
+    _allowed(site, scope)
     _target(data, site)
     _owner(site, user)
     same = site.operations.filter(action=ACTION, generation=site.generation,
@@ -188,7 +186,7 @@ def apply(config, user, company_id, data):
         raise invalid()
     if p.get("accepted_at"):
         return op
-    _allowed(scope)
+    _allowed(site, scope)
     require_repository_write_policy("cleanup", site.organization.domain)
     _target(data, site)
     _idle(site, exclude=op.pk)
@@ -224,7 +222,7 @@ def validate_worker_scope(op, payload):
         raise invalid()
     _owner(op.connection, op.connection.authorized_by)
     if action == "restoration":
-        _allowed(p["scope"])
+        _allowed(op.connection, p["scope"])
         require_repository_write_policy("cleanup", op.connection.organization.domain)
         if (op.state != "applying" or not p.get("submitted") or p.get("reconciling")
                 or not p.get("accepted_at") or not p.get("review_digest")
@@ -243,7 +241,7 @@ def revalidate_claim(op):
     _owner(site, site.authorized_by)
     _fresh(fresh, site, config)
     _idle(site, exclude=fresh.pk)
-    _allowed(fresh.payload["scope"])
+    _allowed(site, fresh.payload["scope"])
     require_repository_write_policy("cleanup", site.organization.domain)
     if _review_digest(fresh) != fresh.payload["review_digest"]:
         raise invalid()
@@ -455,7 +453,7 @@ def public_record(op, *, user=None):
         try:
             _owner(op.connection, user)
             can_cancel = True
-            _allowed(p["scope"])
+            _allowed(op.connection, p["scope"])
             require_repository_write_policy("cleanup", op.connection.organization.domain)
             can_apply = (op.state == "review_required" and p["expires"] > timezone.now().timestamp()
                          and p["binding"] == binding(op.connection))

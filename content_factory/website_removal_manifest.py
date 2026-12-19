@@ -71,6 +71,17 @@ def can_manage(site, user):
                 and user_may_use_organization(user, site.organization))
 
 
+def removal_enabled(site, *, bulk=False):
+    """Keep the exact canary connection available with public admission closed."""
+    if site is None or site.pk is None:
+        return False
+    if str(site.pk) == settings.ARTICLES_WEBSITE_REMOVAL_CANARY_CONNECTION:
+        return True
+    return settings.ARTICLES_WEBSITE_REMOVAL_ENABLED and (
+        not bulk or settings.ARTICLES_WEBSITE_BULK_REMOVAL_ENABLED
+    )
+
+
 def capabilities(config, *, user=None):
     if not config or not config.organization_id:
         return {"removalEnabled": False, "bulkRemovalEnabled": False, "publishedCount": 0, "archivedCount": 0, "draftCount": 0}
@@ -82,10 +93,10 @@ def capabilities(config, *, user=None):
     counts = dict(WrittenArticle.objects.filter(organization_id=config.organization_id)
                   .exclude(pk__in=[*archive, *previous]).values("publish_status").annotate(total=Count("pk"))
                   .values_list("publish_status", "total"))
-    enabled = bool(config.website_connection_id and settings.ARTICLES_WEBSITE_REMOVAL_ENABLED
-                   and can_manage(config.website_connection, user))
+    site = config.website_connection
+    enabled = bool(removal_enabled(site) and can_manage(site, user))
     return {"removalEnabled": enabled,
-            "bulkRemovalEnabled": enabled and settings.ARTICLES_WEBSITE_BULK_REMOVAL_ENABLED,
+            "bulkRemovalEnabled": enabled and removal_enabled(site, bulk=True),
             "previousPublishedCount": sum(row.get("published") is True for row in previous.values()), "previousSite": old_site,
             "archivedCount": len(archive), "publishedCount": sum(counts.get(k, 0) for k in PUBLISHED),
             "draftCount": counts.get(ArticlePublishStatus.WRITTEN, 0) + counts.get(ArticlePublishStatus.PR_CLOSED, 0)}

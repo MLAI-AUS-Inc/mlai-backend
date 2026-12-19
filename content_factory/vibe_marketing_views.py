@@ -20902,7 +20902,7 @@ def control_article_run(*, user, context, run, action, data, run_id=None, goal_o
     """Execute the canonical owned operation for HTTP and MCP transports."""
     if (action in {"promote-bundle", "publish-pr", "approve", "merge-publish-pr", "resume", "restart", "revise"}
             and run.workflow in ARTICLE_WORKFLOWS | {"article_publish", "publish_article"}
-            and archived_run(getattr(context.organization, 'pk', None), run)):
+            and archived_run(getattr(run, "organization_id", None), run)):
         return Response({"detail": "This article is archived. Its saved copy is read-only."}, status=409)
     from .website_verified_setup_publication import is_recovered
     if is_recovered(run) and action in {"resume", "restart", "revise", "retry-preview-quality"}:

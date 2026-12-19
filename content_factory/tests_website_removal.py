@@ -282,6 +282,25 @@ class RemovalTests(LifecycleSite, TestCase):
                 self.advance(op)
         self.assertEqual(op.state, "completed")
 
+    def test_canary_admits_only_the_bound_site_and_keeps_global_flags_off(self):
+        with override_settings(ARTICLES_WEBSITE_REMOVAL_ENABLED=False,
+                               ARTICLES_WEBSITE_BULK_REMOVAL_ENABLED=False,
+                               ARTICLES_WEBSITE_REMOVAL_CANARY_CONNECTION=str(uuid4())):
+            self.assertFalse(capabilities(self.config, user=self.owner)["removalEnabled"])
+            with self.assertRaises(WebsiteAuthorityError):
+                self.request("all")
+        with override_settings(ARTICLES_WEBSITE_REMOVAL_ENABLED=False,
+                               ARTICLES_WEBSITE_BULK_REMOVAL_ENABLED=False,
+                               ARTICLES_WEBSITE_REMOVAL_CANARY_CONNECTION=str(self.site.pk)):
+            self.assertTrue(capabilities(self.config, user=self.owner)["bulkRemovalEnabled"])
+            op = self.reviewed("all")
+            self.assertTrue(removal.public_record(op, user=self.owner)["canApply"])
+            with override_settings(ARTICLES_WEBSITE_REMOVAL_CANARY_CONNECTION="none"):
+                self.assertFalse(removal.public_record(op, user=self.owner)["canApply"])
+                with self.assertRaises(WebsiteAuthorityError):
+                    self.accept()
+            self.assertEqual(self.advance(self.accept()).state, "awaiting_merge")
+
     def test_revoke_can_interrupt_pending_or_submitted_proposals(self):
         op = self.proposed()
         transition_connection(self.config, action="revoke", expected=contract_for(self.site))
