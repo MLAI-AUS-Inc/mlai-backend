@@ -187,7 +187,8 @@ def _claim(request, context, action, resource):
             raise CommandRefused("command_pending", 503)
         prepared = {}
         if action == "discard":
-            article = views.WrittenArticle.objects.select_for_update().filter(pk=resource, organization=context.organization).first()
+            from .website_removal_manifest import current_articles
+            article = current_articles(context.organization).select_for_update().filter(pk=resource).first()
             if article is None:
                 raise CommandRefused("article_not_found", 404)
             if receipt:

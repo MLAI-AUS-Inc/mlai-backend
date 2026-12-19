@@ -1363,6 +1363,7 @@ class PreparedWebsiteBinding:
     app_root: str
     branch: str
     site_url: str
+    source_sha: str = ""
 
 
 def prepare_website_binding(config, *, user, repo, app_root="", branch="", site_url="", repository_id=None):
@@ -1405,7 +1406,7 @@ def prepare_website_binding(config, *, user, repo, app_root="", branch="", site_
     return PreparedWebsiteBinding(metadata=metadata, app_root=app_root, branch=branch, site_url=site_url)
 
 
-def bind_verified_website(config, prepared, *, user, reconnect=False, expected=None):
+def bind_verified_website(config, prepared, *, user, reconnect=False, expected=None, check_merge_ability=True):
     """Persist the result of prepare_website_binding without calling GitHub."""
     from .repo_health_operations import queue as queue_build_probe
     metadata = prepared.metadata
@@ -1415,6 +1416,9 @@ def bind_verified_website(config, prepared, *, user, reconnect=False, expected=N
         Organization.objects.select_for_update().get(pk=config.organization_id)
         config.refresh_from_db()
         current = config.website_connection
+        if current:
+            from .website_lifecycle import guard_removal
+            guard_removal(current)
         if reconnect and current and not connection_contract(expected or {}):
             raise WebsiteAuthorityError("website_connection_required", "Review the current connection before reconnecting.")
         if expected and current:
@@ -1451,7 +1455,15 @@ def bind_verified_website(config, prepared, *, user, reconnect=False, expected=N
                 site_url=config.organization.domain, state="disconnected", blockers=[{"code": "legacy_archived", "message": "Historical templates require fresh repository verification."}])
             archive_repository_templates(config, legacy)
         if current:
-            transition_connection(config, action="reconnect" if same else "disconnect", expected=contract_for(current), idempotency_key=f"bind:{uuid.uuid4()}", verified_reconnect=same)
+            placements = []
+            if not same and getattr(getattr(current, "_state", None), "adding", None) is False:
+                from .website_reset import placements_before_switch
+                placements = placements_before_switch(current)
+            previous = transition_connection(config, action="reconnect" if same else "disconnect",
+                expected=contract_for(current), idempotency_key=f"bind:{uuid.uuid4()}", verified_reconnect=same)
+            if placements:
+                previous.payload = {**previous.payload, "retained_placements": placements}
+                previous.save(update_fields=["payload"])
             current.refresh_from_db()
         if same:
             connection = current
@@ -1480,7 +1492,7 @@ def bind_verified_website(config, prepared, *, user, reconnect=False, expected=N
         # D17: the same repository, installation and owner reconnected after a
         # revoke. Proof comes back only after a fresh head read; runs never do.
         _restore_after_reconnect(config, connection, restorable, kept_config)
-    if not same:
+    if not same and check_merge_ability:
         # Plan E8: can the founder merge alone? Advice for the journey's ask
         # only; every merge still re-reads the live policy (never raises).
         from .website_repository_selection import record_merge_ability
@@ -1561,6 +1573,9 @@ def transition_connection(config, *, action, expected, idempotency_key="", verif
             raise WebsiteAuthorityError("website_configuration_changed", "Refresh the reviewed website configuration.")
         if str(connection.pk) != contract["website_connection_id"] or connection.generation != contract["connection_generation"]:
             raise WebsiteAuthorityError("website_connection_changed", "The website connection changed. Refresh and retry.")
+        if action not in {"revoke", "disconnect"}:
+            from .website_lifecycle import guard_removal
+            guard_removal(connection)
         if action == "pause":
             # B20: pausing holds repository writes (validate_authority refuses
             # every write action while paused) and nothing else. Generation,
@@ -1578,7 +1593,10 @@ def transition_connection(config, *, action, expected, idempotency_key="", verif
         restorable = _restorable_proof(config, connection) if action == "revoke" else None
         from .website_first_article_billing import cancel_held_goals
         cancel_held_goals(connection)
-        connection.operations.filter(generation=old_generation).exclude(
+        retiring = connection.operations.filter(generation=old_generation)
+        if action in {"disconnect", "revoke"}:
+            retiring = retiring.exclude(action="remove-articles")
+        retiring.exclude(
             # Settlement belongs to the original paid goal and must survive
             # revocation, including a refund queued by cancel_held_goals above.
             action__in=["disconnect", "revoke", "purge", "cancel-operation", "usage-refresh", "goal-refund"]
@@ -1604,6 +1622,9 @@ def transition_connection(config, *, action, expected, idempotency_key="", verif
         if watermark:
             connection.blockers.append({"code": "website_data_deleted", "deletion_epoch": watermark, "message": "Previous website data was removed."})
         connection.save()
+        if action in {"disconnect", "revoke"} and getattr(getattr(connection, "_state", None), "adding", None) is False:
+            from .website_removal import stop_for_revocation
+            stop_for_revocation(connection)
         from .website_readiness import shadow as readiness_shadow
         readiness_shadow(connection, "access_change", detail={"action": action})
         config.publish_targets = []
@@ -1650,7 +1671,8 @@ def transition_connection(config, *, action, expected, idempotency_key="", verif
                         or current.get("connection_generation") != old_generation):
                     continue
             scoped_run_rows.append(run)
-        active_runs = [run for run in scoped_run_rows if run.status not in {"completed", "failed", "cancelled", "denied"}]
+        from .run_status_contract import TERMINAL
+        active_runs = [run for run in scoped_run_rows if run.status not in TERMINAL]
         runs = [run.run_id for run in active_runs]
         # A terminal run can still own a hosted preview. Stop its runtime without
         # changing completed article history or claiming that a PR was undone.
@@ -2392,6 +2414,13 @@ def validate_setup_merge_source(run, head_sha):
     raise WebsiteAuthorityError("setup_verification_required", "The setup pull request changed or its exact preview has not passed verification.")
 
 
+def _require_unarchived_publication(run):
+    from .website_removal_manifest import archived_run
+    organization_id = getattr(run, "organization_id", None)
+    if organization_id and archived_run(organization_id, run):
+        raise WebsiteAuthorityError("website_operation_changed", "This article was removed. Open your saved articles.")
+
+
 def validate_publish_merge_source(run, head_sha, branch):
     """Require the exact article commit recorded by this publishing run.
 
@@ -2403,6 +2432,7 @@ def validate_publish_merge_source(run, head_sha, branch):
     binding = connection_contract(scoped_run_contract(run))
     if not binding or not branch or not SHA_PATTERN.fullmatch(str(head_sha or "")):
         raise WebsiteAuthorityError("publish_commit_unverified", "This publication needs an exact recorded repository commit before merging.")
+    _require_unarchived_publication(run)
     owned = WebsiteRepositoryMutation.objects.filter(
         connection_id=binding["website_connection_id"],
         generation=binding["connection_generation"], run_id=run.run_id,
@@ -2432,6 +2462,7 @@ def record_publish_merge_intent(run, pull, pr_number, *, action="merge", source_
             "source_sha": source_sha or website.verified_sha, "head_sha": head.get("sha"), "head_branch": head.get("ref"),
             "operation_id": binding.get("operation_id"), "recorded_at": timezone.now().isoformat()}
         locked = ContentFactoryRun.objects.select_for_update().get(pk=run.pk)
+        _require_unarchived_publication(locked)
         locked.result = {**dict(locked.result or {}), "publish_merge_intent": intent}
         from .website_run_authority import event_owned
         locked.save(update_fields=["result"] if event_owned(locked) else ["result", "updated_at"])

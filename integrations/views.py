@@ -708,6 +708,15 @@ def github_callback(request):
         return refuse(github_callback_reasons.REPOSITORY_ACCESS,
                       HttpResponseBadRequest("GitHub repository access could not be verified. Please connect again."))
 
+    if flow is not None and flow.grant_only:
+        from integrations.services.github_website_access import finish
+        try:
+            reason = finish(flow, chat_user, installation_id, repos, github_login)
+        except Exception:
+            logger.exception("github_review_access_failed")
+            reason = github_callback_reasons.UNAVAILABLE
+        return flow.redirect(reason)
+
     repo_names = [str(repo.get("full_name") or "").strip() for repo in repos if repo.get("full_name")]
     selected_repo = repo_names[0] if len(repo_names) == 1 else None
 

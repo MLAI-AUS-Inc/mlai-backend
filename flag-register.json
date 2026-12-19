@@ -970,6 +970,34 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "ARTICLES_WEBSITE_LIFECYCLE_ENABLED",
+      "default": "true",
+      "owner": "platform",
+      "expiry": "permanent",
+      "reason": "Independent operational switch for the founder site lifecycle."
+    },
+    {
+      "name": "ARTICLES_WEBSITE_REMOVAL_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "permanent",
+      "reason": "Controls new single-removal admissions without disrupting existing receipts."
+    },
+    {
+      "name": "ARTICLES_WEBSITE_BULK_REMOVAL_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "permanent",
+      "reason": "Controls new bulk-removal admissions without disrupting existing receipts."
+    },
+    {
+      "name": "ARTICLES_WEBSITE_REMOVAL_CANARY_CONNECTION",
+      "default": "",
+      "owner": "platform",
+      "expiry": "permanent",
+      "reason": "Identifies one exact disposable website connection for the removal canary."
+    },
+    {
       "name": "ARTICLES_WEBSITE_STATUS_V1_ENABLED",
       "default": "false",
       "owner": "platform",

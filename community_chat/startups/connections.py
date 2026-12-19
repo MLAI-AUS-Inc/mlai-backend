@@ -24,6 +24,7 @@ from integrations.api_views_connectors import HumanitixConnectView, LumaConnectV
 from integrations.models import ExternalServiceConnection, GoogleConnection
 from integrations.services.external_connectors import disconnect_external_connection
 from integrations.views import connector_connect
+from integrations.services import github_website_access
 from startup_updates.data_deletion import disconnect_gmail_for_user
 from .lifecycle import HIDDEN_PULSE_PROVIDERS, OAUTH_PROVIDERS, UPDATE_PROVIDERS
 from .source_preferences import set_source_preference
@@ -116,6 +117,8 @@ def github_settings_return(value, company_id):
     except ValueError:
         return None
     query = parse_qs(parsed.query)
+    if parsed.path == github_website_access.PATH:
+        return github_website_access.review_return(value, company_id)
     if parsed.path == "/my-startup/onboarding":
         from integrations.services.github_callback_reasons import inventory_return
         return inventory_return(value, company_id)
@@ -237,13 +240,17 @@ class ConnectView(ChatStartupAccess, APIView):
             raise ValidationError("This source does not support browser connection.")
         if provider in HIDDEN_PULSE_PROVIDERS:
             raise ValidationError({"detail": "Pulse does not read this tool yet."})
-        github_return = None
+        github_return = grant = None
         if provider == "github":
             refusal = _new_journey_github_refusal(self.company)
             if refusal is not None:
                 return refusal
             requested = getattr(request, "data", {}).get("returnUrl")
             github_return = github_settings_return(requested, self.company.pk)
+            if github_website_access.requested(requested):
+                grant = github_website_access.scope(github_return, self.company, request.user)
+                if not grant or request.data.get("returnTo"):
+                    raise ValidationError({"detail": "Review the current website before connecting GitHub."})
             # Never downgrade a malformed inventory handoff to the older
             # connect-and-prepare flow, which has different consent.
             if not github_return and isinstance(requested, str):
@@ -257,6 +264,7 @@ class ConnectView(ChatStartupAccess, APIView):
             "session": str(request.auth.pk), "provider": provider,
             "return_to": getattr(request, "data", {}).get("returnTo") if getattr(request, "data", {}).get("returnTo") in {"mobile", "desktop-dev"} else None,
             "github_settings_return": github_return,
+            **({"website_grant": grant} if grant else {}),
             "return_context": pulse_return_context(getattr(request, "data", {})) or None,
             "nonce": secrets.token_urlsafe(24)}, salt=SALT)
         url = request.build_absolute_uri(reverse("chat_startups_connect_browser"))
@@ -368,6 +376,12 @@ def connect_browser(request):
     frontend = settings.COMMUNITY_CHAT_FRONTEND_URL.rstrip("/")
     return_url = chat_connection_return_url(company.pk, provider, context=payload.get("return_context"))
     editor_return = github_settings_return(payload.get("github_settings_return"), company.pk)
+    if provider == "github" and ("website_grant" in payload or
+                                 github_website_access.requested(payload.get("github_settings_return"))):
+        grant = github_website_access.scope(editor_return, company, user)
+        if not grant or grant != payload.get("website_grant") or payload.get("return_to"):
+            return HttpResponseBadRequest("Review the current website before connecting GitHub.")
+        request.chat_oauth_context["website_grant"] = grant
     if provider == "github" and editor_return:
         return_url = f"{frontend}{editor_return}"
     if new_journey_org is not None:

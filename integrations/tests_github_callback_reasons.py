@@ -546,6 +546,136 @@ class ConnectBrowserTests(CallbackReasonTestBase):
         self.assertEqual(signing.loads(state, salt="integrations.github.oauth.state")["return_url"],
                          FRONTEND + path)
 
+    def grant_site(self, *, move=False):
+        from content_factory.website_models import WebsiteConnection
+        from content_factory.website_removal_manifest import binding
+        site = WebsiteConnection.objects.create(
+            organization=self.new.organization, authorized_by=self.new.owner, github_repo="founder/banksia-studio",
+            state="connected" if move else "disconnected", installation_id="77", repository_id=4242, branch="main")
+        config = self.new.config
+        config.website_connection = site
+        config.github_repo = site.github_repo
+        config.save(update_fields=["website_connection", "github_repo"])
+        url = f"{FRONTEND}/my-startup/settings/website?company_id={self.new.company.pk}&view="
+        if move:
+            return site, url + "move"
+        op = site.operations.create(generation=site.generation, idempotency_key=str(uuid.uuid4()),
+            action="remove-articles", state="needs_access", payload={"company_id": str(self.new.company.pk),
+                "requested_by_user_id": str(self.new.owner.pk), "binding": binding(site)})
+        return site, url + f"removal&operation={op.pk}"
+
+    def grant_state(self, url, **extra):
+        from community_chat.my_startup_views import GitHubConnectView
+        view = GitHubConnectView()
+        view.company = self.new.company
+        request = Obj(user=self.new.owner, auth=self.session_for(self.new.owner),
+                      data={"returnUrl": url, "return_url": url, **extra},
+                      build_absolute_uri=lambda target: "https://api.example" + target)
+        with patch("content_factory.vibe_marketing_views.VibeMarketingGitHubConnectView.post") as generic:
+            response = view.post(request)
+            generic.assert_not_called()
+        ticket = parse_qs(urlsplit(response.data["authorizationUrl"]).query)["ticket"][0]
+        state = _query(self.browse(ticket))["state"]
+        payload = signing.loads(state, salt="integrations.github.oauth.state")
+        self.assertEqual(payload["return_url"], url)
+        self.assertIn("website_grant", payload["chat_context"])
+        return Obj(raw=state)
+
+    def test_removal_grant_keeps_the_site_disconnected_and_does_not_bind(self):
+        from integrations.models import UserIntegration
+        from integrations.services.github_installations import upsert_github_installation
+        site, url = self.grant_site()
+        upsert_github_installation(user=self.new.owner, installation_id="77")
+        page = _repos(site.github_repo)
+        page["repositories"][0]["id"] = 4242
+        state = self.grant_state(url, forceReconnect=True)
+        with patch.object(reasons, "_start_inventory") as inventory:
+            response = self.callback(self.params(state), get=[_json(USER), _json(page)])
+            self.assertEqual(response["Location"], url + "&github=connected")
+            inventory.assert_not_called()
+        self.verify.assert_not_called()
+        self.prepare.assert_not_called()
+        self.new.config.refresh_from_db()
+        site.refresh_from_db()
+        self.assertEqual(site.state, "disconnected")
+        self.assertEqual(site.operations.get().state, "needs_access")
+        self.assertFalse(self.new.config.github_token_encrypted)
+        self.assertFalse(UserIntegration.objects.filter(slack_user_id=f"user:{self.new.owner.pk}").exists())
+        replay = self.callback(self.params(state))
+        self.assertEqual(replay["Location"], FIXED_ROUTE)
+        self.post.assert_not_called()
+
+    @override_settings(MY_STARTUP_GITHUB_CALLBACK_REDIRECTS_ENABLED=False,
+                       MY_STARTUP_GITHUB_CALLBACK_RETURN_FOR_ALL_ENABLED=False)
+    def test_move_grant_does_not_switch_site_even_with_callback_flags_off(self):
+        site, url = self.grant_site(move=True)
+        with patch.object(reasons, "_start_inventory") as inventory:
+            response = self.callback(self.params(self.grant_state(url), installation_id="88"),
+                                     get=[_json(USER), _json(_repos("another/new"))])
+            self.assertEqual(response["Location"], url + "&github=connected")
+            inventory.assert_not_called()
+        self.new.config.refresh_from_db()
+        self.assertEqual(self.new.config.website_connection_id, site.pk)
+        self.assertEqual(self.new.config.github_repo, site.github_repo)
+        self.assertFalse(self.new.config.github_token_encrypted)
+        self.assertFalse(site.operations.exists())
+        self.prepare.assert_not_called()
+        self.verify.assert_not_called()
+
+    def test_legacy_move_grants_access_without_replacing_a_website(self):
+        self.new = make_named_legacy_org("mlai", domain="banksia-legacy.studio")
+        site, url = self.grant_site(move=True)
+        response = self.callback(self.params(self.grant_state(url), installation_id="88"),
+                                 get=[_json(USER), _json(_repos("another/banksia-legacy-studio"))])
+        self.assertEqual(response["Location"], url + "&github=connected")
+        self.new.config.refresh_from_db()
+        self.assertEqual(self.new.config.website_connection_id, site.pk)
+        self.assertFalse(site.operations.exists())
+        self.prepare.assert_not_called()
+        self.verify.assert_not_called()
+
+    def test_move_grant_after_new_generation_stops_before_oauth_exchange(self):
+        site, url = self.grant_site(move=True)
+        state = self.grant_state(url)
+        site.generation += 1
+        site.save(update_fields=["generation"])
+        response = self.callback(self.params(state))
+        self.assertEqual(response["Location"], url + "&github=startup_changed")
+        self.post.assert_not_called()
+        self.prepare.assert_not_called()
+        self.assertFalse(site.operations.exists())
+
+    def test_scoped_grant_never_falls_back_to_automatic_setup(self):
+        from rest_framework.exceptions import ValidationError
+        site, url = self.grant_site()
+        for wrong in (url.replace(FRONTEND, "https://foreign.example"), url + "#ignored", url + "&view=move",
+                      url.replace(str(self.new.company.pk), str(uuid.uuid4())),
+                      url.split("&operation=")[0], url.split("&operation=")[0] + "&operation=" + str(uuid.uuid4())):
+            with self.subTest(wrong), self.assertRaises(ValidationError):
+                self.grant_state(wrong)
+        with self.assertRaises(ValidationError):
+            self.grant_state(url, returnTo="mobile")
+        state = self.grant_state(url)
+        site.operations.update(state="cancelled")
+        response = self.callback(self.params(state))
+        self.assertEqual(response["Location"], url + "&github=startup_changed")
+        self.post.assert_not_called()
+        self.prepare.assert_not_called()
+
+    def test_grant_rejects_another_installation_and_delayed_setup(self):
+        from integrations.services import github_owner_requests
+        site, url = self.grant_site()
+        with patch.object(github_owner_requests, "enabled", return_value=True), \
+                patch.object(github_owner_requests, "record_request") as remember:
+            pending = self.callback(self.params(self.grant_state(url), setup_action="request"))
+            self.assertEqual(pending["Location"], url + "&github=owner_approval_requested")
+            remember.assert_not_called()
+            self.post.assert_not_called()
+        failure = self.callback(self.params(self.grant_state(url), installation_id="88"))
+        self.assertEqual(failure["Location"], url + "&github=repository_access")
+        self.prepare.assert_not_called()
+        self.assertEqual(site.operations.get().state, "needs_access")
+
     def test_articles_inventory_return_is_scoped_and_does_not_start_preview(self):
         company = self.new.company
         path = f"/my-startup/onboarding?step=repository&company_id={company.pk}"

@@ -225,7 +225,22 @@ def _checking_owner_wait(op):
     return action_id is None and op.receipt.get("current_step") in {"merge", "permissions", "verify", "ci-attestation"}
 
 
-def start_prepare(config, *, expected=None, company_id=None, user=None, retry=False, target="ready", force_successor=False, consent=None):
+def _carry_reset_scan(current, op, preview, *, company_id, user):
+    """Use the reset's own completed scan only for a choice on that exact source."""
+    if not preview or getattr(getattr(current, "_state", None), "adding", None) is not False:
+        return op
+    reset = current.operations.filter(action="reset", generation=current.generation,
+        state__in=["review_required", "rechecking"], payload__recheck=True,
+        payload__company_id=str(company_id), payload__requested_by_user_id=str(user.pk)).first()
+    scan_id = reset.receipt.get("scan_run_id") if reset else None
+    if scan_id and current.scan_snapshots.filter(generation=current.generation, run_id=scan_id,
+            source_sha=preview["source_sha"]).exclude(detector_version="github_head").exists():
+        op.receipt = {**op.receipt, "scan_run_id": scan_id}
+        op.save(update_fields=["receipt"])
+    return op
+
+
+def start_prepare(config, *, expected=None, company_id=None, user=None, retry=False, target="ready", force_successor=False, consent=None, reviewed_reset_id=None):
     """Reuse one prepare receipt for the current consent generation."""
     connection = config.website_connection
     if connection is None:
@@ -239,6 +254,16 @@ def start_prepare(config, *, expected=None, company_id=None, user=None, retry=Fa
     if getattr(connection, "organization", None):
         binding.update(domain=connection.organization.domain, github_repo=connection.github_repo)
     with authority_guard(binding, action="read") as current:
+        from .website_lifecycle import guard_removal
+        guard_removal(current)
+        if getattr(getattr(current, "_state", None), "adding", None) is False:
+            from .website_lifecycle import ACTIVE_RESET
+            reset = current.operations.filter(action="reset", generation=current.generation, state__in=ACTIVE_RESET)
+            if reviewed_reset_id:
+                if not reset.filter(pk=reviewed_reset_id, state="rechecking", payload__recheck=True).exists():
+                    raise WebsiteAuthorityError("website_operation_changed", "Open your current website check.")
+            elif reset.exists():
+                raise WebsiteAuthorityError("website_operation_changed", "Wait for your website check to finish.")
         from .website_goal import enrolled
         from django.conf import settings
         preview = None
@@ -260,8 +285,9 @@ def start_prepare(config, *, expected=None, company_id=None, user=None, retry=Fa
             raise WebsiteAuthorityError("website_prepare_blocked", "Only the ready goal is available until first-article publication is enabled.", status=422)
         if enrolled(current.organization_id):
             from .website_goal_runner import start_goal
-            return start_goal(current, company_id=company_id, user=user, retry=retry, target=target,
+            goal_op = start_goal(current, company_id=company_id, user=user, retry=retry, target=target,
                 now=timezone.now(), force_successor=force_successor, consent=consent, **({"preview": preview} if preview else {}))
+            return _carry_reset_scan(current, goal_op, preview, company_id=company_id, user=user)
         if hasattr(current, "operations"):
             from .website_goal_runner import owns_goal
             reserved = WebsiteConnectionOperation.objects.filter(connection_id=current.pk, generation=current.generation, action="prepare",
@@ -343,6 +369,8 @@ def start_prepare(config, *, expected=None, company_id=None, user=None, retry=Fa
             op.receipt = {**op.receipt, "dispatch_outcome": "replayed"}
             # A response replay must not invalidate a worker's updated_at lease.
             op.save(update_fields=["receipt"])
+        if created:
+            _carry_reset_scan(current, op, preview, company_id=company_id, user=user)
     return op
 
 

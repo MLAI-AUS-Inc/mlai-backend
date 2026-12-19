@@ -23,6 +23,7 @@ ROUTES = (
     ("vibe-marketing/company-billing", views.CompanyBillingView),
     ("vibe-marketing/article", views.ArticleView),
     ("vibe-marketing/website-connection", views.WebsiteConnectionView),
+    ("vibe-marketing/website-connection/removal", views.WebsiteArticleRemovalView),
     ("vibe-marketing/website-connection/recovery", views.ArticleRecoveryView),
     ("vibe-marketing/website-connection/usage", views.WebsiteCostUsageView),
     ("vibe-marketing/website-connection/operations/<uuid:operation_id>", views.WebsiteConnectionOperationView),

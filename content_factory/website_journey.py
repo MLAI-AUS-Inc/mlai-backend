@@ -314,7 +314,7 @@ def deployment_receipt_current(receipt, *, now=None):
     return bool(stamp and now - VERIFICATION_MAX_AGE <= stamp)
 
 
-def current_operation(connection):
+def current_operation(connection, *, company_id=None):
     """The owner's current website operation in this generation, if any.
 
     A live preparation or the disconnect of a disconnected site always wins.
@@ -324,7 +324,22 @@ def current_operation(connection):
     current = connection.operations.filter(generation=connection.generation)
     if connection.state != "disconnected":
         current = current.exclude(action="disconnect")
-    latest = current.filter(action__in=["prepare", "disconnect"]).order_by("-created_at").first()
+    if company_id is not None:
+        from django.db.models import Q
+        from .website_lifecycle import current_lifecycle
+        current = current.filter(Q(payload__company_id=str(company_id)) | Q(payload__company_id__isnull=True) | Q(payload__company_id=""))
+        active = current_lifecycle(current)
+        if active is not None:
+            return active
+    actions = ["prepare", "disconnect"]
+    if company_id is not None:
+        actions.extend(["reset", "remove-articles", "purge", "revoke", "pause", "cleanup"])
+        # Finished single-article actions and cancelled reviews leave setup authority unchanged.
+        current = current.exclude(action="remove-articles", state="cancelled").exclude(
+            action="remove-articles", state="completed", payload__scope__in=["article", "withdraw"])
+        if connection.state == "connected":
+            current = current.exclude(action="pause")
+    latest = current.filter(action__in=actions).order_by("-created_at").first()
     if latest is None or latest.state == "cancelled":
         newer = current.exclude(action__in=BACKGROUND_OPERATION_ACTIONS)
         if latest is not None:
@@ -466,7 +481,7 @@ def journey_for_context(context, config, *, capabilities=None, owner_view=False)
         if cleanup:
             proof.update(cleanupAwaitingDeployment=True, cleanupOperationId=str(cleanup.pk))
         proof["reviewedMergeReady"] = connection.repository_mutations.filter(generation=connection.generation, status="applied").exclude(head_sha="").exists() and bool(connection.capabilities.get("previewSupported"))
-        latest = current_operation(connection)
+        latest = current_operation(connection, company_id=context.company.pk) if owner_view else current_operation(connection)
         from .website_hosted_verification import enabled as hosted_enabled
         from .website_setup_consent import valid as valid_consent
         from .website_goal import scope_matches, scope_for
@@ -532,6 +547,9 @@ def journey_for_context(context, config, *, capabilities=None, owner_view=False)
     if config.website_connection_id:
         journey["historicalCleanup"] = cleanup_history_for_connection(config.website_connection, latest)
         journey["revision"] = evidence_digest({"current": journey["revision"], "cleanup": journey["historicalCleanup"]})
+    if owner_view:
+        from .website_lifecycle import project_owner
+        project_owner(journey, context, config)
     from .founder_journey_cohort import is_new_journey
     if is_new_journey(context.organization, config):
         from .founder_display_copy import plain_founder_journey

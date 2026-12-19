@@ -167,9 +167,9 @@ def marker_present(digest, body, headers):
 
 def detail_candidates(organization, *, limit=DETAIL_CANDIDATES):
     """The newest live articles whose saved HTML can be compared, as ``(article, html)``, newest first."""
-    from .models import WrittenArticle
     from workflow_runs.models import ContentFactoryRun
-    rows = WrittenArticle.objects.filter(organization=organization).exclude(live_url__isnull=True).exclude(live_url="")
+    from .website_removal_manifest import current_articles
+    rows = current_articles(organization).exclude(live_url__isnull=True).exclude(live_url="")
     found = []
     for article in rows.order_by("-published_at", "-pk")[:limit]:
         if not article.source_run_id:

@@ -120,6 +120,13 @@ def upsert_written_article(*, organization, slug, defaults, source_run_id=None,
         if article and by_slug and article.pk != by_slug.pk:
             raise ArticleEditorialConflict("Slug belongs to another article")
         article = article or by_slug
+        if article:
+            from .website_removal_manifest import inactive_placements
+            if str(article.pk) in inactive_placements(organization):
+                # A delayed callback cannot replace the archived copy or restore a placement.
+                if article.source_run_id == source_run_id:
+                    return article, False
+                raise ArticleEditorialConflict("Publishing a removed article requires a new review.")
         if article is None:
             from .models import OrganizationContentConfig
             config = OrganizationContentConfig.objects.filter(organization=organization).first()

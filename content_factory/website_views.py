@@ -192,15 +192,23 @@ class WebsiteConnectionActionView(APIView):
             return error
         try:
             revision = request.data.get("configuration_revision")
-            if action != "disconnect" and revision is not None and config.website_connection and str(revision) != str(config.website_connection.configuration_version):
+            reviewed_reset = action == "reset" and any(key in request.data for key in (
+                "recheck", "reset_review", "destination", "review_only", "restore_schedule"))
+            if action != "disconnect" and not reviewed_reset and revision is not None and config.website_connection and str(revision) != str(config.website_connection.configuration_version):
                 raise WebsiteAuthorityError("website_configuration_changed", "Refresh the current website settings before changing them.")
             key = str(request.headers.get("Idempotency-Key") or request.data.get("idempotency_key") or request.data.get("client_request_id") or uuid.uuid4())
             if action == "purge" and request.data.get("preserve_published_articles", True) is not True:
                 raise WebsiteAuthorityError("published_content_review_required", "Published articles require a separately reviewed removal proposal.")
             from .website_goal_audit import observe_owner_http
-            if action != "prepare" and not (action == "github-revoke" and request.data.get("phase", "plan") == "plan"):
+            if action != "prepare" and not reviewed_reset and not (action == "github-revoke" and request.data.get("phase", "plan") == "plan"):
                 observe_owner_http(request, context, config, action="connection:" + action)
-            if action == "prepare":
+            if reviewed_reset:
+                from .website_reset import request_reset
+                operation = request_reset(config, context=context, user=request.user, data=request.data,
+                    key=request.headers.get("Idempotency-Key") or request.data.get("idempotency_key"))
+                if isinstance(operation, dict):
+                    return Response({"resetReview": operation})
+            elif action == "prepare":
                 if "restart_setup" in request.data:
                     from .website_setup_restart import restart
                     operation = restart(config, expected=dict(request.data), company_id=context.company.pk,

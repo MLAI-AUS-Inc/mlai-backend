@@ -1,3 +1,4 @@
+from .website_removal import WebsiteArticleRemovalView
 from .website_metrics import WebsiteMetricsView
 from .company_billing import CompanyBillingView
 from .article_preview_lease import ArticlePreviewLeaseView, ArticlePreviewLeaseProxyView
@@ -82,6 +83,8 @@ urlpatterns = [
     path("github/repository", VibeMarketingGitHubRepositoryView.as_view(), name="vibe-marketing-github-repository-no-slash"),
     path("website-connection", WebsiteConnectionView.as_view(), name="website-connection"),
     path("website-connection/", WebsiteConnectionView.as_view()),
+    path("website-connection/removal", WebsiteArticleRemovalView.as_view(), name="website-article-removal"),
+    path("website-connection/removal/", WebsiteArticleRemovalView.as_view()),
     path("website-connection/usage", WebsiteCostUsageView.as_view()),
     path("website-connection/usage/", WebsiteCostUsageView.as_view()),
     path("website-connection/operations/<uuid:operation_id>", WebsiteConnectionOperationView.as_view()),

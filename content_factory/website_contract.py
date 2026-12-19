@@ -149,6 +149,9 @@ def validate_authority(connection, payload, *, action="read", domain="", github_
         raise WebsiteAuthorityError("website_connection_changed", "The website connection changed. Refresh before continuing.")
     if action != "portable" and connection.state not in {"connected", "paused"}:
         raise WebsiteAuthorityError("website_disconnected", "This website is disconnected. Reconnect it before continuing.")
+    if action in WRITE_ACTIONS or action in {"config_write", "custom_contract", "preview"}:
+        from .website_lifecycle import guard_removal
+        guard_removal(connection)
     if action in WRITE_ACTIONS and connection.state != "connected":
         raise WebsiteAuthorityError("website_publishing_paused", "Publishing is paused for this website.")
     if action in PAUSED_BY_BLOCKER_ACTIONS and _held_by_repository_blocker(connection):

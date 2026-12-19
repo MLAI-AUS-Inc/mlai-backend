@@ -18,6 +18,7 @@ from content_factory.founder_draft_views import FounderDraftDownloadView
 from content_factory import vibe_marketing_views as marketing
 from content_factory import notification_channel_views as notifications
 from content_factory import website_views as websites
+from content_factory import website_removal
 from content_factory import article_recovery_views as recovery
 from content_factory.github_repository_views import VibeMarketingGitHubRepositoryView
 from core.views import CurrentUserView
@@ -282,12 +283,31 @@ class WebsiteCostUsageView(MyStartupAccess, websites.WebsiteCostUsageView):
     """Reuse explicit-company authorization for lazy Articles accounting reads."""
 
 
+class WebsiteArticleRemovalView(MyStartupAccess, website_removal.WebsiteArticleRemovalView):
+    """Only the selected startup may read or request changes to its article placements."""
+
+
 class WebsiteConnectionActionView(MyStartupAccess, websites.WebsiteConnectionActionView):
     """Reuse website lifecycle consent and durable cancellation for Chat owners."""
 
 
 class GitHubConnectView(MyStartupAccess, marketing.VibeMarketingGitHubConnectView):
     def post(self, request):
+        from integrations.services import github_website_access
+        if any(github_website_access.requested(request.data.get(key)) for key in ("returnUrl", "return_url")):
+            # Bypass the ordinary connect view entirely. It may bind a saved
+            # repository before the one-use OAuth handoff has even been issued.
+            from .startups.connections import ConnectView
+            if ("githubRepo" in request.data or "github_repo" in request.data
+                    or request.data.get("return_url", request.data.get("returnUrl")) != request.data.get("returnUrl")):
+                raise ValidationError({"detail": "Review the current website before connecting GitHub."})
+            handoff = ConnectView()
+            handoff.company = self.company
+            authorization = handoff.post(request, "github")
+            if authorization.status_code != 200:
+                return authorization
+            url = authorization.data["authorizationUrl"]
+            return Response({"status": "auth_required", "authorizationUrl": url, "auth_url": url})
         if "githubRepo" in request.data or "github_repo" in request.data:
             raise ValidationError({"githubRepo": "Select the repository after connecting GitHub."})
         response = super().post(request)

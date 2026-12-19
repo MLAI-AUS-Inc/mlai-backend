@@ -58,6 +58,8 @@ from django.core import signing
 from django.core.cache import cache
 from django.utils import timezone
 
+from . import github_website_access
+
 logger = logging.getLogger(__name__)
 
 FLAG = "MY_STARTUP_GITHUB_CALLBACK_REDIRECTS_ENABLED"
@@ -324,6 +326,12 @@ class ChatCallback:
     new_journey: bool = True
 
     @property
+    def grant_only(self):
+        """A signed removal or move return only verifies provider access."""
+        context = getattr(self.oauth_state, "chat_context", None) or {}
+        return isinstance(context, dict) and "website_grant" in context
+
+    @property
     def inventory_only(self):
         """Only the signed Articles connect opts into checking before preparation."""
         return bool(inventory_return(getattr(self.oauth_state, "return_url", None), self._state_company_id()))
@@ -422,7 +430,9 @@ def begin_callback(request) -> Optional[ChatCallback]:
     # assignment, including when the optional founder redirects are disabled.
     inventory = isinstance(context, dict) and inventory_return(
         payload.get("return_url"), context.get("chat_company_id"))
-    if not redirects and not inventory:
+    grant = isinstance(context, dict) and ("website_grant" in context
+        or github_website_access.requested(payload.get("return_url")))
+    if not redirects and not inventory and not grant:
         return None
     if not isinstance(context, dict) or payload.get("type") != "org" or _used(raw_state):
         return _bad_state(raw_state)
@@ -435,7 +445,7 @@ def begin_callback(request) -> Optional[ChatCallback]:
             if context.get("organization_id") is not None else None
     except (ValueError, TypeError):
         organization = None
-    if not inventory and not chat_return_open(organization):
+    if not inventory and not grant and not chat_return_open(organization):
         return None
     try:
         oauth_state = validate_github_oauth_state(raw_state, request=request)
@@ -455,10 +465,17 @@ def begin_callback(request) -> Optional[ChatCallback]:
         flow.response = flow.redirect(STARTUP_CHANGED)
         return flow
     flow.organization = company.organization
+    if grant:
+        expected = github_website_access.scope(oauth_state.return_url, company, actor)
+        if not expected or expected != context.get("website_grant"):
+            flow.response = flow.redirect(STARTUP_CHANGED)
+            return flow
     if (request.GET.get("setup_action") or "") == "request":
         # Remember who asked, so the owner's approval can connect this founder.
         from integrations.services import github_owner_requests as owner_requests
-        if owner_requests.enabled():
+        # Delayed approvals must never trigger a binding or setup. The
+        # founder can return and explicitly check their access after approval.
+        if not grant and owner_requests.enabled():
             try:
                 # The founder's GitHub login lets the owner's approval be matched
                 # to this founder (GitHub names them as the requester), and to no one else.

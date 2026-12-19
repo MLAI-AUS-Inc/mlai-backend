@@ -1221,8 +1221,9 @@ def _article_not_live(organization, run, now=None):
     from .website_deploy_link import article_live_state, enabled
     if not enabled() or run is None:
         return None
-    from .models import ArticlePublishStatus, WrittenArticle
-    article = (WrittenArticle.objects.filter(organization_id=organization.pk, source_run_id=run.run_id)
+    from .models import ArticlePublishStatus
+    from .website_removal_manifest import current_articles
+    article = (current_articles(organization).filter(source_run_id=run.run_id)
                .exclude(publish_status=ArticlePublishStatus.LIVE).order_by("-created_at").first())
     if article is None:
         return None
@@ -1274,8 +1275,9 @@ def _latest_run_updated_at(organization):
 
 
 def _live_article(organization, run=None):
-    from .models import ArticlePublishStatus, WrittenArticle
-    articles = WrittenArticle.objects.filter(organization_id=organization.pk, publish_status=ArticlePublishStatus.LIVE,
+    from .models import ArticlePublishStatus
+    from .website_removal_manifest import current_articles
+    articles = current_articles(organization).filter(publish_status=ArticlePublishStatus.LIVE,
                                              live_url__isnull=False).exclude(live_url="")
     if run is not None:
         articles = articles.filter(source_run_id=run.run_id)
