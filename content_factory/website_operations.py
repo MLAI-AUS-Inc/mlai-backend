@@ -618,6 +618,17 @@ def operation_summary(op):
         from .website_verifier_recovery import RECEIPT
         receipt.pop(RECEIPT, None)
         receipt = public_receipt(op, receipt)
+        # Callbacks wake the operation before preparation rewrites its saved
+        # review request. Like website_status, only offer that action while
+        # waiting for the owner. Leave the durable receipt intact.
+        action = receipt.get("user_action")
+        if (state in {"pending", "running"} and isinstance(action, dict)
+                and action.get("id") in ("review_setup", "approve_setup")):
+            receipt.pop("user_action")
+            if receipt.get("status") == "needs_you":
+                receipt.update(status="working", message="Checking the website setup.")
+            if receipt.get("failure_class") == "needs_user":
+                receipt.pop("failure_class")
     if op.action == "workflow" and "verification_failure" in (receipt or {}):
         receipt = {key: value for key, value in receipt.items() if key != "verification_failure"}
     next_attempt = getattr(op, "next_attempt_at", None)
