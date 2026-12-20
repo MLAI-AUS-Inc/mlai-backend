@@ -77,6 +77,61 @@ class OwnerRestartTests(SimpleTestCase):
         return restart.restart(self.config, company_id=9, user=self.user, expected=self.expected,
                                submitted={**self.submitted, **overrides})
 
+    @override_settings(ARTICLES_SETUP_DOCTOR_REPAIRS_ENABLED=True)
+    def test_overdue_automatic_repair_only_releases_a_settled_child_to_the_owner(self):
+        from datetime import timedelta
+        self.op.state = "needs_attention"
+        self.op.receipt.update(reason_code="SEED_DETAIL_ROUTE_NOT_RENDERED", failure_class="repairable",
+                               status="needs_attention", user_action=None)
+        self.op.updated_at = timezone.now()
+        self.assertFalse(self.offer())
+        self.assertIn("example article", prepare_receipt(self.op)["message"])
+        self.op.updated_at -= timedelta(hours=1)
+        self.run.status = "running"
+        self.assertFalse(self.offer())
+        self.run.status = "failed"
+        self.assertEqual(self.offer()["restart_setup"], self.submitted)
+        self.op.receipt["setup_dispatch_cap"] = {"limit": 3}
+        self.assertFalse(self.offer())
+
+    def test_partial_retry_binding_never_falls_through_to_a_legacy_prepare(self):
+        from . import website_prepare
+        self.site.configuration_version = 2
+        with patch.object(website_prepare, "authority_guard", return_value=nullcontext(self.site)), \
+                patch("content_factory.website_lifecycle.guard_removal"):
+            for partial in ({"operation_id": str(self.op.pk), "retry": True},
+                            {"operation_attempt": 3, "retry": True},
+                            {"operation_attempt": 3, "operation_id": str(self.op.pk)}):
+                with self.subTest(partial=partial), self.assertRaises(WebsiteAuthorityError) as failure:
+                    website_prepare.start_prepare(self.config, expected={**self.expected, **partial},
+                        company_id=self.op.payload["company_id"], user=self.user, retry=True)
+                self.assertEqual(failure.exception.code, "website_operation_changed")
+
+    def test_manual_retry_is_fenced_to_the_owner_attempt_and_revision(self):
+        self.site.configuration_version = 2
+        self.op.receipt = {"reason_code": "SEED_DETAIL_ROUTE_NOT_RENDERED"}
+        expected = {**self.expected, "retry": True, "operation_id": str(self.op.pk), "operation_attempt": 3}
+
+        def check(**changes):
+            restart.guard_owner_retry(self.site, {**expected, **changes}, company_id=self.op.payload["company_id"], user=self.user)
+
+        check()
+        for changes in ({"operation_id": "moved"}, {"operation_attempt": 2}, {"configuration_revision": 1},
+                        {"operation_attempt": True}, {"setup_consent": {}}, {"article_preview": {}}, {"retry": False}):
+            with self.subTest(changes=changes), self.assertRaises(WebsiteAuthorityError):
+                check(**changes)
+        for change in ({"setup_dispatch_cap": {"limit": 3}}, {"first_article_billing": {"pending": True}},
+                       {"remote_outcome_unknown": True}, {"hold_owner": "staff"}):
+            with patch.dict(self.op.receipt, change), self.assertRaises(WebsiteAuthorityError):
+                check()
+        with patch.dict(self.op.payload, {"article_preview": {"route": "/news"}}), self.assertRaises(WebsiteAuthorityError):
+            check()
+        with patch.dict(self.op.receipt, {"goal": {"target": "ready"}}), self.assertRaises(WebsiteAuthorityError):
+            check()
+        self.site.authorized_by_id = -1
+        with self.assertRaises(WebsiteAuthorityError):
+            check()
+
     def test_worker_cap_starts_once_with_new_scan_then_uses_its_id(self):
         self.assertEqual(self.offer(), {"restart_setup": self.submitted})
         self.submit()

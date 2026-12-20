@@ -78,3 +78,88 @@ class PreviewBuildProgressTests(SimpleTestCase):
                 self.assertIsNone(progress.prepare_build_progress(self.op, self.connection))
                 self.payload = saved
         self.assertTrue(all(call.args[0].endswith("/preview-build-progress") for call in self.get.call_args_list))
+
+
+class SetupProgressTests(SimpleTestCase):
+    def setUp(self):
+        from django.utils import timezone
+        self.journey = {"connectionId": "site", "connectionGeneration": 7, "repository": {"id": "5"},
+                        "deletionEpoch": 9, "operation": {"action": "prepare", "state": "needs_attention",
+                            "receipt": {"setup_run_id": "this", "child_run_id": "this"}}}
+        self.state = {"connectionId": "site", "connectionGeneration": 7, "setupRunId": "this",
+                      "failureKind": "seed_detail_route_not_rendered", "failedStep": "verify_directory_browser",
+                      "articleSurfaceMode": "existing", "articleSurfaceHint": {"route_path": "/journal"},
+                      "routePath": "/journal", "error": "failed at its detail URL (/routes/news/item). private"}
+        self.run = SimpleNamespace(run_id="this", workflow="article_system_setup", status="blocked",
+            run_request={"website_connection_id": "site", "connection_generation": 7, "deletion_epoch": 9,
+                         "repository_id": 5}, result={}, current_step="start_hosted_preview",
+            created_at=timezone.now(), updated_at=timezone.now())
+
+    def project(self):
+        from .website_setup_progress import attach_setup_progress
+        self.journey["operation"]["receipt"].pop("setup_progress", None)
+        attach_setup_progress(self.journey, self.state, [self.run])
+        return self.journey["operation"]["receipt"].get("setup_progress")
+
+    def test_show_the_actual_error_and_safe_paths_for_older_workers(self):
+        observed = self.project()
+        self.assertEqual(observed["step"], "verify_directory_browser")
+        self.assertTrue(observed["detailFailed"])
+        self.assertEqual(observed["detailPath"], "/routes/news/item")
+        self.assertEqual(observed["listingPath"], "/journal")
+        self.assertTrue(observed["existing"])
+        self.assertNotIn("private", str(observed))
+
+    def test_strip_untrusted_urls_and_only_show_verified_link_evidence(self):
+        self.state.update(error="", previewFailureDetails={"tested_preview_url": "https://preview.example/journal",
+            "diagnostics": {"listing_detail_url_path": "/journal/item",
+                "tested_seed_detail_url": "https://preview.example/bad/item?key=private"}})
+        self.assertEqual(self.project()["detailPath"], "/bad/item")
+        self.assertEqual(self.project()["linkedPath"], "/journal/item")
+        for unsafe in ("//foreign.test/secret", "/a/../secret", "/path?key=secret", "/path#secret", "https://other.test/a"):
+            self.state["previewFailureDetails"]["diagnostics"].update(listing_detail_url_path=unsafe,
+                                                                     tested_seed_detail_url="https://other.test/secret")
+            self.assertNotIn("detailPath", self.project())
+            self.assertNotIn("linkedPath", self.project())
+
+    def test_stale_run_and_moved_repository_never_contribute(self):
+        for key in self.run.run_request:
+            with patch.dict(self.run.run_request, {key: "old"}):
+                self.assertIsNone(self.project())
+        self.state["setupRunId"] = "old"
+        self.assertNotIn("detailPath", self.project())
+        self.journey["operation"]["receipt"]["child_run_id"] = "new"
+        self.assertIsNone(self.project())
+
+    def test_summary_reconstructs_bound_stop_despite_a_stale_running_build(self):
+        self.state = {}
+        self.run.status = "running"
+        self.run.current_step = "start_hosted_preview"
+        self.run.run_request.update(article_surface_url="/journal", article_surface_mode="existing")
+        self.run.result = {"preview_failure_details": {"diagnostics": {
+            "seed_detail_verification": {"detail_url_path": "/pages/bad/item"}}}}
+        op = self.journey["operation"]
+        op.update(updatedAt="2026-06-17T08:00:00+00:00")
+        op["receipt"].update(reason_code="SEED_DETAIL_ROUTE_NOT_RENDERED", doctor_repair="queued")
+        observed = self.project()
+        self.assertEqual(observed["detailPath"], "/pages/bad/item")
+        self.assertEqual(observed["step"], "verify_directory_browser")
+        self.assertEqual(observed["status"], "blocked")
+        self.assertEqual(observed["updatedAt"], op["updatedAt"])
+        self.assertEqual(observed["listingPath"], "/journal")
+        self.assertTrue(observed["existing"])
+        self.assertEqual(self.run.status, "running")
+        op["state"] = "running"
+        self.assertNotIn("detailFailed", self.project())
+
+    def test_second_build_does_not_reuse_a_previous_failure(self):
+        self.run.status = "running"
+        self.run.current_step = "prepare_branch"
+        self.run.result = {"article_system_setup": {"directory_build_verification": {"build_phase": "adopted_source"}}}
+        self.assertEqual(self.project()["buildPhase"], "adopted_source")
+        self.run.result["delivery_v1"] = {"setup_build_phase": "branch_repair"}
+        self.assertNotIn("buildPhase", self.project())
+        self.run.current_step = "prove_directory_publish_surface"
+        self.assertEqual(self.project()["buildPhase"], "branch_repair")
+        self.assertNotIn("detailFailed", self.project())
+        self.assertNotIn("detailPath", self.project())

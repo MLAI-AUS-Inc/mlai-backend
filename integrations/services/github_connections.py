@@ -240,6 +240,13 @@ def validate_github_oauth_state(raw_state: str, request=None) -> GitHubOAuthStat
     return parsed_state
 
 
+def existing_installation_authorization_url(raw_state: str) -> str:
+    """Renew only the user's grant, keeping the existing GitHub App installation intact."""
+    return "https://github.com/login/oauth/authorize?" + urllib.parse.urlencode({
+        "client_id": settings.GITHUB_OAUTH_CLIENT_ID, "state": raw_state,
+    })
+
+
 def build_github_installation_url(raw_state: str) -> str:
     install_url = f"https://github.com/apps/{GITHUB_APP_SLUG}/installations/new"
     return install_url + "?" + urllib.parse.urlencode({"state": raw_state})

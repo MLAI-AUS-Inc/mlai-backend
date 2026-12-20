@@ -294,7 +294,8 @@ class WebsiteConnectionActionView(MyStartupAccess, websites.WebsiteConnectionAct
 class GitHubConnectView(MyStartupAccess, marketing.VibeMarketingGitHubConnectView):
     def post(self, request):
         from integrations.services import github_website_access
-        if any(github_website_access.requested(request.data.get(key)) for key in ("returnUrl", "return_url")):
+        if request.data.get("existing_installation") is True or any(
+                github_website_access.requested(request.data.get(key)) for key in ("returnUrl", "return_url")):
             # Bypass the ordinary connect view entirely. It may bind a saved
             # repository before the one-use OAuth handoff has even been issued.
             from .startups.connections import ConnectView

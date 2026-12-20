@@ -264,6 +264,8 @@ class ConnectView(ChatStartupAccess, APIView):
             "session": str(request.auth.pk), "provider": provider,
             "return_to": getattr(request, "data", {}).get("returnTo") if getattr(request, "data", {}).get("returnTo") in {"mobile", "desktop-dev"} else None,
             "github_settings_return": github_return,
+            **({"existing_installation": True} if provider == "github"
+               and getattr(request, "data", {}).get("existing_installation") is True else {}),
             **({"website_grant": grant} if grant else {}),
             "return_context": pulse_return_context(getattr(request, "data", {})) or None,
             "nonce": secrets.token_urlsafe(24)}, salt=SALT)
@@ -409,10 +411,21 @@ def connect_browser(request):
             if new_journey_org is not None:
                 return _new_journey_redirect(reasons.UNAVAILABLE, payload, company, new_journey_org)
             return HttpResponseBadRequest("GitHub is not available yet. Please try again later.")
+        existing_installation = payload.get("existing_installation") is True
         state = build_github_oauth_state(domain=organization.domain,
             slack_user_id=founder_actor_id_for_user(user), return_url=return_url,
-            chat_context={**request.chat_oauth_context, "organization_id": organization.pk})
-        response = redirect(build_github_installation_url(state.raw))
+            chat_context={**request.chat_oauth_context, "organization_id": organization.pk,
+                **({"existing_installation": True} if existing_installation else {})})
+        if existing_installation:
+            # GitHub returns a code without installation_id. Only the scoped
+            # Chat callback can resolve that user's installations safely.
+            from integrations.services.github_connections import existing_installation_authorization_url
+            if not (reasons.chat_return_open(organization) or reasons.inventory_return(return_url, company.pk)
+                    or "website_grant" in request.chat_oauth_context):
+                return HttpResponseBadRequest("Existing GitHub authorization is unavailable. Return to Website settings.")
+            response = redirect(existing_installation_authorization_url(state.raw))
+        else:
+            response = redirect(build_github_installation_url(state.raw))
     else:
         response = connector_connect(request, "google" if provider == "google_search_console" else provider)
     response["Cache-Control"] = "no-store"

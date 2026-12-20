@@ -12924,6 +12924,8 @@ def _overlay_live_bootstrap_fields(payload, *, context, request, config=None, la
         # Share only the current actor's state. Logins and pickup metadata stay private.
         payload["articleGithubOwnerApproval"] = (wait_status(website_config) or {}).get("state")
     payload["websiteJourney"] = journey_for_context(context, website_config, capabilities=capabilities, owner_view=True)
+    from .website_setup_progress import attach_setup_progress
+    attach_setup_progress(payload["websiteJourney"], payload.get("articleSetupState"), runs)
     lap("journey")
     from .website_readiness import founder_payload as website_readiness_payload
     payload["websiteReadiness"] = website_readiness_payload(website_config)

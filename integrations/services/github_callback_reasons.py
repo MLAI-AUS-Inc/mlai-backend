@@ -331,6 +331,13 @@ class ChatCallback:
         context = getattr(self.oauth_state, "chat_context", None) or {}
         return isinstance(context, dict) and "website_grant" in context
 
+    def installation_failure(self, reason):
+        """Keep the missing-installation result for earlier signed callbacks."""
+        context = getattr(self.oauth_state, "chat_context", None) or {}
+        if reason == UNAVAILABLE and context.get("existing_installation") is not True:
+            return NO_REPO
+        return reason
+
     @property
     def inventory_only(self):
         """Only the signed Articles connect opts into checking before preparation."""
@@ -573,50 +580,56 @@ def match_repository(domain, repositories):
     return MULTIPLE_REPOS, None
 
 
-def _user_installations(access_token):
+def _github_inventory(access_token, path, field):
+    """Read the complete authorized list before inferring a repository."""
     from integrations import http_client
-    response = http_client.get("https://api.github.com/user/installations",
-                               headers={"Authorization": f"Bearer {access_token}", "Accept": "application/vnd.github.v3+json"},
-                               timeout=(3, 20))
-    response.raise_for_status()
-    installations = response.json().get("installations")
-    return [row for row in installations if isinstance(row, dict) and row.get("id")] if isinstance(installations, list) else []
+    rows = []
+    for page in range(1, 11):
+        response = http_client.get("https://api.github.com/user/installations" + path,
+            headers={"Authorization": f"Bearer {access_token}", "Accept": "application/vnd.github.v3+json"},
+            params={"per_page": 100, "page": page}, timeout=(3, 20))
+        response.raise_for_status()
+        data = response.json()
+        items = data.get(field)
+        if not isinstance(items, list) or not all(isinstance(row, dict) for row in items):
+            raise ValueError("Incomplete GitHub inventory")
+        rows.extend(items)
+        total = data.get("total_count", len(rows))
+        if total == len(rows):
+            return rows
+        if not items or total < len(rows):
+            break
+    raise ValueError("Incomplete GitHub inventory")
 
 
-def _installation_repositories(access_token, installation_id):
-    from integrations import http_client
-    response = http_client.get(f"https://api.github.com/user/installations/{installation_id}/repositories",
-                               headers={"Authorization": f"Bearer {access_token}", "Accept": "application/vnd.github.v3+json"},
-                               timeout=(3, 20))
-    response.raise_for_status()
-    repositories = response.json().get("repositories")
-    return repositories if isinstance(repositories, list) else []
+def installation_inventory(access_token, installation_id):
+    """List the repositories on an installation returned by GitHub."""
+    return _github_inventory(access_token, f"/{installation_id}/repositories", "repositories")
 
 
-def resolve_installation_id(access_token, domain) -> Optional[str]:
-    """The installation to use when GitHub's callback carried no ``installation_id``.
-
-    Lists ``GET /user/installations`` with the founder's user token and
-    prefers the installation whose repositories include the domain-matching
-    repository; the only installation is used when none matches. Returns None
-    when there is none (the caller answers ``no_repo``).
-    """
+def installation_choice(access_token, domain):
+    """Resolve a code-only callback without choosing the first matching fork."""
     try:
-        installations = _user_installations(access_token)
+        installations = _github_inventory(access_token, "", "installations")
+        if not installations:
+            return None, NO_REPO
+        if any(type(row.get("id")) is not int or row["id"] < 1 for row in installations):
+            return None, UNAVAILABLE
+        if len(installations) == 1:
+            # The callback reads and checks this user's repositories next.
+            return str(installations[0]["id"]), None
+        matches = []
+        for installation in installations:
+            identifier = str(installation["id"])
+            repositories = installation_inventory(access_token, identifier)
+            candidates = domain_matches(domain, repositories)
+            matches.extend(identifier for _ in candidates)
+            if len(matches) > 1:
+                return None, MULTIPLE_REPOS
+        return (matches[0], None) if matches else (None, MULTIPLE_REPOS)
     except Exception:
         logger.warning("founder_github_installation_lookup_failed")
-        return None
-    if not installations:
-        return None
-    for installation in installations:
-        try:
-            repositories = _installation_repositories(access_token, installation["id"])
-        except Exception:
-            continue
-        keys = domain_name_keys(domain)
-        if any(_normalised(str(repo["full_name"]).split("/", 1)[1]) in keys for repo in push_candidates(repositories)):
-            return str(installation["id"])
-    return str(installations[0]["id"]) if len(installations) == 1 else None
+        return None, UNAVAILABLE
 
 
 def _repository_owned_elsewhere(organization, repo) -> bool:
