@@ -28,6 +28,29 @@ class WebsiteStatusTests(SimpleTestCase):
     def project(self):
         return status.project_status(self.op, scope=fixtures.scope(), source_sha="a" * 40, journey=self.journey, now=self.now)
 
+    def test_waking_checks_hide_a_saved_setup_review_without_erasing_owner_consent(self):
+        from .website_operations import operation_summary
+        for identifier in ("review_setup", "approve_setup"):
+            action = {"id": identifier, "run_id": "bound"}
+            self.op.receipt.update(status="needs_you", message="Review the articles setup.",
+                                   failure_class="needs_user", user_action=action, setup_run_id="bound")
+            for state in ("pending", "running"):
+                with self.subTest(state=state, identifier=identifier):
+                    self.op.state = state
+                    summary = operation_summary(self.op)
+                    receipt = summary["receipt"]
+                    self.assertNotIn("user_action", receipt)
+                    self.assertNotIn("failure_class", receipt)
+                    self.assertEqual(receipt["status"], "working")
+                    self.assertEqual(receipt["message"], "Checking the website setup.")
+                    self.assertEqual(summary["nextAttemptAt"], self.op.next_attempt_at.isoformat())
+                    self.assertIsNone(self.project()["action"])
+            self.op.state = "needs_user"
+            receipt = operation_summary(self.op)["receipt"]
+            self.assertEqual(receipt["user_action"], action)
+            self.assertEqual(receipt["status"], "needs_you")
+            self.assertEqual(receipt["message"], "Review the articles setup.")
+
     def test_four_states_and_one_action_from_the_persisted_goal(self):
         for state, expected in (("pending", "working"), ("running", "working"), ("needs_user", "needs_you"),
                                 ("cancelled", "stopped"), ("failed", "stopped"), ("needs_attention", "stopped")):

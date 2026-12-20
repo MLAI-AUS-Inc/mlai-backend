@@ -35,6 +35,8 @@ Every pull request replays the catalogue's founder failures through the function
 
 ## Staff operation actions and the escalation ladder (Phase 4, F10)
 
+For a run-scoped **Retry now** request (`action=retry_now` with `runId`), the policy response adds `retryOutcome` to the existing HTTP 200 body. Only `accepted` returns `status=done`. This confirms a matching recovery attempt, with no guarantee that the work will finish. A daily pull request hold (`daily_limit`), an ineligible or refused action (`not_started`), and a missing, stale or uncertain acknowledgement (`unconfirmed`) return `status=refused`. Check the run before retrying an unconfirmed request. The server preserves the policy receipt, idempotency key handling and existing daily wait. A held article quality check still uses its separate `receipt.status=queued` acknowledgement.
+
 Behind `MY_STARTUP_STAFF_CONSOLE_ENABLED` (unchanged, default off), the staff console's action endpoint (`POST /community-chat/admin/startups/<org>/actions/`) also takes `operationId` for the startup's current website preparation (`content_factory/staff_operation_actions.py`):
 
 - `restart_prepare`: the founder's own Try again under the founder who authorised the website. With `resetAttemptCap: true` it also clears the setup dispatch cap and the scan budget hold; that reset has its own cap (`CAP_RESET_LIMIT`, 1 per preparation) and is recorded in `staff_cap_resets_v1`.

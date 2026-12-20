@@ -19,6 +19,8 @@ Company facts, editorial policy, generated articles and history remain company-o
 
 With `ARTICLES_WEBSITE_LIFECYCLE_ENABLED=true` (default), the founder bootstrap and connection GET add `websiteJourney.lifecycleVersion=1`. The journey reports the active change for the selected startup and generation, even when the preparation runner has an older receipt. Competing publishing capabilities are unavailable while the change is pending. A receipt alone never grants publishing access. The existing `websiteStatus` rollout remains independent.
 
+When a callback resumes a preparation, its public operation summary hides the previous setup review action while the operation is pending or running. A fresh `needs_user` state can offer review again. This display rule leaves the saved request, approval and GitHub checks unchanged.
+
 The owner posts to `/api/v1/my-startup/vibe-marketing/website-connection/reset/`. Include `company_id`, `website_connection_id`, `connection_generation`, `repository_id`, `configuration_revision`, and a distinct `Idempotency-Key` for each confirmed decision.
 
 1. Read `websiteJourney.resetReview` for the current website, or `resetBlocker` for an owner, access, policy or busy issue. Review reports the published and draft counts, work that still needs finishing, and whether automatic work will pause.

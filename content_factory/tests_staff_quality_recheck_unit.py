@@ -1,11 +1,13 @@
-"""Staff "Retry now" on a held article quality check fails closed without a positive receipt."""
+"""Staff "Retry now" requires a positive acknowledgement for the current request."""
 from contextlib import nullcontext
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from django.test import SimpleTestCase
 
 from . import staff_console as console
+from .failure_policy_engine import Decision
 
 HELD = {"status": "blocking_findings", "self_heal_exhausted": True, "escalation": "safety_review",
         "preview_url": "https://preview.test/a", "resume_generation": 3}
@@ -13,6 +15,58 @@ BLOCKER = {"code": "article_preview_safety_review_required"}
 QUEUED = {"status": "quality_review_queued",
           "article_preview_quality": {"status": "queued", "preview_url": "https://preview.test/a",
                                       "resume_generation": 3}}
+
+
+class PolicyRetryAcknowledgementTests(SimpleTestCase):
+    now = datetime(2026, 1, 10, 12, tzinfo=timezone.utc)
+    resume = Decision("resume", now + timedelta(minutes=5), "repair", 4, None, "policy")
+    accepted = {
+        "mode": "policy", "attempts": 4, "last_action": "resume", "last_action_at": now.isoformat(),
+        "pending_action": {"action": "resume", "attempt": 4, "state": "accepted"},
+    }
+
+    def retry(self, receipt, decision=None):
+        run = SimpleNamespace(result={}, workflow="article_system_setup")
+        apply = Mock(return_value=receipt)
+        with patch.object(console, "provider", side_effect=[Mock(return_value=decision or self.resume), apply]):
+            response = console._perform("retry_now", run, None, None, now=self.now)
+        self.assertIs(response["receipt"], receipt)
+        self.assertEqual(response["status"], "done" if response["retryOutcome"] == "accepted" else "refused")
+        self.assertNotEqual(response["detail"], "Done.")
+        return response["retryOutcome"], apply.call_args.args[1]
+
+    def test_current_acceptance_expedites_backoff(self):
+        outcome, applied = self.retry(self.accepted)
+        self.assertEqual((outcome, applied.at), ("accepted", self.now))
+
+    def test_daily_slot_denial_and_existing_hold_are_visible_and_preserve_the_wait(self):
+        receipt = {"mode": "policy", "code": "pull_request_daily_cap", "last_action": "resume", "attempts": 3}
+        self.assertEqual(self.retry(receipt)[0], "daily_limit")
+        wait = Decision("wait", self.now + timedelta(hours=12), "waiting", 4, "pull_request_day", "policy")
+        self.assertEqual(self.retry({**receipt, "last_action": "wait"}, wait), ("daily_limit", wait))
+
+    def test_no_dispatch_and_explicit_refusal_are_not_success(self):
+        for receipt in ({"mode": "observe", "last_action": "resume"},
+                        {"status": "deferred", "reason": "execution_owned"}, {"status": "refused"},
+                        {"mode": "policy", "last_action": "none", "pending_action": {"state": "refused"}},
+                        *({"mode": "policy", "last_action": action} for action in
+                          ("none", "wait", "await_owner", "stop", "observe"))):
+            with self.subTest(receipt=receipt):
+                self.assertEqual(self.retry(receipt)[0], "not_started")
+
+    def test_a_stale_accepted_receipt_cannot_acknowledge_a_new_click(self):
+        for receipt in ({**self.accepted, "last_action_at": (self.now - timedelta(minutes=1)).isoformat()},
+                        {**self.accepted, "pending_action": {"action": "retry", "attempt": 4, "state": "accepted"}},
+                        {**self.accepted, "pending_action": {"action": "resume", "attempt": 3, "state": "accepted"}}):
+            with self.subTest(receipt=receipt):
+                self.assertEqual(self.retry(receipt)[0], "unconfirmed")
+
+    def test_unknown_or_uncertain_handoffs_do_not_suggest_the_retry_was_declined(self):
+        for receipt in (None, {}, {"action": "resume"},
+                        *({"last_action": "none", "pending_action": {"state": state}} for state in
+                          ("reserved", "uncertain", "reconciliation_required"))):
+            with self.subTest(receipt=receipt):
+                self.assertEqual(self.retry(receipt)[0], "unconfirmed")
 
 
 class RecheckAcknowledgementTests(SimpleTestCase):
