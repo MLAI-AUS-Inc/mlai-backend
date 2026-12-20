@@ -77,6 +77,19 @@ class OwnerRestartTests(SimpleTestCase):
         return restart.restart(self.config, company_id=9, user=self.user, expected=self.expected,
                                submitted={**self.submitted, **overrides})
 
+    def test_partial_retry_binding_never_falls_through_to_a_legacy_prepare(self):
+        from . import website_prepare
+        self.site.configuration_version = 2
+        with patch.object(website_prepare, "authority_guard", return_value=nullcontext(self.site)), \
+                patch("content_factory.website_lifecycle.guard_removal"):
+            for partial in ({"operation_id": str(self.op.pk), "retry": True},
+                            {"operation_attempt": 3, "retry": True},
+                            {"operation_attempt": 3, "operation_id": str(self.op.pk)}):
+                with self.subTest(partial=partial), self.assertRaises(WebsiteAuthorityError) as failure:
+                    website_prepare.start_prepare(self.config, expected={**self.expected, **partial},
+                        company_id=self.op.payload["company_id"], user=self.user, retry=True)
+                self.assertEqual(failure.exception.code, "website_operation_changed")
+
     def test_manual_retry_is_fenced_to_the_owner_attempt_and_revision(self):
         self.site.configuration_version = 2
         self.op.receipt = {"reason_code": "SEED_DETAIL_ROUTE_NOT_RENDERED"}
