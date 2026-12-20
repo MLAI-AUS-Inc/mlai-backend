@@ -2098,13 +2098,14 @@
         "run"
       ],
       "local_guard_mentioned": false,
-      "function_sha256": "63784323d5f3b9031f44bf71fbbfe16c53aa4ef043fc9423125adc9d03ed8af3",
+      "function_sha256": "51d65c175015bd0f6da043c35351016f56bc634400b40522723fb58d7c459f68",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_verified_delivery.py",
-        "content_factory/tests_website_setup_preview_unit.py"
+        "content_factory/tests_website_setup_preview_unit.py",
+        "content_factory/tests_setup_delivery_unit.py"
       ],
-      "reason": "Owned observation is intercepted before old setup terminal/lifecycle/Step projection; reservation-only stays old contract.",
+      "reason": "Owned observation is intercepted before old setup terminal/lifecycle/Step projection; reservation-only stays old contract. After the existing Run and Step writes, only the active build phase matching the current step is recorded in delivery metadata. Scope, ordering, approval and accepted proof checks remain unchanged.",
       "guard": "maybe_receive_owned_observation early branch before receiver projection. Typed setup callbacks retain bounded visual references from the authenticated original projection. This does not confer owner approval.",
       "pending_owner": null
     },
@@ -2120,13 +2121,14 @@
       "direct_model_chain": true,
       "inferred_receivers": [],
       "local_guard_mentioned": false,
-      "function_sha256": "63784323d5f3b9031f44bf71fbbfe16c53aa4ef043fc9423125adc9d03ed8af3",
+      "function_sha256": "51d65c175015bd0f6da043c35351016f56bc634400b40522723fb58d7c459f68",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_verified_delivery.py",
-        "content_factory/tests_website_setup_preview_unit.py"
+        "content_factory/tests_website_setup_preview_unit.py",
+        "content_factory/tests_setup_delivery_unit.py"
       ],
-      "reason": "Owned observation is intercepted before old setup terminal/lifecycle/Step projection; reservation-only stays old contract.",
+      "reason": "Owned observation is intercepted before old setup terminal/lifecycle/Step projection; reservation-only stays old contract. After the existing Run and Step writes, only the active build phase matching the current step is recorded in delivery metadata. Scope, ordering, approval and accepted proof checks remain unchanged.",
       "guard": "maybe_receive_owned_observation early branch before receiver projection. Typed setup callbacks retain bounded visual references from the authenticated original projection. This does not confer owner approval.",
       "pending_owner": null
     },
