@@ -1095,6 +1095,11 @@ LOGGING = {
         },
     },
     'loggers': {
+        'mentoring.booking_timing': {
+            'handlers': ['console'],
+            'level': DJANGO_LOG_LEVEL,
+            'propagate': False,
+        },
         'jobs': {
             'handlers': ['console'],
             'level': DJANGO_LOG_LEVEL,
