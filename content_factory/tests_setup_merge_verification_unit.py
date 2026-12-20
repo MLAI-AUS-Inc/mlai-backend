@@ -204,6 +204,40 @@ class SetupMergeVerificationUnitTests(SimpleTestCase):
         verify.assert_called_once_with(self.website, self.base)
         self.assertEqual(control.call_args.args[1:], ("setup-1", "approve"))
 
+    def test_merged_setup_uses_the_reviewed_destination_from_v1_or_legacy_delivery(self):
+        from .website_setup_merge_proof import _reviewed_target
+
+        self.website.branch, self.website.app_root, self.website.blockers = "main", "", []
+        self.run.run_request["branch"] = "main"
+        merge = "c" * 40
+        target = {"target_id": "news", "route_template": "/news/{category}/{slug}",
+                  "publish_capability": "direct", "delivery_adapter": "react_component",
+                  "contract_digest": "d" * 64, "live_marker": {"kind": "artifact_digest", "value": "e" * 64}}
+        self.run.result.update(status="merged", merge_status="merged", merge_sha=merge, publish_targets=[target])
+        self.run.result["article_system_setup"]["status"] = "merged"
+        destination = {"default_publish_target_id": "news", "route_path": "/news"}
+        original = deepcopy(self.run.result)
+        for root, nested in (({}, destination), (destination, {}), (destination, destination)):
+            with self.subTest(root=root, nested=nested):
+                self.run.result = {**deepcopy(original), **root}
+                self.run.result["article_system_setup"].update(nested)
+                self.assertEqual(_reviewed_target(self.run, self.website, "news"), (self.head, merge, target))
+        for conflicting in ({"default_publish_target_id": "other"}, {"route_path": "/other"}):
+            with self.subTest(conflicting=conflicting):
+                self.run.result = {**deepcopy(original), **destination}
+                self.run.result["article_system_setup"].update({**destination, **conflicting})
+                self.assertIsNone(_reviewed_target(self.run, self.website, "news"))
+        self.run.result = deepcopy(original)
+        self.assertIsNone(_reviewed_target(self.run, self.website, ""))
+        self.run.result["default_publish_target_id"] = "news"
+        self.run.result["article_system_setup"]["route_path"] = "/news"
+        self.assertIsNone(_reviewed_target(self.run, self.website, "news"))
+        self.run.result = deepcopy(original)
+        self.run.result["article_system_setup"].update(destination)
+        self.assertIsNone(_reviewed_target(self.run, self.website, "other"))
+        self.run.result["live_preview"]["commitSha"] = self.base
+        self.assertIsNone(_reviewed_target(self.run, self.website, "news"))
+
     def test_preserves_existing_target_proof_path(self):
         self.website.verified_sha = self.base
         self.website.targets.filter.return_value = [SimpleNamespace(contract={"verification": {

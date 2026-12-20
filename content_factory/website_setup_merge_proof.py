@@ -29,7 +29,15 @@ def _reviewed_target(run, website, selected_key):
     """Read only this setup's own default, exact render and original consent."""
     result = mapping(run.result)
     request = scoped_run_contract(run)
-    key = result.get("default_publish_target_id")
+    # V1 projects the reviewed destination inside article_system_setup.
+    # Legacy results keep it at the root. Require one complete, consistent
+    # pair from this run, never a guess from the current target list.
+    setup = mapping(result.get("article_system_setup"))
+    fields = ("default_publish_target_id", "route_path")
+    if any(field in result and field in setup and result[field] != setup[field] for field in fields):
+        return None
+    destination = result if all(field in result for field in fields) else setup
+    key = destination.get("default_publish_target_id")
     merge_receipt = mapping(result.get("merge_response"))
     head = result.get("branch_commit_sha")
     merge = result.get("merge_sha") or merge_receipt.get("sha")
@@ -55,7 +63,7 @@ def _reviewed_target(run, website, selected_key):
         return None
     contract = matches[0]
     route = live.listing_route(contract)
-    reviewed_route = result.get("route_path")
+    reviewed_route = destination.get("route_path")
     if (not route.startswith("/") or route.startswith("//") or not isinstance(reviewed_route, str)
             or route.rstrip("/") != reviewed_route.rstrip("/") or not sealed_contract(contract)
             or has_candidate(contract) or contract.get("supported") is False
