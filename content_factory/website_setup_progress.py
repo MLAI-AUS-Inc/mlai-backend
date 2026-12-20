@@ -5,6 +5,15 @@ from urllib.parse import urlsplit
 from .activation import mapping
 
 
+def active_build_phase(step, phase):
+    """A completed build cannot describe a later step in the same run."""
+    return phase if (step, phase) in (
+        ("verify_directory_build", "candidate"),
+        ("prepare_branch", "adopted_source"),
+        ("prove_directory_publish_surface", "branch_repair"),
+    ) else None
+
+
 def _public_path(value):
     if not isinstance(value, str) or len(value) > 1024:
         return None
@@ -53,7 +62,8 @@ def attach_setup_progress(journey, state, runs):
     if (state.get("setupRunId") != run_id or state.get("connectionId") != journey["connectionId"]
             or state.get("connectionGeneration") != journey["connectionGeneration"]):
         state = {}
-    setup = mapping(mapping(getattr(run, "result", None)).get("article_system_setup"))
+    result = mapping(getattr(run, "result", None))
+    setup = mapping(result.get("article_system_setup"))
     status = run.status
     blocked = status in {"failed", "blocked", "denied"}
     details = mapping(state.get("previewFailureDetails")) if blocked else {}
@@ -63,7 +73,8 @@ def attach_setup_progress(journey, state, runs):
     steps = getattr(run, "_prefetched_objects_cache", {}).get("steps", ())
     deferred = any(s.step_key == "seed_article_detail_proof" and (s.status == "skipped"
                    or "proof skipped" in (s.message or "").lower()) for s in steps)
-    verification = mapping(setup.get("directory_build_verification"))
+    verification = mapping(setup.get("directory_build_verification")) or mapping(result.get("directory_build_verification"))
+    phase = mapping(result.get("delivery_v1")).get("setup_build_phase") or verification.get("build_phase")
     created = getattr(run, "created_at", None)
     updated = getattr(run, "updated_at", None)
     progress = {
@@ -72,13 +83,13 @@ def attach_setup_progress(journey, state, runs):
         "startedAt": created.isoformat() if created else None,
         "updatedAt": updated.isoformat() if updated else None,
         "listingPath": _public_path(state.get("routePath")) or _public_path(setup.get("route_path")),
-        "detailDeferred": deferred if steps else None, "errorCode": code if re.fullmatch(r"[a-z0-9_]{1,100}", code) else None,
+        "detailDeferred": deferred if steps else None,
     }
     if state.get("articleSurfaceMode"):
         existing = state["articleSurfaceMode"] == "existing"
         progress.update(existing=existing, reused=existing and bool(state.get("articleSurfaceHint")))
-    if verification.get("build_phase") in ("candidate", "adopted_source", "branch_repair"):
-        progress["buildPhase"] = verification["build_phase"]
+    if active_build_phase(step, phase):
+        progress["buildPhase"] = phase
     if code in {"seed_detail_route_not_rendered", "adopted_seed_detail_route_not_rendered"}:
-        progress.update(detailPath=_detail_path(details, state), linkedPath=_public_path(diag.get("listing_detail_url_path")))
+        progress.update(detailFailed=True, detailPath=_detail_path(details, state), linkedPath=_public_path(diag.get("listing_detail_url_path")))
     operation["receipt"] = {**receipt, "setup_progress": {k: v for k, v in progress.items() if v is not None}}

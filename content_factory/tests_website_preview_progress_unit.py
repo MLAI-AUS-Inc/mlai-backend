@@ -104,6 +104,7 @@ class SetupProgressTests(SimpleTestCase):
     def test_show_the_actual_error_and_safe_paths_for_older_workers(self):
         observed = self.project()
         self.assertEqual(observed["step"], "verify_directory_browser")
+        self.assertTrue(observed["detailFailed"])
         self.assertEqual(observed["detailPath"], "/routes/news/item")
         self.assertEqual(observed["listingPath"], "/journal")
         self.assertTrue(observed["existing"])
@@ -135,5 +136,9 @@ class SetupProgressTests(SimpleTestCase):
         self.run.current_step = "prepare_branch"
         self.run.result = {"article_system_setup": {"directory_build_verification": {"build_phase": "adopted_source"}}}
         self.assertEqual(self.project()["buildPhase"], "adopted_source")
-        self.assertNotIn("errorCode", self.project())
+        self.run.result["delivery_v1"] = {"setup_build_phase": "branch_repair"}
+        self.assertNotIn("buildPhase", self.project())
+        self.run.current_step = "prove_directory_publish_surface"
+        self.assertEqual(self.project()["buildPhase"], "branch_repair")
+        self.assertNotIn("detailFailed", self.project())
         self.assertNotIn("detailPath", self.project())

@@ -478,6 +478,19 @@ class SetupDeliveryChainTests(SimpleTestCase):
             self.assertEqual(self.run.verification_summary, {})
             self.assertEqual(self.run.acceptance_summary, {})
 
+    def test_new_phase_is_visible_while_approved_build_proof_is_preserved(self):
+        proof = {"build_phase": "candidate", "commit_sha": "a" * 40, "status": "passed"}
+        self.run.result = {"article_system_setup": {"directory_build_verification": proof}}
+        value = envelope(result={"article_system_setup": {"directory_build_verification":
+            {"build_phase": "adopted_source", "status": "running"}}})
+        value["body"]["state_projection"]["current_step"] = "prepare_branch"
+        self.assertEqual(self.post(signed(value)).status_code, 200)
+        self.assertEqual(self.run.result["delivery_v1"]["setup_build_phase"], "adopted_source")
+        self.assertEqual(self.run.result["article_system_setup"]["directory_build_verification"], proof)
+        self.assertEqual(self.website.capabilities, {})
+        self.assertEqual(self.post(envelope(version=2, event_id="move-on")).status_code, 200)
+        self.assertNotIn("setup_build_phase", self.run.result["delivery_v1"])
+
     def test_sparse_negative_progress_preserves_saved_owner_approval_and_accepted_proofs(self):
         self.run.approval_state = "approved"
         self.run.result = {"build_verified": True, "browser_verified": True,

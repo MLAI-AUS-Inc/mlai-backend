@@ -406,6 +406,17 @@ def _project_state(run, operation, envelope, *, website, proof_connection=None):
         occurrences.setdefault(key, {"failure": deepcopy(failure), "execution": list(_version(envelope))})
     if envelope["workflow"] == "article_system_setup":
         from .repair_facts import observe
+        # Keep the current phase separate from the protected build proof. The
+        # latter can refer to a previous build while a second check is running.
+        nested = source.get("article_system_setup")
+        build = source.get("directory_build_verification")
+        if not isinstance(build, dict) and isinstance(nested, dict):
+            build = nested.get("directory_build_verification")
+        phase = build.get("build_phase") if isinstance(build, dict) else None
+        metadata.pop("setup_build_phase", None)
+        from .website_setup_progress import active_build_phase
+        if active_build_phase(run.current_step, phase):
+            metadata["setup_build_phase"] = phase
         observe(run, operation, envelope, metadata, authoritative=authoritative)
     _save_metadata(run, metadata)
     observe_workflow_status(run, {"status": run.status, **envelope["execution"]})
