@@ -143,6 +143,29 @@ def _changed():
         "Your website setup has changed. Refresh Articles to see the latest step.")
 
 
+def guard_owner_retry(site, expected, *, company_id, user):
+    """Fence a manual retry of the saved choice under the connection lock."""
+    from .website_journey import current_operation
+    from .website_operations import operation_summary
+
+    latest = current_operation(site, company_id=company_id)
+    if (not latest or str(latest.pk) != expected.get("operation_id")
+            or str(site.configuration_version) != str(expected.get("configuration_revision"))
+            or type(expected.get("operation_attempt")) is not int
+            or expected.get("retry") is not True
+            or any(key in expected for key in ("article_preview", "setup_consent", "goal_target"))):
+        raise _changed()
+    op = site.operations.select_for_update().get(pk=latest.pk)
+    if (not _owner(op, site, company_id, user)
+            or op.payload.get("attempt", 1) != expected["operation_attempt"]
+            or op.state not in {"needs_attention", "stopped"}
+            or op.receipt.get("first_article_billing") or op.receipt.get("first_article_billing_wait")
+            or mapping(op.receipt.get("goal")).get("target") == "first_article_live"
+            or op.receipt.get("hold_owner") or op.receipt.get("remote_outcome_unknown")
+            or operation_summary(op)["receipt"].get("owner_can_retry") is not True):
+        raise _changed()
+
+
 def _restart(op, config, submitted):
     from .website_prepare import _adopt_source_checks, _source_recheck_values
     from .website_setup_owner_approval import require_owner_click

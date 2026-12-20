@@ -256,6 +256,9 @@ def start_prepare(config, *, expected=None, company_id=None, user=None, retry=Fa
     with authority_guard(binding, action="read") as current:
         from .website_lifecycle import guard_removal
         guard_removal(current)
+        if retry and "operation_attempt" in binding and binding.get("retry") is True:
+            from .website_setup_restart import guard_owner_retry
+            guard_owner_retry(current, binding, company_id=company_id, user=user)
         if getattr(getattr(current, "_state", None), "adding", None) is False:
             from .website_lifecycle import ACTIVE_RESET
             reset = current.operations.filter(action="reset", generation=current.generation, state__in=ACTIVE_RESET)

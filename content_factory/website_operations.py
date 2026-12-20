@@ -559,6 +559,12 @@ def prepare_receipt(op, *, preview_recovery=None):
     promise = re.search(retry_promise, message, flags=re.IGNORECASE)
     stopped = op.state in {"needs_attention", "stopped"}
     failure = receipt.get("failure")
+    if stopped and str(receipt.get("reason_code") or "").upper() in {"SEED_DETAIL_ROUTE_NOT_RENDERED", "ADOPTED_SEED_DETAIL_ROUTE_NOT_RENDERED"}:
+        # A settled browser failure cannot be waiting for a deployment. Keep
+        # the original evidence, budget and retry decision, even on old stops.
+        receipt.update(status="needs_attention", retryable=False,
+                       message="The articles page opened, but the example article did not pass the website check.")
+        return receipt
     if stopped and receipt.get("failure_taxonomy_policy_applied") and isinstance(failure, dict) and failure.get("schema_version") == 1 and failure.get("failure_class") == "unsupported":
         # Internal B1 contract/authority failures have no invented owner retry.
         receipt["status"] = "needs_attention"

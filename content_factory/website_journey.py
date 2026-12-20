@@ -508,15 +508,16 @@ def journey_for_context(context, config, *, capabilities=None, owner_view=False)
             source_check = source_check_in_flight(connection, latest, capabilities)
         epoch = deletion_epoch(connection)
         from workflow_runs.models import ContentFactoryRun
+        source_rows = list(ContentFactoryRun.objects.filter(organization=context.organization,
+                workflow__in=["repo_scan", "content_factory_scan", "article_system_setup"],
+                run_request__website_connection_id=str(connection.pk), run_request__connection_generation=connection.generation,
+                run_request__operation_id__isnull=False, run_request__operation_attempt__isnull=False, run_request__deletion_epoch__isnull=False)
+                .exclude(status__in=["cancelled", "denied"]).exclude(run_request__source_run_id__isnull=False).order_by("-updated_at")[:12])
         source_runs = [{"runId": row.run_id, "workflow": row.workflow, "status": row.status,
             "operationId": row.run_request.get("operation_id"), "operationAttempt": row.run_request.get("operation_attempt"),
             "deletionEpoch": row.run_request.get("deletion_epoch"), "baselineSha": row.run_request.get("expected_source_sha"),
             "connectionId": str(connection.pk), "connectionGeneration": connection.generation, "repositoryId": connection.repository_id}
-            for row in ContentFactoryRun.objects.filter(organization=context.organization,
-                workflow__in=["repo_scan", "content_factory_scan", "article_system_setup"],
-                run_request__website_connection_id=str(connection.pk), run_request__connection_generation=connection.generation,
-                run_request__operation_id__isnull=False, run_request__operation_attempt__isnull=False, run_request__deletion_epoch__isnull=False)
-                .exclude(status__in=["cancelled", "denied"]).exclude(run_request__source_run_id__isnull=False).order_by("-updated_at")[:12]]
+            for row in source_rows]
         verifier_operations = {str(row.pk): row for row in connection.operations.filter(generation=connection.generation,
             action="workflow", payload__workflow="native_verification").exclude(state__in=["cancelled", "denied", "deleted"])}
         verifier_runs = ContentFactoryRun.objects.filter(organization=context.organization,
@@ -550,6 +551,9 @@ def journey_for_context(context, config, *, capabilities=None, owner_view=False)
     if owner_view:
         from .website_lifecycle import project_owner
         project_owner(journey, context, config)
+        if connection:
+            from .website_setup_progress import attach_setup_progress
+            attach_setup_progress(journey, {}, source_rows)
     from .founder_journey_cohort import is_new_journey
     if is_new_journey(context.organization, config):
         from .founder_display_copy import plain_founder_journey

@@ -171,6 +171,55 @@ class MyStartupFacadeTests(SimpleTestCase):
         self.assertEqual(response.data["auth_url"], "signed-handoff")
         self.assertEqual(response.data["authorizationUrl"], "signed-handoff")
 
+    def test_existing_installation_uses_signed_connect_ticket_without_binding(self):
+        from urllib.parse import parse_qs, urlsplit
+        from django.core import signing
+        from community_chat.startups import connections
+        with patch.object(views.marketing.VibeMarketingGitHubConnectView, "post") as legacy, \
+             patch.object(connections, "_new_journey_github_refusal", return_value=None):
+            response = self.call(views.GitHubConnectView, method="post", data={"existing_installation": True})
+            self.assertEqual(response.status_code, 200)
+            ticket = parse_qs(urlsplit(response.data["auth_url"]).query)["ticket"][0]
+            data = signing.loads(ticket, salt=connections.SALT)
+            self.assertEqual((data["uid"], data["company"], data["session"]), (7, COMPANY, "chat-session"))
+            self.assertIs(data["existing_installation"], True)
+            rejected = self.call(views.GitHubConnectView, method="post",
+                                 data={"githubRepo": "other/unrelated", "existing_installation": True})
+            self.assertEqual(rejected.status_code, 400)
+            legacy.assert_not_called()
+
+    def test_existing_installation_uses_the_same_chat_state_and_default_callback(self):
+        from urllib.parse import parse_qs, urlsplit
+        from community_chat.startups import connections
+        from integrations.services import github_connections as github
+        ticket = {"uid": 7, "company": COMPANY, "session": "chat-session", "provider": "github"}
+        with self.settings(GITHUB_OAUTH_CLIENT_ID="public-id", GITHUB_OAUTH_CLIENT_SECRET="synthetic",
+                           COMMUNITY_CHAT_FRONTEND_URL="https://chat.example.test"), \
+             patch.object(connections, "consume_ticket", return_value=ticket), \
+             patch.object(connections, "enabled", return_value=True), \
+             patch.object(connections.CommunityChatAccountSession.objects, "select_related") as sessions, \
+             patch.object(connections, "_valid_session", return_value=True), \
+             patch.object(connections, "companies_for_user") as companies, \
+             patch.object(connections, "_new_journey_organization", return_value=None), \
+             patch("founder_tools.services.ensure_company_organization", return_value=self.company.organization), \
+             patch("founder_tools.services.founder_actor_id_for_user", return_value="user:7"), \
+             patch("integrations.services.github_callback_reasons.chat_return_open", return_value=True), \
+             patch.object(github, "build_github_oauth_state", return_value=Obj(raw="signed+/=state")) as state:
+            sessions.return_value.filter.return_value.first.return_value = Obj(pk="chat-session", user=self.user)
+            companies.return_value.get.return_value = self.company
+            for existing in (False, True):
+                ticket["existing_installation"] = existing
+                response = connections.connect_browser(self.factory.get("/?ticket=test&existing_installation=true"))
+                target = urlsplit(response["Location"])
+                self.assertEqual(target.netloc, "github.com")
+                self.assertEqual(target.path, "/login/oauth/authorize" if existing else "/apps/mlai-tools/installations/new")
+                expected = {"state": ["signed+/=state"]}
+                if existing:
+                    expected["client_id"] = ["public-id"]
+                self.assertEqual(parse_qs(target.query), expected)
+                self.assertEqual(state.call_args.kwargs["chat_context"]["chat_company_id"], COMPANY)
+                self.assertEqual(response["Referrer-Policy"], "no-referrer")
+
     def test_narrow_url_allowlist_excludes_admin_worker_and_arbitrary_actions(self):
         for suffix in ("vibe-marketing/company/avatar/", "vibe-marketing/github/repository/",
                        "founder-tools/profile/", "vibe-marketing/runs/run-1/cancel/"):
