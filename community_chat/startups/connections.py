@@ -411,10 +411,12 @@ def connect_browser(request):
             if new_journey_org is not None:
                 return _new_journey_redirect(reasons.UNAVAILABLE, payload, company, new_journey_org)
             return HttpResponseBadRequest("GitHub is not available yet. Please try again later.")
+        existing_installation = payload.get("existing_installation") is True
         state = build_github_oauth_state(domain=organization.domain,
             slack_user_id=founder_actor_id_for_user(user), return_url=return_url,
-            chat_context={**request.chat_oauth_context, "organization_id": organization.pk})
-        if payload.get("existing_installation") is True:
+            chat_context={**request.chat_oauth_context, "organization_id": organization.pk,
+                **({"existing_installation": True} if existing_installation else {})})
+        if existing_installation:
             # GitHub returns a code without installation_id. Only the scoped
             # Chat callback can resolve that user's installations safely.
             from integrations.services.github_connections import existing_installation_authorization_url

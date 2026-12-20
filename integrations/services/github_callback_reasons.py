@@ -331,6 +331,13 @@ class ChatCallback:
         context = getattr(self.oauth_state, "chat_context", None) or {}
         return isinstance(context, dict) and "website_grant" in context
 
+    def installation_failure(self, reason):
+        """Keep the missing-installation result for earlier signed callbacks."""
+        context = getattr(self.oauth_state, "chat_context", None) or {}
+        if reason == UNAVAILABLE and context.get("existing_installation") is not True:
+            return NO_REPO
+        return reason
+
     @property
     def inventory_only(self):
         """Only the signed Articles connect opts into checking before preparation."""

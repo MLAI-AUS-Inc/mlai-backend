@@ -217,7 +217,9 @@ class MyStartupFacadeTests(SimpleTestCase):
                 if existing:
                     expected["client_id"] = ["public-id"]
                 self.assertEqual(parse_qs(target.query), expected)
-                self.assertEqual(state.call_args.kwargs["chat_context"]["chat_company_id"], COMPANY)
+                context = state.call_args.kwargs["chat_context"]
+                self.assertEqual(context["chat_company_id"], COMPANY)
+                self.assertEqual(context.get("existing_installation") is True, existing)
                 self.assertEqual(response["Referrer-Policy"], "no-referrer")
 
     def test_narrow_url_allowlist_excludes_admin_worker_and_arbitrary_actions(self):
@@ -398,6 +400,13 @@ class MyStartupFacadeTests(SimpleTestCase):
 
 
 class ExistingInstallationChoiceTests(SimpleTestCase):
+    def test_lookup_failure_preserves_older_callback_copy(self):
+        from integrations.services import github_callback_reasons as reasons
+        for context, expected in (({}, reasons.NO_REPO), ({"existing_installation": True}, reasons.UNAVAILABLE)):
+            callback = reasons.ChatCallback(oauth_state=Obj(chat_context=context))
+            self.assertEqual(callback.installation_failure(reasons.UNAVAILABLE), expected)
+            self.assertEqual(callback.installation_failure(reasons.MULTIPLE_REPOS), reasons.MULTIPLE_REPOS)
+
     def test_repeated_fork_names_and_partial_inventory_do_not_choose_the_first_installation(self):
         from integrations.services import github_callback_reasons as reasons
         def response(**fields):

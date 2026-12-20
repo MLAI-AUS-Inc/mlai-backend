@@ -684,7 +684,7 @@ def github_callback(request):
         # installations; GitHub confirms access through the listing below.
         installation_id, reason = github_callback_reasons.installation_choice(access_token, normalized_domain)
         if not installation_id:
-            return flow.redirect(reason)
+            return flow.redirect(flow.installation_failure(reason))
 
     # Fetch repositories accessible via this installation
     # This returns only the repos the user selected during installation
