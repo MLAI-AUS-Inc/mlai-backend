@@ -65,10 +65,17 @@ def attach_setup_progress(journey, state, runs):
     result = mapping(getattr(run, "result", None))
     setup = mapping(result.get("article_system_setup"))
     status = run.status
-    blocked = status in {"failed", "blocked", "denied"}
-    details = mapping(state.get("previewFailureDetails")) if blocked else {}
+    stopped = operation.get("state") in {"stopped", "needs_attention"}
+    # Polling an earlier phase can keep touching the child after its parent
+    # stopped. Only the bound parent's failure is authoritative in that case.
+    terminal = status in {"failed", "blocked", "denied"}
+    stopped_code = receipt.get("reason_code") if stopped else None
+    blocked = terminal or bool(stopped_code)
+    details = (mapping(state.get("previewFailureDetails")) or mapping(result.get("preview_failure_details"))
+               or mapping(setup.get("preview_failure_details"))) if blocked else {}
     diag = mapping(details.get("diagnostics")) or details
-    code = str(state.get("failureKind") or receipt.get("reason_code") or "").lower() if blocked else ""
+    code = str(stopped_code or state.get("failureKind") or result.get("failure_kind")
+               or setup.get("failure_kind") or receipt.get("reason_code") or "").lower() if blocked else ""
     step = str((blocked and state.get("failedStep")) or getattr(run, "current_step", "") or setup.get("current_step") or "")
     steps = getattr(run, "_prefetched_objects_cache", {}).get("steps", ())
     deferred = any(s.step_key == "seed_article_detail_proof" and (s.status == "skipped"
@@ -76,20 +83,27 @@ def attach_setup_progress(journey, state, runs):
     verification = mapping(setup.get("directory_build_verification")) or mapping(result.get("directory_build_verification"))
     phase = mapping(result.get("delivery_v1")).get("setup_build_phase") or verification.get("build_phase")
     created = getattr(run, "created_at", None)
-    updated = getattr(run, "updated_at", None)
+    updated = (getattr(run, "last_progress_updated_at", None) or getattr(run, "job_updated_at", None)
+               or getattr(run, "updated_at", None))
     progress = {
         "runId": run_id, "status": status,
         "step": step if re.fullmatch(r"[a-z0-9_]{1,96}", step) else None,
         "startedAt": created.isoformat() if created else None,
-        "updatedAt": updated.isoformat() if updated else None,
-        "listingPath": _public_path(state.get("routePath")) or _public_path(setup.get("route_path")),
+        "updatedAt": operation.get("updatedAt") if stopped and operation.get("updatedAt") else updated.isoformat() if updated else None,
+        "listingPath": _public_path(state.get("routePath")) or _public_path(setup.get("route_path"))
+                       or _public_path(result.get("route_path")) or _public_path(binding.get("article_surface_url")),
         "detailDeferred": deferred if steps else None,
     }
-    if state.get("articleSurfaceMode"):
-        existing = state["articleSurfaceMode"] == "existing"
-        progress.update(existing=existing, reused=existing and bool(state.get("articleSurfaceHint")))
+    mode = state.get("articleSurfaceMode") or binding.get("article_surface_mode") or setup.get("article_surface_mode")
+    if mode:
+        hint = state.get("articleSurfaceHint") or binding.get("article_surface_hint")
+        progress.update(existing=mode == "existing", reused=mode == "existing" and bool(hint))
     if active_build_phase(step, phase):
         progress["buildPhase"] = phase
     if code in {"seed_detail_route_not_rendered", "adopted_seed_detail_route_not_rendered"}:
-        progress.update(detailFailed=True, detailPath=_detail_path(details, state), linkedPath=_public_path(diag.get("listing_detail_url_path")))
+        evidence = {"error": state.get("error") or result.get("error") or setup.get("error") or getattr(run, "error", "")}
+        progress.pop("buildPhase", None)
+        progress = {**progress, "detailFailed": True, "detailPath": _detail_path(details, evidence),
+                    "linkedPath": _public_path(diag.get("listing_detail_url_path")),
+                    "step": "verify_directory_browser", "status": "blocked"}
     operation["receipt"] = {**receipt, "setup_progress": {k: v for k, v in progress.items() if v is not None}}

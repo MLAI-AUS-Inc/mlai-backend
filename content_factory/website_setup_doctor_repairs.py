@@ -21,6 +21,7 @@ Every attempt, applied or refused, is recorded on the operation's receipt
 from __future__ import annotations
 
 import logging
+from datetime import timedelta
 
 from django.conf import settings
 from django.core.cache import cache
@@ -73,15 +74,24 @@ def queued_for(op, receipt) -> bool:
     return len(applied) < MAX_PER_PREPARATION and not any(str(row.get("stop") or "").endswith(f":{code}") for row in applied)
 
 
+def automatic_retry_overdue(op, now):
+    """Allow a settled owner's restart after a full sweep window has passed."""
+    stopped_at = getattr(op, "updated_at", None)
+    return bool(stopped_at and now - stopped_at >= doctor.STALE_AFTER + timedelta(seconds=SWEEP_INTERVAL_SECONDS))
+
+
 def founder_view(receipt) -> dict:
     """The founder's copy of a queued stop: ours, in hand, and nothing to press."""
     receipt = {key: value for key, value in mapping(receipt).items() if key != "user_action"}
     failure = receipt.get("failure")
+    message = FOUNDER_MESSAGE
+    if str(receipt.get("reason_code") or "").upper() in {"SEED_DETAIL_ROUTE_NOT_RENDERED", "ADOPTED_SEED_DETAIL_ROUTE_NOT_RENDERED"}:
+        message = "The example article failed its website check. Setup is paused while waiting for another check."
     if isinstance(failure, dict):
         receipt["failure"] = {**failure, "failure_class": "repairable", "retryable": False, "user_action": None,
-                              "user_message": FOUNDER_MESSAGE}
+                              "user_message": message}
     receipt.update(owner_can_retry=False, retryable=False, failure_class="repairable", status="needs_attention",
-                   message=FOUNDER_MESSAGE, doctor_repair="queued")
+                   message=message, doctor_repair="queued")
     return receipt
 
 

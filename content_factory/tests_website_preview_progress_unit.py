@@ -131,6 +131,27 @@ class SetupProgressTests(SimpleTestCase):
         self.journey["operation"]["receipt"]["child_run_id"] = "new"
         self.assertIsNone(self.project())
 
+    def test_summary_reconstructs_bound_stop_despite_a_stale_running_build(self):
+        self.state = {}
+        self.run.status = "running"
+        self.run.current_step = "start_hosted_preview"
+        self.run.run_request.update(article_surface_url="/journal", article_surface_mode="existing")
+        self.run.result = {"preview_failure_details": {"diagnostics": {
+            "seed_detail_verification": {"detail_url_path": "/pages/bad/item"}}}}
+        op = self.journey["operation"]
+        op.update(updatedAt="2026-06-17T08:00:00+00:00")
+        op["receipt"].update(reason_code="SEED_DETAIL_ROUTE_NOT_RENDERED", doctor_repair="queued")
+        observed = self.project()
+        self.assertEqual(observed["detailPath"], "/pages/bad/item")
+        self.assertEqual(observed["step"], "verify_directory_browser")
+        self.assertEqual(observed["status"], "blocked")
+        self.assertEqual(observed["updatedAt"], op["updatedAt"])
+        self.assertEqual(observed["listingPath"], "/journal")
+        self.assertTrue(observed["existing"])
+        self.assertEqual(self.run.status, "running")
+        op["state"] = "running"
+        self.assertNotIn("detailFailed", self.project())
+
     def test_second_build_does_not_reuse_a_previous_failure(self):
         self.run.status = "running"
         self.run.current_step = "prepare_branch"

@@ -57,7 +57,7 @@ def _held(op, now):
     from .staff_verified_setup_recovery import holds
     from .website_prepare_counters import owner_can_retry
     from .website_prepare_sticky_stop import scan_budget_reached
-    from .website_setup_doctor_repairs import queued_for
+    from .website_setup_doctor_repairs import automatic_retry_overdue, queued_for
 
     receipt = op.receipt
     return (not owner_can_retry(op.state, receipt)
@@ -65,7 +65,7 @@ def _held(op, now):
             or receipt.get("first_article_billing") or receipt.get("first_article_billing_wait")
             or receipt.get("merged_setup_run_id") or receipt.get("hosted_verification_run_id")
             or mapping(receipt.get("user_action")).get("id") not in (None, "", "retry", "open_run", "choose_article_channel")
-            or retains_child(op) or holds(op) or queued_for(op, receipt)
+            or retains_child(op) or holds(op) or (queued_for(op, receipt) and not automatic_retry_overdue(op, now))
             or not _can_recheck_goal(op, now) or reopen_guard(op, now=now)
             or scan_budget_reached(op, now=now))
 

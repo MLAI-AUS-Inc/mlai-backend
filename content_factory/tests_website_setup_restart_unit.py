@@ -77,6 +77,23 @@ class OwnerRestartTests(SimpleTestCase):
         return restart.restart(self.config, company_id=9, user=self.user, expected=self.expected,
                                submitted={**self.submitted, **overrides})
 
+    @override_settings(ARTICLES_SETUP_DOCTOR_REPAIRS_ENABLED=True)
+    def test_overdue_automatic_repair_only_releases_a_settled_child_to_the_owner(self):
+        from datetime import timedelta
+        self.op.state = "needs_attention"
+        self.op.receipt.update(reason_code="SEED_DETAIL_ROUTE_NOT_RENDERED", failure_class="repairable",
+                               status="needs_attention", user_action=None)
+        self.op.updated_at = timezone.now()
+        self.assertFalse(self.offer())
+        self.assertIn("example article", prepare_receipt(self.op)["message"])
+        self.op.updated_at -= timedelta(hours=1)
+        self.run.status = "running"
+        self.assertFalse(self.offer())
+        self.run.status = "failed"
+        self.assertEqual(self.offer()["restart_setup"], self.submitted)
+        self.op.receipt["setup_dispatch_cap"] = {"limit": 3}
+        self.assertFalse(self.offer())
+
     def test_partial_retry_binding_never_falls_through_to_a_legacy_prepare(self):
         from . import website_prepare
         self.site.configuration_version = 2
