@@ -107,6 +107,10 @@ class OwnerRestartTests(SimpleTestCase):
                        {"remote_outcome_unknown": True}, {"hold_owner": "staff"}):
             with patch.dict(self.op.receipt, change), self.assertRaises(WebsiteAuthorityError):
                 check()
+        with patch.dict(self.op.payload, {"article_preview": {"route": "/news"}}), self.assertRaises(WebsiteAuthorityError):
+            check()
+        with patch.dict(self.op.receipt, {"goal": {"target": "ready"}}), self.assertRaises(WebsiteAuthorityError):
+            check()
         self.site.authorized_by_id = -1
         with self.assertRaises(WebsiteAuthorityError):
             check()

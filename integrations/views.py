@@ -677,27 +677,32 @@ def github_callback(request):
                       HttpResponseBadRequest("GitHub account details could not be verified. Please connect again."))
     github_login = github_user.get("login")
 
-    if flow is not None and not installation_id:
+    infer_installation = flow is not None and not installation_id
+    if infer_installation:
         # GitHub sometimes returns without the installation (an update, or an
         # install that finished elsewhere). Find it from the founder's own
         # installations; GitHub confirms access through the listing below.
-        installation_id = github_callback_reasons.resolve_installation_id(access_token, normalized_domain)
+        installation_id, reason = github_callback_reasons.installation_choice(access_token, normalized_domain)
         if not installation_id:
-            return flow.redirect(github_callback_reasons.NO_REPO)
+            return flow.redirect(reason)
 
     # Fetch repositories accessible via this installation
     # This returns only the repos the user selected during installation
     try:
-        repos_resp = requests.get(
-            f"https://api.github.com/user/installations/{installation_id}/repositories",
-            headers={
-                "Authorization": f"Bearer {access_token}",
-                "Accept": "application/vnd.github.v3+json",
-            },
-            timeout=(3, 20),
-        )
-        repos_resp.raise_for_status()
-        repos_data = repos_resp.json()
+        if infer_installation:
+            # A second page can contain another matching repository.
+            repos_data = {"repositories": github_callback_reasons.installation_inventory(access_token, installation_id)}
+        else:
+            repos_resp = requests.get(
+                f"https://api.github.com/user/installations/{installation_id}/repositories",
+                headers={
+                    "Authorization": f"Bearer {access_token}",
+                    "Accept": "application/vnd.github.v3+json",
+                },
+                timeout=(3, 20),
+            )
+            repos_resp.raise_for_status()
+            repos_data = repos_resp.json()
         repos = repos_data.get("repositories", [])
         if not isinstance(repos, list):
             return refuse(github_callback_reasons.REPOSITORY_ACCESS,

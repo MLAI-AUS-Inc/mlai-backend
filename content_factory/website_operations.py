@@ -559,6 +559,10 @@ def prepare_receipt(op, *, preview_recovery=None):
     promise = re.search(retry_promise, message, flags=re.IGNORECASE)
     stopped = op.state in {"needs_attention", "stopped"}
     failure = receipt.get("failure")
+    if stopped and ("goal" in receipt or "article_preview" in (getattr(op, "payload", None) or {})):
+        # Only restart_setup can preserve the source selection, consent and
+        # existing goal ledger together. The owner journey offers it separately.
+        receipt["owner_can_retry"] = False
     if stopped and str(receipt.get("reason_code") or "").upper() in {"SEED_DETAIL_ROUTE_NOT_RENDERED", "ADOPTED_SEED_DETAIL_ROUTE_NOT_RENDERED"}:
         # A settled browser failure cannot be waiting for a deployment. Keep
         # the original evidence, budget and retry decision, even on old stops.

@@ -397,6 +397,33 @@ class MyStartupFacadeTests(SimpleTestCase):
         write.assert_not_called()
 
 
+class ExistingInstallationChoiceTests(SimpleTestCase):
+    def test_repeated_fork_names_and_partial_inventory_do_not_choose_the_first_installation(self):
+        from integrations.services import github_callback_reasons as reasons
+        def response(**fields):
+            result = MagicMock()
+            result.json.return_value = fields
+            return result
+        def site(owner):
+            return {"full_name": owner + "/banksia-studio", "permissions": {"push": True}}
+        installs = response(installations=[{"id": 41}, {"id": 42}])
+        first = response(repositories=[site("personal")])
+        cases = [
+            ([installs, first, response(repositories=[])], ("41", None)),
+            ([installs, first, response(repositories=[site("company")])], (None, reasons.MULTIPLE_REPOS)),
+            ([installs, first, RuntimeError()], (None, reasons.UNAVAILABLE)),
+            ([installs, first, response(repositories=[], total_count=1)], (None, reasons.UNAVAILABLE)),
+            ([response(installations=[])], (None, reasons.NO_REPO)),
+            ([response(installations=[{"id": 9}])], ("9", None)),
+            ([response(installations=[{"id": 41}], total_count=2),
+              response(installations=[{"id": 42}], total_count=2), first,
+              response(repositories=[site("company")])], (None, reasons.MULTIPLE_REPOS)),
+        ]
+        for sequence, expected in cases:
+            with self.subTest(expected=expected), patch("integrations.http_client.get", side_effect=sequence):
+                self.assertEqual(reasons.installation_choice("user-grant", "banksia.studio"), expected)
+
+
 class GitHubSettingsReturnTests(SimpleTestCase):
     def test_return_uses_fixed_editor_path_and_owned_setup_context(self):
         from urllib.parse import parse_qs, urlencode, urlsplit
