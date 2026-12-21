@@ -1,4 +1,25 @@
 services:
+  mentor-booking-worker:
+    command: >-
+      sh -ec 'python manage.py migrate --check --noinput;
+      exec python manage.py run_mentor_booking_worker'
+    restart: unless-stopped
+    stop_grace_period: 120s
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,time; raise SystemExit(time.time()-os.path.getmtime('/tmp/mlai-mentor-booking.ok')>60)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 120s
+    image: mlai-backend-local
+    env_file: [.env, .env.local-docker]
+    environment:
+      APP_ENV: local
+      RUN_MIGRATIONS_ON_START: "0"
+    volumes: [".:/app"]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    networks: [default, local-shared]
+
   web:
     build:
       context: .

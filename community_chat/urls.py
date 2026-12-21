@@ -92,6 +92,7 @@ from .mentoring_views import (
     MentoringAdminSessionsView,
 )
 from .mentoring_booking_views import (
+    MentorCalendarCopyView,
     MentorBookingQuoteView,
     MentorInstantBookingView,
     MentorBookingAttemptView,
@@ -163,6 +164,7 @@ urlpatterns = [
     path("mentor/application/check/", MentorApplicationCheckView.as_view(), name="community_chat_mentor_application_check"),
     path("mentor/application/", MentorApplicationView.as_view(), name="community_chat_mentor_application"),
     path("mentor/sessions/", MentorSessionsView.as_view(), name="community_chat_mentor_sessions"),
+    path("mentor/sessions/<uuid:session_id>/calendar.ics", MentorCalendarCopyView.as_view(), name="community_chat_mentor_calendar_copy"),
     path("mentor/sessions/<uuid:session_id>/accept/", MentorSessionAcceptView.as_view(), name="community_chat_mentor_session_accept"),
     path("mentor/sessions/<uuid:session_id>/decline/", MentorSessionDeclineView.as_view(), name="community_chat_mentor_session_decline"),
     path("mentor/sessions/<uuid:session_id>/cancel/", MentorSessionCancelView.as_view(), name="community_chat_mentor_session_cancel"),
