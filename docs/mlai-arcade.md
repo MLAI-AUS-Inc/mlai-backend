@@ -16,6 +16,15 @@ Use the MLAI Chat account session. All responses are private and uncached.
 | POST | `arcade/rounds/{id}/spin/` | Reveals the round, or returns the previously committed result |
 | POST | `arcade/rounds/{id}/acknowledge/` | Dismisses a revealed round (204); an unspun round returns 409 |
 
+For a Pulse receipt, request `?trigger=pulse&passes=1&updateId=42`.
+The account-scoped filter runs before pagination. A linked Pulse round includes
+numeric `updateId` when its stored draft matches its source key. Never infer a
+match from ordering or an unlinked legacy round. A ready play stays available
+until deliberately spun. Deferring a play requires no acknowledgement.
+After acknowledgement the filtered response includes an empty `rounds` and
+a `completed` object with `updateId` and optional bonus `points`. Prize codes
+and other redemption data are excluded.
+
 The list is wrapped in `{"rounds": [...]}`. Each round has `id`, `trigger`
 (`pulse` or `level`), optional `level` and nullable `prize`. A spin returns the
 round object directly. Clients submit no draw or reward parameters. They can

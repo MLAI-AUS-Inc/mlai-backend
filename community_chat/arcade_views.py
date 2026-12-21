@@ -31,7 +31,7 @@ class ArcadeView(APIView):
 
 class ArcadeRoundsView(ArcadeView):
     def get(self, request):
-        rows = arcade.rounds_for(request.user).filter(status__in=("ready", "revealed")).order_by("created_at", "id")
+        rows = arcade.rounds_for(request.user).order_by("created_at", "id")
         if not self.supports_passes:
             rows = rows.exclude(status="revealed", metadata__prize__in=arcade_passes.PRIZES)
         trigger = request.query_params.get("trigger")
@@ -39,6 +39,15 @@ class ArcadeRoundsView(ArcadeView):
             if trigger not in ("pulse", "level"):
                 return Response({"detail": "Unknown round trigger."}, status=400)
             rows = rows.filter(source__trigger=trigger)
+        if "updateId" in request.query_params:
+            update_id = serializers.IntegerField(min_value=1, max_value=2**63 - 1).run_validation(
+                request.query_params["updateId"])
+            row = rows.filter(source_key=f"arcade:pulse:{update_id}", source__trigger="pulse").first()
+            if row and row.status == "acknowledged":
+                return Response({"rounds": [], "completed": arcade.completed_pulse_play(row, update_id)})
+            pending = [arcade.round_payload(row)] if row and row.status in ("ready", "revealed") else []
+            return Response({"rounds": pending})
+        rows = rows.filter(status__in=("ready", "revealed"))
         return Response({"rounds": [arcade.round_payload(row) for row in rows[:50]]})
 
 
