@@ -19,7 +19,7 @@ from django.core.validators import URLValidator
 from django.utils.crypto import constant_time_compare, salted_hmac
 
 from .admin_access import AdminError, require_mlai_admin
-from .socials_zernio import ZernioClient, ZernioError, tiktok_options
+from .socials_zernio import MEDIA_CDN, TEMP_MP4, ZernioClient, ZernioError, tiktok_options
 
 logger = logging.getLogger(__name__)
 MELBOURNE = ZoneInfo("Australia/Melbourne")
@@ -407,6 +407,17 @@ def calendar(user, start, end, *, include_x=False):
             "checked_at": _iso(datetime.now(timezone.utc))}
 
 
+def _matches_created_media(expected, actual):
+    if actual == expected:
+        return True
+    # On first use Zernio moves a completed MP4 to /media/ under the same object key.
+    # Only accept that one-way change when confirming a create. Never relax move checks.
+    if not expected or expected[0] != "video":
+        return False
+    source = TEMP_MP4.fullmatch(expected[1])
+    return source is not None and actual == ("video", f"{MEDIA_CDN}/media/{source[1]}")
+
+
 def _verify(grant, client, post_id, target, marker, content, media, expected_options):
     try:
         raw = client.get_post(post_id)
@@ -423,7 +434,7 @@ def _verify(grant, client, post_id, target, marker, content, media, expected_opt
             raise CalendarError("unverified")
         if (row["id"] == post_id and raw["externalId"] == marker and row["can_edit"]
                 and _instant(row["scheduled_for"]) == target and not raw.get("warnings")
-                and row["content"] == content and _media(raw) == media):
+                and row["content"] == content and _matches_created_media(media, _media(raw))):
             return {"confirmed": True, "post": row}
     except (CalendarError, ZernioError, AttributeError, TypeError):
         pass
