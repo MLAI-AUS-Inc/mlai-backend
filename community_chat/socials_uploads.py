@@ -6,11 +6,10 @@ from django.core import signing
 
 from .admin_access import AdminError, require_mlai_admin
 from .socials import CalendarError, _identifier, _sign, _uuid, destinations_for
-from .socials_zernio import ZernioError
+from .socials_zernio import MEDIA_CDN, TEMP_MP4, ZernioError
 
 _MAX_BYTES = 500 * 1024 * 1024
 _STORAGE = "https://late-media.613d73a46130ed0083c059a837d6511b.r2.cloudflarestorage.com"
-_CDN = "https://media.zernio.com"
 _SALT = "community_chat.socials.upload.v1"
 
 
@@ -50,8 +49,8 @@ def begin(user, data):
         raise _provider_error(exc) from None
     upload_id, put, url = result.get("id"), result.get("uploadUrl"), result.get("url")
     if not (isinstance(upload_id, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,255}", upload_id)
-            and isinstance(url, str) and re.fullmatch(re.escape(_CDN) + r"/temp/[a-zA-Z0-9_-]+[.]mp4", url)
-            and isinstance(put, str) and put.startswith(_STORAGE + url[len(_CDN):] + "?")
+            and isinstance(url, str) and TEMP_MP4.fullmatch(url)
+            and isinstance(put, str) and put.startswith(_STORAGE + url[len(MEDIA_CDN):] + "?")
             and 0 < len(put) < 8192 and "#" not in put):
         raise CalendarError("unavailable")
     token = signing.dumps([binding, upload_id, url], salt=_SALT)

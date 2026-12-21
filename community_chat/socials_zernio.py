@@ -12,6 +12,8 @@ from time import monotonic
 import requests
 
 _BASE = "https://api.zernio.com/v2"
+MEDIA_CDN = "https://media.zernio.com"
+TEMP_MP4 = re.compile(re.escape(MEDIA_CDN) + r"/temp/([a-zA-Z0-9_-]+[.]mp4)")
 _MAX_BYTES = 2 * 1024 * 1024
 _MAX_PAGES = 10
 _ERRORS = {

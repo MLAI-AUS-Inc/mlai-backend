@@ -49,6 +49,7 @@ class MockProvider:
         self.bad_identity = self.outage = ""
         self.limit_delete = self.limit_after_delete = False
         self.wrong_default = self.per_target_time = self.freeze_destination = False
+        self.promoted_url = None
         self.video_seconds = 60
         self.video_audience = "PUBLIC_TO_EVERYONE"
 
@@ -110,6 +111,8 @@ class MockProvider:
             if self.per_target_time:
                 self.posts[key]["profileId"] = None
                 target["scheduledFor"] = body["scheduledFor"]
+            if self.promoted_url:
+                self.posts[key]["mediaItems"][0]["url"] = self.promoted_url
             if self.drop_media:
                 self.posts[key]["mediaItems"] = []
         elif method == "PATCH":
@@ -509,6 +512,29 @@ class SocialCalendarTests(SimpleTestCase):
         self.assertEqual(self.move(post, expect=503)["error"], "unverified")
         self.assertFalse(self.call()["posts"][0]["can_edit"])
         self.assertEqual(len(self.provider.writes), 2)
+
+    def test_provider_promotes_only_the_same_uploaded_video_on_create_and_replay(self):
+        source = "https://media.zernio.com/temp/123_foo-bar.mp4"
+        saved = "https://media.zernio.com/media/123_foo-bar.mp4"
+        data = dict(self.payload, video_url=source)
+        self.provider.promoted_url = saved
+        post = self.call(data)["post"]
+        self.assertEqual(post["media_type"], "video")
+        self.assertEqual(self.call(data)["post"]["id"], post["id"])
+        self.assertEqual(self.call(dict(data, video_url=saved))["post"]["id"], post["id"])
+        item, = self.provider.posts[post["id"]]["mediaItems"]
+        for changed in (saved + "?other", saved.replace("123", "124"), saved.replace("/media/", "/new/"),
+                        saved.replace("zernio.com/", "zernio.com.example.org/"), saved.replace(".mp4", ".jpg")):
+            with self.subTest(changed=changed):
+                item["url"] = changed
+                self.assertEqual(self.call(data, expect=503)["error"], "unverified")
+        item["url"] = source
+        self.call(dict(data, video_url=saved), expect=503)
+        item["url"] = saved
+        self.call(dict(data, video_url=source.replace("zernio.com", "example.org")), expect=503)
+        item["type"] = "image"
+        self.call(data, expect=503)
+        self.assertEqual(len(self.provider.writes), 1)
 
     def test_unverified_response_or_original_media_changed(self):
         self.provider.warn = True

@@ -147,6 +147,11 @@ in Instagram. The provider may publish without the collaborator. Check the post
 for `invitation_failed` and `dropped_collaborators` after publication.
 Returned posts can include `media_type`, `collaborators` and `reshare_url`.
 
+When a new post uses a Zernio MP4 upload, Zernio can move the same file from
+`/temp/` to `/media/` on `https://media.zernio.com`. Chat accepts this change
+only when confirming a create with the identical MP4 filename. If confirmation
+fails, refresh and inspect the saved post before retrying.
+
 For photos, use a stable, public HTTPS URL ending in
 `.jpg` or `.jpeg`. Keep it available through delivery. Avoid signed or private URLs.
 
