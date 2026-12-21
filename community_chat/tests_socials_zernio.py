@@ -129,7 +129,7 @@ class ZernioTransportTests(unittest.TestCase):
         self.assertEqual(body["mediaItems"], [{"type": "image", "url": "https://example.org/1.jpg"}])
         self.assertEqual(body["platforms"][0]["platformOptions"], {"organizationUrn": "urn:li:organization:123"})
 
-    def test_instagram_requires_one_image_and_uses_default_feed(self):
+    def test_instagram_requires_media_and_uses_default_feed_for_an_image(self):
         self.create["platform"] = "instagram"
         with self.assertRaisesRegex(ZernioError, "invalid"):
             self.client.create_post(**self.create)
@@ -139,6 +139,46 @@ class ZernioTransportTests(unittest.TestCase):
         body = json.loads(self.request().body)
         self.assertEqual(body["platforms"], [{"platform": "instagram", "accountId": "account-1"}])
         self.assertEqual(body["mediaItems"], [{"type": "image", "url": "https://example.org/1.jpg"}])
+
+    def test_instagram_reel_keeps_invitations_distinct_from_caption_mentions(self):
+        self.send.return_value = response({"id": "q2"}, 201)
+        media = "https://example.org/1.mp4"
+        self.client.create_post(**dict(self.create, platform="instagram", content="@sam"),
+                                video_url=media, collaborators=["sam"])
+        body = json.loads(self.request().body)
+        self.assertEqual(body["content"], "@sam")
+        self.assertEqual(body["platforms"], [{"platform": "instagram", "accountId": "account-1",
+                                              "platformOptions": {"collaborators": ["sam"]}}])
+        self.assertEqual(body["mediaItems"], [{"type": "video", "url": media}])
+
+    def test_invalid_video_and_share_combinations_never_submit(self):
+        video = "https://example.org/1.mp4"
+        for fields in (
+            {"video_url": video, "image_url": "https://example.org/1.jpg"},
+            {"video_url": video, "collaborators": ["sam"]},
+            {"video_url": video, "platform": "tiktok", "audience": "SELF_ONLY", "own_brand": False},
+            {"video_url": video, "duration_seconds": 10},
+            {"reshare_url": "urn:li:share:123"},
+            {"reshare_url": "urn:li:share:123", "organization_urn": "urn:li:organization:12", "video_url": video},
+        ):
+            with self.subTest(fields=fields), self.assertRaisesRegex(ZernioError, "invalid"):
+                self.client.create_post(**{**self.create, **fields})
+        self.send.assert_not_called()
+
+    def test_tiktok_video_does_not_reuse_photo_limits(self):
+        limits = {
+            "platform": "tiktok", "canPostMore": True,
+            "privacyLevels": [{"value": "PUBLIC_TO_EVERYONE"}, {"value": "UNKNOWN"}],
+            "postingLimits": {"maxVideoDurationSec": 3600, "interactionSettings": {}},
+        }
+        self.send.side_effect = [response(limits), response(dict(limits, canPostMore=False))]
+        self.assertEqual(self.client.video_limits("account-1"), (["PUBLIC_TO_EVERYONE"], 3600))
+        self.assertEqual(self.request().path_url, "/v2/accounts/account-1/publishing-limits?mediaType=video")
+        self.assertEqual(self.client.video_limits("account-1"), ([], 3600))
+        for maximum in (True, 0, -1, None, "60", float("nan"), float("inf")):
+            self.send.side_effect = [response(dict(limits, postingLimits={"maxVideoDurationSec": maximum}))]
+            with self.assertRaisesRegex(ZernioError, "unavailable"):
+                self.client.video_limits("account-1")
 
     def test_move_only_changes_the_time_and_cancel_requires_a_receipt(self):
         self.send.side_effect = [

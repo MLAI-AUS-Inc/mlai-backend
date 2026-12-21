@@ -8,7 +8,7 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
@@ -19,7 +19,7 @@ from django.core.validators import URLValidator
 from django.utils.crypto import constant_time_compare, salted_hmac
 
 from .admin_access import AdminError, require_mlai_admin
-from .socials_zernio import ZernioClient, ZernioError
+from .socials_zernio import ZernioClient, ZernioError, tiktok_options
 
 logger = logging.getLogger(__name__)
 MELBOURNE = ZoneInfo("Australia/Melbourne")
@@ -135,7 +135,7 @@ def destinations_for(user):
         actor = _uuid(str(user.community_chat_profile_id))
         rows = json.loads(settings.SOCIALS_ACCOUNTS)
         keys = json.loads(settings.SOCIALS_ZERNIO_KEYS)
-        if not isinstance(rows, list) or len(rows) > 6 or not isinstance(keys, dict):
+        if not isinstance(rows, list) or len(rows) > 8 or not isinstance(keys, dict):
             return {}
         found, seen, owners = {}, set(), {}
         for row in rows:
@@ -234,8 +234,37 @@ def _permalink(value, platform):
     return None
 
 
-def _images(post):
-    """Only the pilot's zero or one image form can be edited."""
+def _collaborators(value, grant):
+    """Validate invitations separately from caption mentions and normalise handles."""
+    if grant.platform != "instagram" or not isinstance(value, list) or not 1 <= len(value) <= 3:
+        raise CalendarError()
+    handles = [_text(name, 31).removeprefix("@").lower() for name in value]
+    if (any(not re.fullmatch(r"[a-z0-9_](?:[a-z0-9_.]{0,28}[a-z0-9_])?", name)
+            or ".." in name for name in handles)
+            or len(set(handles)) != len(handles) or grant.username.removeprefix("@").lower() in handles):
+        raise CalendarError()
+    return handles
+
+
+def _reshare(value, grant):
+    """Accept a published LinkedIn post reference, never a profile or a scheduled job ID."""
+    if grant.platform != "linkedin" or not grant.organization_urn:
+        raise CalendarError()
+    reference = _text(value, 2048)
+    if re.fullmatch(r"urn:li:(?:share|ugcPost|groupPost):[0-9]+(?:-[0-9]+)?", reference):
+        return reference
+    parsed = _https(reference)
+    if (not _permalink(reference, "linkedin") or not re.fullmatch(
+        r"/(?:feed/update/urn:li:(?:activity|share|ugcPost|groupPost):[0-9]+(?:-[0-9]+)?"
+        r"|posts/[^/]*(?:activity|ugcPost|share|groupPost)-[0-9]+(?:-[a-zA-Z0-9_-]+)?)/?",
+        unquote(parsed.path),
+    )):
+        raise CalendarError()
+    return parsed._replace(query="").geturl()
+
+
+def _media(post):
+    """Return the effective (type, URL) pair, () for no attachment or None if unsupported."""
     leg = post["platforms"][0]
     media = leg.get("customMedia") or post.get("mediaItems") or []
     if not isinstance(media, list) or len(media) > 1:
@@ -243,8 +272,9 @@ def _images(post):
     if not media:
         return ()
     item = media[0]
-    if isinstance(item, dict) and item.get("type") == "image" and isinstance(item.get("url"), str):
-        return (item["url"],)
+    if (isinstance(item, dict) and item.get("type") in ("image", "video")
+            and isinstance(item.get("url"), str) and item["url"]):
+        return item["type"], item["url"]
     return None
 
 
@@ -276,14 +306,36 @@ def _snapshot(grant, post):
         status = "publishing"
     elif state in ("failed", "cancelled") and target == state:
         status = state
-    images = _images(post)
+    media = _media(post)
+    details = {"media_type": media[0]} if media else {}
+    supported = media is not None and (grant.platform not in ("instagram", "tiktok") or bool(media))
+    try:
+        if options.get("collaborators"):
+            details["collaborators"] = _collaborators(options["collaborators"], grant)
+        if options.get("reshareUrl"):
+            details["reshare_url"] = _reshare(options["reshareUrl"], grant)
+            supported = supported and not media
+    except CalendarError:
+        supported = False
+    # Zernio may publish successfully after Instagram silently removed a collaborator.
+    # Expose only validated usernames, never the raw provider reason.
+    if grant.platform == "instagram" and options.get("droppedCollaborators"):
+        dropped = options["droppedCollaborators"]
+        if isinstance(dropped, list):
+            try:
+                names = _collaborators([d.get("username") if isinstance(d, dict) else None for d in dropped], grant)
+                details["dropped_collaborators"] = names
+            except CalendarError:
+                pass
+        details["invitation_failed"] = True
+        supported = False
     recycling = post.get("recycling") or {}
     editable = (
         grant.can_publish and status == "scheduled" and actual == common
         and not (grant.platform == "twitter" and (options.get("threadItems") or options.get("article")))
         and not post.get("fromQueue") and not post.get("recycledFromPostId")
         and isinstance(recycling, dict) and not recycling.get("enabled") and not post.get("warnings")
-        and images is not None and (grant.platform not in ("instagram", "tiktok") or len(images) == 1)
+        and supported
         and actual >= datetime.now(timezone.utc) + LEAD
     )
     content = leg.get("customContent") or post.get("content")
@@ -293,16 +345,17 @@ def _snapshot(grant, post):
         "status": status, "scheduled_for": _iso(actual), "can_edit": editable,
         # Optional display fields such as username differ between list and detail.
         "revision": _sign(post["id"], post["externalId"], _iso(_instant(post.get("updatedAt"))),
-                          state, actual.isoformat(), content, images, leg.get("id"), target, options,
+                          state, actual.isoformat(), content, media, leg.get("id"), target, options,
                           common.isoformat()),
         "url": _permalink(leg.get("platformPostUrl"), grant.platform) if status == "published" else None,
+        **details,
     }
 
 
 def _load(grant, start, end):
     account = {"id": grant.id, "label": grant.label, "platform": grant.platform,
                "owner": "mlai" if grant.owner == "mlai" else "personal",
-               "can_publish": False, "available": False}
+               "can_publish": False, "available": False, "supports_video": True}
     posts = {}
     try:
         client = grant.client()
@@ -316,11 +369,17 @@ def _load(grant, start, end):
                     raise CalendarError("conflict")
                 posts[row["id"]] = row
         account.update(available=True, can_publish=grant.can_publish)
+        if grant.platform == "instagram":
+            account["username"] = grant.username.removeprefix("@")
         if grant.platform == "tiktok" and grant.can_publish:
             try:
                 account["audiences"] = client.photo_audiences(grant.id)
             except ZernioError:
                 account["audiences"] = []  # Keep cancellation available during a creator lookup outage.
+            try:
+                account["video_audiences"], account["max_video_seconds"] = client.video_limits(grant.id)
+            except ZernioError:
+                account["video_audiences"] = []
         return account, list(posts.values())
     except (ZernioError, CalendarError, AttributeError, TypeError):
         # Do not turn a bad page, identity mismatch or outage into a blank healthy schedule.
@@ -348,16 +407,23 @@ def calendar(user, start, end, *, include_x=False):
             "checked_at": _iso(datetime.now(timezone.utc))}
 
 
-def _verify(grant, client, post_id, target, marker, content, images, expected_options):
+def _verify(grant, client, post_id, target, marker, content, media, expected_options):
     try:
         raw = client.get_post(post_id)
         row = _snapshot(grant, raw)
         options = raw["platforms"][0].get("platformOptions") or {}
-        if any(options.get(k) != v for k, v in expected_options.items()):
+        if any(options.get(k) != v or type(options.get(k)) is not type(v) for k, v in expected_options.items()):
+            raise CalendarError("unverified")
+        # Absence matters too: replaying the request ID without a reshare or invitation
+        # must not confirm a job which still includes the original attachment or audience.
+        if any(options.get(k) and k not in expected_options for k in (
+            "collaborators", "reshareUrl", "contentType", "trialParams", "draft",
+            "brandPartnerPromote", "isAdsOnly", "videoMadeWithAi", "isPaidPartnership",
+        )):
             raise CalendarError("unverified")
         if (row["id"] == post_id and raw["externalId"] == marker and row["can_edit"]
                 and _instant(row["scheduled_for"]) == target and not raw.get("warnings")
-                and row["content"] == content and _images(raw) == images):
+                and row["content"] == content and _media(raw) == media):
             return {"confirmed": True, "post": row}
     except (CalendarError, ZernioError, AttributeError, TypeError):
         pass
@@ -366,22 +432,44 @@ def _verify(grant, client, post_id, target, marker, content, images, expected_op
 
 def _create(grant, data):
     target = _when(data.get("scheduled_for"))
-    limit = {"instagram": 2200, "twitter": 280}.get(grant.platform, 3000)
-    content = _text(data.get("content"), limit)
-    image = data.get("image_url") or None
-    expected_options = {}
+    allowed = {"account_id", "scheduled_for", "request_id", "content", "image_url", "video_url"}
+    if grant.platform == "instagram":
+        allowed.add("collaborators")
+    if grant.organization_urn:
+        allowed.add("reshare_url")
     if grant.platform == "tiktok":
+        allowed.update(("consent", "own_brand", "audience"))
+        if "video_url" in data:
+            allowed.add("duration_seconds")
+    # A typo in a media or destination option must not silently create a plain text job.
+    if data.keys() - allowed or len(data.keys() & {"image_url", "video_url", "reshare_url"}) > 1:
+        raise CalendarError()
+    image = _text(data["image_url"], 2048) if "image_url" in data else None
+    video = _text(data["video_url"], 2048) if "video_url" in data else None
+    if image and not _https(image).path.lower().endswith((".jpeg", ".jpg")):
+        raise CalendarError()
+    if video and not _https(video).path.lower().endswith(".mp4"):
+        raise CalendarError()
+    media = ("video", video) if video else ("image", image) if image else ()
+    if not media and grant.platform in ("instagram", "tiktok"):
+        raise CalendarError()
+    collaborators = _collaborators(data["collaborators"], grant) if "collaborators" in data else None
+    reshare = _reshare(data["reshare_url"], grant) if "reshare_url" in data else None
+    limit = {"instagram": 2200, "twitter": 280, "tiktok": 2200 if video else 90}.get(grant.platform, 3000)
+    content = "" if reshare and data.get("content", "") == "" else _text(data.get("content"), limit)
+    expected_options = {}
+    if collaborators:
+        expected_options["collaborators"] = collaborators
+    if reshare:
+        expected_options["reshareUrl"] = reshare
+    if grant.platform == "tiktok":
+        duration = data.get("duration_seconds")
         if (data.get("consent") is not True or not isinstance(data.get("own_brand"), bool)
-                or not data.get("audience") or len(content) > 90 or "#" in content or "://" in content):
+                or not isinstance(data.get("audience"), str) or not data["audience"]
+                or (video and (type(duration) not in (int, float) or not 0 < duration < float("inf")))
+                or (image and ("#" in content or "://" in content))):
             raise CalendarError()
-        expected_options = {
-            "privacyLevel": data["audience"],
-            "commercialContentType": "brand_organic" if data["own_brand"] else "none",
-        }
-    if grant.platform in ("instagram", "tiktok") or image is not None:
-        if not _https(image).path.lower().endswith((".jpeg", ".jpg")):
-            raise CalendarError()
-    images = (image,) if image else ()
+        expected_options = tiktok_options(content, data["audience"], data["own_brand"], video=bool(video))
     marker = grant.marker(_uuid(data.get("request_id")))
     client = grant.client()
     # Stable request IDs protect retries beyond the provider's short idempotency window.
@@ -389,10 +477,12 @@ def _create(grant, data):
     if len(existing) > 1:
         raise CalendarError("conflict")
     if existing:
-        return _verify(grant, client, existing[0].get("id"), target, marker, content, images, expected_options)
+        return _verify(grant, client, existing[0].get("id"), target, marker, content, media, expected_options)
     try:
         result = client.create_post(
             account_id=grant.id, platform=grant.platform, content=content, image_url=image,
+            video_url=video, duration_seconds=data.get("duration_seconds"),
+            collaborators=collaborators, reshare_url=reshare,
             organization_urn=grant.organization_urn, scheduled_for=_iso(target),
             external_id=marker, idempotency_key=marker,
             page_id=grant.facebook_page_id if grant.platform == "facebook" else None,
@@ -410,10 +500,13 @@ def _create(grant, data):
         result = candidates[0]
     if result.get("warnings"):
         raise CalendarError("unverified")
-    return _verify(grant, client, result.get("id"), target, marker, content, images, expected_options)
+    return _verify(grant, client, result.get("id"), target, marker, content, media, expected_options)
 
 
 def _change(grant, post_id, data, cancel):
+    allowed = {"account_id", "revision"} if cancel else {"account_id", "revision", "scheduled_for"}
+    if data.keys() - allowed:
+        raise CalendarError()
     client = grant.client()
     raw = client.get_post(post_id)
     before = _snapshot(grant, raw)
@@ -449,7 +542,7 @@ def _change(grant, post_id, data, cancel):
     except ZernioError as exc:
         if exc.code in ("invalid", "conflict", "not_found", "rate_limited", "unauthorized"):
             raise
-    return _verify(grant, client, post_id, target, raw["externalId"], before["content"], _images(raw),
+    return _verify(grant, client, post_id, target, raw["externalId"], before["content"], _media(raw),
                    raw["platforms"][0].get("platformOptions") or {})
 
 

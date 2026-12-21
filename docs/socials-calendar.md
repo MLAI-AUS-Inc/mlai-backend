@@ -1,10 +1,12 @@
-# Socials calendar pilot
+# Socials calendar
 
 **Admin → Socials calendar** shows new LinkedIn, Instagram, Facebook Page, TikTok and X jobs created in MLAI Chat.
 Zernio holds the only delivery queue. A move in Chat updates the same Zernio job.
 Moving that job in Zernio changes the time shown on the next Chat refresh.
 Desktop refreshes on focus, once a minute while active and on manual refresh.
-There is no separate worker, database migration, backfill or webhook to configure.
+Standard scheduling needs no worker or database migration. A LinkedIn Page
+reshare of a future original requires a [one-shot follow-up](socials-reshare.md)
+after publication. A calendar entry alone does not arrange this follow-up.
 
 The native schedulers are separate. Jobs created there or
 directly in Zernio are outside this calendar. A confirmed schedule means the job
@@ -37,7 +39,7 @@ was read back from Zernio and was still editable. Delivery can still fail later.
    that option disabled. Treat the key as capable of creating profiles.
    Never put keys,
    OAuth tokens or raw provider responses in Chat, client settings, logs or tickets.
-4. Set `SOCIALS_ACCOUNTS` to a JSON array of up to six unique account grants.
+4. Set `SOCIALS_ACCOUNTS` to a JSON array of up to eight unique account grants.
    The following two entries use fictional identifiers. Replace every identifier
    and verify the labels against the actual publishing identities.
 
@@ -111,12 +113,17 @@ Keep the account setup key out of Chat and revoke temporary keys after testing.
 
 All routes below are relative to `/api/v1/community-chat/admin/socials/` and
 use the [MLAI admin gate](../community_chat/admin_access.py), throttling and
-`Cache-Control: no-store`. Send JSON bodies for writes.
+`Cache-Control: no-store`. Send JSON bodies for writes. Only offer the new options when the selected
+account returns `supports_video: true`. Send posts using them to `posts/` so
+an older deployment cannot silently drop fields and create a text-only job.
 
 | Method and relative path | Request | Successful response |
 | --- | --- | --- |
 | `GET ?start=YYYY-MM-DD&end=YYYY-MM-DD&include_x=1` | 1–42 Melbourne calendar days, start inclusive and end exclusive | `accounts`, `posts`, `checked_at` |
 | `POST` at the base path | `account_id`, `request_id` (UUID), `content`, `scheduled_for`, optional `image_url` for X, LinkedIn and Facebook, required for Instagram and TikTok | `confirmed: true` and `post` |
+| `POST posts/` | Same identity, time and request fields. Add one of `video_url`, `image_url` or `reshare_url` and the applicable network fields below | `confirmed: true` and `post` |
+| `POST uploads/` | `account_id`, `request_id` (UUID) and `size_bytes` from 1 through 524288000 | `upload_url` and `upload_token` |
+| `POST uploads/complete/` | Same `account_id` and signed `upload_token` | `video_url` for reuse across jobs |
 | `POST {post_id}/move/` | `account_id`, `revision`, `scheduled_for` | `confirmed: true` and `post` |
 | `POST {post_id}/cancel/` | `account_id`, `revision` | `confirmed: true` after deletion and a subsequent provider 404 |
 
@@ -127,9 +134,41 @@ A different destination time makes the job read-only.
 
 Send an ISO 8601 time with an explicit offset or
 `Z`, whole seconds, 10 minutes to 180 days ahead. Responses use UTC. LinkedIn
-supports 1–3,000 characters with at most one JPEG. Instagram feed posts require
-1–2,200 characters and one JPEG. Use a stable, public HTTPS URL ending in
+supports 1–3,000 characters with at most one JPEG or MP4. A LinkedIn
+organisation can instead share an existing published post with `reshare_url`
+and optional commentary. Supply a LinkedIn post link or a share, ugcPost or
+groupPost URN. A personal member and the organisation use separate grants,
+profiles and keys. Do not change the team's default to the member.
+
+Instagram requires 1–2,200 characters and a JPEG or a video for a Reel. Use
+`collaborators` for up to three different public Business or Creator handles
+other than the posting account. A caption mention is separate. Confirm acceptance
+in Instagram. The provider may publish without the collaborator. Check the post
+for `invitation_failed` and `dropped_collaborators` after publication.
+Returned posts can include `media_type`, `collaborators` and `reshare_url`.
+
+For photos, use a stable, public HTTPS URL ending in
 `.jpg` or `.jpeg`. Keep it available through delivery. Avoid signed or private URLs.
+
+### Native video
+
+Use a direct public HTTPS link ending in `.mp4`. A YouTube page cannot serve as
+the file. For an upload, request a ticket for one approved MP4. The browser sends
+the file directly to the exact signed storage address with PUT and
+`Content-Type: video/mp4`, no credentials, no redirects and no referral URL.
+After storage confirms the upload, call the completion route within one hour
+as the same verified publisher. The server confirms the media ID and public
+URL against the signed ticket. Never log upload tickets, PUT URLs or provider
+keys. Treat the uploaded asset as public even if scheduling is cancelled.
+Use an approved preview origin such as `https://media.zernio.com`. On a provider
+host change, review the exact origin in the API, web composer, Caddy and smoke
+tests together. Do not broaden the site policy to wildcard storage domains.
+
+Reuse copies only the video, caption and time. Review each destination and use
+a fresh request ID for the new job. Confirm the exact video and platform
+options on readback. Moving the job must preserve the original media and options.
+
+### Other networks
 
 X uses the Zernio platform value `twitter`. Clients must request `include_x=1`
 to see X accounts and posts. Older clients retain their existing networks.
@@ -137,7 +176,9 @@ Use a separate posting-only connection for each handle. Pin its exact username,
 profile and platform user ID. Use a dedicated restricted key and profile for a
 personal handle and verify who administers the Zernio workspace. Leave paid
 analytics and inbox polling off. Check prepaid balance before real delivery.
-Chat accepts one post up to 280 characters and an optional JPEG. X also applies
+Chat accepts one post up to 280 characters and an optional JPEG or MP4.
+Use @username in the caption for a mention. Scheduled X posts do not trigger
+a top-up when the prepaid balance is zero. X also applies
 its own weighted character limit. Threads and articles are outside this pilot.
 
 Facebook and TikTok accept only `owner=mlai` in this pilot. Use the Instagram
@@ -145,12 +186,17 @@ grant format with the correct platform, account identifiers and publisher list.
 For Facebook store the full `platformUserId`, including any member prefix.
 The numeric suffix after `:page:` must match the default Page destination. The publisher pins `pageId` on every new job.
 Personal Facebook profiles cannot auto-publish. Facebook accepts the same
-text and optional image as LinkedIn. Keep Facebook JPEGs below 4 MB.
+text and optional image or video as LinkedIn. Keep Facebook JPEGs below 4 MB.
 
-TikTok supports one JPEG with a 1–90 character title without hashtags or links.
-Choose `audience` from the account's live photo `audiences`, set `own_brand`
-explicitly and submit `consent: true` only after reviewing the preview.
-Comments and automatic music are off. Paid partnerships and video are unsupported.
+TikTok accepts one JPEG with a 1–90 character title without hashtags or links,
+or one MP4 with a 1–2,200 character caption. Choose `audience` from the live
+`audiences` list for photos or `video_audiences` for video. Send the preview's
+`duration_seconds` for video and enforce `max_video_seconds` on the client and
+again against the current posting limit at creation. Set `own_brand` explicitly.
+Only submit `consent: true` after the creator has reviewed the preview, caption,
+audience, disclosures and music confirmation. Comments, duets, stitches and
+automatic music are off. Paid partnerships and AI-generated clips are outside
+this workflow.
 Missing audiences disable creation while retaining access to existing jobs.
 Check the provider readback for both privacy and disclosure before enabling use.
 Test each new destination separately and verify cancellation before rollout.
@@ -169,7 +215,7 @@ unchanged retry. Never create a replacement to resolve an uncertain result.
 
 ## Verify both directions without publishing
 
-Run the offline checks first with `python scripts/test_without_database.py community_chat.tests.test_socials_unit community_chat.tests_socials_zernio`.
+Run the offline checks first with `python scripts/test_without_database.py community_chat.tests.test_socials_unit community_chat.tests_socials_zernio community_chat.tests.test_socials_uploads community_chat.tests.test_socials_reshare`.
 These tests use simulated responses. They cannot verify live scheduling.
 
 Only an authorised operator should run the following live check. It creates a

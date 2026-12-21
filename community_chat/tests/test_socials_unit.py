@@ -31,6 +31,8 @@ ACCOUNTS = [
 ]
 BASE = datetime.now(timezone.utc).replace(microsecond=0)
 JPEG = "https://example.org/photo.jpg"
+VIDEO = "https://media.example.org/video.mp4"
+RESHARE = "https://www.linkedin.com/feed/update/urn:li:activity:123456/"
 
 
 def instant(days=4):
@@ -47,6 +49,8 @@ class MockProvider:
         self.bad_identity = self.outage = ""
         self.limit_delete = self.limit_after_delete = False
         self.wrong_default = self.per_target_time = self.freeze_destination = False
+        self.video_seconds = 60
+        self.video_audience = "PUBLIC_TO_EVERYONE"
 
     def send(self, request, **kwargs):
         url = urlsplit(request.url)
@@ -56,13 +60,15 @@ class MockProvider:
             account_id = path.split("/")[1]
             account = next(x for x in ACCOUNTS if x["id"] == account_id)
             if path.endswith("/publishing-limits"):
-                assert parse_qs(url.query)["mediaType"] == ["photo"]
+                media_type, = parse_qs(url.query)["mediaType"]
+                assert media_type in ("video", "photo")
                 return response({"platform": "tiktok", "canPostMore": True,
-                                 "privacyLevels": [{"value": "SELF_ONLY"}]})
+                                 "postingLimits": {"maxVideoDurationSec": self.video_seconds},
+                                 "privacyLevels": [{"value": self.video_audience if media_type == "video" else "SELF_ONLY"}]})
             if path.endswith("/destinations"):
                 if account_id == "fb" and not self.wrong_default:
                     return page([{"kind": "page", "id": "13", "isDefault": True}])
-                if self.wrong_default:
+                if self.wrong_default or account_id == "member":
                     return page([{"kind": "member", "id": "personal", "isDefault": True}])
                 return page([{"kind": "organization", "isDefault": True, "urn": account.get("organization_urn")}])
             return response({
@@ -97,7 +103,7 @@ class MockProvider:
             assert path == "posts" and request.headers["Idempotency-Key"] == body["externalId"]
             key = "job-" + str(len(self.writes))
             target, = body["platforms"]
-            profile = "personal" if target["accountId"] == "private" else "team"
+            profile = next(x["profile_id"] for x in ACCOUNTS if x["id"] == target["accountId"])
             assert "profileId" not in body
             target.update(id="leg-" + key, profileId=profile, status="pending", scheduledFor=None)
             self.posts[key] = dict(body, id=key, profileId=profile, status="scheduled", updatedAt=instant(0))
@@ -139,6 +145,8 @@ class SocialCalendarTests(SimpleTestCase):
         self.today = datetime.now(socials.MELBOURNE).date()
 
     def call(self, data=None, *, action="", expect=200, window=None):
+        if not action and data and data.keys() & {"video_url", "collaborators", "reshare_url"}:
+            action = "posts/"
         path = ROOT + action
         request = (APIRequestFactory().post(path, data, format="json") if data is not None
                    else APIRequestFactory().get(path, window or {
@@ -257,6 +265,182 @@ class SocialCalendarTests(SimpleTestCase):
             with self.assertRaises(socials.AdminError):
                 socials.write(actor, self.payload)
         self.assertFalse(self.provider.writes)
+
+    def test_video_to_eight_destinations_and_personal_linkedin_isolation(self):
+        rows = ACCOUNTS + [
+            dict(ACCOUNTS[1], id="fb", platform="facebook", platform_user_id="123:page:13"),
+            dict(ACCOUNTS[1], id="tt", platform="tiktok"),
+            dict(ACCOUNTS[1], id="x", platform="twitter"),
+            dict(ACCOUNTS[2], id="private-x", platform="twitter"),
+            dict(ACCOUNTS[2], id="member", platform="linkedin"),
+        ]
+        window = {"start": self.today.isoformat(), "end": (self.today + timedelta(days=14)).isoformat(),
+                  "include_x": "1"}
+        with patch(__name__ + ".ACCOUNTS", rows), override_settings(SOCIALS_ACCOUNTS=json.dumps(rows)):
+            accounts = self.call(window=window)["accounts"]
+            self.assertEqual(len(accounts), 8)
+            self.assertTrue(all(a["supports_video"] and a["can_publish"] for a in accounts))
+            self.assertEqual(accounts[1]["username"], "mlai")
+            for row in rows:
+                data = dict(self.payload, account_id=row["id"], video_url=VIDEO, content="@sam hello")
+                if row["platform"] == "tiktok":
+                    data.update(consent=True, own_brand=False, audience="PUBLIC_TO_EVERYONE", duration_seconds=23.4)
+                post = self.call(data)["post"]
+                self.assertEqual(post["media_type"], "video")
+                self.assertNotIn(VIDEO, str(post))
+                raw = self.provider.posts[post["id"]]
+                self.assertEqual(raw["mediaItems"], [{"type": "video", "url": VIDEO}])
+                leg, = raw["platforms"]
+                self.assertEqual(leg["accountId"], row["id"])
+                if row["id"] == "fb":
+                    self.assertEqual(leg["platformOptions"], {"pageId": "13"})
+                if row["id"] == "member":
+                    self.assertNotIn("platformOptions", leg)
+                self.assertTrue(self.move(post)["confirmed"])
+            posts = self.call(window=window)["posts"]
+            self.assertEqual(len(posts), 8)
+            self.user = EDITOR
+            self.assertEqual([p["account_id"] for p in self.call(window=window)["posts"]], ["li"])
+            self.cancel(posts[-1], expect=403)
+            self.user = SAM
+            for post in posts:
+                self.cancel(post)
+            self.call(dict(self.payload, account_id="member", reshare_url=RESHARE), expect=400)
+        with override_settings(SOCIALS_ACCOUNTS=json.dumps(rows + [dict(rows[1], id="extra")])):
+            self.call(expect=403)
+
+    def test_media_and_destination_mistakes_never_fall_back_to_text(self):
+        for fields in (
+            {"video_url": ""}, {"video_url": None}, {"video_url": "https://youtube.com/shorts/example"},
+            {"video_url": "http://example.org/a.mp4"}, {"video_url": "https://127.0.0.1/video.mp4"},
+            {"video_url": "https://example.org/a.mov"}, {"image_url": VIDEO}, {"video_url": JPEG},
+            {"video_url": VIDEO, "image_url": JPEG}, {"videoUrl": VIDEO},
+            {"reshare_url": RESHARE, "video_url": VIDEO}, {"reshare_url": RESHARE, "image_url": JPEG},
+            {"reshare_url": "urn:li:organization:33"}, {"reshare_url": "https://linkedin.com/in/author"},
+            {"reshare_url": "https://linkedin.com.invalid/feed/update/urn:li:share:1"},
+            {"reshare_url": "https://linkedin.com@invalid.org/feed/update/urn:li:share:1"},
+            {"account_id": "ig", "reshare_url": RESHARE}, {"video_url": VIDEO, "collaborators": ["sam"]},
+            {"video_url": VIDEO, "audience": "SELF_ONLY"}, {"video_url": VIDEO, "duration_seconds": 12},
+        ):
+            with self.subTest(fields=fields):
+                self.call({**self.payload, **fields}, expect=400)
+        self.assertFalse(self.provider.writes)
+
+    def test_instagram_invites_and_typed_media_survive_moves_and_bind_revisions(self):
+        data = dict(self.payload, account_id="ig", video_url=VIDEO, collaborators=["@Sam", "other.handle"])
+        for invalid in ("sam", [], ["@mlai"], ["a", "@A"], ["x", "y", "z", "a"], ["x..y"],
+                        ["bad-user"], ["trailing."], ["u" * 31], ["@@"], [None]):
+            self.call(dict(data, collaborators=invalid), expect=400)
+        self.assertFalse(self.provider.writes)
+        post = self.call(data)["post"]
+        self.assertEqual(post["collaborators"], ["sam", "other.handle"])
+        raw = self.provider.posts[post["id"]]
+        options = raw["platforms"][0]["platformOptions"]
+        self.assertEqual(options, {"collaborators": post["collaborators"]})
+        for changed in (
+            dict(data, collaborators=["other"]), dict(data, video_url="https://example.org/other.mp4"),
+            dict(self.payload, account_id="ig", video_url=VIDEO),
+        ):
+            self.assertEqual(self.call(changed, expect=503)["error"], "unverified")
+        for field, change in (("type", "image"), ("url", "https://example.org/other.mp4")):
+            item = raw["mediaItems"][0]
+            original = item[field]
+            item[field] = change
+            self.call(data, expect=503)
+            self.move(post, expect=409)
+            item[field] = original
+        options["collaborators"] = ["someone_else"]
+        self.call(data, expect=503)
+        self.cancel(post, expect=409)
+        self.assertEqual(len(self.provider.writes), 1)
+        latest, = self.call()["posts"]
+        self.assertEqual(latest["collaborators"], ["someone_else"])
+        moved = self.move(latest)["post"]
+        self.assertEqual(moved["collaborators"], ["someone_else"])
+        self.cancel(moved)
+        photo = self.call(dict(self.payload, account_id="ig", image_url=JPEG, collaborators=["sam"]))["post"]
+        self.assertEqual((photo["media_type"], photo["collaborators"]), ("image", ["sam"]))
+
+    def test_dropped_instagram_invitation_does_not_look_like_a_successful_collaboration(self):
+        data = dict(self.payload, account_id="ig", video_url=VIDEO, collaborators=["sam"])
+        job = self.call(data)["post"]
+        raw = self.provider.posts[job["id"]]
+        leg = raw["platforms"][0]
+        leg["platformOptions"]["droppedCollaborators"] = [{"username": "sam", "reason": "provider detail"}]
+        self.call(data, expect=503)
+        raw["status"] = "published"
+        leg.update(status="published", platformPostId="reel")
+        row, = self.call()["posts"]
+        self.assertEqual(row["status"], "published")
+        self.assertTrue(row["invitation_failed"])
+        self.assertEqual(row["dropped_collaborators"], ["sam"])
+        self.assertNotIn("provider detail", str(row))
+
+    def test_linkedin_page_reshare_without_text_and_with_commentary(self):
+        for ref, text in (
+            (RESHARE + "?utm_source=share", ""), ("urn:li:share:123", "Thanks"),
+            ("urn:li:ugcPost:123", ""), ("urn:li:groupPost:456-123", ""),
+            ("https://linkedin.com/posts/sam_example-activity-123-abCD/", "Read this"),
+        ):
+            data = dict(self.payload, request_id=str(uuid4()), reshare_url=ref, content=text)
+            if not text:
+                del data["content"]
+            post = self.call(data)["post"]
+            clean = ref.split("?")[0]
+            self.assertEqual(post["reshare_url"], clean)
+            self.assertEqual(post["content"], text)
+            raw = self.provider.posts[post["id"]]
+            self.assertNotIn("mediaItems", raw)
+            self.assertEqual("content" in raw, bool(text))
+            options = raw["platforms"][0]["platformOptions"]
+            self.assertEqual(options, {"organizationUrn": "urn:li:organization:12", "reshareUrl": clean})
+            options.pop("reshareUrl")
+            self.call(data, expect=503)
+            self.move(post, expect=409)
+            options["reshareUrl"] = clean
+            self.cancel(self.move(post)["post"])
+
+    def test_tiktok_video_rechecks_separate_limits_disclosure_and_consent(self):
+        rows = [dict(ACCOUNTS[1], id="tt", platform="tiktok")]
+        data = dict(self.payload, account_id="tt", video_url=VIDEO, audience="PUBLIC_TO_EVERYONE",
+                    consent=True, own_brand=True, duration_seconds=60, content="a" * 100 + " #MLAI")
+        with patch(__name__ + ".ACCOUNTS", rows), override_settings(SOCIALS_ACCOUNTS=json.dumps(rows)):
+            account, = self.call()["accounts"]
+            self.assertEqual(account["video_audiences"], ["PUBLIC_TO_EVERYONE"])
+            self.assertEqual(account["audiences"], ["SELF_ONLY"])
+            self.assertEqual(account["max_video_seconds"], 60)
+            for field in ("duration_seconds", "consent", "own_brand", "audience"):
+                self.call({k: v for k, v in data.items() if k != field}, expect=400)
+            for fields in ({"duration_seconds": True}, {"duration_seconds": -1}, {"duration_seconds": 60.1},
+                           {"consent": False}, {"own_brand": "no"}, {"audience": "SELF_ONLY"},
+                           {"content": "a" * 2201}, {"brandPartnerPromote": True}):
+                self.call({**data, **fields}, expect=400)
+            self.provider.video_audience = "SELF_ONLY"
+            self.call(data, expect=400)
+            self.provider.video_audience = "PUBLIC_TO_EVERYONE"
+            self.provider.video_seconds = 59
+            self.call(data, expect=400)
+            self.provider.video_seconds = None
+            account, = self.call()["accounts"]
+            self.assertEqual(account["video_audiences"], [])
+            self.assertNotIn("max_video_seconds", account)
+            self.assertEqual(account["audiences"], ["SELF_ONLY"])
+            self.call(data, expect=503)
+            self.assertFalse(self.provider.writes)
+            self.provider.video_seconds = 60
+            post = self.call(data)["post"]
+            options = self.provider.posts[post["id"]]["platforms"][0]["platformOptions"]
+            self.assertEqual(options, {"privacyLevel": data["audience"], "allowComment": False,
+                                       "allowDuet": False, "allowStitch": False,
+                                       "commercialContentType": "brand_organic", "contentPreviewConfirmed": True,
+                                       "expressConsentGiven": True})
+            for field in list(options):
+                original = options.pop(field)
+                self.call(data, expect=503)
+                options[field] = original
+            options["draft"] = True
+            self.call(data, expect=503)
+            self.assertEqual(len(self.provider.writes), 1)
 
     def test_probe_and_writes_denied_without_verified_device(self):
         self.verified.return_value = False
