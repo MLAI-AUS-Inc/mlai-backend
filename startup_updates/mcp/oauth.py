@@ -1,7 +1,7 @@
 """PKCE OAuth grants bound to one founder account and startup.
 
 Startup and article grants follow the account (user id and auth_version), so
-signing in again does not end them. Community and personal-agent grants act
+signing in again does not end them. Community, Socials and personal-agent grants act
 through one device session and stay bound to it. Security state is stored in
 the existing shared Redis cache. Losing that state revokes access. Cached
 access/refresh tokens and authorization codes are hashed.
@@ -34,7 +34,7 @@ from community_chat.onboarding import require_community_access
 from founder_tools.membership import active_memberships, companies_for_user
 from founder_tools.models import VibeRaisingCompany
 from . import private_drafts
-from .config import ALL_SCOPES, DOT_MESSAGES_SCOPE, DOT_SCOPES, SCOPES, availability, mcp_url, mlai_url, public_base, resource_scopes
+from .config import ALL_SCOPES, DOT_MESSAGES_SCOPE, DOT_SCOPES, SCOPES, SOCIALS_SCOPE, availability, mcp_url, mlai_url, public_base, resource_scopes
 
 CODE_TTL = 300
 INTENT_TTL = 600
@@ -95,7 +95,7 @@ def normal_resource(value):
 
 
 def session_bound(scopes):
-    """Community and personal-agent tools act through the consenting device session."""
+    """Community, Socials and personal-agent tools act through the consenting device session."""
     return any(not scope.startswith(("startup:", "article:")) for scope in scopes)
 
 
@@ -375,7 +375,7 @@ def grant_subject(company_id):
     return str(_company_uuid(company_id)) if company_id else "account"
 
 
-def approve_intent(request_id, *, user, session, company_id, approve, scopes=None, community_channel_ids=None, native_installation_id=None):
+def approve_intent(request_id, *, user, session, company_id, approve, scopes=None, community_channel_ids=None, native_installation_id=None, social_account_ids=None):
     if not isinstance(approve, bool):
         raise ValidationError("Choose whether to connect this agent.")
     with lock("intent", request_id):
@@ -411,6 +411,12 @@ def approve_intent(request_id, *, user, session, company_id, approve, scopes=Non
             profile = company.profile
             if profile.user_id != user.pk or profile.role != profile.ROLE_FOUNDER:
                 raise ValidationError("Only the owning founder can access articles. Choose Pulse only or another startup.")
+        accounts = []
+        if SOCIALS_SCOPE in selected:
+            from .socials import validate_selection
+            accounts = validate_selection(user, session, social_account_ids)
+        elif social_account_ids:
+            raise ValidationError("Select Socials before choosing social accounts.")
         channels = []
         if "community:read-state" in selected and "community:read" not in selected:
             raise ValidationError("Select Read community messages before letting your agent mark channels read.")
@@ -425,6 +431,7 @@ def approve_intent(request_id, *, user, session, company_id, approve, scopes=Non
             "privateDraftsOnly": bool(intent.get("privateDraftsOnly")),
             "clientName": intent["clientName"], "redirectOrigin": intent["redirectOrigin"], "scopes": sorted(selected), "resource": intent["resource"], "community_channels": channels,
             "createdAt": timezone.now().isoformat(), "expiresAt": int(time.time()) + (GRANT_TTL if native else grant_idle_ttl()), "revoked": False,
+            **({"social_accounts": accounts} if accounts else {}),
             **({} if session_bound(selected) else account_binding(session)),
             "revocation_epoch": cache.get(key("epoch", f"{user.pk}:{grant_subject(company.pk if company else None)}")) or ""}
         # A disconnect marker must outlive every grant issued after it.
@@ -459,9 +466,10 @@ def approve_intent(request_id, *, user, session, company_id, approve, scopes=Non
 
 @dataclass(frozen=True)
 class Principal:
-    """A validated account with a startup-scoped MCP grant."""
+    """A validated account and grant, with the live session for device-bound tools."""
     user: object
     grant: dict
+    session: CommunityChatAccountSession | None = None
 
 
 def valid_grant(grant_id, *, scope=None):
@@ -482,6 +490,7 @@ def valid_grant(grant_id, *, scope=None):
     user = get_user_model().objects.filter(pk=grant["user_id"], is_active=True).first()
     if user is None or user.auth_version != grant["auth_version"]:
         raise AuthenticationFailed("Account authorisation was revoked.")
+    session = None
     if session_bound(grant["scopes"]) or grant.get("binding") != "account":
         # Grants made before account binding keep their session check, so one
         # whose session was signed out or whose device was revoked stays ended.
@@ -503,7 +512,7 @@ def valid_grant(grant_id, *, scope=None):
         raise AuthenticationFailed("Startup authorisation is unavailable.")
     if scope and scope not in grant.get("scopes", []):
         raise PermissionDenied("This agent does not have the required permission.")
-    return Principal(user=user, grant=grant)
+    return Principal(user=user, grant=grant, session=session)
 
 
 def issue_tokens(grant_id, principal=None):
@@ -571,7 +580,7 @@ def token_exchange(data):
             try:
                 # A refresh never alters the authorised scopes. Hosts often resend
                 # what they first asked for, so anything not granted is ignored.
-                principal = Principal(user=principal.user, grant=_slide_grant(principal.grant))
+                principal = Principal(user=principal.user, grant=_slide_grant(principal.grant), session=principal.session)
                 tokens = issue_tokens(record["grant_id"], principal)
                 remaining = max(1, int(principal.grant["expiresAt"] - time.time()))
                 cache.set(key("refresh", refresh), {**record, "spent": True}, timeout=remaining)

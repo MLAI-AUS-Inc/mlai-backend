@@ -279,6 +279,7 @@ jobs:
           community_chat.tests.test_pulse_chat_reply \
           community_chat.tests.test_startup_readability \
           community_chat.tests.test_mlai_mcp \
+          community_chat.tests.test_mlai_mcp_socials \
           community_chat.tests.test_mlai_mcp_native_agents \
           community_chat.tests.test_relay_role_service_unit \
           startup_updates.tests_mcp_articles_unit \
