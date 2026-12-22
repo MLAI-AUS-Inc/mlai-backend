@@ -29,21 +29,24 @@ def _timeline(binding):
     return PrivateTimeline(SOURCE, resource, "mlai.grok-routine.", "$grok-", CURSOR_SALT, RoutineUnavailable)
 
 
-def send_text(binding, text, transaction_id):
+def send_text(binding, text, transaction_id, owner_request=None):
     timeline = _timeline(binding)
     source_id = timeline.transaction_key(text, transaction_id)
     request_id = secrets.token_urlsafe(32)
     # Commit the correlation before HTTPS. A fast bot can reply during the POST.
     with transaction.atomic():
         grok_routine_link.require_current(binding)
-        event, created = timeline.store_request(source_id, text, request_id, "submitting")
+        event, created = timeline.store_request(source_id, text, request_id, "submitting", owner_request)
     if not created:
         if event.payload["state"] in {"accepted", "replied"}:
             return timeline.receipt(event)
         # Never replay an ambiguous trigger. Grok does not document an idempotency key.
         raise RoutineUnavailable()
 
-    body = json.dumps({"request_id": request_id, "message": text}, ensure_ascii=False).encode()
+    trigger = {"request_id": request_id, "message": text}
+    if owner_request:
+        trigger["owner_request"] = owner_request
+    body = json.dumps(trigger, ensure_ascii=False).encode()
     try:
         response = webhook_transport.post_webhook(binding.webhook_url, body,
             {"Authorization": "Bearer " + binding.webhook_secret}, max_response_bytes=65536)

@@ -7,7 +7,7 @@ import copy
 from contextlib import ExitStack, nullcontext
 from datetime import date, datetime, timezone as datetime_timezone
 from types import SimpleNamespace as Obj
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, Mock, patch
 from uuid import UUID, uuid4
 
 from django.test import SimpleTestCase, override_settings
@@ -471,6 +471,20 @@ class EndpointTests(SimpleTestCase):
         ticket = chat_reply.read_ticket(response.data["ticket"], user=account()[0], company=self.company)
         self.assertEqual((ticket["s"], ticket["e"], ticket["k"]),
             ("own_apps", "$request", draft_task.reply_code(response.data["requestId"])))
+
+    def test_chat_only_connectors_are_told_the_owner_asked_for_their_apps(self):
+        data = {"month": "2026-10", "installationId": INSTALLATION, "channelId": CHANNEL, "publicKey": KEY,
+                "bindingRevision": KEY, "expectedRevision": None, "toolScope": "own_apps",
+                "review": {"nonce": str(uuid4()), "notes": "", "sources": {}, "documents": []}}
+        for app_id, expected in (("openai-dot", {}), ("claude-duet", {"owner_request": "monthly_update"})):
+            transport = Obj(send_text=Mock(return_value={"event_id": "$request"}))
+            with patch.object(chat_reply, "owner_room", return_value=(Obj(pk=UUID(INSTALLATION), name="Duet"), binding())), \
+                    patch.object(chat_reply, "_transport", return_value=transport), patch("agent_runtime.runtime.audit"):
+                self.assertEqual(self.send({**data, "appId": app_id}).status_code, 202)
+                self.assertEqual(transport.send_text.call_args.kwargs, expected)
+                # The narrower request never opens the owner's apps.
+                self.send({**data, "appId": app_id, "toolScope": "brief_only"})
+                self.assertEqual(transport.send_text.call_args.kwargs, {})
 
     def test_a_reloaded_page_gets_its_request_back(self):
         user, session = account()

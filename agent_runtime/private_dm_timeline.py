@@ -17,6 +17,10 @@ from . import dot_matrix
 from .models import AgentEvent
 from .native_reactions import is_emoji, validate_reaction
 
+# A request MLAI wrote because the owner pressed its button, never typed chat text.
+# Only the server sets it, so a connector may treat it as the owner's own go-ahead.
+OWNER_REQUESTS = frozenset({"monthly_update"})
+
 TURN_ID = re.compile(r"[A-Za-z0-9_-]{43}")
 
 
@@ -70,10 +74,14 @@ class PrivateTimeline:
             raise ValidationError("Invalid message transaction ID.")
         return "out-" + self._digest("transaction", self.resource + "\0" + transaction_id).hexdigest()
 
-    def store_request(self, source_id, text, request_id, state):
+    def store_request(self, source_id, text, request_id, state, owner_request=None):
         """Run under the caller's installation lock after rechecking current authority."""
         defaults = self._defaults(text, "human", "message.request")
         defaults["payload"].update(state=state, request_digest=hashlib.sha256(request_id.encode()).hexdigest())
+        if owner_request is not None:
+            if owner_request not in OWNER_REQUESTS:
+                raise ValueError("Unknown owner request.")
+            defaults["payload"]["owner_request"] = owner_request
         event, created = AgentEvent.objects.get_or_create(
             source=self.source, source_event_id=source_id, defaults=defaults)
         if not created and (event.resource != self.resource or not secrets.compare_digest(

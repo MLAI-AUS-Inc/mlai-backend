@@ -334,7 +334,9 @@ def send(*, user, company, installation_id, channel_id, public_key, month, zone,
         reporting_zone=reporting_zone, update=update, expected_revision=expected, request_id=request_id,
         review=review, scope=scope)
     transaction_id = hashlib.sha256(("pulse-chat-reply:" + request_id).encode()).hexdigest()[:48]
-    receipt = _transport(binding).send_text(binding, task["prompt"], transaction_id)
+    # These connectors tell the agent to only chat. The mark is the owner's go-ahead to read their apps for this request.
+    marked = {"owner_request": "monthly_update"} if scope == draft_task.OWN_APPS and app_id != DOT_APP else {}
+    receipt = _transport(binding).send_text(binding, task["prompt"], transaction_id, **marked)
     row = agent_requests.record(request_id=request_id, user=user, company=company, installation=installation, app_id=app_id,
         channel_id=channel_id, binding_revision=_recipient_revision(binding), event_id=receipt["event_id"],
         scope=scope, month=date.fromisoformat(task["month"] + "-01"),
