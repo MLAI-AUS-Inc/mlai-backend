@@ -196,6 +196,17 @@ class AgentDraftReplyView(ChatStartupAccess, APIView):
         from startup_updates.mcp import chat_reply
         chat_reply.require_enabled()
 
+    @property
+    def startup_throttle_scope(self):
+        return "my_startup_poll" if self.request.method == "GET" else super().startup_throttle_scope
+
+    def get(self, request):
+        """The latest request for ``?month=``, so a reloaded page shows its progress again."""
+        from startup_updates.mcp import chat_reply
+        from startup_updates.mcp.tools import month_date
+        return Response({"request": chat_reply.current_request(user=request.user, company=self.company,
+            month=month_date(request.query_params.get("month")))})
+
     def post(self, request):
         from django.utils import timezone
         from startup_updates.models import MonthlyUpdateDraft, StartupProfile
@@ -223,7 +234,8 @@ class AgentDraftReplyView(ChatStartupAccess, APIView):
             zone=draft_task.zone_for(data.get("timezone"), reporting), reporting_zone=draft_task.zone_for(reporting),
             now=timezone.now(), update=update, app_id=data.get("appId", chat_reply.DOT_APP),
             binding_revision=data.get("bindingRevision"),
-            review=chat_reply.review_inputs(data, request.user, self.company, update))
+            review=chat_reply.review_inputs(data, request.user, self.company, update),
+            scope=chat_reply.requested_scope(data))
         return Response(result, status=202)
 
 
@@ -233,6 +245,8 @@ class AgentDraftReplyStatusView(AgentDraftReplyView):
     Polled by the Pulse screen. Reading the reply may save it, so this is a
     POST, charged to the polling budget rather than the write budget.
     """
+
+    http_method_names = ["post", "options"]
 
     @property
     def startup_throttle_scope(self):

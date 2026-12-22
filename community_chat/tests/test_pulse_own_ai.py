@@ -100,6 +100,7 @@ class OwnAiJourneyTests(SimpleTestCase):
         stack.enter_context(patch.object(tools, "resolve_update", side_effect=self.resolve_update))
         stack.enter_context(patch.object(tools, "capture_snapshot", return_value=Obj(payload={})))
         stack.enter_context(patch.object(tools, "save_revision", side_effect=self.save_revision))
+        stack.enter_context(patch("startup_updates.agent_requests.own_apps_request", return_value=None))
         # transaction.atomic needs a database; the body is what is under test.
         stack.enter_context(patch.object(tools, "save_draft", tools.save_draft.__wrapped__))
 

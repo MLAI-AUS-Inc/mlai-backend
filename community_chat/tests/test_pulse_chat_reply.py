@@ -16,7 +16,9 @@ from rest_framework.test import APIRequestFactory, force_authenticate
 
 from agent_runtime import dot_matrix, dot_reply
 from community_chat.startups import agent_connections
+from startup_updates import agent_requests
 from startup_updates.mcp import chat_reply, draft_task, tools
+from startup_updates.models import PulseAgentRequest
 from .test_pulse_own_ai import Drafts, account
 from .test_startup_mcp import COMPANY_ID, SETTINGS
 
@@ -115,12 +117,26 @@ class ChatRequestTests(SimpleTestCase):
         self.assertLessEqual(len(prompt.encode()), draft_task.CHAT_SEND_LIMIT)
         self.assertFalse(prompt.lstrip().startswith("!"))
 
+    def test_own_apps_request_fits_with_the_longest_profile_and_notes(self):
+        huge = Obj(short_description="é" * 5000, problem_solved="ü" * 5000, target_audience="ß" * 5000)
+        review = {"notes": "n" * 4000, "files": []}
+        prompt = self.task(profile=huge, update=Obj(pk=41), expected_revision=507, review=review, scope="own_apps")["prompt"]
+        self.assertLessEqual(len(prompt.encode()), draft_task.CHAT_SEND_LIMIT)
+        for kept in ("Search your own connected apps", "Do not send messages", "one line for every app", "n" * 4000, '"expectedRevision": 507'):
+            self.assertIn(kept, prompt)
+
     def test_the_largest_profile_still_fits_the_send_cap(self):
         huge = Obj(short_description="é" * 5000, problem_solved="ü" * 5000, target_audience="ß" * 5000)
         prompt = self.task(profile=huge, update=Obj(pk=41), expected_revision=507)["prompt"]
         self.assertLessEqual(len(prompt.encode()), draft_task.CHAT_SEND_LIMIT)
         self.assertIn("…", prompt)
         self.assertLessEqual(len(self.task(profile=None)["prompt"].encode()), draft_task.CHAT_SEND_LIMIT)
+
+
+def recorded(*, request_id, user, company, installation, update_id, revision_id, **fields):
+    """agent_requests.record without a database: the same row, unsaved."""
+    return PulseAgentRequest(id=UUID(request_id), user_id=user.pk, company_id=company.pk, installation_id=installation.pk,
+        agent_name=installation.name, base_update_id=update_id, base_revision_id=revision_id, **fields)
 
 
 def binding():
@@ -152,6 +168,9 @@ class StatusTests(SimpleTestCase):
         stack.enter_context(patch("django.contrib.auth.get_user_model"))
         stack.enter_context(patch("startup_updates.mcp.oauth.company_for", return_value=self.company))
         stack.enter_context(patch("agent_runtime.runtime.audit", side_effect=lambda kind, **meta: self.audits.append((kind, meta))))
+        self.pressed = stack.enter_context(patch.object(agent_requests, "own_apps_request", return_value=None))
+        self.chart = stack.enter_context(patch.object(agent_requests, "chart_for", return_value=(None, None)))
+        self.noted = stack.enter_context(patch.object(agent_requests, "note"))
         stack.enter_context(patch.object(tools.timezone, "now", return_value=NOW))
         profiles = stack.enter_context(patch.object(tools.StartupProfile, "objects"))
         profiles.filter.return_value.first.return_value = PROFILE
@@ -171,7 +190,7 @@ class StatusTests(SimpleTestCase):
         self.drafts.rows.append(draft)
         return draft, True
 
-    def save_revision(self, draft, memo, *, snapshot, audience, expected_revision, validation):
+    def save_revision(self, draft, memo, *, snapshot, audience, expected_revision, validation, financial_history_snapshot=None):
         number = (draft.current_revision_id or 500) + 1
         draft.current_revision = Obj(pk=number, content_hash=f"hash-{number}", structured_memo=copy.deepcopy(memo),
             validation=validation, snapshot=snapshot)
@@ -273,6 +292,67 @@ class StatusTests(SimpleTestCase):
         self.assertEqual((result["state"], result["code"]), ("unreadable", "edited_since"))
         self.assertEqual(draft.current_revision_id, 700)
 
+    def own_apps(self):
+        self.ticket.update(s="own_apps", reviewed=True)
+        self.pressed.return_value = PulseAgentRequest(scope="own_apps")
+
+    def test_own_apps_reply_keeps_its_app_sources(self):
+        self.own_apps()
+        self.reply.return_value = dot_reply.Reply(reply_text(self.code), None)
+        self.assertEqual(self.status()["state"], "saved")
+        memo = self.drafts.rows[0].current_revision.structured_memo
+        self.assertEqual([source["provider"] for source in memo["_agent_sources"]], ["Linear", "Gmail"])
+        self.assertEqual(self.noted.call_args.args[1]["state"], "saved")
+
+    def test_a_reply_without_app_findings_never_replaces_a_draft(self):
+        self.own_apps()
+        for sections in ("[[SECTION summary]]\nNo activity supplied.\n",
+                "[[SECTION summary]]\nNo activity supplied.\n[[SECTION sources]]\nfounder | Brief\n"):
+            with self.subTest(sections=sections):
+                self.reply.return_value = dot_reply.Reply(reply_text(self.code, sections=sections), None)
+                result = self.status()
+                self.assertEqual((result["state"], result["code"]), ("unreadable", "thin"))
+                self.assertIn("ChatGPT", result["reason"])
+        self.assertEqual(self.drafts.rows, [])
+
+    def existing(self, memo):
+        draft, _ = self.resolve_update(None, month=date(2026, 10, 1))
+        draft.current_revision_id = 700
+        draft.current_revision = Obj(pk=700, structured_memo=memo, validation={"groundedness_status": "passed"}, snapshot=Obj(payload={}))
+        return draft
+
+    def test_a_full_reply_replaces_every_section_and_takes_the_new_chart(self):
+        self.own_apps()
+        draft = self.existing({"summary": "Old", "learnings": ["Old learning"], "operations": ["Old"], "startupOverview": "Mine",
+            "custom_title": "Kept"})
+        self.ticket.update(up=draft.pk, x=700)
+        evidence = Obj(pk=3)
+        self.chart.return_value = ({"enabled": True, "shareAmounts": False}, evidence)
+        self.reply.return_value = dot_reply.Reply(reply_text(self.code), None)
+        with patch.object(tools, "save_revision", side_effect=self.save_revision) as save:
+            self.assertEqual(self.status()["updateId"], draft.pk)
+        self.assertIs(save.call_args.kwargs["financial_history_snapshot"], evidence)
+        memo = draft.current_revision.structured_memo
+        self.assertEqual((memo["summary"], memo["startupOverview"], memo["custom_title"]), ("We signed two cafes.", "Mine", "Kept"))
+        self.assertNotIn("learnings", memo)
+        self.assertNotIn("operations", memo)
+
+    def test_own_apps_draft_is_saved_beside_founder_edits(self):
+        self.own_apps()
+        draft = self.existing({"summary": "My newer words"})
+        self.ticket.update(up=draft.pk, x=699)
+        self.reply.return_value = dot_reply.Reply(reply_text(self.code), None)
+        result = self.status()
+        self.assertEqual((result["state"], result["code"]), ("saved", "separate"))
+        self.assertNotEqual(result["updateId"], draft.pk)
+        self.assertIn("kept yours", result["reason"])
+        self.assertEqual((draft.current_revision_id, draft.current_revision.structured_memo["summary"]), (700, "My newer words"))
+
+    def test_amounts_in_the_text_are_flagged_for_review(self):
+        for text, flagged in (("We ended with a $4,200 loss.", True), ("Cash is AUD 12k.", True), ("We hosted 40 founders in 2026.", False)):
+            with self.subTest(text=text):
+                self.assertEqual(bool(tools.MONEY.search(text)), flagged)
+
     def test_bridge_outage_is_retryable(self):
         self.reply.side_effect = dot_matrix.BridgeUnavailable()
         with self.assertRaises(dot_matrix.BridgeUnavailable) as caught:
@@ -321,6 +401,11 @@ class OwnerRoomTests(SimpleTestCase):
 class EndpointTests(SimpleTestCase):
     company = Obj(pk=UUID(COMPANY_ID), name="Example Startup", organization=Obj(pk=8, domain="example.test"))
 
+    def setUp(self):
+        recording = patch.object(agent_requests, "record", side_effect=recorded)
+        self.recorded = recording.start()
+        self.addCleanup(recording.stop)
+
     def call(self, view, path, body):
         user, session = account()
         request = APIRequestFactory().post(f"/api/v1/community-chat/startups/{path}?company_id={COMPANY_ID}", body, format="json")
@@ -363,6 +448,47 @@ class EndpointTests(SimpleTestCase):
             self.assertEqual(self.send({**data, "expectedRevision": 29}).status_code, 409)
             self.assertEqual(self.send({**data, "bindingRevision": None}).status_code, 400)
             self.assertEqual(send.call_count, 2)
+
+    def test_own_apps_request_asks_the_agent_to_search_and_is_recorded(self):
+        data = {"month": "2026-10", "installationId": INSTALLATION, "channelId": CHANNEL, "publicKey": KEY,
+                "appId": "openai-dot", "bindingRevision": KEY, "expectedRevision": None, "toolScope": "own_apps",
+                "review": {"nonce": str(uuid4()), "notes": "Mention the milk tracker", "sources": {}, "documents": []}}
+        with patch.object(chat_reply, "owner_room", return_value=(Obj(pk=UUID(INSTALLATION), name="Maek"), binding())), \
+                patch.object(dot_matrix, "send_text", return_value={"event_id": "$request"}), patch("agent_runtime.runtime.audit"):
+            response = self.send(data)
+            narrower = self.send({key: value for key, value in data.items() if key != "toolScope"})
+            self.assertEqual(self.send({**data, "toolScope": "everything"}).status_code, 400)
+        self.assertEqual((response.status_code, response.data["toolScope"]), (202, "own_apps"), response.data)
+        prompt = response.data["prompt"]
+        self.assertIn("Search your own connected apps, read only", prompt)
+        self.assertIn("save_narrative_draft", prompt)
+        self.assertIn("Mention the milk tracker", prompt)
+        self.assertNotIn("Do not use tools", prompt)
+        self.assertEqual(self.recorded.call_args_list[0].kwargs["scope"], "own_apps")
+        # An older client that showed the narrower promise keeps it, as its own request.
+        self.assertIn("Do not use tools", narrower.data["prompt"])
+        self.assertNotEqual(narrower.data["requestId"], response.data["requestId"])
+        ticket = chat_reply.read_ticket(response.data["ticket"], user=account()[0], company=self.company)
+        self.assertEqual((ticket["s"], ticket["e"], ticket["k"]),
+            ("own_apps", "$request", draft_task.reply_code(response.data["requestId"])))
+
+    def test_a_reloaded_page_gets_its_request_back(self):
+        user, session = account()
+        row = recorded(request_id=str(uuid4()), user=user, company=self.company, installation=Obj(pk=UUID(INSTALLATION), name="Maek"),
+            update_id=None, revision_id=None, app_id="openai-dot", channel_id=CHANNEL, binding_revision=KEY, event_id="$request",
+            scope="own_apps", month=date(2026, 10, 1))
+        row.created_at = NOW
+        request = APIRequestFactory().get(f"/api/v1/community-chat/startups/agent-draft-reply/?company_id={COMPANY_ID}&month=2026-10")
+        force_authenticate(request, user=user, token=session)
+        with patch("community_chat.startups.views.get_object_or_404", return_value=self.company), \
+                patch("community_chat.startups.views.companies_for_user"), patch.object(agent_requests, "latest", return_value=row) as latest:
+            shown = agent_connections.AgentDraftReplyView.as_view()(request).data["request"]
+            self.assertEqual((shown["state"], shown["agentName"], shown["month"]), ("waiting", "Maek", "2026-10"))
+            self.assertEqual(chat_reply.read_ticket(shown["ticket"], user=user, company=self.company)["r"], str(row.pk))
+            row.state, row.saved_update_id = "saved", 41
+            shown = agent_connections.AgentDraftReplyView.as_view()(request).data["request"]
+            self.assertEqual((shown["state"], shown["updateId"], shown["ticket"]), ("saved", 41, None))
+        self.assertEqual(latest.call_args.kwargs["month"], date(2026, 10, 1))
 
     def test_flag_off_answers_404_so_clients_fall_back(self):
         with override_settings(PULSE_AGENT_CHAT_REPLY_SAVE_ENABLED=False):

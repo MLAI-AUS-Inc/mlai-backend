@@ -341,7 +341,9 @@ Applies to `/mcp/mlai` and `/mcp/valley` unless stated. No migration.
   the Dot's own messages after the request are read (30 KB cap); the reply goes
   through `validate_save` and is saved as a private needs_review revision with
   `_agent_provenance.via = "chat_reply"`. Audit events:
-  `pulse_chat_reply_requested`, `_saved`, `_unreadable`.
+  `pulse_chat_reply_requested`, `_saved`, `_unreadable`. `toolScope`, reading with
+  the page closed and the resume call are described in
+  [Pulse recovery and drafting agents](community-chat-startup-updates.md).
 
 Tests: `python scripts/test_without_database.py community_chat.tests.test_pulse_own_ai`
 runs the whole journey (registration to a retried refresh) without a database.
