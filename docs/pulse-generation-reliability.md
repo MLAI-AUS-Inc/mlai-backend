@@ -144,6 +144,21 @@ Stale sequences cannot rewind the counter. Older snapshot clients still use the
 full run protocol. The Pulse run-status response exposes the current observation
 when one has been recorded for this execution.
 
+### Model changes and cached evidence
+
+The internal Gmail classification batch query and each submitted classification
+row accept the same optional `classifier_policy` digest. It participates in the
+classifier version alongside the startup context and reporting period. A retry
+posts the policy that produced the saved row. Older workers retain their previous
+cache identity when the field is absent.
+
+Gmail and Notion extraction results accept an optional `extraction_policy`
+digest. The existing source receipt stores it with the output. Valley reuses an
+output only when the digest matches the configured model and reasoning effort.
+Both digests are 64 lowercase hexadecimal characters. Source fingerprints,
+organisation scoping and execution fences still apply. Deploy backend support
+before changing the worker configuration so new results can be reused.
+
 ### Monthly source capture and document generation
 
 New monthly runs use run-scoped extraction receipts for Gmail, Notion, bank feed,
