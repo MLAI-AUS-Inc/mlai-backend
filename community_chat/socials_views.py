@@ -5,19 +5,11 @@ from rest_framework.response import Response
 from . import socials, socials_uploads
 from .admin_views import MlaiAdminView
 
-_ERRORS = {
-    "conflict": (409, "The schedule changed. Refresh and review this post before editing."),
-    "invalid": (400, "Check the post, media, destination and time. Choose 10 minutes to 180 days ahead."),
-    "unavailable": (503, "The scheduler is unavailable. Check the account connection."),
-    "unverified": (503, "This change is unconfirmed. Check the queue before trying again."),
-    "rate_limited": (429, "Too many requests. Check the schedule again in a minute."),
-}
-
 
 class _SocialsView(MlaiAdminView):
     def handle_exception(self, exc):
         if isinstance(exc, socials.CalendarError):
-            status, detail = _ERRORS[exc.code]
+            status, detail = socials.ERRORS[exc.code]
             return Response({"error": exc.code, "detail": detail}, status=status)
         return super().handle_exception(exc)
 

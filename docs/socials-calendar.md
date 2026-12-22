@@ -1,6 +1,6 @@
 # Socials calendar
 
-**Admin → Socials calendar** shows new LinkedIn, Instagram, Facebook Page, TikTok and X jobs created in MLAI Chat.
+**Admin → Socials calendar** shows new LinkedIn, Instagram, Facebook Page, TikTok and X jobs created in MLAI Chat or through the [committee MCP tools](mlai-mcp.md#committee-scheduling).
 Zernio holds the only delivery queue. A move in Chat updates the same Zernio job.
 Moving that job in Zernio changes the time shown on the next Chat refresh.
 Desktop refreshes on focus, once a minute while active and on manual refresh.
@@ -108,6 +108,17 @@ also grant member publishing rights. Review the consent screen. Restricting what
 the backend API key can do does not narrow a previously granted provider token.
 Verify the connection's granted scopes and Page before adding an account grant.
 Keep the account setup key out of Chat and revoke temporary keys after testing.
+
+## AI clients
+
+Release the Chat account picker and backend capability together. Existing
+publisher entries in `SOCIALS_ACCOUNTS` work without a migration or a second
+queue. To enrol another committee publisher, add their Chat profile UUID only
+to the shared destinations they may use. They must then choose those accounts
+when connecting their AI. A viewer cannot approve publishing. Personal accounts
+remain owner-only. The MCP shares the verified admin gate, account throttle,
+provider identity checks, write audit and readback. It exposes calendar reads
+and new scheduled posts only. See the [setup and example](mlai-mcp.md#committee-scheduling).
 
 ## Admin API
 

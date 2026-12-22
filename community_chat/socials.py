@@ -13,6 +13,7 @@ from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from django.conf import settings
+from django.core import signing
 from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.core.validators import URLValidator
@@ -28,6 +29,15 @@ RESOURCE = re.compile(r"[A-Za-z0-9_-]{1,100}")
 PLATFORMS = {"linkedin": "linkedin.com", "instagram": "instagram.com",
              "facebook": "facebook.com", "tiktok": "tiktok.com", "twitter": "x.com"}
 PUBLIC_URL = URLValidator(schemes=["https"])
+_MEDIA_SALT = "community_chat.socials.media.v1"
+
+ERRORS = {
+    "conflict": (409, "The schedule changed. Refresh and review this post before editing."),
+    "invalid": (400, "Check the post, media, destination and time. Choose 10 minutes to 180 days ahead."),
+    "unavailable": (503, "The scheduler is unavailable. Check the account connection."),
+    "unverified": (503, "This change is unconfirmed. Check the queue before trying again."),
+    "rate_limited": (429, "Too many requests. Check the schedule again in a minute."),
+}
 
 
 class CalendarError(Exception):
@@ -89,6 +99,12 @@ class Destination:
         if not match:
             raise ZernioError("unavailable")
         return match[1]
+
+    def selection_id(self, user):
+        """Bind an external consent to this publisher and exact destination identity."""
+        return _sign("socials-consent-v1", settings.COMMUNITY_CHAT_RELAY_URL,
+                     str(user.community_chat_profile_id), self.profile, self.id, self.platform,
+                     self.actor, self.organization_urn, self.owner, self.username, self.label)
 
     def marker(self, request_id):
         # The marker survives edits made directly in the provider dashboard.
@@ -352,6 +368,34 @@ def _snapshot(grant, post):
     }
 
 
+def media_reference(row):
+    """Identify a specific calendar attachment without disclosing its URL or revision."""
+    return signing.Signer(salt=_MEDIA_SALT).sign_object(
+        [row["account_id"], row["id"], _sign("media", row["revision"])])
+
+
+def reuse_media(accounts, reference):
+    """Resolve only unchanged, signed jobs on the caller's selected publisher accounts."""
+    reference = _text(reference, 512)
+    try:
+        account_id, post_id, _ = signing.Signer(salt=_MEDIA_SALT).unsign_object(reference)
+    except (signing.BadSignature, ValueError, TypeError):
+        raise CalendarError() from None
+    if account_id not in accounts:
+        raise CalendarError()
+    source = accounts[account_id]
+    try:
+        raw = source.client().get_post(post_id)
+        row = _snapshot(source, raw)
+        media = _media(raw)
+        if (row["id"] != post_id or row["status"] not in ("scheduled", "published")
+                or not media or not constant_time_compare(reference, media_reference(row))):
+            raise CalendarError("conflict")
+        return {media[0] + "_url": media[1]}
+    except ZernioError:
+        raise CalendarError("unavailable") from None
+
+
 def _load(grant, start, end):
     account = {"id": grant.id, "label": grant.label, "platform": grant.platform,
                "owner": "mlai" if grant.owner == "mlai" else "personal",
@@ -386,10 +430,12 @@ def _load(grant, start, end):
         return account, []
 
 
-def calendar(user, start, end, *, include_x=False):
+def calendar(user, start, end, *, include_x=False, selection=None):
     """Read the effective times on every refresh, including changes made outside Chat."""
     require_mlai_admin(user)
     grants = destinations_for(user)
+    if selection is not None:
+        grants = {k: g for k, g in grants.items() if g.can_publish and g.selection_id(user) in selection}
     # Older clients reject the entire response on an unknown network.
     if not include_x:
         grants = {k: g for k, g in grants.items() if g.platform != "twitter"}
@@ -557,13 +603,13 @@ def _change(grant, post_id, data, cancel):
                    raw["platforms"][0].get("platformOptions") or {})
 
 
-def write(user, data, *, post_id=None, cancel=False):
+def write(user, data, *, post_id=None, cancel=False, selection=None):
     """Authenticate the destination again on every write and verify provider state."""
     require_mlai_admin(user)
     if not isinstance(data, dict):
         raise CalendarError()
     grant = destinations_for(user).get(_identifier(data.get("account_id")))
-    if not grant or not grant.can_publish:
+    if not grant or not grant.can_publish or (selection is not None and grant.selection_id(user) not in selection):
         raise AdminError()
     action = "create" if post_id is None else "cancel" if cancel else "move"
     outcome = "unverified"

@@ -12,8 +12,8 @@ def modules(resource):
     if resource == mcp_url():
         return (tools,)
     if resource == mlai_url():
-        from . import articles, community
-        return (tools, articles, community)
+        from . import articles, community, socials
+        return (tools, articles, community, socials)
     raise PermissionDenied("Choose an authorised MCP resource.")
 
 
@@ -51,8 +51,10 @@ def catalogue(principal):
     result = []
     private = oauth.client_is_directory_app(principal.grant)
     hidden = hidden_names(principal)
+    from . import socials
     for module in modules(principal.grant["resource"]):
-        mapping = scopes_for(module)
+        if module is socials and (private or not socials.authorised_accounts(principal)):
+            continue
         for item in module.TOOLS:
             if private and item["name"] not in private_drafts.TOOLS:
                 continue

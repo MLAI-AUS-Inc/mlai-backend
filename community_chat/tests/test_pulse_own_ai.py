@@ -311,7 +311,7 @@ class OwnAiJourneyTests(SimpleTestCase):
         self.assertIn('resource_metadata="https://api.example.test/.well-known/oauth-protected-resource/mcp/mlai"', header)
         scope = re.search(r'scope="([^"]+)"', header).group(1)
         # Every permission an AI app can hold, so the founder can tick more than Pulse.
-        self.assertEqual(scope, "article:draft:write article:generate article:publish article:read community:read community:write startup:brief:read startup:draft:write")
+        self.assertEqual(scope, "article:draft:write article:generate article:publish article:read community:read community:write socials:schedule startup:brief:read startup:draft:write")
 
         # 2. Dynamic client registration, then the browser sign-in hand-off.
         registered = views.RegisterView.as_view(throttle_classes=())(self.factory.post("/mcp/oauth/register", {
