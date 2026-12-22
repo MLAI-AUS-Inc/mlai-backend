@@ -1,5 +1,6 @@
 """Read-only identity handoff from the Chat bridge to Public Roo."""
 
+from django.http import HttpResponse
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -15,14 +16,18 @@ class CommunityBridgeRooActorView(APIView):
     permission_classes = [HasStrictRooApiKey]
 
     def get(self, request):
-        """Resolve the original actor for an exact Slack app_mention."""
+        """Resolve a scoped delivery or read one of its verified meme images."""
         try:
-            actor = resolve_roo_actor(purpose=request.query_params.get("purpose", "mention"), **{
+            image = request.query_params.get("image_sha256")
+            actor = resolve_roo_actor(purpose=request.query_params.get("purpose", "mention"), image_sha256=image, **{
                 name: request.query_params.get(name, "")
                 for name in ("workspace_id", "channel_id", "message_id", "thread_ts", "bridge_user_id")
             })
         except BridgeActorError as exc:
             return Response({"error": exc.code}, status=exc.status)
+        if image is not None:
+            data, mime = actor
+            return HttpResponse(data, content_type=mime, headers={"Cache-Control": "no-store"})
         return Response(actor, headers={"Cache-Control": "no-store"})
 
 
