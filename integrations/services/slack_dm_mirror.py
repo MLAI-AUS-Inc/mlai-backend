@@ -4407,15 +4407,25 @@ def ingest_mlai_dm_event(payload: dict[str, Any]) -> dict[str, Any] | None:
             CommunityBridgeDeliveryType.EDIT,
         }:
             from integrations.services.slack_channel_mentions import (
+                chat_mentions_for_slack,
                 render_slack_mentions,
             )
 
             raw_payload = payload.get("raw_payload")
             tags = raw_payload.get("tags", []) if isinstance(raw_payload, dict) else []
+            tags = tags if isinstance(tags, list) else []
+            # People and Roo picked as Chat accounts are mentioned in Slack too.
+            tags = [
+                *tags,
+                *chat_mentions_for_slack(
+                    queued_text,
+                    tags,
+                    workspace_id=conversation.slack_workspace_id,
+                    conversation_kind=conversation_kind(conversation),
+                ),
+            ]
             try:
-                queued_text, mention_ids = render_slack_mentions(
-                    queued_text, tags if isinstance(tags, list) else []
-                )
+                queued_text, mention_ids = render_slack_mentions(queued_text, tags)
             except ValueError:
                 return {"status": "rejected", "error": "slack_mention_unavailable"}
             if mention_ids:
