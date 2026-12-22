@@ -10,6 +10,35 @@ from startup_updates.manual_documents import parse_manual_document
 
 
 class SourceEvidenceTests(unittest.TestCase):
+    def test_worker_policy_versions_gmail_and_survives_extraction_receipts(self):
+        from startup_updates.source_evidence import classification_version
+        from startup_updates.serializers import (
+            ClassificationResultItemSerializer, ExtractionResultItemSerializer,
+            NotionExtractionResultItemSerializer, StartupUpdateBatchQuerySerializer,
+        )
+
+        run = SimpleNamespace(run_request={})
+        key = "a" * 64
+        old = classification_version(run)
+        self.assertEqual(old, classification_version(run, None))
+        self.assertNotEqual(old, classification_version(run, key))
+        self.assertNotEqual(classification_version(run, "b" * 64), classification_version(run, key))
+        for schema, source, field in (
+            (StartupUpdateBatchQuerySerializer, {}, "classifier_policy"),
+            (ClassificationResultItemSerializer, {"gmail_message_id": "m", "relevance_label": "ambiguous"}, "classifier_policy"),
+            (ExtractionResultItemSerializer, {"gmail_thread_id": "t"}, "extraction_policy"),
+            (NotionExtractionResultItemSerializer, {"notion_page_id": "p"}, "extraction_policy"),
+        ):
+            with self.subTest(serializer=schema.__name__):
+                legacy = schema(data=source)
+                self.assertTrue(legacy.is_valid(), legacy.errors)
+                self.assertNotIn(field, legacy.validated_data)
+                valid = schema(data={**source, field: key})
+                self.assertTrue(valid.is_valid(), valid.errors)
+                self.assertEqual(valid.validated_data[field], key)
+                self.assertFalse(schema(data={**source, field: "invalid"}).is_valid())
+
+
     def test_february_thread_survives_later_replies_without_future_claims(self):
         messages = [
             {"message_id": "feb", "internal_date": "2026-02-12T12:00:00+00:00", "cleaned_text": "February pilot signed."},

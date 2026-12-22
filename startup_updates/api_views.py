@@ -1547,7 +1547,7 @@ class StartupUpdateClassificationBatchView(APIView):
         _update_run_step(run, step_key="relevance_classification")
 
         from startup_updates.source_evidence import classification_version
-        classifier_version = classification_version(run)
+        classifier_version = classification_version(run, serializer.validated_data.get("classifier_policy"))
         queryset = _apply_run_window(
             GmailMessageArtifact.objects.filter(
                 organization=organization,
@@ -1635,7 +1635,10 @@ class StartupUpdateClassificationResultsView(APIView):
             artifact.relevance_reason = item.get("relevance_reason", "")
             artifact.needs_thread_context = classified_needs_thread_context(item)
             from startup_updates.source_evidence import classification_version
-            artifact.header_values = {**(artifact.header_values or {}), "reporting_classifier_version": classification_version(run)}
+            artifact.header_values = {
+                **(artifact.header_values or {}),
+                "reporting_classifier_version": classification_version(run, item.get("classifier_policy")),
+            }
             artifact.classified_at = timezone.now()
             artifact.save(
                 update_fields=[
