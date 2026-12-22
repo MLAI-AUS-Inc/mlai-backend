@@ -168,6 +168,28 @@ class NoticeTests(SimpleTestCase):
             self.assertIn("view=progress", link)
             self.assertIn("run_id=run-1", link)
 
+    def test_an_agent_request_is_announced_like_a_run(self):
+        from uuid import uuid4
+        from startup_updates.models import PulseAgentRequest
+        company = Obj(pk="7c9e6679-7425-40de-944b-e07fc1f90ae7")
+        request = PulseAgentRequest(id=uuid4(), agent_name="Maek", month=datetime(2026, 12, 1).date(), state="saved", saved_update_id=42)
+        self.assertEqual(pulse_notifications.outcome(request), "ready")
+        subject, body = pulse_notifications.copy(request, "ready")
+        self.assertEqual(subject, "Your December update is ready")
+        self.assertIn("Maek finished drafting it", body)
+        link = pulse_notifications.pulse_link(request, company, "ready")
+        self.assertIn("update_id=42", link)
+        self.assertIn("month=2026-12", link)
+        identifier = pulse_notifications.agent_event_id(request, "attention", "email")
+        self.assertLess(len(identifier), 100)
+        self.assertEqual(pulse_notifications._parse(Obj(event_id=identifier)), ("attention", "email"))
+        request.state, request.reason = "needs_you", "Maek asked you something in ChatGPT."
+        self.assertEqual(pulse_notifications.outcome(request), "attention")
+        self.assertEqual(pulse_notifications.copy(request, "attention")[1], request.reason)
+        for state in ("waiting", "superseded"):
+            request.state = state
+            self.assertIsNone(pulse_notifications.outcome(request))
+
     def test_disabled_by_default(self):
         with self.settings(PULSE_RUN_NOTIFICATIONS_ENABLED=False):
             self.assertEqual(pulse_notifications.enqueue(), {"status": "disabled"})

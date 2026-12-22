@@ -940,6 +940,7 @@ jobs:
           startup_updates.tests_revisions \
           startup_updates.tests_financial_history_database \
           startup_updates.tests_financial_refresh_database \
+          startup_updates.tests_agent_requests_database \
           startup_updates.tests_update_identity \
           hospital.test_sim_contest \
           hospital.test_sim_guess_proxy \

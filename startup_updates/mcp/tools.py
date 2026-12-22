@@ -28,6 +28,10 @@ SOURCE_FIELDS = frozenset({"provider", "url", "title", "occurredAt"})
 SAVE_FIELDS = frozenset({"companyId", "month", "requestId", "updateId", "expectedRevision", "narrative", "sources", "coverageNotes"})
 
 
+# "$40k", "A$1,200", "AUD 1,200", "1,200 dollars".
+MONEY = re.compile(r"[$€£¥]\s?\d|\b(?:AUD|USD|NZD|GBP|EUR|SGD)\s?\$?\d|\b\d[\d,.]*\s?(?:k|m)?\s?(?:dollars|AUD|USD)\b", re.IGNORECASE)
+
+
 def object_schema(properties, required):
     return {"type": "object", "properties": properties, "required": required, "additionalProperties": False}
 
@@ -265,7 +269,10 @@ def save_agent_draft(company, user, arguments, *, month, request_id, client, via
     says how its text arrived when that was not the agent's own tool call.
     With ``replay_any`` an existing receipt for the requestId ends the save
     whatever it holds, because the agent already saved that request itself.
+    A save that answers a "Draft with <agent>" press replaces every section, so
+    old and new text never mix, and takes the chart MLAI collected meanwhile.
     """
+    from startup_updates import agent_requests
     _brief(company, month)
     update_id = arguments.get("updateId")
     payload_hash = content_hash(arguments)
@@ -318,6 +325,11 @@ def save_agent_draft(company, user, arguments, *, month, request_id, client, via
         if draft.groundedness_status not in {"passed", "founder_asserted"}:
             validation = {"groundedness_status": draft.groundedness_status}
     memo = old
+    pressed = agent_requests.own_apps_request(request_id, user)
+    if pressed is not None:
+        for field in (*NARRATIVE_FIELDS.values(), "topline", "operations", "concise_analysis", "conciseAnalysis"):
+            if field != "startupOverview":
+                memo.pop(field, None)
     # The founder's saved introduction (or their startup's own description)
     # stays as written; an AI only fills it when there is none.
     profile = getattr(company.organization, "startup_profile", None)
@@ -339,13 +351,22 @@ def save_agent_draft(company, user, arguments, *, month, request_id, client, via
         "submitted_at": timezone.now().isoformat(), "coverage_notes": arguments.get("coverageNotes", prior_notes)}
     if via:
         memo["_agent_provenance"]["via"] = via
+    if MONEY.search("\n".join(arguments["narrative"].values())):
+        # The founder decides whether amounts written in the text may be shared.
+        memo["_agent_provenance"]["mentions_amounts"] = True
     receipts = memo.setdefault("_agent_requests", {})
     if len(receipts) >= 100:
         raise ValidationError("This draft has reached its import limit. Create another draft.")
     receipts[request_id] = {"hash": payload_hash, "user_id": user.pk}
     snapshot = draft.current_revision.snapshot if draft.current_revision_id else capture_snapshot(company.organization, month)
+    chart = {}
+    if pressed is not None:
+        selection, evidence = agent_requests.chart_for(pressed, company=company, user=user, draft=draft, memo=memo)
+        if selection is not None:
+            memo["_financial_history_selection"] = selection
+            chart = {"financial_history_snapshot": evidence}
     save_revision(draft, memo, snapshot=snapshot, audience="private", expected_revision=arguments.get("expectedRevision"),
-        validation=validation)
+        validation=validation, **chart)
     draft.refresh_from_db()
     draft.title = draft.title or f"{company.name} {month.strftime('%B %Y')} Update"
     draft.run = None

@@ -42,14 +42,14 @@ def _requests(timeline):
         occurred_at__gt=now - TURN_TTL, occurred_at__lte=now)
 
 
-def send_text(binding, text, transaction_id):
+def send_text(binding, text, transaction_id, owner_request=None):
     """Queue the owner's text once. The receipt acknowledges storage, not a provider read."""
     timeline = _timeline(binding)
     source_id = timeline.transaction_key(text, transaction_id)
     request_id = _request_id(timeline.resource, source_id)
     with transaction.atomic():
         private_inbox_link.require_current(binding)
-        event, _ = timeline.store_request(source_id, text, request_id, "pending")
+        event, _ = timeline.store_request(source_id, text, request_id, "pending", owner_request)
         return timeline.receipt(event)
 
 
@@ -74,8 +74,11 @@ def next_message(scope):
     event = _requests(timeline).filter(payload__state="pending").order_by("pk").first()
     if event is None:
         return None
-    return {"request_id": _request_id(timeline.resource, event.source_event_id),
+    turn = {"request_id": _request_id(timeline.resource, event.source_event_id),
             "text": timeline.decrypt(event)}
+    if event.payload.get("owner_request"):
+        turn["owner_request"] = event.payload["owner_request"]
+    return turn
 
 
 def reply(scope, request_id, text):
