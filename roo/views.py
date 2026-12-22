@@ -3159,7 +3159,13 @@ class SystemAwardView(APIView):
             if target_profile_id:
                 if not HasStrictRooApiKey().has_permission(request, self):
                     return Response({'error': 'Roo service credential required'}, status=403)
-                user = native_reward_user(target_profile_id, points=points, reason=reason, idempotency_key=idempotency_key)
+                if idempotency_key.startswith("meme:chat:"):
+                    from .system_rewards import native_meme_award
+                    user, idempotency_key = native_meme_award(
+                        target_profile_id, points=points, reason=reason, idempotency_key=idempotency_key,
+                    )
+                else:
+                    user = native_reward_user(target_profile_id, points=points, reason=reason, idempotency_key=idempotency_key)
             else:
                 user = get_or_create_user_for_slack_id(target_slack_id)
             User.objects.select_for_update().get(pk=user.pk)

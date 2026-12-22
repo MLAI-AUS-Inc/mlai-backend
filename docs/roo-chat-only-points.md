@@ -64,6 +64,29 @@ change. Other manual award keys retain their existing single-recipient conflict
 behavior. Deploy this backend before enabling the matching Roo code.
 No schema changes are needed.
 
+## Community post rewards
+
+The strict Roo credential can select a canonical profile on the system
+award endpoint for two additional purposes. Both require a verified active
+account and current consent.
+
+* A meme award uses reason `Top-rated meme in #random-and-memes`, one of
+  1, 2, 3, 4 or 10 points and an operation key of
+  `meme:chat:<slack-ts>:<transport-sender>:<chat-event-id>`. The backend
+  rechecks the [verified public post](mlai-chat-bridge-contract.md#public-roo-observations-and-meme-images),
+  matching author, room and eligible images. It derives the same ledger
+  key as the Slack root. Roo owns the score and duplicate-image checks.
+* Support of an approved Slack event-photo post uses exactly two points,
+  reason `MLAI event photo engagement` and
+  `event-photo:<post-digest>:engagement:profile:<profile-uuid>`. Public Roo
+  owns the review receipt. The backend serializes on the member and reuses
+  any prior engagement key for that post and account across Slack aliases.
+  This does not grant photo approval or the six-point poster award.
+
+These paths require no schema changes. The backend must precede the Roo
+release. The [database-free reward tests](../roo/tests_system_rewards_unit.py)
+exercise the API, key derivation and rejection cases.
+
 ## Native introduction rewards
 
 The existing Volunteer receipt pipeline can credit a Chat-only account without
