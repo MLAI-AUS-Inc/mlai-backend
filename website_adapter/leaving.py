@@ -20,7 +20,7 @@ from django.utils import timezone
 from content_factory.publish_reviewed_draft import may_publish
 from founder_tools.services import user_may_use_organization
 
-from . import by_yourself, older, publishing, queue, ways_out
+from . import by_yourself, older, on_new_path, publishing, queue, ways_out
 from .changes import what_is_on
 from .models import WebsiteChange, WebsiteJob
 from .shown import STAY, is_out
@@ -59,6 +59,12 @@ def read(organization, user, *, article: str = "") -> Dict[str, Any]:
     return {"here": website.known or website.older, "website": {**website.standing, "host": website.host},
             "ways": [way for way in ways if not now or way["does"] != now["does"]], "article": ways_out.article(website, article, titles) if one else None,
             "now": now, "last": ways_out.last(website) if owner else None, "pollAfterMs": ways_out.ask_again_in(now)}
+
+
+def offers_removal(connection, user) -> bool:
+    """Whether the older lists of articles offer to take one off the website, and send the founder here for it. Their own
+    switches stay with the older removal, so that an app that doesn't know this page offers nothing it can't do."""
+    return connection.state != connection.State.DISCONNECTED and (on_new_path(connection) or older.leaves_here(connection, user))
 
 
 def _website(organization, user, *, locked: bool = False) -> publishing.Website:

@@ -1,5 +1,6 @@
 """A website that was connected before there was this app: its owner takes articles off and leaves with the same presses."""
 from datetime import timedelta
+from types import SimpleNamespace
 from unittest.mock import patch
 import uuid
 
@@ -9,6 +10,7 @@ from django.utils import timezone
 from content_factory.models import OrganizationContentConfig, WrittenArticle
 from content_factory.website_connections import contract_for, transition_connection
 from content_factory.website_contract import WebsiteAuthorityError, validate_authority
+from content_factory.website_lifecycle import project_owner
 from content_factory.website_models import WebsiteConnection, WebsiteConnectionOperation, WebsiteConnectionTarget, WebsiteRepositoryMutation
 from content_factory.website_removal_manifest import archive_records, current_articles
 from founder_tools.models import VibeRaisingCompany
@@ -310,6 +312,20 @@ class BesideTheOlderCode(_Older):
         self.assertIsNone(refused("read"))
         self.app.leave("stay")
         self.assertIsNone(refused("publish"))
+
+    def test_the_older_lists_offer_to_take_one_off(self):
+        def offered():
+            journey, config = {}, OrganizationContentConfig.objects.get()
+            project_owner(journey, SimpleNamespace(organization=self.website.organization, company=self.company, profile=SimpleNamespace(user=self.founder)), config)
+            return journey["leavesHere"], journey["removalEnabled"]
+
+        self.assertEqual(offered(), (True, False), "apart from the switch of the older removal")
+        with override_settings(WEBSITE_ADAPTER_NEW_CONNECTIONS="off"):
+            self.assertEqual(offered(), (False, False))
+            WebsiteSetup.objects.create(connection=self.website)
+            self.assertEqual(offered(), (True, False), "one that this app looks after")
+            transition_connection(OrganizationContentConfig.objects.get(), action="disconnect", expected=contract_for(self.website))
+            self.assertEqual(offered(), (False, False), "nothing comes off a website that isn't connected")
 
     def test_another_end_of_the_connection_ends_this_too(self):
         self.looked()

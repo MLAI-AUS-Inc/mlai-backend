@@ -201,7 +201,9 @@ code ends there.
   founder disconnects and takes everything out.
 - From the press on a disconnect the older code puts nothing new on the website (`is_leaving`, in `validate_authority`).
 - The older lists of articles go by the receipts of removals. `older.taken_off` leaves one, so that an article that is off
-  the website is shown among those that aren't on it any more.
+  the website is shown among those that aren't on it any more. `websiteJourney.leavesHere` tells the apps to offer "Remove
+  from website" there and to open these ways out for it. `removalEnabled` stays the switch of the older removal, so an app
+  that doesn't know this page offers nothing it can't do.
 - Articles that were published the older way may load their pictures from MLAI. Those keep working, and the founder reads
   that before they choose to keep the articles.
 
