@@ -14,18 +14,17 @@ from typing import Any, Dict, Mapping, Optional
 from urllib.parse import urlencode
 
 from django.core.cache import cache
+from django.db.models import Q
 from django.utils import timezone
 
-from . import asked, progress, store, website, writer
+from . import asked, progress, store, unwritten, website, writer
 from .document import NotAnArticle
 from .models import Article
 from .publishing import not_ready, package_of
 
 logger = logging.getLogger(__name__)
 MARK = "saved_article"
-ENDED = ("completed", "failed", "blocked")
-# A stopped run may be tried again on its own. Its half-finished draft waits this long for a better one.
-SETTLED = timedelta(minutes=10)
+ENDED = ("completed", *unwritten.STOPPED)
 # The writer clears a run after 14 days.
 FINDABLE = timedelta(days=13)
 FORGOTTEN = timedelta(days=7)
@@ -71,16 +70,19 @@ def shown(run, *, someone_waits: bool = False):
     if article is None and not _on_its_way(run):
         return run, None
     seen = copy(run)
-    seen.status, seen.resume_available = "completed" if article else "running", False
-    seen.result = {key: value for key, value in (run.result or {}).items() if key not in ("livePreview", "live_preview")}
+    seen.status, seen.resume_available, seen.error = "completed" if article else "running", False, ""
+    # As long as a stopped run may be tried again, what stopped it is our business.
+    told = (run.result or {}) if article or run.status == "completed" else {}
+    seen.result = {key: value for key, value in told.items() if key not in ("livePreview", "live_preview")}
     return seen, article
 
 
 def _on_its_way(run) -> bool:
-    """Whether a finished draft still has to come here. That takes a moment, and longer when the writer can't be reached."""
+    """Whether an article may still come of a run that ended: its draft has to come here first, or a stopped run is
+    tried again."""
     from content_factory.founder_journey import is_hidden_run
 
-    return marked(run) and run.status == "completed" and not is_hidden_run(run)
+    return marked(run) and run.status in ENDED and not is_hidden_run(run) and not unwritten.closed(run)
 
 
 def address(article, company_id) -> str:
@@ -126,16 +128,26 @@ def fetch(run, *, someone_waits: bool = False) -> Optional[Article]:
     from content_factory.founder_journey import is_hidden_run
 
     article = article_of(run)
-    if article is not None or not marked(run) or run.status not in ENDED or is_hidden_run(run):
+    if article is not None or not marked(run) or run.status not in ENDED or is_hidden_run(run) or unwritten.closed(run):
         return article
-    ended = _since_it_ended(run)
-    if not (_wait(f"seen:{run.pk}", 5) if someone_waits else _wait(f"swept:{run.pk}", min(max(50.0, ended.total_seconds() / 4), 3_600))):
+    since, given_up = _since_it_ended(run), unwritten.given_up(run)
+    if someone_waits:
+        due = _wait(f"seen:{run.pk}", 5)
+    else:
+        # Less and less often, and at once when a run ended again or nothing will try it any more.
+        due = _wait(f"swept:{run.pk}:{unwritten.ended_at(run).timestamp():.0f}:{given_up}", min(max(50.0, since.total_seconds() / 4), 3_600))
+    found = writer.finished_article(run.run_id) if due else None
+    if found is None or (found and not (found.get("complete") is True or since >= unwritten.SETTLED or given_up)):
         return None
-    found = writer.finished_article(run.run_id)
-    if found is None or not (found.get("complete") is True or ended >= SETTLED or _given_up(run)):
-        return None
+    article = _keep(run, found["document"]) if found else None
+    if article is None and not someone_waits:
+        unwritten.close(run)
+    return article
+
+
+def _keep(run, document: Mapping) -> Optional[Article]:
     try:
-        article = store.keep(run, found["document"])
+        article = store.keep(run, document)
     except NotAnArticle:
         logger.exception("The draft of run %s can't be kept.", run.run_id)
         return None
@@ -146,13 +158,7 @@ def fetch(run, *, someone_waits: bool = False) -> Optional[Article]:
 
 
 def _since_it_ended(run) -> timedelta:
-    return timezone.now() - (run.last_event_emitted_at or run.updated_at)
-
-
-def _given_up(run) -> bool:
-    """Whether nothing will try this run again."""
-    healing = run.result.get("self_heal_v1") if isinstance(run.result, dict) else None
-    return isinstance(healing, dict) and healing.get("last_action") in ("stop", "none")
+    return timezone.now() - unwritten.ended_at(run)
 
 
 def _started_by(run):
@@ -163,27 +169,34 @@ def _started_by(run):
 
 
 def collect(now=None, *, clock=time.monotonic) -> Dict[str, Any]:
-    """Every minute: keep each draft that is finished, and bring in what founders asked for before they left."""
+    """Every minute: keep each draft that is finished, close the runs that will not bring one, and bring in what
+    founders asked for before they left."""
     from content_factory.founder_journey_alerts import queue_founder_journey_alert
     from workflow_runs.models import ContentFactoryRun
 
     now, deadline = now or timezone.now(), clock() + SECONDS
-    saved = settled = 0
+    saved = closed = settled = 0
+    reason = "result__article_terminal_refund__settlement_reason"
     runs = ContentFactoryRun.objects.select_related("organization").filter(
+        Q(**{f"{reason}__isnull": True}) | ~Q(**{reason: unwritten.REASON}) | Q(result__reconciliation_refund_pending=True),
         **{f"run_request__{MARK}": True}, status__in=ENDED, founder_article__isnull=True, organization__isnull=False,
         created_at__gte=now - FINDABLE).order_by("-created_at")[:200]
     for run in runs:
         if clock() >= deadline:
             break
-        if fetch(run) is not None:
+        if unwritten.closed(run):
+            unwritten.give_back(run)
+        elif fetch(run) is not None:
             saved += 1
+        elif unwritten.closed(run):
+            closed += 1
         elif run.status == "completed" and _since_it_ended(run) >= OVERDUE and _wait(f"overdue:{run.pk}", 86_400):
             queue_founder_journey_alert(organization=run.organization, alert_reason="finished_draft_not_saved", run=run)
     for article in Article.objects.select_related("organization", "run").exclude(working={}).order_by("pk")[:200]:
         if clock() >= deadline:
             break
         settled += asked.settle(article, forget_before=now - FORGOTTEN)
-    return {"status": "completed", "saved": saved, "settled": settled}
+    return {"status": "completed", "saved": saved, "closed": closed, "settled": settled}
 
 
 def about(article: Optional[Article]) -> Optional[Dict[str, str]]:
@@ -192,5 +205,9 @@ def about(article: Optional[Article]) -> Optional[Dict[str, str]]:
 
 
 def told(run, article: Optional[Article]) -> Dict[str, Any]:
-    """What a marked run says besides what every run says: how to open its article, and how far the writing is until then."""
-    return {"article": about(article), "writing": None if article else progress.lines(run)} if marked(run) else {}
+    """What a marked run says besides what every run says: how to open its article, how far the writing is until then,
+    and what became of the points when there will be none."""
+    if not marked(run):
+        return {}
+    stopped = {"copyId": "stopped", "pointsOutcome": unwritten.points(run)} if article is None and unwritten.over(run) else {}
+    return {"article": about(article), "writing": None if article else progress.lines(run), **stopped}

@@ -96,18 +96,21 @@ def settled_without_delivery(run) -> bool:
     The founder's ask on such a run offers "start again"; neither self-heal nor a
     founder resume may run it on unpaid points.
     """
+    from founder_articles import unwritten
     from .no_delivery_refunds import points_receipt
-    return points_receipt(run).get('state') in {'refunded', 'released'}
+    return points_receipt(run).get('state') in {'refunded', 'released'} or unwritten.closed(run)
 
 
 def strategy_allowed(subject) -> bool:
     """Whether ``advance_rung`` and ``switch_channel`` may apply to this run or website operation.
 
     A website prepare operation (the setup and scan path) always may; a run only
-    when its workflow is in ``STRATEGY_WORKFLOWS``.
+    when its workflow is in ``STRATEGY_WORKFLOWS`` and it is not written without
+    any website (``founder_articles.runs``).
     """
     if isinstance(subject, ContentFactoryRun) or hasattr(subject, 'workflow'):
-        return getattr(subject, 'workflow', None) in STRATEGY_WORKFLOWS
+        from founder_articles.runs import marked
+        return getattr(subject, 'workflow', None) in STRATEGY_WORKFLOWS and not marked(subject)
     return mapping(subject).get('_operation') is not None
 
 

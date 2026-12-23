@@ -7787,13 +7787,17 @@ def forget_deleted_draft(organization, run):
 
 def _release_failed_article_keyword(organization, run):
     """Free an undelivered terminal topic without releasing another run's claim."""
+    from founder_articles import unwritten
     from .incident_guards import delivered_content
 
+    def came_to_nothing(attempt):
+        return unwritten.closed(attempt) or (attempt.status == ContentFactoryRunStatus.FAILED
+                                             and not attempt.resume_available and not delivered_content(attempt))
+
     if (run.workflow not in RESTARTABLE_ARTICLE_WORKFLOWS
-            or run.status != ContentFactoryRunStatus.FAILED
             or run.domain != organization.domain
             or getattr(run, "organization_id", None) not in (None, organization.pk)
-            or run.resume_available or delivered_content(run)):
+            or not came_to_nothing(run)):
         return None
     keyword_key = _normalize_keyword_memory(_article_keyword_from_run(run))
     if not keyword_key:
@@ -7817,8 +7821,7 @@ def _release_failed_article_keyword(organization, run):
                 continue
             if _normalize_keyword_memory(_article_keyword_from_run(sibling)) != keyword_key:
                 continue
-            if (sibling.status != ContentFactoryRunStatus.FAILED
-                    or sibling.resume_available or delivered_content(sibling)):
+            if not came_to_nothing(sibling):
                 return None
         keyword.status = KeywordStatus.PENDING
         keyword.status_changed_at = timezone.now()

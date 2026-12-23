@@ -17,7 +17,8 @@ LINES = (
 )
 _WAITING = ("queued", "pending")
 _STOPPED = ("failed", "blocked", "cancelled", "denied")
-_OVER = ("completed", "failed", "skipped")
+# An article is finished without these when they fail. Any other step that failed is tried again.
+_EXTRAS = ("plan_resource_asset", "generate_resource_pdf", "generate_content_images")
 
 
 def lines(run) -> List[Dict[str, Any]]:
@@ -43,7 +44,8 @@ def _at(steps: Mapping[str, str]) -> int:
     begun = [index for index, (_, _, names) in enumerate(LINES) if any(steps.get(name, "pending") != "pending" for name in names)]
     if not begun:
         return 0
-    done = all(steps.get(name, "completed") in _OVER for name in LINES[begun[-1]][2])
+    done = all(steps.get(name, "completed") in ("completed", "skipped", *(("failed",) if name in _EXTRAS else ()))
+               for name in LINES[begun[-1]][2])
     return min(begun[-1] + done, len(LINES) - 1)
 
 

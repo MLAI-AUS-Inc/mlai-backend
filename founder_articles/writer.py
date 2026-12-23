@@ -38,9 +38,12 @@ def _call(method: str, path: str, body: Optional[Mapping] = None) -> Answer:
 def finished_article(run_id: str) -> Optional[Dict[str, Any]]:
     """What a run wrote: ``document`` in the form of document.py, and ``complete`` when nothing more will come of it.
 
-    None while there is no draft."""
-    answer = _call("GET", f"/api/runs/{quote(str(run_id), safe='')}/finished-article")
-    return answer.body if answer.status == 200 and isinstance(answer.body.get("document"), dict) else None
+    Empty when the run is over without a draft. None as long as that isn't certain."""
+    status, body = _call("GET", f"/api/runs/{quote(str(run_id), safe='')}/finished-article")
+    if status == 200 and isinstance(body.get("document"), dict):
+        return body
+    said = body.get("detail")
+    return {} if status == 404 and isinstance(said, dict) and said.get("code") == "no_draft" else None
 
 
 def ask(request: Mapping) -> Answer:

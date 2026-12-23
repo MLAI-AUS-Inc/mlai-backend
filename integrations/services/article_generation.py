@@ -1537,6 +1537,10 @@ def maybe_auto_refund_terminal_failure(
     from workflow_runs.models import ContentFactoryRun
     run = ContentFactoryRun.objects.filter(run_id=job.job_id).first() if not research_paid and getattr(job, "job_id", None) else None
     if run is not None:
+        from founder_articles import unwritten
+        if unwritten.settles(run):
+            # The failure alone doesn't tell whether an article still comes.
+            return False, 0
         from content_factory.article_publication_evidence import publication_state, useful_delivery, cancellation_receipt
         if publication_state(run) in {"article", "unknown"} or useful_delivery(run):
             return False, 0

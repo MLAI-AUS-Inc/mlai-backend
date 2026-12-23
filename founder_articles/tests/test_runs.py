@@ -23,7 +23,7 @@ from content_factory.run_cancellation import DRAFT_DELETED_AT_KEY
 from content_factory.self_heal_testing import ALL_FLAGS_ON
 from content_factory.website_contract import CONNECTION_FIELDS
 from core.models import User
-from founder_articles import deletion, runs, website, writer
+from founder_articles import deletion, runs, unwritten, website, writer
 from founder_articles.models import Article
 from founder_articles.tests.sample import article
 from founder_tools import startup_team
@@ -60,14 +60,15 @@ class _OnNewPath(TestCase):
     def context(self):
         return FounderCompanyContext(profile=self.company.profile, company=self.company, organization=self.organization)
 
-    def run_(self, *, status="completed", ended=timedelta(0), marked=True, keyword="street trees", document=None, complete=True, **result):
+    def run_(self, *, status="completed", ended=timedelta(0), marked=True, keyword="street trees", document=None, complete=True, request=None, **result):
         run = ContentFactoryRun.objects.create(
             run_id=f"run-{uuid4().hex[:12]}", workflow="article_generation", domain=self.organization.domain, organization=self.organization, status=status,
             run_request={"topic": keyword, "target_keyword": keyword, "delivery_mode": "content_only", "delivery_mode_explicit": True,
                          "delivery_mode_confirmed": True, "github_repo": "", "roo_points_requested_by_user_id": self.user.pk,
-                         **({runs.MARK: True} if marked else {})},
+                         **({runs.MARK: True} if marked else {}), **(request or {})},
             result={"delivery_mode": "content_only", **result})
-        ContentFactoryRun.objects.filter(pk=run.pk).update(last_event_emitted_at=timezone.now() - ended)
+        over = timezone.now() - ended
+        ContentFactoryRun.objects.filter(pk=run.pk).update(last_event_emitted_at=over, updated_at=over)
         run.refresh_from_db()
         if document is not False:
             self.found[run.run_id] = {"complete": complete, "document": document or article()}
@@ -408,12 +409,16 @@ class ProgressTests(_OnNewPath):
         runs.collect()
         self.assertEqual(self.standing(run), ["Done"] * 6)
 
-    def test_a_run_that_stopped_says_where_and_can_be_tried_again(self):
+    def test_a_stopped_run_is_at_work_until_it_is_certain_that_no_article_comes(self):
         run = self.run_(status="failed", document=False)
         ContentFactoryRun.objects.filter(pk=run.pk).update(resume_available=True)
         self.at(run, over=5, now="assemble_article", state="failed")
+        self.assertEqual(self.standing(run), ["Done"] * 3 + ["Now"] + ["Up next"] * 2)
+        self.assertIs(self.page(run)["resumeAvailable"], False)
+        ContentFactoryRun.objects.filter(pk=run.pk).update(result={"self_heal_v1": {"last_action": "stop"}})
+        self.assertIs(unwritten.close(run), True)
         self.assertEqual(self.standing(run), ["Done"] * 3 + ["Stopped here", None, None])
-        self.assertIs(self.page(run)["resumeAvailable"], True)
+        self.assertIs(self.page(run)["resumeAvailable"], False)
 
     def test_the_home_page_says_what_is_being_done_and_leads_there(self):
         run = self.run_(status="queued", document=False)

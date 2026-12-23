@@ -231,7 +231,7 @@ def status_for_context(context, config, *, journey, now=None):
 def add_status(payload, context, config, *, journey):
     """Add the shared server contract only when the status rollout is enabled, or the website needs none of these steps."""
     from founder_articles.website import no_older_steps
-    settled = no_older_steps(config.website_connection, context.company.pk)
+    settled = no_older_steps(getattr(config, "website_connection", None), context.company.pk)
     if settled is not None:
         payload["websiteStatus"] = settled
         return payload

@@ -25,6 +25,18 @@ a plain page. Publishing belongs to `website_adapter`, which asks `founder_artic
   these notices go out without it.
 - Screens that are too old for the article's page get 409 with `code: "article_moved"` and the article's id.
 
+### An article that can't be written
+
+`unwritten.py` alone decides what becomes of a run that stopped. The older ways of giving points back leave these runs to it,
+except the ones that were denied or cancelled.
+
+- A stopped run counts as being written as long as MLAI may try it again by itself: until the engine of
+  `failure_policy_engine` gives it up, or until an hour after the last planned try. For founders whose runs are never tried
+  again it is ten minutes.
+- Then content-factory is asked once more. Only its `no_draft` closes the run. Half a draft is kept like a whole one.
+- Closing is for good and happens in the minute sweep, never while somebody looks. The points or the free article go back,
+  the topic is free again, and the founder gets one letter that names the article. The status of the run stays as it is.
+
 ## The page
 
 The server draws every part, at first and after each change, so what a founder sees is what is stored. The page is a
@@ -108,4 +120,5 @@ A connection for private drafts only never reaches an article that has been publ
 ## Tests
 
 - `founder_articles.tests.test_words`, `test_document` and `test_page` need no database.
-- `founder_articles.tests.test_store`, `test_runs` and `test_agents` need PostgreSQL.
+- `founder_articles.tests.test_store`, `test_runs`, `test_unwritten` and `test_agents` need PostgreSQL. `test_unwritten` runs with
+  the switch values that founders have today.

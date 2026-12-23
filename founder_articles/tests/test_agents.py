@@ -68,6 +68,7 @@ class ReadingTests(_WithAnAgent):
         second = self.kept(document=sample(title="Trees for wide streets"))
         gone = self.kept(document=sample(title="Thrown away"))
         deletion.delete(Article.objects.get(run=gone))
+        self.assertIn("was deleted", self.refused(tools.draft, self.user, self.company, gone.run_id)["detail"])
         older = self.run_(marked=False, keyword="parks", document=False)
         for listed in (tools.list_articles(self.user, self.company)["drafts"],
                        tools.private_article_drafts(self.user, self.company, limit=20)["drafts"]):
@@ -80,7 +81,7 @@ class ReadingTests(_WithAnAgent):
 
     def test_a_draft_that_is_still_on_its_way_is_not_an_article_yet(self):
         writing = self.run_(document=False)
-        self.assertIn("unavailable", self.refused(tools.draft, self.user, self.company, writing.run_id, private_only=True)["detail"])
+        self.assertIn("still being written", self.refused(tools.draft, self.user, self.company, writing.run_id, private_only=True)["detail"])
         listed = tools.private_article_drafts(self.user, self.company, limit=20)["drafts"]
         self.assertEqual([card["runId"] for card in listed], [self.run.run_id])
 

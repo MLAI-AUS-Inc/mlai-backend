@@ -1,0 +1,136 @@
+"""An article that will not be written: once that is certain, its points go back and its founder is told.
+
+A run that stopped can still bring an article. MLAI tries most of them again by itself, and half a draft is worth
+keeping. Until both are ruled out, founders read that we are on it. Then the run is closed, for good and only once.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+import logging
+from typing import Any, Dict, Mapping, Optional
+
+from django.db import transaction
+from django.utils import timezone
+
+from .models import Article
+
+logger = logging.getLogger(__name__)
+STOPPED = ("failed", "blocked")
+REASON = "not_written"
+# With these, and as long as nothing is decided, MLAI still tries a stopped run again by itself.
+TRYING = (None, "wait", "retry", "resume")
+SETTLED = timedelta(minutes=10)
+# The next try is this late only when something is wrong on our side. The founder shouldn't wait for that too.
+LATE = timedelta(hours=1)
+
+
+def _mapping(value) -> Mapping:
+    return value if isinstance(value, dict) else {}
+
+
+def _receipt(run) -> Mapping:
+    return _mapping(_mapping(run.result).get("article_terminal_refund"))
+
+
+def settles(run) -> bool:
+    """Whether it is decided here what becomes of a run and its points, and by none of the older ways."""
+    from .runs import marked
+
+    return marked(run) and run.status not in ("cancelled", "denied")
+
+
+def ended_at(run) -> datetime:
+    return max(filter(None, (run.last_event_emitted_at, run.updated_at)))
+
+
+def given_up(run, now: Optional[datetime] = None) -> bool:
+    """Whether nothing will try a stopped run again."""
+    from content_factory.failure_policy_engine import policy_mode
+    from content_factory.website_goal import stamp
+
+    healing = _mapping(_mapping(run.result).get("self_heal_v1"))
+    if healing.get("last_action") not in TRYING:
+        return True
+    due = max(filter(None, (stamp(healing.get("next_at")), ended_at(run))))
+    return (now or timezone.now()) - due >= (LATE if policy_mode(run.organization) == "policy" else SETTLED)
+
+
+def closed(run) -> bool:
+    """Whether a run was closed here. Nothing tries it again, and no draft of it is taken in."""
+    return _receipt(run).get("settlement_reason") == REASON
+
+
+def over(run) -> bool:
+    """Whether a run ended without an article, and not because its founder stopped it."""
+    from content_factory.founder_journey import is_owner_initiated_stop
+    from .runs import kept, marked
+
+    return closed(run) or (run.status in ("cancelled", "denied") and marked(run) and not kept(run)
+                           and not is_owner_initiated_stop(run))
+
+
+def close(run) -> bool:
+    """Close a stopped run that brought no draft, and give back what its founder paid. True when that was done now."""
+    from content_factory.article_publication_evidence import restart_reused_charge
+    from content_factory.billing_lineage import paid_article_request
+    from content_factory.founder_journey_alerts import run_stop_code
+    from organizations.models import Organization
+    from workflow_runs.models import ContentFactoryRun
+
+    with transaction.atomic():
+        # In the order in which everything that gives points back takes its locks.
+        Organization.objects.select_for_update().filter(pk=run.organization_id).first()
+        current = ContentFactoryRun.objects.select_for_update(of=("self",)).select_related("organization").get(pk=run.pk)
+        if (current.status not in STOPPED or closed(current) or not given_up(current)
+                or Article.objects.filter(run_id=current.pk).exists()):
+            return False
+        receipt = dict(_receipt(current))
+        if receipt.get("status") not in ("refunded", "not_required"):
+            # Another try took the points with it. They come back from there, if they have to.
+            receipt["status"] = "not_required" if restart_reused_charge(current) else "pending"
+        current.result = {
+            **_mapping(current.result), "reconciliation_refund_pending": receipt["status"] == "pending",
+            "article_terminal_refund": {
+                "paid_obligation": paid_article_request(_mapping(current.run_request)), "job_id": current.run_id,
+                "error_code": run_stop_code(current.result)[:100], **receipt, "settlement_reason": REASON}}
+        current.resume_available = False
+        current.save(update_fields=["result", "resume_available"])
+    run.result, run.resume_available = current.result, False
+    logger.info("founder_article_unwritten run=%s status=%s code=%s", run.run_id, run.status, run_stop_code(run.result))
+    give_back(run)
+    return True
+
+
+def give_back(run) -> None:
+    """Return the points of a closed run, or its free article, and free its topic. Nothing of it is done twice."""
+    from content_factory.reconciliation import _refund_failed_run
+    from content_factory.vibe_marketing_views import _release_failed_article_keyword
+
+    try:
+        if _mapping(run.result).get("reconciliation_refund_pending"):
+            _refund_failed_run(run, reason="This article could not be written.")
+            run.refresh_from_db(fields=["result"])
+        _release_failed_article_keyword(run.organization, run)
+    except Exception:
+        # As long as the points are owed, every minute tries again.
+        logger.exception("The points of run %s could not be given back.", run.run_id)
+
+
+def name_of(run) -> str:
+    """The article as its founder asked for it."""
+    from content_factory.vibe_marketing_views import _article_draft_title_keyword
+
+    title = " ".join(_article_draft_title_keyword(run)[0].split())
+    return f"\u201c{title[:120]}\u201d" if title else "your article"
+
+
+def points(run) -> Dict[str, Any]:
+    """What became of the points of a run that is over, as the apps read it."""
+    from content_factory.billing_lineage import original_article_spend_for_run, paid_article_request
+
+    status = _receipt(run).get("status")
+    if status == "refunded" and (spend := original_article_spend_for_run(run)):
+        return {"state": "refunded", "points": -spend.delta_microroo // 1_000_000}
+    if status == "not_required" or not paid_article_request(_mapping(run.run_request)):
+        return {"state": "no_charge", "points": None}
+    return {"state": "pending", "points": None}

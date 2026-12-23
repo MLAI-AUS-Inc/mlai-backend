@@ -2671,10 +2671,12 @@
         "keyword"
       ],
       "local_guard_mentioned": false,
-      "function_sha256": "e6023031e97548722cc8a043fbd330d4c95089609f0f3efbb3288b0975c0ba80",
+      "function_sha256": "0776e209de2b300b180eb039c86ffa432e337073d8b923b2ee07c3d0b0a5d007",
       "classification": "non_cf_model",
-      "test_refs": [],
-      "reason": "Saved receiver keyword is ResearchedKeyword, not the source Run. Its writing/memory state is an independent backend fact.",
+      "test_refs": [
+        "founder_articles/tests/test_unwritten.py"
+      ],
+      "reason": "Saved receiver keyword is ResearchedKeyword, not the source Run. Its writing/memory state is an independent backend fact. A run that founder_articles.unwritten closed counts as undelivered here, whatever its status.",
       "guard": "Explicit ResearchedKeyword queryset/get_or_create, keyword save fields.",
       "pending_owner": null
     },
@@ -7893,6 +7895,15 @@
       "reason": "The locked Pulse row checks ownership, month hold, active status and exact execution token. PostgreSQL updates only the heartbeat path and preserves evidence, progress and the checkpoint timestamp.",
       "test_refs": [
         "content_factory/tests_pulse_sync.py"
+      ]
+    },
+    {
+      "path": "founder_articles/unwritten.py",
+      "function": "close",
+      "function_sha256": "93ba96ce5876e34fa2b1d5180525e6e2632ac3d7e86d3ac8347962c1db61125c",
+      "reason": "Closes a run of the saved-article path that stopped without a draft. Under the organization and run locks it checks again that the run stopped, was given up and has no kept article. It writes only the settlement receipt, the pending-refund mark and resume_available, never the status. The credit stays with _refund_failed_run and its idempotent ledger key.",
+      "test_refs": [
+        "founder_articles/tests/test_unwritten.py"
       ]
     }
   ],

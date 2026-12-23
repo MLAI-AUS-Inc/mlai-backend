@@ -77,11 +77,19 @@ def review_url(company, run_id=None):
 
 
 def _saved_article(run, run_id, *, private_only=False):
-    """The article of a run whose draft is kept and changed in founder_articles. None for every other run."""
+    """The article of a run whose draft is kept and changed in founder_articles. None for every run of the older path."""
     from founder_articles import agents, runs as saved_articles
-    article = saved_articles.article_of(run)
-    if article is not None and private_only and (run_id != run.run_id or not agents.is_private(article)):
+    if not saved_articles.marked(run):
+        return None
+    shown, article = saved_articles.shown(run, someone_waits=True)
+    if private_only and (run_id != run.run_id or (article is not None and not agents.is_private(article))):
         raise ArticleOperationError({"detail": "This private draft is unavailable."})
+    if article is None:
+        from .founder_journey import is_hidden_run
+        from .run_state import ACTIVE_RUN_STATUSES
+        detail = ("This article was deleted." if is_hidden_run(run)
+                  else "This article is still being written." if shown.status in ACTIVE_RUN_STATUSES else CLOSED_RUN_DRAFT_DETAIL)
+        raise ArticleOperationError({"detail": detail, "runStatus": shown.status})
     return article
 
 
@@ -335,10 +343,14 @@ def run_status(user, company, run_id):
             pass
     else:
         remote = {}
-    state = views._serialize_run(run, context=context, mode="status")
+    from founder_articles import runs as saved_articles
+    shown, article = saved_articles.shown(run, someone_waits=True)
+    state = {**views._serialize_run(shown, context=context, mode="status"), **saved_articles.told(shown, article)}
     topic_result = views._run_result_from_remote(remote) if remote else (run.result or {})
+    # What the worker says of a run holds only until something else is shown of it.
+    worker = remote if shown is run else {}
     return {"companyId": str(company.pk), "runId": run.run_id, "run": state,
-            "workerStatus": {key: remote[key] for key in ("status", "current_step", "progress", "approval_state") if key in remote},
+            "workerStatus": {key: worker[key] for key in ("status", "current_step", "progress", "approval_state") if key in worker},
             "topicCandidates": views._extract_topic_candidates_from_result(topic_result),
             "reviewUrl": review_url(company, run.run_id)}
 
