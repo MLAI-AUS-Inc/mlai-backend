@@ -304,13 +304,16 @@ class Press(_OnTheirWebsite, TestCase):
     def test_what_the_founder_may_want_to_look_at(self):
         self.app.leave("remove_article", self.one)
         self.turn("done", changes=[self.gone(self.one)], result=self.told(
-            self.one, articles_page="theirs", still_named=[{"path": "app/page.tsx", "line": 12, "words": "Read How to pitch"}], by_hand=[{"path": "public/feed.xml", "words": "Made by your own script"}]))
+            self.one, articles_page="theirs", still_named=[{"path": "app/page.tsx", "line": 12, "words": "Read How to pitch"}], by_hand=[{"path": "public/feed.xml", "words": "Made by your own script"}],
+            edited=[{"path": "components/Header.tsx"}]))
         WebsiteJob.objects.update(ended_at=timezone.now() - timedelta(days=3))
         last = self.app.leaving()["last"]
         self.assertEqual(last["words"], "How to pitch is no longer on example.test. Your articles page stays, because there is something of your own on it.")
         self.assertEqual(last["notes"], [
             {"title": "Your own pages still speak of something that is gone", "items": [{"path": "app/page.tsx", "line": 12, "words": "Read How to pitch", "link": ""}]},
-            {"title": "Good to know", "items": [{"path": "public/feed.xml", "line": None, "words": "Made by your own script", "link": ""}]}])
+            {"title": "Good to know", "items": [{"path": "public/feed.xml", "line": None, "words": "Made by your own script", "link": ""}]},
+            {"title": "You had changed what MLAI had added here, and that went too. The history on GitHub still has it",       # Their header itself didn't.
+             "items": [{"path": "components/Header.tsx", "line": None, "words": "", "link": ""}]}])
         WebsiteJob.objects.update(ended_at=timezone.now() - timedelta(days=15))
         self.assertIsNone(self.app.leaving()["last"])
         WebsiteJob.objects.update(ended_at=timezone.now() - timedelta(hours=2), result=self.told(self.one))
