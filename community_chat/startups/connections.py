@@ -217,7 +217,7 @@ def _on_new_website_path(company, user):
     """Whether the website adapter looks after this startup's website. Its page is the one that shows how it went."""
     from website_adapter import comes_here
     from website_adapter.publishing import connection_of
-    organization = getattr(company, "organization", None)
+    organization = getattr(company, "organization_id", None)
     return organization is not None and comes_here(connection_of(organization), user)
 
 
