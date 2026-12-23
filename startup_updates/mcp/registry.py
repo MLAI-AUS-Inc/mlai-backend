@@ -4,11 +4,14 @@ from copy import deepcopy
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from . import oauth, private_drafts, tools
-from .config import STARTUP_IDENTITY_SCOPES, mcp_url, mlai_url
+from .config import STARTUP_IDENTITY_SCOPES, mcp_url, mlai_url, socials_url
 
 
 def modules(resource):
     """Keep new tools off the legacy resource even if a token is malformed."""
+    if resource and resource == socials_url():
+        from . import socials
+        return (socials,)
     if resource == mcp_url():
         return (tools,)
     if resource == mlai_url():

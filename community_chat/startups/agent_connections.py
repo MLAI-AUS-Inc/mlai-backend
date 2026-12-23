@@ -8,7 +8,7 @@ from community_chat.onboarding import has_community_access
 from founder_tools.membership import companies_for_user
 from founder_tools.models import VibeRaisingCompany
 from startup_updates.mcp import draft_task, oauth, private_drafts
-from startup_updates.mcp.config import DOT_SCOPES, SOCIALS_SCOPE, availability, capability_catalog, client_catalog, mcp_url, mlai_url, public_base
+from startup_updates.mcp.config import DOT_SCOPES, SOCIALS_SCOPE, availability, capability_catalog, client_catalog, is_mlai_resource, mcp_url, mlai_url, public_base, socials_url
 from .views import ChatStartupAccess
 from django.conf import settings
 
@@ -41,7 +41,7 @@ def consent_eligibility(member, intent, companies, unavailable):
         return {"ok": False, "reason": MEMBERSHIP_REASON, "code": "community_membership_required"}
     if not intent["scopes"]:
         return {"ok": False, "reason": "Socials needs a verified MLAI admin or committee device and a calendar account you can publish to.", "code": "socials_unavailable"}
-    startup_only = intent["resource"] != mlai_url() or all(scope.startswith(("startup:", "article:")) for scope in intent["scopes"])
+    startup_only = not is_mlai_resource(intent["resource"]) or all(scope.startswith(("startup:", "article:")) for scope in intent["scopes"])
     if startup_only and not companies:
         return {"ok": False, "reason": STARTUPS_BLOCKED_REASON if unavailable else NO_STARTUP_REASON, "code": "no_startup"}
     return {"ok": True, "reason": None, "code": None}
@@ -97,9 +97,11 @@ class AgentAuthorizationView(ChatStartupAccess, APIView):
         if not available:
             raise NotFound(reason)
         intent = oauth.intent_for(request_id)
-        companies = [{"id": str(company.pk), "name": company.name} for company in
-            companies_for_user(request.user).filter(organization__isnull=False).order_by("name")]
-        unavailable = unavailable_companies(request.user, {company["id"] for company in companies})
+        companies, unavailable = [], []
+        if intent["resource"] != socials_url():
+            companies = [{"id": str(company.pk), "name": company.name} for company in
+                companies_for_user(request.user).filter(organization__isnull=False).order_by("name")]
+            unavailable = unavailable_companies(request.user, {company["id"] for company in companies})
         member = has_community_access(request.user)
         channels = []
         community_reason = None
@@ -128,7 +130,7 @@ class AgentAuthorizationView(ChatStartupAccess, APIView):
         accounts = []
         if SOCIALS_SCOPE in intent["scopes"]:
             from startup_updates.mcp.socials import consent_accounts
-            if member and not private and intent["resource"] == mlai_url():
+            if member and not private and is_mlai_resource(intent["resource"]):
                 accounts = consent_accounts(request.user, request.auth)
             if not accounts:
                 intent = {**intent, "scopes": [s for s in intent["scopes"] if s != SOCIALS_SCOPE]}

@@ -33,10 +33,23 @@ def mlai_url():
     return base + "/mcp/mlai" if base else None
 
 
+def socials_url():
+    """Return the dedicated committee calendar audience, separate from the directory app."""
+    base = public_base()
+    return base + "/mcp/socials" if base else None
+
+
+def is_mlai_resource(resource):
+    """Use account consent and the MLAI feature gate for both MLAI audiences."""
+    return bool(resource) and resource in (mlai_url(), socials_url())
+
+
 def resource_scopes(resource):
     """Keep legacy grants confined to the original Pulse permissions."""
     if resource and resource == mcp_url():
         return SCOPES
+    if resource and resource == socials_url():
+        return frozenset({SOCIALS_SCOPE})
     if resource and resource == mlai_url():
         return ALL_SCOPES
     return frozenset()
@@ -67,7 +80,7 @@ def mcp_url():
 
 
 def availability(resource=None):
-    is_mlai = resource == mlai_url() if resource else False
+    is_mlai = is_mlai_resource(resource)
     gate = "MLAI_MCP_ENABLED" if is_mlai else "VALLEY_MCP_ENABLED"
     if not getattr(settings, "COMMUNITY_CHAT_STARTUP_UPDATES_ENABLED", False) or not getattr(settings, gate, False):
         return False, "Agent connections are not enabled yet."

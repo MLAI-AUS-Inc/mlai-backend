@@ -8,7 +8,7 @@ from community_chat import admin_access, socials as calendar
 from community_chat.throttles import CommunityChatScopedThrottle
 
 from . import oauth
-from .config import SOCIALS_SCOPE, mlai_url
+from .config import SOCIALS_SCOPE, is_mlai_resource
 
 
 def _tool(name, title, description, properties, required, *, write=False):
@@ -104,7 +104,8 @@ def authorised_accounts(principal):
     """Intersect explicit consent with live publisher, role and installation checks."""
     grant = principal.grant
     choices = grant.get("social_accounts")
-    if (grant.get("resource") != mlai_url() or SOCIALS_SCOPE not in grant["scopes"] or not isinstance(choices, list)
+    if (not is_mlai_resource(grant.get("resource")) or grant.get("privateDraftsOnly")
+            or SOCIALS_SCOPE not in grant["scopes"] or not isinstance(choices, list)
             or not choices or oauth.client_is_directory_app(grant) or not principal.session
             or str(principal.session.pk) != grant.get("session_id")):
         return {}

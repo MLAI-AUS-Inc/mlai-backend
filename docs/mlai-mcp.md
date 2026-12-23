@@ -1,7 +1,9 @@
 # MLAI remote MCP
 
 The unified `https://api.mlai.au/mcp/mlai` resource offers private Pulse and article
-drafts to ChatGPT and Codex. Other clients can request more capabilities. Each platform reviews and publishes its own package/listing. A built
+drafts to ChatGPT and Codex. Other clients can request more capabilities.
+[MLAI Socials](#committee-scheduling) is a separate, calendar-only connection for
+committee publishers, including those who use ChatGPT or Codex. Each platform reviews and publishes its own package/listing. A built
 package or merged implementation does not establish store approval or a live
 release. Store packages and reviewer instructions live in `mlai-chat/tools/mlai-plugin`.
 
@@ -128,13 +130,42 @@ bulk disconnect. Malformed grant identifiers fail without a bulk disconnect. Acc
 
 ## Committee scheduling
 
-An active MLAI admin or committee member with publishing access in the
-[Socials calendar](socials-calendar.md) can connect a general MCP client such
-as Claude or Cursor at `https://api.mlai.au/mcp/mlai`. Sign in on a verified
-Chat installation. Choose **Socials calendar**, tick each account the AI may
-use, then connect. Leave other permissions unchecked if scheduling is the only
-task. Existing connections require fresh consent. The ChatGPT and Codex
-private draft profile and Valley exclude Socials.
+An active MLAI admin or committee member needs a verified Chat installation
+and publishing access to at least one destination in the
+[Socials calendar](https://chat.mlai.au/admin/socials). Open **Connect your AI
+to this calendar** and copy the server URL. No startup is required.
+
+Add **MLAI Socials** as a separate remote MCP server using OAuth at
+`https://api.mlai.au/mcp/socials`. Keep the private draft connection if you
+also use Pulse or Articles.
+
+- In [ChatGPT on the web](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt),
+  open **Plugins → Add custom MCP server**. Choose OAuth with dynamic client
+  registration. Your workspace must support custom MCP and write actions.
+  Workspace admins may need to add and enable the connection for members.
+- In [Codex](https://learn.chatgpt.com/docs/extend/mcp?surface=cli), use the
+  MCP settings or run `codex mcp add mlai-socials --url https://api.mlai.au/mcp/socials`.
+  If sign-in does not open, run `codex mcp login mlai-socials`.
+- Claude, Cursor and other remote MCP clients that send the OAuth resource
+  parameter can use the same address. Existing general clients on
+  `/mcp/mlai` can still request Socials there if their profile permits it.
+
+Each publisher signs in with their own MLAI account. Choose **Socials calendar**,
+tick the accounts the AI may use and select **Connect MLAI Socials**. Verify
+the two tools by asking for the available accounts and next week's calendar
+without creating a post. If prompted for a startup, stop and check the server
+URL and the client's support for OAuth resource indicators. Never paste a
+password or token in the conversation.
+
+The Socials endpoint advertises its own protected-resource metadata at
+`/.well-known/oauth-protected-resource/mcp/socials` and accepts only its own
+audience with `socials:schedule`. No startup, channel, Dot or event operations
+are available. A client must request this resource explicitly at authorisation.
+The shared issuer binds the code and refresh family to that choice. An omitted
+resource at authorisation retains the existing default. The OpenAI directory
+app at `/mcp/mlai` stays limited to its eight private draft tools and
+`/mcp/valley` keeps its original grants. Existing connections gain no access.
+Revoke the individual grant on the [Connections page](https://chat.mlai.au/connections/mcp).
 
 The consent response lists only publisher destinations in `socialAccounts`.
 Approval requires `socials:schedule` and a nonempty `socialAccountIds` list
@@ -242,7 +273,7 @@ rotation and reconnect affected Community grants.
 This change creates no models or migrations. Existing shared Redis and account /
 startup revision schemas remain prerequisites.
 
-- Existing `VALLEY_MCP_PUBLIC_BASE_URL` pins the API origin for both resources.
+- Existing `VALLEY_MCP_PUBLIC_BASE_URL` pins the API origin for all three resources.
 - `MLAI_MCP_ENABLED=false` is independent of the legacy Valley gate. Enable only
   after compatible backend and consent UI are released. The existing
   `COMMUNITY_CHAT_STARTUP_UPDATES_ENABLED` gate remains a prerequisite.
@@ -262,7 +293,7 @@ startup revision schemas remain prerequisites.
 - Preserve the existing OpenAI ownership challenge. A renamed display name does
   not authorize replacing another registration's domain proof.
 
-After an explicitly authorized deployment, verify both audiences' discovery,
+After an explicitly authorized deployment, verify all three audiences' discovery,
 wrong-audience token rejection, fresh opt-in consent, scope-down selection,
 startup isolation, revoked sessions/devices, current channel membership, retry
 reconciliation, exact article quote and founder-review receipt checks. Then run

@@ -2,6 +2,8 @@
 
 from rest_framework.response import Response
 
+from startup_updates.mcp.config import availability, socials_url
+
 from . import socials, socials_uploads
 from .admin_views import MlaiAdminView
 
@@ -40,8 +42,12 @@ class SocialsCalendarView(SocialsPostView):
 
     def get(self, request):
         params = request.query_params
-        return Response(socials.calendar(request.user, params.get("start"), params.get("end"),
-                                         include_x=params.get("include_x") == "1"))
+        result = socials.calendar(request.user, params.get("start"), params.get("end"),
+                                  include_x=params.get("include_x") == "1")
+        # Old servers and read-only viewers should not offer a connection.
+        if any(account["can_publish"] for account in result["accounts"]) and availability(socials_url())[0]:
+            result["socials_mcp_url"] = socials_url()
+        return Response(result)
 
 
 class SocialsMoveView(_SocialsView):
