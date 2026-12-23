@@ -1,0 +1,177 @@
+"""The addresses the chat app uses to open and change an article, and the page itself."""
+from __future__ import annotations
+
+import re
+import secrets
+from typing import Any, Dict
+
+from django.http import HttpResponse
+from django.shortcuts import get_object_or_404
+from django.utils.decorators import method_decorator
+from django.views.decorators.clickjacking import xframe_options_exempt
+from rest_framework.exceptions import NotFound, ValidationError
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from community_chat.my_startup_views import MyStartupAccess
+
+from . import asked, lease, page, store, website
+from .document import NotAnArticle, current_notes
+from .edits import NoSuchPart
+from .models import Article, ArticleEdit
+from .package import version_of
+from .publishing import not_ready, package_of
+
+PRESS = re.compile(r"[a-z0-9-]{16,64}")
+CHANGED = "Someone else changed this just now."
+
+
+def _number(value: Any) -> int:
+    if type(value) is not int or value < 0:
+        raise ValidationError({"detail": "Reload the article and try again."})
+    return value
+
+
+def _state(article: Article) -> Dict[str, Any]:
+    """What the page and the screen around it need beside the words."""
+    return {**store.state(article), "version": version_of(article.document), "notReady": not_ready(article)}
+
+
+def _press(value: Any) -> str:
+    if not isinstance(value, str) or not PRESS.fullmatch(value):
+        raise ValidationError({"detail": "Reload the article and try again."})
+    return value
+
+
+class _ArticleOf(MyStartupAccess):
+    """An article of the chosen startup. Any other one is not found."""
+
+    def article(self, article_id) -> Article:
+        if self.company is None or self.company.organization_id is None:
+            raise NotFound("Article not found.")
+        return get_object_or_404(Article.objects.select_related("organization", "run"), pk=article_id,
+                                 organization_id=self.company.organization_id)
+
+    def describe(self, article: Article) -> Dict[str, Any]:
+        """What the screen around the page needs."""
+        look = website.look_of(article.organization)
+        address = lease.issue(article, user=self.request.user, company_id=self.company.pk)
+        return {"id": str(article.pk), "runId": article.run.run_id if article.run_id else None, "title": article.document["title"],
+                "page": {"url": self.request.build_absolute_uri(address.address), "key": address.key, "expiresIn": lease.LIFETIME},
+                "showsWebsite": look.of_website, "website": website.state_of(article.organization),
+                "updatedAt": article.updated_at, "notes": len(current_notes(article.document)), **_state(article)}
+
+
+class ArticleView(_ArticleOf, APIView):
+    """One article, with a fresh address for its page."""
+
+    def get(self, request, article_id):
+        article = self.article(article_id)
+        if asked.collect(article):
+            article = self.article(article_id)
+        return Response(self.describe(article))
+
+
+class ArticlePageActionView(_ArticleOf, APIView):
+    """Everything the page asks for through the app. A save is small and frequent, so it has a limit of its own."""
+
+    startup_throttle_scope = "founder_article_page"
+
+    def post(self, request, article_id, action):
+        article = self.article(article_id)
+        return getattr(self, f"_{action}")(article, request.data if isinstance(request.data, dict) else {})
+
+    def _answer(self, article: Article, *, touched=(), whole: bool = False, status: int = 200, **more) -> Response:
+        look = website.look_of(article.organization)
+        return Response({**page.answer(article.document, state=_state(article), look=look, touched=touched, whole=whole), **more}, status=status)
+
+    def _current(self, article: Article, **more) -> Response:
+        return self._answer(self.article(article.pk), whole=True, **more)
+
+    def _edits(self, article: Article, data) -> Response:
+        commands = data.get("commands")
+        try:
+            saved = store.edit(article.pk, commands, number=_number(data.get("number")), press=_press(data.get("press")), user=self.request.user)
+        except (store.ChangedElsewhere, NoSuchPart):
+            return self._current(article, status=409, detail=CHANGED)
+        except NotAnArticle as exc:
+            return Response({"detail": str(exc)}, status=400)
+        saved.article.organization = article.organization
+        return self._answer(saved.article, touched=saved.touched)
+
+    def _step(self, article: Article, data, kind: str) -> Response:
+        try:
+            saved = store.step(article.pk, kind, press=_press(data.get("press")), user=self.request.user)
+        except store.NothingToTakeBack:
+            return self._current(article, status=409, detail=f"There is nothing to {kind}.")
+        saved.article.organization = article.organization
+        return self._answer(saved.article, touched=saved.touched, whole=True)
+
+    def _undo(self, article: Article, data) -> Response:
+        return self._step(article, data, ArticleEdit.UNDO)
+
+    def _redo(self, article: Article, data) -> Response:
+        return self._step(article, data, ArticleEdit.REDO)
+
+    def _latest(self, article: Article, data) -> Response:
+        """The article as it is now: some parts, only what is new since ``number``, or everything."""
+        if article.working and asked.collect(article):
+            article = self.article(article.pk)
+        parts = data.get("parts")
+        if isinstance(parts, list) and all(isinstance(part, str) for part in parts):
+            return self._answer(article, touched=parts[:100])
+        if data.get("number") == article.number:
+            return self._answer(article)
+        since = store.touched_since(article, data["number"]) if type(data.get("number")) is int else ()
+        return self._answer(article, touched=since, whole=True)
+
+    def _ask(self, article: Article, data, kind: str) -> Response:
+        part, words = data.get("part"), data.get("words")
+        if not isinstance(part, str) or not isinstance(words, str):
+            raise ValidationError({"detail": "Say what should change."})
+        try:
+            asked.start(article, part, kind, words.strip(), press=_press(data.get("press")), user=self.request.user)
+        except asked.NotPossible as exc:
+            return Response({"detail": str(exc)}, status=exc.status)
+        return self._answer(self.article(article.pk), status=202)
+
+    def _change(self, article: Article, data) -> Response:
+        return self._ask(article, data, asked.REWRITE)
+
+    def _picture(self, article: Article, data) -> Response:
+        return self._ask(article, data, asked.NEW_PICTURE)
+
+
+class ArticlePrepareView(_ArticleOf, APIView):
+    """The founder stopped typing. A connected website starts building and checking the real page, so that Publish is quick."""
+
+    def post(self, request, article_id):
+        article = self.article(article_id)
+        waits = bool(not_ready(article))
+        return Response({"check": None if waits else website.start_check(article.organization, package_of(article), request.user)})
+
+
+@method_decorator(xframe_options_exempt, name="dispatch")
+class ArticlePageView(APIView):
+    """The page. Its address is the permission: short-lived, for one person and one article."""
+
+    authentication_classes = ()
+    permission_classes = ()
+    http_method_names = ["get", "head"]
+
+    def get(self, request, token):
+        found = lease.redeem(token)
+        if found is None:
+            response = HttpResponse("<!doctype html><meta charset=utf-8><p>This page has expired. Open the article again.</p>", status=410)
+            response["Content-Security-Policy"] = f"default-src 'none'; frame-ancestors {lease.ancestors()}; sandbox"
+        else:
+            article, key = found
+            nonce = secrets.token_urlsafe(18)
+            state = {**_state(article), "key": key, "picture_price": asked.picture_price(article.organization)}
+            response = HttpResponse(page.page(article.document, look=website.look_of(article.organization), state=state, nonce=nonce))
+            response["Content-Security-Policy"] = page.rules(nonce, ancestors=lease.ancestors())
+        response["Cache-Control"] = "private, no-store"
+        response["Referrer-Policy"] = "no-referrer"
+        response["X-Content-Type-Options"] = "nosniff"
+        response["X-Robots-Tag"] = "noindex"
+        return response

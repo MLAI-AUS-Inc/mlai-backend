@@ -58,3 +58,6 @@ tldextract==5.4.0
 
 # Hosted apparel checkout and signed webhooks
 stripe==17.1.0
+
+# Founder articles: Markdown in, HTML out, the same way for the page, the preview and the package.
+markdown-it-py==4.2.0

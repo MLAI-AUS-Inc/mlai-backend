@@ -1,0 +1,226 @@
+"""Keeping, changing and opening articles, on a real database."""
+import json
+from unittest import mock
+from uuid import uuid4
+
+from django.test import TestCase
+from rest_framework.test import APIClient
+
+from content_factory.founder_journey_testing import make_new_journey_org
+from founder_articles import asked, lease, publishing, store, website
+from founder_articles.edits import changed
+from founder_articles.models import Article, ArticleEdit
+from founder_articles.tests.sample import STORE, article, part
+from founder_articles.writer import Answer
+from workflow_runs.models import ContentFactoryRun
+
+
+def press():
+    return uuid4().hex
+
+
+class _WithArticle(TestCase):
+    def setUp(self):
+        made = make_new_journey_org()
+        self.user, self.company, self.organization = made.owner, made.company, made.organization
+        self.run_ = ContentFactoryRun.objects.create(run_id=f"run-{uuid4().hex[:12]}", workflow="article_generation", status="completed",
+                                                     domain=self.organization.domain, organization=self.organization)
+        self.article = store.keep(self.run_, article())
+        self.client_ = APIClient()
+        self.client_.force_authenticate(self.user)
+
+    def url(self, rest="", *, article_id=None):
+        return f"/api/v1/my-startup/articles/{article_id or self.article.pk}{rest}?company_id={self.company.pk}"
+
+    def ask(self, action, **data):
+        return self.client_.post(self.url(f"/page/{action}"), data, format="json")
+
+    def words(self, html, *, number=0, part_id="intro", name=None):
+        return self.ask("edits", number=number, press=name or press(), commands=[{"do": "words", "part": part_id, "at": "text", "html": html}])
+
+
+class SavingTests(_WithArticle):
+    def test_a_run_has_one_article_and_a_second_hand_over_changes_nothing(self):
+        self.words("Mine.")
+        again = store.keep(self.run_, article(title="Something else"))
+        self.assertEqual((again.pk, again.document["title"], again.number), (self.article.pk, "How to pick a street tree", 1))
+
+    def test_a_save_is_kept_once_however_often_it_is_sent(self):
+        name = press()
+        first, second = self.words("Mine.", name=name), self.words("Mine.", name=name)
+        self.assertEqual((first.status_code, second.status_code, second.data["number"]), (200, 200, 1))
+        self.assertEqual(ArticleEdit.objects.count(), 1)
+        self.assertIn("Mine.", second.data["parts"]["intro"])
+
+    def test_two_people_on_different_parts_both_count_and_on_the_same_part_the_second_is_told(self):
+        self.assertEqual(self.words("Theirs.").status_code, 200)
+        self.assertEqual(self.words("Mine", part_id="why").status_code, 200)
+        refused = self.words("Mine.")
+        self.assertEqual((refused.status_code, refused.data["number"]), (409, 2))
+        self.assertIn("Theirs.", refused.data["body"])
+        self.assertEqual(self.words("Mine.", number=2).status_code, 200)
+
+    def test_undo_and_redo(self):
+        self.words("Mine.")
+        undone = self.ask("undo", press=press())
+        self.assertEqual((undone.data["number"], undone.data["undo"], undone.data["redo"], undone.data["changed"]), (2, False, True, ["intro"]))
+        self.assertIn("Councils plant", undone.data["body"])
+        redone = self.ask("redo", press=press())
+        self.assertIn("Mine.", redone.data["body"])
+        self.assertEqual(self.ask("redo", press=press()).status_code, 409)
+        self.assertEqual(list(ArticleEdit.objects.values_list("number", "kind", "takes_back")), [(3, "redo", 2), (2, "undo", 1), (1, "edit", None)])
+
+    def test_what_cannot_be_kept_is_refused_with_words(self):
+        for data in ({"commands": []}, {"commands": [{"do": "words", "part": "title", "html": ""}]}, {"commands": "x"},
+                     {"commands": [{"do": "keep-picture", "id": "x1", "picture": {"url": STORE + "x.webp"}}]}):
+            answer = self.ask("edits", number=0, press=press(), **data)
+            self.assertEqual(answer.status_code, 400, data)
+            self.assertTrue(answer.data["detail"])
+        self.assertEqual(self.ask("edits", number="0", press=press(), commands=[]).status_code, 400)
+        self.assertEqual(self.ask("edits", number=0, press="short", commands=[]).status_code, 400)
+        self.assertEqual(self.client_.post(self.url("/page/drop"), {}, format="json").status_code, 404)
+
+    def test_only_the_startup_of_the_article_can_open_or_change_it(self):
+        other = make_new_journey_org()
+        stranger = APIClient()
+        stranger.force_authenticate(other.owner)
+        for company in (other.company, self.company):
+            address = f"/api/v1/my-startup/articles/{self.article.pk}"
+            self.assertEqual(stranger.get(f"{address}?company_id={company.pk}").status_code, 404)
+            self.assertEqual(stranger.post(f"{address}/page/undo?company_id={company.pk}", {"press": press()}, format="json").status_code, 404)
+            self.assertEqual(stranger.post(f"{address}/prepare?company_id={company.pk}", {}, format="json").status_code, 404)
+        self.assertIn(APIClient().get(self.url()).status_code, (401, 403))
+
+
+class OpeningTests(_WithArticle):
+    def test_the_page_opens_from_its_address_alone_and_only_for_a_while(self):
+        described = self.client_.get(self.url()).data
+        self.assertEqual((described["title"], described["number"], described["showsWebsite"], described["notes"]), ("How to pick a street tree", 0, False, 1))
+        address = described["page"]["url"].replace("http://testserver", "")
+        opened = APIClient().get(address)
+        html = opened.content.decode()
+        self.assertEqual(opened.status_code, 200)
+        self.assertIn("Councils plant <strong>thousands</strong>", html)
+        self.assertIn(described["page"]["key"], html)
+        self.assertIn("sandbox allow-scripts", opened["Content-Security-Policy"])
+        self.assertEqual((opened["Cache-Control"], opened["Referrer-Policy"]), ("private, no-store", "no-referrer"))
+        self.assertNotIn("X-Frame-Options", opened)
+        with mock.patch.object(lease, "LIFETIME", -1):
+            self.assertEqual(APIClient().get(address).status_code, 410)
+        self.assertEqual(APIClient().get("/api/v1/my-startup/article-page/forged/").status_code, 410)
+
+    def test_the_address_stops_when_the_person_leaves_the_startup(self):
+        address = self.client_.get(self.url()).data["page"]["url"].replace("http://testserver", "")
+        self.user.is_active = False
+        self.user.save()
+        self.assertEqual(APIClient().get(address).status_code, 410)
+
+    def test_a_website_that_is_broken_or_not_connected_changes_nothing_but_the_picture(self):
+        with mock.patch.object(website, "_adapter", side_effect=RuntimeError("down")):
+            described = self.client_.get(self.url())
+            self.assertEqual((described.status_code, described.data["showsWebsite"], described.data["website"]["state"]), (200, False, "unknown"))
+            self.assertEqual(self.words("Still saved.").status_code, 200)
+            prepared = self.client_.post(self.url("/prepare"), {}, format="json")
+            self.assertEqual((prepared.status_code, prepared.data["check"]), (200, None))
+
+    def test_a_marked_sentence_waits_for_the_founder_and_nothing_else_does(self):
+        self.assertIn("One place", publishing.not_ready(self.article))
+        with mock.patch.object(website, "start_check") as started:
+            self.client_.post(self.url("/prepare"), {}, format="json")
+            started.assert_not_called()
+            note = self.article.document["notes"][0]
+            settled = self.ask("edits", number=0, press=press(), commands=[{"do": "settle", "part": note["part"], "words": note["words"]}])
+            self.assertEqual((settled.status_code, settled.data["notReady"], settled.data["notes"]), (200, "", []))
+            started.return_value = {"state": "checking"}
+            self.assertEqual(self.client_.post(self.url("/prepare"), {}, format="json").data["check"], {"state": "checking"})
+            self.assertEqual(started.call_args.args[1]["version"], settled.data["version"])
+        self.assertIn("One place", self.ask("undo", press=press()).data["notReady"])
+        self.assertEqual(self.words("Another opening.").data["notReady"], "")
+
+    def test_the_version_follows_the_words(self):
+        first = self.client_.get(self.url()).data["version"]
+        self.assertEqual(publishing.package_of(self.article)["version"], first)
+        self.assertNotEqual(self.words("One more change.").data["version"], first)
+        self.assertEqual(self.ask("undo", press=press()).data["version"], first)
+        self.assertEqual(list(publishing.of(self.article.organization)), [self.article])
+
+
+class AskedTests(_WithArticle):
+    def setUp(self):
+        super().setUp()
+        self.answers = {}
+        for name, does in (("ask", lambda request: self.sent.append(json.loads(json.dumps(request))) or Answer(202, {})),
+                           ("result", lambda job: self.answers.get(job, Answer(200, {"status": "working"})))):
+            patcher = mock.patch(f"founder_articles.asked.writer.{name}", side_effect=does)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.sent = []
+
+    def test_a_part_is_written_again_and_can_be_undone(self):
+        name = press()
+        started = self.ask("change", part="intro", words="Shorter", press=name)
+        self.assertEqual((started.status_code, started.data["working"]), (202, {"intro": "rewrite"}))
+        self.assertEqual((self.sent[0]["part"]["text"], self.sent[0]["words"], self.sent[0]["job"]), (part(article(), "intro")["text"], "Shorter", name))
+        self.assertEqual(self.ask("change", part="intro", words="Again", press=press()).status_code, 409)
+        self.assertEqual(self.ask("latest", number=0).data["working"], {"intro": "rewrite"})
+        self.answers[name] = Answer(200, {"status": "done", "result": {"paragraphs": ["Trees **last**.", "A second one."]}})
+        latest = self.ask("latest", number=0)
+        self.assertEqual((latest.data["working"], latest.data["number"], len(latest.data["changed"])), ({}, 1, 2))
+        self.assertIn("Trees <strong>last</strong>.", latest.data["body"])
+        self.assertIn("Councils plant", self.ask("undo", press=press()).data["body"])
+
+    def test_words_typed_meanwhile_stay_and_a_part_that_is_gone_is_left_alone(self):
+        name = press()
+        self.ask("change", part="intro", words="Shorter", press=name)
+        self.ask("edits", number=0, press=press(), commands=[{"do": "remove", "part": "intro"}])
+        self.answers[name] = Answer(200, {"status": "done", "result": {"paragraphs": ["Trees."]}})
+        latest = self.ask("latest", number=1)
+        self.assertEqual((latest.data["working"], latest.data["number"]), ({}, 1))
+
+    def test_a_failure_is_told_and_can_be_tried_again(self):
+        name = press()
+        self.ask("change", part="intro", words="Shorter", press=name)
+        self.answers[name] = Answer(200, {"status": "failed"})
+        self.assertEqual(set(self.ask("latest", number=0).data["failed"]), {"intro"})
+        self.assertEqual(self.ask("change", part="intro", words="Shorter", press=press()).status_code, 202)
+
+    def test_a_request_that_never_arrived_is_sent_again(self):
+        name = press()
+        self.ask("change", part="intro", words="Shorter", press=name)
+        self.answers[name] = Answer(404, {})
+        self.ask("latest", number=0)
+        self.assertEqual([request["job"] for request in self.sent], [name, name])
+
+    def test_a_new_picture_is_charged_once_and_paid_back_when_it_fails(self):
+        with mock.patch("founder_articles.asked.picture_cost", return_value=2), mock.patch("roo.services.PointsService.spend") as spend, \
+                mock.patch("roo.services.PointsService.refund") as refund, mock.patch("roo.models.Ledger.objects") as ledger:
+            ledger.filter.return_value.exists.return_value = True
+            name = press()
+            self.assertEqual(self.ask("picture", part="main-picture", words="A wattle", press=name).status_code, 202)
+            self.assertEqual((spend.call_args.kwargs["delta"], self.sent[0]["picture"]["asked"]), (2, "A young gum tree beside a road"))
+            self.answers[name] = Answer(200, {"status": "done", "result": {"picture": {"url": STORE + "new.webp", "alt": "A wattle", "asked": "A wattle"}}})
+            latest = self.ask("latest", number=0)
+            self.assertEqual(latest.data["around"]["main-picture.url"], STORE + "new.webp")
+            refund.assert_not_called()
+            second = press()
+            self.ask("picture", part="map", words="", press=second)
+            self.answers[second] = Answer(200, {"status": "failed"})
+            self.assertEqual(set(self.ask("latest", number=1).data["failed"]), {"map"})
+            self.assertEqual(refund.call_args.kwargs["original_spend_key"], f"founder-article:{second}:charge")
+        self.assertEqual(asked.picture_price(self.organization) == "" or "Roo Point" in asked.picture_price(self.organization), True)
+
+    def test_an_answer_that_cannot_be_used_counts_as_a_failure(self):
+        name = press()
+        self.ask("change", part="points", words="Shorter", press=name)
+        self.answers[name] = Answer(200, {"status": "done", "result": {"paragraphs": ["wrong form"]}})
+        self.assertEqual(set(self.ask("latest", number=0).data["failed"]), {"points"})
+
+
+class HistoryTests(_WithArticle):
+    def test_the_history_holds_the_words_before_and_after(self):
+        self.words("Mine.")
+        row = ArticleEdit.objects.get()
+        self.assertEqual(row.change["parts"]["intro"]["after"]["text"], "Mine.")
+        self.assertEqual(row.made_by, self.user)
+        self.assertEqual(changed(article(), [{"do": "words", "part": "intro", "at": "text", "html": "Mine."}]).change, row.change)
+        self.assertEqual(Article.objects.get().number, 1)

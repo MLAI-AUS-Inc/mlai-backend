@@ -1,0 +1,86 @@
+"""The one place where articles know about a founder's website.
+
+Everything here may fail or be missing. An article is written, opened, changed
+and kept all the same: only the picture of the website is then left out.
+"""
+from __future__ import annotations
+
+from functools import lru_cache
+import logging
+from typing import Any, Dict, Mapping, Optional
+
+from django.apps import apps
+
+from . import look
+
+logger = logging.getLogger(__name__)
+NOT_CONNECTED = {"state": "not_connected", "words": "", "action": None}
+
+
+def _adapter():
+    if not apps.is_installed("website_adapter"):
+        return None
+    import website_adapter
+
+    return website_adapter
+
+
+def connection_of(organization):
+    from content_factory.models import OrganizationContentConfig
+
+    config = OrganizationContentConfig.objects.select_related("website_connection").filter(organization=organization).first()
+    return config.website_connection if config else None
+
+
+@lru_cache(maxsize=4)
+def _opened(setup_id: str, saved_at: str) -> look.Look:
+    model = apps.get_model("website_adapter", "WebsiteSetup")
+    return look.read(model.objects.filter(pk=setup_id).values_list("look", flat=True).first())
+
+
+def look_of(organization) -> look.Look:
+    """How articles look on this startup's website, or the plain page."""
+    try:
+        if _adapter() is None:
+            return look.PLAIN
+        connection = connection_of(organization)
+        setup = apps.get_model("website_adapter", "WebsiteSetup").objects.filter(connection=connection).only(
+            "pk", "method_version", "prepared_at").first() if connection else None
+        return _opened(str(setup.pk), f"{setup.method_version} {setup.prepared_at}") if setup else look.PLAIN
+    except Exception:
+        logger.exception("The look of a website could not be read; its articles show on the plain page.")
+        return look.PLAIN
+
+
+def state_of(organization) -> Dict[str, Any]:
+    """Where the website stands, in the words of the connect stage."""
+    try:
+        adapter, connection = _adapter(), connection_of(organization)
+        if adapter is None or connection is None or not adapter.on_new_path(connection):
+            return dict(NOT_CONNECTED)
+        found = adapter.state_of(connection)
+        return dict(found) if isinstance(found, Mapping) else {**NOT_CONNECTED, "state": str(found)}
+    except Exception:
+        logger.exception("The state of a website could not be read.")
+        return {**NOT_CONNECTED, "state": "unknown"}
+
+
+def start_check(organization, package: Mapping, user) -> Optional[str]:
+    """Build and check an article on the website ahead of time. A website that is not ready is no reason to stop."""
+    try:
+        adapter, connection = _adapter(), connection_of(organization)
+        if adapter is None or connection is None or not adapter.on_new_path(connection):
+            return None
+        return str(getattr(adapter.start_check(connection, package, user), "pk", "") or "") or None
+    except Exception:
+        logger.exception("The check of an article could not be started.")
+        return None
+
+
+def writes_on_new_path(organization, user) -> bool:
+    """Whether a new article for this startup is written and reviewed here rather than on the older path."""
+    adapter = _adapter()
+    if adapter is None:
+        return False
+    connection = connection_of(organization)
+    return bool(adapter.on_new_path(connection) if connection else adapter.new_path_open(user))
