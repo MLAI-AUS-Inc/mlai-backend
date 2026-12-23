@@ -17,7 +17,7 @@ NEXT_ACTION_LABELS = {"verify-access": "Check GitHub access", "scan": "Scan repo
     "ci-attestation": "Recheck verification", "verify": "Verify website", "prepare": "Check website again"}
 # Cleanup, re-verification and dispatch follow-ups run in the background and can
 # stay queued for days. None of them is the owner's current website operation.
-BACKGROUND_OPERATION_ACTIONS = ("article-recheck", "goal-alert", "cancel-operation", "source-reverify", "worker_followup", "superseded-setup-cleanup", "live-status")
+BACKGROUND_OPERATION_ACTIONS = ("goal-alert", "cancel-operation", "source-reverify", "worker_followup", "superseded-setup-cleanup", "live-status")
 # While the server re-checks a website's source, the proof that check renews is
 # reported as running instead of as an action for the owner to take.
 SOURCE_CHECK_FACTS = {"inventory": "scan", "verification": "preview", "deployment": "activation"}

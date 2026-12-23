@@ -9,9 +9,8 @@ cases drive those producers through their own entry points, not stubs:
   to ``approve_on_github`` with the pull request URL ("manual"), an ask that
   ends once the pull request is recorded merged or closed, or the branch moved
   on, and a copied draft is then done;
-- with V2 switched off afterwards, ``_maybe_auto_publish_setup`` (reaching its
-  owner-click guard) and ``maybe_merge_prepared_setup`` still never merge an
-  unapproved setup (G10);
+- with V2 switched off afterwards, ``maybe_merge_prepared_setup`` still never
+  merges an unapproved setup (G10);
 - be-draft's copy receipt or posted link makes a content_only draft done with
   ``next: view_draft``, and a draft with neither stays in review;
 - a GitHub return reason that be-github-a's callback stores shows in
@@ -229,24 +228,18 @@ class OwnerSetupApproveTests(TestCase):
         response, _remote, _merge = self.approve(self.run, {"merge": "auto"})
         self.assertEqual(response.status_code, 200, getattr(response, "data", response.content))
         unapproved = _setup_run(self.built)
-        # The shape the auto-publish hook acts on: a completed setup with its pull request open and not merged.
+        # A completed setup with its pull request open and not merged.
         result = deepcopy(unapproved.result)
         result["status"] = "pr_created"
         result["article_system_setup"].update(status="pr_created", merge_status="not_merged")
         ContentFactoryRun.objects.filter(pk=unapproved.pk).update(
             status="completed", approval_state="approved", current_step="create_pull_request", result=result)
         unapproved.refresh_from_db()
-        self.assertTrue(views._setup_pending_status_allows_auto_publish(unapproved))
         self.assertFalse(self.built.config.requires_review)
         context = SimpleNamespace(organization=self.built.organization, company=self.built.company)
         with override_settings(**V2_OFF):
             self.assertFalse(cohort.is_new_journey(self.built.organization))
-            with mock.patch.object(views, "_org_config_enables_auto_publish", return_value=True), \
-                    mock.patch.object(views, "_attempt_setup_publish_merge", return_value={"outcome": "merged"}) as merge:
-                with self.assertLogs("content_factory.vibe_marketing_views", "INFO") as logs:
-                    views._maybe_auto_publish_setup(run=unapproved, context=context)
-                self.assertTrue(any("vibe_marketing_setup_auto_publish_waits_for_owner" in line
-                                    and unapproved.run_id in line for line in logs.output), logs.output)
+            with mock.patch.object(views, "_attempt_setup_publish_merge", return_value={"outcome": "merged"}) as merge:
                 outcome = website_prepare.maybe_merge_prepared_setup(unapproved, context, self.built.config,
                                                                      user=self.built.owner)
             merge.assert_not_called()

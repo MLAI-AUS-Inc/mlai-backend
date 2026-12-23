@@ -181,9 +181,8 @@ class BillingClarityTests(SimpleTestCase):
         self.assertEqual(int(response["X-MLAI-Payload-Bytes"]), len(response.content))
         self.assertEqual(response.content, JSONRenderer().render(payload))
 
-    def test_setup_is_free_and_account_balance_is_named(self):
-        from .billing import build_roo_points_payload, get_content_factory_setup_cost_points
-        self.assertEqual(get_content_factory_setup_cost_points("customer.test"), 0)
+    def test_account_balance_is_named(self):
+        from .billing import build_roo_points_payload
         payload = build_roo_points_payload(domain="customer.test", action="article_generation", current_balance=2,
             account_email="sam@example.test", other_founder_has_points=True)
         # The masked account stays in its own key; the sentence names numbers only.

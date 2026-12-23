@@ -490,11 +490,6 @@ def _persist_prepare_claim(op, *, now):
         changed = query.update(**fields)
     if owns_goal(op) and changed != 1:
         return None
-    if changed == 1 and op.state in ("needs_attention", "stopped"):
-        from .article_recovery import enabled as recovery_enabled
-        if recovery_enabled(getattr(op.connection, "organization_id", None)):
-            from .article_recovery_metrics import observe_stop
-            transaction.on_commit(lambda pk=op.pk: observe_stop(pk), robust=True)
     return op
 
 
@@ -1709,12 +1704,6 @@ def wake_prepare_for_source(connection_id, *, organization_id, owned_merge_run_i
     if latest and (terminal_first_article_goal(latest) or retains_child(latest) or holds(latest)):
         return None
     from .website_readiness_rules import holds_prepare
-    if not owned_merge_run_id and not carried:
-        from .article_recovery_checks import holds_push
-        if holds_push(connection, latest):
-            from .website_prepare_sticky_stop import settle_source_scans
-            settle_source_scans(connection, latest, source_sha=source_sha)
-            return None
     if not owned_merge_run_id and holds_prepare(connection):
         # The readiness record holds this website Ready: its own verify-only
         # check owns the source change; a full setup needs an explicit action.

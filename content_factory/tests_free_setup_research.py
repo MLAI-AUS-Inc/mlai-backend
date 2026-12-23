@@ -20,9 +20,10 @@ from . import vibe_marketing_views as views
 from .billing import (
     FREE_SETUP_ACTIONS,
     build_roo_points_payload,
-    enforce_free_setup_daily_cap,
+    check_free_setup_daily_cap,
     free_setup_actions,
     normalized_account_key,
+    record_free_setup_use,
 )
 
 FREE_ON = {"ARTICLES_FREE_SETUP_RESEARCH_ENABLED": True,
@@ -77,6 +78,12 @@ class FreeSetupGateTests(SimpleTestCase):
                 self.assertEqual((payload["roo_points_billing_status"], payload["roo_points_required"]), ("gated", 6))
 
 
+def use_free_setup(user, action, *, now):
+    """One free run that starts: the check before it, then the record of it."""
+    check_free_setup_daily_cap(user, action, now=now)
+    record_free_setup_use(user, action, now=now)
+
+
 @override_settings(**FREE_ON)
 class FreeSetupDailyCapTests(SimpleTestCase):
     def setUp(self):
@@ -86,28 +93,28 @@ class FreeSetupDailyCapTests(SimpleTestCase):
         founder = SimpleNamespace(pk=1, email="founder@example.test")
         same_email = SimpleNamespace(pk=2, email=" FOUNDER@example.test ")
         for offset in range(5):
-            enforce_free_setup_daily_cap(founder if offset % 2 else same_email, "startup_autofill", now=1_000 + offset)
+            use_free_setup(founder if offset % 2 else same_email, "startup_autofill", now=1_000 + offset)
         with self.assertRaises(Throttled) as limited:
-            enforce_free_setup_daily_cap(founder, "startup_autofill", now=2_000)
+            use_free_setup(founder, "startup_autofill", now=2_000)
         # The oldest use (t=1000) frees its slot 24 hours later.
         self.assertEqual(limited.exception.wait, 1_000 + 86_400 - 2_000 + 1)
         self.assertIn("Expected available in", str(limited.exception.detail))
         # Another account and another action have their own counters.
-        enforce_free_setup_daily_cap(SimpleNamespace(pk=3, email="other@example.test"), "startup_autofill", now=2_000)
-        enforce_free_setup_daily_cap(founder, "website_baseline", now=2_000)
+        use_free_setup(SimpleNamespace(pk=3, email="other@example.test"), "startup_autofill", now=2_000)
+        use_free_setup(founder, "website_baseline", now=2_000)
         # The window rolls rather than resetting at midnight.
-        enforce_free_setup_daily_cap(founder, "startup_autofill", now=1_000 + 86_400)
+        use_free_setup(founder, "startup_autofill", now=1_000 + 86_400)
 
     def test_baseline_allows_two_and_zero_disables_the_cap(self):
         founder = SimpleNamespace(pk=1, email="")
         self.assertEqual(normalized_account_key(founder), "user:1")
-        enforce_free_setup_daily_cap(founder, "website_baseline", now=10)
-        enforce_free_setup_daily_cap(founder, "website_baseline", now=11)
+        use_free_setup(founder, "website_baseline", now=10)
+        use_free_setup(founder, "website_baseline", now=11)
         with self.assertRaises(Throttled):
-            enforce_free_setup_daily_cap(founder, "website_baseline", now=12)
+            use_free_setup(founder, "website_baseline", now=12)
         with override_settings(ARTICLES_FREE_SETUP_BASELINE_DAILY_CAP=0):
             for second in range(10):
-                enforce_free_setup_daily_cap(founder, "website_baseline", now=20 + second)
+                use_free_setup(founder, "website_baseline", now=20 + second)
 
     def test_gate_checks_the_cap_only_for_the_free_waiver_and_records_nothing(self):
         user = SimpleNamespace(pk=9, email="cap@example.test")

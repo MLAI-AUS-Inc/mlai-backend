@@ -362,13 +362,6 @@ def _write_locked_run(run, receipt):
     run.result = result
 
 
-def _write_run(run, receipt):
-    with transaction.atomic():
-        current = ContentFactoryRun.objects.select_for_update().get(pk=run.pk)
-        _write_locked_run(current, receipt)
-        run.result = current.result
-
-
 def _save_daily(config, day):
     config.pillar_strategy = {**mapping(config.pillar_strategy), 'self_heal': day}
     OrganizationContentConfig.objects.filter(pk=config.pk).update(pillar_strategy=config.pillar_strategy)

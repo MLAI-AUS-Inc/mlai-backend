@@ -71,7 +71,6 @@ STAFF_HOLD_REASONS = {
 # founder_articles.runs: a marked run that finished an hour ago, and still no article.
 SAVED_ARTICLE_REASONS = {"finished_draft_not_saved": "A finished draft could not be saved for its founder for an hour"}
 ARTICLE_RECOVERY_REASONS = {
-    "repo_health_probe_stalled": "A website build probe needs staff reconciliation",
     "resume_reconciliation_required": "An article recovery needs staff to reconcile its dispatch",
 }
 PRIVATE_DETAILS = {

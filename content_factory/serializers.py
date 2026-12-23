@@ -1,6 +1,6 @@
 from rest_framework import serializers
 
-from .models import ComponentMapping, GeneratedComponent
+from .models import GeneratedComponent
 
 
 class GeneratedComponentSerializer(serializers.ModelSerializer):
@@ -22,20 +22,6 @@ class GeneratedComponentListSerializer(serializers.ModelSerializer):
     class Meta:
         model = GeneratedComponent
         fields = ['name', 'source', 'similarity_score', 'updated_at']
-
-
-class ComponentMappingSerializer(serializers.ModelSerializer):
-    """Serializer for component mapping summary."""
-
-    class Meta:
-        model = ComponentMapping
-        fields = [
-            'mapping_data', 'total_components', 'matched_count', 'generated_count',
-            'generation_status', 'design_guide_path', 'storage_local_path',
-            'storage_pr_url', 'storage_branch_url', 'failed_components',
-            'last_scan_commit', 'last_scan_at'
-        ]
-        read_only_fields = ['last_scan_at']
 
 
 # =============================================================================
@@ -414,16 +400,6 @@ class ContentIslandGraphSerializer(serializers.Serializer):
             }
             for edge in obj.get('edges') or []
         ]
-
-
-class SEODashboardSerializer(serializers.Serializer):
-    """Serializer for SEO dashboard aggregate data."""
-    total_keywords = serializers.IntegerField()
-    by_status = serializers.DictField()
-    by_tier = serializers.DictField()
-    top_opportunities = ResearchedKeywordListSerializer(many=True)
-    clusters = serializers.IntegerField()
-    articles_written = serializers.IntegerField()
 
 
 from .models import ContentFactoryHealingRecord, ContentFactoryLearningEntry

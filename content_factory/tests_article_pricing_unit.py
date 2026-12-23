@@ -273,24 +273,6 @@ class ArticleConsentTransportTests(_LegacyRunLookupTests):
             self.assertEqual(confirm.call_args.kwargs["expected_cost_points"], 6)
             self.assertEqual(confirm.call_args.kwargs["client_request_id"], self.data["client_request_id"])
 
-    def test_authenticated_app_forwards_actual_quote_for_direct_and_source_articles(self):
-        from integrations import api_views_content_factory_app as app
-        user = Obj(pk=7, email="founder@example.test", first_name="Test", last_name="Founder", avatar_url="")
-        for alias in ("expectedCostPoints", "expected_cost_points"):
-            for source in ("", "research"):
-                with patch.object(app, "_ensure_actor_id", return_value="mlai_user:7"), \
-                     patch.object(app, "_assert_domain_access", return_value=(None, "example.test")), \
-                     patch.object(app, "confirm_topic", side_effect=self.error) as confirm, \
-                     patch.object(app, "trigger_article_generation", side_effect=self.error) as generate:
-                    request = Obj(user=user, data={**self.data, "target_keyword": "founder tools", alias: 6, "source_run_id": source})
-                    response = app.ContentFactoryAppArticleView().post(request)
-                self.assertEqual((response.status_code, response.data), (409, self.error.payload))
-                if source:
-                    self.assertEqual(confirm.call_args.kwargs["expected_cost_points"], 6)
-                else:
-                    self.assertEqual(generate.call_args.args[1][alias], 6)
-
-
 class ArticleAdmissionQuoteTests(_LegacyRunLookupTests):
     def setUp(self):
         super().setUp()

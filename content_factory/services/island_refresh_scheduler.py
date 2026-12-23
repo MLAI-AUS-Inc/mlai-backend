@@ -186,11 +186,6 @@ def _partition_configs() -> tuple[list, list]:
     return eligible, skipped
 
 
-def _eligible_configs() -> list:
-    """Every seedable org with researched keywords to recluster."""
-    return _partition_configs()[0]
-
-
 def _seed_cold_start_islands(organization) -> int:
     """Seed an org's first islands from its pillars, as a refresh's load step would."""
     from content_factory.content_islands import seed_islands_from_bootstrap_pillars

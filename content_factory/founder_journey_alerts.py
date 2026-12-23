@@ -115,7 +115,6 @@ P2_REASON_LABELS = {
     # E7: founder_transitions, one per ask that waited past its per-action threshold.
     "ask_waiting": "A founder ask has waited past its staff threshold",
     # Workstream 5: content_factory.staff_hold_alerts, behind ARTICLES_STAFF_HOLD_ALERTS_ENABLED.
-    "repo_health_probe_stalled": "A website build probe needs staff reconciliation",
     "resume_reconciliation_required": "An article recovery needs staff to reconcile its dispatch",
     "article_staff_hold": "An article's final check is held for staff",
     "article_staff_hold_24h": "An article has been held for staff for 24 hours",
@@ -178,7 +177,7 @@ DETAIL_KEY = re.compile(r"[a-z][a-z0-9_]{0,40}")
 INCIDENT_WINDOW = timedelta(days=7)
 PRODUCT_MONTHLY, PRODUCT_WEBSITE, PRODUCT_ARTICLES, PRODUCT_STARTUP = "monthly_update", "website", "articles", "startup"
 WEBSITE_REASONS = frozenset({
-    "connection_invariant", "ladder_exhausted", "setup_attempts_spike", "repo_health_probe_stalled",
+    "connection_invariant", "ladder_exhausted", "setup_attempts_spike",
     "deploy_not_detected", "merge_rejected_twice", "pull_request_cap", "hosting_retired", "domain_claim_disputed",
     "source_change_repeated",
 })
@@ -186,7 +185,7 @@ WEBSITE_ASKS = frozenset({
     "approve_setup", "authorize_github", "approve_on_github", "waiting_github_owner_approval", "choose_repository",
     "choose_articles_page", "deploy_site", "send_pr_to_reviewer", "add_website",
 })
-WEBSITE_WORKFLOW_MARKERS = ("setup", "scaffold", "scan", "prepare", "connect", "repo_health")
+WEBSITE_WORKFLOW_MARKERS = ("setup", "scaffold", "scan", "prepare", "connect")
 ARTICLE_REASONS = frozenset({"no_draft_24h", "your_turn_72h", "first_article_attempts_exhausted",
                              "article_safety_review_required", "article_quality_review_required",
                              "article_staff_hold", "article_staff_hold_24h", "claim_findings_delivered",

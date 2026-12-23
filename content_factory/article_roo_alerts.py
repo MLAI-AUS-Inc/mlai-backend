@@ -27,7 +27,6 @@ WAITING = ("roo_queued", "roo_checking")
 MAX_ATTEMPTS = 3
 SENT = "We couldn't finish the website preview. We've sent the issue to the MLAI tech team."
 REASONS = {
-    "recovery": "The founder requested help with a blocked Articles preview.",
     "setup": "Website setup exhausted automatic repairs.",
     "handoff": "The Articles preview stopped without a reviewable change.",
     "preview": "A staff-owned article preview check exhausted automatic repairs.",
@@ -195,42 +194,6 @@ def _setup_proof(op, run):
     if (exhausted and staff.get("repair_stop") == exhausted["stop"]
             and type(exhausted.get("rounds")) is int and exhausted["rounds"] > 0):
         return [str(op.pk), staff["since"], exhausted["stop"]]
-    # Private setup may use a terminal team-owned stop instead of a legacy repair
-    # receipt. Only a current, enrolled worker observation can establish it.
-    hold = _map(receipt.get("adapter_hold"))
-    if hold and hold.get("reason") in {"original_failed", "verification_failed", "capacity_exhausted",
-                                       "missing_assets", "missing_dependencies", "service_unavailable", "unsupported"}:
-        projection = _map(_map(run.result).get("delivery_v1"))
-        progress = _map(projection.get("adapter_progress_v1"))
-        outcome = _map(progress.get("outcome"))
-        latest = _map(projection.get("latest"))
-        generation = progress.get("generation")
-        reason = hold["reason"]
-        scope = _map(latest.get("scope"))
-        request = _map(run.run_request)
-        # Enrollment belongs to the server's workflow reservation. A worker
-        # request cannot self-enroll by echoing private setup flags.
-        workflow = op.connection.operations.filter(
-            pk=request.get("operation_id"), generation=op.generation, action="workflow").first()
-        enrollment = _map(getattr(workflow, "payload", None))
-        if (projection.get("enrolled") is True and type(generation) is int and generation == run.result.get("generation")
-                and latest.get("execution") == [generation, run.result.get("state_version")]
-                and scope and progress.get("scope") == _digest(scope)
-                and all(request.get(k) == v for k, v in scope.items() if k not in {"domain", "github_repo"})
-                and workflow and workflow.state not in {"cancelled", "deleted", "denied"}
-                and enrollment.get("private_setup_review_v2") is True
-                and enrollment.get("adapter_pool") == "astra-private-v2"
-                and enrollment.get("run_id") == run.run_id and type(request.get("operation_attempt")) is int
-                and enrollment.get("attempt") == request["operation_attempt"]
-                and type(outcome.get("progress")) is int and 0 < outcome["progress"] < 100
-                and outcome.get("checkpoint") in {"discovery", "original", "editing", "verification"}
-                and outcome.get("owner") == "team" and outcome.get("next_action") == "none"
-                and outcome.get("stage") in {"preparation", "original", "editing", "verification", "review"}
-                and reason == outcome.get("reason") == staff.get("repair_stop")
-                and progress.get("binding") == _digest([latest["scope"], run.run_id, generation, outcome])
-                and hold.get("key") == _digest([run.run_id, progress["binding"], reason])
-                and hold.get("attempt") == op.payload.get("attempt")):
-            return [str(op.pk), staff["since"], hold["key"]]
     return None
 
 
@@ -344,9 +307,6 @@ def _current(row):
     if not OrganizationContentConfig.objects.filter(organization_id=row.connection.organization_id,
                                                       website_connection_id=row.connection_id).exists():
         return False
-    if payload.get("kind") == "recovery":
-        from .article_recovery import current_incident
-        return current_incident(row)
     run = ContentFactoryRun.objects.filter(pk=payload.get("run"), organization_id=row.connection.organization_id).first()
     op = current_operation(row.connection) if payload.get("kind") in ("setup", "handoff") else None
     return payload == _incident(row.connection, run, op)
@@ -424,15 +384,8 @@ def _advance(pk, now):
         return _change(row, "roo_queued")
     if _change(row, "roo_sending") != "roo_sending":
         return "lost_claim"
-    detail = ""
-    if row.payload["kind"] == "recovery":
-        detail = (f" Check {row.payload['stage']} for {row.payload['category']} "
-                  "and confirm the signed-out inputs.")
-    text = (f"{REASONS[row.payload['kind']]}{detail} Inspect startup {row.payload['organization']} "
+    text = (f"{REASONS[row.payload['kind']]} Inspect startup {row.payload['organization']} "
             f"and run record {row.payload['run']} in the staff console. Check the rendered preview before retrying.")
-    from .article_recovery import enabled as recovery_enabled
-    if recovery_enabled(row.payload["organization"]):
-        text += f" Reference {row.idempotency_key[-12:]}."
     try:
         reply = client.chat_postMessage(channel=channel, text=text, mrkdwn=False, unfurl_links=False, unfurl_media=False,
                                         client_msg_id=str(uuid5(NAMESPACE_URL, row.idempotency_key)))

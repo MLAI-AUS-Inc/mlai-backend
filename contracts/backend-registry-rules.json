@@ -103,11 +103,6 @@
       "shadow_flag": "ARTICLES_READINESS_RECHECK_RULES_ENABLED",
       "reason": "Website readiness weekly look: off unless the recheck rules are on for a listed domain. One branch-head read and one live page fetch per ready website a week; it records a check event and, after two failed looks, queues one verify-only check. It never alerts, so it has no history to hold back."
     },
-    "self_heal:repo_health": {
-      "shadow_flag": "ARTICLES_REPO_HEALTH_SHADOW_ENABLED",
-      "history_horizon": "ARTICLES_FOUNDER_JOURNEY_ALERTS_SINCE",
-      "reason": "Shadow mode counts eligible connections and due operations without creating jobs, contacting providers or sending alerts. The release history horizon bounds enrollment and dispatch."
-    },
     "self_heal:self_heal_report": {
       "grandfathered": true,
       "reason": "Shipped before F4 rule 7 with an on/off switch but no shadow mode; gated by ARTICLES_SELF_HEAL_REPORT_ENABLED."
