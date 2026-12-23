@@ -229,8 +229,12 @@ def _copy(event, state, organization):
     if event == "article_live":return "Your article is live!", f"{title} is now on {host}.", "View article"
     if event == "research_ready":return "Your research is ready", "Choose a topic for your next article.", "View your articles"
     if event == "article_stopped":
-        line = projection.line("stopped", run=run, outcome=projection.article_outcome(run))
-        return "We couldn't write this one", line["body"], "Open your startup"
+        from founder_articles import unwritten
+        body = projection.line("stopped", run=run, outcome=projection.article_outcome(run))["body"]
+        if unwritten.over(run):
+            # In the chat these words stand alone, without the subject.
+            body = f"We couldn't write {unwritten.name_of(run)}. {body}"
+        return "We couldn't write this one", body, "Open your startup"
     return {
         "ladder_exhausted": ("Your website's checks didn't accept the blog page", "Your articles are still ready to copy.", "Open your startup"),
         "staff_fixing_update": ("We're still fixing your blog setup", "This one is on us and nothing is needed from you. "
@@ -284,7 +288,7 @@ def _reserve(config, item, event, state, *, now, only_user=None):
     """Reserve metadata and ledger rows in the caller's organization transaction."""
     organization = config.organization
     company = _company(organization)
-    copy = _copy(event, state, organization)
+    copy = state.get("said") or _copy(event, state, organization)
     if not company or not copy:
         return 0
     ask = state.get("ask")
@@ -301,7 +305,7 @@ def _reserve(config, item, event, state, *, now, only_user=None):
             recipients = [only_user] if only_user.is_active else []
         else:
             recipients = [user for user in recipients if user.pk == only_user.pk]
-    link = projection.destination(organization, company.pk, run_id=state.get("run_id"), ask=ask, item=item)
+    link = state.get("link") or projection.destination(organization, company.pk, run_id=state.get("run_id"), ask=ask, item=item)
     if event == "research_ready" and state.get("topic_choices"):
         link = projection.destination(organization, company.pk, run_id=state["run_id"], ask="choose_research_topic")
     elif link and event == "research_ready":
@@ -339,6 +343,14 @@ SETUP_WORKFLOWS = frozenset({"article_system_setup", "hosted_native_verification
 
 def item_state(organization, run, *, config, now):
     """A notification item reads durable state, without the full dashboard queries."""
+    from founder_articles import unwritten
+    from founder_articles.runs import article_of, marked
+    if marked(run):
+        # founder_notification_outbox says once that the article can be opened. Reading it is no task to remind about.
+        done, copy_id = run.status == "completed" or article_of(run) is not None, None
+        if not done and unwritten.over(run) and unwritten.points(run)["state"] != "pending":
+            done, copy_id = True, "stopped"
+        return {"state": "done" if done else "working", "ask": None, "copyId": copy_id, "run_id": run.run_id, "run": run}
     decision = projection.run_decision(organization, run, config=config, user=None, now=now)
     receipt = mapping(mapping(run.result).get("publish_pr_v1"))
     if (run.workflow in {"article_system_setup", "hosted_native_verification"}
@@ -379,6 +391,9 @@ def website_item_state(config, *, now, setup_run=None):
         if connection.state == "revoked":
             return {"state": "your_turn", "ask": "authorize_github", "run_id": None,
                 "since": getattr(connection, "updated_at", None)}
+        from website_adapter import on_new_path
+        if on_new_path(connection):
+            return {"state": "done", "ask": None, "run_id": None}       # website_adapter.tell says the rest.
         operation = WebsiteConnectionOperation.objects.filter(connection=connection, generation=connection.generation,
             action="prepare").order_by("-created_at", "-pk").first()
         notice = notice_for(operation, now=now) if operation else None
@@ -880,7 +895,7 @@ def run_transition_sweep(now=None, limit=None):
     return {"checked": checked, "queued": created, "first_run_deferred": budget["deferred"], **drain(now)}
 
 
-def _notify(organization, item, event, *, only_user=None, first_name=None):
+def _notify(organization, item, event, *, only_user=None, **state):
     if not owns_notifications(organization):return 0
     from organizations.models import Organization
     with transaction.atomic():
@@ -888,7 +903,13 @@ def _notify(organization, item, event, *, only_user=None, first_name=None):
         config = OrganizationContentConfig.objects.select_for_update().filter(organization=organization).first()
         if config is None:return 0
         config.organization = organization
-        return _reserve(config, item, event, {"state": event, "first_name": first_name}, now=timezone.now(), only_user=only_user)
+        return _reserve(config, item, event, {"state": event, **state}, now=timezone.now(), only_user=only_user)
+
+
+def notify_website_work(organization, item, *, subject, body, button, link="", user=None):
+    """Say how work on a website went (``website_adapter.tell``), once for each ``item``. Without a link the button opens
+    the startup in the app."""
+    return _notify(organization, item, "website_work", only_user=user, said=(subject, body, button), link=link)
 
 
 def notify_staff_fixing(organization, op, event):

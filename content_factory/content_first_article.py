@@ -511,10 +511,13 @@ def website_gate_open(organization) -> bool:
     """Whether a first article may be written: the gate is off, or the website is connected.
 
     Connected means a GitHub website connection whose current generation has a
-    verified articles target (:func:`founder_journey_cohort.has_connected_website`).
+    verified articles target (:func:`founder_journey_cohort.has_connected_website`),
+    or a website on the new path, which is prepared while the article is written.
     MLAI never hosts founder blogs, so an article needs a website to go to.
     """
-    return not requires_connected_website() or cohorts.has_connected_website(organization)
+    from founder_articles import website
+    return (not requires_connected_website() or cohorts.has_connected_website(organization)
+            or website.connected(organization))
 
 
 def require_connected_website(organization) -> None:
@@ -545,7 +548,12 @@ def card_payload(context, user, config=None, *, include_profile_intake=False) ->
     first_article = first_article_capability(entitlement)
     price, balance = article_price_and_balance(organization, user)
     free = bool(first_article["free"])
-    available = _in_flight_article_run(organization) is None and first_article["status"] != "in_progress"
+    running = _in_flight_article_run(organization)
+    available = running is None and first_article["status"] != "in_progress"
+    if running is not None:
+        # "See progress" opens the article that is being written. A founder who
+        # had the free one is on a later article by now.
+        first_article["runId"] = running.run_id
     from .article_profile_intake import intake_hint
     intake = intake_hint(config, facts) if include_profile_intake and _first_article_write_allowed(user, organization, config) else {}
     return project_first_article({

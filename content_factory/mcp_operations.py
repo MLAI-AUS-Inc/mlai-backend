@@ -76,6 +76,29 @@ def review_url(company, run_id=None):
     return settings.COMMUNITY_CHAT_FRONTEND_URL.rstrip("/") + path + "?" + urlencode(query)
 
 
+def _saved_article(run, run_id, *, private_only=False):
+    """The article of a run whose draft is kept and changed in founder_articles. None for every run of the older path."""
+    from founder_articles import agents, runs as saved_articles
+    if not saved_articles.marked(run):
+        return None
+    shown, article = saved_articles.shown(run, someone_waits=True)
+    if private_only and (run_id != run.run_id or (article is not None and not agents.is_private(article))):
+        raise ArticleOperationError({"detail": "This private draft is unavailable."})
+    if article is None:
+        from .founder_journey import is_hidden_run
+        from .run_state import ACTIVE_RUN_STATUSES
+        detail = ("This article was deleted." if is_hidden_run(run)
+                  else "This article is still being written." if shown.status in ACTIVE_RUN_STATUSES else CLOSED_RUN_DRAFT_DETAIL)
+        raise ArticleOperationError({"detail": detail, "runStatus": shown.status})
+    return article
+
+
+def _saved_article_payload(company, run, article, payload):
+    from founder_articles.runs import address
+    return {"companyId": str(company.pk), "runId": run.run_id, **payload,
+            "reviewUrl": settings.COMMUNITY_CHAT_FRONTEND_URL.rstrip("/") + address(article, company.pk)}
+
+
 def _draft_review_url(company, run, *, private_only):
     """Open a completed portable draft even when Chat has not loaded the startup yet."""
     if private_only and run.status == "completed":
@@ -95,9 +118,14 @@ def capabilities(user, company):
     website = connection_contract(contract_for(config.website_connection)) if config.website_connection else None
     if website and config.default_publish_target_id:
         website["connection_target_id"] = config.default_publish_target_id
+    article_capabilities = views._article_capabilities_for_context(context, config)
+    from founder_articles import agents
+    from founder_articles.website import writes_on_new_path
+    if writes_on_new_path(context.organization, user):
+        website, article_capabilities = None, agents.abilities(article_capabilities)
     return {
         "companyId": str(company.pk),
-        "articleCapabilities": views._article_capabilities_for_context(context, config),
+        "articleCapabilities": article_capabilities,
         "websiteConnection": website,
         "editorialCatalog": catalog_payload(config.pillar_strategy),
         "reviewUrl": review_url(company),
@@ -198,9 +226,13 @@ def _private_packages(context, runs, records):
 
 
 def _private_draft_runs(context, runs, written):
-    """Use the same founder, lifecycle and publication checks for discovery and direct IDs."""
+    """Use the same founder, lifecycle and publication checks for discovery and direct IDs.
+
+    A run whose draft is kept in founder_articles is never one of these: its article is asked for there.
+    """
+    from founder_articles.runs import marked
     eligible = [run for run in runs if (
-        run.workflow in views.ARTICLE_WORKFLOWS and views._run_belongs_to_context(run, context)
+        not marked(run) and run.workflow in views.ARTICLE_WORKFLOWS and views._run_belongs_to_context(run, context)
         and run.domain == context.organization.domain
         and run.status in views._REVIEW_READY_REVISION_RUN_STATUSES
         and run.approval_state in {views.ContentFactoryApprovalState.NOT_REQUIRED, views.ContentFactoryApprovalState.APPROVAL_REQUIRED}
@@ -238,9 +270,15 @@ def private_article_drafts(user, company, *, limit):
         cards = views._article_draft_cards(eligible, written_keys={}, limit=limit)
     finally:
         release_projection_runs(owned)
+    from founder_articles import agents
+    cards = _newest([*agents.listed(context.organization, limit=limit, private_only=True), *cards], limit)
     return {"companyId": str(company.pk),
             "drafts": [{key: item[key] for key in ("runId", "title", "status", "updatedAt") if key in item}
                        for item in cards], "reviewUrl": review_url(company)}
+
+
+def _newest(cards, limit):
+    return sorted(cards, key=lambda card: card.get("updatedAt") or "", reverse=True)[:limit]
 
 
 def account(user, company):
@@ -278,8 +316,11 @@ def owned_run(context, run_id, *, articles_only=False):
 def list_articles(user, company, *, limit=20):
     """List private drafts and article records with authoritative publishing state."""
     context = context_for(user, company)
+    from founder_articles import agents
+    older = {card["runId"]: card for card in views._recent_article_drafts(context.organization, limit=limit)}
+    saved = [{**older.pop(item["runId"], {}), **item} for item in agents.listed(context.organization, limit=limit)]
     return {"companyId": str(company.pk),
-            "drafts": views._recent_article_drafts(context.organization, limit=limit),
+            "drafts": _newest([*saved, *older.values()], limit),
             "articles": views._recent_written_topics(context.organization, limit=limit),
             "reviewUrl": review_url(company)}
 
@@ -302,10 +343,14 @@ def run_status(user, company, run_id):
             pass
     else:
         remote = {}
-    state = views._serialize_run(run, context=context, mode="status")
+    from founder_articles import runs as saved_articles
+    shown, article = saved_articles.shown(run, someone_waits=True)
+    state = {**views._serialize_run(shown, context=context, mode="status"), **saved_articles.told(shown, article)}
     topic_result = views._run_result_from_remote(remote) if remote else (run.result or {})
+    # What the worker says of a run holds only until something else is shown of it.
+    worker = remote if shown is run else {}
     return {"companyId": str(company.pk), "runId": run.run_id, "run": state,
-            "workerStatus": {key: remote[key] for key in ("status", "current_step", "progress", "approval_state") if key in remote},
+            "workerStatus": {key: worker[key] for key in ("status", "current_step", "progress", "approval_state") if key in worker},
             "topicCandidates": views._extract_topic_candidates_from_result(topic_result),
             "reviewUrl": review_url(company, run.run_id)}
 
@@ -354,6 +399,10 @@ def draft(user, company, run_id, *, private_only=False):
     """Read only the exact canonical markdown snapshot and current review fields."""
     context = context_for(user, company)
     run = owned_run(context, run_id, articles_only=True)
+    article = _saved_article(run, run_id, private_only=private_only)
+    if article is not None:
+        from founder_articles import agents
+        return _saved_article_payload(company, run, article, agents.draft(article, run.run_id))
     if private_only:
         _require_private_draft(context, run, run_id)
     latest = None if private_only else views._latest_review_ready_component_revision(run, context)
@@ -405,11 +454,12 @@ def _dispatch_payload(row, company, *, replayed):
 def start(user, company, arguments, *, research=False, stock_images_only=False):
     """Reuse one scoped paid run, preserving quote, billing and dispatch fences."""
     from content_factory.service_capabilities import require_writable
+    from founder_articles.website import writes_on_new_path
     require_writable()
     context = context_for(user, company)
     arguments = {**arguments, "companyId": str(company.pk), "idempotencyKey": str(UUID(arguments["idempotencyKey"]))}
     if not research:
-        arguments["websiteConnection"] = connection_contract(arguments["websiteConnection"])
+        arguments["websiteConnection"] = connection_contract(arguments.get("websiteConnection"))
     request_id = _paid_identity(user, company, arguments["idempotencyKey"], "research" if research else "article")
     request_hash = hashlib.sha256(json.dumps(arguments, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     # The canonical research service additionally binds its input to payer/startup.
@@ -433,6 +483,10 @@ def start(user, company, arguments, *, research=False, stock_images_only=False):
         if research:
             data.update(customTopicTitle=data.pop("topic", ""), customTopicContext=data.pop("context", ""))
             result = views.start_article_research(user=user, context=context, data=data, request_hash=request_hash)
+        elif writes_on_new_path(context.organization, user):
+            if stock_images_only:
+                data["image_source"] = "stock"
+            result = views.start_article_generation(user=user, context=context, data=data, request_hash=request_hash)
         else:
             expected = connection_contract(arguments["websiteConnection"])
             if not expected:
@@ -462,6 +516,15 @@ def revise(user, company, arguments, *, private_only=False):
     context = context_for(user, company)
     run = owned_run(context, arguments["runId"], articles_only=True)
     operation_id = str(UUID(arguments["idempotencyKey"]))
+    article = _saved_article(run, arguments["runId"], private_only=private_only)
+    if article is not None:
+        from founder_articles import agents
+        try:
+            revision = agents.revise(article, arguments["textEdits"], key=operation_id, user=user)
+        except agents.NotSaved as exc:
+            raise ArticleOperationError({"detail": str(exc)}) from exc
+        return _saved_article_payload(company, run, article, {
+            "revision": revision, "previewPending": False, "pendingUpdate": False})
     portable_text_batch = False
     if private_only:
         _require_private_draft(context, run, arguments["runId"])
@@ -499,6 +562,11 @@ def publication(user, company, run_id):
     """Describe the exact destination and persisted founder approval requirement."""
     context = context_for(user, company)
     run = owned_run(context, run_id, articles_only=True)
+    article = _saved_article(run, run_id)
+    if article is not None:
+        from founder_articles import agents, website
+        return _saved_article_payload(company, run, article, {
+            "founderApproved": False, "publishing": website.progress_of(article), "instructions": agents.HOW_TO_PUBLISH})
     config = views._get_config(context.organization)
     ready = article_publish_approval_receipt_matches(run)
     latest = views._latest_review_ready_component_revision(run, context)
@@ -531,6 +599,9 @@ def publish(user, company, arguments):
     context = context_for(user, company)
     run = owned_run(context, arguments["runId"], articles_only=True)
     state = publication(user, company, run.run_id)
+    if "publishing" in state:
+        raise ArticleOperationError({"detail": state["instructions"], "code": "article_founder_review_required",
+                                     "reviewUrl": state["reviewUrl"]})
     if not state["founderApproved"] or arguments["reviewIdentity"] != state["reviewIdentity"]:
         raise ArticleOperationError({"detail": "The founder must approve this exact article in MLAI Chat before publication.",
                                      "code": "article_founder_review_required", "reviewUrl": state["reviewUrl"]})

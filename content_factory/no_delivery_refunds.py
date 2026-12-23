@@ -322,9 +322,10 @@ def apply_refund_decision(run, decision, *, now=None) -> dict:
 
 
 def points_outcome(run) -> dict | None:
-    """Return the founder-safe outcome only while this contract is enabled."""
+    """Return the founder-safe outcome while this contract is enabled, and of an article that will not be written."""
     if not enabled():
-        return None
+        from founder_articles import unwritten
+        return unwritten.points(run) if run is not None and unwritten.over(run) else None
     receipt = points_receipt(run)
     state = receipt.get("state")
     if state in {"free", "released", "none"} or entitled_request(_mapping(run.run_request)):

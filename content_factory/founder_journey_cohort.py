@@ -487,15 +487,16 @@ def organization_has_website(organization) -> bool:
 
 
 def has_connected_website(organization) -> bool:
-    """True when a connected (not paused, revoked or disconnected) website has a verified target."""
+    """True when a connected (not paused, revoked or disconnected) website has a verified target, or is one that
+    ``website_adapter`` looks after and has ready."""
     from .website_models import WebsiteConnection
     if organization is None or not getattr(organization, "pk", None):
         return False
     # Only a target of the connection's current generation counts: a reconnect
     # bumps the generation and leaves the old generation's verified targets.
-    return WebsiteConnection.objects.filter(organization_id=organization.pk, state=WebsiteConnection.State.CONNECTED,
-                                            targets__generation=F("generation"),
-                                            targets__verified_at__isnull=False).exists()
+    connected = WebsiteConnection.objects.filter(organization_id=organization.pk, state=WebsiteConnection.State.CONNECTED)
+    return connected.filter(Q(website_setup__method_version__gt=0) | Q(
+        website_setup=None, targets__generation=F("generation"), targets__verified_at__isnull=False)).exists()
 
 
 # ---------------------------------------------------------------------------

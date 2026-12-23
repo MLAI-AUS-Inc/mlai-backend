@@ -37,7 +37,9 @@ the relevant deployment runbook, not in this document.
 | `core` | Authentication, users, shared permissions, and common API behavior |
 | `organizations` | Organisation membership and organisation-owned state |
 | `founder_tools`, `startup_updates`, `vibe_raising` | Founder-facing product data and workflows |
+| `website_adapter` | Founders' websites on the new path: the record, every change in their code, and the work queue |
 | `content_factory`, `content_analytics` | Content generation contracts, delivery, and analytics |
+| `founder_articles` | Founders' finished articles on the new path: the words, every change to them, and the page they are read and edited on |
 | `integrations` | OAuth and external connector surfaces |
 | `community_chat` | Community chat identity, membership, and the live Slack bridge (dedicated bridge workers run in production) |
 | `org_memory` | Governed organisational memory ingestion and retrieval |

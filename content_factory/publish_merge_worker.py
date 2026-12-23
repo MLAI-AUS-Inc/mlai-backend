@@ -670,6 +670,9 @@ def run_fields(run, *, organization):
     fields = {}
     copy = copy_id_for(code, organization=organization, terminal=run.status in {"failed", "blocked", "cancelled", "denied"},
         self_heal=_mapping(result.get("self_heal_v1")))
+    from .founder_journey import is_owner_cancel
+    if copy in {"fixing", "stopped"} and is_owner_cancel(run):
+        copy = None  # Their own choice. The apps say so, and nothing is broken.
     if copy:
         fields["copyId"] = copy
     entry = effective_entry(code, organization)

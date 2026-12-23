@@ -60,13 +60,19 @@ BACKGROUND_REASONS = {
     "background_job_failure_spike": "Nightly job failures passed 5% of startups in one night",
 }
 # The connection invariant sweep (content_factory.website_connection_invariants, B22).
-INVARIANT_REASONS = {"connection_invariant": "A website connection is in a state that should never happen"}
+INVARIANT_REASONS = {"connection_invariant": "A website connection is in a state that should never happen",
+                     # Work on a website on the new path that waits for us (website_adapter.tell).
+                     "website_work_needs_us": "Work on a founder's website stopped and needs us"}
 # The ask ladder's per-action staff threshold (content_factory.founder_transitions, E7).
 ASK_LADDER_REASONS = {"ask_waiting": "A founder ask has waited past its staff threshold"}
 # Workstream 5: an article held for staff, and still held 24 hours later (content_factory.staff_hold_alerts).
 STAFF_HOLD_REASONS = {
     "article_staff_hold": "An article's final check is held for staff",
     "article_staff_hold_24h": "An article has been held for staff for 24 hours",
+}
+# founder_articles.runs: a marked run that ended an hour ago, and still nobody knows what became of its article.
+SAVED_ARTICLE_REASONS = {
+    "finished_draft_not_saved": "An article ended an hour ago, and we still can't give its founder the draft or the points",
 }
 ARTICLE_RECOVERY_REASONS = {
     "resume_reconciliation_required": "An article recovery needs staff to reconcile its dispatch",
@@ -92,21 +98,21 @@ class AlertReasonTests(SimpleTestCase):
             self.assertIn(reason, alerts.ALERT_REASONS)
             self.assertEqual(alerts.REASON_LABELS[reason], label)
         for reason, label in {**STUCK_REASONS, **INVARIANT_REASONS, **ASK_LADDER_REASONS,
-                              **STAFF_HOLD_REASONS, **ARTICLE_RECOVERY_REASONS}.items():
+                              **STAFF_HOLD_REASONS, **ARTICLE_RECOVERY_REASONS, **SAVED_ARTICLE_REASONS}.items():
             self.assertEqual(alerts.REASON_LABELS[reason], label)
         for reason, label in BACKGROUND_REASONS.items():
             self.assertEqual(alerts.REASON_LABELS[reason], label)
         self.assertEqual(alerts.ALERT_REASONS, frozenset(TODAY_REASONS) | frozenset(P2_REASONS)
                          | frozenset(HOSTED_QUALITY_REASONS) | frozenset(STUCK_REASONS) | frozenset(BACKGROUND_REASONS)
                          | frozenset(INVARIANT_REASONS) | frozenset(ASK_LADDER_REASONS)
-                         | frozenset(STAFF_HOLD_REASONS) | frozenset(ARTICLE_RECOVERY_REASONS))
+                         | frozenset(STAFF_HOLD_REASONS) | frozenset(ARTICLE_RECOVERY_REASONS) | frozenset(SAVED_ARTICLE_REASONS))
         self.assertEqual(set(alerts.REASON_LABELS), set(alerts.ALERT_REASONS))
         self.assertEqual(alerts.DETECTED_REASONS,
                          ("run_terminal", "run_blocked", "startup_autofill_blocked", "your_turn_72h", "no_draft_24h"))
 
     def test_labels_carry_no_dashes(self):
         for label in {**P2_REASONS, **HOSTED_QUALITY_REASONS, **STUCK_REASONS, **INVARIANT_REASONS,
-                      **ASK_LADDER_REASONS, **STAFF_HOLD_REASONS, **ARTICLE_RECOVERY_REASONS}.values():
+                      **ASK_LADDER_REASONS, **STAFF_HOLD_REASONS, **ARTICLE_RECOVERY_REASONS, **SAVED_ARTICLE_REASONS}.values():
             self.assertNotRegex(label, "[\u2013\u2014]")
             self.assertNotIn(" - ", label)
 

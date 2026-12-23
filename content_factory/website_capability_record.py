@@ -305,7 +305,7 @@ def run_capability_record_sweep(now=None, limit=None) -> dict:
     """Refresh the stored tier of connected websites, most recently active first. No flag: read-only facts."""
     from .website_models import WebsiteConnection
     now = now or timezone.now()
-    ids = list(WebsiteConnection.objects.filter(state="connected").order_by("-updated_at", "-pk")
+    ids = list(WebsiteConnection.objects.filter(state="connected", website_setup=None).order_by("-updated_at", "-pk")
                .values_list("pk", flat=True)[:limit or SWEEP_LIMIT])
     counts = {"checked": 0, "dropped": 0, "failed": 0}
     for pk in ids:

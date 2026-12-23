@@ -1,0 +1,128 @@
+"""Telling people how work on a website went: the founder when it is live or isn't, our staff when they have to act.
+
+The scheduler calls ``sweep`` every minute. What was told is written on the job, so nobody hears the same thing twice.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+import logging
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+from django.conf import settings
+from django.db.models import F, Q
+from django.utils import timezone
+
+from . import leaving, older, queue, registry, ways_out
+from .models import WebsiteJob
+from .shown import ENDED
+from .words import BESIDE, WITH_THE_FIRST, said
+
+logger = logging.getLogger(__name__)
+
+_DONE, _CANCELLED = "done", "cancelled"
+_TOO_LATE = timedelta(days=2)           # Older news is no news.
+_NOBODY_CAME = 20                       # Minutes, before our staff hears that work is left waiting.
+_NOT_YET = {WebsiteJob.PUBLISH: "Your article isn't on your website yet", WebsiteJob.CONNECT: "Your website isn't ready for articles yet",
+            WebsiteJob.REMOVE: "Your article is still on your website", WebsiteJob.DISCONNECT: "Your website isn't disconnected yet"}
+#: A founder pressed a button and may have left. They hear that it isn't done, also when only we can do something.
+_PRESSED = (WebsiteJob.CONNECT, WebsiteJob.PUBLISH, WebsiteJob.REMOVE, WebsiteJob.DISCONNECT)
+
+
+def sweep(now: Optional[datetime] = None) -> Dict[str, Any]:
+    """Tell what nobody was told yet, about work from ``ARTICLES_FOUNDER_JOURNEY_ALERTS_SINCE`` on. While
+    ``MY_STARTUP_TRANSITION_NOTIFICATIONS_ENABLED`` is off founders get no letters, and what they would have read counts as
+    told: switching it on later sends them nothing old."""
+    from content_factory.founder_journey_alerts import alerts_since
+
+    now = now or timezone.now()
+    ended = leaving.sweep(now)["ended"]        # They need nobody, so nobody has to hear that no worker came.
+    pressed = Q(kind__in=_PRESSED, ended_at__gte=now - _TOO_LATE)
+    waits = Q(state__in=(WebsiteJob.NEEDS_FOUNDER, WebsiteJob.NEEDS_US)) & ~Q(told=F("problem"))
+    only_the_address = Q(kind=WebsiteJob.CONNECT, problem="") & ~Q(result__has_key="articles_at")
+    went_well = pressed & Q(state=WebsiteJob.DONE) & ~only_the_address & ~Q(told=_DONE)
+    came_to_nothing = pressed & Q(state=WebsiteJob.CANCELLED, result__has_any_keys=list(ENDED)) & ~Q(told=_CANCELLED)
+    told, jobs = 0, WebsiteJob.objects.filter(created_at__gte=alerts_since()).select_related("connection__organization", "asked_by").defer("saved")
+    for job in jobs.filter(waits | went_well | came_to_nothing)[:50]:
+        news = job.state if job.state in queue.ENDED else job.problem
+        if news == _DONE:
+            registry.follow(job.connection_id)          # Once more, in case it was missed when the job ended.
+        try:
+            if job.state == WebsiteJob.NEEDS_US:
+                _tell_staff(job, news)
+            if job.state != WebsiteJob.NEEDS_US or job.kind in _PRESSED:
+                _tell_founder(job, news)
+        except Exception:
+            logger.exception("website_work_not_told job=%s news=%s", job.pk, news)
+            continue
+        told += WebsiteJob.objects.filter(pk=job.pk).update(told=news)
+    spent = queue.money_is_spent()
+    for job in queue.nobody_came(_NOBODY_CAME).select_related("connection__organization").defer("saved", "request")[:5]:
+        _tell_staff(job, "todays_money_is_spent" if spent and job.kind in queue.WAITS_FOR_MONEY else "nobody_came")
+    return {"status": "completed" if settings.MY_STARTUP_TRANSITION_NOTIFICATIONS_ENABLED else "shadow", "told": told, "ended": ended}
+
+
+def _tell_staff(job: WebsiteJob, news: str) -> None:
+    """Once for each job and news, however often this is called."""
+    from content_factory.founder_journey_alerts import queue_founder_journey_alert
+
+    queue_founder_journey_alert(organization=job.connection.organization, alert_reason="website_work_needs_us", slot=f"{job.pk}-{news}",
+                                details={"work": job.kind, "problem": news, "job": str(job.pk)})
+
+
+def _tell_founder(job: WebsiteJob, news: str) -> None:
+    from content_factory.founder_transitions import notify_website_work
+
+    if queue.LOOK_BACK in job.about:
+        return                          # They only opened a screen, and read it there.
+    off = job.kind in (WebsiteJob.REMOVE, WebsiteJob.DISCONNECT)
+    if off and news in (_DONE, _CANCELLED):
+        subject, body = ways_out.ended(job)
+        if ways_out.is_left(job):
+            body += " Something in your own pages may need a look: MLAI shows you where."
+        button, link = "Open MLAI", ""
+    elif news == _DONE and job.problem:
+        subject, body, button, link = "We can't add articles to your website", f"{said(job.problem, host=_host(job))['words']} {job.result.get('detail') or ''}".strip(), "Open MLAI", ""
+    elif news == _DONE and job.kind == WebsiteJob.CONNECT:
+        subject, body, button, link = _is_ready(job)
+    elif news == _DONE:
+        titles = _went_in(job)
+        if not titles and job.request.get("articles"):
+            return                      # Each of them has a job of its own now, and that one tells.
+        subject, body, button, link = _is_live(job, titles)
+    else:
+        words = next((words for how, words in ENDED.items() if how in job.result), "") if news == _CANCELLED else said(job.problem, host=_host(job), off=off)["words"]
+        only_the_page = job.kind == WebsiteJob.PUBLISH and not job.request.get("articles")
+        subject = "Your articles page isn't on your website yet" if only_the_page else _NOT_YET.get(job.kind, "Your website needs you")
+        body, button, link = words, "Open MLAI", ""
+    about = "article" if job.kind in (WebsiteJob.PUBLISH, WebsiteJob.REMOVE) else "website"        # Decides who on a team may hear it.
+    notify_website_work(job.connection.organization, f"{about}:{job.pk}:{news}", subject=subject, body=body, button=button, link=link, user=job.asked_by)
+
+
+def _is_ready(job: WebsiteJob) -> Tuple[str, str, str, str]:
+    return "Your website is ready for articles", WITH_THE_FIRST if job.result.get("changes_code") else BESIDE, "Write an article", ""
+
+
+def _went_in(job: WebsiteJob) -> List[str]:
+    left_out = {each.get("article_id") for each in job.result.get("left_out") or ()}
+    return [str(package.get("title") or "") for package in job.request.get("articles") or () if package.get("article_id") not in left_out]
+
+
+def _is_live(job: WebsiteJob, titles: Sequence[str]) -> Tuple[str, str, str, str]:
+    where = (job.connection.site_url or job.connection.organization.domain or "your website").split("://")[-1].strip("/")
+    link = str(job.result.get("link") or "")
+    if len(titles) > 1:
+        whose, what, button = "Your articles are", f"{len(titles)} articles are", "View your articles"
+    elif titles:
+        whose, what, button = "Your article is", f"{titles[0][:180]} is", "View article"
+    else:
+        whose, what, button = "Your articles page is", "It is", "View your articles page"
+    if not job.result.get("opened", True):          # Their host says so, and we can't look for ourselves.
+        return f"{whose} published", f"{what} in your website's code. We couldn't open {where} to look at it.", button, link
+    return f"{whose} live!", f"{what} now on {where}.", button, link
+
+
+def _host(job: WebsiteJob) -> str:
+    from .models import WebsiteSetup
+
+    facts = WebsiteSetup.objects.filter(pk=job.connection_id).values_list("facts", flat=True).first()
+    return older.host_of(job.connection) if facts is None else str(facts.get("host") or "")

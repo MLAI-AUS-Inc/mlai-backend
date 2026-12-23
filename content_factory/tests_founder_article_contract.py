@@ -138,6 +138,13 @@ class FounderArticleContractTests(JourneyFixture, TestCase):
         self.assertEqual(value["article"]["currentStep"], "research_topic")
         self.assertNotEqual(value["article"]["runId"], newer.run_id)
 
+    def test_an_article_its_founder_stopped_leaves_the_home_page_and_keeps_its_own(self):
+        # The apps refuse an answer whose article belongs to another run than the one it speaks of.
+        run = make_run(self.org, status="cancelled", result={"cancellation_reason": "owner_cancelled", "cancelled_by": "owner"})
+        home, own = self.journey(), self.journey(run_id=run.run_id)
+        self.assertEqual((home["runId"], home["article"]), (None, None))
+        self.assertEqual((own["runId"], own["article"]["runId"]), (run.run_id, run.run_id))
+
     def test_missing_foreign_hidden_and_invalid_selected_runs_never_fall_back(self):
         other = make_named_legacy_org("la_vie")
         foreign = make_run(other.organization)

@@ -1,0 +1,262 @@
+# A founder's website: the record, the list of changes and the queue
+
+`website_adapter` holds the truth about every website that MLAI looks after. Content Factory does the work and holds
+nothing that matters: it asks here for a job, does it, and says how it went. The agreement behind it is Content Factory's
+decision log, `docs/decisions.md`, 23 December 2026.
+
+A website is looked after here when it has a `WebsiteSetup` row, and nothing else decides that. Older code asks
+`website_adapter.on_new_path(connection)` and leaves the website alone when the answer is yes.
+`WEBSITE_ADAPTER_NEW_CONNECTIONS` (`off`, `staff`, `on`) says which newly connected websites get a row. A release can set
+it. It is for the rollout only and goes when every website is on this path.
+
+| Table | One row for |
+|---|---|
+| `WebsiteSetup` | each website: its host, how it is built, and the saved steps that put an article on it |
+| `WebsiteChange` | each change we made or are about to make to a founder's code, with every file before and after. Rows are never deleted: disconnecting takes off exactly what is listed |
+| `WebsiteJob` | each piece of work: `connect`, `check`, `publish`, `remove`, `disconnect` |
+
+`website_adapter.state_of(connection)` works out where a website stands from these facts each time somebody asks. It is
+never stored.
+
+## Connecting
+
+A founder presses Connect GitHub and nothing else. When GitHub sends them back, `back_from_github.came_back` takes the
+repository that belongs to their address: the only one they may write to, or the one that has their address as its
+website, in the settings for its host or as its name. `connecting.begin` makes the `WebsiteSetup` row and asks for a
+`connect` job. When nothing says which repository it is, the screen shows the list and they choose once. Nothing in their
+code changes before their first press on Publish. A repository belongs to one startup at a time.
+
+`POST /api/v1/my-startup/website/github` gives `authorizationUrl`, the way to GitHub for one trip. With
+`existing_installation` they only sign in there, which is enough where MLAI is installed already. `returnTo` is `mobile` or
+`desktop-dev` for an app, and the website page is where a browser lands. When GitHub doesn't say which account they mean,
+because MLAI is in several, all of them are kept and the repository that is surely theirs decides
+(`back_from_github.which_account`).
+
+`GET /api/v1/my-startup/website/repositories` is the list to choose from, likeliest first, with one sentence and one button
+for who doesn't find theirs. GitHub is asked as the founder, for as long as their sign-in counts. After that only their own
+account is listed, because an organisation often lets our app see more than each of its people may see.
+
+A trip that brings no website is remembered for a day (`trips.py`), so that the screen says what helps, also to who comes
+back by another way. GitHub sends nobody back when MLAI is installed already and there is nothing to ask.
+
+`/api/v1/my-startup/website`, for the web app, the desktop app and the phone. `GET` says where the website stands. `POST`
+is every press on that screen and gives the same answer, with `detail` when it can't be taken.
+
+| Sends | Means |
+|---|---|
+| nothing | try again. What they said before still counts |
+| `repository` | `owner/name` from the list. It holds the website, and the work begins |
+| `folder` | this folder holds the website (`""` is the top folder). Begins from the start |
+| `note` | what isn't right, in their own words. Begins from the start, and the agent reads it |
+| `address` | the address visitors use. A website that is ready stays ready, and only the address is looked at |
+| `branch` | the branch that is on their website. Until they say so, the worker looks which one their host puts online |
+
+```json
+{"newPath": true, "state": "needs_you", "title": "Your website needs you", "words": "There is more than one website in this repository. ...",
+ "button": null, "other": {"text": "Choose your website's code", "does": "choose_repository", "link": "", "busy": false},
+ "choices": [{"folder": "apps/web", "text": "apps/web"}], "website": {"address": "...", "link": "...", "repository": "...", "branch": "...", "folder": "...", "host": "..."},
+ "found": null, "canChange": true, "canStartOver": true, "pollAfterMs": 15000}
+```
+
+- `newPath` false: the older screens are the ones for this website.
+- `state` is one of `not_connected`, `getting_ready`, `needs_you`, `we_are_on_it`, `cannot`, `ready`, `leaving`. A screen
+  needs it for its colours only. `button.does` is `connect`, `reconnect_github`, `sign_in` (the trip with
+  `existing_installation`), `choose_repository`, `address`, `link`, `try_again`, `articles`, or empty for one that only
+  shows that we are at work (`busy`).
+- `pollAfterMs` is how soon a screen asks again. Asking also tells us that the founder is back, so what waits for them is
+  looked at at once.
+- A founder can be half way: an owner of their GitHub organisation has to approve first, or GitHub let us in and they have
+  not said which repository it is. `words` and the buttons say which one it is.
+- `found` says where articles go, with pictures of it, once the website is ready. `canStartOver` is false as soon as
+  something of ours is in their code: from then on only a disconnect takes it out.
+- Whoever is on the startup's team reads all of it, and only its owner can press.
+
+`shown_website.py` has every sentence and button, and `connecting.py` every press. When access is taken away on GitHub the
+connection is `revoked`, and what waits stays as it is: it goes on when the founder signs in again, or gives access back on
+GitHub itself (`connecting.access_returned`). Connecting and checking stop for the day at `WEBSITE_ADAPTER_DAILY_USD`, and our
+staff hears about it. Publishing goes on.
+
+Older code calls `website_adapter.leave_alone(connection)` before it changes anything, and its regular rounds leave out
+websites that have a `WebsiteSetup`. Older apps see where the website stands in their list of steps (`older_screens.py`).
+
+`start_check(connection, package, user)` tries an article on a copy of the website before anybody presses Publish, and
+`check_for(connection, article_id, version)` says what that showed.
+
+## The queue
+
+- `queue.ask(connection, kind, request=, about=, user=)` puts work in. When everything it is `about` is on its way
+  already, the job that is there is the answer, so asking twice does it once.
+- One job at a time is worked on for each website. The database holds that rule (`website_one_working_job`).
+- A worker holds a job for three minutes and says every little while that it is still there. When it goes quiet, the next
+  one carries on from what the job saved.
+- A disconnect ends all other work on that website first, and nothing new starts there.
+- A job that waits for a review, a host or the founder looks again by itself when `not_before` comes.
+  `queue.look_now(jobs)` makes it look at once.
+- When our side fails, a job is tried again after 1, 5, 15 and 60 minutes. After the fifth time it is `needs_us`.
+
+- A press that arrives while a job only looks whether its problem is gone still counts: the job starts again right after.
+- `queue.founder_is_back` and `queue.heard_from_github` make a job look again when a founder has the screen open or GitHub
+  sends an event. Only for problems where looking costs nothing (`SEEN_AT_ONCE`).
+- When work waits for twenty minutes and no worker takes it, our staff gets an alert with the problem `nobody_came`.
+
+What a job is `about` has one spelling for everybody: `<article id>:<version>` for an article that is checked or published
+(`queue.of_article`), `setup:<change id>` for the articles page (`queue.of_setup`), and `article:<article id>` for one that
+is taken off (`queue.of_leaving`). Taking off all of them is about `setup` too. A disconnect is about `keep` or `take_out`.
+
+## Publishing
+
+`/api/v1/my-startup/publishing`, for the web app, the desktop app and the phone. `GET` says where the articles of a startup
+stand on its website: all of them, only `?article=<id>`, or with `?article=` none, for a screen that shows the articles page
+alone. `POST` is the press on Publish and gives the same answer.
+Reading needs the right to read the startup, and the press needs the right to publish.
+
+```json
+{"company_id": "...", "articles": [{"id": "...", "version": "..."}], "articlesPage": "<the id below, or empty>"}
+```
+
+```json
+{"website": {"state": "ready", "words": "", "action": null, "host": "vercel"}, "canPublish": true,
+ "articlesPage": {"id": "...", "state": "ready", "...": "as an article"},
+ "articles": {"<id>": {"version": "...", "liveVersion": "", "state": "ready", "label": "Not published", "words": "",
+                       "button": {"text": "Publish", "does": "publish", "link": "", "busy": false, "step": ""}, "other": null}},
+ "pollAfterMs": 60000}
+```
+
+- `version` comes from the article itself, so a press publishes exactly what the founder saw. One that changed since then
+  gives 409 with `detail`, the sentence to show, and nothing is published. The same goes for the articles page.
+- `state` is one of `not_connected`, `getting_ready`, `needs_you`, `on_us`, `cannot`, `leaving`, `not_ready`, `ready`,
+  `publishing`, `removing`, `live`, `changed`. A screen needs it for its colours only: `words`, `button`, `other` and
+  `label` (for a list) say everything.
+- `button.does` is `publish`, `link` (open `link`), or what the website screen opens with: `connect`, `reconnect_github`,
+  `choose_website`, `address`, or `articles_page`, to look at the page a first article brings along. It is empty when the
+  button can't be pressed. `busy` means: show a spinner with this text. It is a word or two, so that a button never gets
+  wider than it was, and `step` has all of it for a screen reader.
+- `pollAfterMs` is how long a screen can wait before it asks again: seconds while something is on its way, a minute when
+  nothing is. A screen also asks when the founder comes back to it, and then we look at once whether they did their part.
+- A new version replaces an older one that isn't in their code yet, and follows one that is. Presses that no worker began
+  with go together. A check makes way for a press.
+- An article that can't go in with the others never holds them up. It gets a job of its own (`left_out` in the result says
+  which), and there it can be mended. One that was alone already needs a person.
+- When the articles page had to change to fit the founder's newest code, nothing is published. The job ends as `cancelled`
+  with `look_again`, the new page waits in the list of changes with its pictures, and the founder looks at it and presses
+  once more.
+- `publishing.holds(organization, article_id)` says whether an article is on the website or on its way there or out of
+  there. One that is can't be deleted here before it is taken off.
+
+`publishing.py` is the press, and `shown.py` has every state, sentence and button.
+
+## Taking things off, and disconnecting
+
+`/api/v1/my-startup/leaving`, for the same apps. `GET` gives each way out with the pages it takes away, how far the last
+press is and how the one before ended. `?article=<id>` adds the way out for that article. `POST` is the press: it answers
+202 with the same, and 409 or 403 with `detail`, the sentence to show, and the same.
+
+```json
+{"company_id": "...", "does": "remove_article", "pages": 2, "article": "<id, for one article>"}
+```
+
+```json
+{"here": true, "website": {"state": "ready", "words": "", "action": null, "host": "vercel"},
+ "ways": [{"does": "remove_all", "title": "Take all articles off", "words": "3 pages will stop working: ...", "pages": 3,
+           "list": [{"title": "How to pitch", "link": "https://..."}], "button": "Take all off"}],
+ "article": null,
+ "now": {"does": "remove_all", "title": "...", "state": "removing", "words": "", "buttons": [{"text": "...", "does": "", "link": "", "busy": true, "step": "..."}]},
+ "last": {"does": "...", "title": "...", "words": "...", "notes": [{"title": "...", "items": [{"path": "", "line": 3, "words": "", "link": ""}]}], "buttons": []},
+ "pollAfterMs": 3000}
+```
+
+- `here` is false for an older website that its owner doesn't leave this way (below). Its older screens have their own buttons
+  then.
+- `does` is `remove_article`, `remove_all` (and stay connected), `disconnect_keep`, `disconnect_take_out`, or `stay` (leave
+  it as it is after all, while it isn't out of their code yet). Whoever may publish may take one article off. The rest is
+  the owner's.
+- `pages` is the number the founder read. When it isn't true any more, nothing is done.
+- A press begins one job, `remove` or `disconnect`. Pressing twice does it once. What it replaces is ended first: a publish
+  of the same article, a removal nobody began with, and with a disconnect all other work.
+- The articles page came with the first article and goes with the last one, unless the founder put something of their own on
+  it, such as an article or their events. Only their code can tell, so that is said beforehand and known afterwards
+  (`result.articles_page`).
+- Whoever keeps their articles needs nobody for that. When no worker takes the job in ten minutes, `leaving.sweep`
+  disconnects them. The minute sweep `tell.sweep` calls it first.
+- `/api/v1/my-startup/leaving/by-hand` is a text for the owner: how to take everything out without us (`by_yourself.py`).
+  A founder who left and kept the articles gets it, and one whose GitHub access is gone.
+
+`leaving.py` is the press, `ways_out.py` what the screens show, and `ending.py` the end of a connection. That end is the
+older code's `start_disconnect`: it forgets the keys, stops what runs on this website and gives the points back. After it
+the list of changes is still there, and what we knew about the website is forgotten. When the same code is connected again
+under a new connection, because another website came in between say, the list comes along with the folder and the branch it
+is in (`ending.follow`). Such a website is looked after by this app even while the switch for new ones is off. Our GitHub app is never uninstalled by us, because Security
+uses it too. The founder is told where to remove it.
+
+### Websites that were connected before this app
+
+They have no record here and the older code looks after them, but their owners take the same ways out (`older.py`). That
+begins with the switch for new websites, `WEBSITE_ADAPTER_NEW_CONNECTIONS`. A disconnect or a removal that began in the older
+code ends there.
+
+- Nobody wrote down what MLAI changed in their code. So the first `GET` has a worker look, a `check` job about `look_back`:
+  it finds our changes in the history of the repository and adds them to the list, marked `imported`. It changes nothing in
+  the code and costs nothing. Until it is done, `now` has `"does": "look_back"`, and the only way out is to disconnect and
+  keep the articles. What it found counts for an hour. Each removal looks again before it does anything.
+- The articles page stays when articles are taken off, because the older code needs it for the next one. It goes when the
+  founder disconnects and takes everything out.
+- From the press on a disconnect the older code puts nothing new on the website (`is_leaving`, in `validate_authority`).
+- The older lists of articles go by the receipts of removals. `older.taken_off` leaves one, so that an article that is off
+  the website is shown among those that aren't on it any more. `websiteJourney.leavesHere` tells the apps to offer "Remove
+  from website" there and to open these ways out for it. `removalEnabled` stays the switch of the older removal, so an app
+  that doesn't know this page offers nothing it can't do.
+- Articles that were published the older way may load their pictures from MLAI. Those keep working, and the founder reads
+  that before they choose to keep the articles.
+
+## What Content Factory's worker calls
+
+`POST /api/v1/website-adapter/jobs/...`, JSON, with the service key (`X-API-Key`). Every body has `worker`, the name of
+the machine that asks. An answer of 409 means: this job is not yours any more, leave it alone.
+
+| Address | Sends | Gets |
+|---|---|---|
+| `claim/` | `kinds` | `{"job": {...}}`, or 204 when there is nothing to do |
+| `<id>/beat/` | `step`, `saved`, `changes`, `setup` | `{"go_on": true}`, or false when somebody asked it to stop |
+| `<id>/contents/` | `ids` | `{"contents": {id: ...}}`, the files of changes that a claim leaves out |
+| `<id>/token/` | `write` | `{"token", "seconds", "workflows"}` for this one repository, or `{"problem": "reconnect_github"}`. `workflows`: whether it may change what GitHub runs there, which only a removal from an older website needs |
+| `<id>/files/` | `name`, `jpeg` | `{"name", "address"}` of a private picture. `files.to_open(address)` makes a link that a screen can show |
+| `<id>/finish/` | `state`, `result`, `problem`, `words`, `link`, `again_in`, `setup`, `changes`, `saved`, `usd` | `{}` |
+
+A claim adds `live` to the request when a job has a newer version of an article that is on the website: that article as it
+went there, by its id. With both, the page keeps its address and what the founder changed around it.
+
+It adds `look_back` for an older website, and for one that is connected again after it was: `website` (an id that stays the
+same), `articles_at`, our `articles` (each with `article_id`, `title`, `slug`, `address`, `date` and `pull_requests`) and the
+numbers of all our `pull_requests` in that repository. The worker puts what isn't on the list yet on it before anything else.
+
+`finish` takes the states `done`, `cancelled`, `needs_founder`, `needs_us`, `later` (look again in `again_in` seconds) and
+`again` (our side failed). Everything in one answer is saved, or nothing. A change whose `id` is known is updated field by
+field, and any other is added with the next number.
+
+## What a founder reads
+
+A worker names a problem by its code. `words.py` has the one sentence and the one button for each, and every app shows
+those. They use the same plain words as the apps, which have a list of the ones a founder never reads
+(`desktop/scripts/check-founder-copy.mjs` in MLAI Chat). `tell.sweep` (one of the founder journey's minute sweeps) tells
+people once: the founder when their website is ready, when an article is live, when they have to do something and when what
+they pressed isn't done yet, and our staff when it is ours to do.
+
+## What the rest of MLAI goes by
+
+The daily brief and its search numbers, two badges, what a startup has reached, the reports for our staff and the lists in
+older apps ask one older table which articles are live, `WrittenArticle`. The writer makes a row there for each article.
+After each turn of a job that may have changed what is on a website, `registry.follow` makes these rows say the same as the
+list of changes:
+
+- An article is `live` there, with its address, once we opened its page. When we couldn't, it stays `written`.
+- One that came off says what it said before it was published.
+- Our pull requests are never named there, because older code would look after them.
+- Nothing in this app reads that table. When writing there fails, the founder's article is live all the same, and the minute
+  sweep `tell.sweep` tries once more when the job is done.
+
+## When a job needs us
+
+The alert "Work on a founder's website stopped and needs us" names the job. Its page in the Django admin (Website jobs)
+says what happened in `problem words`. "Try again now" there gives it another go. When what we found out about a website is
+wrong, choose "Work out this website again, from the start" on its row in Website setups. Never change a `WebsiteChange` by
+hand: it says what is in a founder's code.

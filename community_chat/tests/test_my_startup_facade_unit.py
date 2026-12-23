@@ -201,6 +201,7 @@ class MyStartupFacadeTests(SimpleTestCase):
              patch.object(connections, "_valid_session", return_value=True), \
              patch.object(connections, "companies_for_user") as companies, \
              patch.object(connections, "_new_journey_organization", return_value=None), \
+             patch.object(connections, "_on_new_website_path", return_value=False), \
              patch("founder_tools.services.ensure_company_organization", return_value=self.company.organization), \
              patch("founder_tools.services.founder_actor_id_for_user", return_value="user:7"), \
              patch("integrations.services.github_callback_reasons.chat_return_open", return_value=True), \

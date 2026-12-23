@@ -183,10 +183,9 @@ def enrich_journey(payload, *, organization, company, config, user, run, connect
         failure = {"code": code if isinstance(code, str) and code in known else "UNREGISTERED_FAILURE_CODE",
             "copy": deepcopy(current_copy)}
     website = _mapping(payload.get("website"))
-    from .content_first_article import requires_connected_website
-    from .founder_journey_cohort import has_connected_website
+    from .content_first_article import requires_connected_website, website_gate_open
     gated = requires_connected_website()
-    website_connected = not gated or has_connected_website(organization)
+    website_connected = website_gate_open(organization)
     live = bool(stage == "done" and _mapping(payload.get("next")).get("kind") == "view_article")
     setup_done = website.get("publishAutomatically") == "on"
     statuses = {
@@ -217,14 +216,11 @@ def enrich_journey(payload, *, organization, company, config, user, run, connect
         "canUpgradeWebsite": bool(may_upgrade and website.get("hasWebsite") and not setup_done),
     }, deliveryMode=delivery, steps=steps, failure=failure)
     payload["article"] = None
-    if run is not None:
+    # The apps refuse an answer that holds the article of a run it doesn't speak of, like one its founder stopped.
+    if run is not None and (failure or payload.get("runId") == run.run_id):
         from .founder_article_controls import article_controls
-        progress = []
-        for index, step in enumerate(run.steps.all().order_by("display_order", "pk")[:100]):
-            identifier = step.step_key if re.fullmatch(r"[A-Za-z0-9_.:-]{1,120}", step.step_key) else f"step-{index + 1}"
-            progress.append({"id": identifier, "status": step.status,
-                "copy": _copy("Article step complete" if step.status == "completed" else
-                    "Article step needs attention" if step.status == "failed" else "Preparing your article")})
+        from founder_articles import progress as saved_progress, runs as saved_articles
+        progress = saved_progress.lines(run) if saved_articles.marked(run) else _steps_of(run)
         payload["article"] = {"runId": run.run_id, "status": run.status,
             "approvalState": effective_approval_state(run), "currentStep": run.current_step or None,
             "deliveryMode": delivery, "resumeAvailable": _resume_available(run, user),
@@ -235,7 +231,22 @@ def enrich_journey(payload, *, organization, company, config, user, run, connect
     return payload
 
 
+def _steps_of(run):
+    """The progress of an article on the older path: a line for each step of the writer."""
+    progress = []
+    for index, step in enumerate(run.steps.all().order_by("display_order", "pk")[:100]):
+        identifier = step.step_key if re.fullmatch(r"[A-Za-z0-9_.:-]{1,120}", step.step_key) else f"step-{index + 1}"
+        progress.append({"id": identifier, "status": step.status,
+            "copy": _copy("Article step complete" if step.status == "completed" else
+                "Article step needs attention" if step.status == "failed" else "Preparing your article")})
+    return progress
+
+
 def _resume_available(run, user):
+    from founder_articles.runs import marked
+    from .founder_journey import FAILED_STATUSES
+    if marked(run) and run.status not in FAILED_STATUSES:
+        return False        # The writer says of every run at work that it could be taken up again. A founder has nothing to try again.
     from .website_run_authority import event_owned
     if event_owned(run):
         from .run_user_resume import can_request_user_resume

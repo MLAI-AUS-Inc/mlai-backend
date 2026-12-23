@@ -401,7 +401,8 @@ def handle_website_github_event(event_type, payload):
             return result
         result["invalidated"] = 0
         prepare_wakes = []
-        for config in OrganizationContentConfig.objects.filter(website_connection__repository_id=repo["id"], website_connection__state__in=["connected", "paused"]).select_related("website_connection__organization"):
+        for config in OrganizationContentConfig.objects.filter(website_connection__repository_id=repo["id"], website_connection__state__in=["connected", "paused"],
+                website_connection__website_setup=None).select_related("website_connection__organization"):
             website = config.website_connection
             if payload.get("ref") != f"refs/heads/{website.branch}" or website.verified_sha == source_sha:
                 continue

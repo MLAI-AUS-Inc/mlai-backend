@@ -557,6 +557,11 @@ def next_attempt_admissible(organization, user, run, *, config=None, now=None) -
     return not _daily_cap_reached(now)
 
 
+def tries_left(run) -> bool:
+    """Whether this run's startup may start one more free first article. A released attempt still counts."""
+    return len(_rows(run.organization_id).attempts) < ATTEMPTS_ALLOWED
+
+
 def reserve_allowed(data, config) -> bool:
     """Reserve only for a 0 quote on a confirmed copy-ready draft (or a verified site).
 

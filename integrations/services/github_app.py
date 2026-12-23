@@ -116,6 +116,12 @@ def _github_app_jwt() -> str:
     return encoded.decode("utf-8") if isinstance(encoded, bytes) else str(encoded)
 
 
+def github_app_jwt_headers() -> dict[str, str]:
+    """The headers of a request that the App itself makes, about its own installations."""
+    return {"Authorization": f"Bearer {_github_app_jwt()}", "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28"}
+
+
 def _cache_key(*, installation_id: str, repository: str, permission_mode: str,
                permission_profile: str = "repository") -> str:
     key = f"github_app_installation_token:{installation_id}:{repository.lower()}:{permission_mode}"

@@ -12,6 +12,7 @@ from .article_setup_reset import ARTICLE_SETUP_DEEP_RESET_FIELDS, reset_article_
 from .models import OrganizationContentConfig, ResearchAutomation, ResearchAutomationStatus
 from .website_connections import bind_verified_website, contract_for, prepare_website_binding, transition_connection
 from .website_contract import WebsiteAuthorityError
+from website_adapter import comes_here, leave_alone
 
 logger = logging.getLogger(__name__)
 
@@ -55,7 +56,8 @@ class VibeMarketingGitHubRepositoryView(APIView):
             return conflict
         selection = _selection_state(config)
         changed = repo.casefold() != selection[0]
-        needs_binding = bool(repo and (changed or not config.website_connection_id))
+        # On the newer path the same repository may be chosen again: access came back, or its branch has another name.
+        needs_binding = bool(repo and (changed or not config.website_connection_id or comes_here(config.website_connection, request.user)))
         stage = "bind" if needs_binding else "reverify" if repo else "unlink"
         prepared = None
         try:
@@ -99,9 +101,13 @@ class VibeMarketingGitHubRepositoryView(APIView):
             "requiresVerification": (changed or needs_binding) and bool(repo)})
 
     def _save_selection(self, config, request, repo, prepared):
+        again = bool(config.website_connection_id) and repo.casefold() == str(config.github_repo or "").casefold()
         if prepared is not None:
             bind_verified_website(config, prepared, user=request.user, expected=request.data)
+            if again:
+                return
         elif config.website_connection_id:
+            leave_alone(config.website_connection)
             transition_connection(config, action="disconnect",
                 expected=request.data if request.data.get("website_connection_id") else contract_for(config.website_connection))
         # A fresh scan establishes publishing readiness for the new repository.

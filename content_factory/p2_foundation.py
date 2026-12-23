@@ -32,7 +32,8 @@ P2_BACKEND_RESULT_KEYS = frozenset({
     "staff_safety_verification_v1",
 })
 # IF-P2-26: run-request keys the backend owns; a snapshot never introduces or changes them.
-P2_BACKEND_REQUEST_KEYS = frozenset({"self_heal_policy_v1", "merge_policy"})
+# ``saved_article`` marks a run whose draft is kept in founder_articles.
+P2_BACKEND_REQUEST_KEYS = frozenset({"self_heal_policy_v1", "merge_policy", "saved_article"})
 # IF-P2-28: pillar_strategy keys that are backend bookkeeping, never strategy.
 RESEARCH_WORKSPACE_RESET_KEY = "research_workspace_reset_v1"
 P2_PRIVATE_STRATEGY_KEYS = ('self_heal', 'startup_team', 'founder_notices', 'founder_funnel', 'first_article_commands', 'paid_article_commands', 'founder_run_commands_v1', 'editorial_catalog_commands_v1', 'founder_library_commands_v1', 'founder_review_commands_v1', RESEARCH_WORKSPACE_RESET_KEY,

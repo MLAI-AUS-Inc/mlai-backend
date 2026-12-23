@@ -202,7 +202,7 @@ def report(*, limit=500, probe=None, now=None, organization_id=None) -> dict:
 
     now = now or timezone.now()
     rows = (WebsiteConnection.objects.select_related("organization")
-            .filter(organization__content_config__website_connection_id=F("pk"))
+            .filter(organization__content_config__website_connection_id=F("pk"), website_setup=None)
             .exclude(readiness__state="ready").order_by("created_at"))
     if organization_id:
         rows = rows.filter(organization_id=organization_id)

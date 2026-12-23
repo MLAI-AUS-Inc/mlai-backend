@@ -96,18 +96,21 @@ def settled_without_delivery(run) -> bool:
     The founder's ask on such a run offers "start again"; neither self-heal nor a
     founder resume may run it on unpaid points.
     """
+    from founder_articles import unwritten
     from .no_delivery_refunds import points_receipt
-    return points_receipt(run).get('state') in {'refunded', 'released'}
+    return points_receipt(run).get('state') in {'refunded', 'released'} or unwritten.closed(run)
 
 
 def strategy_allowed(subject) -> bool:
     """Whether ``advance_rung`` and ``switch_channel`` may apply to this run or website operation.
 
     A website prepare operation (the setup and scan path) always may; a run only
-    when its workflow is in ``STRATEGY_WORKFLOWS``.
+    when its workflow is in ``STRATEGY_WORKFLOWS`` and it is not written without
+    any website (``founder_articles.runs``).
     """
     if isinstance(subject, ContentFactoryRun) or hasattr(subject, 'workflow'):
-        return getattr(subject, 'workflow', None) in STRATEGY_WORKFLOWS
+        from founder_articles.runs import marked
+        return getattr(subject, 'workflow', None) in STRATEGY_WORKFLOWS and not marked(subject)
     return mapping(subject).get('_operation') is not None
 
 
@@ -877,8 +880,9 @@ def _candidates(now, limit, organization_id=None):
         logger.warning('self_heal_candidates_skipped reason=alerts_since_invalid')
         return []
     # Scheduler runs are background work: never self-healed, alerted or charged (A2).
+    # Nor is a run whose draft was kept: trying it again could only write a second article nobody asked for.
     query = ContentFactoryRun.objects.filter(legacy_event_rows(), founder_run_q(), workflow__in=WORKFLOWS, organization__isnull=False,
-        created_at__gte=since,
+        created_at__gte=since, founder_article__isnull=True,
         status__in=['failed', 'blocked', 'precondition_failed', 'preview_failed']).select_related('organization__content_config')
     if organization_id is not None:
         query = query.filter(organization_id=organization_id)

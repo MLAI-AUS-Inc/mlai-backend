@@ -272,9 +272,11 @@ INSTALLED_APPS = [
     'startup_updates',
     'content_factory',
     'content_analytics',
+    'founder_articles',
     'community_chat',
     'agent_runtime',
     'founder_tools',
+    'website_adapter',
     'data_access',
     'core',
     'esafety',
@@ -607,6 +609,8 @@ REST_FRAMEWORK = {
         'my_startup_read': os.getenv('MY_STARTUP_READ_RATE', '120/minute'),
         'my_startup_poll': os.getenv('MY_STARTUP_POLL_RATE', '120/minute'),
         'my_startup_write': os.getenv('MY_STARTUP_WRITE_RATE', '30/minute'),
+        # An article saves itself while the founder types.
+        'founder_article_page': '240/minute',
         # Plan E1: each uncached website preflight fetches a homepage and may
         # try a few close spellings, so it has its own per-account budget.
         'founder_website_preflight': os.getenv('FOUNDER_WEBSITE_PREFLIGHT_RATE', '20/minute'),
@@ -1429,6 +1433,12 @@ ARTICLES_FOUNDER_ALERT_SUMMARY_ENABLED = _env_is_true('ARTICLES_FOUNDER_ALERT_SU
 ARTICLES_WEBSITE_REMOVAL_CANARY_CONNECTION = os.getenv('ARTICLES_WEBSITE_REMOVAL_CANARY_CONNECTION', '')
 ARTICLES_WEBSITE_REMOVAL_ENABLED = _env_is_true('ARTICLES_WEBSITE_REMOVAL_ENABLED', False)
 ARTICLES_WEBSITE_BULK_REMOVAL_ENABLED = _env_is_true('ARTICLES_WEBSITE_BULK_REMOVAL_ENABLED', False)
+# Which newly connected websites the new path looks after (website_adapter): 'off', 'staff' or 'on'. A website that has
+# a WebsiteSetup row stays on the new path whatever this says. For the rollout only: it goes when every website is on.
+WEBSITE_ADAPTER_NEW_CONNECTIONS = os.getenv('WEBSITE_ADAPTER_NEW_CONNECTIONS', 'off')
+# What connecting websites and checking articles may cost in one day, for all startups together, in US dollars. Over it
+# they wait until the next day and our staff hears about it. Publishing and taking things out go on.
+WEBSITE_ADAPTER_DAILY_USD = float(os.getenv('WEBSITE_ADAPTER_DAILY_USD', '100'))
 ARTICLES_WEBSITE_LIFECYCLE_ENABLED = os.getenv('ARTICLES_WEBSITE_LIFECYCLE_ENABLED', 'true').lower() == 'true'
 ARTICLES_WEBSITE_STATUS_V1_ENABLED = os.getenv('ARTICLES_WEBSITE_STATUS_V1_ENABLED', 'false').lower() == 'true'
 ARTICLES_WEBSITE_CONSISTENCY_ENABLED = os.getenv('ARTICLES_WEBSITE_CONSISTENCY_ENABLED', 'false').lower() == 'true'

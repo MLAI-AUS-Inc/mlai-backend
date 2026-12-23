@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from django.test import SimpleTestCase, override_settings
 from django.utils import timezone
-from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
 
 from content_factory import mcp_operations as operations
@@ -41,6 +41,11 @@ class ArticleMCPServiceTests(SimpleTestCase):
         dispatch_patch = patch.object(operations, "ContentFactoryDispatchOutbox", SimpleNamespace(objects=self.dispatch_manager))
         dispatch_patch.start()
         self.addCleanup(dispatch_patch.stop)
+        # This startup writes on the older path, so nothing is kept in founder_articles. That app tests the newer one.
+        for name, value in (("website.writes_on_new_path", False), ("agents.listed", [])):
+            older_path = patch(f"founder_articles.{name}", return_value=value)
+            older_path.start()
+            self.addCleanup(older_path.stop)
 
     def test_stopped_run_draft_says_it_stopped_not_still_preparing(self):
         """A cancelled run's 409 names the stop; a live run's 409 passes through unchanged."""
@@ -344,6 +349,13 @@ class ArticleMCPServiceTests(SimpleTestCase):
         self.assertLessEqual(len(payload["clientRequestId"]), 100)
         self.assertNotIn("image_source", payload)
         self.assertNotIn("imageSource", result)
+
+    def test_generation_without_the_reviewed_website_is_refused_before_billing(self):
+        self.args.pop("websiteConnection")
+        with patch.object(operations.views, "ContentFactoryRun", self.model), patch.object(operations, "_request_lock", return_value=nullcontext()), \
+             patch.object(operations.views, "start_article_generation") as start, self.assertRaises(ValidationError):
+            operations.start(self.user, self.company, self.args)
+        start.assert_not_called()
 
     def test_claude_started_generation_asks_content_factory_for_stock_images_only(self):
         with patch.object(operations.views, "ContentFactoryRun", self.model), patch.object(operations, "_request_lock", return_value=nullcontext()), \

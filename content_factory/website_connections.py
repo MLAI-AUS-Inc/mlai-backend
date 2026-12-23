@@ -512,6 +512,9 @@ def authority_guard(data, *, action="read", domain="", github_repo="", require_s
     candidate = WebsiteConnection.objects.select_related("organization").filter(pk=contract["website_connection_id"]).first()
     if candidate is None:
         raise WebsiteAuthorityError("website_connection_not_found", "Website connection was not found.")
+    if action in {"scan", "config_write", "preview", "setup", "publish", "merge", "custom_contract"}:
+        from website_adapter import leave_alone
+        leave_alone(candidate)
     from .website_failure_scope import failure_scope
     with failure_scope(candidate.organization_id):
         revision = payload.get("configuration_revision")
@@ -1344,6 +1347,14 @@ class PreparedWebsiteBinding:
     source_sha: str = ""
 
 
+def valid_branch(branch) -> str:
+    """The name of a branch as Git allows it. Empty means the repository's default branch."""
+    branch = str(branch or "").strip()
+    if branch and (len(branch) > 255 or branch.startswith(("-", "/")) or branch.endswith(("/", ".", ".lock")) or any(piece in branch for piece in ("..", "@{", "\\", " ", "~", "^", ":", "?", "*", "[")) or any(ord(char) < 32 for char in branch)):
+        raise WebsiteAuthorityError("invalid_repository_branch", "Use a valid branch name for the selected repository.", status=400)
+    return branch
+
+
 def prepare_website_binding(config, *, user, repo, app_root="", branch="", site_url="", repository_id=None):
     """Validate the target and read GitHub evidence before taking write locks."""
     repo = str(repo or "").strip()
@@ -1358,9 +1369,7 @@ def prepare_website_binding(config, *, user, repo, app_root="", branch="", site_
     app_root = safe_repository_path(app_root, allow_empty=True)
     if len(app_root) > 500:
         raise WebsiteAuthorityError("invalid_repository_path", "Application root is too long.", status=400)
-    branch = str(branch or "").strip()
-    if branch and (len(branch) > 255 or branch.startswith(("-", "/")) or branch.endswith(("/", ".", ".lock")) or any(piece in branch for piece in ("..", "@{", "\\", " ", "~", "^", ":", "?", "*", "[")) or any(ord(char) < 32 for char in branch)):
-        raise WebsiteAuthorityError("invalid_repository_branch", "Use a valid branch name for the selected repository.", status=400)
+    branch = valid_branch(branch)
     from .website_failure_scope import failure_scope
     from django.conf import settings
     from .p2_foundation import p2_applies
@@ -1386,6 +1395,8 @@ def prepare_website_binding(config, *, user, repo, app_root="", branch="", site_
 
 def bind_verified_website(config, prepared, *, user, reconnect=False, expected=None, check_merge_ability=True):
     """Persist the result of prepare_website_binding without calling GitHub."""
+    import website_adapter
+    from website_adapter import connecting
     metadata = prepared.metadata
     repo = metadata["github_repo"]
     app_root, branch, site_url = prepared.app_root, prepared.branch, prepared.site_url
@@ -1402,6 +1413,14 @@ def bind_verified_website(config, prepared, *, user, reconnect=False, expected=N
             contract = connection_contract(expected)
             if contract and (contract["website_connection_id"] != str(current.pk) or contract["connection_generation"] != current.generation):
                 raise WebsiteAuthorityError("website_connection_changed", "The connection changed during authorization. Refresh and retry.")
+        if website_adapter.on_new_path(current):
+            # There the repository alone says which website it is, and the rest of this function is not for it.
+            if current.repository_id == metadata["repository_id"]:
+                _refresh_same_repository(config, current, metadata, user=user, reconnect=True)
+                connecting.linked_again(current, user, branch=branch or metadata["branch"])
+                return current
+            connecting.make_room(current)
+        as_new = current is None or current.state == "disconnected"
         same = bool(current and current.repository_id == metadata["repository_id"] and current.app_root == app_root
                     and current.branch == (branch or metadata["branch"]) and current.site_url == (site_url or config.organization.domain))
         if same and current.state == "connected":
@@ -1448,6 +1467,9 @@ def bind_verified_website(config, prepared, *, user, reconnect=False, expected=N
         else:
             connection = WebsiteConnection.objects.create(organization=config.organization, authorized_by=user, app_root=app_root,
                 site_url=site_url or config.organization.domain, **{**metadata, "branch": branch or metadata["branch"]})
+            # What MLAI added to this code before can still be taken out of it.
+            from website_adapter.ending import follow
+            follow(connection)
         target_blocker = None
         if connection.app_root:
             target_blocker = {"code": "APPLICATION_ROOT_VERIFICATION_REQUIRED", "message": "Inventory is available. Native website changes need an adapter verified for this application root."}
@@ -1461,6 +1483,8 @@ def bind_verified_website(config, prepared, *, user, reconnect=False, expected=N
         config.github_repo = metadata["github_repo"]
         config.github_installation_id = metadata["installation_id"]
         config.save(update_fields=["website_connection", "github_repo", "github_installation_id", "updated_at"])
+        if (as_new or not same) and connecting.begin(connection, user):
+            return connection
     if restorable:
         # D17: the same repository, installation and owner reconnected after a
         # revoke. Proof comes back only after a fresh head read; runs never do.
@@ -1528,14 +1552,15 @@ def transition_connection(config, *, action, expected, idempotency_key="", verif
     if len(idempotency_key) > 200:
         raise WebsiteAuthorityError("invalid_operation_key", "Operation key is too long.", status=400)
     with transaction.atomic():
-        Organization.objects.select_for_update().get(pk=config.organization_id)
+        # The writer's reports add rows that belong to the startup, so the stronger lock could end one of us (no_key).
+        Organization.objects.select_for_update(no_key=True).get(pk=config.organization_id)
         config.refresh_from_db()
         if not config.website_connection_id:
             from .website_connection_codes import not_connected
             raise not_connected("Connect this website before changing its lifecycle.")
         if not contract:
             raise WebsiteAuthorityError("website_connection_required", "Reload the web app or update MLAI, then change this website's lifecycle.")
-        connection = WebsiteConnection.objects.select_for_update().get(pk=config.website_connection_id)
+        connection = WebsiteConnection.objects.select_for_update(no_key=True).get(pk=config.website_connection_id)
         key = f"{connection.pk}:{idempotency_key or uuid.uuid4()}"
         existing = WebsiteConnectionOperation.objects.filter(idempotency_key=key).first()
         if existing:
@@ -1595,7 +1620,12 @@ def transition_connection(config, *, action, expected, idempotency_key="", verif
         if watermark:
             connection.blockers.append({"code": "website_data_deleted", "deletion_epoch": watermark, "message": "Previous website data was removed."})
         connection.save()
-        if action in {"disconnect", "revoke"} and getattr(getattr(connection, "_state", None), "adding", None) is False:
+        saved = getattr(getattr(connection, "_state", None), "adding", None) is False
+        if action in {"disconnect", "purge"} and saved:
+            # A website on the new path keeps its list of changes and nothing else.
+            from website_adapter.ending import let_go
+            let_go(connection)
+        if action in {"disconnect", "revoke"} and saved:
             from .website_removal import stop_for_revocation
             stop_for_revocation(connection)
         from .website_readiness import shadow as readiness_shadow
@@ -1865,6 +1895,8 @@ def offboard_website_connections(organization, *, user=None, purge=False):
                     payload={"previous_generation": previous_generation, "cancel_run_ids": [], "disable_auto_merge_prs": []})
             if not purge:
                 continue
+            from website_adapter.ending import let_go
+            let_go(website)
             from .website_operations import deletion_epoch
             watermark = max(deletion_epoch(website) + 1, website.configuration_version)
             website.blockers = [item for item in website.blockers if isinstance(item, dict) and item.get("code") != "website_data_deleted"] + [

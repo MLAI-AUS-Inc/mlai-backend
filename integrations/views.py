@@ -683,6 +683,11 @@ def github_callback(request):
         # install that finished elsewhere). Find it from the founder's own
         # installations; GitHub confirms access through the listing below.
         installation_id, reason = github_callback_reasons.installation_choice(access_token, normalized_domain)
+        if not installation_id and chat_company is not None and not flow.grant_only:
+            from website_adapter.back_from_github import which_account
+            installation_id = which_account(
+                chat_company.organization, chat_user, user_token=access_token, refresh_token=refresh_token,
+                token_expires_at=token_expires_at, github_user_name=github_login or "")
         if not installation_id:
             return flow.redirect(flow.installation_failure(reason))
 
@@ -943,6 +948,18 @@ def github_callback(request):
             except Exception as e:
                 logger.error(f"Failed to auto-retry job {job_id}: {e}")
 
+    if flow is not None and is_org_oauth and chat_company is not None:
+        import website_adapter
+        if website_adapter.comes_here(config.website_connection, chat_user):
+            from website_adapter.back_from_github import came_back
+            try:
+                if repos_data.get("total_count", len(repos)) != len(repos):
+                    repos = github_callback_reasons.installation_inventory(access_token, installation_id)
+                reason = came_back(config, chat_user, repos, installation_id)
+            except Exception:
+                logger.exception("website_not_connected organization=%s", org.pk)
+                reason = github_callback_reasons.UNAVAILABLE
+            return flow.redirect(reason)
     if flow and flow.inventory_only and is_org_oauth and chat_company is not None:
         if repos_data.get("total_count", len(repos)) != len(repos):
             # A second matching website may be on an unseen installation page.
