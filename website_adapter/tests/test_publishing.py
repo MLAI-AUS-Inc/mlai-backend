@@ -285,6 +285,7 @@ class Press(_Startup, TestCase):
         link = "https://github.com/ada/site/pull/7"
         for problem, state, button, other in (
                 ("needs_review_on_github", "needs_founder", "Open on GitHub", None), ("host_refused", "needs_founder", "Open Vercel", "Try again"),
+                ("publish_it_yourself", "needs_founder", "Open Vercel", None),
                 ("needs_setting", "needs_founder", "Try again", None), ("reconnect_github", "needs_founder", "Connect GitHub", None),
                 ("our_machine", "needs_us", "Try again", None), ("host_could_not_build", "needs_us", None, None), ("needs_a_person", "needs_us", None, None)):
             WebsiteJob.objects.all().delete()
