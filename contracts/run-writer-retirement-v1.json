@@ -4710,55 +4710,6 @@
       "pending_owner": null
     },
     {
-      "identity": "integrations/api_views_content_factory_app.py:_create_local_run_placeholder:4f401aada6aa5a2cc6319a7c2222fa8547994ae43e8c1c06270132e8fcc069d6:1",
-      "path": "integrations/api_views_content_factory_app.py",
-      "function": "_create_local_run_placeholder",
-      "line": 307,
-      "kind": "model_update_or_create",
-      "fields": [],
-      "statement_sha256": "4f401aada6aa5a2cc6319a7c2222fa8547994ae43e8c1c06270132e8fcc069d6",
-      "duplicate_ordinal": 1,
-      "direct_model_chain": true,
-      "inferred_receivers": [],
-      "local_guard_mentioned": false,
-      "function_sha256": "2e2e21f234be898b1fa64af59986e81ed3529a1cca711353ac47106fb6d0da6d",
-      "classification": "new_admission",
-      "test_refs": [
-        "content_factory/tests_r3_user_resume.py"
-      ],
-      "reason": "Owned controls reuse/validate admitted identity; old placeholder constructor is not an owned status snapshot writer.",
-      "guard": "Owned branch uses admission/binding and explicit current control scope before legacy placeholder.",
-      "pending_owner": null
-    },
-    {
-      "identity": "integrations/api_views_content_factory_app.py:ContentFactoryAppRunControlView.post:d527239ec63200afded8abdb9a61560b40e3496c1b5387009db28da1b25c0109:1",
-      "path": "integrations/api_views_content_factory_app.py",
-      "function": "ContentFactoryAppRunControlView.post",
-      "line": 968,
-      "kind": "inferred_run_save",
-      "fields": [
-        "status",
-        "resume_available",
-        "updated_at"
-      ],
-      "statement_sha256": "d527239ec63200afded8abdb9a61560b40e3496c1b5387009db28da1b25c0109",
-      "duplicate_ordinal": 1,
-      "direct_model_chain": false,
-      "inferred_receivers": [
-        "run"
-      ],
-      "local_guard_mentioned": true,
-      "function_sha256": "0d5719b75fa2c8855766e7f83ad5ad7ffcce291b7722460179b9a1aaa2bcfd74",
-      "classification": "legacy_fenced",
-      "test_refs": [
-        "content_factory/tests_run_retired_writers.py",
-        "content_factory/tests_r3_user_resume.py"
-      ],
-      "reason": "Owned branch forwards current admission/ticket, records local stop consent when appropriate, and does not apply old acknowledgement lifecycle fields.",
-      "guard": "authoritative_run owner branch before local legacy status/approval save.",
-      "pending_owner": null
-    },
-    {
       "identity": "integrations/api_views_finance.py:_update_run_step:4adaec4e4845679b5969e9b393278e98e6013470a6eb0b0c15372bb6e34ce5fe:1",
       "path": "integrations/api_views_finance.py",
       "function": "_update_run_step",
@@ -8363,6 +8314,14 @@
       "control_contexts": [],
       "test_refs": [],
       "review": "Deletes the inventory pin of a merged setup, which no scan view called, and the policy writer that locked its own row, which only tests called. Every remaining writer keeps its body, its owner and its fences."
+    },
+    {
+      "scope": "Remove the unused content-factory/app addresses",
+      "source_commit": "42033a3f7aa434f78f92602e173795059970bc37",
+      "writer_contexts": [],
+      "control_contexts": [],
+      "test_refs": [],
+      "review": "The second set of app addresses had no caller in any released app or on the website, and is removed with its two writers: the local run placeholder and the run control. Every founder-facing start and control goes through the My startup and Vibe marketing addresses, whose writers are unchanged."
     }
   ]
 }

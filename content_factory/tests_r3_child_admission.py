@@ -208,20 +208,3 @@ class ScanChildAdmissionTests(TestCase):
                 workflow=self.parent.workflow, payload={"slack_user_id": self.actor})
         self.assertEqual(result["scaffold_job_id"], "actual-child-worker")
         self.assertEqual(ContentFactoryRun.objects.get(run_id="actual-child-worker").pk, seen[0])
-
-    def test_actual_authenticated_app_action_has_child_before_post(self):
-        from rest_framework.test import APIRequestFactory, force_authenticate
-        from integrations import api_views_content_factory_app as views
-        seen = []
-
-        def remote(method, path, *, payload):
-            self.assertEqual((method, path), ("post", f"/api/runs/{self.parent.run_id}/approve"))
-            seen.append(self.assert_child_at_http(payload).pk)
-            return self.response()
-
-        request = APIRequestFactory().post("/owned/approve", {}, format="json")
-        force_authenticate(request, user=self.user)
-        with patch.object(views, "_content_factory_request", side_effect=remote):
-            response = views.ContentFactoryAppRunControlView.as_view()(request, run_id=self.parent.run_id, action="approve")
-        self.assertEqual(response.status_code, 200, response.data)
-        self.assertEqual(ContentFactoryRun.objects.get(run_id="actual-child-worker").pk, seen[0])

@@ -693,7 +693,6 @@ jobs:
           content_factory.tests_website_model_led_setup_database \
           content_factory.tests_website_portable \
           content_factory.tests_website_portable_wire \
-          integrations.tests_content_factory_website_reads \
           content_factory.tests_website_health \
           content_factory.tests_website_health_unit \
           content_factory.tests_website_rollout_unit \

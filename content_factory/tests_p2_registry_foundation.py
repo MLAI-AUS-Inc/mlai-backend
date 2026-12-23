@@ -286,20 +286,6 @@ class PrivateStrategyKeyTests(TestCase):
         self.assertTrue(set(self.KEYS) <= set(PRIVATE_STRATEGY_KEYS))
         self.assertNotIn("ops_alerts", PRIVATE_STRATEGY_KEYS)
 
-    def test_bootstrap_settings_and_scan_payloads_omit_them_and_keep_ops_alerts(self):
-        from integrations.api_views_content_factory_app import _serialize_config, scan_existing_artifacts
-        built = make_named_legacy_org("talathrive")
-        config = built.config
-        config.pillar_strategy = self._strategy()
-        config.save(update_fields=["pillar_strategy"])
-        serialized = _serialize_config(config)["pillar_strategy"]
-        scan = scan_existing_artifacts(config)["pillar_strategy"]
-        for payload in (serialized, scan):
-            for key in self.KEYS:
-                self.assertNotIn(key, payload)
-            self.assertEqual(payload["ops_alerts"], {"a": {"state": "sent"}})
-            self.assertEqual(payload["pillars"], [{"slug": "p"}])
-
     def test_scan_merge_keeps_them_and_workers_never_see_them(self):
         from . import editorial_catalog
         merged = editorial_catalog.merge_strategy(self._strategy(), {"pillars": [{"slug": "new"}], "self_heal": {"forged": 1}})

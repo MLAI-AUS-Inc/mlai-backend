@@ -1295,34 +1295,3 @@ class GetOrCreateSlackUserView(APIView):
                 {"error": "Failed to create user"},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
-# Compatibility re-exports for callers that still import Content Factory views
-# from core.views during the app split transition.
-from content_factory.service_views import (
-    ContentFactoryCallbackView,
-    ContentFactoryComponentDetailView,
-    ContentFactoryComponentsView,
-    ContentFactoryConnectGitHubView,
-    ContentFactoryGitHubReconnectView,
-    ContentFactoryGitHubStatusView,
-    ContentFactoryHealingRecordView,
-    ContentFactoryOAuthInitiateView,
-    ContentFactoryOrgConfigView,
-    ContentFactoryOrgDomainsView,
-    ContentFactoryRunArtifactsView,
-    ContentFactoryRunControlView,
-    ContentFactoryRunPreviewView,
-    ContentFactoryRunValleyJobView,
-    ContentFactoryRunView,
-    ContentFactoryTokenView,
-    ScheduledDiscoveryReplayView,
-    SEOClusterBulkUpsertView,
-    SEOClusterListView,
-    SEODashboardView,
-    SEOKeywordBulkUpsertView,
-    SEOKeywordDetailView,
-    SEOKeywordListView,
-    SEOKeywordResearchFeedbackView,
-    SEOKeywordStatusUpdateView,
-    SEOWrittenArticleCreateView,
-)
-from workflow_runs.models import ContentFactoryRun

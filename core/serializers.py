@@ -49,27 +49,3 @@ class UserSerializer(serializers.ModelSerializer):
         model = User
         fields = ['id', 'email', 'first_name', 'last_name', 'full_name', 'phone', 'about', 'role', 'avatar_url', 'is_superuser', 'team_avatar']
         read_only_fields = ['email', 'role', 'is_superuser']
-
-# Compatibility imports for one release after the Content Factory app split.
-from content_factory.serializers import (
-    AISaturationSerializer,
-    ClusterBulkUpsertSerializer,
-    ContentFactoryHealingRecordSerializer,
-    GeneratedComponentListSerializer,
-    GeneratedComponentSerializer,
-    KeywordBulkUpsertSerializer,
-    KeywordStatusUpdateSerializer,
-    KeywordVelocitySerializer,
-    PAQuestionSerializer,
-    ResearchFeedbackSerializer,
-    ResearchedKeywordDetailSerializer,
-    ResearchedKeywordListSerializer,
-    SemanticClusterSerializer,
-    WrittenArticleCreateSerializer,
-    WrittenArticleSerializer,
-)
-from workflow_runs.serializers import (
-    ContentFactoryRunControlSerializer,
-    ContentFactoryRunSyncSerializer,
-    ContentFactoryRunValleyJobSerializer,
-)

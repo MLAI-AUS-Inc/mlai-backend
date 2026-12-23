@@ -80,7 +80,6 @@ def blocked_view(view_func, method, payload=None):
     if names.intersection(LOCAL_WRITES):
         return False
     return any(module.startswith("content_factory.")
-               or module == "integrations.api_views_content_factory_app"
                or module == "integrations.api_views" and name in INTEGRATION_VIEWS
                or name in REMOTE_ADAPTERS
                and module.startswith(("community_chat.", "founder_tools.")) for module, name in entries)

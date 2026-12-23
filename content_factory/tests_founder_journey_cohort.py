@@ -698,38 +698,3 @@ class ConnectedWebsiteGenerationTests(TestCase):
         WebsiteConnectionTarget.objects.create(connection=connection_row, target_key="articles", generation=3)
         cohorts.opt_in(built.organization, built.owner)
         self.assertIsNone(cohorts.read_marker(built.organization)["publishAutomatically"])
-
-
-class WorkerStrategyTests(TestCase):
-    """The founder-journey keys never reach a Content Factory scan, and a marker alone is no strategy."""
-
-    def test_a_marker_alone_does_not_count_as_a_saved_strategy(self):
-        from integrations.api_views_content_factory_app import scan_existing_artifacts
-        built = make_history_free_org()
-        _set_marker(built.config, _marker(cohorts.LEGACY))
-        built.config.company_context = "We make things."
-        built.config.save()
-        artifacts = scan_existing_artifacts(built.config)
-        self.assertNotIn("pillar_strategy", artifacts)
-        self.assertEqual(artifacts["company_context"], "We make things.")
-
-    def test_other_strategy_keys_reach_the_scan_unchanged(self):
-        from integrations.api_views_content_factory_app import scan_existing_artifacts
-        org = _org()
-        config = _config(org)
-        legacy_strategy = {"pillars": [{"slug": "a"}], "article_voice": {"tone": "warm"}, "ops_alerts": {"x": 1}}
-        config.pillar_strategy = legacy_strategy
-        config.save()
-        # Without founder keys the payload is exactly what it was before P1.
-        self.assertEqual(scan_existing_artifacts(config)["pillar_strategy"], legacy_strategy)
-        _set_marker(config, _marker(cohorts.LEGACY))
-        config.pillar_strategy = {**config.pillar_strategy, "founder_first_profile": {"y": 1},
-                                  "founder_posted_articles": {"r": {}}}
-        config.save()
-        self.assertEqual(scan_existing_artifacts(config)["pillar_strategy"], legacy_strategy)
-        self.assertEqual(scan_existing_artifacts(None), {})
-
-    def test_without_private_keys(self):
-        self.assertEqual(cohorts.without_private_keys({"pillars": [], "founder_journey": {}}), {"pillars": []})
-        self.assertIsNone(cohorts.without_private_keys(None))
-        self.assertEqual(cohorts.without_private_keys([1]), [1])
