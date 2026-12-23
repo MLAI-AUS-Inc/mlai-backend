@@ -80,6 +80,7 @@ subsystem-specific contracts and runbooks.
 ## Community chat APIs
 
 - [Socials calendar](socials-calendar.md) — account-scoped scheduling with Zernio
+- [MLAI Wrapped self-serve](community-chat-wrapped.md) — member opt-in, private photo and video storage, operator queue, public share page and rollout
 - [Admin startup portfolio](p3-founder-funnel-and-returns.md#admin-startup-portfolio) — access, reports, follow-up, and reminders
 
 - [Dependency signals and polling callers](community-chat-dependency-signals.md) — source-level G3 tracing for preview, Slack storage and cursor callback waits

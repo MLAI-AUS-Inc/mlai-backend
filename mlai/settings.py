@@ -602,6 +602,9 @@ REST_FRAMEWORK = {
         'community_chat_crm': os.getenv('COMMUNITY_CHAT_CRM_RATE', '240/minute'),
         'community_chat_mentoring': os.getenv('COMMUNITY_CHAT_MENTORING_RATE', '60/minute'),
         'community_chat_mentoring_write': os.getenv('COMMUNITY_CHAT_MENTORING_WRITE_RATE', '20/minute'),
+        # MLAI Wrapped: status polling, and the opt-in, share and withdraw writes.
+        'community_chat_wrapped': os.getenv('COMMUNITY_CHAT_WRAPPED_RATE', '120/minute'),
+        'community_chat_wrapped_write': os.getenv('COMMUNITY_CHAT_WRAPPED_WRITE_RATE', '20/hour'),
         'community_chat_admin': os.getenv('COMMUNITY_CHAT_ADMIN_RATE', '120/minute'),
         'my_startup_bootstrap': os.getenv('MY_STARTUP_BOOTSTRAP_RATE', '120/minute'),
         'my_startup_read': os.getenv('MY_STARTUP_READ_RATE', '120/minute'),
@@ -793,6 +796,21 @@ MEDIA_INTEL_BASE_URL = os.getenv('MEDIA_INTEL_BASE_URL', '').strip().rstrip('/')
 MEDIA_INTEL_WORKSPACE_ID = os.getenv('MEDIA_INTEL_WORKSPACE_ID', '').strip()
 MEDIA_INTEL_ACCESS_TOKEN = os.getenv('MEDIA_INTEL_ACCESS_TOKEN', '').strip()
 MEDIA_INTEL_TIMEOUT_SECONDS = float(os.getenv('MEDIA_INTEL_TIMEOUT_SECONDS', '20'))
+# MLAI Wrapped self-serve (docs/community-chat-wrapped.md). Off by default.
+# AUDIENCE: allowlist (only ACCOUNT_IDS), pilot (plus committee and volunteers) or members.
+COMMUNITY_CHAT_WRAPPED_ENABLED = _env_is_true('COMMUNITY_CHAT_WRAPPED_ENABLED', False)
+COMMUNITY_CHAT_WRAPPED_AUDIENCE = os.getenv('COMMUNITY_CHAT_WRAPPED_AUDIENCE', 'pilot').strip().lower()
+if COMMUNITY_CHAT_WRAPPED_AUDIENCE not in {'allowlist', 'pilot', 'members'}:
+    raise ImproperlyConfigured('COMMUNITY_CHAT_WRAPPED_AUDIENCE must be allowlist, pilot or members.')
+COMMUNITY_CHAT_WRAPPED_ACCOUNT_IDS = os.getenv('COMMUNITY_CHAT_WRAPPED_ACCOUNT_IDS', '')
+COMMUNITY_CHAT_WRAPPED_OPERATOR_ACCOUNT_IDS = os.getenv('COMMUNITY_CHAT_WRAPPED_OPERATOR_ACCOUNT_IDS', '')
+COMMUNITY_CHAT_WRAPPED_YEAR = int(os.getenv('COMMUNITY_CHAT_WRAPPED_YEAR', '2026'))
+COMMUNITY_CHAT_WRAPPED_ALERT_CHANNEL = os.getenv('COMMUNITY_CHAT_WRAPPED_ALERT_CHANNEL', '').strip()
+COMMUNITY_CHAT_WRAPPED_SHARE_BASE_URL = os.getenv('COMMUNITY_CHAT_WRAPPED_SHARE_BASE_URL', '').strip().rstrip('/')
+COMMUNITY_CHAT_WRAPPED_INVITE_URL = os.getenv('COMMUNITY_CHAT_WRAPPED_INVITE_URL', 'https://mlai.au/community').strip()
+COMMUNITY_CHAT_WRAPPED_SELFIE_RETENTION_HOURS = int(os.getenv('COMMUNITY_CHAT_WRAPPED_SELFIE_RETENTION_HOURS', '24'))
+# X shows a player card only for sites it has approved; leave off until it has.
+COMMUNITY_CHAT_WRAPPED_X_PLAYER_CARD_ENABLED = _env_is_true('COMMUNITY_CHAT_WRAPPED_X_PLAYER_CARD_ENABLED', False)
 COMMUNITY_CHAT_CHALLENGE_TTL_SECONDS = int(
     os.getenv('COMMUNITY_CHAT_CHALLENGE_TTL_SECONDS', '300')
 )

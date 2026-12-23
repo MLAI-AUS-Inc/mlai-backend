@@ -18,6 +18,7 @@ from .models import (
     TokenUsageSession,
 )
 from .roo_avatar.models import CommunityRooAvatar
+from .wrapped_models import WrappedRequest
 from .roo_avatar.policy import SLOTS, empty_outfit
 from .roo_avatar.services import _owned
 
@@ -49,6 +50,8 @@ def _cleanup(task):
         usage,
         MentorIntroState.objects.filter(mentor__user=user),
         MentorIntroVersion.objects.filter(mentor__user=user),
+        # Deleting a row schedules its private photo, video and poster for removal.
+        WrappedRequest.objects.filter(user_id=user.pk),
     ]
     removed = sum(query.delete()[0] for query in targets)
     # A previously worn item can be an owned purchase on older builds.
