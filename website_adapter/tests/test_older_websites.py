@@ -96,7 +96,7 @@ class Looking(_Older):
     def test_opening_the_screen_has_a_worker_look(self):
         seen = self.app.leaving()
         self.assertEqual((seen["here"], seen["now"]["title"], seen["now"]["state"], seen["now"]["buttons"][0]["busy"]), (True, "Finding what MLAI added to your website", "looking", True))
-        self.assertEqual([(way["does"], way["pages"]) for way in seen["ways"]], [("disconnect_keep", 0)], "whoever keeps the articles never has to wait")
+        self.assertEqual(([(way["does"], way["pages"]) for way in seen["ways"]], seen["pollAfterMs"]), ([("disconnect_keep", 0)], 3000), "whoever keeps the articles never has to wait")
         self.assertEqual(self.app.leave("disconnect_take_out", pages=0).json()["detail"], "We are still finding what MLAI added to your website. Look again in a minute.")
         self.assertEqual((WebsiteJob.objects.count(), self.app.leaving(self.pitch)["article"]), (1, None))
         job = self.worker.claim()
@@ -104,7 +104,7 @@ class Looking(_Older):
         self.assertEqual(self.app.leaving()["now"]["buttons"][0]["step"], "Finding everything that MLAI added")
         self.worker.finish(job, "done", changes=self.found(self.pitch, self.hire))
         seen = self.app.leaving()
-        self.assertEqual(([way["does"] for way in seen["ways"]], seen["now"]), (["remove_all", "disconnect_keep", "disconnect_take_out"], None))
+        self.assertEqual(([way["does"] for way in seen["ways"]], seen["now"], seen["pollAfterMs"]), (["remove_all", "disconnect_keep", "disconnect_take_out"], None, 60000))
         self.assertIsNone(self.worker.claim(), "it was only just looked at")
 
     def test_what_the_worker_starts_from(self):
@@ -140,7 +140,8 @@ class Looking(_Older):
         self.app.leaving()
         self.turn("needs_founder", problem="reconnect_github", again_in=3600)
         seen = self.app.leaving()
-        self.assertEqual((seen["now"]["state"], [each["does"] for each in seen["now"]["buttons"]], [way["does"] for way in seen["ways"]]), ("needs_you", ["reconnect_github"], ["disconnect_keep"]))
+        self.assertEqual((seen["now"]["state"], [each["does"] for each in seen["now"]["buttons"]], [way["does"] for way in seen["ways"]], seen["pollAfterMs"]),
+                         ("needs_you", ["reconnect_github"], ["disconnect_keep"], 20000))
         self.assertIn("so we can't take anything out of it", seen["now"]["words"])
         with override_settings(MY_STARTUP_TRANSITION_NOTIFICATIONS_ENABLED=True), patch("content_factory.founder_transitions.notify_website_work") as letter:
             tell.sweep()

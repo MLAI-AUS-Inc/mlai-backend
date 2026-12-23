@@ -19,7 +19,7 @@ from integrations.models import GitHubInstallation
 
 from . import older, queue
 from .models import WebsiteChange, WebsiteJob
-from .shown import LONGER, ON_US, STAY, TAKE_OFF, busy, button, is_out, leads, on_its_way
+from .shown import LATER, LONGER, ON_US, SOON, STAY, TAKE_OFF, WHILE, busy, button, is_out, leads, on_its_way
 from .state import NEEDS_YOU
 from .words import FOUNDER, after_leaving, said
 
@@ -168,6 +168,11 @@ def now(website: "Website", article_id: str = "") -> Optional[Dict[str, Any]]:
         buttons.append(button("Stay connected" if job.kind == WebsiteJob.DISCONNECT else "Leave them there" if which == REMOVE_ALL else "Leave it there", STAY))
     return {"does": which, "title": {REMOVE_ARTICLE: "Taking an article off your website", REMOVE_ALL: "Taking all articles off your website"}.get(
         which, "Disconnecting your website"), "state": state, "words": words, "buttons": buttons}
+
+
+def ask_again_in(now: Optional[Mapping[str, Any]]) -> int:
+    """How long a screen that shows this can wait before it asks how it is."""
+    return LATER if now is None else SOON if any(each["busy"] for each in now["buttons"]) else WHILE
 
 
 def looking(website: "Website", job: WebsiteJob) -> Dict[str, Any]:

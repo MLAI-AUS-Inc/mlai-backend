@@ -57,7 +57,7 @@ def read(organization, user, *, article: str = "") -> Dict[str, Any]:
         now = {**now, "buttons": []}
     return {"here": website.known or website.older, "website": {**website.standing, "host": website.host},
             "ways": [way for way in ways if not now or way["does"] != now["does"]], "article": ways_out.article(website, article, titles) if one else None,
-            "now": now, "last": ways_out.last(website) if owner else None}
+            "now": now, "last": ways_out.last(website) if owner else None, "pollAfterMs": ways_out.ask_again_in(now)}
 
 
 def _website(organization, user, *, locked: bool = False) -> publishing.Website:

@@ -28,7 +28,7 @@ _IN_SHORT = {"Checking it with your newest code": "Checking", "Adding it to a co
              "Taking it out again": "Taking it back", "Putting it back": "Putting it back", "Leaving your website as it is": "Stopping"}
 _DOING = {WebsiteJob.PUBLISH: (PUBLISHING, "Publishing"), WebsiteJob.REMOVE: (REMOVING, "Taking it off"), WebsiteJob.DISCONNECT: (LEAVING, "Disconnecting")}
 #: Milliseconds until a screen asks again. It also asks when the founder comes back to it.
-_SOON, _WHILE, _LATER = 3_000, 20_000, 60_000
+SOON, WHILE, LATER = 3_000, 20_000, 60_000
 NOT_YOURS = "Ask the owner of your startup to publish this."
 TAKE_OFF, STAY = "remove_article", "stay"
 #: While it goes on by itself.
@@ -80,8 +80,8 @@ def ask_again_in(website: "Website", things: Iterable[Optional[Mapping[str, Any]
     """How long a screen that shows ``things`` can wait before it asks how they are."""
     states = {website.standing["state"], *(thing["state"] for thing in things if thing)}
     if states & {PUBLISHING, REMOVING}:
-        return _SOON
-    return _WHILE if states & {GETTING_READY, LEAVING, NEEDS_YOU, WE_ARE_ON_IT, ON_US} else _LATER
+        return SOON
+    return WHILE if states & {GETTING_READY, LEAVING, NEEDS_YOU, WE_ARE_ON_IT, ON_US} else LATER
 
 
 def _as_sent(thing: _Thing, shown: _Shown, may: bool) -> Dict[str, Any]:

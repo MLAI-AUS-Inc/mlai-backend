@@ -8363,7 +8363,7 @@
         "content_factory/tests_run_owned_cancellation.py",
         "content_factory/tests_website_removal.py"
       ],
-      "review": "The Run save, its fields and the candidates it is made for are unchanged. The new call comes after the connection was saved, in the same transaction and under the same locks. It updates WebsiteSetup, WebsiteJob and WebsiteChange rows of this connection. It neither reads nor writes a Run, a Step or an Attempt, and it does nothing for a website the adapter doesn't look after.",
+      "review": "The Run save, its fields and the candidates it is made for are unchanged. The new call comes after the connection was saved, in the same transaction and under the same locks. It updates WebsiteSetup, WebsiteJob and WebsiteChange rows of this connection. It neither reads nor writes a Run, a Step or an Attempt, and it does nothing for a website the adapter has no job or change for.",
       "reviewed_at": "2026-12-23T06:40:08.173176+00:00"
     }
   ]

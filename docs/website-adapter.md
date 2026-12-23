@@ -146,7 +146,8 @@ press is and how the one before ended. `?article=<id>` adds the way out for that
            "list": [{"title": "How to pitch", "link": "https://..."}], "button": "Take all off"}],
  "article": null,
  "now": {"does": "remove_all", "title": "...", "state": "removing", "words": "", "buttons": [{"text": "...", "does": "", "link": "", "busy": true, "step": "..."}]},
- "last": {"does": "...", "title": "...", "words": "...", "notes": [{"title": "...", "items": [{"path": "", "line": 3, "words": "", "link": ""}]}], "buttons": []}}
+ "last": {"does": "...", "title": "...", "words": "...", "notes": [{"title": "...", "items": [{"path": "", "line": 3, "words": "", "link": ""}]}], "buttons": []},
+ "pollAfterMs": 3000}
 ```
 
 - `here` is false for an older website that its owner doesn't leave this way (below). Its older screens have their own buttons
