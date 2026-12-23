@@ -206,6 +206,11 @@ attachment from a selected account without exposing provider URLs. LinkedIn
 reshares require a published post link or URN. For Instagram add
 `collaborators`. Put X mentions directly in the caption.
 
+For a selected MLAI YouTube channel, provide `youtubeTitle` (1–100 characters),
+a description in `content`, and an MP4 via `videoUrl` or `mediaRef`.
+Videos are public and marked as general audience. Externally scheduled
+read-only videos have no reusable media reference.
+
 TikTok also requires `audience`, `ownBrand`, `tiktokConsent: true` and video
 `durationSeconds` where applicable. Show the creator the preview, caption,
 audience, disclosure, disabled interactions and music rights confirmation.

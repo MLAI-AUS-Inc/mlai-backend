@@ -27,7 +27,7 @@ _FIELDS = {
     "content": "content", "imageUrl": "image_url", "videoUrl": "video_url",
     "collaborators": "collaborators", "reshareUrl": "reshare_url",
     "tiktokConsent": "consent", "ownBrand": "own_brand", "audience": "audience",
-    "durationSeconds": "duration_seconds",
+    "durationSeconds": "duration_seconds", "youtubeTitle": "youtube_title",
 }
 
 TOOLS = [
@@ -52,6 +52,9 @@ TOOLS = [
               "content": {"type": "string", "maxLength": 3000,
                           "description": "Exact caption including @mentions. Required except for LinkedIn reshares. "
                                          "X up to 280, Instagram and TikTok video 2200, TikTok photo 90 without hashtags or links."},
+              "youtubeTitle": {"type": "string", "minLength": 1, "maxLength": 100,
+                               "description": "Required only for YouTube. Requires one MP4. Public, not made for kids. "
+                                              "Use content for the description. YouTube classifies Shorts."},
               "imageUrl": {**_URL, "description": "Public HTTPS .jpg or .jpeg. Instagram and TikTok require one photo or video."},
               "videoUrl": {**_URL, "description": "Public HTTPS .mp4, including an upload from Chat. No private or signed links."},
               "mediaRef": {"type": "string", "maxLength": 512,
@@ -72,7 +75,7 @@ TOOLS = [
 ]
 TOOL_SCOPES = {tool["name"]: SOCIALS_SCOPE for tool in TOOLS}
 _NETWORKS = {"twitter": "X", "linkedin": "LinkedIn", "instagram": "Instagram",
-             "facebook": "Facebook", "tiktok": "TikTok"}
+             "facebook": "Facebook", "tiktok": "TikTok", "youtube": "YouTube"}
 
 
 def _publishers(user, session):
@@ -115,10 +118,10 @@ def authorised_accounts(principal):
 def _post(row):
     result = {key: row[key] for key in (
         "id", "account_id", "content", "status", "scheduled_for", "media_type", "collaborators",
-        "invitation_failed", "dropped_collaborators", "reshare_url", "url") if key in row}
+        "invitation_failed", "dropped_collaborators", "reshare_url", "youtube_title", "url") if key in row}
     instant = datetime.fromisoformat(row["scheduled_for"])
     result["melbourne_time"] = instant.astimezone(calendar.MELBOURNE).isoformat()
-    if row.get("media_type") and row["status"] in ("scheduled", "published"):
+    if not row.get("imported") and row.get("media_type") and row["status"] in ("scheduled", "published"):
         result["mediaRef"] = calendar.media_reference(row)
     return result
 
@@ -129,7 +132,8 @@ def _read(principal, args, selection):
     offset = args.get("offset", 0)
     if type(offset) is not int or offset < 0:
         raise ValidationError("Use a nonnegative calendar offset.")
-    result = calendar.calendar(principal.user, args["start"], args["end"], include_x=True, selection=selection)
+    result = calendar.calendar(principal.user, args["start"], args["end"], include_x=True,
+                               include_youtube=True, selection=selection)
     posts = sorted(result["posts"], key=lambda row: (row["scheduled_for"], row["account_id"], row["id"]))
     end = offset + 50
     return {"accounts": result["accounts"], "checked_at": result["checked_at"],

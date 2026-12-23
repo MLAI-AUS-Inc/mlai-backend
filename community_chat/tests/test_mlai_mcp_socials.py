@@ -305,6 +305,23 @@ class SocialsMcpTests(SimpleTestCase):
         self.assertTrue(self.rpc(WRITE, dict(self.body, mediaRef=ref + "x"))["isError"])
         self.http.assert_not_called()
 
+    def test_youtube_title_and_external_post_media_isolation(self):
+        rows = [dict(ACCOUNTS[1], id="yt", platform="youtube", readonly_post_ids=["job-1"])]
+        with patch("community_chat.tests.test_socials_unit.ACCOUNTS", rows), self.settings(SOCIALS_ACCOUNTS=json.dumps(rows)):
+            self.connect(0)
+            body = dict(self.body, accountId="yt", videoUrl=VIDEO)
+            self.assertTrue(self.rpc(WRITE, body)["isError"])
+            saved = self.call(WRITE, dict(body, youtubeTitle="My video"))["post"]
+            self.assertEqual(saved["youtube_title"], "My video")
+            self.assertIn("mediaRef", saved)
+            self.provider.posts[saved["id"]]["externalId"] = "external"
+            imported, = self.call(READ, self.window)["posts"]
+            self.assertEqual(imported["youtube_title"], "My video")
+            self.assertNotIn("mediaRef", imported)
+            reuse = dict(self.body, accountId="yt", youtubeTitle="Copy", mediaRef=saved["mediaRef"])
+            self.assertTrue(self.rpc(WRITE, reuse)["isError"])
+            self.assertEqual(len(self.provider.writes), 1)
+
     def test_live_session_and_selected_identity_rechecked_on_discovery_and_calls(self):
         self.connect(0)
         definitions = self.rpc()["tools"]
