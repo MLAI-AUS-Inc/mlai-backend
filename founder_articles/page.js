@@ -725,9 +725,11 @@
       const known = order(), index = known.indexOf(id), busy = Boolean(working[id]);
       const rich = piece && !plainOnly(piece);
       const has = (name) => { try { return document.queryCommandState(name); } catch { return false; } };
+      // What helps most comes first: a phone shows only the first few tools without scrolling.
       const parts = [];
       if (marked) parts.push(button("Check this", () => (opened === "note" ? close() : notePanel(marked))));
-      if (marked && (whole || bare)) parts.push(line());
+      if (["text", "heading", "list", "quote", "question"].includes(kind) && !fresh.has(id)) parts.push(button("Ask for a change", () => askPanel(id), { disabled: busy }));
+      if (parts.length && (whole || bare)) parts.push(line());
       if (bare) parts.push(button("Add a main picture", () => askPanel("main-picture"), { disabled: Boolean(working["main-picture"]) }));
       if (rich && kind !== "heading") parts.push(button("B", () => { document.execCommand("bold"); touch(id); draw(); }, { title: "Bold", cls: "b", pressed: has("bold") }),
         button("I", () => { document.execCommand("italic"); touch(id); draw(); }, { title: "Italic", cls: "it", pressed: has("italic") }));
@@ -739,7 +741,6 @@
         ...(busy || fresh.has(id) ? [] : [["Picture", () => askPanel(id, { add: true })]])])), line(),
         button("\u2191", () => move(id, -1), { title: "Move up", disabled: index <= 0 || fresh.has(id) }),
         button("\u2193", () => move(id, 1), { title: "Move down", disabled: index < 0 || index >= known.length - 1 || fresh.has(id) }), line());
-      if (["text", "heading", "list", "quote", "question"].includes(kind) && !fresh.has(id)) parts.push(button("Ask for a change", () => askPanel(id), { disabled: busy }));
       if (whole) parts.push(button("Delete", () => { const next = beside(pieces(id).pop() || document.body, 1); remove(id); choose(""); if (next && piece) go(next); }));
       const held = strip.contains(root.activeElement) ? root.activeElement.title : "";
       strip.replaceChildren(...parts);
