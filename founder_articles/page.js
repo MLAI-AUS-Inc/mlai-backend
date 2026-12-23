@@ -97,20 +97,18 @@
     holder.innerHTML = html;
     return holder.content;
   }
-  function edges() {
-    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_COMMENT);
-    const found = {};
-    while (walker.nextNode()) {
-      if (walker.currentNode.data === "mlai:body") found.first = walker.currentNode;
-      if (walker.currentNode.data === "mlai:body-end") found.last = walker.currentNode;
-    }
-    return found;
+  /* Draw again what stands between two marks, wherever the website has such a place. */
+  function drawBetween(name, htmls) {
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_COMMENT), marks = [];
+    while (walker.nextNode()) if (walker.currentNode.data === `mlai:${name}`) marks.push(walker.currentNode);
+    marks.slice(0, htmls.length).forEach((mark, index) => {
+      while (mark.nextSibling && mark.nextSibling.data !== `mlai:${name}-end`) mark.nextSibling.remove();
+      mark.after(fragment(htmls[index]));
+    });
   }
   function drawBody(html) {
-    const { first, last } = edges();
     const held = hold();
-    while (first.nextSibling && first.nextSibling !== last) first.nextSibling.remove();
-    last.before(fragment(html));
+    drawBetween("body", [html]);
     fresh.clear();
     ready();
     held();
@@ -155,6 +153,9 @@
       if (id === "main-picture") {
         const spare = at === "url" && value && document.querySelector('template[data-mlai-spare="main-picture"]');
         if (spare) spare.replaceWith(spare.content);
+        const painted = outer(id).find((element) => "mlaiPainted" in element.dataset); // The website shows it behind its words.
+        if (painted && at === "url") painted.style.backgroundImage = value ? `url("${value.replace(/["\\]/g, encodeURIComponent)}")` : "none";
+        if (painted) continue;
         const picture = outer(id).map((element) => (element.tagName === "IMG" ? element : element.querySelector("img"))).find(Boolean);
         if (picture && at === "url" && value && picture.getAttribute("src") !== value) { picture.removeAttribute("srcset"); picture.src = value; }
         if (picture && at === "url") outer(id).forEach((element) => { element.hidden = !value; });
@@ -175,6 +176,7 @@
     about = { version: body.version, notReady: body.notReady };
     working = body.working || {};
     if (typeof body.body === "string") drawBody(body.body);
+    if (body.contents) drawBetween("contents", body.contents);
     for (const [id, html] of Object.entries(body.parts || {})) if (typeof body.body !== "string") drawPart(id, html);
     drawAround(body.around);
     all("[data-working]").forEach((element) => { if (!working[element.dataset.part]) delete element.dataset.working; });
@@ -573,7 +575,7 @@
     style.textContent = `
       *{box-sizing:border-box;font:600 14px/1.2 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
       .bar{position:absolute;display:flex;align-items:center;gap:2px;background:#1a1a1a;color:#f5f0e6;padding:4px;border-radius:9px;box-shadow:0 6px 22px rgba(0,0,0,.28);max-width:calc(100vw - 16px)}
-      .bar[hidden],.panel[hidden],.say[hidden]{display:none}
+      .bar[hidden],.panel[hidden],.say[hidden]{display:none}.bar[data-aside]{visibility:hidden}
       button{appearance:none;border:0;background:transparent;color:inherit;min-width:36px;height:36px;padding:0 9px;border-radius:6px;cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;justify-content:center;gap:5px;flex:none}
       button:hover{background:#3a3a38}button:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px solid #fefc22;outline-offset:1px}
       button[aria-pressed=true],button[aria-expanded=true]{background:#f5f0e6;color:#1a1a1a}button:disabled{opacity:.35;cursor:default}
@@ -602,8 +604,8 @@
       if (pressed !== undefined) made.setAttribute("aria-pressed", String(Boolean(pressed)));
       made.disabled = Boolean(disabled);
       // Keep the words selected while a tool is pressed.
-      made.addEventListener("pointerdown", (event) => event.preventDefault());
-      made.addEventListener("click", action);
+      for (const name of ["pointerdown", "mousedown"]) made.addEventListener(name, (event) => event.preventDefault());
+      made.addEventListener("click", () => { if (root.activeElement === made && strip.contains(made)) back(); action(); });
       return made;
     };
     const line = () => document.createElement("i");
@@ -726,8 +728,10 @@
         button("\u2193", () => move(id, 1), { title: "Move down", disabled: index < 0 || index >= known.length - 1 || fresh.has(id) }), line());
       if (["text", "heading", "list", "quote", "question"].includes(kind) && !fresh.has(id)) parts.push(button("Ask for a change", () => askPanel(id), { disabled: busy }));
       if (whole) parts.push(button("Delete", () => { const next = beside(pieces(id).pop() || document.body, 1); remove(id); choose(""); if (next && piece) go(next); }));
+      const held = strip.contains(root.activeElement) ? root.activeElement.title : "";
       strip.replaceChildren(...parts);
       strip.hidden = false;
+      if (held) parts.find((tool) => tool.title === held)?.focus();
       settle();
     }
     /* Beside the part on a wide screen, above the keyboard on a phone. */
@@ -753,9 +757,17 @@
       const at = over >= 6 ? over : Math.min(under, innerHeight - panel.offsetHeight - 6);
       panel.style.cssText = `left:${x + scrollX}px;top:${at + scrollY}px`;
     }
+    /* While someone types, the tools don't cover the line above. They come back when the pointer moves or words are selected. */
+    function aside(yes) { strip.toggleAttribute("data-aside", yes && !opened && innerWidth >= 700); }
+    const tools = () => [...strip.querySelectorAll("button:not(:disabled)")];
+    function focus() { aside(false); kept = selected(); tools()[0]?.focus(); }
     function say(text) { note.textContent = text; note.hidden = false; clearTimeout(quiet); quiet = setTimeout(() => { note.hidden = true; }, 7000); }
-    root.addEventListener("keydown", (event) => { if (event.key === "Escape" && opened) { event.stopPropagation(); close(); back(); } });
-    return { host, draw, settle, say, close, linkPanel, note: notePanel, holds: (event) => event.composedPath().includes(host) };
+    root.addEventListener("keydown", (event) => {
+      const at = tools().indexOf(root.activeElement), next = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+      if (event.key === "Escape" && (opened || at >= 0)) { event.stopPropagation(); close(); back(); }
+      else if (at >= 0 && next) { event.preventDefault(); tools().at((at + next) % tools().length).focus(); }
+    });
+    return { host, draw, settle, aside, focus, say, close, linkPanel, note: notePanel, holds: (event) => event.composedPath().includes(host) };
   })();
 
   /* ---------------------------------------------------------------- what the founder does */
@@ -810,7 +822,10 @@
     if (!wordsOf(piece) && !piece.querySelector("br + br")) piece.textContent = "";
     touch(idOf(piece));
     bar.settle();
+    bar.aside(true);
   });
+  document.addEventListener("pointermove", () => bar.aside(false), { passive: true });
+  document.addEventListener("pointerdown", () => bar.aside(false), { passive: true });
   document.addEventListener("compositionstart", () => { composing = true; });
   document.addEventListener("compositionend", () => { composing = false; });
   document.addEventListener("paste", (event) => { const piece = pieceOf(event.target); if (piece) paste(event, piece); });
@@ -820,6 +835,7 @@
     if (command && !event.altKey && event.key.toLowerCase() === "z") { event.preventDefault(); step(event.shiftKey ? "redo" : "undo"); return; }
     if (command && event.key.toLowerCase() === "y") { event.preventDefault(); step("redo"); return; }
     if (command && event.key.toLowerCase() === "s") { event.preventDefault(); save(); return; }
+    if (event.altKey && event.key === "F10") { event.preventDefault(); bar.focus(); return; }
     if (command && event.key.toLowerCase() === "k" && piece && !plainOnly(piece)) { event.preventDefault(); bar.linkPanel(idOf(piece)); return; }
     if (!piece) {
       if (chosen && (event.key === "Backspace" || event.key === "Delete")) { event.preventDefault(); remove(chosen); choose(""); }
@@ -828,6 +844,8 @@
     }
     if (event.key === "Escape") { piece.blur(); choose(""); return; }
     if (event.shiftKey || event.altKey || command || event.isComposing) return;
+    // Safari sends no "beforeinput" when there is nothing left to delete in this piece.
+    if (event.key === "Backspace" && atEdge(piece, false) && backspace(piece)) { event.preventDefault(); return; }
     const down = event.key === "ArrowDown", up = event.key === "ArrowUp";
     if ((event.key === "ArrowRight" && atEdge(piece, true)) || (event.key === "ArrowLeft" && atEdge(piece, false))) {
       const next = beside(piece, event.key === "ArrowRight" ? 1 : -1);
@@ -856,7 +874,7 @@
   let drawing = 0;
   document.addEventListener("selectionchange", () => {
     if (!pieceOf(document.activeElement) || drawing) return;
-    drawing = requestAnimationFrame(() => { drawing = 0; bar.draw(); });
+    drawing = requestAnimationFrame(() => { drawing = 0; bar.draw(); if (!getSelection().isCollapsed) bar.aside(false); });
   });
   addEventListener("scroll", () => { if (innerWidth < 700) bar.settle(); }, { passive: true });
   addEventListener("resize", bar.settle);
@@ -864,6 +882,21 @@
   window.visualViewport?.addEventListener("scroll", bar.settle);
   document.addEventListener("visibilitychange", () => { if (document.hidden) save(); });
   addEventListener("pagehide", () => save());
+
+  /* A date on the page is the day of reading, written the way the website writes it. */
+  function dayPiece(locale, padded, [kind, size, sample]) {
+    const now = new Date(), count = { year: now.getFullYear(), month: now.getMonth() + 1, day: now.getDate() }[kind];
+    let text = size ? new Intl.DateTimeFormat(locale, { weekday: size, day: "numeric", month: size, year: "numeric" }).formatToParts(now).find((piece) => piece.type === kind).value.replace(/\.$/, "")
+      : String(count).padStart(padded || sample[0] === "0" ? 2 : 1, "0");
+    if (!size && /\D/.test(sample)) text += { one: "st", two: "nd", few: "rd" }[new Intl.PluralRules("en", { type: "ordinal" }).select(count)] || "th";
+    return sample === sample.toLowerCase() ? text.toLowerCase() : sample === sample.toUpperCase() ? text.toUpperCase() : text;
+  }
+  for (const element of all("[data-mlai-date]")) {
+    try {
+      const { locale, padded, pieces: written } = JSON.parse(element.dataset.mlaiDate);
+      element.textContent = written.map((piece) => (typeof piece === "string" ? piece : dayPiece(locale, padded, piece))).join("");
+    } catch { /* The day of the sample stays. */ }
+  }
 
   try { document.execCommand("styleWithCSS", false, "false"); } catch { /* Not in this browser. */ }
   ready();

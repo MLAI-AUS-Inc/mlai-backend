@@ -257,6 +257,31 @@ class HomeCardTests(_OnNewPath):
                 self.assertIsNone(card.get("publishOffer"))
         self.assertEqual((card["action"]["label"], card["claims"]), ("Read your article", {"count": 1}))
 
+    def test_the_home_card_says_how_far_a_published_article_is(self):
+        run = self.kept()
+        progress = mock.Mock()
+        self.replace(website, "_publishing", return_value=SimpleNamespace(progress=progress))
+        self.replace(website, "connection_of", return_value=object())
+        for flags in (ALL_P1_FLAGS_ON, ALL_FLAGS_ON):
+            for now, state, headline, button in (
+                    ({"state": "publishing", "words": "", "link": ""}, "working", "Publishing…", ("next", "view_draft", None)),
+                    ({"state": "needs_you", "words": "Press this.", "link": ""}, "your_turn", "Your article isn't online yet", ("action", "review_draft", None)),
+                    ({"state": "on_us", "words": "We are on it.", "link": ""}, "working", "Your article isn't online yet", ("next", "view_draft", None)),
+                    ({"state": "live", "words": "", "link": "https://example.test/blog/trees"}, "done", "Your article is live!", ("next", "view_article", "https://example.test/blog/trees")),
+                    ({"state": "live", "words": "", "link": ""}, "done", "Your article is live!", ("next", "view_draft", None)),
+                    (None, "your_turn", "Your draft is ready", ("action", "review_draft", None))):
+                with self.subTest(p2=flags is ALL_FLAGS_ON, now=now), override_settings(**flags):
+                    progress.return_value = now
+                    card, (part, kind, link) = self.card(), button
+                    self.assertEqual((card["state"], card["headline"], card[part].get("kind") or card[part]["id"], card["runId"]), (state, headline, kind, run.run_id))
+                    if part == "next":
+                        self.assertEqual(card["next"]["url"], link)
+                    if now and now["words"]:
+                        self.assertEqual(card["body"], now["words"])
+        progress.side_effect = RuntimeError("the website app is unwell")
+        with override_settings(**ALL_FLAGS_ON):
+            self.assertEqual(self.card()["headline"], "Your draft is ready")
+
     @override_settings(**ALL_FLAGS_ON)
     def test_a_deleted_article_is_not_asked_about_again(self):
         run = self.kept()

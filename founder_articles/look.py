@@ -24,6 +24,7 @@ MARKER = re.compile(r"%%MLAI:([A-Z0-9-]+)%%")
 NEEDED = {**{name: ("PART", "AT", "WORDS") for name in ("p", "h2", "h3", "h4", "code")},
           **{name: ("PART", "INNER") for name in ("ul", "ol", "quote")}, **{name: ("AT", "WORDS") for name in ("li", "quote-p", "th", "td")},
           "table": ("PART", "HEAD", "ROWS"), "tr": ("INNER",), "picture": ("PART", "SRC", "ALT"), "caption": ("PART", "AT", "WORDS"),
+          "picture-captioned": ("PART", "SRC", "ALT", "AT", "WORDS"),  # For a website that keeps the two together.
           "strong": ("WORDS",), "em": ("WORDS",), "a": ("HREF", "WORDS"), "mono": ("WORDS",)}
 PLAIN_BLOCKS: Dict[str, str] = {
     **{name: f"<{name}%%MLAI:ID%%%%MLAI:PART%%%%MLAI:AT%%>%%MLAI:WORDS%%</{name}>" for name in ("h2", "h3", "h4")},
@@ -97,8 +98,8 @@ def _usable(name: str, example) -> bool:
     if not isinstance(example, str) or len(example) > 60_000 or name not in NEEDED:
         return False
     found = MARKER.findall(example)
-    if any(found.count(marker) != 1 for marker in NEEDED[name]):
-        return False
+    if any(found.count(marker) != 1 and not (marker == "ALT" and "ALT" in found) for marker in NEEDED[name]):
+        return False  # Some websites write what a picture shows under it as well.
     shape = _Shape()
     shape.feed(MARKER.sub("", example))
     shape.close()

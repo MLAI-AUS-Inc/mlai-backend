@@ -3123,7 +3123,7 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "f5c296718ed20e6a3e4eabb7fed084f0dd6efe53c663726d256ac8213ae97012",
+      "function_sha256": "5e542037e1ca6f1a2cd0fa2ba6666bf5b34350a66c7d31922f54cb43be2ddf55",
       "classification": "canonical_control_before_legacy_projection",
       "test_refs": [
         "content_factory/tests_run_policy_retirement.py",
@@ -3138,9 +3138,10 @@
         "content_factory/tests_staff_verified_setup_recovery_unit.py",
         "content_factory/tests_website_verified_setup_publication_unit.py",
         "content_factory/tests_portable_run_controls_unit.py",
-        "content_factory/tests_website_removal.py"
+        "content_factory/tests_website_removal.py",
+        "founder_articles/tests/test_runs.py"
       ],
-      "reason": "Owned approve/resume/deny responses return through exact canonical control/history before raw legacy lifecycle projection. Daily automation retains backend-only consent with ticket CAS and preserves clocks. Keyed owned approve/deny/cancel enter the private durable command wrapper before all prior-consent noops; the legacy writer path remains behind the existing owned response return. Keyed original group/library commands retain target identities before external effects; discard uses the original authority guard and commits its minimal receipt atomically with local deletion. Owned lifecycle writes remain bypassed. Current rights and the captured target are checked again around local group metadata; both cancelled and kept sibling PR cleanup use the original URL allowlist. Founder conflict copy now comes from founder_blocker() over the same stored blocker; the stored staff diagnostics, run write, response status and control authority are unchanged. A resume of a refunded or released run is refused with 409 before any write or dispatch (B1, D16). An internally claimed unspent setup resume is delegated to the original founder control, which still owns its fenced lifecycle write. Its special transport requires the matching queued receipt. An ordinary HTTP body conveys no staff authority. Actions that could republish, revise or rerun a retained publication stop using the run's persisted organization. Read-only work, setup preview checks and the original refund guard keep their paths.",
+      "reason": "Owned approve/resume/deny responses return through exact canonical control/history before raw legacy lifecycle projection. Daily automation retains backend-only consent with ticket CAS and preserves clocks. Keyed owned approve/deny/cancel enter the private durable command wrapper before all prior-consent noops; the legacy writer path remains behind the existing owned response return. Keyed original group/library commands retain target identities before external effects; discard uses the original authority guard and commits its minimal receipt atomically with local deletion. Owned lifecycle writes remain bypassed. Current rights and the captured target are checked again around local group metadata; both cancelled and kept sibling PR cleanup use the original URL allowlist. Founder conflict copy now comes from founder_blocker() over the same stored blocker; the stored staff diagnostics, run write, response status and control authority are unchanged. A resume of a refunded or released run is refused with 409 before any write or dispatch (B1, D16). An internally claimed unspent setup resume is delegated to the original founder control, which still owns its fenced lifecycle write. Its special transport requires the matching queued receipt. An ordinary HTTP body conveys no staff authority. Actions that could republish, revise or rerun a retained publication stop using the run's persisted organization. Read-only work, setup preview checks and the original refund guard keep their paths. A run whose draft is kept in founder_articles refuses the older draft steps with 409 before any consent, claim, charge or dispatch. Deleting its card deletes that one article through founder_articles.deletion, which notes the deletion in run.result and changes no status, clock, approval or delivered sibling. Runs without the saved_article mark keep every path.",
       "guard": "prepare_owned_control; owned_control_response; daily automation owned result-only current-ticket CAS. An enrolled setup approval also requires exact current visual revision, integration proof, and the live repository base before consent or provider dispatch. The Tthuynh editor requires the saved visual and current editorial revisions, blocks outstanding feedback unless explicitly waived, and records draft-only approval. Nested merge is a separate explicit founder command. Exact verifier-only child markers refuse generic resume, restart, revise and quality retry before dispatch. Current owner approval still checks the exact preview and keeps its own write gate. Verified hosted publication is an explicit current founder action. It checks the exact saved operation, independent preview and PR before any provider mutation. An article precondition resume requires a matching queued acknowledgement. A blocked repair or pending claim cannot clear a draft blocker.",
       "pending_owner": null
     },
@@ -3266,7 +3267,7 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "f5c296718ed20e6a3e4eabb7fed084f0dd6efe53c663726d256ac8213ae97012",
+      "function_sha256": "5e542037e1ca6f1a2cd0fa2ba6666bf5b34350a66c7d31922f54cb43be2ddf55",
       "classification": "canonical_control_before_legacy_projection",
       "test_refs": [
         "content_factory/tests_run_policy_retirement.py",
@@ -3281,9 +3282,10 @@
         "content_factory/tests_staff_verified_setup_recovery_unit.py",
         "content_factory/tests_website_verified_setup_publication_unit.py",
         "content_factory/tests_portable_run_controls_unit.py",
-        "content_factory/tests_website_removal.py"
+        "content_factory/tests_website_removal.py",
+        "founder_articles/tests/test_runs.py"
       ],
-      "reason": "Owned approve/resume/deny responses return through exact canonical control/history before raw legacy lifecycle projection. Daily automation retains backend-only consent with ticket CAS and preserves clocks. Keyed owned approve/deny/cancel enter the private durable command wrapper before all prior-consent noops; the legacy writer path remains behind the existing owned response return. Keyed original group/library commands retain target identities before external effects; discard uses the original authority guard and commits its minimal receipt atomically with local deletion. Owned lifecycle writes remain bypassed. Current rights and the captured target are checked again around local group metadata; both cancelled and kept sibling PR cleanup use the original URL allowlist. Founder conflict copy now comes from founder_blocker() over the same stored blocker; the stored staff diagnostics, run write, response status and control authority are unchanged. A resume of a refunded or released run is refused with 409 before any write or dispatch (B1, D16). An internally claimed unspent setup resume is delegated to the original founder control, which still owns its fenced lifecycle write. Its special transport requires the matching queued receipt. An ordinary HTTP body conveys no staff authority. Actions that could republish, revise or rerun a retained publication stop using the run's persisted organization. Read-only work, setup preview checks and the original refund guard keep their paths.",
+      "reason": "Owned approve/resume/deny responses return through exact canonical control/history before raw legacy lifecycle projection. Daily automation retains backend-only consent with ticket CAS and preserves clocks. Keyed owned approve/deny/cancel enter the private durable command wrapper before all prior-consent noops; the legacy writer path remains behind the existing owned response return. Keyed original group/library commands retain target identities before external effects; discard uses the original authority guard and commits its minimal receipt atomically with local deletion. Owned lifecycle writes remain bypassed. Current rights and the captured target are checked again around local group metadata; both cancelled and kept sibling PR cleanup use the original URL allowlist. Founder conflict copy now comes from founder_blocker() over the same stored blocker; the stored staff diagnostics, run write, response status and control authority are unchanged. A resume of a refunded or released run is refused with 409 before any write or dispatch (B1, D16). An internally claimed unspent setup resume is delegated to the original founder control, which still owns its fenced lifecycle write. Its special transport requires the matching queued receipt. An ordinary HTTP body conveys no staff authority. Actions that could republish, revise or rerun a retained publication stop using the run's persisted organization. Read-only work, setup preview checks and the original refund guard keep their paths. A run whose draft is kept in founder_articles refuses the older draft steps with 409 before any consent, claim, charge or dispatch. Deleting its card deletes that one article through founder_articles.deletion, which notes the deletion in run.result and changes no status, clock, approval or delivered sibling. Runs without the saved_article mark keep every path.",
       "guard": "prepare_owned_control; owned_control_response; daily automation owned result-only current-ticket CAS. An enrolled setup approval also requires exact current visual revision, integration proof, and the live repository base before consent or provider dispatch. The Tthuynh editor requires the saved visual and current editorial revisions, blocks outstanding feedback unless explicitly waived, and records draft-only approval. Nested merge is a separate explicit founder command. Exact verifier-only child markers refuse generic resume, restart, revise and quality retry before dispatch. Current owner approval still checks the exact preview and keeps its own write gate. Verified hosted publication is an explicit current founder action. It checks the exact saved operation, independent preview and PR before any provider mutation. An article precondition resume requires a matching queued acknowledgement. A blocked repair or pending claim cannot clear a draft blocker.",
       "pending_owner": null
     },
@@ -3303,7 +3305,7 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "f5c296718ed20e6a3e4eabb7fed084f0dd6efe53c663726d256ac8213ae97012",
+      "function_sha256": "5e542037e1ca6f1a2cd0fa2ba6666bf5b34350a66c7d31922f54cb43be2ddf55",
       "classification": "canonical_control_before_legacy_projection",
       "test_refs": [
         "content_factory/tests_run_policy_retirement.py",
@@ -3318,9 +3320,10 @@
         "content_factory/tests_staff_verified_setup_recovery_unit.py",
         "content_factory/tests_website_verified_setup_publication_unit.py",
         "content_factory/tests_portable_run_controls_unit.py",
-        "content_factory/tests_website_removal.py"
+        "content_factory/tests_website_removal.py",
+        "founder_articles/tests/test_runs.py"
       ],
-      "reason": "Owned approve/resume/deny responses return through exact canonical control/history before raw legacy lifecycle projection. Daily automation retains backend-only consent with ticket CAS and preserves clocks. Keyed owned approve/deny/cancel enter the private durable command wrapper before all prior-consent noops; the legacy writer path remains behind the existing owned response return. Keyed original group/library commands retain target identities before external effects; discard uses the original authority guard and commits its minimal receipt atomically with local deletion. Owned lifecycle writes remain bypassed. Current rights and the captured target are checked again around local group metadata; both cancelled and kept sibling PR cleanup use the original URL allowlist. Founder conflict copy now comes from founder_blocker() over the same stored blocker; the stored staff diagnostics, run write, response status and control authority are unchanged. A resume of a refunded or released run is refused with 409 before any write or dispatch (B1, D16). An internally claimed unspent setup resume is delegated to the original founder control, which still owns its fenced lifecycle write. Its special transport requires the matching queued receipt. An ordinary HTTP body conveys no staff authority. Actions that could republish, revise or rerun a retained publication stop using the run's persisted organization. Read-only work, setup preview checks and the original refund guard keep their paths.",
+      "reason": "Owned approve/resume/deny responses return through exact canonical control/history before raw legacy lifecycle projection. Daily automation retains backend-only consent with ticket CAS and preserves clocks. Keyed owned approve/deny/cancel enter the private durable command wrapper before all prior-consent noops; the legacy writer path remains behind the existing owned response return. Keyed original group/library commands retain target identities before external effects; discard uses the original authority guard and commits its minimal receipt atomically with local deletion. Owned lifecycle writes remain bypassed. Current rights and the captured target are checked again around local group metadata; both cancelled and kept sibling PR cleanup use the original URL allowlist. Founder conflict copy now comes from founder_blocker() over the same stored blocker; the stored staff diagnostics, run write, response status and control authority are unchanged. A resume of a refunded or released run is refused with 409 before any write or dispatch (B1, D16). An internally claimed unspent setup resume is delegated to the original founder control, which still owns its fenced lifecycle write. Its special transport requires the matching queued receipt. An ordinary HTTP body conveys no staff authority. Actions that could republish, revise or rerun a retained publication stop using the run's persisted organization. Read-only work, setup preview checks and the original refund guard keep their paths. A run whose draft is kept in founder_articles refuses the older draft steps with 409 before any consent, claim, charge or dispatch. Deleting its card deletes that one article through founder_articles.deletion, which notes the deletion in run.result and changes no status, clock, approval or delivered sibling. Runs without the saved_article mark keep every path.",
       "guard": "prepare_owned_control; owned_control_response; daily automation owned result-only current-ticket CAS. An enrolled setup approval also requires exact current visual revision, integration proof, and the live repository base before consent or provider dispatch. The Tthuynh editor requires the saved visual and current editorial revisions, blocks outstanding feedback unless explicitly waived, and records draft-only approval. Nested merge is a separate explicit founder command. Exact verifier-only child markers refuse generic resume, restart, revise and quality retry before dispatch. Current owner approval still checks the exact preview and keeps its own write gate. Verified hosted publication is an explicit current founder action. It checks the exact saved operation, independent preview and PR before any provider mutation. An article precondition resume requires a matching queued acknowledgement. A blocked repair or pending claim cannot clear a draft blocker.",
       "pending_owner": null
     },
@@ -3342,7 +3345,7 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "f5c296718ed20e6a3e4eabb7fed084f0dd6efe53c663726d256ac8213ae97012",
+      "function_sha256": "5e542037e1ca6f1a2cd0fa2ba6666bf5b34350a66c7d31922f54cb43be2ddf55",
       "classification": "canonical_control_before_legacy_projection",
       "test_refs": [
         "content_factory/tests_run_policy_retirement.py",
@@ -3357,9 +3360,10 @@
         "content_factory/tests_staff_verified_setup_recovery_unit.py",
         "content_factory/tests_website_verified_setup_publication_unit.py",
         "content_factory/tests_portable_run_controls_unit.py",
-        "content_factory/tests_website_removal.py"
+        "content_factory/tests_website_removal.py",
+        "founder_articles/tests/test_runs.py"
       ],
-      "reason": "Owned approve/resume/deny responses return through exact canonical control/history before raw legacy lifecycle projection. Daily automation retains backend-only consent with ticket CAS and preserves clocks. Keyed owned approve/deny/cancel enter the private durable command wrapper before all prior-consent noops; the legacy writer path remains behind the existing owned response return. Keyed original group/library commands retain target identities before external effects; discard uses the original authority guard and commits its minimal receipt atomically with local deletion. Owned lifecycle writes remain bypassed. Current rights and the captured target are checked again around local group metadata; both cancelled and kept sibling PR cleanup use the original URL allowlist. Founder conflict copy now comes from founder_blocker() over the same stored blocker; the stored staff diagnostics, run write, response status and control authority are unchanged. A resume of a refunded or released run is refused with 409 before any write or dispatch (B1, D16). An internally claimed unspent setup resume is delegated to the original founder control, which still owns its fenced lifecycle write. Its special transport requires the matching queued receipt. An ordinary HTTP body conveys no staff authority. Actions that could republish, revise or rerun a retained publication stop using the run's persisted organization. Read-only work, setup preview checks and the original refund guard keep their paths.",
+      "reason": "Owned approve/resume/deny responses return through exact canonical control/history before raw legacy lifecycle projection. Daily automation retains backend-only consent with ticket CAS and preserves clocks. Keyed owned approve/deny/cancel enter the private durable command wrapper before all prior-consent noops; the legacy writer path remains behind the existing owned response return. Keyed original group/library commands retain target identities before external effects; discard uses the original authority guard and commits its minimal receipt atomically with local deletion. Owned lifecycle writes remain bypassed. Current rights and the captured target are checked again around local group metadata; both cancelled and kept sibling PR cleanup use the original URL allowlist. Founder conflict copy now comes from founder_blocker() over the same stored blocker; the stored staff diagnostics, run write, response status and control authority are unchanged. A resume of a refunded or released run is refused with 409 before any write or dispatch (B1, D16). An internally claimed unspent setup resume is delegated to the original founder control, which still owns its fenced lifecycle write. Its special transport requires the matching queued receipt. An ordinary HTTP body conveys no staff authority. Actions that could republish, revise or rerun a retained publication stop using the run's persisted organization. Read-only work, setup preview checks and the original refund guard keep their paths. A run whose draft is kept in founder_articles refuses the older draft steps with 409 before any consent, claim, charge or dispatch. Deleting its card deletes that one article through founder_articles.deletion, which notes the deletion in run.result and changes no status, clock, approval or delivered sibling. Runs without the saved_article mark keep every path.",
       "guard": "prepare_owned_control; owned_control_response; daily automation owned result-only current-ticket CAS. An enrolled setup approval also requires exact current visual revision, integration proof, and the live repository base before consent or provider dispatch. The Tthuynh editor requires the saved visual and current editorial revisions, blocks outstanding feedback unless explicitly waived, and records draft-only approval. Nested merge is a separate explicit founder command. Exact verifier-only child markers refuse generic resume, restart, revise and quality retry before dispatch. Current owner approval still checks the exact preview and keeps its own write gate. Verified hosted publication is an explicit current founder action. It checks the exact saved operation, independent preview and PR before any provider mutation. An article precondition resume requires a matching queued acknowledgement. A blocked repair or pending claim cannot clear a draft blocker.",
       "pending_owner": null
     },
@@ -3623,7 +3627,7 @@
       "direct_model_chain": true,
       "inferred_receivers": [],
       "local_guard_mentioned": true,
-      "function_sha256": "f5c296718ed20e6a3e4eabb7fed084f0dd6efe53c663726d256ac8213ae97012",
+      "function_sha256": "5e542037e1ca6f1a2cd0fa2ba6666bf5b34350a66c7d31922f54cb43be2ddf55",
       "classification": "canonical_control_before_legacy_projection",
       "test_refs": [
         "content_factory/tests_run_policy_retirement.py",
@@ -3638,9 +3642,10 @@
         "content_factory/tests_staff_verified_setup_recovery_unit.py",
         "content_factory/tests_website_verified_setup_publication_unit.py",
         "content_factory/tests_portable_run_controls_unit.py",
-        "content_factory/tests_website_removal.py"
+        "content_factory/tests_website_removal.py",
+        "founder_articles/tests/test_runs.py"
       ],
-      "reason": "Owned approve/resume/deny responses return through exact canonical control/history before raw legacy lifecycle projection. Daily automation retains backend-only consent with ticket CAS and preserves clocks. Keyed owned approve/deny/cancel enter the private durable command wrapper before all prior-consent noops; the legacy writer path remains behind the existing owned response return. Keyed original group/library commands retain target identities before external effects; discard uses the original authority guard and commits its minimal receipt atomically with local deletion. Owned lifecycle writes remain bypassed. Current rights and the captured target are checked again around local group metadata; both cancelled and kept sibling PR cleanup use the original URL allowlist. Founder conflict copy now comes from founder_blocker() over the same stored blocker; the stored staff diagnostics, run write, response status and control authority are unchanged. A resume of a refunded or released run is refused with 409 before any write or dispatch (B1, D16). An internally claimed unspent setup resume is delegated to the original founder control, which still owns its fenced lifecycle write. Its special transport requires the matching queued receipt. An ordinary HTTP body conveys no staff authority. Actions that could republish, revise or rerun a retained publication stop using the run's persisted organization. Read-only work, setup preview checks and the original refund guard keep their paths.",
+      "reason": "Owned approve/resume/deny responses return through exact canonical control/history before raw legacy lifecycle projection. Daily automation retains backend-only consent with ticket CAS and preserves clocks. Keyed owned approve/deny/cancel enter the private durable command wrapper before all prior-consent noops; the legacy writer path remains behind the existing owned response return. Keyed original group/library commands retain target identities before external effects; discard uses the original authority guard and commits its minimal receipt atomically with local deletion. Owned lifecycle writes remain bypassed. Current rights and the captured target are checked again around local group metadata; both cancelled and kept sibling PR cleanup use the original URL allowlist. Founder conflict copy now comes from founder_blocker() over the same stored blocker; the stored staff diagnostics, run write, response status and control authority are unchanged. A resume of a refunded or released run is refused with 409 before any write or dispatch (B1, D16). An internally claimed unspent setup resume is delegated to the original founder control, which still owns its fenced lifecycle write. Its special transport requires the matching queued receipt. An ordinary HTTP body conveys no staff authority. Actions that could republish, revise or rerun a retained publication stop using the run's persisted organization. Read-only work, setup preview checks and the original refund guard keep their paths. A run whose draft is kept in founder_articles refuses the older draft steps with 409 before any consent, claim, charge or dispatch. Deleting its card deletes that one article through founder_articles.deletion, which notes the deletion in run.result and changes no status, clock, approval or delivered sibling. Runs without the saved_article mark keep every path.",
       "guard": "prepare_owned_control; owned_control_response; daily automation owned result-only current-ticket CAS. An enrolled setup approval also requires exact current visual revision, integration proof, and the live repository base before consent or provider dispatch. The Tthuynh editor requires the saved visual and current editorial revisions, blocks outstanding feedback unless explicitly waived, and records draft-only approval. Nested merge is a separate explicit founder command. Exact verifier-only child markers refuse generic resume, restart, revise and quality retry before dispatch. Current owner approval still checks the exact preview and keeps its own write gate. Verified hosted publication is an explicit current founder action. It checks the exact saved operation, independent preview and PR before any provider mutation. An article precondition resume requires a matching queued acknowledgement. A blocked repair or pending claim cannot clear a draft blocker.",
       "pending_owner": null
     },
@@ -6286,12 +6291,13 @@
     {
       "path": "content_factory/failure_policy_engine.py",
       "function": "_candidates",
-      "function_sha256": "a84065199cccbb99c447a836bdc17ac9f619cba46b49fb336623b661f77106e0",
-      "reason": "Separately reviewed execution-effect policy selector and entrypoint excludes current owners or saved owned goal children before attempts or dispatch. F1 review: the selector also excludes marked test organisations; it stays read-only and writes no ContentFactoryRun state.",
+      "function_sha256": "1378855b4ab02fb5dae8f15f899b3a173b5ab4786c5b160767613492855c8203",
+      "reason": "Separately reviewed execution-effect policy selector and entrypoint excludes current owners or saved owned goal children before attempts or dispatch. F1 review: the selector also excludes marked test organisations; it stays read-only and writes no ContentFactoryRun state. A run whose draft was kept in founder_articles is excluded as well; the selector stays read-only.",
       "test_refs": [
         "content_factory/tests_run_policy_retirement.py",
         "content_factory/tests_background_alert_audience.py",
-        "content_factory/tests_self_heal_class_before_wall.py"
+        "content_factory/tests_self_heal_class_before_wall.py",
+        "founder_articles/tests/test_runs.py"
       ]
     },
     {
@@ -6492,10 +6498,11 @@
     {
       "path": "content_factory/vibe_marketing_views.py",
       "function": "VibeMarketingRunView.get",
-      "function_sha256": "ea55583837128fed732509ed6a9125be6b8e5162ab347dfd9bcdab50e5d258a3",
-      "reason": "Scoped visible new-cohort route descriptor returns before revision/status/provider/metadata/refund work; only actual article workflows route to the article journey.",
+      "function_sha256": "270f9695c96e2d7a437fcb61803c3ecfcf231c49d0df7ddd26dd291d83f49b10",
+      "reason": "Scoped visible new-cohort route descriptor returns before revision/status/provider/metadata/refund work; only actual article workflows route to the article journey. A run with the saved_article mark answers with its kept article before the older recovery work. Until its draft is kept it takes the same path as before and adds an article field; keeping the draft reads it from the writer and writes only the article's own row.",
       "test_refs": [
-        "content_factory.tests_founder_article_contract"
+        "content_factory.tests_founder_article_contract",
+        "founder_articles/tests/test_runs.py"
       ]
     },
     {
@@ -7332,15 +7339,16 @@
     {
       "path": "content_factory/article_review_views.py",
       "function": "remote_review",
-      "function_sha256": "227eda074d124c9f32485021690410969d782ef8d3f44c31abf8355096a99064",
-      "reason": "Exact original HTTP body/key/company/principal/current ticket and active review permission fence durable command acceptance. Accepted direct review replays only authorized current data; comments commit local row and receipt atomically and never recreate a deleted row. Dispatching/unknown external effects never become retryable by age. The organization guard spans image debit and permission is rechecked before provider POST. The download negotiates an approved files manifest on scoped GET only. No new Run lifecycle, budgets, grants, or historical enrollment. Negotiated recovery GETs carry no execution credentials; actual edits fence superseded preview-only leases. Reviewed service capability guard refuses read-only/unavailable mutation before the existing claim, charge or dispatch. remote_review retains saved GET reads and guards only non-null write payloads. No original authority/lifecycle rules are relaxed. The ARTICLES_SAVED_PREVIEW_RECOVERY_ENABLED switch was retired (on in production); the observed-edit record always runs. The effect call is unchanged.",
+      "function_sha256": "071c82466411753f32dec8476793867600029fc5acea9a13ff277976ce1b798b",
+      "reason": "Exact original HTTP body/key/company/principal/current ticket and active review permission fence durable command acceptance. Accepted direct review replays only authorized current data; comments commit local row and receipt atomically and never recreate a deleted row. Dispatching/unknown external effects never become retryable by age. The organization guard spans image debit and permission is rechecked before provider POST. The download negotiates an approved files manifest on scoped GET only. No new Run lifecycle, budgets, grants, or historical enrollment. Negotiated recovery GETs carry no execution credentials; actual edits fence superseded preview-only leases. Reviewed service capability guard refuses read-only/unavailable mutation before the existing claim, charge or dispatch. remote_review retains saved GET reads and guards only non-null write payloads. No original authority/lifecycle rules are relaxed. The ARTICLES_SAVED_PREVIEW_RECOVERY_ENABLED switch was retired (on in production); the observed-edit record always runs. The effect call is unchanged. A run whose draft is kept in founder_articles is answered 409 with the article's id, after the capability guard and before any claim, charge or dispatch.",
       "test_refs": [
         "content_factory/tests_founder_review_commands.py",
         "content_factory/tests_article_review_update_unit.py",
         "content_factory/tests_run_review_metadata_clocks.py",
         "content_factory/tests_founder_draft_tools.py",
         "content_factory/tests_article_preview_recovery.py",
-        "tests/test_content_factory_writer_read_only_contract.py"
+        "tests/test_content_factory_writer_read_only_contract.py",
+        "founder_articles/tests/test_runs.py"
       ]
     },
     {

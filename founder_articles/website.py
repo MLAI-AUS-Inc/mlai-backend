@@ -95,6 +95,17 @@ def reason_to_keep(article) -> str:
     return "Take this article off your website first. Then you can delete it." if on_it else ""
 
 
+def progress_of(article) -> Optional[Dict[str, str]]:
+    """How far an article is that the founder published: ``state``, ``words`` and ``link``. None while it is only a draft."""
+    try:
+        if _adapter() is None or connection_of(article.organization) is None:
+            return None
+        return _publishing().progress(article.organization, article)
+    except Exception:
+        logger.exception("Whether an article is live could not be read.")
+        return None
+
+
 def writes_on_new_path(organization, user) -> bool:
     """Whether a new article for this startup is written and reviewed here rather than on the older path."""
     adapter = _adapter()

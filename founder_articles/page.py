@@ -12,18 +12,21 @@ from __future__ import annotations
 
 from functools import lru_cache
 import json
+import math
 from pathlib import Path
 import re
-from typing import Any, Dict, Iterable, List, Mapping
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Tuple
 
 from . import inline
 from .document import (BUTTON, CODE, FILE, HEADING, LIST, PICTURE, QUESTION, QUOTE, SOURCE, TABLE, TEXT, current_notes, position,
-                       web_name)
+                       web_name, words_in)
 from .look import Look, filled, plain
 
 _HERE = Path(__file__).resolve().parent
 _BODY, _BODY_END = "<!--mlai:body-->", "<!--mlai:body-end-->"
-_OPTIONAL = re.compile(r"<!--mlai:if ([a-z-]+)-->(.*?)<!--mlai:end-->", re.S)
+_CONTENTS, _CONTENTS_END = "<!--mlai:contents-->", "<!--mlai:contents-end-->"
+_OPTIONAL = re.compile(r"<!--mlai:(?:if ([a-z-]+)|end)-->")
+_MINUTES = re.compile(r"%%MLAI:(MINUTES-(\d{2,3}))%%")
 _INLINE = re.compile(r'<(strong|em|code)>|</(strong|em|code)>|<a href="([^"]*)">|(</a>)')
 FRESH = "p-new"
 
@@ -84,8 +87,10 @@ def part_html(part: Mapping, document: Mapping, look: Look) -> str:
                      ROWS="".join(cells("td", row, f"rows.{number}") for number, row in enumerate(part["rows"])))
     if kind == PICTURE:
         picture = document["pictures"][part["picture"]]
-        drawn = block("picture", SRC=plain(picture["url"]), ALT=plain(picture["alt"] or picture["caption"]))
-        return drawn + (block("caption", text=plain(picture["caption"]), at="caption") if picture["caption"] else "")
+        shown, caption = {"SRC": plain(picture["url"]), "ALT": plain(picture["alt"] or picture["caption"])}, plain(picture["caption"])
+        if caption and "picture-captioned" in blocks:
+            return block("picture-captioned", text=caption, at="caption", **shown)
+        return block("picture", **shown) + (block("caption", text=caption, at="caption") if caption else "")
     if kind == CODE:
         return block("code", text=plain(part["text"]), at="text")
     if kind == QUESTION:
@@ -120,40 +125,93 @@ def _around(document: Mapping) -> Dict[str, str]:
     """The values around the body, as HTML."""
     pictures, author = document["pictures"], document["author"]
     main, face = pictures.get(document["main_picture"], {}), pictures.get(author["picture"], {})
-    amount = sum(len(inline.words(text).split()) for part in document["parts"] for text in _texts(part))
     return {"TITLE": plain(document["title"]), "DESCRIPTION": plain(document["description"]), "AUTHOR-NAME": plain(author["name"]),
             "AUTHOR-ROLE": plain(author["role"]), "AUTHOR-BIO": plain(author["bio"]), "AUTHOR-PICTURE": plain(face.get("url", "")),
+            "AUTHOR-INITIALS": plain("".join(word[0] for word in author["name"].split()[:2]).upper()),
             "MAIN-PICTURE": plain(main.get("url", "")), "MAIN-PICTURE-ALT": plain(main.get("alt", "") or main.get("caption", "")),
-            "MINUTES": str(max(1, round(amount / 220))), "TOPIC": plain(document["topics"][0] if document["topics"] else "")}
+            "TOPIC": plain(document["topics"][0] if document["topics"] else "")}
 
 
-def _texts(part: Mapping) -> List[str]:
-    return [*part.get("items", []), *([part["text"]] if part["kind"] in (TEXT, HEADING) else [])]
+def _minutes(document: Mapping, look: Look) -> Dict[str, str]:
+    """How long the article takes to read, at the pace the website counts with."""
+    amount = sum(len(inline.words(text).split()) for part in document["parts"] for _, text in words_in(part))
+    return {name: str(max(1, math.ceil(amount / int(pace)))) for name, pace in _MINUTES.findall(look.page) if int(pace)}
+
+
+def _twice(text: str) -> str:
+    """Words that meet the markers of the page once more after they were filled in."""
+    return plain(text).replace("%%MLAI", "%&#37;MLAI")
 
 
 def _contents(document: Mapping, template: str) -> str:
-    """The website's own list of contents, with the headings of this article."""
-    return "".join(filled(template, {"ANCHOR": web_name(inline.words(part["text"])), "WORDS": plain(inline.words(part["text"]))})
-                   for part in document["parts"] if part["kind"] == HEADING and part["level"] == 2)
+    """The website's own list of contents, with the headings of this article and the smaller ones under each."""
+    headings: List[Tuple[str, List[str]]] = []
+    for part in document["parts"]:
+        if part["kind"] == HEADING and part["level"] == 2:
+            headings.append((inline.words(part["text"]), []))
+        elif headings and (part["kind"] == QUESTION or (part["kind"] == HEADING and part["level"] == 3)):
+            headings[-1][1].append(part["question"] if part["kind"] == QUESTION else inline.words(part["text"]))
+
+    def entry(inside: str, text: str, number: int) -> str:
+        return filled(inside, {"ANCHOR": web_name(text), "WORDS": _twice(text), "COUNT": str(number)})
+
+    def one(text: str, number: int, under: List[str]) -> str:
+        def smaller(name: str, inside: str) -> str:
+            if name == "contents-small":
+                return "".join(entry(inside, each, count) for count, each in enumerate(under, 1))
+            return inside if under else ""
+        return entry(_optional(template, smaller), text, number)
+
+    return _CONTENTS + "".join(one(text, number, under) for number, (text, under) in enumerate(headings, 1)) + _CONTENTS_END
 
 
-def _shell(document: Mapping, look: Look) -> str:
-    around = _around(document)
-    shown = {"main-picture": bool(document["main_picture"]), "author": bool(document["author"]["name"]),
-             "author-role": bool(document["author"]["role"]), "author-bio": bool(document["author"]["bio"]),
-             "author-picture": bool(document["author"]["picture"]), "description": bool(document["description"]),
-             "topic": bool(document["topics"])}
+def _topics(topics: List[str], template: str) -> str:
+    """One entry for each topic, with what this website puts between two of them."""
+    last = len(topics) - 1
+    return "".join(filled(_optional(template, lambda _, between: between if number < last else ""), {"TOPIC": _twice(topic)})
+                   for number, topic in enumerate(topics))
 
-    def optional(found: "re.Match[str]") -> str:
-        name, inside = found.groups()
+
+def _optional(template: str, drawn: Callable[[str, str], str]) -> str:
+    """The template with ``drawn(name, inside)`` in place of every optional part, the inner ones first."""
+    pieces = _OPTIONAL.split(template)
+    names: List[str] = []
+    texts = [pieces[0]]
+    for name, text in zip(pieces[1::2], pieces[2::2]):
+        if name:
+            names.append(name)
+            texts.append(text)
+        elif names:
+            inside = texts.pop()
+            texts[-1] += drawn(names.pop(), inside) + text
+        else:
+            texts[-1] += text
+    return "".join(texts)
+
+
+def _drawn(document: Mapping, look: Look) -> Tuple[str, List[str]]:
+    """What stands around the body, and each list of contents in it."""
+    author, contents = document["author"], []
+    shown = {"main-picture": document["main_picture"], "author": author["name"], "author-role": author["role"], "author-bio": author["bio"],
+             "author-picture": author["picture"], "description": document["description"], "topic": document["topics"]}
+
+    def optional(name: str, inside: str) -> str:
+        if name.startswith(("contents-", "topics-")):
+            return f"<!--mlai:if {name}-->{inside}<!--mlai:end-->"  # Drawn with the heading above it, or between two topics.
+        if name == "topics":
+            return _topics(document["topics"], inside)
         if name == "contents":
-            return _contents(document, inside)
+            contents.append(_contents(document, inside))
+            return contents[-1]
         if name == "main-picture" and not shown[name]:
             return f'<template data-mlai-spare="main-picture">{inside}</template>'  # Its place, for when a founder adds one.
         return inside if shown.get(name) else ""
 
-    page = _OPTIONAL.sub(optional, look.page)
-    return filled(page, {**around, "BODY": _BODY + body_html(document, look) + _BODY_END})
+    return _optional(look.page, optional), contents
+
+
+def _shell(document: Mapping, look: Look) -> str:
+    return filled(_drawn(document, look)[0], {**_around(document), **_minutes(document, look), "BODY": _BODY + body_html(document, look) + _BODY_END})
 
 
 @lru_cache(maxsize=None)
@@ -222,6 +280,8 @@ def answer(document: Mapping, *, state: Mapping, look: Look, touched: Iterable[s
     """What the page needs after a change: the parts that changed, or the whole body."""
     touched = set(touched)
     result = {**state, "details": details(document), "notes": current_notes(document), "around": around(document)}
+    if look.of_website and "<!--mlai:if contents-->" in look.page:
+        result["contents"] = _drawn(document, look)[1]
     if whole:
         return {**result, "body": body_html(document, look), "changed": sorted(name for name in touched if ":" not in name)}
     return {**result, "parts": changed_parts(document, touched, look)}

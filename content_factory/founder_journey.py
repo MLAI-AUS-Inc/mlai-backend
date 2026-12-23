@@ -155,6 +155,9 @@ COPY = {
                           "Open on GitHub"),
     "publishing": ("Publishing…", "Waiting for your website to update.", None),
     "done_live": ("Your article is live!", None, "View article"),
+    # Published from its own page, which has the button for whatever there is to do.
+    "publishing_article": ("Publishing…", "We'll tell you when it's live.", "Open your article"),
+    "publishing_stopped": ("Your article isn't online yet", None, "Open your article"),
     "done_files": ("Your article files are on GitHub",
                    "Connect the files to your blog to make the article live.", "Review your draft"),
     # Plan C14 fallback; the ask itself carries the host class's copy.
@@ -787,7 +790,9 @@ def project_founder_journey(organization, *, user, company, now=None, run_id=Non
         setup_run = run if run.workflow in SETUP_WORKFLOWS else None
     else:
         run = latest_article_run(organization)
-    decision = _files_only_delivery(organization, run)
+    decision = published = _published_article(run)
+    if decision is None:
+        decision = _files_only_delivery(organization, run)
     facts = {"etaSeconds": None, "queuePosition": None, "switchTopicAvailable": False}
 
     from . import founder_journey_p2 as p2
@@ -957,7 +962,7 @@ def project_founder_journey(organization, *, user, company, now=None, run_id=Non
                             if item is not None and decided_id and item.run_id == decided_id), setup_run)
         decision = _reviewer_decision(decision, connection=connection, run=decided_run)
 
-    if policy_v2_applies(organization) and not decision.get("copyId"):
+    if policy_v2_applies(organization) and not decision.get("copyId") and decision is not published:
         ask = _mapping(decision.get("action")).get("id")
         if ask in {DEPLOY_ACTION, REVIEWER_ACTION} or ask in OWNER_REQUEST_ASKS:
             # The host class's (C14), the reviewer's (E8) or the owner
@@ -976,7 +981,7 @@ def project_founder_journey(organization, *, user, company, now=None, run_id=Non
             copy_id = "working_website_update" if decision["stage"] == "publishing" else "working_slow" if decision.get("holdingReason") == "slow" else "working"
             decision = p2.line(copy_id, run=run, notify=p2.emailable(organization, user))
 
-    if (run is not None and decision.get("runId") == run.run_id
+    if (run is not None and decision.get("runId") == run.run_id and decision is not published
             and _mapping(decision.get("action")).get("id") == "review_draft" and article_of(run)):
         from founder_articles.runs import READY
         decision["body"] = READY
@@ -1288,6 +1293,25 @@ def _live_article(organization, run=None):
     if run is not None:
         articles = articles.filter(source_run_id=run.run_id)
     return articles.order_by("-live_verified_at", "-published_at").first()
+
+
+def _published_article(run):
+    """How far an article is that the founder published from its own page. None for every other run."""
+    from founder_articles.runs import article_of
+    from founder_articles.website import progress_of
+
+    article = article_of(run) if run is not None else None
+    found = progress_of(article) if article is not None else None
+    if not found:
+        return None
+    if found["state"] == "live":
+        url = _https_or_none(found["link"])
+        return _decide("done", "done", "done_live", next_kind="view_article" if url else "view_draft", run_id=run.run_id, url=url)
+    if found["state"] == "publishing":
+        return _decide("publishing", "working", "publishing_article", next_kind="view_draft", run_id=run.run_id)
+    theirs = {"action": "review_draft"} if found["state"] == "needs_you" else {"next_kind": "view_draft"}
+    stopped = _decide("publishing", "your_turn" if found["state"] == "needs_you" else "working", "publishing_stopped", run_id=run.run_id, **theirs)
+    return {**stopped, "body": found["words"]}
 
 
 def _files_only_delivery(organization, run):

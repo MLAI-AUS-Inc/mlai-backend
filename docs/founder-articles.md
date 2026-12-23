@@ -60,7 +60,23 @@ somebody else changed the same parts since `number`. The answer then holds the a
 `WebsiteSetup.look` is a finished test article on the founder's website, saved once: gzip JSON
 `{"v": 1, "page": html, "blocks": {name: example}}`, at most 8 MB. Words are swapped for markers (`%%MLAI:TITLE%%`), and
 `blocks` has one example for each kind of part. `look.py` lists the names and the markers each needs. An example that can't
-be used is left out and the plain tag takes its place. A missing or damaged look gives the plain page.
+be used is left out and the plain tag takes its place. A missing or damaged look gives the plain page. content-factory makes
+it, in `backend/page_look`.
+
+In `page`, `%%MLAI:BODY%%` stands once, and these as often as the website shows them:
+
+- `TITLE`, `DESCRIPTION`, `MAIN-PICTURE`, `MAIN-PICTURE-ALT`, `AUTHOR-NAME`, `AUTHOR-ROLE`, `AUTHOR-BIO`, `AUTHOR-PICTURE`,
+  `AUTHOR-INITIALS`, `TOPIC` (the first one)
+- `MINUTES-200`: how long the article takes to read at 200 words a minute, which is the pace of that website
+
+What only some articles have stands between `<!--mlai:if NAME-->` and `<!--mlai:end-->`, also inside each other: `main-picture`,
+`author`, `author-role`, `author-bio`, `author-picture`, `description`, `topic`. Two of them repeat:
+
+- `topics` once for each topic. `topics-more` inside it is what the website puts between two of them.
+- `contents` once for each heading, with `ANCHOR`, `WORDS` and `COUNT`. `contents-list` inside it holds the smaller headings
+  below that one, and `contents-small` in there is one of them. The page draws the lists again after each change.
+
+A tag with `data-mlai-date` shows the day of reading, written the way the website writes a date.
 
 ## Tests
 

@@ -5,7 +5,7 @@ import re
 import unittest
 
 from founder_articles import look, package, page
-from founder_articles.tests.sample import article, part
+from founder_articles.tests.sample import article
 
 STATE = {"number": 3, "undo": True, "redo": False, "working": {}, "failed": {}, "key": "k"}
 
@@ -23,6 +23,14 @@ def plain(html):
     """Without handles, anchors and spacing between tags."""
     html = re.sub(r' (?:data-[a-z]+|id)="[^"]*"', "", html).replace(' class="language-js"', "").replace(" />", ">")
     return re.sub(r"\s*\n\s*", "", html.replace("<br>\n", "<br>").replace("\n</code>", "</code>"))
+
+
+def made(part_id, kind, **more):
+    return {"id": part_id, "kind": kind, **more}
+
+
+def without_marks(html):
+    return re.sub(r"<!--mlai:[a-z -]+-->", "", html)
 
 
 class PageTests(unittest.TestCase):
@@ -71,13 +79,58 @@ class LookTests(unittest.TestCase):
         saved = look.read(site(p='<p class="lead-4"%%MLAI:PART%%%%MLAI:AT%%>%%MLAI:WORDS%%</p>', strong='<strong class="b">%%MLAI:WORDS%%</strong>',
                                h2='<h2 class="t"%%MLAI:PART%%><a href="#%%MLAI:ANCHOR%%">#</a><span%%MLAI:AT%%>%%MLAI:WORDS%%</span></h2>'))
         self.assertTrue(saved.of_website)
-        html = page.page(article(), look=saved, state=STATE, nonce="n0")
+        html = without_marks(page.page(article(), look=saved, state=STATE, nonce="n0"))
         self.holds("<header>Pawshare</header>", html)
         self.holds('<p class="lead-4" data-part="intro" data-kind="text" data-at="text">Councils plant <strong class="b">thousands</strong>', html)
         self.holds('<h2 class="t" data-part="why" data-kind="heading"><a href="#why-c">#</a><span data-at="text">Why C# #</span></h2>', html)
         self.holds('<nav><a href="#why-c">Why C# #</a><a href="#questions">Questions</a><a href="#sources">Sources</a></nav>', html)
         for gone in ("bad()", "http-equiv", "<base"):
             self.assertFalse(gone in html, gone)
+
+    def around(self, inside, document):
+        """What a website with this around the article shows for it."""
+        html = page.page(document, look=look.read(site(f"<body>[[{inside}]]%%MLAI:TITLE%%%%MLAI:BODY%%</body>")), state=STATE, nonce="n0")
+        return without_marks(html.split("[[")[1].split("]]")[0])
+
+    def test_a_list_of_contents_has_the_smaller_headings_under_the_larger_ones(self):
+        inside = ('<ol><!--mlai:if contents--><li>%%MLAI:COUNT%%. <a href="#%%MLAI:ANCHOR%%">%%MLAI:WORDS%%</a><!--mlai:if contents-list--><ul>'
+                  '<!--mlai:if contents-small--><li>%%MLAI:WORDS%%</li><!--mlai:end--></ul><!--mlai:end--></li><!--mlai:end--></ol>')
+        document = article(parts=[made("aa", "heading", level=3, text="Before the first"), made("bb", "heading", level=2, text="Soil"), made("cc", "heading", level=3, text="Clay"),
+                                  made("dd", "question", question="Sand?", items=["No."]), made("ee", "heading", level=2, text="Water %%MLAI:COUNT%%")])
+        self.assertEqual(self.around(inside, document), '<ol><li>1. <a href="#soil">Soil</a><ul><li>Clay</li><li>Sand?</li></ul></li>'
+                                                        '<li>2. <a href="#water-mlai-count">Water %&#37;MLAI:COUNT%%</a></li></ol>')
+        # After an edit the page gets the new list, for each place that has one.
+        saved = look.read(site(f"<body>{inside}{inside}%%MLAI:TITLE%%%%MLAI:BODY%%</body>"))
+        lists = page.answer(document, state=STATE, look=saved, touched={"cc"})["contents"]
+        self.assertEqual([len(lists), lists[0] == lists[1], "<li>Clay</li>" in lists[0]], [2, True, True])
+        self.assertNotIn("contents", page.answer(document, state=STATE, look=look.PLAIN, touched={"cc"}))
+
+    def test_topics_stand_in_a_row_with_what_the_website_puts_between_them(self):
+        inside = ('<!--mlai:if topic--><p>In <!--mlai:if topics--><a>%%MLAI:TOPIC%%</a><!--mlai:if topics-more-->, <!--mlai:end--><!--mlai:end--></p><!--mlai:end-->'
+                  '<!--mlai:if topic--><b>%%MLAI:TOPIC%%</b><!--mlai:end-->')
+        self.assertEqual(self.around(inside, article(topics=["Trees", "Soil & water"])), "<p>In <a>Trees</a>, <a>Soil &amp; water</a></p><b>Trees</b>")
+        self.assertEqual(self.around(inside, article(topics=["Trees"])), "<p>In <a>Trees</a></p><b>Trees</b>")
+        self.assertEqual(self.around(inside, article(topics=[])), "")
+
+    def test_reading_time_follows_the_pace_of_the_website(self):
+        document = article(parts=[made("aa", "text", text="word " * 380), made("bb", "table", head=["one", "two"], rows=[["three", "four"]] * 9)])
+        self.assertEqual(self.around("%%MLAI:MINUTES-200%% %%MLAI:MINUTES-150%% %%MLAI:MINUTES-00%%", document), "2 3 ")
+        self.assertEqual(self.around("%%MLAI:MINUTES-300%%", article(parts=[made("aa", "text", text="Short.")])), "1")
+
+    def test_an_author_without_a_picture_has_initials_where_the_website_shows_them(self):
+        inside = '<!--mlai:if author--><i>%%MLAI:AUTHOR-INITIALS%%</i><!--mlai:if author-picture--><img src="%%MLAI:AUTHOR-PICTURE%%"><!--mlai:end--><!--mlai:end-->'
+        self.assertEqual(self.around(inside, article(author={"name": "Amara O'Neill"})), "<i>AO</i>")
+        self.assertEqual(self.around(inside, article(author={"name": ""})), "")
+
+    def test_a_picture_and_its_words_stay_together_where_the_website_keeps_them_together(self):
+        saved = look.read(site(**{"picture-captioned": '<figure%%MLAI:PART%%><img src="%%MLAI:SRC%%" alt="%%MLAI:ALT%%"><figcaption%%MLAI:AT%%>%%MLAI:WORDS%%</figcaption></figure>',
+                                  "picture": '<figure%%MLAI:PART%%><img src="%%MLAI:SRC%%" alt="%%MLAI:ALT%%"><small>%%MLAI:ALT%%</small></figure>'}))
+        document = article()
+        shown = document["pictures"][next(each for each in document["parts"] if each["kind"] == "picture")["picture"]]
+        self.assertTrue(shown["caption"])
+        self.holds(f'<figcaption data-at="caption">{shown["caption"]}</figcaption></figure>', page.body_html(document, saved))
+        shown["caption"] = ""
+        self.holds(f'<small>{shown["alt"]}</small></figure>', page.body_html(document, saved))
 
     def test_a_missing_or_broken_look_never_stops_an_article(self):
         for saved in (None, b"", b"not gzip", gzip.compress(b"{"), gzip.compress(b'{"v":1}'), gzip.compress(b'[]'), site("<html>no place</html>"), b"x" * 9_000_000):
