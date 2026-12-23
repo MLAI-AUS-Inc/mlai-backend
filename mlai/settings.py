@@ -239,6 +239,17 @@ APPEND_SLASH = False
 
 # Application definition
 
+# Separate operator and member visibility. Opening sales also requires a staff action.
+SHOP_ADMIN_ENABLED = _env_is_true("SHOP_ADMIN_ENABLED", True)
+SHOP_ENABLED = _env_is_true("SHOP_ENABLED", False)
+SHOP_REWARD_CODES = tuple(
+    code.strip() for code in os.getenv("SHOP_REWARD_CODES", "TSHIRT").split(",")
+    if code.strip() and SHOP_ENABLED
+)
+SHOP_STRIPE_KEY = os.getenv("SHOP_STRIPE_KEY", "")
+SHOP_STRIPE_WEBHOOK_SECRET = os.getenv("SHOP_STRIPE_WEBHOOK_SECRET", "")
+SHOP_STRIPE_LIVE = _env_is_true("SHOP_STRIPE_LIVE", False)
+
 # Schema-bearing training is opt-in at process startup, not a runtime UI toggle.
 # Until its specifically approved migrations exist, disabled deployments must not
 # register an unmigrated app that Django would sync before canonical core tables.
@@ -281,6 +292,7 @@ INSTALLED_APPS = [
     "integrations",
     "crm",
     "system_email",
+    "shop",
 ]
 if COMMUNITY_CHAT_TRAINING_ENABLED:
     INSTALLED_APPS.append("training.apps.TrainingConfig")
@@ -583,6 +595,7 @@ REST_FRAMEWORK = {
         'community_chat_slack_open': os.getenv('COMMUNITY_CHAT_SLACK_OPEN_RATE', '60/minute'),
         'community_chat_slack_read_receipt': os.getenv('COMMUNITY_CHAT_SLACK_READ_RECEIPT_RATE', '60/minute'),
         'community_chat_slack_directory': os.getenv('COMMUNITY_CHAT_SLACK_DIRECTORY_RATE', '120/minute'),
+        'community_chat_shop': os.getenv('COMMUNITY_CHAT_SHOP_RATE', '180/minute'),
         'community_chat_home': os.getenv('COMMUNITY_CHAT_HOME_RATE', '60/minute'),
         "mlai_arcade_verification": "6/hour",
         'community_chat_studio_prospecting': os.getenv('STUDIO_SALES_PROSPECTING_RATE', '10/minute'),
@@ -611,6 +624,7 @@ REST_FRAMEWORK = {
         'token_usage_token': os.getenv('TOKEN_USAGE_TOKEN_RATE', '10/minute'),
         'token_usage_leaderboard': os.getenv('TOKEN_USAGE_LEADERBOARD_RATE', '60/minute'),
         'token_usage_insights': os.getenv('TOKEN_USAGE_INSIGHTS_RATE', '120/minute'),
+        'community_chat_shop': os.getenv('COMMUNITY_CHAT_SHOP_RATE', '180/minute'),
         'community_chat_home': os.getenv('COMMUNITY_CHAT_HOME_RATE', '60/minute'),
         "mlai_arcade_verification": "6/hour",
         'community_chat_studio_prospecting': os.getenv('STUDIO_SALES_PROSPECTING_RATE', '10/minute'),
@@ -676,6 +690,11 @@ COMMUNITY_CHAT_MEMBER_PROGRESS_LOCATION_ACCOUNT_IDS = {
     for value in os.getenv('COMMUNITY_CHAT_MEMBER_PROGRESS_LOCATION_ACCOUNT_IDS', '').split(',')
     if value.strip().isdecimal()
 }
+# Pilot is closed unless both the switch and explicit destination grants are set.
+SOCIALS_ENABLED = _env_is_true("SOCIALS_ENABLED", False)
+SOCIALS_ACCOUNTS = os.getenv("SOCIALS_ACCOUNTS", "[]")
+SOCIALS_ZERNIO_KEYS = os.getenv("SOCIALS_ZERNIO_KEYS", "{}")
+
 # Badge engine (community_chat/volunteer/badges). Every switch is off by default.
 # DAILY runs the daily job and digest; AUTO_GRANT writes grants (off means the
 # "would have awarded" shadow mode); APPROVAL_GRANTS links badges to approvals.
@@ -1076,6 +1095,11 @@ LOGGING = {
         },
     },
     'loggers': {
+        'mentoring.booking_timing': {
+            'handlers': ['console'],
+            'level': DJANGO_LOG_LEVEL,
+            'propagate': False,
+        },
         'jobs': {
             'handlers': ['console'],
             'level': DJANGO_LOG_LEVEL,
@@ -1364,6 +1388,10 @@ CONTENT_FACTORY_SETUP_DELIVERY_ENROLLED_ORGANIZATIONS = tuple(
     if identifier.strip()
 )
 CONTENT_FACTORY_OPS_SLACK_CHANNEL_ID = os.getenv('CONTENT_FACTORY_OPS_SLACK_CHANNEL_ID', '').strip()
+# One verified account for private Roo repair escalations, independent of the ops channel.
+ARTICLES_ROO_ESCALATION_SHADOW_ENABLED = _env_is_true('ARTICLES_ROO_ESCALATION_SHADOW_ENABLED', False)
+CONTENT_FACTORY_ROO_ESCALATION_ACCOUNT_ID = os.getenv('CONTENT_FACTORY_ROO_ESCALATION_ACCOUNT_ID', '').strip()
+CONTENT_FACTORY_ROO_ESCALATION_SINCE = os.getenv('CONTENT_FACTORY_ROO_ESCALATION_SINCE', '').strip()
 # Founder-journey ops alerts (content_factory/founder_journey_alerts.py): one
 # alert per stuck founder run or startup, for every org (no goal enrolment or
 # website connection needed). Posts to CONTENT_FACTORY_OPS_SLACK_CHANNEL_ID and
@@ -1388,6 +1416,18 @@ ARTICLES_STAFF_HOLD_ALERTS_ENABLED = os.getenv('ARTICLES_STAFF_HOLD_ALERTS_ENABL
 # run stopped with no next action. A kill switch that defaults on; the sweep runs at
 # most every 10 minutes with bounded, indexed queries.
 ARTICLES_FOUNDER_STUCK_ALERTS_ENABLED = _env_is_true('ARTICLES_FOUNDER_STUCK_ALERTS_ENABLED', True)
+# Independent gates for Articles recovery. No provider or pilot tenant is implicit.
+CONTENT_FACTORY_REPAIR_FACTS_V1_ENABLED = _env_is_true('CONTENT_FACTORY_REPAIR_FACTS_V1_ENABLED', False)
+ARTICLES_RECOVERY_ENABLED = _env_is_true('ARTICLES_RECOVERY_ENABLED', False)
+ARTICLES_RECOVERY_SHADOW_ENABLED = _env_is_true('ARTICLES_RECOVERY_SHADOW_ENABLED', False)
+ARTICLES_RECOVERY_SEND_ENABLED = _env_is_true('ARTICLES_RECOVERY_SEND_ENABLED', False)
+ARTICLES_RECOVERY_CHECK_ENABLED = _env_is_true('ARTICLES_RECOVERY_CHECK_ENABLED', False)
+ARTICLES_RECOVERY_CONTINUE_ENABLED = _env_is_true('ARTICLES_RECOVERY_CONTINUE_ENABLED', False)
+ARTICLES_RECOVERY_SUPPORT_ENABLED = _env_is_true('ARTICLES_RECOVERY_SUPPORT_ENABLED', False)
+ARTICLES_RECOVERY_PROVIDERS = tuple(_env_list('ARTICLES_RECOVERY_PROVIDERS', []))
+ARTICLES_RECOVERY_DIRECT_PROVIDERS = tuple(_env_list('ARTICLES_RECOVERY_DIRECT_PROVIDERS', []))
+ARTICLES_RECOVERY_ORGANIZATIONS = tuple(_env_list('ARTICLES_RECOVERY_ORGANIZATIONS', []))
+
 # Setup doctor, stage 2 (11 Dec 2026): re-open a setup that stopped on a failure of ours,
 # once per stop, with the staff console's guards. Off until switched on.
 ARTICLES_SETUP_DOCTOR_REPAIRS_ENABLED = _env_is_true('ARTICLES_SETUP_DOCTOR_REPAIRS_ENABLED', False)
@@ -1397,6 +1437,11 @@ ARTICLES_SETUP_DOCTOR_REPAIRS_ENABLED = _env_is_true('ARTICLES_SETUP_DOCTOR_REPA
 ARTICLES_FOUNDER_ALERT_THREADS_ENABLED = _env_is_true('ARTICLES_FOUNDER_ALERT_THREADS_ENABLED', True)
 # The 9 am founder-problem summary. Off under tests so sweep tests count only alerts.
 ARTICLES_FOUNDER_ALERT_SUMMARY_ENABLED = _env_is_true('ARTICLES_FOUNDER_ALERT_SUMMARY_ENABLED', not _RUNNING_TESTS)
+# Review a single disposable website while both public removal switches are off.
+ARTICLES_WEBSITE_REMOVAL_CANARY_CONNECTION = os.getenv('ARTICLES_WEBSITE_REMOVAL_CANARY_CONNECTION', '')
+ARTICLES_WEBSITE_REMOVAL_ENABLED = _env_is_true('ARTICLES_WEBSITE_REMOVAL_ENABLED', False)
+ARTICLES_WEBSITE_BULK_REMOVAL_ENABLED = _env_is_true('ARTICLES_WEBSITE_BULK_REMOVAL_ENABLED', False)
+ARTICLES_WEBSITE_LIFECYCLE_ENABLED = os.getenv('ARTICLES_WEBSITE_LIFECYCLE_ENABLED', 'true').lower() == 'true'
 ARTICLES_WEBSITE_STATUS_V1_ENABLED = os.getenv('ARTICLES_WEBSITE_STATUS_V1_ENABLED', 'false').lower() == 'true'
 ARTICLES_WEBSITE_CONSISTENCY_ENABLED = os.getenv('ARTICLES_WEBSITE_CONSISTENCY_ENABLED', 'false').lower() == 'true'
 ARTICLES_WEBSITE_GOAL_RUNNER_ENABLED = os.getenv('ARTICLES_WEBSITE_GOAL_RUNNER_ENABLED', 'false').lower() == 'true'
@@ -1616,6 +1661,8 @@ MESSAGE_SYNC_TARGETED_READ_POLLING = _env_is_true('MESSAGE_SYNC_TARGETED_READ_PO
 # Open priority is reversible; unread prefetch requires a measured rollout.
 # Enable only after compatible clients with on-demand scrollback are released.
 MESSAGE_SYNC_RECENT_HISTORY_ENABLED = _env_is_true('MESSAGE_SYNC_RECENT_HISTORY_ENABLED', False)
+MESSAGE_SYNC_DM_COMPOSE_ENABLED = _env_is_true('MESSAGE_SYNC_DM_COMPOSE_ENABLED', False)
+MESSAGE_SYNC_DM_PRIORITY_ENABLED = _env_is_true('MESSAGE_SYNC_DM_PRIORITY_ENABLED', False)
 MESSAGE_SYNC_OPEN_PRIORITY_ENABLED = _env_is_true('MESSAGE_SYNC_OPEN_PRIORITY_ENABLED', True)
 MESSAGE_SYNC_DEVICE_FANOUT_BATCH = int(os.getenv('MESSAGE_SYNC_DEVICE_FANOUT_BATCH', '0'))
 MESSAGE_SYNC_UNREAD_PREFETCH_ENABLED = _env_is_true('MESSAGE_SYNC_UNREAD_PREFETCH_ENABLED', False)
@@ -2820,6 +2867,11 @@ AGENT_RUNTIME_BRIDGE_MATRIX_SERVER = os.getenv("AGENT_RUNTIME_BRIDGE_MATRIX_SERV
 AGENT_RUNTIME_BRIDGE_GHOST_PREFIX = os.getenv("AGENT_RUNTIME_BRIDGE_GHOST_PREFIX", "@chatgpt-dots_")
 # Hosted API reads the private registry on demand. A single-owner JSON setting supports existing pilots.
 AGENT_RUNTIME_PRIVATE_INBOX_FILE = os.getenv("AGENT_RUNTIME_PRIVATE_INBOX_FILE", "")
+# Member rollout for private inboxes: any verified member may enroll the listed providers
+# without an invitation. Off by default; the invitation file keeps working either way.
+AGENT_RUNTIME_PRIVATE_INBOX_ALL_MEMBERS_ENABLED = _env_is_true("AGENT_RUNTIME_PRIVATE_INBOX_ALL_MEMBERS_ENABLED", False)
+AGENT_RUNTIME_PRIVATE_INBOX_ALL_MEMBERS_PROVIDERS = frozenset(filter(None, (
+    item.strip() for item in os.getenv("AGENT_RUNTIME_PRIVATE_INBOX_ALL_MEMBERS_PROVIDERS", "claude-duet").split(","))))
 AGENT_RUNTIME_GROK_ROUTINE_FILE = os.getenv("AGENT_RUNTIME_GROK_ROUTINE_FILE", "")
 try:
     AGENT_RUNTIME_GROK_ROUTINE_PILOT = json.loads(os.getenv("AGENT_RUNTIME_GROK_ROUTINE_PILOT") or "{}")

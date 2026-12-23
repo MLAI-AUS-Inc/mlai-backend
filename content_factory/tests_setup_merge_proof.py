@@ -26,6 +26,7 @@ class SetupMergeFixture:
     def setUp(self):
         super().setUp()
         built = make_new_journey_org(domain="squash.example.test")
+        self.company, self.owner = built.company, built.owner
         self.website = _connect(built, verified_sha="")
         self.config = built.config
         self.website.blockers = [{"code": "website_data_deleted", "deletion_epoch": 12}]
@@ -41,7 +42,7 @@ class SetupMergeFixture:
         result = static_setup_run(head=HEAD).result
         result.update(status="merged", merge_status="merged", merge_sha=MERGED, route_path="/articles",
             default_publish_target_id="articles", publish_targets=[{"target_id": "articles", "route_path": "/articles",
-                "publish_capability": "direct", "delivery_adapter": "registry_entry", "provisional": True,
+                "publish_capability": "direct", "delivery_adapter": "registry_entry",
                 "live_marker": {"kind": "artifact_digest", "value": DIGEST}, "contract_digest": CONTRACT_DIGEST}],
             merge_response={"sha": MERGED, "pull": {"merge_commit_sha": MERGED, "head_sha": HEAD}})
         result["article_system_setup"].update(status="merged", merge_status="merged")
@@ -376,7 +377,7 @@ def _worker_accepts(projected, config, website):
     import re
     scope = contract_for(website)
     rows = [row for row in projected or [] if row.get("target_id") == config.default_publish_target_id]
-    if len(rows) != 1:
+    if len(rows) != 1 or rows[0].get("provisional"):
         return False
     proof = rows[0].get("verification") or {}
     identity = ("website_connection_id", "connection_generation", "repository_id", "github_repo")
@@ -400,6 +401,32 @@ class CarriedSetupMergeProofTests(SetupMergeFixture, TestCase):
     needs a projected proof at the new head, while sealed and custom targets keep
     exact-commit proof.
     """
+
+    def adopted_registry(self):
+        """A temporary entry was listed and rendered, then removed before merge."""
+        from hashlib import sha256
+        import json
+        path, slug = "src/lib/articles.ts", "content-factory-render-check"
+        self.enterContext(patch("integrations.services.github_connections.read_bound_repository",
+            return_value=Mock(json=Mock(return_value={"truncated": False, "tree": [{"path": path, "type": "blob"}]}))))
+        row = self.run.result["publish_targets"][0]
+        row.update(source="adopted", kind="registry_driven_seo", provisional=True,
+            route_template="/articles/{slug}", content_path_pattern=path,
+            registration_strategy={"registry_path": path, "adoption": {"registry_path": path}},
+            seed_detail_proof={"kind": "adopted_registry_entry", "status": "browser_verified", "seed_slug": slug})
+        # Match the worker's native_contract_digest for the synthetic writer.
+        sealed = {key: row.get(key) for key in ("target_id", "kind", "delivery_adapter", "content_path_pattern",
+            "route_template", "registration_strategy", "metadata_strategy", "live_marker")}
+        row["contract_digest"] = sha256(json.dumps(sealed, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        row["contract"] = {"contract_digest": row["contract_digest"], "live_marker": row["live_marker"]}
+        self.run.result.update(build_verified=True, browser_verified=True, publish_targets_browser_verified=True,
+            registry_render_check_pending=False, registry_render_check={"status": "passed", "listing_links_entry": True,
+                "final_commit_sha": HEAD, "seeded_commit_sha": "1" * 40, "registry_path": path, "slug": slug,
+                "detail_url_path": f"/articles/{slug}", "seed_detail_verification": {
+                    "success": True, "route_rendered": True, "runtime_clean": True, "h1_ok": True,
+                    "body_marker_present": True, "native_checks": {"canonical": True, "assets": True,
+                        "narrow_layout": True, "wide_layout": True, "unknown_slug_404": False}}})
+        self.run.save(update_fields=["result"])
 
     def ready_then_push(self, *, files=("src/app/page.tsx",)):
         from . import website_reconciliation as reconciliation
@@ -430,6 +457,143 @@ class CarriedSetupMergeProofTests(SetupMergeFixture, TestCase):
         self.target.refresh_from_db()
         self.config.refresh_from_db()
         return state, op
+
+    @override_settings(ARTICLES_READINESS_READS_ENABLED=True, ARTICLES_READINESS_DOMAINS="squash.example.test")
+    def test_legacy_provisional_setup_requires_live_missing_route_before_resume(self):
+        from .vibe_marketing_views import _article_system_publish_targets_provisional, _readiness_allows_draft_start
+        from .website_readiness import founder_payload
+        from .website_models import WebsiteReadiness
+        from .website_connection_invariants import check_connection
+        from django.utils import timezone
+        self.adopted_registry()
+        self.ready_then_push()
+        self.recheck()
+        deployment = self.website.operations.get(action="deployment-verify", payload__source_sha=PUSHED)
+        deployment.receipt["verified_routes"] = [{"kind": "listing", "status": 200, "path": "/articles"}]
+        deployment.save(update_fields=["receipt"])
+        self.assertFalse(_worker_accepts(carry.worker_publish_targets(self.config), self.config, self.website))
+        self.assertTrue(_article_system_publish_targets_provisional(self.config))
+        self.assertFalse(summary_for(self.config)["capabilities"]["publishingReady"])
+        self.assertFalse(durable_integration_evidence(self.config, self.website)["verified"])
+        violations = check_connection(self.website, self.config, now=timezone.now())
+        self.assertIn("worker_projection_invalid_while_ready", {row.invariant for row in violations})
+
+        WebsiteReadiness.objects.update_or_create(connection=self.website, defaults={"state": "ready",
+            "generation": self.website.generation, "verified_sha": PUSHED, "can_draft": True, "can_publish": True})
+        self.assertIsNone(founder_payload(self.config))
+        self.assertFalse(_readiness_allows_draft_start(self.org, self.config, self.website, {"delivery_mode": "review_draft"}))
+
+        # The existing live verifier must prove the actual status before projection.
+        self.fetch.side_effect = [(LISTING, {}), WebsiteAuthorityError("deployment_route_unverified", "Soft 200")]
+        with self.assertRaises(WebsiteAuthorityError):
+            carry.live.verify_live_url(self.config, self.target)
+        self.assertFalse(_worker_accepts(carry.worker_publish_targets(self.config), self.config, self.website))
+        self.fetch.side_effect = None
+        verified = carry.live.verify_live_url(self.config, self.target)
+        self.assertEqual(verified["operation_id"], str(deployment.pk))
+        self.assertRegex(self.fetch.call_args.args[0], r"^https://squash\.example\.test/articles/mlai-unpublished-[0-9a-f]{32}$")
+        self.assertEqual(self.fetch.call_args.kwargs["expected_status"], 404)
+        self.config.refresh_from_db()
+        self.target.refresh_from_db()
+        self.assertTrue(self.target.contract["provisional"])
+        self.assertTrue(self.config.publish_targets[0]["provisional"])
+        self.assertTrue(durable_integration_evidence(self.config, self.website)["verified"])
+        self.assertTrue(summary_for(self.config)["capabilities"]["publishingReady"])
+        self.assertFalse(_article_system_publish_targets_provisional(self.config))
+        self.assertTrue(_readiness_allows_draft_start(self.org, self.config, self.website, {"delivery_mode": "review_draft"}))
+        self.assertTrue(founder_payload(self.config)["canDraft"])
+        projected = carry.worker_publish_targets(self.config)
+        self.assertTrue(_worker_accepts(projected, self.config, self.website))
+        self.assertEqual(carry.worker_publish_targets(self.config), projected)
+        self.assertEqual(projected[0]["verification"]["source_sha"], PUSHED)
+        self.assertEqual(self.website.operations.filter(action="deployment-verify", payload__source_sha=PUSHED).count(), 1)
+
+    def test_completed_preparation_reopens_for_a_listing_only_receipt(self):
+        from datetime import timedelta
+        from django.utils import timezone
+        from .website_journey import journey_for_context
+        from .website_prepare import advance_prepare, start_prepare
+        self.adopted_registry()
+        self.ready_then_push()
+        self.recheck()
+        self.website.scan_snapshots.create(generation=self.website.generation, run_id="current-scan",
+            source_sha=PUSHED, detector_version="legacy", fingerprint="current", evidence={"scan_complete": True})
+        deployment = self.website.operations.get(action="deployment-verify", payload__source_sha=PUSHED)
+        deployment.receipt["verified_routes"] = [{"kind": "listing", "status": 200, "path": "/articles"}]
+        deployment.save(update_fields=["receipt"])
+        self.op.idempotency_key = f"{self.website.pk}:prepare:{self.website.generation}"
+        self.op.state = "completed"
+        self.op.payload.update(company_id=str(self.company.pk), requested_by_user_id=str(self.owner.pk))
+        self.op.save(update_fields=["idempotency_key", "state", "payload"])
+        context = SimpleNamespace(company=self.company, organization=self.org)
+
+        def current_access(context, config, **kwargs):
+            proof = durable_integration_evidence(config, config.website_connection)
+            return {"repositoryAccessVerified": True, "repositoryWriteVerified": True,
+                "repositorySourceSha": PUSHED, "canGenerateArticle": proof["verified"]}
+
+        self.enterContext(patch("content_factory.website_github_permissions.installation_grants", return_value={}))
+        self.enterContext(patch("content_factory.vibe_marketing_views._article_capabilities_for_context",
+            side_effect=current_access))
+        self.fetch.reset_mock()
+        uncached = journey_for_context(context, self.config, owner_view=True,
+            capabilities={"reasonCode": "github_verification_required", "repositoryWriteVerified": False})
+        self.assertEqual(uncached["nextAction"]["id"], "verify-access")
+        self.assertNotIn("prepare", uncached["allowedActions"])
+        journey = journey_for_context(context, self.config, owner_view=True)
+        self.assertEqual(journey["prerequisites"]["deployment"]["status"], "needs_action")
+        self.assertEqual(journey["nextAction"]["id"], "prepare")
+        self.assertTrue(journey["nextAction"]["params"]["retry"])
+        self.assertNotIn("verify", journey["allowedActions"])
+        self.fetch.assert_not_called()
+        reopened = start_prepare(self.config, expected=contract_for(self.website), company_id=self.company.pk,
+            user=self.owner, **journey["nextAction"]["params"])
+        self.assertEqual(reopened.pk, self.op.pk)
+        self.assertEqual(reopened.state, "pending")
+        advanced = advance_prepare(reopened.pk)
+        self.assertEqual(advanced.receipt["current_step"], "ci-attestation")
+        self.assertEqual([call.kwargs["expected_status"] for call in self.fetch.call_args_list], [200, 404])
+        self.config.refresh_from_db()
+        journey = journey_for_context(context, self.config, owner_view=True)
+        self.assertTrue(journey["capabilities"]["canPublishArticle"])
+        self.assertIsNone(journey["nextAction"])
+        self.assertTrue(_worker_accepts(carry.worker_publish_targets(self.config), self.config, self.website))
+        # A proven registry keeps ordinary Ready-on-merge behavior when the
+        # journey stops displaying an older live receipt.
+        deployment.refresh_from_db()
+        deployment.receipt["checked_at"] = (timezone.now() - timedelta(days=10)).isoformat()
+        deployment.save(update_fields=["receipt"])
+        self.assertIsNone(journey_for_context(context, self.config, owner_view=True)["nextAction"])
+
+    def test_live_404_alone_cannot_repair_incomplete_proof_or_changed_approval(self):
+        from copy import deepcopy
+        self.adopted_registry()
+        self.ready_then_push()
+        self.recheck()
+        approved = self.run.result
+        for field, value in (("status", "failed"), ("listing_links_entry", False), ("registry_path", "other.ts"),
+                             ("seeded_commit_sha", HEAD), ("final_commit_sha", PUSHED), ("detail_url_path", "/other"),
+                             ("seed_detail_verification", {"success": True})):
+            with self.subTest(field=field):
+                self.run.result = deepcopy(approved)
+                self.run.result["registry_render_check"][field] = value
+                self.run.save(update_fields=["result"])
+                self.assertFalse(durable_integration_evidence(self.config, self.website)["verified"])
+                self.assertTrue(carry.worker_publish_targets(self.config)[0]["provisional"])
+        self.run.result = approved
+        self.run.approval_state = "pending"
+        self.run.save(update_fields=["result", "approval_state"])
+        self.assertTrue(carry.worker_publish_targets(self.config)[0]["provisional"])
+
+    def test_unproven_provisional_target_stays_blocked(self):
+        self.run.result["publish_targets"][0]["provisional"] = True
+        self.run.save(update_fields=["result"])
+        self.dispatch()
+        self.config.refresh_from_db()
+        self.website.refresh_from_db()
+        self.assertFalse(durable_integration_evidence(self.config, self.website)["verified"])
+        self.assertFalse(_worker_accepts(carry.worker_publish_targets(self.config), self.config, self.website))
+        self.assertNotIn("generate", summary_for(self.config)["allowedActions"])
 
     def test_a_carried_push_keeps_a_worker_proof_at_the_new_head(self):
         result = self.ready_then_push()
@@ -568,6 +732,7 @@ class CarriedSetupMergeProofTests(SetupMergeFixture, TestCase):
         """The worker reads its targets from the org-config endpoint, not the helper."""
         from rest_framework.test import APIRequestFactory
         from .service_views import ContentFactoryOrgConfigView
+        self.adopted_registry()
         self.ready_then_push()
         self.recheck()
         request = APIRequestFactory().get("/synthetic", {"domain": self.website.organization.domain},
@@ -577,3 +742,12 @@ class CarriedSetupMergeProofTests(SetupMergeFixture, TestCase):
         projected = response.data["publish_targets"]
         self.assertEqual(projected[0]["verification"]["source_sha"], PUSHED)
         self.assertTrue(_worker_accepts(projected, self.config, self.website), projected)
+        self.assertTrue(response.data["website_connection"]["capabilities"]["publishingReady"])
+
+        deployment = self.website.operations.get(action="deployment-verify", payload__source_sha=PUSHED)
+        deployment.receipt["verified_routes"] = [{"kind": "listing", "status": 200, "path": "/articles"}]
+        deployment.save(update_fields=["receipt"])
+        response = ContentFactoryOrgConfigView.as_view()(request)
+        self.assertTrue(response.data["publish_targets"][0]["provisional"])
+        for key in ("publishingReady", "generationReady"):
+            self.assertFalse(response.data["website_connection"]["capabilities"][key])

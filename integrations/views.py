@@ -677,27 +677,32 @@ def github_callback(request):
                       HttpResponseBadRequest("GitHub account details could not be verified. Please connect again."))
     github_login = github_user.get("login")
 
-    if flow is not None and not installation_id:
+    infer_installation = flow is not None and not installation_id
+    if infer_installation:
         # GitHub sometimes returns without the installation (an update, or an
         # install that finished elsewhere). Find it from the founder's own
         # installations; GitHub confirms access through the listing below.
-        installation_id = github_callback_reasons.resolve_installation_id(access_token, normalized_domain)
+        installation_id, reason = github_callback_reasons.installation_choice(access_token, normalized_domain)
         if not installation_id:
-            return flow.redirect(github_callback_reasons.NO_REPO)
+            return flow.redirect(flow.installation_failure(reason))
 
     # Fetch repositories accessible via this installation
     # This returns only the repos the user selected during installation
     try:
-        repos_resp = requests.get(
-            f"https://api.github.com/user/installations/{installation_id}/repositories",
-            headers={
-                "Authorization": f"Bearer {access_token}",
-                "Accept": "application/vnd.github.v3+json",
-            },
-            timeout=(3, 20),
-        )
-        repos_resp.raise_for_status()
-        repos_data = repos_resp.json()
+        if infer_installation:
+            # A second page can contain another matching repository.
+            repos_data = {"repositories": github_callback_reasons.installation_inventory(access_token, installation_id)}
+        else:
+            repos_resp = requests.get(
+                f"https://api.github.com/user/installations/{installation_id}/repositories",
+                headers={
+                    "Authorization": f"Bearer {access_token}",
+                    "Accept": "application/vnd.github.v3+json",
+                },
+                timeout=(3, 20),
+            )
+            repos_resp.raise_for_status()
+            repos_data = repos_resp.json()
         repos = repos_data.get("repositories", [])
         if not isinstance(repos, list):
             return refuse(github_callback_reasons.REPOSITORY_ACCESS,
@@ -707,6 +712,15 @@ def github_callback(request):
         # Never persist it unless GitHub confirms this user's access.
         return refuse(github_callback_reasons.REPOSITORY_ACCESS,
                       HttpResponseBadRequest("GitHub repository access could not be verified. Please connect again."))
+
+    if flow is not None and flow.grant_only:
+        from integrations.services.github_website_access import finish
+        try:
+            reason = finish(flow, chat_user, installation_id, repos, github_login)
+        except Exception:
+            logger.exception("github_review_access_failed")
+            reason = github_callback_reasons.UNAVAILABLE
+        return flow.redirect(reason)
 
     repo_names = [str(repo.get("full_name") or "").strip() for repo in repos if repo.get("full_name")]
     selected_repo = repo_names[0] if len(repo_names) == 1 else None
@@ -808,13 +822,27 @@ def github_callback(request):
         config.github_user_name = github_login
         config.connected_slack_user_id = slack_user_id or config.connected_slack_user_id
         # OAuth refresh cannot select a repository or revive website consent.
-        if not config.website_connection_id:
+        if not config.website_connection_id and flow and flow.inventory_only:
+            if not previous_repo:
+                config.github_installation_id = installation_id
+        elif not config.website_connection_id:
             # A new-journey Chat flow saves a repository only through its bind
             # below (push access, the domain match, the ownership check).
             config.github_repo = repo_to_store if repo_to_store and (flow is None or not flow.new_journey) else None
             config.github_installation_id = installation_id
         config.github_scopes = []
-        config.save()
+        if flow and flow.inventory_only:
+            # Do not write an old snapshot of website consent over simultaneous
+            # user actions while exchanging OAuth credentials.
+            credentials = ["github_token_encrypted", "github_refresh_token_encrypted",
+                           "github_token_expires_at", "github_user_name", "github_scopes",
+                           "connected_slack_user_id", "updated_at"]
+            if not config.website_connection_id and not previous_repo:
+                credentials.append("github_installation_id")
+            config.save(update_fields=credentials)
+            config.refresh_from_db()
+        else:
+            config.save()
 
         logger.info(
             "Org-level GitHub %s for %s: repo=%s, user=%s",
@@ -839,7 +867,7 @@ def github_callback(request):
                     github_refresh_token=refresh_token,
                     github_token_expires_at=token_expires_at,
                     github_user_name=github_login,
-                    github_repo=selected_repo,
+                    github_repo=None if flow and flow.inventory_only else selected_repo,
                     github_installation_id=installation_id,
                     github_scopes=[],
                 )
@@ -915,6 +943,13 @@ def github_callback(request):
             except Exception as e:
                 logger.error(f"Failed to auto-retry job {job_id}: {e}")
 
+    if flow and flow.inventory_only and is_org_oauth and chat_company is not None:
+        if repos_data.get("total_count", len(repos)) != len(repos):
+            # A second matching website may be on an unseen installation page.
+            return flow.redirect(github_callback_reasons.MULTIPLE_REPOS)
+        return flow.redirect(github_callback_reasons.bind_inventory_repository(
+            config=config, user=chat_user, company=chat_company, repositories=repos,
+            installation_id=installation_id, owner_click=flow.new_journey))
     if flow is not None and not flow.new_journey and is_org_oauth and chat_company is not None \
             and legacy_auto_bind_allowed:
         # A legacy Chat flow with no repository setup yet binds and starts

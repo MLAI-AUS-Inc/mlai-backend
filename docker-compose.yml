@@ -12,6 +12,26 @@ x-logging: &default-logging
     max-file: "5"
 
 services:
+  mentor-booking-worker:
+    command: >-
+      sh -ec 'python manage.py migrate --check --noinput;
+      exec python manage.py run_mentor_booking_worker'
+    restart: unless-stopped
+    stop_grace_period: 120s
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,time; raise SystemExit(time.time()-os.path.getmtime('/tmp/mlai-mentor-booking.ok')>60)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 120s
+    image: mlai-backend-web
+    logging: *default-logging
+    env_file: [.env]
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      RUN_MIGRATIONS_ON_START: "0"
+    depends_on: [db]
+
   mentor-intro-worker:
     profiles: [mentor-introductions]
     build:
@@ -80,6 +100,27 @@ services:
       retries: 3
       start_period: 300s
 
+  shop-worker:
+    profiles: [shop]
+    image: mlai-backend-web
+    logging: *default-logging
+    command: >-
+      sh -ec 'exec python manage.py run_periodic_command reconcile_shop
+      --poll-seconds 30 --health-file /tmp/mlai-shop.ok'
+    env_file: [.env]
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      RUN_MIGRATIONS_ON_START: "0"
+    depends_on: [db]
+    restart: unless-stopped
+    stop_grace_period: 45s
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,time; p='/tmp/mlai-shop.ok'; raise SystemExit(0 if os.path.isfile(p) and time.time()-os.path.getmtime(p)<600 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 300s
+
   roo-points-worker:
     profiles: [roo-points]
     image: mlai-backend-web
@@ -117,6 +158,8 @@ services:
       - path: /etc/mlai/private-reviews/runtime.env
         required: false
       - path: /etc/mlai/chat-turnstile/runtime.env
+        required: false
+      - path: /etc/mlai/socials/runtime.env
         required: false
     volumes:
       - ${STUDIO_REPORT_SOURCE_DIR:-./data/studio-report-source}:/app/studio-report-source
@@ -157,6 +200,8 @@ services:
       - path: /etc/mlai/private-reviews/runtime.env
         required: false
       - path: /etc/mlai/chat-turnstile/runtime.env
+        required: false
+      - path: /etc/mlai/socials/runtime.env
         required: false
     volumes:
       - ${STUDIO_REPORT_SOURCE_DIR:-./data/studio-report-source}:/app/studio-report-source

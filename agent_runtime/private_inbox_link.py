@@ -59,18 +59,41 @@ def _registry():
         return {}
 
 
+def open_providers():
+    """Providers every signed-in member may enroll, when the member rollout switch is on.
+
+    Enrollment still requires a verified device and a signed owner proof, and each
+    access rechecks live membership of the community's relay.
+    """
+    if not (getattr(settings, "AGENT_RUNTIME_PRIVATE_INBOX_ALL_MEMBERS_ENABLED", False)
+            and settings.AGENT_RUNTIME_ENABLED and settings.AGENT_RUNTIME_NATIVE_ENABLED):
+        return frozenset()
+    return frozenset(getattr(settings, "AGENT_RUNTIME_PRIVATE_INBOX_ALL_MEMBERS_PROVIDERS", ())) & PROVIDERS.keys()
+
+
+def _open_to(owner, community):
+    """Admit any real account in a community configured for native agents."""
+    owner = str(owner)
+    if not re.fullmatch("[1-9][0-9]{0,17}", owner) or str(community) not in map(
+            str, getattr(settings, "AGENT_RUNTIME_NATIVE_COMMUNITIES", {})):
+        return frozenset()
+    return open_providers()
+
+
 def invitations(owner, community):
-    return _registry().get((str(owner), str(community)), frozenset())
+    return _registry().get((str(owner), str(community)), frozenset()) | _open_to(owner, community)
 
 
 def configured(app_id):
-    return app_id in PROVIDERS and any(app_id in scopes for scopes in _registry().values())
+    return app_id in PROVIDERS and (app_id in open_providers()
+                                    or any(app_id in scopes for scopes in _registry().values()))
 
 
 def candidate_providers(owner):
     """Narrow the owner lookup before the installation's exact community is known."""
-    return {provider for (member, _), providers in _registry().items() if member == str(owner)
-            for provider in providers}
+    invited = {provider for (member, _), providers in _registry().items() if member == str(owner)
+               for provider in providers}
+    return invited | (open_providers() if re.fullmatch("[1-9][0-9]{0,17}", str(owner)) else set())
 
 
 def available(app_id, owner, community):

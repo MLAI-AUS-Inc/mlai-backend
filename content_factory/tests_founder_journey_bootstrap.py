@@ -90,10 +90,29 @@ class _Client:
             response = self.client_for(built.owner).get(
                 BOOTSTRAP_URL, {"view": view, "company_id": str(built.company.pk)})
         self.assertEqual(response.status_code, 200, getattr(response, "data", None))
+        self.assertEqual(response.data["articleSetupExperience"], 2)
         return response.data
 
 
 class FounderJourneyBootstrapTests(_Client, TestCase):
+    @override_settings(ARTICLES_GITHUB_OWNER_APPROVAL_PICKUP_ENABLED=True, VIBE_MARKETING_BOOTSTRAP_CACHE_SECONDS=60)
+    def test_owner_wait_only_shows_current_requester_and_company_without_logins(self):
+        from integrations.services import github_owner_requests
+        built = make_new_journey_org("owner-approval.studio")
+        client = self.client_for(built.owner)
+        params = {"company_id": str(built.company.pk)}
+        for actor, company, visible in (
+                (built.owner.pk, built.company.pk, "waiting"),
+                (built.owner.pk + 1, built.company.pk, None),
+                (built.owner.pk, "other-company", None)):
+            github_owner_requests.record_request(organization=built.organization, user_id=actor,
+                                                 company_id=company, github_logins=("undisclosed-login",))
+            with self.subTest(actor=actor, company=company):
+                response = client.get(BOOTSTRAP_URL, params)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.data["articleGithubOwnerApproval"], visible)
+                self.assertNotIn("undisclosed-login", str(response.data))
+
     def test_present_with_v2_on_in_both_views_and_absent_with_v2_off(self):
         built = make_new_journey_org("banksia.studio")
         for view in ("summary", "full"):
@@ -252,5 +271,17 @@ class FounderJourneyProfileTests(_Client, TestCase):
         self.assertIsNone(recovered.data["activeCompanyId"])
         self.assertEqual(recovered.data["founderJourney"]["companies"][str(built.company.pk)],
                          facade_response.data["founderJourney"]["companies"][str(built.company.pk)])
-        self.assertIs(my_startup_views.BootstrapView.get,
-                      my_startup_views.marketing.VibeMarketingBootstrapView.get)
+        # The facade decorates the shared getter after reading the cached payload.
+        # It must preserve both views and the Articles contract for an owned startup.
+        for view in ("summary", "full"):
+            with self.subTest(view=view), override_settings(MY_STARTUP_TEAM_ENABLED=False,
+                                                          ARTICLES_RECOVERY_ENABLED=False):
+                params = {"company_id": str(built.company.pk), "view": view}
+                base = client.get(BOOTSTRAP_URL, params)
+                facade = client.get("/api/v1/my-startup/vibe-marketing/bootstrap/", params)
+                self.assertEqual((base.status_code, facade.status_code), (200, 200))
+                self.assertEqual(facade.data["articleSetupExperience"], 2)
+                self.assertEqual(facade.data["company"]["id"], str(built.company.pk))
+                self.assertNotIn("articleRecoveryEnabled", facade.data)
+                for key in ("founderJourney", "websiteJourney", "articleCapabilities"):
+                    self.assertEqual(_stable(facade.data[key]), _stable(base.data[key]))

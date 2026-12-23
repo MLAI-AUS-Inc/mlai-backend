@@ -428,6 +428,40 @@ def _recheck_article_quality(run):
     return {"status": "queued", "action": "recheck_article_quality"}
 
 
+def _policy_retry_response(decision, receipt, *, now):
+    """Only acknowledge a reservation accepted for this click, never a prior attempt."""
+    intent = vars(decision) if is_dataclass(decision) else mapping(decision)
+    result = mapping(receipt)
+    pending = mapping(result.get("pending_action"))
+    state = pending.get("state")
+    action = intent.get("action")
+    attempt = intent.get("attempt")
+    outcome = "unconfirmed"
+    if intent.get("cap") == "pull_request_day" or (result.get("code") == "pull_request_daily_cap" and not pending):
+        outcome = "daily_limit"
+    elif state in ("uncertain", "reserved", "reconciliation_required"):
+        # Dispatch may already have happened. Avoid prompting another attempt.
+        outcome = "unconfirmed"
+    elif (result.get("mode") == "observe" or result.get("status") in ("observe", "refused", "deferred")
+          or state == "refused" or action in ("none", "wait", "stop", "observe", "await_owner")
+          or result.get("last_action") in ("none", "wait", "stop", "observe", "await_owner")):
+        outcome = "not_started"
+    elif (state == "accepted" and result.get("mode") == "policy"
+          and action and action == pending.get("action") == result.get("last_action")
+          and type(attempt) is int and attempt > 0 and attempt == pending.get("attempt") == result.get("attempts")
+          and result.get("last_action_at") == now.isoformat()):
+        # apply() can return an old receipt if the decision changed under lock.
+        outcome = "accepted"
+    detail = {
+        "accepted": "Retry accepted.",
+        "daily_limit": "The daily pull request limit has been reached. No retry started.",
+        "not_started": "No retry started. Check the run for the next available action.",
+        "unconfirmed": "The retry could not be confirmed. Check the run before trying again.",
+    }[outcome]
+    return {"status": "done" if outcome == "accepted" else "refused", "retryOutcome": outcome,
+            "detail": detail, "receipt": receipt}
+
+
 def _perform(action, run, org, user, *, now, command_key=None, data=None):
     unavailable = {"status": "refused", "detail": "Not available yet.", "receipt": None}
     if action == "verify_safety_claims":
@@ -440,11 +474,13 @@ def _perform(action, run, org, user, *, now, command_key=None, data=None):
         if not decide or not apply:
             return unavailable
         decision = decide(run, now=now)
-        if is_dataclass(decision):
+        # Expedite ordinary backoff without clearing a daily-limit wait.
+        if is_dataclass(decision) and decision.action != "wait":
             decision = replace(decision, at=now)
-        elif isinstance(decision, dict):
+        elif isinstance(decision, dict) and decision.get("action") != "wait":
             decision = {**decision, "at": now}
         receipt = apply(run, decision, now=now)
+        return _policy_retry_response(decision, receipt, now=now)
     elif action == "switch_to_draft":
         switch, carry = provider("channel_switch", "switch_to_copy_ready"), provider("no_delivery_refunds", "carry_charge")
         if not switch or not carry:

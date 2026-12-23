@@ -10,7 +10,10 @@ from .policy import AgentPermissionDenied
 TOOL = {
     "name": "reply_to_mlai_dm",
     "description": "Send the final text reply for the active MLAI private message. Use the "
-                   "request_id from the triggering webhook and call once for that request.",
+                   "request_id from the triggering webhook and call once for that request. When the webhook has "
+                   "owner_request \"monthly_update\", MLAI wrote the message because your owner pressed the button "
+                   "for their monthly update: read your owner's connected apps first, without sending, changing or "
+                   "publishing anything, then send the finished update here.",
     "inputSchema": {
         "type": "object",
         "properties": {

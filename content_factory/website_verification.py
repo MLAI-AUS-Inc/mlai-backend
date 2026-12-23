@@ -553,6 +553,10 @@ def verify_live_url_deployment(config, target, *, setup_run_id="", renew=True):
     if not live.marker_present(digest, body, headers):
         raise WebsiteAuthorityError("live_route_unavailable", "The public blog page has not deployed this reviewed articles setup yet.")
     observations = [{"kind": "listing", "path": route, "status": 200}]
+    from .website_registry_verification import observe_missing_article
+    missing = observe_missing_article(contract, domain)
+    if missing:
+        observations.append(missing)
     detail = _live_url_detail(organization, domain)
     if detail is not None:
         observations.append(detail)

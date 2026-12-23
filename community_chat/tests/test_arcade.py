@@ -38,6 +38,40 @@ def verified_sponsor():
 
 
 class ArcadeOddsTests(SimpleTestCase):
+    def test_receipt_request_filters_the_current_accounts_rounds_before_pagination(self):
+        from community_chat.arcade_views import ArcadeRoundsView
+
+        user = Mock()
+        view = ArcadeRoundsView()
+        view.request = Mock(user=user, query_params={"passes": "1", "trigger": "pulse", "updateId": "215"})
+        with patch.object(arcade, "rounds_for") as owned:
+            rows = owned.return_value.order_by.return_value.filter.return_value
+            match = rows.filter.return_value.first
+            match.return_value = None
+            self.assertEqual(view.get(view.request).data, {"rounds": []})
+            owned.assert_called_once_with(user)
+            rows.filter.assert_called_once_with(source_key="arcade:pulse:215", source__trigger="pulse")
+            match.return_value = Mock(status="acknowledged", metadata={"prize": "roo_points", "points": 5})
+            self.assertEqual(view.get(view.request).data, {
+                "rounds": [], "completed": {"updateId": 215, "points": 5},
+            })
+
+    def test_completed_pulse_play_has_no_redemption_details(self):
+        row = Mock(metadata={"prize": "event_ticket", "ticketCode": "private"})
+        self.assertEqual(arcade.completed_pulse_play(row, 42), {"updateId": 42})
+        row.metadata = {"prize": "roo_points", "points": 5, "ledgerId": 1}
+        self.assertEqual(arcade.completed_pulse_play(row, 42), {"updateId": 42, "points": 5})
+
+    def test_pulse_round_matches_only_its_recorded_update(self):
+        row = Mock(pk="play", status="revealed", source={"trigger": "pulse"},
+                   source_key="arcade:pulse:42", metadata={"arcade_source": {"draft": 42, "scope": 7}})
+        self.assertEqual(arcade.round_payload(row), {
+            "id": "play", "trigger": "pulse", "prize": None, "updateId": 42,
+        })
+        for origin in (None, {}, {"draft": 43}, {"draft": "42"}):
+            row.metadata["arcade_source"] = origin
+            self.assertNotIn("updateId", arcade.round_payload(row))
+
     def test_cutoffs_and_all_real_prizes(self):
         with patch.object(arcade.secrets, "randbelow", side_effect=range(100)):
             self.assertEqual(Counter(arcade.draw_prize() for _ in range(100)),

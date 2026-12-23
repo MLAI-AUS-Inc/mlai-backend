@@ -17,7 +17,7 @@ def terminal_first_article_goal(op):
         and goals.mapping(goals.mapping(op.receipt).get("goal")).get("target") == "first_article_live")
 
 
-def start_goal(current, *, company_id, user, retry, target, now, force_successor=False, consent=None):
+def start_goal(current, *, company_id, user, retry, target, now, force_successor=False, consent=None, preview=None):
     """Select/create one current goal while the caller holds the connection lock."""
     from .website_models import WebsiteConnectionOperation
     from .website_first_article_billing import reserve_or_wait
@@ -26,10 +26,16 @@ def start_goal(current, *, company_id, user, retry, target, now, force_successor
     goal = goals.mapping(getattr(latest, "receipt", None)).get("goal")
     from . import website_setup_consent as setup_consent
     selected = None
-    if setup_consent.enabled(current.organization_id) and consent is not None:
+    if preview:
+        if target != "ready" or consent is not None:
+            raise WebsiteAuthorityError("website_prepare_blocked", "A page preview cannot start writing an article.", status=422)
+        from .website_article_preview import preview_answers
+        selected = preview_answers(preview, current)
+    elif setup_consent.enabled(current.organization_id) and consent is not None:
         from .billing import get_content_factory_article_cost_points
         selected = setup_consent.answers(consent, expected_points=get_content_factory_article_cost_points(current.organization.domain, user=user))
-    if target == "first_article_live" and not selected and not (isinstance(goal,dict) and setup_consent.valid(goal)):
+    if target == "first_article_live" and not selected and not (
+            isinstance(goal,dict) and goal.get("target") == target and setup_consent.valid(goal)):
         raise WebsiteAuthorityError("website_prepare_blocked", "Review the first-article choices before starting.", status=422)
     compatible = goals.valid_goal(goal, scope) and goal.get("target") == target
     if compatible and selected is not None and setup_consent.valid(goal) and selected != goal["consent"]["answers"]:
@@ -94,7 +100,8 @@ def start_goal(current, *, company_id, user, retry, target, now, force_successor
     key = goals.digest({"scope": scope, "target": target, "source": source, "predecessor": predecessor})
     op, created = WebsiteConnectionOperation.objects.get_or_create(idempotency_key=f"{current.pk}:prepare:goal:{key}", defaults={
         "connection": current, "generation": current.generation, "action": "prepare", "state": "pending", "next_attempt_at": now,
-        "payload": {"company_id": str(company_id), "requested_by_user_id": str(user.pk), "attempt": 1, "user_clicks": 1},
+        "payload": {"company_id": str(company_id), "requested_by_user_id": str(user.pk), "attempt": 1, "user_clicks": 1,
+            **({"article_preview": preview} if preview else {})},
         "receipt": {"status": "working", "current_step": "verify-access", "message": "Preparing your website for articles."}})
     if created:
         goal = goals.new_goal(str(op.pk), scope, target=target, now=now)

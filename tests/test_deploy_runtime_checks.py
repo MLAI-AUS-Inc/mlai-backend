@@ -145,6 +145,15 @@ class DeploymentRuntimeChecksTests(unittest.TestCase):
             result = subprocess.run(["bash", "-c", script], text=True, capture_output=True, timeout=5)
             self.assertEqual(result.returncode, expected, result.stderr)
 
+    def test_resumable_dm_deploy_checks_worker_before_serving_web(self):
+        remote = _rendered_remote_script("a" * 40)
+        start_worker = remote.index("docker compose up -d --no-deps --force-recreate bridge-worker")
+        ready = remote.index("Bridge worker did not become ready for resumable DMs.", start_worker)
+        start_candidate = remote.index("docker compose up -d --no-deps --force-recreate web-candidate", start_worker)
+        self.assertLess(start_worker, ready)
+        self.assertLess(ready, start_candidate)
+        self.assertIn('if [ "$runtime_service" != "bridge-worker" ]', remote[ready:start_candidate])
+
     def test_container_probes_do_not_consume_remaining_ssh_script(self):
         release_probe = next(
             line for line in DEPLOY_SCRIPT.splitlines()
@@ -159,7 +168,7 @@ class DeploymentRuntimeChecksTests(unittest.TestCase):
             probe + "\n:; fi" if probe.strip().startswith("if ") else probe
             for probe in sync_probes
         ]]
-        self.assertEqual(len(sync_probes), 2)
+        self.assertEqual(len(sync_probes), 3)
         for probe in probes:
             with self.subTest(probe=probe):
                 # SSH feeds bash via stdin. Simulate Docker attaching to that

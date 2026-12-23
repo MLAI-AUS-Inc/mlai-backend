@@ -566,6 +566,22 @@ class PointsService:
         digital credits. Digital-service spends protect the whole coding hold.
         Event discounts always reserve general points.
         """
+        coding_reserved, events = PointsService._reservation_totals(
+            user, exclude_turn_id=exclude_turn_id,
+            exclude_event_redemption_id=exclude_event_redemption_id,
+        )
+        if not include_digital and coding_reserved:
+            digital = PointsAccount.objects.filter(user=user).values_list(
+                "digital_balance_microroo", flat=True,
+            ).first() or 0
+            coding_reserved = max(coding_reserved - digital, 0)
+        return coding_reserved + events
+
+    @staticmethod
+    def _reservation_totals(
+        user: User, *, exclude_turn_id=None, exclude_event_redemption_id=None,
+    ) -> tuple[int, int]:
+        """Return coding and event holds separately, both in microroo."""
         # Imported lazily so the foundational points service remains usable
         # while migrations are being applied.
         from .models import CodingTurn, EventDiscountRedemption
@@ -582,18 +598,13 @@ class PointsService:
                 "reserved_microroo", "settled_microroo", "released_microroo"
             )
         )
-        if not include_digital and coding_reserved:
-            digital = PointsAccount.objects.filter(user=user).values_list(
-                "digital_balance_microroo", flat=True,
-            ).first() or 0
-            coding_reserved = max(coding_reserved - digital, 0)
         events = EventDiscountRedemption.objects.filter(user=user, status="processing")
         if exclude_event_redemption_id is not None:
             events = events.exclude(pk=exclude_event_redemption_id)
-        return coding_reserved + sum(events.values_list("reserved_microroo", flat=True))
+        return coding_reserved, sum(events.values_list("reserved_microroo", flat=True))
 
     @staticmethod
-    def get_available_microroo(user: User, *, exclude_turn_id=None) -> int:
+    def _wallet_account(user: User) -> PointsAccount:
         account = PointsService.get_or_create_account(user)
         initialized = PointsService._ensure_microroo_account(account)
         if initialized:
@@ -610,6 +621,33 @@ class PointsService:
                     "updated_at",
                 )
             )
+        return account
+
+    @staticmethod
+    def wallet_summary(user: User) -> dict:
+        """Return overlapping spending limits from one account and one set of holds."""
+        from .digital_points import spendable_balance
+
+        account = PointsService._wallet_account(user)
+        coding, events = PointsService._reservation_totals(user)
+        # Coding reserves digital points first. Events only reserve general Roo.
+        general_hold = events + max(coding - account.digital_balance_microroo, 0)
+        perks = max(account.balance_microroo - general_hold, 0)
+        tools = max(spendable_balance(account) - coding - events, 0)
+        return {
+            "balance": PointsService.microroo_to_legacy_whole(perks),
+            "perks_available_microroo": perks,
+            "tools_available_microroo": tools,
+            "tools_paused": bool(account.digital_refund_debt_microroo),
+            "earned_balance": account.earned_balance,
+            "purchased_topup_balance": account.purchased_topup_balance,
+            "lifetime_earned": account.lifetime_earned,
+            "lifetime_spent": account.lifetime_spent,
+        }
+
+    @staticmethod
+    def get_available_microroo(user: User, *, exclude_turn_id=None) -> int:
+        account = PointsService._wallet_account(user)
         return max(
             account.balance_microroo
             - PointsService._reserved_microroo(user, exclude_turn_id=exclude_turn_id),
@@ -3080,6 +3118,8 @@ class RewardsService:
         """
         rewards = RewardsCatalog.objects.filter(is_active=True, event_discount_offer__isnull=True)
         
+        if settings.SHOP_REWARD_CODES:
+            rewards = rewards.exclude(code__in=settings.SHOP_REWARD_CODES)
         result = []
         for reward in rewards:
             item = {
@@ -3134,6 +3174,8 @@ class RewardsService:
         # Principal-first ordering keeps this points mutation compatible with
         # account merges, which lock User before any owned/catalog rows.
         user = User.objects.select_for_update().get(pk=user.pk)
+        if reward_code in settings.SHOP_REWARD_CODES:
+            raise ValueError("Choose your size in the MLAI Chat shop at https://chat.mlai.au/shop")
         # Lock reward for update to handle stock concurrency
         try:
             reward = RewardsCatalog.objects.select_for_update().get(code=reward_code, is_active=True)

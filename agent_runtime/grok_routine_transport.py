@@ -29,21 +29,24 @@ def _timeline(binding):
     return PrivateTimeline(SOURCE, resource, "mlai.grok-routine.", "$grok-", CURSOR_SALT, RoutineUnavailable)
 
 
-def send_text(binding, text, transaction_id):
+def send_text(binding, text, transaction_id, owner_request=None):
     timeline = _timeline(binding)
     source_id = timeline.transaction_key(text, transaction_id)
     request_id = secrets.token_urlsafe(32)
     # Commit the correlation before HTTPS. A fast bot can reply during the POST.
     with transaction.atomic():
         grok_routine_link.require_current(binding)
-        event, created = timeline.store_request(source_id, text, request_id, "submitting")
+        event, created = timeline.store_request(source_id, text, request_id, "submitting", owner_request)
     if not created:
         if event.payload["state"] in {"accepted", "replied"}:
             return timeline.receipt(event)
         # Never replay an ambiguous trigger. Grok does not document an idempotency key.
         raise RoutineUnavailable()
 
-    body = json.dumps({"request_id": request_id, "message": text}, ensure_ascii=False).encode()
+    trigger = {"request_id": request_id, "message": text}
+    if owner_request:
+        trigger["owner_request"] = owner_request
+    body = json.dumps(trigger, ensure_ascii=False).encode()
     try:
         response = webhook_transport.post_webhook(binding.webhook_url, body,
             {"Authorization": "Bearer " + binding.webhook_secret}, max_response_bytes=65536)
@@ -88,13 +91,22 @@ def reply(scope, request_id, text):
         return binding
 
 
+def _visible_messages():
+    # A rejected or unconfirmed trigger is never visible or eligible for annotation.
+    return Q(payload__state__in=["accepted", "replied"]) | Q(event_type="message.reply")
+
+
+def react(binding, reaction_to, emoji, transaction_id):
+    """Record a private owner reaction without triggering the Grok routine."""
+    with transaction.atomic():
+        grok_routine_link.require_current(binding)
+        return _timeline(binding).react(reaction_to, emoji, transaction_id, visible=_visible_messages())
+
+
 def recent_messages(binding, before=None, rich=False):
     timeline = _timeline(binding)
-    # The composer reports rejected or unconfirmed sends as errors. Publish the
-    # owner message to history only with a confirmed trigger or an actual reply.
-    visible = Q(payload__state__in=["accepted", "replied"]) | Q(event_type="message.reply")
     limit = dot_timeline.PAGE_SIZE if rich else dot_timeline.LEGACY_PAGE_SIZE
-    return timeline.history(binding.revision, before, rich, limit, visible=visible)
+    return timeline.history(binding.revision, before, rich, limit, visible=_visible_messages())
 
 
 @transaction.atomic

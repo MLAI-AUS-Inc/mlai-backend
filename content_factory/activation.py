@@ -237,6 +237,9 @@ def durable_integration_evidence(config, connection, *, now=None, ignore_age=Fal
         from .website_verification import current_ci_attestation
         if current_ci_attestation(connection, target) is None:
             return {**base, "reasonCode": "verification_required"}
+    from .website_setup_merge_proof import provisional_target_pending
+    if provisional_target_pending(config, target):
+        return {**base, "reasonCode": "verification_required"}
     contract = mapping(target.contract)
     route = str(contract.get("route_path") or contract.get("public_path") or str(contract.get("route_template") or "").split("{")[0] or "/articles")
     live = live_deployment_verified(connection, target, now=now)

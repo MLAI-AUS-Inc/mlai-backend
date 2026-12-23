@@ -101,10 +101,23 @@ def rounds_for(user):
     )
 
 
+def completed_pulse_play(row, update_id):
+    """Only expose the original wallet bonus, never acknowledged ticket codes."""
+    receipt = {"updateId": update_id}
+    if row.metadata.get("prize") == "roo_points":
+        receipt["points"] = row.metadata["points"]
+    return receipt
+
+
 def round_payload(round_):
     """Return member-visible result fields; inventory records stay private."""
     prize = round_.metadata.get("prize")
     result = {"id": str(round_.pk), "trigger": round_.source["trigger"], "prize": prize}
+    if result["trigger"] == "pulse":
+        origin = round_.metadata.get("arcade_source")
+        draft = origin.get("draft") if isinstance(origin, dict) else None
+        if type(draft) is int and draft > 0 and round_.source_key == f"arcade:pulse:{draft}":
+            result["updateId"] = draft
     if result["trigger"] == "level":
         result["level"] = round_.source["level"]
     if prize == "roo_points":

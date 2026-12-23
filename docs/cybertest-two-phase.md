@@ -257,4 +257,12 @@ Keep the token out of URLs, page storage, logs, and JavaScript. Install it as an
 
 Only company entry, the matching personal or company authorization, and Basic checkout preview/confirmation accept this cookie. Checkout capture still requires its original handoff. The stored receipt must match the delegated user, company or personal workspace, workspace ID, Basic phase, and Basic tier. Reopening or refreshing delegated access can only succeed with an active native account session. Sign-out, account switches and app disposal should clear the delegated cookie and embedded review data.
 
-Run the database-free auth and consent regression suite with `python scripts/test_without_database.py roo.test_cybertest_native_session`.
+For a delegated company session, `POST /api/v1/my-startup/cybertest/authorize/`
+can also return `roo_portrait_url` alongside `callback_url`. This signed animated
+WebP shows the signed-in member's saved Roo outfit, including a saved return to
+the default outfit. Use the usual Roo artwork when the member has never saved
+an outfit or the portrait is unavailable. Personal sessions and regular
+browser authorization omit this field. The portrait stays out of the scanner
+callback and grant. The delegated session cannot access the wardrobe API.
+
+Run the database-free auth and consent regression suite with `python scripts/test_without_database.py roo.test_cybertest_native_session roo.tests_cybertest_entry_views`.

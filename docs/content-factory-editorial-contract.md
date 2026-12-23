@@ -518,6 +518,21 @@ receiver-first release. Local verification totals 136 no-database backend tests,
 delivery and browser behavior remain unproven. No migration or production effect
 occurred. See the [callback implementation record](../../mlai-au/docs/article-audit-2026-09-10/article-admission-callback-review.md).
 
+## Connected setup preview recovery
+
+The founder can review a connected setup only from its exact rendered capture.
+A drawing stays in the private worker record. Recovery returns HTTP 202 while
+the images are pending and includes `setupPreview` only for the exact capture.
+The existing approval, source and execution checks still apply.
+
+An already leased preparation can ask once for the same saved model-led
+candidate to be captured. This creates no new setup, approval or publication.
+An acknowledgement loss or ordinary conflict leaves the worker its full
+40-minute queue, execution and callback window. A proof rejection bound to
+the same candidate allows five minutes for late evidence. Only a verified
+refusal can count as a rejected recovery. Missing evidence goes to staff
+for reconciliation. Previously parked operations are not replayed.
+
 ## Drafting during setup
 
 Inventory scans send `generate_components=false`. Topic discovery can proceed while website setup is pending. An implicit article request in that state resolves to `content_only`, allowing research and drafting to proceed. An explicitly requested `publish_code` delivery still returns the setup readiness block.
@@ -745,3 +760,25 @@ The backend's publishing-child mirror copies the same identity as the worker's
 source-derived child request. It retains the verified publishing target as
 separate metadata, so the mirrored child can pass the same scope checks during
 status reads, callbacks and later controls.
+
+## Resuming a paid review draft after website verification
+
+When a setup scan fails before drafting because the publishing target lacks
+verification, the original article can remain blocked even after verification
+succeeds. For a legacy paid review draft, show **Resume** on the original run
+only when the selected website, target, branch, source commit and operation
+still match the saved request. The original spend must remain available and
+unrefunded. A pending refund or replacement draft prevents this continuation.
+
+Opening the draft does not dispatch work. Resume rechecks eligibility under the
+website and operation locks and calls the worker for the same run with the
+saved brief and payment. A repair response or recovery claim leaves the draft
+blocked. Only a queued acknowledgement for the original article clears its
+old setup notice.
+
+A repair scan sharing its parent’s workflow cannot reserve a retry for itself.
+If an older retry already advanced that workflow by one attempt, the owner can
+resume the paid draft after verification only when the linked scan is terminal,
+read-only and scoped to that single draft. The old attempt stays invalid for
+worker updates. The draft reserves a fresh attempt and duplicate requests
+reuse that reservation.

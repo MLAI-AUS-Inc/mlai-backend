@@ -225,7 +225,22 @@ def _checking_owner_wait(op):
     return action_id is None and op.receipt.get("current_step") in {"merge", "permissions", "verify", "ci-attestation"}
 
 
-def start_prepare(config, *, expected=None, company_id=None, user=None, retry=False, target="ready", force_successor=False, consent=None):
+def _carry_reset_scan(current, op, preview, *, company_id, user):
+    """Use the reset's own completed scan only for a choice on that exact source."""
+    if not preview or getattr(getattr(current, "_state", None), "adding", None) is not False:
+        return op
+    reset = current.operations.filter(action="reset", generation=current.generation,
+        state__in=["review_required", "rechecking"], payload__recheck=True,
+        payload__company_id=str(company_id), payload__requested_by_user_id=str(user.pk)).first()
+    scan_id = reset.receipt.get("scan_run_id") if reset else None
+    if scan_id and current.scan_snapshots.filter(generation=current.generation, run_id=scan_id,
+            source_sha=preview["source_sha"]).exclude(detector_version="github_head").exists():
+        op.receipt = {**op.receipt, "scan_run_id": scan_id}
+        op.save(update_fields=["receipt"])
+    return op
+
+
+def start_prepare(config, *, expected=None, company_id=None, user=None, retry=False, target="ready", force_successor=False, consent=None, reviewed_reset_id=None):
     """Reuse one prepare receipt for the current consent generation."""
     connection = config.website_connection
     if connection is None:
@@ -239,16 +254,45 @@ def start_prepare(config, *, expected=None, company_id=None, user=None, retry=Fa
     if getattr(connection, "organization", None):
         binding.update(domain=connection.organization.domain, github_repo=connection.github_repo)
     with authority_guard(binding, action="read") as current:
+        from .website_lifecycle import guard_removal
+        guard_removal(current)
+        # Legacy prepare and deploy-site actions carry no operation binding.
+        # Never downgrade an incomplete attempt-bound request into either.
+        if "operation_id" in binding or "operation_attempt" in binding:
+            from .website_setup_restart import guard_owner_retry
+            guard_owner_retry(current, binding, company_id=company_id, user=user)
+        if getattr(getattr(current, "_state", None), "adding", None) is False:
+            from .website_lifecycle import ACTIVE_RESET
+            reset = current.operations.filter(action="reset", generation=current.generation, state__in=ACTIVE_RESET)
+            if reviewed_reset_id:
+                if not reset.filter(pk=reviewed_reset_id, state="rechecking", payload__recheck=True).exists():
+                    raise WebsiteAuthorityError("website_operation_changed", "Open your current website check.")
+            elif reset.exists():
+                raise WebsiteAuthorityError("website_operation_changed", "Wait for your website check to finish.")
         from .website_goal import enrolled
         from django.conf import settings
+        preview = None
+        if "article_preview" in binding:
+            from .website_article_preview import reserve_selection
+            preview = reserve_selection(current, binding, target, consent)
+            latest = current.operations.select_for_update().filter(generation=current.generation,
+                action="prepare").order_by("-created_at", "-pk").first()
+            if latest is not None:
+                # A duplicate click, including a lost response, is a read of the
+                # same job. A different choice cannot displace existing work.
+                if (latest.payload.get("article_preview") == preview
+                        and str(latest.payload.get("company_id")) == str(company_id)):
+                    return latest
+                raise WebsiteAuthorityError("website_operation_changed", "Open your saved setup to continue.")
         if target != "ready" and not (target == "first_article_live" and enrolled(current.organization_id)
             and getattr(settings, "ARTICLES_FIRST_ARTICLE_GOAL_ENABLED", False)
             and getattr(settings, "ARTICLES_SETUP_CONSENT_ENABLED", False)):
             raise WebsiteAuthorityError("website_prepare_blocked", "Only the ready goal is available until first-article publication is enabled.", status=422)
         if enrolled(current.organization_id):
             from .website_goal_runner import start_goal
-            return start_goal(current, company_id=company_id, user=user, retry=retry, target=target,
-                now=timezone.now(), force_successor=force_successor, consent=consent)
+            goal_op = start_goal(current, company_id=company_id, user=user, retry=retry, target=target,
+                now=timezone.now(), force_successor=force_successor, consent=consent, **({"preview": preview} if preview else {}))
+            return _carry_reset_scan(current, goal_op, preview, company_id=company_id, user=user)
         if hasattr(current, "operations"):
             from .website_goal_runner import owns_goal
             reserved = WebsiteConnectionOperation.objects.filter(connection_id=current.pk, generation=current.generation, action="prepare",
@@ -258,7 +302,8 @@ def start_prepare(config, *, expected=None, company_id=None, user=None, retry=Fa
         op, created = WebsiteConnectionOperation.objects.get_or_create(
             idempotency_key=f"{current.pk}:prepare:{current.generation}", defaults={
                 "connection": current, "generation": current.generation, "action": "prepare",
-                "payload": {"company_id": str(company_id or ""), "requested_by_user_id": str(getattr(user, "pk", "") or ""), "attempt": 1, "user_clicks": 1},
+                "payload": {"company_id": str(company_id or ""), "requested_by_user_id": str(getattr(user, "pk", "") or ""), "attempt": 1, "user_clicks": 1,
+                    **({"article_preview": preview} if preview else {})},
                 "receipt": {"status": "working", "current_step": "verify-access", "message": "Preparing your website for articles."}})
         if op.action != "prepare" or op.generation != current.generation:
             raise WebsiteAuthorityError("operation_key_conflict", "The saved preparation belongs to another website.")
@@ -329,6 +374,8 @@ def start_prepare(config, *, expected=None, company_id=None, user=None, retry=Fa
             op.receipt = {**op.receipt, "dispatch_outcome": "replayed"}
             # A response replay must not invalidate a worker's updated_at lease.
             op.save(update_fields=["receipt"])
+        if created:
+            _carry_reset_scan(current, op, preview, company_id=company_id, user=user)
     return op
 
 
@@ -431,10 +478,23 @@ def _persist_prepare_claim(op, *, now):
     if owns_goal(op):
         query = query.filter(receipt__goal__revision=op._claimed_goal_revision,
             connection__configuration_version=op.connection.configuration_version)
-    changed = query.update(
-            state=op.state, receipt=op.receipt, payload=op.payload, next_attempt_at=op.next_attempt_at, updated_at=now)
+    fields = dict(state=op.state, receipt=op.receipt, payload=op.payload, next_attempt_at=op.next_attempt_at, updated_at=now)
+    if op.state == "needs_attention" and op.receipt.get("status") in ("staff_fixing", "handoff_prepared"):
+        # Only the winning setup lease can reserve a private repair escalation.
+        from .article_roo_alerts import reserve_setup
+        with transaction.atomic():
+            changed = query.update(**fields)
+            if changed == 1:
+                reserve_setup(op)
+    else:
+        changed = query.update(**fields)
     if owns_goal(op) and changed != 1:
         return None
+    if changed == 1 and op.state in ("needs_attention", "stopped"):
+        from .article_recovery import enabled as recovery_enabled
+        if recovery_enabled(getattr(op.connection, "organization_id", None)):
+            from .article_recovery_metrics import observe_stop
+            transaction.on_commit(lambda pk=op.pk: observe_stop(pk), robust=True)
     return op
 
 
@@ -808,7 +868,7 @@ def _setup_surface(config, journey, *, goal=None, organization=None, choice=None
     answers = mapping(mapping(mapping(goal).get("consent")).get("answers"))
     founder_picks = answers.get("page_policy") == "pick"
     auto_page = getattr(settings, "ARTICLES_AUTO_PAGE_ENABLED", False)
-    if auto_page and goal is not None and answers.get("page_policy") == "explicit":
+    if goal is not None and answers.get("page_policy") == "explicit":
         return "existing" if answers.get("page_mode") == "existing" else "none", _canonical_article_route(answers["page_route"])
     pending = (config.article_system or {}).get("pending_article_system_setup") or {}
     if pending.get("mode") in {"existing", "none"} and pending.get("route_path"):
@@ -913,9 +973,9 @@ def _chosen_existing_page(run):
 def _setup_scan_run_id(op, config):
     """The scan this preparation's setup request names; empty when it names none."""
     pending = (config.article_system or {}).get("pending_article_system_setup") or {}
-    connection = getattr(config, "website_connection", None)
+    # This attempt's completed scan outranks an earlier pending setup's ID.
     if (op.payload.get("manual_setup_example_cleanup_retry") or op.payload.get("source_reverify")
-            or (getattr(connection, "app_root", "") and op.receipt.get("scan_run_id"))):
+            or op.receipt.get("scan_run_id")):
         pending = {**pending, "source_scan_run_id": op.receipt.get("scan_run_id") or ""}
     return pending.get("source_scan_run_id") or op.receipt.get("scan_run_id") or ""
 
@@ -973,12 +1033,24 @@ def _owner_request(op, context, config, step, *, user, journey=None):
         # ARTICLES_READINESS_PIN_ENABLED: replay what worked last time unless
         # the founder or staff chose to set up again (website_readiness_rules).
         from .website_readiness_rules import setup_pin
-        pin = setup_pin(connection, fresh=bool(op.payload.get("repair_setup") or op.payload.get("set_up_again")))
+        from .website_setup_restart import restarting
+        pin = setup_pin(connection, fresh=bool(op.payload.get("repair_setup") or op.payload.get("set_up_again") or restarting(op)))
         if "strategy_pin" in data:
             pin.pop("strategy_pin", None)  # A goal's own strategy pin wins.
         data.update(pin)
         choice = {}
-        mode, surface = _merged_setup_surface(op, config) or _superseded_setup_surface(op, config) or _setup_surface(
+        pinned = _merged_setup_surface(op, config) or _superseded_setup_surface(op, config)
+        if op.payload.get("article_preview"):
+            from .website_article_preview import checked_selection
+            inventory = (journey or journey_for_context(context, config)).get("discovery")
+            requested = checked_selection(op.payload["article_preview"], inventory, connection=connection)
+            selected = requested["mode"], requested["route"]
+            if pinned and pinned != selected:
+                raise WebsiteAuthorityError("website_configuration_changed", "The saved page changed. Check your website again.")
+            pinned = selected
+            data["expected_source_sha"] = requested["source_sha"]
+            data["article_preview_required"] = True
+        mode, surface = pinned or _setup_surface(
             config, journey or journey_for_context(context, config), goal=op.receipt.get("goal"),
             organization=getattr(context, "organization", None), choice=choice)
         if choice:
@@ -1084,7 +1156,9 @@ def _dispatch_prepare_step(op, context, config, step, *, user, journey=None):
         response = view().post(request)
         body = dict(response.data)
         if response.status_code >= 400:
-            if step == "setup" and body.get("code") == "scan_required" and body.get("next_action") == "scan":
+            code = body.get("code") or body.get("error_code")
+            if (step == "setup" and code in {"scan_required", "SETUP_SCAN_CONTEXT_MISSING"}
+                    and body.get("next_action") == "scan" and not body.get("run_id") and not body.get("runId")):
                 raise SetupSourceScanRequired()
             raise WebsiteAuthorityError(body.get("code") or body.get("error_code") or "website_prepare_unavailable",
                 body.get("detail") or "Website preparation could not start.", status=response.status_code,
@@ -1382,6 +1456,11 @@ def _advance_claimed_prepare(op, *, now, handlers):
                 from .website_content_files import settle_prepare
                 settle_prepare(op, child, content_files, now=now)
                 return _finish_prepare(op, now=now)
+            if child and child.workflow == "article_system_setup":
+                from .website_setup_preview_views import await_exact_setup
+                waiting = await_exact_setup(op, child, context, user=user, now=now)
+                if waiting is not False:
+                    return _finish_prepare(op, now=now) if waiting else None
             owner_action = _setup_owner_action(child, setup, op.connection) if child and child.workflow == "article_system_setup" else None
             if owner_action:
                 if (owns_goal(op) and not owner_action.get("integration_pending")
@@ -1417,7 +1496,12 @@ def _advance_claimed_prepare(op, *, now, handlers):
                     op.state, op.next_attempt_at = "pending", now + timedelta(minutes=1)
                     op.receipt.update(status="working", message="Resuming the saved website setup.")
                     return _finish_prepare(op, now=now)
-                error = WebsiteAuthorityError(code, message, retryable=classification == "transient")
+                if (step == "setup" and code == "SETUP_SCAN_CONTEXT_MISSING" and child.workflow == "article_system_setup"
+                        and child.status in {"failed", "blocked"}
+                        and not (getattr(child, "run_request", None) or {}).get("dispatch_pending_resolution")):
+                    error = SetupSourceScanRequired()
+                else:
+                    error = WebsiteAuthorityError(code, message, retryable=classification == "transient")
                 error.result = {**result, "failure_class": classification}
                 error.user_action = result.get("user_action") or setup.get("user_action")
                 prepare_failure(op, step, error, now=now)
@@ -1431,7 +1515,8 @@ def _advance_claimed_prepare(op, *, now, handlers):
                 if owns_goal(op) and not any(item["name"] == "previewed" and item["state"] == "passed"
                         for item in op.receipt["goal"]["milestones"]):
                     raise WebsiteAuthorityError("setup_preview_verification_required", "Waiting for the exact setup preview proof.", retryable=True)
-                merge = maybe_merge_prepared_setup(child, context, config, user=user, goal=op.receipt.get("goal"))
+                merge = maybe_merge_prepared_setup(child, context, config, user=user, goal=op.receipt.get("goal"),
+                    **({"preview_only": True} if op.payload.get("article_preview") else {}))
                 if merge.get("status") == "needs_user":
                     review = merge["user_action"].get("id") == "review_setup" and not merge["user_action"].get("pr_number")
                     op.state, op.next_attempt_at = "needs_user", None
@@ -1624,6 +1709,12 @@ def wake_prepare_for_source(connection_id, *, organization_id, owned_merge_run_i
     if latest and (terminal_first_article_goal(latest) or retains_child(latest) or holds(latest)):
         return None
     from .website_readiness_rules import holds_prepare
+    if not owned_merge_run_id and not carried:
+        from .article_recovery_checks import holds_push
+        if holds_push(connection, latest):
+            from .website_prepare_sticky_stop import settle_source_scans
+            settle_source_scans(connection, latest, source_sha=source_sha)
+            return None
     if not owned_merge_run_id and holds_prepare(connection):
         # The readiness record holds this website Ready: its own verify-only
         # check owns the source change; a full setup needs an explicit action.
@@ -1842,7 +1933,7 @@ def _restore_pending_setup_pr(config, run):
     config.save(update_fields=["article_system", "updated_at"])
 
 
-def maybe_merge_prepared_setup(run, context, config, *, user, goal=None):
+def maybe_merge_prepared_setup(run, context, config, *, user, goal=None, preview_only=False):
     """Use the shared merge path after exact preview and current consent checks."""
     from .vibe_marketing_views import _pull_request_number_from_run, _attempt_setup_publish_merge
     setup = (run.result or {}).get("article_system_setup") or {}
@@ -1852,7 +1943,7 @@ def maybe_merge_prepared_setup(run, context, config, *, user, goal=None):
     if not number:
         if run.status == "completed" and (run.result or {}).get("adopted") is True:
             return {"status": "completed"}
-        return approve_prepared_setup(run, context, config, user=user, goal=goal)
+        return approve_prepared_setup(run, context, config, user=user, goal=goal, preview_only=preview_only)
     url = f"https://github.com/{config.website_connection.github_repo}/pull/{number}"
     action = {"id": "merge_pr", "label": f"Merge PR #{number}", "pr_number": number, "url": url}
     # The setup run's Publish (in MLAI Chat) verifies and merges this pull request.
@@ -1863,6 +1954,8 @@ def maybe_merge_prepared_setup(run, context, config, *, user, goal=None):
     from .website_setup_owner_approval import may_merge_setup, approved_run_choice
     organization = getattr(context, "organization", None) or getattr(config, "organization", None)
     owner_clicked = may_merge_setup(organization=organization, run=run)
+    if preview_only and owner_clicked is None:
+        return publish
     if owner_clicked is False:
         # The owner's click decides (decision 12). "Let me review it on GitHub"
         # leaves the pull request for them; without a click nothing merges.
@@ -1945,7 +2038,7 @@ def _owner_approval_recent(organization, *, now=None):
     return now - OWNER_APPROVAL_SETTLE <= stamp <= now + timedelta(minutes=1)
 
 
-def approve_prepared_setup(run, context, config, *, user, goal=None):
+def approve_prepared_setup(run, context, config, *, user, goal=None, preview_only=False):
     """Use the existing setup control only after exact automatic preview proof."""
     from .website_connections import _verified_setup_run_base, scoped_run_contract, verify_repository_head
     from .vibe_marketing_views import VibeMarketingRunControlView
@@ -1956,7 +2049,7 @@ def approve_prepared_setup(run, context, config, *, user, goal=None):
     from . import website_setup_preview as setup_visual
     if setup_visual.required(run):
         return review if setup_visual.founder_preview(run, context.organization) else {"status": "pending"}
-    if config.requires_review:
+    if config.requires_review or preview_only:
         return review
     from .website_setup_owner_approval import requires_owner_click, approved_run_choice
     organization = getattr(context, "organization", None) or getattr(config, "organization", None)

@@ -34,16 +34,18 @@ class AdminError(Exception):
 def is_mlai_admin_request(request) -> bool:
     """An MLAI admin's session on that account's own verified installation."""
 
-    user = getattr(request, "user", None)
-    if not getattr(user, "is_authenticated", False) or not user.is_active:
-        return False
-    if not has_verified_installation(
-        user,
+    return is_mlai_admin_installation(
+        getattr(request, "user", None),
         getattr(request, "community_chat_public_key", None),
         getattr(request, "community_chat_installation_id", None),
-    ):
-        return False
-    return is_mlai_admin_user(user)
+    )
+
+
+def is_mlai_admin_installation(user, public_key, installation_id) -> bool:
+    """Require the same verified device and active MLAI role for Chat and MCP."""
+    return bool(getattr(user, "is_authenticated", False) and user.is_active
+                and has_verified_installation(user, public_key, installation_id)
+                and is_mlai_admin_user(user))
 
 
 def admin_sections(request) -> list[str]:
@@ -51,10 +53,16 @@ def admin_sections(request) -> list[str]:
 
     # Imported here: ``crm.access`` imports this module for its gate.
     from crm.access import crm_enabled
-
     from crm.studio.access import actor_allowed
 
     sections = ["crm"] if crm_enabled() else []
+    if settings.SOCIALS_ENABLED:
+        from .socials import destinations_for
+
+        if destinations_for(request.user):
+            sections.append("socials")
+    if settings.SHOP_ADMIN_ENABLED:
+        sections.append("shop")
     if actor_allowed(request.user):
         sections.append("studio_sales")
     # Users and teams: every MLAI admin may see who else is one.

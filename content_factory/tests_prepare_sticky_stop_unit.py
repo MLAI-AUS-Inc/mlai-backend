@@ -179,6 +179,19 @@ class HonestNumbersTests(SimpleTestCase):
         values = prepare._source_recheck_values(op, message="Rechecking the changed website source.")
         op.state, op.receipt, op.payload = values["state"], values["receipt"], values["payload"]
 
+    def test_stopped_detail_proof_is_not_still_finishing_or_automatically_retrying(self):
+        op = PrepareJourneyTests().operation()
+        op.state = "needs_attention"
+        for reason in ("SEED_DETAIL_ROUTE_NOT_RENDERED", "ADOPTED_SEED_DETAIL_ROUTE_NOT_RENDERED"):
+            op.receipt = {"reason_code": reason, "retryable": True, "message": "We're finishing setup."}
+            view = prepare_receipt(op)
+            self.assertIn("example article", view["message"])
+            self.assertFalse(view["retryable"])
+            self.assertTrue(view["owner_can_retry"])
+            self.assertTrue(op.receipt["retryable"])
+            op.receipt["setup_dispatch_cap"] = {"limit": 3}
+            self.assertFalse(prepare_receipt(op)["owner_can_retry"])
+
     def test_the_message_counts_identical_stops_across_reopens(self):
         op = PrepareJourneyTests().operation()
         op.state = "running"

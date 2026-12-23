@@ -11,7 +11,7 @@ release. Store packages and reviewer instructions live in `mlai-chat/tools/mlai-
 existing token prefixes and cache keys remain compatible. Valley's only scopes
 remain `startup:brief:read` and `startup:draft:write`. Its tokens cannot authenticate
 at `/mcp/mlai`, and refresh cannot change audience or permissions. Existing
-connections never gain Article or Community authority through an upgrade.
+connections never gain Article, Community or Socials authority through an upgrade.
 
 For clients outside the OpenAI directory profile, personal Dot permissions
 are an additional explicit opt-in on this same connection. They begin unchecked, require a signed owned installation, and do
@@ -29,7 +29,7 @@ The anonymous MLAI challenge advertises the shared scope set before the client
 is known. Valley only advertises its original Pulse scopes. After registration,
 the server intersects the client's request with the applicable policy. Explicit
 consent can only narrow it further. OAuth resumes at `/connections/mcp`.
-Article and Pulse grants bind one startup. A Community-only grant can omit it.
+Article and Pulse grants bind one startup. Socials and Community can each be granted without a startup.
 
 ## OpenAI private drafts
 
@@ -126,6 +126,62 @@ ownership loss and disconnection are rechecked on calls. Owner-scoped connection
 DELETE accepts `grantId` to revoke one grant. An empty body retains the legacy
 bulk disconnect. Malformed grant identifiers fail without a bulk disconnect. Account-only connections use no `companyId`.
 
+## Committee scheduling
+
+An active MLAI admin or committee member with publishing access in the
+[Socials calendar](socials-calendar.md) can connect a general MCP client such
+as Claude or Cursor at `https://api.mlai.au/mcp/mlai`. Sign in on a verified
+Chat installation. Choose **Socials calendar**, tick each account the AI may
+use, then connect. Leave other permissions unchecked if scheduling is the only
+task. Existing connections require fresh consent. The ChatGPT and Codex
+private draft profile and Valley exclude Socials.
+
+The consent response lists only publisher destinations in `socialAccounts`.
+Approval requires `socials:schedule` and a nonempty `socialAccountIds` list
+of those exact opaque choice IDs. They bind the current user, owner, handle,
+platform and provider identity. They differ from the operational account IDs
+returned to the AI. A new destination or a changed identity requires new
+consent. Removing a publisher, withdrawing the role, disabling Socials or
+revoking device verification prevents further use. Disconnecting stops future
+requests. Cancel any previously scheduled jobs separately in Chat.
+
+A committee member could ask their AI to prepare a post like this.
+
+> Check the MLAI Instagram and LinkedIn Page calendar for Friday morning in
+> Melbourne. Use the clip from Tuesday’s LinkedIn post. Show me the captions
+> and accounts before scheduling for 7 am. Leave my personal profiles alone.
+
+1. Call `get_social_calendar` with ISO dates `start` and `end` covering 1–42
+   Melbourne days. The end date is excluded. Follow `nextOffset` using
+   `offset` until null. Check for duplicates and the intended owner, label and
+   platform. An unavailable account has an unknown schedule.
+2. Show the user the exact post and options. After approval, call
+   `schedule_social_post` once for each destination. Pass `accountId`, a fresh
+   UUID `requestId`, `scheduledFor` with an explicit UTC offset, `content`
+   and `confirmed: true`. Allow 10 minutes to 180 days and use whole seconds.
+   A LinkedIn Page reshare of an already published post can omit the caption.
+3. Check the returned job ID, account, caption, media type and UTC and Melbourne
+   times. A confirmed job has passed provider readback. Delivery and acceptance
+   of collaborator invitations happen later. After uncertainty check the queue
+   before retrying and reuse the original UUID and inputs. Use Chat for changes
+   or cancellation.
+
+Supply at most one of `imageUrl`, `videoUrl`, `mediaRef` or `reshareUrl`.
+Use public HTTPS JPEG or MP4 links without query parameters. For a local file
+use **Upload MP4** in the [composer](https://chat.mlai.au/admin/socials) and
+copy the completed video URL. A YouTube watch link or local path cannot be
+scheduled. A calendar `mediaRef` reuses an unchanged scheduled or published
+attachment from a selected account without exposing provider URLs. LinkedIn
+reshares require a published post link or URN. For Instagram add
+`collaborators`. Put X mentions directly in the caption.
+
+TikTok also requires `audience`, `ownBrand`, `tiktokConsent: true` and video
+`durationSeconds` where applicable. Show the creator the preview, caption,
+audience, disclosure, disabled interactions and music rights confirmation.
+Obtain specific approval for each post. These flags are the client's
+attestation of the user's approval. Chat will not pause an accepted job for
+another review. The [network rules](socials-calendar.md) apply across clients.
+
 ## General catalogue for other clients
 
 | Scope | Tools / authority |
@@ -136,6 +192,7 @@ bulk disconnect. Malformed grant identifiers fail without a bulk disconnect. Acc
 | `article:generate` | `research_article_topics`, `generate_article`: current Roo quote, integer `expectedCostPoints`, UUID idempotency key, current website/repository readiness |
 | `article:draft:write` | `revise_article_draft`: bounded edits to the exact current private revision |
 | `article:publish` | `prepare_article_publication`, `publish_article`: only continue the exact existing founder-approved publication handoff; never approve a draft from agent input or merge a PR |
+| `socials:schedule` | `get_social_calendar`, `schedule_social_post` on explicitly selected publisher accounts |
 | `community:read` | `list_community_channels`, `read_community_messages`, `search_community_messages`, `read_community_thread` |
 | `community:write` | `post_community_message`, `reply_community_message`: signed and visibly attributed MCP actor, exact-channel ACL and content-sensitive UUID retry protection |
 
@@ -222,6 +279,7 @@ python scripts/test_without_database.py \
   community_chat.tests.test_pulse_own_ai \
   community_chat.tests.test_startup_mcp \
   community_chat.tests.test_mlai_mcp \
+  community_chat.tests.test_mlai_mcp_socials \
   startup_updates.tests_mcp_articles_unit \
   content_factory.tests_mcp_operations_unit \
   content_factory.tests_research_dispatch_unit \

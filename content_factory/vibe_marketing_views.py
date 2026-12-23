@@ -117,6 +117,7 @@ from content_analytics.services.config import (
     analytics_article_manifest,
     analytics_config_for_content_factory,
 )
+from content_factory.website_removal_manifest import archived_run, current_articles
 from content_factory.article_publish_status import (
     advance_publish_status,
     article_bucket,
@@ -466,6 +467,9 @@ ARTICLE_SYSTEM_SETUP_BLOCKING_STATUSES = {
     "manual_blocked",
     "completed",
     *ARTICLE_SYSTEM_SETUP_MERGED_STATUSES,
+    # Approval of a read-only connection proves consent only. Keep the
+    # setup pending until the deployment itself has been verified.
+    "approved",
     # Adoption proves the existing pages; a missing verification kit can still
     # require its PR to merge before the website becomes publish-ready.
     "adopted",
@@ -902,12 +906,12 @@ def _validate_article_start_reservation(context, payload, *, require_website=Fal
     # generation, so recheck its stored authority before spending or dispatching.
     from .activation import durable_integration_evidence
     if (not durable_integration_evidence(config, website).get("verified")
-            and not _readiness_allows_draft_start(context.organization, website, payload)):
+            and not _readiness_allows_draft_start(context.organization, config, website, payload)):
         raise WebsiteAuthorityError("website_publish_verification_required",
             "Verify the current articles integration before starting this article.")
 
 
-def _readiness_allows_draft_start(organization, website, payload):
+def _readiness_allows_draft_start(organization, config, website, payload):
     """With ARTICLES_READINESS_READS_ENABLED for the organisation, a draft start stands on the stored record.
 
     The start gate already answers ``canGenerateArticle`` from the record's
@@ -916,10 +920,8 @@ def _readiness_allows_draft_start(organization, website, payload):
     """
     if payload.get("delivery_mode") == "publish_code":
         return False
-    from .website_readiness import readiness_enabled, stored
-    if not readiness_enabled("reads", organization):
-        return False
-    row = stored(website)
+    from .website_readiness import for_reads
+    row = for_reads(config, organization)
     return bool(row is not None and row.can_draft and row.verified_sha == website.verified_sha)
 
 
@@ -2899,7 +2901,7 @@ def _written_topic_memory(organization, *, keyword_limit=None):
     if keyword_limit:
         keyword_qs = keyword_qs.order_by("-metrics_updated_at")[:keyword_limit]
     keywords = {keyword.keyword_normalized: keyword for keyword in keyword_qs}
-    articles = list(WrittenArticle.objects.filter(organization=organization).order_by("-created_at")[:50])
+    articles = list(current_articles(organization).order_by("-created_at")[:50])
     written_by_keyword = {
         _normalize_keyword_memory(article.primary_keyword): article
         for article in articles
@@ -3269,7 +3271,7 @@ def _recent_written_topics(organization, *, limit=8):
     # by slug changes) still yields up to `limit` cards.
     articles = _collapse_written_articles_by_topic(
         list(
-            WrittenArticle.objects.filter(organization=organization)
+            current_articles(organization)
             .order_by("-created_at")[: max(limit * 5, 40)]
         )
     )[:limit]
@@ -3529,6 +3531,10 @@ def _article_restart_available(run):
     from content_factory.article_publication_evidence import refund_owns_charge
     if refund_owns_charge(run):
         return False
+    result = _run_mapping(run.result)
+    if (getattr(run, "resume_available", False) and result.get("next_action") == "resume_article"
+            and result.get("error_code") == "ARTICLE_SYSTEM_SETUP_REQUIRED"):
+        return False
     title, keyword = _article_draft_title_keyword(run)
     return bool(title or keyword)
 
@@ -3561,6 +3567,8 @@ def _serialize_article_draft(run, *, written_keys):
     title, keyword = _article_draft_title_keyword(run)
     if not title and not keyword:
         title = "Untitled article draft"
+    from .run_user_resume import project_reverified_draft
+    run = project_reverified_draft(run)
     action_kind, action_label = _article_draft_action(run)
     return {
         "runId": run.run_id,
@@ -4115,7 +4123,7 @@ def _apply_publish_child_evidence_to_article_inner(organization, source_run, chi
             break
     if not slug:
         return None
-    article = WrittenArticle.objects.filter(organization=organization, slug=slug).first()
+    article = current_articles(organization).filter(slug=slug).first()
     if article is None:
         return None
     if article.source_run_id and source_run and article.source_run_id != source_run.run_id:
@@ -8493,6 +8501,16 @@ def _restart_article_payload_from_run(*, run, context, config, actor_id):
     return payload
 
 
+def _draft_recovery_blocks_restart(run):
+    """A single paid draft cannot fund a pending resume and a replacement."""
+    from .article_publication_evidence import restart_reused_charge
+    from .no_delivery_refunds import draft_resume_pending, points_receipt
+    from .run_user_resume import failed_target_repair, original_draft_ready
+    return failed_target_repair(run) and (
+        restart_reused_charge(run) or points_receipt(run).get("state") in {"refunded", "released", "captured"}
+        or draft_resume_pending(run) or original_draft_ready(run))
+
+
 def _reserve_article_restart(*, run, context, payload, receipt):
     """Reserve one replacement child before delivery without holding provider locks."""
     from content_factory.website_contract import SECRET_KEYS
@@ -8509,6 +8527,13 @@ def _reserve_article_restart(*, run, context, payload, receipt):
             # replacement reusing the same payment would deliver on refunded points.
             return Response({"code": "roo_points_billing_refunded", "detail": "This draft's Roo points are being refunded. Start a new paid draft.",
                              "runId": run.run_id, "charged": False}, status=status.HTTP_409_CONFLICT)
+        from .run_user_resume import failed_target_repair
+        # A resume may have reserved the next attempt or received its worker
+        # acknowledgement while the replacement was being prepared.
+        if ((failed_target_repair(run) and (run.run_request != current.run_request or not failed_target_repair(current)))
+                or _draft_recovery_blocks_restart(current)):
+            return Response({"detail": "Refresh this draft before continuing.", "runId": run.run_id,
+                             "charged": False}, status=status.HTTP_409_CONFLICT)
         previous_actions = (current.result or {}).get("user_action_count")
         receipt["user_action_count"] = (max(0, previous_actions) if type(previous_actions) is int else 0) + 1
         receipt["dispatch_payload"] = {key: value for key, value in payload.items() if key not in SECRET_KEYS}
@@ -8531,6 +8556,9 @@ def _restart_article_run(*, run, context):
             {"detail": "Only failed, blocked, or exact-preview-unavailable article drafts can be restarted."},
             status=status.HTTP_409_CONFLICT,
         )
+    if _draft_recovery_blocks_restart(run):
+        return None, Response({"detail": "Check the original draft before starting a replacement.",
+                               "charged": False}, status=status.HTTP_409_CONFLICT)
     if run.resume_available:
         return None, Response(
             {"detail": "This draft has a resumable step. Resume it instead of starting a replacement run."},
@@ -10936,12 +10964,13 @@ def _article_system_publish_targets_provisional(config) -> bool:
     structural evidence alone, without a seeded detail-route proof. The wizard
     should temper its green tick ("provisional — first article may need fixes")
     instead of presenting a fully-verified surface."""
-    targets = [
-        target
-        for target in (getattr(config, "publish_targets", None) or [])
-        if isinstance(target, dict) and not is_bundle_only_fallback_target(target)
-    ]
-    return bool(targets) and any(bool(target.get("provisional")) for target in targets)
+    targets = getattr(config, "publish_targets", None) or []
+    if getattr(config, "website_connection_id", None) and any(
+            isinstance(row, dict) and row.get("provisional") for row in targets):
+        from .website_setup_merge_proof import worker_publish_targets
+        targets = worker_publish_targets(config)
+    return any(target.get("provisional") for target in targets
+               if isinstance(target, dict) and not is_bundle_only_fallback_target(target))
 
 
 def _article_system_setup_gate(config, latest_runs, article_system: dict) -> dict:
@@ -12237,7 +12266,9 @@ def _serialize_run(
     from .run_ownership import public_run_value
     from .hosted_quality_state import current_preview_target, founder_result
     from .setup_status_projection import terminal_setup_projection
+    from .run_user_resume import project_reverified_draft
     run = terminal_setup_projection(_setup_pr_creation_failure_view(run))
+    run = project_reverified_draft(run, config=config)
     compact = mode in {"summary", "status"}
     original_request = _run_mapping(run.run_request)
     from .article_publish_approval import effective_approval_state
@@ -12882,7 +12913,19 @@ def _overlay_live_bootstrap_fields(payload, *, context, request, config=None, la
     payload["articleCapabilities"] = capabilities
     lap("capabilities")
     from .website_journey import journey_for_context
+    from integrations.services.github_owner_requests import KEY as owner_request_key, wait_status
+    # Recompute on cache hits so a rolling release advertises this server's contract.
+    payload["articleSetupExperience"] = 2
+    payload["articleGithubOwnerApproval"] = None
+    owner_request = (getattr(website_config, "article_system", None) or {}).get(owner_request_key)
+    if (isinstance(owner_request, dict) and owner_request.get("company_id") == str(context.company.pk)
+            and owner_request.get("user_id") == getattr(getattr(request, "user", None), "pk", None)
+            and owner_request.get("user_id") is not None):
+        # Share only the current actor's state. Logins and pickup metadata stay private.
+        payload["articleGithubOwnerApproval"] = (wait_status(website_config) or {}).get("state")
     payload["websiteJourney"] = journey_for_context(context, website_config, capabilities=capabilities, owner_view=True)
+    from .website_setup_progress import attach_setup_progress
+    attach_setup_progress(payload["websiteJourney"], payload.get("articleSetupState"), runs)
     lap("journey")
     from .website_readiness import founder_payload as website_readiness_payload
     payload["websiteReadiness"] = website_readiness_payload(website_config)
@@ -13278,6 +13321,8 @@ def _serialize_bootstrap_without_domain(company, *, user=None):
     }
     guided_steps, current_guided_step = _guided_steps(checks)
     payload = {
+        "articleSetupExperience": 2,
+        "articleGithubOwnerApproval": None,
         "company": {
             "id": str(company.id),
             "name": company.name,
@@ -14689,6 +14734,14 @@ def _create_local_run_authorized(*, workflow, domain, github_repo="", actor_id="
         run.slack_user_id = run.slack_user_id or actor_id
         run.run_request = run.run_request or payload or {}
         update_fields = ["workflow", "domain", "github_repo", "slack_user_id", "run_request", "updated_at"]
+        if run.workflow == "article_system_setup":
+            from .repair_facts_contract import admitted as observes_repairs
+            # The HTTP queue acknowledgement has no execution clock. A
+            # callback can already have committed a complete B5 observation.
+            delivery = run.result.get("delivery_v1") if isinstance(run.result, dict) else None
+            if (observes_repairs(run.run_request) and isinstance(delivery, dict)
+                    and delivery.get("enrolled") is True and delivery.get("latest")):
+                preserve_existing = True
         if projection and not preserve_existing:
             run.status = _normalize_remote_run_status(remote_data.get("status") or run.status)
             run.current_step = remote_data.get("current_step") or remote_data.get("step") or run.current_step or "queued"
@@ -17180,7 +17233,7 @@ class VibeMarketingWrittenArticleDiscardView(APIView):
             return library.external(request=request, context=context, action="discard", resource=article_id,
                 invoke=lambda: self.post(request, article_id))
 
-        article = WrittenArticle.objects.filter(organization=context.organization, id=article_id).first()
+        article = current_articles(context.organization).filter(id=article_id).first()
         if article is None:
             # Also the double-click case: the first request deleted the row.
             return Response({"detail": "Article not found."}, status=status.HTTP_404_NOT_FOUND)
@@ -17897,7 +17950,7 @@ def _baseline_published_articles(organization, *, limit=8):
 
     articles = []
     rows = (
-        WrittenArticle.objects.filter(organization=organization)
+        current_articles(organization)
         .filter(
             Q(live_url__isnull=False) & ~Q(live_url="")
             | Q(
@@ -18519,6 +18572,11 @@ class VibeMarketingArticleSystemSetupView(APIView):
             "analytics_article_manifest": analytics_article_manifest(context.organization),
         }
         payload["client_request_id"] = request_key
+        # A preview request is never an authorization to approve a branch.
+        # Preserve this safety requirement on the saved child across retries.
+        if (getattr(request, "_website_prepare_dispatch", False) and request.data.get("article_preview_required") is True
+                or request.data.get("auto_setup_preview") is True):
+            payload["article_preview_required"] = True
         if getattr(request, "_website_prepare_dispatch", False):
             payload["retry_epoch"] = request.data.get("retry_epoch", "initial")
             for field in ("strategy_pin", "strategy_goal_id", "strategy_revision", "strategy_binding", "goal_budget", "verification_mode",
@@ -20844,6 +20902,10 @@ def _project_setup_pr_creation_failure(run, config, remote_data):
 
 def control_article_run(*, user, context, run, action, data, run_id=None, goal_operation_id=None, idempotency_key=None, staff_setup_recovery=None):
     """Execute the canonical owned operation for HTTP and MCP transports."""
+    if (action in {"promote-bundle", "publish-pr", "approve", "merge-publish-pr", "resume", "restart", "revise"}
+            and run.workflow in ARTICLE_WORKFLOWS | {"article_publish", "publish_article"}
+            and archived_run(getattr(run, "organization_id", None), run)):
+        return Response({"detail": "This article is archived. Its saved copy is read-only."}, status=409)
     from .website_verified_setup_publication import is_recovered
     if is_recovered(run) and action in {"resume", "restart", "revise", "retry-preview-quality"}:
         return Response({"detail": "This setup is limited to review of its verified preview."}, status=409)
@@ -21456,6 +21518,14 @@ def control_article_run(*, user, context, run, action, data, run_id=None, goal_o
             )
             return Response({"detail": detail, "error": detail, "runId": run.run_id},
                             status=status.HTTP_409_CONFLICT)
+        if (action == "resume" and run.workflow in ARTICLE_WORKFLOWS and remote_status_code < 400
+                and (run.result or {}).get("precondition_status") == "precondition_failed"
+                and (remote_data.get("status") != "queued" or remote_data.get("run_id") != run.run_id
+                     or remote_data.get("recovery_claimed"))):
+            # A repair or claim may be in progress while the article remains
+            # blocked. Only a matching article acknowledgement can queue it.
+            return Response({"detail": remote_data.get("message") or "Article recovery is not confirmed yet.",
+                             "runId": run.run_id, "code": "article_system_setup_blocked"}, status=409)
         if action != "approve" and (
             remote_status_code >= 400 or remote_data.get("allowed") is False
             or (remote_data.get("error") and not (

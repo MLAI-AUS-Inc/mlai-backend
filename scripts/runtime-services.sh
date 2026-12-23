@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Source from the repository root. Optional activation is selected by deploy.sh;
 # every optional writer still participates in shutdown and rollback discovery.
-required_runtime_services=(web scheduler jobs-worker pulse-snapshot-worker memory-worker memory-scheduler password-email-worker community-email-worker startup-invite-worker)
+required_runtime_services=(web scheduler jobs-worker pulse-snapshot-worker memory-worker memory-scheduler password-email-worker community-email-worker startup-invite-worker mentor-booking-worker)
 bridge_runtime_services=(bridge-worker bridge-retention)
 analytics_runtime_services=(analytics-sync)
 native_agent_runtime_services=(native-agent-worker)
 community_agent_runtime_services=(community-agent-worker)
 event_discount_runtime_services=(event-discount-worker)
+shop_runtime_services=(shop-worker)
 roo_points_runtime_services=(roo-points-worker)
 managed_channel_runtime_services=(managed-channel-worker)
 mentor_intro_runtime_services=(mentor-intro-worker)
@@ -20,6 +21,7 @@ all_runtime_writer_services=(
     "${native_agent_runtime_services[@]}"
     "${community_agent_runtime_services[@]}"
     "${event_discount_runtime_services[@]}"
+    "${shop_runtime_services[@]}"
     "${roo_points_runtime_services[@]}"
     "${managed_channel_runtime_services[@]}"
     "${mentor_intro_runtime_services[@]}"

@@ -149,6 +149,7 @@ compose_run_web() {
         )
         self.assertIn("password-email-worker", output.splitlines())
         self.assertIn("jobs-worker", output.splitlines())
+        self.assertIn("mentor-booking-worker", output.splitlines())
         self.assertNotIn("committee-remuneration", output.splitlines())
         self.assertNotIn("web-candidate", output.splitlines())
 

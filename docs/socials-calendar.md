@@ -1,0 +1,266 @@
+# Socials calendar
+
+**Admin → Socials calendar** shows new LinkedIn, Instagram, Facebook Page, TikTok and X jobs created in MLAI Chat or through the [committee MCP tools](mlai-mcp.md#committee-scheduling).
+Zernio holds the only delivery queue. A move in Chat updates the same Zernio job.
+Moving that job in Zernio changes the time shown on the next Chat refresh.
+Desktop refreshes on focus, once a minute while active and on manual refresh.
+Standard scheduling needs no worker or database migration. A LinkedIn Page
+reshare of a future original requires a [one-shot follow-up](socials-reshare.md)
+after publication. A calendar entry alone does not arrange this follow-up.
+
+The native schedulers are separate. Jobs created there or
+directly in Zernio are outside this calendar. A confirmed schedule means the job
+was read back from Zernio and was still editable. Delivery can still fail later.
+
+## Configure the MLAI accounts
+
+1. Leave `SOCIALS_ENABLED` off while preparing the pilot. An authorised operator
+   connects the [LinkedIn Page](https://docs.zernio.com/platforms/linkedin) and
+   [professional Instagram account](https://docs.zernio.com/platforms/instagram)
+   (Business or Creator) through Zernio's [posting-only flow](https://docs.zernio.com/guides/connecting-accounts#scopes).
+   Use an MLAI-only profile. Avoid the default full-access flow. Stop if consent
+   includes ads, leads, inbox access or an unexpected identity.
+   Verify direct dashboard access for emergency cancellation before enabling writes.
+2. Use the [Zernio v2 API](https://zernio.com/openapi-v2.json) to check each
+   `GET /v2/accounts/{accountId}`. Copy `id`, `platform`, `profileId`,
+   `platformUserId` and `username` exactly into the matching fields below.
+   Keep IDs as strings. Verify the account is connected, active, enabled and
+   does not require reconnection. Check the LinkedIn Page name and organisation
+   URN in `GET /v2/accounts/{accountId}/destinations`. Verify the intended Page
+   has `kind: organization` and `isDefault: true`. Copy the full `urn` only for
+   MLAI LinkedIn. Changing the default can change the account's platform ID.
+3. Set `SOCIALS_ZERNIO_KEYS` in the backend secret store. Both production web slots read
+   the owner-only `/etc/mlai/socials/runtime.env`. Store all three Socials settings
+   there so only the web slots receive the key. Its value is a JSON
+   object mapping each Zernio profile ID to a key scoped to that profile.
+   Use `scope: profiles`, `permission: read-write`, `canCreateProfiles: false`
+   and restrict resource groups to `accounts` and `publishing`. The dashboard
+   currently warns that Accounts may still allow new profile creation even with
+   that option disabled. Treat the key as capable of creating profiles.
+   Never put keys,
+   OAuth tokens or raw provider responses in Chat, client settings, logs or tickets.
+4. Set `SOCIALS_ACCOUNTS` to a JSON array of up to eight unique account grants.
+   The following two entries use fictional identifiers. Replace every identifier
+   and verify the labels against the actual publishing identities.
+
+```json
+[
+  {
+    "id": "li_demo",
+    "platform": "linkedin",
+    "profile_id": "team_demo",
+    "platform_user_id": "li_actor_demo",
+    "username": "mlai_demo",
+    "organization_urn": "urn:li:organization:123456",
+    "label": "MLAI LinkedIn Page",
+    "owner": "mlai",
+    "viewers": [],
+    "publishers": ["00000000-0000-4000-8000-000000000001"]
+  },
+  {
+    "id": "ig_demo",
+    "platform": "instagram",
+    "profile_id": "team_demo",
+    "platform_user_id": "ig_actor_demo",
+    "username": "mlai_demo",
+    "label": "MLAI Instagram",
+    "owner": "mlai",
+    "viewers": [],
+    "publishers": ["00000000-0000-4000-8000-000000000001"]
+  }
+]
+```
+
+Use each person's `community_chat_profile_id` UUID in `viewers` (read only) or
+`publishers` (read, schedule, move and cancel). Each person also needs an active
+MLAI admin or committee appointment or superuser access and their own verified,
+unrevoked Chat installation. A Chat moderator role alone grants no access.
+For any later personal grant, use the owner's profile UUID as `owner`, grant
+access explicitly to that UUID alone and omit `organization_urn`. Isolate each
+owner in a private Zernio profile with a separate key and restrict dashboard
+membership independently of Chat. Verify personal LinkedIn defaults to the member.
+
+Enable `SOCIALS_ENABLED=true` only for the approved pilot environment. All workers
+serving this API need the same [settings](../mlai/settings.py) and shared cache for edit conflicts.
+Check that `GET /api/v1/community-chat/admin/access/` includes `socials` for the
+intended operator only. The flag defaults off, the account list defaults to `[]`
+and the key map to `{}`. Invalid grants or missing keys can hide the entire section.
+
+## Limit access at connection time
+
+Use the [v2 connection endpoint](https://zernio.com/openapi-v2.json), one
+`POST /v2/connections` per destination with the chosen `profileId` and
+`scopes: ["posting"]`. Omitting scopes can grant access to ads and leads.
+These minimal examples show the bodies only.
+
+```json
+{"platform":"linkedin","profileId":"team_demo","scopes":["posting"],"hostedSelection":true}
+```
+
+```json
+{"platform":"instagram","profileId":"team_demo","scopes":["posting"],"loginMethod":"instagram_login","expectedUsername":"mlai_demo","forceReauth":true}
+```
+
+Use the private `authUrl` from each response only in the operator's browser.
+Confirm the intended LinkedIn organisation in the picker and require an exact
+Instagram handle match. The LinkedIn member who authorises an organisation may
+also grant member publishing rights. Review the consent screen. Restricting what
+the backend API key can do does not narrow a previously granted provider token.
+Verify the connection's granted scopes and Page before adding an account grant.
+Keep the account setup key out of Chat and revoke temporary keys after testing.
+
+## AI clients
+
+Release the Chat account picker and backend capability together. Existing
+publisher entries in `SOCIALS_ACCOUNTS` work without a migration or a second
+queue. To enrol another committee publisher, add their Chat profile UUID only
+to the shared destinations they may use. They must then choose those accounts
+when connecting their AI. A viewer cannot approve publishing. Personal accounts
+remain owner-only. The MCP shares the verified admin gate, account throttle,
+provider identity checks, write audit and readback. It exposes calendar reads
+and new scheduled posts only. See the [setup and example](mlai-mcp.md#committee-scheduling).
+
+## Admin API
+
+All routes below are relative to `/api/v1/community-chat/admin/socials/` and
+use the [MLAI admin gate](../community_chat/admin_access.py), throttling and
+`Cache-Control: no-store`. Send JSON bodies for writes. Only offer the new options when the selected
+account returns `supports_video: true`. Send posts using them to `posts/` so
+an older deployment cannot silently drop fields and create a text-only job.
+
+| Method and relative path | Request | Successful response |
+| --- | --- | --- |
+| `GET ?start=YYYY-MM-DD&end=YYYY-MM-DD&include_x=1` | 1–42 Melbourne calendar days, start inclusive and end exclusive | `accounts`, `posts`, `checked_at` |
+| `POST` at the base path | `account_id`, `request_id` (UUID), `content`, `scheduled_for`, optional `image_url` for X, LinkedIn and Facebook, required for Instagram and TikTok | `confirmed: true` and `post` |
+| `POST posts/` | Same identity, time and request fields. Add one of `video_url`, `image_url` or `reshare_url` and the applicable network fields below | `confirmed: true` and `post` |
+| `POST uploads/` | `account_id`, `request_id` (UUID) and `size_bytes` from 1 through 524288000 | `upload_url` and `upload_token` |
+| `POST uploads/complete/` | Same `account_id` and signed `upload_token` | `video_url` for reuse across jobs |
+| `POST {post_id}/move/` | `account_id`, `revision`, `scheduled_for` | `confirmed: true` and `post` |
+| `POST {post_id}/cancel/` | `account_id`, `revision` | `confirmed: true` after deletion and a subsequent provider 404 |
+
+Use one destination per job. For scheduled posts the profile is identified
+by the destination. Zernio can return a null top-level `profileId` and repeat
+the effective time on the destination. A conflicting profile blocks access.
+A different destination time makes the job read-only.
+
+Send an ISO 8601 time with an explicit offset or
+`Z`, whole seconds, 10 minutes to 180 days ahead. Responses use UTC. LinkedIn
+supports 1–3,000 characters with at most one JPEG or MP4. A LinkedIn
+organisation can instead share an existing published post with `reshare_url`
+and optional commentary. Supply a LinkedIn post link or a share, ugcPost or
+groupPost URN. A personal member and the organisation use separate grants,
+profiles and keys. Do not change the team's default to the member.
+
+Instagram requires 1–2,200 characters and a JPEG or a video for a Reel. Use
+`collaborators` for up to three different public Business or Creator handles
+other than the posting account. A caption mention is separate. Confirm acceptance
+in Instagram. The provider may publish without the collaborator. Check the post
+for `invitation_failed` and `dropped_collaborators` after publication.
+Returned posts can include `media_type`, `collaborators` and `reshare_url`.
+
+When a new post uses a Zernio MP4 upload, Zernio can move the same file from
+`/temp/` to `/media/` on `https://media.zernio.com`. Chat accepts this change
+only when confirming a create with the identical MP4 filename. If confirmation
+fails, refresh and inspect the saved post before retrying.
+
+For photos, use a stable, public HTTPS URL ending in
+`.jpg` or `.jpeg`. Keep it available through delivery. Avoid signed or private URLs.
+
+### Native video
+
+Use a direct public HTTPS link ending in `.mp4`. A YouTube page cannot serve as
+the file. For an upload, request a ticket for one approved MP4. The browser sends
+the file directly to the exact signed storage address with PUT and
+`Content-Type: video/mp4`, no credentials, no redirects and no referral URL.
+After storage confirms the upload, call the completion route within one hour
+as the same verified publisher. The server confirms the media ID and public
+URL against the signed ticket. Never log upload tickets, PUT URLs or provider
+keys. Treat the uploaded asset as public even if scheduling is cancelled.
+Use an approved preview origin such as `https://media.zernio.com`. On a provider
+host change, review the exact origin in the API, web composer, Caddy and smoke
+tests together. Do not broaden the site policy to wildcard storage domains.
+
+Reuse copies only the video, caption and time. Review each destination and use
+a fresh request ID for the new job. Confirm the exact video and platform
+options on readback. Moving the job must preserve the original media and options.
+
+### Other networks
+
+X uses the Zernio platform value `twitter`. Clients must request `include_x=1`
+to see X accounts and posts. Older clients retain their existing networks.
+Use a separate posting-only connection for each handle. Pin its exact username,
+profile and platform user ID. Use a dedicated restricted key and profile for a
+personal handle and verify who administers the Zernio workspace. Leave paid
+analytics and inbox polling off. Check prepaid balance before real delivery.
+Chat accepts one post up to 280 characters and an optional JPEG or MP4.
+Use @username in the caption for a mention. Scheduled X posts do not trigger
+a top-up when the prepaid balance is zero. X also applies
+its own weighted character limit. Threads and articles are outside this pilot.
+
+Facebook and TikTok accept only `owner=mlai` in this pilot. Use the Instagram
+grant format with the correct platform, account identifiers and publisher list.
+For Facebook store the full `platformUserId`, including any member prefix.
+The numeric suffix after `:page:` must match the default Page destination. The publisher pins `pageId` on every new job.
+Personal Facebook profiles cannot auto-publish. Facebook accepts the same
+text and optional image or video as LinkedIn. Keep Facebook JPEGs below 4 MB.
+
+TikTok accepts one JPEG with a 1–90 character title without hashtags or links,
+or one MP4 with a 1–2,200 character caption. Choose `audience` from the live
+`audiences` list for photos or `video_audiences` for video. Send the preview's
+`duration_seconds` for video and enforce `max_video_seconds` on the client and
+again against the current posting limit at creation. Set `own_brand` explicitly.
+Only submit `consent: true` after the creator has reviewed the preview, caption,
+audience, disclosures and music confirmation. Comments, duets, stitches and
+automatic music are off. Paid partnerships and AI-generated clips are outside
+this workflow.
+Missing audiences disable creation while retaining access to existing jobs.
+Check the provider readback for both privacy and disclosure before enabling use.
+Test each new destination separately and verify cancellation before rollout.
+
+Treat any account with `available: false` as an unknown schedule. Respect
+`can_publish` and each post's `can_edit`. Move or cancel only eligible scheduled
+posts at least ten minutes out. Use the latest opaque `revision`. A shared cache
+claim guards competing Chat edits for 60 seconds. Zernio dashboard edits can
+still race with a write. Check the resulting state after any concurrent change.
+
+On 400 correct the inputs, on 403 check grants and installation, on 409 refresh
+and review the current job, and on 429 back off. **After a timeout, 503 or
+unconfirmed change, inspect Zernio before retrying.** A write may have succeeded.
+Use a fresh request UUID for each deliberate new job and reuse it only for an
+unchanged retry. Never create a replacement to resolve an uncertain result.
+
+## Verify both directions without publishing
+
+Run the offline checks first with `python scripts/test_without_database.py community_chat.tests.test_socials_unit community_chat.tests_socials_zernio community_chat.tests.test_socials_uploads community_chat.tests.test_socials_reshare`.
+These tests use simulated responses. They cannot verify live scheduling.
+
+Only an authorised operator should run the following live check. It creates a
+real queued job. Keep Zernio open throughout and cancel in the same session.
+Test the MLAI LinkedIn Page first and professional Instagram second, one at a time.
+
+1. Verify the identity and account availability in both tools. Choose three
+   distinct Melbourne times at least 30 days ahead, all inside the displayed range.
+2. In Chat schedule a harmless, unique test caption at the first time. Use an
+   approved public JPEG for Instagram. In Zernio verify exactly one job for that
+   identity with the expected time, content and media. Track its ID privately.
+3. Move it in Chat to the second time. Verify that same ID moved in Zernio and
+   no job remains at the first time.
+4. Move the same job in Zernio to the third time. Refresh Chat, verify that it
+   moved once, and confirm that the old slot is empty and the job remains editable.
+5. Cancel in Chat. Independently verify no pending copy in Zernio at any time
+   and refresh Chat. Record only the platform, times, result and cleanup check.
+
+If any step fails, stop and immediately find and cancel every remaining test
+job directly in Zernio. Recheck both queues and escalate any uncertain cleanup
+to the account owner. Do not publish a test post. Keep other platforms disabled
+until both accounts pass. This exercise checks schedule changes and cancellation
+only. It provides no evidence of actual delivery.
+
+## Disable or rotate
+
+**Disabling Chat leaves queued jobs live.** Reconcile and cancel unwanted jobs
+in Zernio before disabling the flag, removing access or rotating credentials.
+The [calendar service](../community_chat/socials.py) recognises a signed
+`externalId` bound to the relay, destination and owner. Changing the signing
+secret, relay URL or bound identities, or stripping that marker, can hide jobs
+that are still scheduled. Recheck the provider queue after any such change.

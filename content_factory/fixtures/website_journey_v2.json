@@ -308,6 +308,13 @@
   "nextAction": null,
   "setupPullRequest": null,
   "liveStatus": null,
+  "articlePreview": {
+    "version": 1,
+    "sourceSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "mode": "unknown",
+    "candidates": [],
+    "occupied": []
+  },
   "discovery": {
     "version": 1,
     "complete": true,

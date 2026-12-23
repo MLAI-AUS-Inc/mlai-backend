@@ -128,6 +128,12 @@
       "expiry": "2027-03-31"
     },
     {
+      "name": "AGENT_RUNTIME_PRIVATE_INBOX_ALL_MEMBERS_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-03-31"
+    },
+    {
       "name": "AGENT_RUNTIME_ENABLED",
       "default": "false",
       "owner": "platform",
@@ -648,6 +654,60 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "ARTICLES_RECOVERY_CHECK_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-03-31"
+    },
+    {
+      "name": "ARTICLES_RECOVERY_CONTINUE_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-03-31"
+    },
+    {
+      "name": "ARTICLES_RECOVERY_DIRECT_PROVIDERS",
+      "default": "",
+      "owner": "platform",
+      "expiry": "2027-03-31"
+    },
+    {
+      "name": "ARTICLES_RECOVERY_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-03-31"
+    },
+    {
+      "name": "ARTICLES_RECOVERY_ORGANIZATIONS",
+      "default": "",
+      "owner": "platform",
+      "expiry": "2027-03-31"
+    },
+    {
+      "name": "ARTICLES_RECOVERY_PROVIDERS",
+      "default": "",
+      "owner": "platform",
+      "expiry": "2027-03-31"
+    },
+    {
+      "name": "ARTICLES_RECOVERY_SEND_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-03-31"
+    },
+    {
+      "name": "ARTICLES_RECOVERY_SHADOW_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-03-31"
+    },
+    {
+      "name": "ARTICLES_RECOVERY_SUPPORT_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-03-31"
+    },
+    {
       "name": "ARTICLES_REGISTRY_REFUNDS_ENABLED",
       "default": "false",
       "owner": "platform",
@@ -673,6 +733,12 @@
     },
     {
       "name": "ARTICLES_REPO_HEALTH_SHADOW_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
+      "name": "ARTICLES_ROO_ESCALATION_SHADOW_ENABLED",
       "default": "false",
       "owner": "platform",
       "expiry": "2027-02-28"
@@ -902,6 +968,34 @@
       "default": "false",
       "owner": "platform",
       "expiry": "2027-02-28"
+    },
+    {
+      "name": "ARTICLES_WEBSITE_LIFECYCLE_ENABLED",
+      "default": "true",
+      "owner": "platform",
+      "expiry": "permanent",
+      "reason": "Independent operational switch for the founder site lifecycle."
+    },
+    {
+      "name": "ARTICLES_WEBSITE_REMOVAL_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "permanent",
+      "reason": "Controls new single-removal admissions without disrupting existing receipts."
+    },
+    {
+      "name": "ARTICLES_WEBSITE_BULK_REMOVAL_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "permanent",
+      "reason": "Controls new bulk-removal admissions without disrupting existing receipts."
+    },
+    {
+      "name": "ARTICLES_WEBSITE_REMOVAL_CANARY_CONNECTION",
+      "default": "",
+      "owner": "platform",
+      "expiry": "permanent",
+      "reason": "Identifies one exact disposable website connection for the removal canary."
     },
     {
       "name": "ARTICLES_WEBSITE_STATUS_V1_ENABLED",
@@ -1321,6 +1415,26 @@
       "reason": "Operational setting (endpoint, credential, limit, timing or identity), not a rollout switch."
     },
     {
+      "name": "CONTENT_FACTORY_REPAIR_FACTS_V1_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-03-31"
+    },
+    {
+      "name": "CONTENT_FACTORY_ROO_ESCALATION_ACCOUNT_ID",
+      "default": "",
+      "owner": "platform",
+      "expiry": "permanent",
+      "reason": "Identifies the one designated staff account for private Roo repair alerts."
+    },
+    {
+      "name": "CONTENT_FACTORY_ROO_ESCALATION_SINCE",
+      "default": "",
+      "owner": "platform",
+      "expiry": "permanent",
+      "reason": "Bounds private repair alerts to runs created on or after the authorized activation time."
+    },
+    {
       "name": "CONTENT_FACTORY_SETUP_DELIVERY_ENROLLED_ORGANIZATIONS",
       "default": "",
       "owner": "platform",
@@ -1664,6 +1778,18 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "MESSAGE_SYNC_DM_COMPOSE_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
+      "name": "MESSAGE_SYNC_DM_PRIORITY_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
       "name": "MESSAGE_SYNC_ENABLED",
       "default": "false",
       "owner": "platform",
@@ -1999,10 +2125,29 @@
       "expiry": "2027-02-28"
     },
     {
+      "name": "SHOP_ADMIN_ENABLED",
+      "default": "true",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
+      "name": "SHOP_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-02-28"
+    },
+    {
       "name": "SLACK_OWNER_INVENTORY_ENABLED",
       "default": "false",
       "owner": "platform",
       "expiry": "2027-02-28"
+    },
+    {
+      "name": "SOCIALS_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "permanent",
+      "reason": "Operational switch for Admin social scheduling and emergency suspension of queue writes."
     },
     {
       "name": "STARTUP_PROGRESS_ENABLED",

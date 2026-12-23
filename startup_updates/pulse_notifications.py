@@ -12,6 +12,9 @@ lease (no migration), exactly like the article draft-ready outbox
 - ``event_type`` ``pulse_run_ready`` or ``pulse_run_attention``
 - ``job_id`` the run id
 
+A founder's own agent drafting through ``PulseAgentRequest`` is announced the
+same way, with ``pulse-agent:{request_id}:{ready|attention}:{dm|email}``.
+
 A Chat DM from MLAI reaches every signed-in device and raises a phone push
 through the relay. Email goes through Resend with a per-row idempotency key.
 Everything is off unless ``PULSE_RUN_NOTIFICATIONS_ENABLED`` is true.
@@ -28,6 +31,7 @@ from django.conf import settings
 from django.db.models import Q
 from django.utils import timezone
 
+from startup_updates.models import PulseAgentRequest
 from workflow_runs.models import ContentFactoryRun, ContentFactoryRunStatus
 
 logger = logging.getLogger(__name__)
@@ -53,6 +57,8 @@ def enabled() -> bool:
 
 
 def _month_label(run) -> str:
+    if isinstance(run, PulseAgentRequest):
+        return run.month.strftime("%B")
     from startup_updates.services import get_startup_update_run_target_month
     month = get_startup_update_run_target_month(run)
     return month.strftime("%B") if month else "monthly"
@@ -60,6 +66,11 @@ def _month_label(run) -> str:
 
 def outcome(run) -> str | None:
     """``ready``, ``attention`` or None while the run is still in hand."""
+    if isinstance(run, PulseAgentRequest):
+        # A request nobody can answer any more (superseded, account closed) says nothing.
+        if run.state == "saved":
+            return READY
+        return ATTENTION if run.state in {"needs_you", "unreadable", "expired"} and run.reason else None
     from startup_updates.run_queue import automatic_retry
     if run.status == ContentFactoryRunStatus.COMPLETED:
         return READY
@@ -73,11 +84,27 @@ def outcome(run) -> str | None:
 def copy(run, kind) -> tuple[str, str]:
     """(subject, body) in the same words the apps use. No codes, no dashes."""
     month = _month_label(run)
+    if isinstance(run, PulseAgentRequest):
+        name = run.agent_name or "Your agent"
+        if kind == READY:
+            return (f"Your {month} update is ready", run.reason or f"{name} finished drafting it. Review it before you share it.")
+        return (f"Your {month} draft needs you", run.reason)
     if kind == READY:
         return (f"Your {month} update is ready",
                 "MLAI finished drafting it. Review it before you share it.")
     return (f"Your {month} draft needs attention",
             "MLAI could not finish it. Open Pulse to try again.")
+
+
+def agent_event_id(request, kind, channel) -> str:
+    return f"pulse-agent:{request.pk}:{kind}:{channel}"
+
+
+def _subject_of(row):
+    """The run or agent request a stored notice is about, or None once it is gone."""
+    if str(row.event_id).startswith("pulse-agent:"):
+        return PulseAgentRequest.objects.select_related("organization").filter(pk=row.job_id).first()
+    return ContentFactoryRun.objects.select_related("organization").filter(run_id=row.job_id).first()
 
 
 def event_id(organization_id, run_id, kind, channel) -> str:
@@ -104,6 +131,11 @@ def recipient(run):
     if organization is None:
         return None, None
     candidates = []
+    if isinstance(run, PulseAgentRequest):
+        # Only the founder who pressed the button; the draft came from their own agent.
+        user = get_user_model().objects.filter(pk=run.user_id, is_active=True).first()
+        company = companies_for_user(user).filter(pk=run.company_id, organization=organization).first() if user else None
+        return (user, company) if company is not None else (None, None)
     binding_id = (run.run_request or {}).get("binding_id")
     if binding_id:
         user_id = UserStartupBinding.objects.filter(pk=binding_id, organization=organization).values_list(
@@ -126,6 +158,12 @@ def pulse_link(run, company, kind) -> str:
     from startup_updates.services import get_startup_update_run_target_month
     origin = str(getattr(settings, "COMMUNITY_CHAT_FRONTEND_URL", "") or "https://chat.mlai.au").strip().rstrip("/")
     query = {"company_id": str(company.pk), "view": "review" if kind == READY else "progress"}
+    if isinstance(run, PulseAgentRequest):
+        # A private agent draft opens where the founder edits it, like the agent's own review link.
+        query.update(view="compose", month=run.month.strftime("%Y-%m"))
+        if run.saved_update_id and kind == READY:
+            query["update_id"] = str(run.saved_update_id)
+        return f"{origin}/my-startup/updates?{urlencode(query)}"
     update_id = (run.run_request or {}).get("update_id")
     if update_id and kind == READY:
         query["update_id"] = str(update_id)
@@ -138,7 +176,7 @@ def pulse_link(run, company, kind) -> str:
 
 
 def enqueue(now=None) -> dict:
-    """One row per channel for every Pulse run that ended in the last day."""
+    """One row per channel for every Pulse run or agent request that ended in the last day."""
     from content_factory.models import ContentFactoryCallbackEvent
     if not enabled():
         return {"status": "disabled"}
@@ -152,16 +190,21 @@ def enqueue(now=None) -> dict:
         kind = outcome(run)
         if kind is None:
             continue
-        wanted.extend((event_id(run.organization_id, run.run_id, kind, channel), run, kind) for channel in CHANNELS)
+        wanted.extend((event_id(run.organization_id, run.run_id, kind, channel), run.run_id, kind) for channel in CHANNELS)
+    for request in PulseAgentRequest.objects.filter(updated_at__gte=now - ANNOUNCE_WINDOW,
+            state__in=["saved", "needs_you", "unreadable", "expired"]).order_by("-updated_at")[:ENQUEUE_LIMIT]:
+        kind = outcome(request)
+        if kind is not None:
+            wanted.extend((agent_event_id(request, kind, channel), request.pk, kind) for channel in CHANNELS)
     existing = set(ContentFactoryCallbackEvent.objects.filter(
         event_id__in=[identifier for identifier, _, _ in wanted]).values_list("event_id", flat=True))
     created = 0
-    for identifier, run, kind in wanted:
+    for identifier, job_id, kind in wanted:
         if identifier in existing:
             continue
         _, was_created = ContentFactoryCallbackEvent.objects.get_or_create(
             event_id=identifier,
-            defaults={"job_id": str(run.run_id)[:100], "event_type": EVENT_TYPES[kind], "emitted_at": now})
+            defaults={"job_id": str(job_id)[:100], "event_type": EVENT_TYPES[kind], "emitted_at": now})
         created += int(was_created)
     return {"status": "completed", "created": created}
 
@@ -192,7 +235,7 @@ def _send(row, run, user, company):
                    "html": render_transactional_email(
                        title=subject, paragraphs=(body,),
                        action_label="Review your update" if kind == READY else "Open Pulse", action_url=link)}
-        post_email(payload, f"pulse-{kind}/{run.run_id}")
+        post_email(payload, f"pulse-{kind}/{row.job_id}")
         return "sent"
     devices = _devices(user)
     if not devices or len(devices) > MAX_DM_RECIPIENTS:
@@ -226,7 +269,7 @@ def drain(now=None, *, clock=time.monotonic) -> dict:
             Q(claimed_at__isnull=True) | Q(claimed_at__lt=now - CLAIM_LEASE)).update(claimed_at=now)
         if not claimed:
             continue
-        run = ContentFactoryRun.objects.select_related("organization").filter(run_id=row.job_id).first()
+        run = _subject_of(row)
         user, company = recipient(run) if run is not None else (None, None)
         if user is None:
             ContentFactoryCallbackEvent.objects.filter(pk=row.pk).update(processed_at=now)
@@ -243,7 +286,7 @@ def drain(now=None, *, clock=time.monotonic) -> dict:
             else:
                 ContentFactoryCallbackEvent.objects.filter(pk=row.pk).update(processed_at=now)
                 counts["failed"] += 1
-            logger.warning("pulse_run_notice_failed run=%s row=%s error=%s", run.run_id, row.event_id,
+            logger.warning("pulse_run_notice_failed run=%s row=%s error=%s", row.job_id, row.event_id,
                            getattr(exc, "outcome", type(exc).__name__))
             continue
         ContentFactoryCallbackEvent.objects.filter(pk=row.pk).update(processed_at=now)

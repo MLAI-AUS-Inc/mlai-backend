@@ -2,7 +2,8 @@
 
 from .activation import mapping
 from .website_contract import evidence_digest
-from .website_discovery import discovery_snapshot
+from .website_discovery import discovery_snapshot, current_inventory
+from .website_article_preview import preview_choice
 from .website_operations import deletion_epoch, operation_summary
 from .website_prepare_setup_cap import held_for_staff
 from .activation import VERIFICATION_MAX_AGE
@@ -16,7 +17,7 @@ NEXT_ACTION_LABELS = {"verify-access": "Check GitHub access", "scan": "Scan repo
     "ci-attestation": "Recheck verification", "verify": "Verify website", "prepare": "Check website again"}
 # Cleanup, re-verification and dispatch follow-ups run in the background and can
 # stay queued for days. None of them is the owner's current website operation.
-BACKGROUND_OPERATION_ACTIONS = ("cancel-operation", "source-reverify", "worker_followup", "superseded-setup-cleanup", "live-status")
+BACKGROUND_OPERATION_ACTIONS = ("article-recheck", "goal-alert", "cancel-operation", "source-reverify", "worker_followup", "superseded-setup-cleanup", "live-status")
 # While the server re-checks a website's source, the proof that check renews is
 # reported as running instead of as an action for the owner to take.
 SOURCE_CHECK_FACTS = {"inventory": "scan", "verification": "preview", "deployment": "activation"}
@@ -59,7 +60,14 @@ def project_journey(*, company_id, domain, website=None, capabilities=None, disc
     proof = mapping(proof)
     authoring_supported = target.get("adapter") != "custom_contract_v1" and target_contract.get("delivery_adapter") != "custom_contract_v1"
     grants = mapping(permissions) if permissions is not None else {"workflows": True, "checks": True, "statuses": True}
-    verified = bool(capabilities.get("canGenerateArticle") and authoring_supported)
+    from .website_registry_verification import needs_registry_recheck
+    deployment = mapping(target.get("deployment_receipt"))
+    # A completed live receipt can age out of the journey while the verified
+    # target is still Ready on merge. Only reopen an unresolved target.
+    registry_recheck = (proof.get("liveVerificationSelected") is True
+        and not mapping(website.get("capabilities")).get("publishingReady")
+        and needs_registry_recheck(target_contract, deployment))
+    verified = bool(capabilities.get("canGenerateArticle") and authoring_supported and not registry_recheck)
     access = bool(capabilities.get("repositoryAccessVerified"))
     account_access = bool(capabilities.get("accountAccessVerified", access))
     # A read that made no GitHub check (bootstrap never probes; a verified
@@ -75,8 +83,7 @@ def project_journey(*, company_id, domain, website=None, capabilities=None, disc
     connected = website.get("status") == "connected"
     policy = mapping(website.get("writePolicy"))
     write_allowed = connected and policy.get("allowed") is True
-    deployment = mapping(target.get("deployment_receipt"))
-    deployed = bool(deployment.get("status") == "passed" and deployment.get("source_sha") == website.get("verifiedSha")
+    deployed = bool(not registry_recheck and deployment.get("status") == "passed" and deployment.get("source_sha") == website.get("verifiedSha")
         and deployment.get("connection_generation") == website.get("connectionGeneration") and deployment.get("target_id") == target.get("key")
         and deployment.get("public_url") and deployment.get("checked_at"))
     # MLAI's own proof stands in for the host's deployment (plan step 8).
@@ -164,7 +171,7 @@ def project_journey(*, company_id, domain, website=None, capabilities=None, disc
         allowed += ["scan", "pause"] if connected else ["reconnect"]
         if write_allowed and write_access:
             allowed.append("setup")
-            if not verification_stale:
+            if not verification_stale and not registry_recheck:
                 allowed.append("verify")
         if website.get("hasMutationHistory"):
             allowed.append("cleanup")
@@ -184,6 +191,10 @@ def project_journey(*, company_id, domain, website=None, capabilities=None, disc
     next_step = next((step for step in steps if step["status"] != "complete"), None)
     action_id = {"github": "verify-access", "repository": "verify-access", "scan": "scan", "permissions": "permissions", "integration": "setup",
         "preview": "ci-attestation" if verification_stale else "verify", "activation": "verify"}.get(next_step["id"] if next_step else "")
+    if action_id == "verify" and registry_recheck:
+        # The direct verify endpoint requires saved CI. Preparation checks the
+        # live listing and missing article together under the owner's consent.
+        action_id = "verify-access" if saved_access else "prepare"
     if action_id == "ci-attestation" and "prepare" in allowed:
         # Expired proof of an installed integration is renewed by the server's
         # own re-check: preparation re-reads the sealed CI check and the live
@@ -240,6 +251,7 @@ def project_journey(*, company_id, domain, website=None, capabilities=None, disc
         "allowedActions": list(dict.fromkeys(allowed)), "actions": actions, "nextAction": next_action,
         "setupPullRequest": setup_pr or None,
         "liveStatus": live_status_projection(deployed=deployed, ready=live_ready, watch=live_watch),
+        "articlePreview": preview_choice(discovery, stale=inventory_stale),
         "discovery": discovery, "githubPermissions": grants, "operation": operation, "sourceRuns": source_runs or [], "ciSourceRuns": ci_source_runs or source_runs or [],
         "support": {"native": {"available": native_certified or native_path.get("status") == "available", "certified": native_certified,
                 "reasonCode": "" if native_certified else "native_verification_required" if native_path.get("status") == "available" else "adapter_required",
@@ -302,7 +314,7 @@ def deployment_receipt_current(receipt, *, now=None):
     return bool(stamp and now - VERIFICATION_MAX_AGE <= stamp)
 
 
-def current_operation(connection):
+def current_operation(connection, *, company_id=None):
     """The owner's current website operation in this generation, if any.
 
     A live preparation or the disconnect of a disconnected site always wins.
@@ -312,7 +324,22 @@ def current_operation(connection):
     current = connection.operations.filter(generation=connection.generation)
     if connection.state != "disconnected":
         current = current.exclude(action="disconnect")
-    latest = current.filter(action__in=["prepare", "disconnect"]).order_by("-created_at").first()
+    if company_id is not None:
+        from django.db.models import Q
+        from .website_lifecycle import current_lifecycle
+        current = current.filter(Q(payload__company_id=str(company_id)) | Q(payload__company_id__isnull=True) | Q(payload__company_id=""))
+        active = current_lifecycle(current)
+        if active is not None:
+            return active
+    actions = ["prepare", "disconnect"]
+    if company_id is not None:
+        actions.extend(["reset", "remove-articles", "purge", "revoke", "pause", "cleanup"])
+        # Finished single-article actions and cancelled reviews leave setup authority unchanged.
+        current = current.exclude(action="remove-articles", state="cancelled").exclude(
+            action="remove-articles", state="completed", payload__scope__in=["article", "withdraw"])
+        if connection.state == "connected":
+            current = current.exclude(action="pause")
+    latest = current.filter(action__in=actions).order_by("-created_at").first()
     if latest is None or latest.state == "cancelled":
         newer = current.exclude(action__in=BACKGROUND_OPERATION_ACTIONS)
         if latest is not None:
@@ -409,16 +436,7 @@ def journey_for_context(context, config, *, capabilities=None, owner_view=False)
     live_watch = None
     if connection:
         website["hasMutationHistory"] = connection.repository_mutations.exists()
-        from django.db.models import Q
-        inventory_rows = connection.scan_snapshots.filter(generation=connection.generation).exclude(detector_version="github_head").filter(
-            Q(evidence__repository_inventory__discovery_complete=True) | Q(evidence__repository_discovery__discovery_complete=True)
-            | Q(evidence__scan_summary__repository_inventory__discovery_complete=True) | Q(evidence__scan_summary__repository_discovery__discovery_complete=True)
-            | Q(evidence__scan_complete=True))
-        snapshot = inventory_rows.order_by("-created_at").first()
-        evidence = mapping(snapshot.evidence) if snapshot else {}
-        discovery = discovery_snapshot({**mapping(evidence.get("scan_summary")), **evidence})
-        if snapshot:
-            discovery["sourceSha"] = snapshot.source_sha
+        discovery = current_inventory(connection)
         selected = connection.targets.filter(generation=connection.generation, target_key=config.default_publish_target_id).first() if config.default_publish_target_id else None
         preview_target = selected or connection.targets.filter(generation=connection.generation, source_sha=connection.verified_sha).order_by("-updated_at").first()
         deployment = connection.operations.filter(generation=connection.generation, action="deployment-verify", state="completed",
@@ -463,7 +481,7 @@ def journey_for_context(context, config, *, capabilities=None, owner_view=False)
         if cleanup:
             proof.update(cleanupAwaitingDeployment=True, cleanupOperationId=str(cleanup.pk))
         proof["reviewedMergeReady"] = connection.repository_mutations.filter(generation=connection.generation, status="applied").exclude(head_sha="").exists() and bool(connection.capabilities.get("previewSupported"))
-        latest = current_operation(connection)
+        latest = current_operation(connection, company_id=context.company.pk) if owner_view else current_operation(connection)
         from .website_hosted_verification import enabled as hosted_enabled
         from .website_setup_consent import valid as valid_consent
         from .website_goal import scope_matches, scope_for
@@ -479,6 +497,10 @@ def journey_for_context(context, config, *, capabilities=None, owner_view=False)
             user = getattr(getattr(context, "profile", None), "user", None)
             if (user is not None and user.pk == connection.authorized_by_id and operation is not None
                     and mapping(website.get("writePolicy")).get("allowed") is True):
+                from .website_setup_restart import offer as recovery_offer
+                recovery = recovery_offer(latest, config, company_id=context.company.pk, user=user)
+                if recovery:
+                    operation["receipt"] = {**operation["receipt"], **recovery}
                 from .website_setup_refresh import offer
                 refresh_setup = offer(latest, connection)
                 if refresh_setup:
@@ -486,15 +508,16 @@ def journey_for_context(context, config, *, capabilities=None, owner_view=False)
             source_check = source_check_in_flight(connection, latest, capabilities)
         epoch = deletion_epoch(connection)
         from workflow_runs.models import ContentFactoryRun
+        source_rows = list(ContentFactoryRun.objects.filter(organization=context.organization,
+                workflow__in=["repo_scan", "content_factory_scan", "article_system_setup"],
+                run_request__website_connection_id=str(connection.pk), run_request__connection_generation=connection.generation,
+                run_request__operation_id__isnull=False, run_request__operation_attempt__isnull=False, run_request__deletion_epoch__isnull=False)
+                .exclude(status__in=["cancelled", "denied"]).exclude(run_request__source_run_id__isnull=False).order_by("-updated_at")[:12])
         source_runs = [{"runId": row.run_id, "workflow": row.workflow, "status": row.status,
             "operationId": row.run_request.get("operation_id"), "operationAttempt": row.run_request.get("operation_attempt"),
             "deletionEpoch": row.run_request.get("deletion_epoch"), "baselineSha": row.run_request.get("expected_source_sha"),
             "connectionId": str(connection.pk), "connectionGeneration": connection.generation, "repositoryId": connection.repository_id}
-            for row in ContentFactoryRun.objects.filter(organization=context.organization,
-                workflow__in=["repo_scan", "content_factory_scan", "article_system_setup"],
-                run_request__website_connection_id=str(connection.pk), run_request__connection_generation=connection.generation,
-                run_request__operation_id__isnull=False, run_request__operation_attempt__isnull=False, run_request__deletion_epoch__isnull=False)
-                .exclude(status__in=["cancelled", "denied"]).exclude(run_request__source_run_id__isnull=False).order_by("-updated_at")[:12]]
+            for row in source_rows]
         verifier_operations = {str(row.pk): row for row in connection.operations.filter(generation=connection.generation,
             action="workflow", payload__workflow="native_verification").exclude(state__in=["cancelled", "denied", "deleted"])}
         verifier_runs = ContentFactoryRun.objects.filter(organization=context.organization,
@@ -525,6 +548,12 @@ def journey_for_context(context, config, *, capabilities=None, owner_view=False)
     if config.website_connection_id:
         journey["historicalCleanup"] = cleanup_history_for_connection(config.website_connection, latest)
         journey["revision"] = evidence_digest({"current": journey["revision"], "cleanup": journey["historicalCleanup"]})
+    if owner_view:
+        from .website_lifecycle import project_owner
+        project_owner(journey, context, config)
+        if connection:
+            from .website_setup_progress import attach_setup_progress
+            attach_setup_progress(journey, {}, source_rows)
     from .founder_journey_cohort import is_new_journey
     if is_new_journey(context.organization, config):
         from .founder_display_copy import plain_founder_journey

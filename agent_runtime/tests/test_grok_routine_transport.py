@@ -100,6 +100,11 @@ class PrivateRoutineTransportTests(TestCase):
         self.assertEqual([(m["sender"], m["text"]) for m in messages["messages"]],
                          [("owner", "owner marker"), ("dot", "bot marker")])
 
+    def test_the_webhook_says_when_the_owner_pressed_the_update_button(self):
+        transport.send_text(self.binding, "owner marker", uuid4().hex)
+        transport.send_text(self.binding, "Write my update.", uuid4().hex, owner_request="monthly_update")
+        self.assertEqual([post.get("owner_request") for post in self.posts], [None, "monthly_update"])
+
     def test_callback_cannot_select_another_binding_or_reply_after_expiry(self):
         transport.send_text(self.binding, "owner marker", uuid4().hex)
         turn = self.posts[0]["request_id"]

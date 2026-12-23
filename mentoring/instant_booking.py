@@ -20,7 +20,7 @@ from django.utils import timezone
 from community_chat import arcade_passes
 
 from .models import MentorBookingAttempt, MentorProfile, MentorSession, MentorTimeReservation
-from . import scheduling
+from . import booking_timing, scheduling
 from .service import (
     MentoringError, MentoringService, _away_ranges, _charge_founder, _lock_keys,
     _lock_users, _refund_charge, _uses_arcade_pass, parse_aware_datetime, parse_mentor_id,
@@ -98,6 +98,7 @@ def available_slots(profile, first_day, last_day, *, external_busy, now=None):
     )
 
 
+@booking_timing.measure('availability')
 def availability(profile, first_day, last_day):
     """Fail closed when any required calendar cannot be checked."""
     _ready(profile)
@@ -113,6 +114,7 @@ def availability(profile, first_day, last_day):
     return available_slots(profile, first_day, last_day, external_busy=busy, now=now)
 
 
+@booking_timing.measure('quote')
 def make_quote(*, founder, mentor_id, starts_at, expected_price):
     """Bind the member's reviewed instant-booking terms for five minutes."""
     profile = MentoringService._get_active_mentor(parse_mentor_id(mentor_id))
@@ -174,6 +176,7 @@ def _previous(founder, request_id, digest):
     return previous
 
 
+@booking_timing.measure('submit')
 def book(*, founder, quote, brief, client_request_id):
     """Reserve, debit and enqueue once; matching retries recover before quote expiry checks."""
     request_id = parse_request_id(client_request_id)
@@ -251,6 +254,7 @@ def serialize_attempt(attempt, viewer):
         'role': 'founder' if is_founder else 'mentor',
         'arcade_pass': is_founder and used_pass,
         'mentor_id': session.mentor_id, 'client_request_id': str(session.client_request_id),
+        'location_type': session.location_type,
         'starts_at': session.starts_at.isoformat(), 'mentor_name': session.mentor.user.full_name or 'MLAI mentor',
         'payment_status': payment, 'detail': {
             'provisioning': 'Confirming your booking.', 'reconciling': 'Still confirming your booking.',
@@ -334,12 +338,18 @@ def _requeue_late_cleanup(attempt):
         attempt.save(update_fields=['cleanup_pending', 'next_attempt_at', 'updated_at'])
 
 
-def _claim(attempt_id):
+def _claim(attempt_id, expected_generation=None):
     initial = MentorBookingAttempt.objects.select_related('session__mentor__user', 'session__founder').get(pk=attempt_id)
     with transaction.atomic():
         _lock_users(*_principals(initial.session))
         attempt = MentorBookingAttempt.objects.select_for_update().select_related('session__mentor__user', 'session__founder').get(pk=attempt_id)
         now = timezone.now()
+        # A competing sweep may already have finished and released the lease.
+        # Never turn its stale selection into an early retry or an invitation.
+        if expected_generation is not None and (
+            attempt.generation != expected_generation or attempt.next_attempt_at > now
+        ):
+            return None
         if (attempt.status == 'confirmed' and attempt.session.notification_status in ('sent', 'skipped')) or (attempt.status in ('failed', 'cancelled') and not attempt.cleanup_pending):
             return None
         if attempt.status not in TERMINAL and now >= attempt.deadline:
@@ -399,59 +409,66 @@ def _record_event_observed(attempt_id):
             _requeue_late_cleanup(live)
 
 
-def _retry_wait_seconds(attempt):
+def _retry_wait_seconds(attempt, *, meet_pending=False):
     """Quarantined tombstones back off without starving live paid attempts."""
     if attempt.status in ('failed', 'cancelled') and attempt.cleanup_pending:
         # Initial claim and cancellation consume the first three generations.
         exponent = max(0, min(attempt.generation - 4, 7))
         return min(3600, 30 * (2 ** exponent))
+    # A known event still waiting for Meet can be looked up again promptly.
+    # Provider errors, unknown writes and notification retries keep their cadence.
+    if meet_pending and attempt.status == 'reconciling':
+        return {2: 2, 3: 5, 4: 10}.get(attempt.generation, 30)
     return 30
 
 
-def process_attempt(attempt_id):
+def process_attempt(attempt_id, *, expected_generation=None, source='sweep'):
     """One bounded outbox attempt. Unknown remote writes never free a reservation."""
-    claim = _claim(attempt_id)
+    claim = _claim(attempt_id, expected_generation)
     if not claim:
         return
     attempt, token, generation = claim
     session = attempt.session
+    if generation == 2 and attempt.status == 'provisioning':
+        booking_timing.age('pickup_' + source, attempt.created_at)
     create_called = False
     previous_unknown_create = session.booking_snapshot.get('_calendar_create_state') == 'unknown'
     try:
-        provider = _calendars()
-        if attempt.status == 'confirmed':
-            if not MentorBookingAttempt.objects.filter(pk=attempt.pk, status='confirmed',
-                    lease_token=token, generation=generation, session__status='accepted').exists():
-                return
-            provider.invite_attendees(session, target=session.calendar_snapshot)
-            result = None
-        elif attempt.status in ('failed', 'cancelled'):
-            result = provider.cancel_booking(session, target=session.calendar_snapshot)
-        else:
-            result = provider.lookup_booking(session, target=session.calendar_snapshot)
-            if result is None:
-                # Recheck external availability immediately before the first write.
-                profile = session.mentor
-                busy = provider.fetch_busy(profile, session.starts_at - timedelta(minutes=session.buffer_before_minutes),
-                                           session.ends_at + timedelta(minutes=session.buffer_after_minutes))
-                p_start, p_end = scheduling.protected_interval(session.starts_at,
-                    int((session.ends_at-session.starts_at).total_seconds()/60), session.buffer_before_minutes, session.buffer_after_minutes)
-                if any(scheduling.overlaps(p_start,p_end,s,e) for s,e in busy):
-                    raise MentoringError('slot_unavailable', 'The calendar is no longer free.', 409)
-                if not _record_create_started(attempt.pk, token, generation):
+        with booking_timing.measure('provider_' + attempt.status):
+            provider = _calendars()
+            if attempt.status == 'confirmed':
+                if not MentorBookingAttempt.objects.filter(pk=attempt.pk, status='confirmed',
+                        lease_token=token, generation=generation, session__status='accepted').exists():
                     return
-                create_called = True
-                result = provider.create_booking(session, target=session.calendar_snapshot)
-            if result:
-                _record_event_observed(attempt.pk)
-            if result and result.get('status') == 'created':
-                from .meeting_policy import required
-                capture = provider.configure_capture(session, result, target=session.calendar_snapshot) if required(session) else {}
-                if required(session) and not (isinstance(capture, dict) and capture.get('verified') is True):
-                    from .calendars.errors import CalendarError
-                    raise CalendarError('capture_not_verified')
-                result['capture'] = capture
-                provider.verify_booking(session, target=session.calendar_snapshot)
+                provider.invite_attendees(session, target=session.calendar_snapshot)
+                result = None
+            elif attempt.status in ('failed', 'cancelled'):
+                result = provider.cancel_booking(session, target=session.calendar_snapshot)
+            else:
+                result = provider.lookup_booking(session, target=session.calendar_snapshot)
+                if result is None:
+                    # Recheck external availability immediately before the first write.
+                    profile = session.mentor
+                    busy = provider.fetch_busy(profile, session.starts_at - timedelta(minutes=session.buffer_before_minutes),
+                                               session.ends_at + timedelta(minutes=session.buffer_after_minutes))
+                    p_start, p_end = scheduling.protected_interval(session.starts_at,
+                        int((session.ends_at-session.starts_at).total_seconds()/60), session.buffer_before_minutes, session.buffer_after_minutes)
+                    if any(scheduling.overlaps(p_start,p_end,s,e) for s,e in busy):
+                        raise MentoringError('slot_unavailable', 'The calendar is no longer free.', 409)
+                    if not _record_create_started(attempt.pk, token, generation):
+                        return
+                    create_called = True
+                    result = provider.create_booking(session, target=session.calendar_snapshot)
+                if result:
+                    _record_event_observed(attempt.pk)
+                if result and result.get('status') == 'created':
+                    from .meeting_policy import required
+                    capture = provider.configure_capture(session, result, target=session.calendar_snapshot) if required(session) else {}
+                    if required(session) and not (isinstance(capture, dict) and capture.get('verified') is True):
+                        from .calendars.errors import CalendarError
+                        raise CalendarError('capture_not_verified')
+                    result['capture'] = capture
+                    provider.verify_booking(session, target=session.calendar_snapshot)
         with transaction.atomic():
             _lock_users(*_principals(session))
             live = MentorBookingAttempt.objects.select_for_update().select_related('session__mentor__user', 'session__founder').get(pk=attempt.pk)
@@ -485,11 +502,15 @@ def process_attempt(attempt_id):
                 session.responded_at = timezone.now()
                 session.save()
                 live.status = 'confirmed'
+                transaction.on_commit(lambda: booking_timing.age('confirmation', attempt.created_at))
                 live.error_code = ''
             else:
                 live.status = 'reconciling'
             live.lease_until = None
-            live.next_attempt_at = timezone.now() + timedelta(seconds=_retry_wait_seconds(live))
+            delay = _retry_wait_seconds(live, meet_pending=bool(
+                result and result.get('status') == 'pending' and result.get('event_id')
+            ))
+            live.next_attempt_at = timezone.now() + timedelta(seconds=delay)
             live.save()
     except Exception as exc:
         if create_called and not previous_unknown_create and not getattr(exc, 'uncertain', True):
@@ -514,7 +535,7 @@ def process_attempt(attempt_id):
             live.lease_until = None
             live.next_attempt_at = timezone.now() + timedelta(seconds=_retry_wait_seconds(live))
             live.save()
-        logger.warning('Mentor booking operation pending: attempt=%s code=%s', attempt.pk, getattr(exc, 'code', 'provider_unavailable'))
+        logger.warning('Mentor booking operation pending')
 
 
 def process_due_bookings(limit=5, time_budget_seconds=30):
@@ -530,11 +551,11 @@ def process_due_bookings(limit=5, time_budget_seconds=30):
     ).annotate(work_priority=Case(
         When(status__in=('provisioning', 'reconciling'), then=Value(0)),
         When(status='confirmed', then=Value(1)), default=Value(2), output_field=IntegerField(),
-    )).order_by('work_priority', 'next_attempt_at').values_list('pk', flat=True)[:limit])
-    for pk in ids:
+    )).order_by('work_priority', 'next_attempt_at').values_list('pk', 'generation')[:limit])
+    for pk, generation in ids:
         if monotonic() - started >= budget:
             break
-        process_attempt(pk)
+        process_attempt(pk, expected_generation=generation)
         processed += 1
     # Expired legacy requests must release their backfilled reservations even
     # after the mentor converts and no legacy read triggers the old lazy sweep.

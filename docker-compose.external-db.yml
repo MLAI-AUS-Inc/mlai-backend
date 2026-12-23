@@ -7,10 +7,16 @@ x-external-database: &external-database
 
 services:
   # Compose v2 applies !reset by YAML path, so each service must declare its own reset.
+  mentor-booking-worker:
+    <<: *external-database
+    depends_on: !reset []
   mentor-intro-worker:
     <<: *external-database
     depends_on: !reset []
   managed-channel-worker:
+    <<: *external-database
+    depends_on: !reset []
+  shop-worker:
     <<: *external-database
     depends_on: !reset []
   event-discount-worker:

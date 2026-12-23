@@ -128,6 +128,14 @@ def guarded_owner_operation(action, *, bind_selected=False, run_operation=False,
                 # The owner's preview retry may follow a moved site commit;
                 # Content Factory re-pins the run before it builds.
                 follow = {"follow_moved_preview": True} if run_operation and effective_action == "preview" else {}
+                if run_operation and run_action == "resume":
+                    from .run_user_resume import failed_target_repair
+                    if failed_target_repair(run):
+                        # Only preflight may read through a stopped repair's newer
+                        # attempt. Dispatch rechecks ordinary authority after the
+                        # original draft has reserved its own current attempt.
+                        effective_action = "read"
+                        follow["draft_resume_id"] = run.run_id
                 if nested_review_dispatch:
                     follow["nested_review_dispatch"] = True
                 with authority_guard(payload, action=effective_action, **follow):
@@ -184,16 +192,28 @@ class WebsiteConnectionActionView(APIView):
             return error
         try:
             revision = request.data.get("configuration_revision")
-            if action != "disconnect" and revision is not None and config.website_connection and str(revision) != str(config.website_connection.configuration_version):
+            reviewed_reset = action == "reset" and any(key in request.data for key in (
+                "recheck", "reset_review", "destination", "review_only", "restore_schedule"))
+            if action != "disconnect" and not reviewed_reset and revision is not None and config.website_connection and str(revision) != str(config.website_connection.configuration_version):
                 raise WebsiteAuthorityError("website_configuration_changed", "Refresh the current website settings before changing them.")
             key = str(request.headers.get("Idempotency-Key") or request.data.get("idempotency_key") or request.data.get("client_request_id") or uuid.uuid4())
             if action == "purge" and request.data.get("preserve_published_articles", True) is not True:
                 raise WebsiteAuthorityError("published_content_review_required", "Published articles require a separately reviewed removal proposal.")
             from .website_goal_audit import observe_owner_http
-            if action != "prepare" and not (action == "github-revoke" and request.data.get("phase", "plan") == "plan"):
+            if action != "prepare" and not reviewed_reset and not (action == "github-revoke" and request.data.get("phase", "plan") == "plan"):
                 observe_owner_http(request, context, config, action="connection:" + action)
-            if action == "prepare":
-                if "refresh_setup" in request.data:
+            if reviewed_reset:
+                from .website_reset import request_reset
+                operation = request_reset(config, context=context, user=request.user, data=request.data,
+                    key=request.headers.get("Idempotency-Key") or request.data.get("idempotency_key"))
+                if isinstance(operation, dict):
+                    return Response({"resetReview": operation})
+            elif action == "prepare":
+                if "restart_setup" in request.data:
+                    from .website_setup_restart import restart
+                    operation = restart(config, expected=dict(request.data), company_id=context.company.pk,
+                        user=request.user, submitted=request.data["restart_setup"])
+                elif "refresh_setup" in request.data:
                     from .website_setup_refresh import refresh
                     operation = refresh(config, expected=dict(request.data), company_id=context.company.pk,
                         user=request.user, submitted=request.data["refresh_setup"])
@@ -292,7 +312,7 @@ class WebsiteConnectionOperationView(APIView):
         from .website_models import WebsiteConnectionOperation
         from .website_operations import operation_summary
         operation = WebsiteConnectionOperation.objects.filter(pk=operation_id, connection__organization=context.organization).first()
-        if operation is None or operation.action in {"goal-usage", "goal-alert", "usage-refresh"}:
+        if operation is None or operation.action in {"goal-usage", "goal-alert", "usage-refresh", "article-recheck"}:
             return Response({"detail": "Operation not found."}, status=404)
         return Response({"operation": operation_summary(operation)})
 
@@ -435,7 +455,10 @@ class WebsiteConnectionAuthorizeView(APIView):
                 require_run_not_stopped(dict(request.query_params.items()))
             binding = dict(request.query_params.items())
             guard_action = "read" if action in {"ci_attestation", "verified_setup_recovery"} else action
-            with authority_guard(binding, action=guard_action) as connection:
+            from .website_operations import plain_recovery_read
+            check = {"recovery_read": True} if (
+                request.method == "GET" and plain_recovery_read(request.query_params)) else {}
+            with authority_guard(binding, action=guard_action, **check) as connection:
                 if action not in {"worker_cleanup", "restoration", "restoration_read", "cancel_operation", "cancel_receipt"}:
                     require_run_not_stopped(dict(request.query_params.items()), lock=True)
                 if action == "ci_attestation":
@@ -456,9 +479,14 @@ class WebsiteConnectionAuthorizeView(APIView):
 
                 nested = current_nested_review_scope()
                 render_scope = setup_public_origin(connection) if action in {"setup", "preview"} else {}
+                recheck = getattr(connection, "_article_recheck_binding", None) if action == "read" else None
+                if recheck and connection.app_root:
+                    from .website_nested_review import scope_for
+                    nested = scope_for(connection)
                 return Response({"allowed": True, **contract_for(connection), "state": connection.state,
                     **({"default_branch": nested["branch"], "nested_model_led_review": nested} if nested else {}),
                     **({"setup_public_origin": render_scope} if render_scope else {}),
+                    **({"article_recheck_binding": recheck} if recheck else {}),
                     "operation_id": request.query_params.get("operation_id"), "operation_attempt": request.query_params.get("operation_attempt", 1),
                     "deletion_epoch": deletion_epoch(connection), "authorized_action": action,
                     "permission_mode": "none" if portable else "read", "capabilities": {} if portable else connection.capabilities,

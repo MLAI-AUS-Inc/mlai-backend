@@ -195,12 +195,21 @@ def status_for_context(context, config, *, journey, now=None):
     if not getattr(settings, "ARTICLES_WEBSITE_STATUS_V1_ENABLED", False) or config.website_connection is None:
         return None
     connection = config.website_connection
+    from .website_lifecycle import project_operation
+    lifecycle = project_operation(context, connection, journey.get("operation"))
+    if lifecycle:
+        return lifecycle
     from django.db.models import Q
     op = connection.operations.filter(generation=connection.generation, action__in=["prepare", "disconnect"]).filter(
         Q(action="disconnect") | Q(payload__company_id=str(context.company.pk))).order_by("-created_at", "-pk").first()
     if op is None:
-        return {"version": 1, "state": "stopped", "step": None, "title": "Articles setup is available",
-            "message": "Set up articles to create a website goal.", "nextAttemptAt": None,
+        prior = journey.get("operation") or {}
+        title, message = "Articles setup is available", "Set up articles to create a website goal."
+        if prior.get("action") == "reset":
+            title = "Choose your articles page" if prior.get("state") == "review_required" else "Saved setup cleared"
+            message = "Your articles are still in place. Continue setup to check your website."
+        return {"version": 1, "state": "stopped", "step": None, "title": title,
+            "message": message, "nextAttemptAt": None,
             "action": {"id": "prepare", "label": "Set up articles"}, "evidence": [], "operationId": None,
             "updatedAt": None, "companyId": str(context.company.pk), "connectionId": str(connection.pk),
             "connectionGeneration": connection.generation, "goalId": None, "target": None,
@@ -209,6 +218,8 @@ def status_for_context(context, config, *, journey, now=None):
     scope, source = goals.scope_for(connection, context.company.pk), source_for(connection, journey)
     result = project_status(op, scope=scope, source_sha=source, journey=journey, now=now)
     result = add_p2_fields(result, op, organization=connection.organization)
+    from .website_preview_recovery import apply_to_status
+    apply_to_status(result, journey, op)
     from .website_native_inventory import add_display
     result = add_display(result, op)
     if getattr(settings, "ARTICLES_WEBSITE_DOCTOR_ENABLED", False):
@@ -222,7 +233,9 @@ def add_status(payload, context, config, *, journey):
     result = status_for_context(context, config, journey=journey)
     if result is not None:
         from .website_setup_consent import setup_plan
-        plan = setup_plan(context, config, journey)
+        from .website_lifecycle import project_operation
+        lifecycle = project_operation(context, config.website_connection, journey.get("operation"))
+        plan = None if lifecycle else setup_plan(context, config, journey)
         if plan is not None:
             result["setupPlan"] = plan
         payload["websiteStatus"] = result

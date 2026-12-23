@@ -24,6 +24,7 @@ from integrations.api_views_connectors import HumanitixConnectView, LumaConnectV
 from integrations.models import ExternalServiceConnection, GoogleConnection
 from integrations.services.external_connectors import disconnect_external_connection
 from integrations.views import connector_connect
+from integrations.services import github_website_access
 from startup_updates.data_deletion import disconnect_gmail_for_user
 from .lifecycle import HIDDEN_PULSE_PROVIDERS, OAUTH_PROVIDERS, UPDATE_PROVIDERS
 from .source_preferences import set_source_preference
@@ -116,6 +117,11 @@ def github_settings_return(value, company_id):
     except ValueError:
         return None
     query = parse_qs(parsed.query)
+    if parsed.path == github_website_access.PATH:
+        return github_website_access.review_return(value, company_id)
+    if parsed.path == "/my-startup/onboarding":
+        from integrations.services.github_callback_reasons import inventory_return
+        return inventory_return(value, company_id)
     if parsed.path == "/my-startup/website":
         # P1.14: the new-journey website page (accepted only while the
         # GitHub callback redirects are on; see github_callback_reasons).
@@ -234,14 +240,33 @@ class ConnectView(ChatStartupAccess, APIView):
             raise ValidationError("This source does not support browser connection.")
         if provider in HIDDEN_PULSE_PROVIDERS:
             raise ValidationError({"detail": "Pulse does not read this tool yet."})
+        github_return = grant = None
         if provider == "github":
             refusal = _new_journey_github_refusal(self.company)
             if refusal is not None:
                 return refusal
+            requested = getattr(request, "data", {}).get("returnUrl")
+            github_return = github_settings_return(requested, self.company.pk)
+            if github_website_access.requested(requested):
+                grant = github_website_access.scope(github_return, self.company, request.user)
+                if not grant or request.data.get("returnTo"):
+                    raise ValidationError({"detail": "Review the current website before connecting GitHub."})
+            # Never downgrade a malformed inventory handoff to the older
+            # connect-and-prepare flow, which has different consent.
+            if not github_return and isinstance(requested, str):
+                try:
+                    parsed = urlsplit(requested)
+                except ValueError:
+                    parsed = None
+                if parsed and parsed.path == "/my-startup/onboarding" and "repository" in parse_qs(parsed.query).get("step", ()):
+                    raise ValidationError({"detail": "Refresh the selected startup before connecting GitHub."})
         ticket = signing.dumps({"uid": request.user.pk, "company": str(self.company.pk),
             "session": str(request.auth.pk), "provider": provider,
             "return_to": getattr(request, "data", {}).get("returnTo") if getattr(request, "data", {}).get("returnTo") in {"mobile", "desktop-dev"} else None,
-            "github_settings_return": github_settings_return(getattr(request, "data", {}).get("returnUrl"), self.company.pk) if provider == "github" else None,
+            "github_settings_return": github_return,
+            **({"existing_installation": True} if provider == "github"
+               and getattr(request, "data", {}).get("existing_installation") is True else {}),
+            **({"website_grant": grant} if grant else {}),
             "return_context": pulse_return_context(getattr(request, "data", {})) or None,
             "nonce": secrets.token_urlsafe(24)}, salt=SALT)
         url = request.build_absolute_uri(reverse("chat_startups_connect_browser"))
@@ -353,6 +378,12 @@ def connect_browser(request):
     frontend = settings.COMMUNITY_CHAT_FRONTEND_URL.rstrip("/")
     return_url = chat_connection_return_url(company.pk, provider, context=payload.get("return_context"))
     editor_return = github_settings_return(payload.get("github_settings_return"), company.pk)
+    if provider == "github" and ("website_grant" in payload or
+                                 github_website_access.requested(payload.get("github_settings_return"))):
+        grant = github_website_access.scope(editor_return, company, user)
+        if not grant or grant != payload.get("website_grant") or payload.get("return_to"):
+            return HttpResponseBadRequest("Review the current website before connecting GitHub.")
+        request.chat_oauth_context["website_grant"] = grant
     if provider == "github" and editor_return:
         return_url = f"{frontend}{editor_return}"
     if new_journey_org is not None:
@@ -380,10 +411,21 @@ def connect_browser(request):
             if new_journey_org is not None:
                 return _new_journey_redirect(reasons.UNAVAILABLE, payload, company, new_journey_org)
             return HttpResponseBadRequest("GitHub is not available yet. Please try again later.")
+        existing_installation = payload.get("existing_installation") is True
         state = build_github_oauth_state(domain=organization.domain,
             slack_user_id=founder_actor_id_for_user(user), return_url=return_url,
-            chat_context={**request.chat_oauth_context, "organization_id": organization.pk})
-        response = redirect(build_github_installation_url(state.raw))
+            chat_context={**request.chat_oauth_context, "organization_id": organization.pk,
+                **({"existing_installation": True} if existing_installation else {})})
+        if existing_installation:
+            # GitHub returns a code without installation_id. Only the scoped
+            # Chat callback can resolve that user's installations safely.
+            from integrations.services.github_connections import existing_installation_authorization_url
+            if not (reasons.chat_return_open(organization) or reasons.inventory_return(return_url, company.pk)
+                    or "website_grant" in request.chat_oauth_context):
+                return HttpResponseBadRequest("Existing GitHub authorization is unavailable. Return to Website settings.")
+            response = redirect(existing_installation_authorization_url(state.raw))
+        else:
+            response = redirect(build_github_installation_url(state.raw))
     else:
         response = connector_connect(request, "google" if provider == "google_search_console" else provider)
     response["Cache-Control"] = "no-store"

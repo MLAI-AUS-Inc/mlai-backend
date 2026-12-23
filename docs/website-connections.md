@@ -15,6 +15,60 @@ The website connection is the authority for repository work. GitHub installation
 
 Company facts, editorial policy, generated articles and history remain company-owned. Repository-derived mutable paths, templates, targets, components and design projections are invalidated on rebinding/reset/reconnect. They are not copied into another repository. Template versions are archived first.
 
+## Reset and recheck from Website settings
+
+With `ARTICLES_WEBSITE_LIFECYCLE_ENABLED=true` (default), the founder bootstrap and connection GET add `websiteJourney.lifecycleVersion=1`. The journey reports the active change for the selected startup and generation, even when the preparation runner has an older receipt. Competing publishing capabilities are unavailable while the change is pending. A receipt alone never grants publishing access. The existing `websiteStatus` rollout remains independent.
+
+When a callback resumes a preparation, its public operation summary hides the previous setup review action while the operation is pending or running. A fresh `needs_user` state can offer review again. This display rule leaves the saved request, approval and GitHub checks unchanged.
+
+The owner posts to `/api/v1/my-startup/vibe-marketing/website-connection/reset/`. Include `company_id`, `website_connection_id`, `connection_generation`, `repository_id`, `configuration_revision`, and a distinct `Idempotency-Key` for each confirmed decision.
+
+1. Read `websiteJourney.resetReview` for the current website, or `resetBlocker` for an owner, access, policy or busy issue. Review reports the published and draft counts, work that still needs finishing, and whether automatic work will pause.
+2. To switch a startup's repository, branch or app folder on the same domain, first submit `recheck: true`, `review_only: true` and `destination` with `githubRepo`, `branch` and `appRoot`. The response returns `resetReview`. This reads the destination without changing the selection. Confirming rechecks repository access, the exact branch head and any selected folder. Confirmation stops publication on the old connection before the new location is ready. The old deployment and article files stay where they are. The new location needs its own preparation and review.
+3. Submit `recheck: true`, `confirmed: true`, `reset_review` set to the issued token and the same destination if moving. A changed article, job, setting or scope, or a token older than 15 minutes, requires a new review. If the outcome is ambiguous, read current status before retrying. Exact duplicate confirmations return the original operation. A plain legacy reset only clears saved setup.
+4. The existing reconciliation worker finishes cancellation, then scans the selected website. An unchanged, unique existing route can continue to rendered preparation if owner approval is already enforced. The child uses the matching scan and current source. A moved or ambiguous route returns to page selection. A failed check retains the articles and offers recovery. Neither a new article nor a publication is approved by reset.
+5. Scheduled publishing, daily discovery and active research schedules pause together. `websiteJourney.heldSchedule` discloses the held preferences. Only when `canRestore` is true may the connecting owner explicitly submit `recheck: true`, `confirmed: true`, `restore_schedule` set to `heldSchedule.resetId` and `reset_review` set to its separate token. Restoration requires a verified live target on the same route, current branch head and unchanged channel consent. The worker skips missed research times. Moved destinations require fresh preferences.
+
+A switched binding retains earlier publication identities on the disconnected connection. The owner journey reports `previousPublishedCount` separately from the current website. The optional `previousSite` reference requires recorded source verification. This reference gives no access to the old site. Returning requires a new authorized selection and verification. Old placements remain outside the current website’s publishing and removal scope.
+
+Turning off the lifecycle switch stops new reviewed reset requests. The reconciler still processes previously accepted requests. These changes reuse existing operation records. Local regression suites are `content_factory.tests_website_reset_recheck`, `content_factory.tests_website_connection_lifecycle` and `content_factory.tests_website_removal`.
+
+## Reviewed article removal
+
+This capability requires the matching Content Factory restoration contract v3 and the existing website reconciliation worker. The defaults for `ARTICLES_WEBSITE_REMOVAL_ENABLED` and `ARTICLES_WEBSITE_BULK_REMOVAL_ENABLED` are both false. Set `ARTICLES_WEBSITE_REMOVAL_CANARY_CONNECTION` to the exact disposable website connection UUID to test both scopes while the public switches are off. Set it to `none` to clear it. For public rollout, enable the first switch for single removal and withdrawal, then both for bulk. The repository write policy still applies. Disabling admission keeps receipts readable and already submitted requests eligible for read-only reconciliation. Never replace an unavailable worker with a generic cleanup or draft deletion.
+
+Use `/api/v1/my-startup/vibe-marketing/website-connection/removal/` with an explicit `company_id`. Both forms of the URL resolve through Chat's startup authorization.
+
+- GET reads the latest receipt, or a specific `operation_id`. GET with `archive=1` reads saved article references. These requests do not initiate work.
+- POST with `phase=plan` requires the current `website_connection_id`, `connection_generation`, `configuration_revision`, and `scope`. Choose `article` or `withdraw` with a `WrittenArticle` UUID in `article_id`, or `all` without an article ID. For disconnected access the same authorized owner must explicitly request `removal_access=true`. This access does not reconnect publishing.
+- Check the receipt for `canApply` and `canCancel`. To approve, repeat the exact selection and connection with `phase=apply`, `operation_id`, `proposal_digest` and boolean `confirmed=true`. A review expires in 20 minutes. The backend checks the current owner, inventory, connection and source again. A changed selection requires a fresh preview.
+- POST with `phase=cancel` and `operation_id` dismisses an unsubmitted review. POST with `phase=check` and `operation_id` can wake a held observation. A lost submission response only permits read-only lookup of the same proposal. Do not resubmit an unknown write. Access revocation remains available during any phase.
+
+The supported website path requires complete ownership history, saved source records, isolated desktop and mobile rendered evidence, and a verifiable public deployment. The backend uses a single-repository read-only credential for contents, pull requests and deployments. Existing installations without that grant stay blocked. No grant is changed automatically. The latest production deployment must match the repository source and actual HTTPS public origin before review. After merge, the same checks must match the exact reviewed tree and merge commit. Public HTML must expose meaningful headings, retained article titles and working links on the listing. All removed URLs must return the reviewed 404 status. Sites without those signals, including JavaScript-only output or another deployment service, need separate verification support.
+
+A review produces a proposed website change for the normal approval process. Withdrawal only closes a matching owned, unmerged article proposal. After public verification a completed operation records the archived placements. The original saved articles remain private and existing draft-discard and publish controls exclude these references. Removing the last individual article keeps its page. A verified bulk removal starts the separate disconnect and cancellation receipt. Its completion can lag the website change. Staff escalation reserves a watch for the existing alert worker. An alert reservation is insufficient evidence of delivery.
+
+Run `content_factory.tests_website_removal` and `integrations.tests_github_ci_evidence` in a disposable backend test database. Before enabling either capability, confirm the matching worker build and scheduled reconciliation, then verify the approved proposal, exact resulting tree, deployment and public routes on an authorized test site. A sandbox with mocked GitHub responses exercises the contract without proving a production deployment.
+
+## GitHub access during a website review
+
+A website move or removal can request access through
+`POST /api/v1/my-startup/vibe-marketing/github/connect/`. Send the selected
+`company_id` and a `returnUrl` at the configured Chat origin with exactly one of these paths.
+
+- `/my-startup/settings/website?company_id=<company UUID>&view=move`
+- `/my-startup/settings/website?company_id=<company UUID>&view=removal&operation=<operation UUID>`
+
+The one-use ticket and GitHub state bind the owner, startup, connection,
+generation, configuration revision, repository, installation and any removal
+request. Both cohorts return to the exact review with a `github` result code.
+A move refreshes the founder's repository picker. Removal requires the original
+registered installation and the requested repository. A replaced installation
+needs review. These callbacks leave website credentials, article setup,
+publication and schedules unchanged. An owner approval request requires a
+fresh access check after approval. The callback cannot select a destination,
+approve removal or queue a later setup.
+
 ## Contract
 
 If PostgreSQL aborts the authorization transaction due to a deadlock or serialization conflict, the authorization endpoint returns HTTP 503 with `code=CONNECTION_SERVICE_TRANSIENT`, `allowed=false` and `retryable=true`. A retry performs the full consent check again.
@@ -731,8 +785,67 @@ For verified GitHub access failures, the same preparation waits for its founder 
 
 Chat can project `receipt.verification_recovery` with its stage, state and support reference. Saved diagnostic evidence stays on the server. Valid post-merge verification clears the diagnostic from the founder's operation.
 
+## Restart a stopped articles setup
+
+For a stopped preparation the connecting owner can receive one recovery action in
+`websiteJourney.operation.receipt`. When the selected setup already has an eligible
+verified preview, `review_setup_run_id` opens that review. Otherwise `restart_setup`
+can offer a fresh check. Use the offer from the current company and website only.
+
+Post the unchanged `restart_setup` object to
+`/api/v1/my-startup/vibe-marketing/website-connection/prepare` with `company_id`,
+`website_connection_id`, `connection_generation`, `configuration_revision` and
+`repository_id`. The object contains `operation_id`, `operation_attempt` and, when
+a setup run exists, `setup_run_id`. A repeated request reuses the reserved
+attempt. Refresh the website journey if the server reports a changed setup.
+
+The restart clears the failed page selection and queues a fresh scan on the same
+connection. While that attempt is pending or running, the receipt includes
+`restarted_setup: true`. The scan and setup cost zero Roo points. Drafts,
+published pages, GitHub access, approval requirements and usage counters stay
+intact. Active work, unresolved outcomes, review decisions, staff holds and
+exhausted budgets can prevent a restart. Clients should only display **Reset and
+try again** when the server offers it.
+
+## Choosing a page for a private preview
+
+Read `websiteJourney.articlePreview` alongside the current scoped website.
+Older servers can omit it. A null value or `mode: "unknown"` means the
+current scan cannot establish a destination. A partial scan must never create a
+duplicate page. In version 1, `mode: "existing"` requires an exact entry in
+`candidates`. With multiple entries the founder chooses one. Only an explicit
+missing listing permits `mode: "none"` and an editable new route. Reject known
+`occupied` routes, reserved endpoints, query strings and traversal. The scan
+does not guarantee that an address absent from this list is unused.
+
+On **Create private preview**, submit the normal scoped
+`website-connection/prepare` fields with `goal_target: "ready"` and
+`article_preview: {version: 1, mode, route, source_sha}`. Copy `source_sha`
+from the projection's `sourceSha`. Omit setup consent. The server checks the
+website, configuration, latest completed scan and observed head under lock.
+An identical retry returns the existing preparation. A competing selection or
+changed source requires a status refresh. Dispatch checks the evidence again.
+
+An enrolled goal keeps explicit page selection, review before publishing and
+deferred billing with zero accepted points. This grant cannot start paid
+writing. The child retains `article_preview_required` across rollout changes.
+Without matching rendered preview evidence, a code diff alone cannot authorize
+approval. The owner must explicitly review the result before delivery.
+
+For a coordinated rollback, revert the client before removing preview support
+from the API. Preserve outstanding private-preview guards and receipts until
+those operations finish. No database schema changes are needed.
+
 ## Setup doctor
 
 `content_factory/website_setup_doctor.py` names one cause, one owner (`us`, `founder` or `staff`) and one repair for every connected startup whose readiness record is not `ready`. It reads what is true (setup merged, marker on the live page, target present, the stop's failure class and action) and not the step the Prepare chain is on. `python manage.py diagnose_stuck_setups [--live]` prints the report and changes nothing.
 
 `content_factory/website_setup_doctor_repairs.py` applies repairs, off unless `ARTICLES_SETUP_DOCTOR_REPAIRS_ENABLED` is true. A preparation that stopped on a failure of ours and offers only "open the run" or "retry" is re-opened from a fresh scan through the staff console's `reset_setup` and all of its guards, once per stop and at most twice per preparation; after that the cause is `repairs_exhausted` and staff own it. While such a stop is queued, `prepare_receipt` shows the founder no button. It never approves or merges a pull request.
+
+### Returning GitHub users and setup progress
+
+Pass the JSON boolean `existing_installation: true` to the startup GitHub connect endpoint to renew a user's grant for an installed app. The single-use ticket signs the mode, actor, company and return destination. The browser uses the existing OAuth callback and repository checks. This step neither changes installation permissions nor binds a repository before GitHub returns.
+
+The owner journey can include `operation.receipt.setup_progress` for its current setup run. It contains activity timestamps, the step, build phase and, when available, the local paths for the listing and the example article. A deferred early check gives no publishing authority. A stopped example check has no automatic retry. The existing retry budget, owner and operation checks control manual recovery. Clients should use the server's offered recovery action and keep drafts gated on current capabilities.
+
+A summary can omit setup metadata or include an earlier build snapshot after a stop. In this case the matching stopped operation identifies the failed public check. The display observation changes no run or proof state. After an automatic repair has had a full sweep window, the connecting owner may also receive the standard restart offer. This still requires a settled child, the same site, no outstanding review or active writes, and all existing repair limits.

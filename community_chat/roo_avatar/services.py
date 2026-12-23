@@ -196,6 +196,18 @@ def update_avatar(*, authenticated_session, values):
         return _snapshot(user, scope, relay_url, row, rank)
 
 
+def saved_portrait(user):
+    """Return the signed artwork only after a member has saved their wardrobe."""
+    scope, _ = _scope()
+    row = CommunityRooAvatar.objects.filter(user=user, community=scope).first()
+    if row is None or row.version < 1:
+        return None
+    # Equipped items count as owned, including outfits saved before pricing.
+    # No rank or wallet reads are needed to display an existing outfit.
+    outfit = {slot: getattr(row, slot) for slot in SLOTS}
+    return portrait_url(effective_outfit(outfit, level=None, owned=_owned(row)))
+
+
 def current_portrait(user):
     """Check a profile selection against current ownership with the user lock held."""
     row = CommunityRooAvatar.objects.filter(user=user, community=community_id()).first()

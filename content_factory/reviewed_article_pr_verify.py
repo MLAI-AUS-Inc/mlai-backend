@@ -150,7 +150,8 @@ def observe(op, now):
         article, _ = WrittenArticle.objects.select_for_update().get_or_create(organization_id=site.organization_id,
             slug=op.payload["slug"], defaults={"title": op.payload["title"], "primary_keyword": "", "category": "articles",
                                                "source_run_id": source.run_id, "run": source})
-        if article.source_run_id != source.run_id:
+        from .website_removal_manifest import inactive_placements
+        if article.source_run_id != source.run_id or str(article.pk) in inactive_placements(site.organization_id):
             raise pr.Unavailable("article_identity_changed")
         article.publish_status, article.pr_number, article.pr_url = ArticlePublishStatus.LIVE, receipt["pr_number"], receipt["pr_url"]
         article.live_url = article.article_url = evidence["public_url"]

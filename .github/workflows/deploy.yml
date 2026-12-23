@@ -143,6 +143,9 @@ jobs:
         python scripts/test_without_database.py community_chat.tests.test_turnstile community_chat.tests.test_turnstile_widget community_chat.tests.test_face_check
         node --test community_chat/tests/test_face_motion.mjs community_chat/tests/test_face_browser.mjs
 
+    - name: Verify shop pricing, uploads and editor access without a database
+      run: python scripts/test_without_database.py shop.tests.test_catalogue_unit shop.tests.test_commerce_unit
+
     - name: Check test-module assignment
       run: python scripts/check_test_assignment.py
 
@@ -154,7 +157,7 @@ jobs:
         python -m unittest tests.test_flag_register tests.test_prevention_watch -v
 
     - name: Check Cybertest authority and phase contracts without database access
-      run: python scripts/test_without_database.py roo.test_cybertest_native_session roo.test_cybertest_personal roo.test_cybertest_entry roo.tests_cybertest_entry_views roo.tests_cybertest_github roo.test_cybertest_phase_api roo.test_cybertest_notifications roo.test_cybertest_policy roo.test_cybertest_delivery roo.test_cybertest_plan roo.test_cybertest_production_config roo.test_cybertest_staging_config
+      run: python scripts/test_without_database.py community_chat.tests.test_startup_scan_counts roo.test_cybertest_native_session roo.test_cybertest_personal roo.test_cybertest_entry roo.tests_cybertest_entry_views roo.tests_cybertest_github roo.test_cybertest_phase_api roo.test_cybertest_notifications roo.test_cybertest_policy roo.test_cybertest_delivery roo.test_cybertest_plan roo.test_cybertest_production_config roo.test_cybertest_staging_config
 
     - name: Validate selected test labels without database access
       run: python scripts/test_without_database.py --collect-ci-selection
@@ -192,6 +195,9 @@ jobs:
     - name: Check CRM API, segment and admin gate rules without database access
       run: python scripts/test_without_database.py crm.tests.test_api_unit crm.tests.test_segments_unit crm.tests.test_audience_contract_unit crm.tests.test_segment_trees_unit crm.tests.test_audience_profiles_unit crm.tests.test_audience_rules_unit crm.tests.test_admin_gate_unit community_chat.tests.test_admin_team_unit community_chat.tests.test_admin_member_progress_unit community_chat.tests.test_wrapped_stats_unit community_chat.tests.test_admin_rank_history core.tests_admin_hygiene_unit
 
+    - name: Check the Socials calendar and scheduler contract offline
+      run: python scripts/test_without_database.py community_chat.tests.test_socials_unit community_chat.tests_socials_zernio community_chat.tests.test_socials_uploads community_chat.tests.test_socials_reshare
+
     - name: Check CRM blasts, sending domains and the listmonk client without database access
       run: python scripts/test_without_database.py crm.tests.test_blasts_unit crm.tests.test_sending_domains_unit crm.tests.test_listmonk_unit crm.tests.test_resend_warmup_unit crm.tests.test_community_optin_worker_unit crm.tests.test_deliverability_unit crm.tests.test_deliverability_monitors_unit crm.tests.test_transactional_unit crm.tests.test_deliverability_planner_unit crm.tests.test_preflight_content_unit crm.tests.test_preflight_seed_unit crm.tests.test_campaign_copy_unit crm.tests.test_org_streams_unit crm.tests.test_message_types_unit
 
@@ -206,7 +212,7 @@ jobs:
 
     - name: Check personal agent gateway without database access
       # SQL suites skip here; they require the separately reviewed disposable runner.
-      run: python scripts/test_without_database.py agent_runtime.tests.test_dot_matrix agent_runtime.tests.test_dot_presentation agent_runtime.tests.test_dot_option_picker agent_runtime.tests.test_dot_matrix_shared agent_runtime.tests.test_dot_reply agent_runtime.tests.test_dot_link agent_runtime.tests.test_bridge_signin agent_runtime.tests.test_desktop_permit agent_runtime.tests.test_personal_context agent_runtime.tests.test_native_guest agent_runtime.tests.test_mention_directory agent_runtime.tests.test_community agent_runtime.tests.test_hermes agent_runtime.tests.test_hermes_member agent_runtime.tests.test_core agent_runtime.tests.test_interface agent_runtime.tests.test_event_webhooks agent_runtime.tests.test_dot_protocol agent_runtime.tests.test_native_pilot agent_runtime.tests.test_native_safety agent_runtime.tests.test_native_queue agent_runtime.tests.test_native_watch agent_runtime.tests.test_model_budget agent_runtime.tests.test_model_proxy agent_runtime.tests.test_model_transport agent_runtime.tests.test_native_database agent_runtime.tests.test_unified_bridge_database agent_runtime.tests.test_native_renewal agent_runtime.tests.test_dot_accounts agent_runtime.tests.test_native_messaging agent_runtime.tests.test_native_admin
+      run: python scripts/test_without_database.py agent_runtime.tests.test_dot_matrix agent_runtime.tests.test_dot_interactions agent_runtime.tests.test_private_dm_reactions agent_runtime.tests.test_dot_presentation agent_runtime.tests.test_dot_option_picker agent_runtime.tests.test_dot_matrix_shared agent_runtime.tests.test_dot_reply agent_runtime.tests.test_dot_link agent_runtime.tests.test_bridge_signin agent_runtime.tests.test_private_inbox_members agent_runtime.tests.test_desktop_permit agent_runtime.tests.test_personal_context agent_runtime.tests.test_native_guest agent_runtime.tests.test_mention_directory agent_runtime.tests.test_community agent_runtime.tests.test_hermes agent_runtime.tests.test_hermes_member agent_runtime.tests.test_core agent_runtime.tests.test_interface agent_runtime.tests.test_event_webhooks agent_runtime.tests.test_dot_protocol agent_runtime.tests.test_native_pilot agent_runtime.tests.test_native_safety agent_runtime.tests.test_native_queue agent_runtime.tests.test_native_watch agent_runtime.tests.test_model_budget agent_runtime.tests.test_model_proxy agent_runtime.tests.test_model_transport agent_runtime.tests.test_native_database agent_runtime.tests.test_unified_bridge_database agent_runtime.tests.test_native_renewal agent_runtime.tests.test_dot_accounts agent_runtime.tests.test_native_messaging agent_runtime.tests.test_native_admin
 
     - name: Check inbox account bindings without database access
       run: python scripts/test_without_database.py community_chat.tests.test_inbox_accounts community_chat.tests.test_inbox_erasure integrations.tests_inbox_activity integrations.tests_inbox_targeted_selection integrations.tests_inbox_own_hints integrations.tests_inbox_coverage integrations.tests_read_coverage integrations.tests_inbox_exports integrations.tests_inbox_observations integrations.tests_inbox_mentions integrations.tests_inbox_relay_counts community_chat.tests.test_adapter
@@ -218,7 +224,7 @@ jobs:
       run: python scripts/test_without_database.py community_chat.tests.test_theme_rewards_unit
 
     - name: Check Chat Roo identity and broadcast permissions without database access
-      run: python scripts/test_without_database.py community_chat.tests.test_roo_readiness_unit community_chat.tests.test_coworking_announcement_unit integrations.tests_bridge_roo_actor integrations.tests_private_roo_actor integrations.tests_bridge_link_love roo.tests_system_rewards_unit roo.tests_boost_mirror_unit roo.tests_boost_verification_unit integrations.tests_bridge_native_mentions integrations.test_broadcast_mentions_unit
+      run: python scripts/test_without_database.py community_chat.tests.test_roo_readiness_unit community_chat.tests.test_coworking_announcement_unit integrations.tests_bridge_roo_actor integrations.tests_private_roo_actor integrations.tests_bridge_link_love integrations.tests_bridge_community_post roo.tests_system_rewards_unit roo.tests_boost_mirror_unit roo.tests_boost_verification_unit integrations.tests_bridge_native_mentions integrations.test_broadcast_mentions_unit
 
     - name: Check Slack conversation opening without database access
       run: python scripts/test_without_database.py tests.test_slack_catalog_cors tests.test_desktop_agent_runtime_cors community_chat.tests.test_slack_inventory_openable community_chat.tests.test_slack_open_requests community_chat.tests.test_slack_open_recovery integrations.tests_slack_progressive_presentation integrations.tests_slack_unread_prefetch
@@ -273,6 +279,7 @@ jobs:
           community_chat.tests.test_pulse_chat_reply \
           community_chat.tests.test_startup_readability \
           community_chat.tests.test_mlai_mcp \
+          community_chat.tests.test_mlai_mcp_socials \
           community_chat.tests.test_mlai_mcp_native_agents \
           community_chat.tests.test_relay_role_service_unit \
           startup_updates.tests_mcp_articles_unit \
@@ -342,7 +349,7 @@ jobs:
       run: python scripts/test_without_database.py content_factory.tests_preview_domain_claim_unit
 
     - name: Check website journey and lifecycle contracts without database access
-      run: python scripts/test_without_database.py content_factory.tests_website_goal_unit content_factory.tests_website_goal_chain_unit content_factory.tests_website_status_unit content_factory.tests_one_click_operations_unit content_factory.tests_articles_phase_a_unit content_factory.tests_dispatch_outcomes_unit content_factory.tests_prepare_observability_unit content_factory.tests_prepare_journey_unit content_factory.tests_website_preview_progress_unit content_factory.tests_prepare_permissions_unit content_factory.tests_cancel_receipts_unit content_factory.tests_article_publication_evidence_unit content_factory.tests_system_cancel_refund_unit content_factory.tests_article_publication_observation_unit content_factory.tests_setup_revision_status_unit content_factory.tests_reconciliation_unit content_factory.tests_ops_dm_delivery content_factory.tests_website_articles_reliability_unit content_factory.tests_portable_run_controls_unit content_factory.tests_portable_workflow_progress_unit content_factory.tests_incident_guards_unit content_factory.tests_publish_child_review_identity_unit content_factory.tests_website_operation_recovery_unit content_factory.tests_setup_pr_failure_unit content_factory.tests_setup_merge_verification_unit content_factory.tests_source_reverify_target_unit content_factory.tests_verification_refresh_unit content_factory.tests_live_marker_routes_unit content_factory.tests_setup_pr_changes_unit content_factory.tests_setup_merge_policy_unit content_factory.tests_setup_pr_return_unit content_factory.tests_stopped_prepare_source_unit content_factory.tests_source_check_owns_push_unit content_factory.tests_prepare_sticky_stop_unit content_factory.tests_superseded_setup_cleanup_unit content_factory.tests_owner_setup_merge_unit content_factory.tests_setup_post_merge_unit content_factory.tests_setup_delivery_unit content_factory.test_reliability_contract content_factory.tests_private_preview_document_unit content_factory.tests_editorial_dispatch_unit content_factory.tests_cancel_preview_stop_unit content_factory.tests_website_cancel_retirement_unit content_factory.tests_prepare_transient_authorization_unit content_factory.tests_site_fingerprint_unit content_factory.tests_website_first_article_unit content_factory.tests_website_first_article_topics_unit content_factory.tests_website_first_article_billing_unit content_factory.tests_website_first_article_settlement_unit content_factory.tests_website_notification_delivery_unit content_factory.tests_website_goal_notifications_unit content_factory.tests_website_deployment_unit content_factory.tests_website_hosted_verification_unit content_factory.tests_website_hosted_build_unit content_factory.tests_website_environment_recovery_unit content_factory.tests_website_setup_consent_unit content_factory.tests_website_doctor_unit content_factory.tests_website_wakeups_unit content_factory.tests_website_strategy_budget_unit content_factory.tests_website_usage_settlement_unit content_factory.tests_website_cost_usage_unit content_factory.tests_website_cost_ledger_unit content_factory.tests_website_cost_recovery_unit content_factory.tests_website_operational_alerts_unit content_factory.tests_website_repair_alerts_unit content_factory.tests_website_stage_stalls_unit content_factory.tests_website_preview_cleanup_budget_unit content_factory.tests_publishing_inputs_unit content_factory.tests_sealed_verification_unit content_factory.tests_sealed_candidate_unit content_factory.tests_sealed_workflow_unit content_factory.tests_sealed_settlement_integration_unit content_factory.tests_sealed_provenance_unit content_factory.tests_draft_pull_request_cleanup_unit content_factory.tests_website_goal_audit_unit content_factory.tests_website_review_action_audit_unit content_factory.tests_website_comment_action_audit_unit content_factory.tests_website_zoo_scope_unit content_factory.tests_website_rollout_inspection_unit content_factory.tests_website_runtime_observation_unit content_factory.tests_native_inventory_summary_unit content_factory.tests_hosted_postmerge_lineage_unit content_factory.tests_source_recheck_journey_unit content_factory.tests_website_readiness_unit content_factory.tests_readiness_channel_options_unit content_factory.tests_readiness_recheck_rules_unit
+      run: python scripts/test_without_database.py content_factory.tests_website_goal_unit content_factory.tests_website_goal_chain_unit content_factory.tests_website_status_unit content_factory.tests_one_click_operations_unit content_factory.tests_articles_phase_a_unit content_factory.tests_dispatch_outcomes_unit content_factory.tests_prepare_observability_unit content_factory.tests_prepare_journey_unit content_factory.tests_website_setup_restart_unit content_factory.tests_website_preview_progress_unit content_factory.tests_prepare_permissions_unit content_factory.tests_cancel_receipts_unit content_factory.tests_article_publication_evidence_unit content_factory.tests_system_cancel_refund_unit content_factory.tests_article_publication_observation_unit content_factory.tests_setup_revision_status_unit content_factory.tests_reconciliation_unit content_factory.tests_ops_dm_delivery content_factory.tests_website_articles_reliability_unit content_factory.tests_portable_run_controls_unit content_factory.tests_portable_workflow_progress_unit content_factory.tests_incident_guards_unit content_factory.tests_publish_child_review_identity_unit content_factory.tests_website_operation_recovery_unit content_factory.tests_setup_pr_failure_unit content_factory.tests_setup_merge_verification_unit content_factory.tests_source_reverify_target_unit content_factory.tests_verification_refresh_unit content_factory.tests_live_marker_routes_unit content_factory.tests_setup_pr_changes_unit content_factory.tests_setup_merge_policy_unit content_factory.tests_setup_pr_return_unit content_factory.tests_stopped_prepare_source_unit content_factory.tests_source_check_owns_push_unit content_factory.tests_prepare_sticky_stop_unit content_factory.tests_superseded_setup_cleanup_unit content_factory.tests_owner_setup_merge_unit content_factory.tests_setup_post_merge_unit content_factory.tests_setup_delivery_unit content_factory.tests_article_recovery.DiagnosisTests content_factory.tests_article_recovery_agents.AgentCapabilityTests content_factory.test_reliability_contract content_factory.tests_private_preview_document_unit content_factory.tests_editorial_dispatch_unit content_factory.tests_cancel_preview_stop_unit content_factory.tests_website_cancel_retirement_unit content_factory.tests_prepare_transient_authorization_unit content_factory.tests_site_fingerprint_unit content_factory.tests_website_first_article_unit content_factory.tests_website_first_article_topics_unit content_factory.tests_website_first_article_billing_unit content_factory.tests_website_first_article_settlement_unit content_factory.tests_website_notification_delivery_unit content_factory.tests_website_goal_notifications_unit content_factory.tests_website_deployment_unit content_factory.tests_website_hosted_verification_unit content_factory.tests_website_hosted_build_unit content_factory.tests_website_environment_recovery_unit content_factory.tests_website_setup_consent_unit content_factory.tests_website_doctor_unit content_factory.tests_website_wakeups_unit content_factory.tests_website_strategy_budget_unit content_factory.tests_website_usage_settlement_unit content_factory.tests_website_cost_usage_unit content_factory.tests_website_cost_ledger_unit content_factory.tests_website_cost_recovery_unit content_factory.tests_website_operational_alerts_unit content_factory.tests_website_repair_alerts_unit content_factory.tests_website_stage_stalls_unit content_factory.tests_website_preview_cleanup_budget_unit content_factory.tests_publishing_inputs_unit content_factory.tests_sealed_verification_unit content_factory.tests_sealed_candidate_unit content_factory.tests_sealed_workflow_unit content_factory.tests_sealed_settlement_integration_unit content_factory.tests_sealed_provenance_unit content_factory.tests_draft_pull_request_cleanup_unit content_factory.tests_website_goal_audit_unit content_factory.tests_website_review_action_audit_unit content_factory.tests_website_comment_action_audit_unit content_factory.tests_website_zoo_scope_unit content_factory.tests_website_rollout_inspection_unit content_factory.tests_website_runtime_observation_unit content_factory.tests_native_inventory_summary_unit content_factory.tests_hosted_postmerge_lineage_unit content_factory.tests_source_recheck_journey_unit content_factory.tests_website_readiness_unit content_factory.tests_readiness_channel_options_unit content_factory.tests_readiness_recheck_rules_unit
 
     - name: Test independent cleanup failure and supersession receipts without a database
       run: python scripts/test_without_database.py content_factory.tests_website_cleanup_failures_unit
@@ -451,7 +458,7 @@ jobs:
       run: python manage.py validate_prod_urls
 
     - name: Run founder journey API tests
-      run: python manage.py test content_factory.tests_content_first_article content_factory.tests_article_profile_intake content_factory.tests_founder_journey_api content_factory.tests_founder_journey_integration content_factory.tests_founder_journey_unit content_factory.tests_founder_alert_threads_unit content_factory.tests_founder_outcomes_unit content_factory.tests_founder_setup_state content_factory.tests_founder_funnel_setup content_factory.tests_startup_onboarding --noinput --verbosity 2
+      run: python manage.py test content_factory.tests_content_first_article content_factory.tests_article_profile_intake content_factory.tests_founder_journey_api content_factory.tests_founder_journey_integration content_factory.tests_founder_journey_unit content_factory.tests_article_roo_alerts_unit content_factory.tests_article_recovery.RecoveryJourneyTests content_factory.tests_article_recovery.RecoveryConcurrencyTests content_factory.tests_article_recovery_agents.AgentReceiptTests content_factory.tests_article_recovery_agents.AgentOwnerTests content_factory.tests_founder_alert_threads_unit content_factory.tests_founder_outcomes_unit content_factory.tests_founder_setup_state content_factory.tests_founder_funnel_setup content_factory.tests_startup_onboarding --noinput --verbosity 2
 
     - name: Verify private Slack delivery payloads without database access
       run: python -m unittest integrations.tests_slack_dm_payload_contract integrations.tests_slack_catalog_queries integrations.tests_slack_history_scheduling integrations.tests_slack_recent_activity -v
@@ -664,6 +671,8 @@ jobs:
           content_factory.tests_setup_merge_transitions \
           content_factory.tests_website_source_sync \
           content_factory.tests_website_connection_lifecycle \
+          content_factory.tests_website_reset_recheck \
+          content_factory.tests_website_removal \
           content_factory.tests_website_connection_invariants \
           content_factory.tests_system_stopped_runs \
           content_factory.tests_replay_corpus \
@@ -749,6 +758,7 @@ jobs:
           community_chat.tests.test_password_auth \
           community_chat.tests.test_slack_dm_ineligible_retirement \
           community_chat.tests.test_slack_dm_io_authority \
+          community_chat.tests.test_slack_dm_operations.ComposeTests \
           community_chat.tests.test_slack_dm_mirror \
           community_chat.tests.test_slack_dm_registration_ledger \
           community_chat.tests.test_slack_endpoint_errors \
@@ -931,6 +941,7 @@ jobs:
           startup_updates.tests_revisions \
           startup_updates.tests_financial_history_database \
           startup_updates.tests_financial_refresh_database \
+          startup_updates.tests_agent_requests_database \
           startup_updates.tests_update_identity \
           hospital.test_sim_contest \
           hospital.test_sim_guess_proxy \
@@ -1034,6 +1045,9 @@ jobs:
       run: |
         python -m pip install --upgrade pip
         pip install --require-hashes -r requirements.lock
+
+    - name: Verify shop inventory, checkout and concurrent reservations on PostgreSQL
+      run: python manage.py test shop.tests.test_commerce_database shop.tests.test_catalogue_database --noinput --verbosity 2
 
     - name: Verify native reward parity and original-device authority on PostgreSQL
       run: python manage.py test community_chat.tests.test_native_reward_parity community_chat.tests.test_volunteer.VolunteerTests.test_questioners_other_verified_device_can_mark_answer_useful --verbosity 2
@@ -1261,6 +1275,7 @@ jobs:
           community_chat.tests.test_badge_daily.DailyJobTests.test_shadow_run_writes_no_receipts_and_takes_no_locks \
           community_chat.tests.test_badge_grants.GrantBadgeTests.test_dry_run_validates_takes_no_lock_and_writes_nothing \
           roo.tests_api.FirstChannelPostAwardConcurrencyTests \
+          community_chat.tests.test_slack_dm_operations.ComposeContentionTests \
           community_chat.tests.test_slack_dm_io_authority.SlackDmIoAuthorityTransactionTests \
           community_chat.tests.test_slack_dm_registration_ledger.SlackDmDeliveryLeaseTransactionTests \
           integrations.tests_slack_connector_authority.SlackConnectorAuthorityPostgresTests \
@@ -1981,10 +1996,21 @@ jobs:
         STARTUP_PORTFOLIO_REVIEW_ORGANIZATION_IDS: ${{ vars.STARTUP_PORTFOLIO_REVIEW_ORGANIZATION_IDS || '' }}
         # Every other founder Articles switch; empty keeps the host value.
         ARTICLES_FOUNDER_STUCK_ALERTS_ENABLED: ${{ vars.ARTICLES_FOUNDER_STUCK_ALERTS_ENABLED || '' }}
+        CONTENT_FACTORY_REPAIR_FACTS_V1_ENABLED: ${{ vars.CONTENT_FACTORY_REPAIR_FACTS_V1_ENABLED || '' }}
+        ARTICLES_RECOVERY_ENABLED: ${{ vars.ARTICLES_RECOVERY_ENABLED || '' }}
+        ARTICLES_RECOVERY_SHADOW_ENABLED: ${{ vars.ARTICLES_RECOVERY_SHADOW_ENABLED || '' }}
+        ARTICLES_RECOVERY_SEND_ENABLED: ${{ vars.ARTICLES_RECOVERY_SEND_ENABLED || '' }}
+        ARTICLES_RECOVERY_CHECK_ENABLED: ${{ vars.ARTICLES_RECOVERY_CHECK_ENABLED || '' }}
+        ARTICLES_RECOVERY_CONTINUE_ENABLED: ${{ vars.ARTICLES_RECOVERY_CONTINUE_ENABLED || '' }}
+        ARTICLES_RECOVERY_SUPPORT_ENABLED: ${{ vars.ARTICLES_RECOVERY_SUPPORT_ENABLED || '' }}
+        ARTICLES_RECOVERY_PROVIDERS: ${{ vars.ARTICLES_RECOVERY_PROVIDERS || '' }}
+        ARTICLES_RECOVERY_DIRECT_PROVIDERS: ${{ vars.ARTICLES_RECOVERY_DIRECT_PROVIDERS || '' }}
+        ARTICLES_RECOVERY_ORGANIZATIONS: ${{ vars.ARTICLES_RECOVERY_ORGANIZATIONS || '' }}
         ARTICLES_SETUP_DOCTOR_REPAIRS_ENABLED: ${{ vars.ARTICLES_SETUP_DOCTOR_REPAIRS_ENABLED || '' }}
         ARTICLES_FOUNDER_ALERT_THREADS_ENABLED: ${{ vars.ARTICLES_FOUNDER_ALERT_THREADS_ENABLED || '' }}
         ARTICLES_FOUNDER_ALERT_SUMMARY_ENABLED: ${{ vars.ARTICLES_FOUNDER_ALERT_SUMMARY_ENABLED || '' }}
         ARTICLES_REPO_HEALTH_ENABLED: ${{ vars.ARTICLES_REPO_HEALTH_ENABLED || '' }}
+        ARTICLES_ROO_ESCALATION_SHADOW_ENABLED: ${{ vars.ARTICLES_ROO_ESCALATION_SHADOW_ENABLED || '' }}
         ARTICLES_REPO_HEALTH_SHADOW_ENABLED: ${{ vars.ARTICLES_REPO_HEALTH_SHADOW_ENABLED || '' }}
         ARTICLES_REPO_HEALTH_FIX_PR_ENABLED: ${{ vars.ARTICLES_REPO_HEALTH_FIX_PR_ENABLED || '' }}
         ARTICLES_SINGLE_SOURCE_RESOLVER_ENABLED: ${{ vars.ARTICLES_SINGLE_SOURCE_RESOLVER_ENABLED || '' }}
@@ -2076,6 +2102,10 @@ jobs:
         ARTICLES_WEBSITE_EVENT_WAKES_ENABLED: ${{ vars.ARTICLES_WEBSITE_EVENT_WAKES_ENABLED || '' }}
         ARTICLES_WEBSITE_DOCTOR_ENABLED: ${{ vars.ARTICLES_WEBSITE_DOCTOR_ENABLED || '' }}
         ARTICLES_WEBSITE_STATUS_V1_ENABLED: ${{ vars.ARTICLES_WEBSITE_STATUS_V1_ENABLED || '' }}
+        ARTICLES_WEBSITE_LIFECYCLE_ENABLED: ${{ vars.ARTICLES_WEBSITE_LIFECYCLE_ENABLED || '' }}
+        ARTICLES_WEBSITE_REMOVAL_ENABLED: ${{ vars.ARTICLES_WEBSITE_REMOVAL_ENABLED || '' }}
+        ARTICLES_WEBSITE_BULK_REMOVAL_ENABLED: ${{ vars.ARTICLES_WEBSITE_BULK_REMOVAL_ENABLED || '' }}
+        ARTICLES_WEBSITE_REMOVAL_CANARY_CONNECTION: ${{ vars.ARTICLES_WEBSITE_REMOVAL_CANARY_CONNECTION || '' }}
         ARTICLES_WEBSITE_CONSISTENCY_ENABLED: ${{ vars.ARTICLES_WEBSITE_CONSISTENCY_ENABLED || '' }}
         ARTICLES_WEBSITE_GOAL_RUNNER_ENABLED: ${{ vars.ARTICLES_WEBSITE_GOAL_RUNNER_ENABLED || '' }}
         ARTICLES_FAILURE_TAXONOMY_OBSERVE_ENABLED: ${{ vars.ARTICLES_FAILURE_TAXONOMY_OBSERVE_ENABLED || '' }}
@@ -2140,6 +2170,8 @@ jobs:
         MLAI_CHAT_ACCOUNT_KEY_SECRET: ${{ secrets.MLAI_CHAT_ACCOUNT_KEY_SECRET }}
         MESSAGE_SYNC_TARGETED_READ_POLLING: ${{ vars.MESSAGE_SYNC_TARGETED_READ_POLLING || 'false' }}
         MESSAGE_SYNC_OPEN_PRIORITY_ENABLED: ${{ vars.MESSAGE_SYNC_OPEN_PRIORITY_ENABLED || 'true' }}
+        MESSAGE_SYNC_DM_COMPOSE_ENABLED: ${{ vars.MESSAGE_SYNC_DM_COMPOSE_ENABLED || 'false' }}
+        MESSAGE_SYNC_DM_PRIORITY_ENABLED: ${{ vars.MESSAGE_SYNC_DM_PRIORITY_ENABLED || 'false' }}
         MESSAGE_SYNC_UNREAD_PREFETCH_ENABLED: ${{ vars.MESSAGE_SYNC_UNREAD_PREFETCH_ENABLED || 'false' }}
         MESSAGE_SYNC_DEVICE_FANOUT_BATCH: ${{ vars.MESSAGE_SYNC_DEVICE_FANOUT_BATCH || '0' }}
         MESSAGE_SYNC_UNREAD_PREFETCH_PER_HOUR: ${{ vars.MESSAGE_SYNC_UNREAD_PREFETCH_PER_HOUR || '6' }}

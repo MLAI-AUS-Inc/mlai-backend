@@ -116,6 +116,11 @@ The home endpoint exposes `feature_flags.mentor_booking`.
 
 ## Points flow
 
+Both in-person and video sessions use the [community spending limit](roo-chat-only-points.md#mobile-roo-points-wallet).
+Purchased website top-ups and earned points can pay for sessions. Apple
+in-app credits only fund digital tools. Both instant bookings and mentor
+acceptance check the eligible funds when charging the founder.
+
 An [Arcade mentorship pass](mlai-arcade.md) covers one session with a positive
 published price **below 100 Roo**. The signed-in founder sees `arcade_pass` on
 eligible directory entries and instant quotes. A true value means the founder
@@ -384,3 +389,38 @@ scheduling changes advance booking_revision or trigger calendar verification. Pr
 booking_revision on scheduling writes. Pausing and resuming preserve the saved meeting
 policy. Enabling capture from off requires confirm_capture set to true with the required
 policy. Older clients must update before enabling it. An omitted policy stays unchanged.
+
+## Instant booking pickup and personal calendar copies
+
+The instant flow uses `POST mentor/bookings/quote/` for a fresh check, then
+`POST mentor/bookings/` to recheck conflicts and commit the hold, payment and
+attempt together. A 202 response means setup is still in progress. The attempt
+includes `location_type`. Resume from `GET mentor/booking-attempts/` or
+`GET mentor/booking-attempts/<id>/`. Confirmed bookings move to My sessions.
+
+The required `mentor-booking-worker` service runs `run_mentor_booking_worker`.
+It checks the indexed outbox every 500 ms with up to two concurrent operations.
+Only committed provisioning and reconciliation rows are eligible. No wake
+message is needed. A missed poll recovers on the next tick. Scheduled discovery
+retains its normal cadence and handles fallback, invitations and cleanup. Both
+paths validate the selected generation and due time under the same claim lock.
+Known events waiting for Meet get lookup retries after 2, 5 and 10 seconds,
+then the normal 30 seconds. Unknown writes keep their original backoff.
+
+For staging, collect INFO lines from `mentoring.booking_timing` on web, worker
+and scheduler. Compare `duration_ms` distributions for availability, quote,
+submit, pickup_worker, pickup_sweep, provider_provisioning, provider_reconciling
+and confirmation. Quote includes its availability check. First pickup and
+confirmation measure age from outbox insertion just before commit, so include
+commit overhead. Keep host clocks aligned. Target first pickup below 2000 ms
+separately from Google work. Check the worker health marker, backlog and
+concurrency under expected load, then verify recovery with the worker paused in
+a synthetic staging environment. A healthy poll alone cannot prove low latency.
+
+`GET mentor/sessions/<uuid>/calendar.ics` downloads a private, non-cacheable
+text/calendar snapshot. Only the founder and mentor of an accepted, unended
+session can read it (otherwise 404 for signed-in users). Video requires a
+created, validated Meet URL (409 while unavailable). Google invitation delivery
+may still be pending. Times are UTC and the copy has its own stable UID. No
+provider read, invitation, subscription, payment or session change occurs.
+Imported copies do not receive updates and may appear beside a Google invite.

@@ -456,6 +456,9 @@ class EventDiscountIntegrationTests(TestCase):
         self.account.digital_balance_microroo = 2_000_000
         self.account.save()
         self.reserve()
+        wallet = PointsService.wallet_summary(self.user)
+        self.assertEqual(wallet["perks_available_microroo"], 15_000_000)
+        self.assertEqual(wallet["tools_available_microroo"], 17_000_000)
         ensure_pricing()
         session, _ = create_account_session(self.user)
         turn, _ = create_turn(
@@ -464,6 +467,9 @@ class EventDiscountIntegrationTests(TestCase):
         )
         self.assertEqual(turn.reserved_microroo, 17_000_000)
         self.assertEqual(PointsService.get_available_microroo(self.user), 0)
+        wallet = PointsService.wallet_summary(self.user)
+        self.assertEqual(wallet["perks_available_microroo"], 0)
+        self.assertEqual(wallet["tools_available_microroo"], 0)
         # The digital part of Coding's reservation cannot block settlement of
         # the general points that were separately held for this event.
         completed = self.process(EventDiscountRedemption.objects.get(user=self.user))

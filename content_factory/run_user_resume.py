@@ -118,3 +118,78 @@ def can_request_user_resume(run, *, user=None):
         return True
     except (ValueError, TypeError, AttributeError, KeyError, OverflowError):
         return False
+
+
+def failed_target_repair(run):
+    """Identify a legacy paid draft whose automatic setup scan stopped before writing."""
+    from .article_publication_evidence import mapping
+    result = mapping(getattr(run, "result", None))
+    request = mapping(getattr(run, "run_request", None))
+    return (result.get("error_code") == "ARTICLE_SYSTEM_SETUP_REQUIRED"
+            and result.get("precondition_status") == "precondition_failed"
+            and result.get("blocking_reason_code") == "verified_target_required"
+            and result.get("repair_status") == "failed" and result.get("next_action") == "retry_scan"
+            and run.status == "blocked" and run.workflow in {"article_generation", "direct_generate", "confirmed_topic"}
+            and request.get("delivery_mode") == "review_draft"
+            and not request.get("first_article_goal_operation_id")
+            and bool(request.get("roo_points_ledger_id")) and request.get("roo_points_billing_status") != "entitled"
+            and owner_receipt(run) is None)
+
+
+def original_draft_ready(run, *, config=None):
+    """Check current local proof and the original payment before offering same-run Resume.
+
+    Only the worker may turn the preflight block into a queued article, after
+    rechecking the saved brief and the verified target against the current site.
+    """
+    from .activation import integration_evidence
+    from .article_publication_evidence import mapping, refund_owns_charge, restart_reused_charge
+    from .billing_lineage import original_article_spend_for_run
+    from .models import OrganizationContentConfig
+    from .no_delivery_refunds import points_receipt
+    from .website_connections import contract_for
+    from .website_contract import WebsiteAuthorityError
+    from .website_operations import validate_operation
+
+    if not failed_target_repair(run):
+        return False
+    request, result = run.run_request, run.result
+    if (run.approval_state != "not_required" or result.get("retry_available") is not True
+            or result.get("retryable") is False or mapping(result.get("failure")).get("retryable") is False
+            or mapping(result.get("recovery")).get("state") == "pending"
+            or request.get("roo_points_billing_status") != "charged"
+            or request.get("pending_billing_refund") or result.get("reconciliation_refund_pending")
+            or points_receipt(run).get("state") in {"refunded", "released", "captured"}
+            or refund_owns_charge(run) or restart_reused_charge(run)):
+        return False
+    if config is None:
+        config = OrganizationContentConfig.objects.select_related("website_connection__organization").filter(
+            organization_id=run.organization_id).first()
+    site = getattr(config, "website_connection", None)
+    if (site is None or site.organization_id != run.organization_id or not request.get("expected_source_sha")
+            or site.verified_sha != request["expected_source_sha"] or not config.default_publish_target_id
+            or config.default_publish_target_id != request.get("connection_target_id")
+            or any(request.get(key) != value for key, value in contract_for(site).items())):
+        return False
+    try:
+        operation = validate_operation(site, request, draft_resume_id=run.run_id)
+    except WebsiteAuthorityError:
+        return False
+    if (operation is None or operation.action != "workflow" or operation.state not in {"blocked", "running"}
+            or operation.payload.get("run_id") != run.run_id or not integration_evidence(config)["verified"]):
+        return False
+    spend = original_article_spend_for_run(run)
+    return spend is not None and not spend.service_refunds.exists()
+
+
+def project_reverified_draft(run, *, config=None):
+    """Point the existing setup notice at the original article without writing a worker status."""
+    if not original_draft_ready(run, config=config):
+        return run
+    from copy import copy
+    projected = copy(run)
+    projected.resume_available = True
+    projected.error = ""
+    projected.result = {**run.result, "next_action": "resume_article", "requires_user_action": True,
+                        "repair_error": "Your website is verified. Resume this draft at no extra cost."}
+    return projected

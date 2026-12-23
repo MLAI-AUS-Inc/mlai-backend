@@ -187,6 +187,10 @@ def clear_obsolete_active_run_blockers(
     if not isinstance(value, dict):
         return {}
     cleaned = dict(value)
+    if cleaned.get("precondition_status") == "precondition_failed":
+        # This flag alone makes Chat reopen the old repair on an active draft.
+        for key in ("precondition_status", "blocking_reason_code", "repair_error"):
+            cleaned.pop(key, None)
     for key in _OBSOLETE_ACTIVE_BLOCKER_KEYS:
         cleaned.pop(key, None)
 

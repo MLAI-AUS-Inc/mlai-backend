@@ -95,7 +95,59 @@ def _approved_publish_child_continuation(connection, operation, run):
     )
 
 
-def validate_operation(connection, payload, *, worker_cleanup=False, restoration=False, cancellation=False, cancellation_receipt=False):
+def _retired_repair_attempt(run, op, attempt):
+    """Recognize one older scan retry that consumed the original draft's attempt.
+
+    Only a server-side draft resume can ask for this check. No callback,
+    worker request or new article may adopt the out-of-date attempt.
+    """
+    from workflow_runs.models import ContentFactoryRun
+    from .run_user_resume import failed_target_repair
+
+    if (not run or not failed_target_repair(run) or op.action != "workflow" or op.state != "running"
+            or op.payload.get("run_id") != run.run_id or op.payload.get("resume_pending") is not True
+            or op.payload.get("attempt") != attempt + 1 or op.receipt.get("remote_outcome_unknown") is not False
+            or op.receipt.get("repository_modified")):
+        return False
+    scan_id = run.result.get("scan_run_id")
+    if not scan_id or run.result.get("repair_run_id") != scan_id:
+        return False
+    request = run.run_request
+    scan = ContentFactoryRun.objects.filter(run_id=scan_id, workflow="repo_scan",
+        organization_id=run.organization_id, domain=run.domain, github_repo=run.github_repo,
+        status__in=("cancelled", "failed")).first()
+    child = scan.run_request if scan else {}
+    return bool(child and child.get("scan_purpose") == "setup_repair"
+        and child.get("blocked_article_run_ids") == [run.run_id]
+        and child.get("scaffold_if_missing") is False and child.get("auto_setup_preview") is False
+        and child.get("operation_attempt") == attempt + 1
+        and all(child.get(k) == request.get(k) for k in (
+            "operation_id", "deletion_epoch", "website_connection_id", "connection_generation",
+            "repository_id", "connection_target_id", "github_repo", "domain")))
+
+
+_CHECK_READ_REQUIRED = frozenset({"action", "domain", "github_repo", "repository_id", "website_connection_id",
+                                  "connection_generation", "expected_source_sha", *OPERATION_FIELDS})
+_CHECK_READ_FIELDS = _CHECK_READ_REQUIRED | {"connection_target_id", "permission_mode", "permission_profile",
+                                            "app_root", "branch"}
+
+
+def plain_recovery_read(payload, *, token=False):
+    """Accept only the independent verifier's plain read grammar, never a run or reservation.
+
+    Inspect the original query before flattening it. In particular, job_id
+    aliases run_id and neither belongs to this short-lived operation. The
+    second credential check also carries the server's branch and app root.
+    """
+    return (_CHECK_READ_REQUIRED <= payload.keys() <= _CHECK_READ_FIELDS
+            and (not hasattr(payload, "getlist") or all(len(payload.getlist(k)) == 1 for k in payload))
+            and payload.get("action") == "read"
+            and payload.get("permission_mode", None if token else "read") == "read"
+            and payload.get("permission_profile", "repository") == "repository")
+
+
+def validate_operation(connection, payload, *, worker_cleanup=False, restoration=False, cancellation=False,
+                       cancellation_receipt=False, draft_resume_id=None, recovery_read=False):
     """Deny cancelled/deleted work, including legacy callbacks with a run ID."""
     from workflow_runs.models import ContentFactoryRun
     run = None
@@ -126,6 +178,24 @@ def validate_operation(connection, payload, *, worker_cleanup=False, restoration
     op = connection.operations.filter(pk=identifier).first()
     if op is None:
         raise WebsiteAuthorityError("website_operation_changed", "The operation does not belong to this website.")
+    if op.action == "remove-articles" and not restoration:
+        raise WebsiteAuthorityError("website_operation_changed", "This approval only covers the reviewed removal.")
+    if op.action == "article-recheck":
+        from .article_recovery_checks import permits_read
+        if (recovery_read is True and not (worker_cleanup or restoration or cancellation or cancellation_receipt
+                                         or draft_resume_id or run_id)
+                and plain_recovery_read(payload)
+                and str(payload["operation_id"]) == str(op.pk)
+                and str(payload["website_connection_id"]) == str(connection.pk)
+                and str(payload["connection_generation"]) == str(connection.generation)
+                and str(payload["repository_id"]) == str(connection.repository_id)
+                and payload["github_repo"] == connection.github_repo
+                and payload["domain"] == connection.organization.domain
+                and payload.get("branch", connection.branch) == connection.branch
+                and payload.get("app_root", connection.app_root) == connection.app_root
+                and permits_read(connection, op, payload)):
+            return op
+        raise WebsiteAuthorityError("website_operation_changed", "This operation only checks the original website.")
     if op.action in {"saved-preview-recovery","preview-review-observation"}:
         raise WebsiteAuthorityError("website_operation_changed", "This operation only restores a read-only saved preview.")
     if op.action == "reviewed-article-pr":
@@ -153,7 +223,10 @@ def validate_operation(connection, payload, *, worker_cleanup=False, restoration
         epoch = int(raw_epoch)
     except (ValueError, TypeError) as exc:
         raise WebsiteAuthorityError("website_operation_changed", "The operation attempt and deletion watermark must be integers.") from exc
-    if attempt < 1 or attempt != op.payload.get("attempt", 1) or epoch != deletion_epoch(connection):
+    same_attempt = attempt == op.payload.get("attempt", 1)
+    if not same_attempt and draft_resume_id and run_id == draft_resume_id:
+        same_attempt = _retired_repair_attempt(run, op, attempt)
+    if attempt < 1 or not same_attempt or epoch != deletion_epoch(connection):
         raise WebsiteAuthorityError("website_operation_changed", "The operation attempt or deletion watermark changed.")
     if op.state in {"cancelled", "deleted", "denied"} and not (cancellation or cancellation_receipt):
         raise WebsiteAuthorityError("website_operation_cancelled", "This operation was cancelled.")
@@ -216,6 +289,13 @@ def validate_operation(connection, payload, *, worker_cleanup=False, restoration
                 or not isinstance(requested, list) or not set(requested).issubset(set(allowed))):
             raise WebsiteAuthorityError("worker_cleanup_scope_mismatch", "Cleanup is limited to the approved removal manifest.")
     elif restoration:
+        if op.action == "remove-articles":
+            from .website_removal import validate_worker_scope
+            if (op.generation != connection.generation or payload.get("action") not in {"restoration", "restoration_read"}
+                    or (payload["action"] == "restoration" and op.state != "applying")):
+                raise WebsiteAuthorityError("restoration_scope_mismatch", "Review the current removal before applying it.")
+            validate_worker_scope(op, payload)
+            return op
         if (op.action != "cleanup" or op.generation != connection.generation
                 or payload.get("setup_run_id") not in op.payload.get("setup_run_ids", [])):
             raise WebsiteAuthorityError("restoration_scope_mismatch", "Restoration is limited to the owned integration manifest.")
@@ -264,7 +344,7 @@ def reserve_workflow_operation(connection, *, workflow, payload, pin_setup_sourc
     # Like the Roo authorization fields, it is separately validated billing
     # metadata and must not change the original execution identity at dispatch.
     digest = evidence_digest({key: value for key, value in payload.items() if not key.startswith("roo_points_") and key not in {
-        "client_request_id", "idempotency_key", "roo_points_gate", "roo_points_authorized", "free_domain", "article_delivery_v1", "workflow_order_v1", "operation_id", "operation_attempt", "deletion_epoch", "dispatch_outbox_reserved"}})
+        "client_request_id", "idempotency_key", "roo_points_gate", "roo_points_authorized", "free_domain", "article_delivery_v1", "workflow_order_v1", "repair_facts_v1", "operation_id", "operation_attempt", "deletion_epoch", "dispatch_outbox_reserved"}})
     key = f"{connection.pk}:workflow:{payload['client_request_id']}"
     verified_sha, source_error = (None, None)
     if pin_setup_source:
@@ -321,22 +401,23 @@ def reserve_workflow_operation(connection, *, workflow, payload, pin_setup_sourc
 
                 if source_error is not None:
                     raise source_error
-                resolve_scan = current_setup_scan_source if verified_sha else current_scan_source
+                root_setup = getattr(connection, "app_root", None) == ""
+                resolve_scan = current_setup_scan_source if verified_sha or root_setup else current_scan_source
                 source_sha = resolve_scan(connection, scan_run_id=payload.get("source_scan_run_id"))
-                if verified_sha and source_sha != verified_sha:
+                if (verified_sha and source_sha != verified_sha) or (root_setup and not source_sha):
                     # Raising inside the website transaction rolls back this empty reservation.
                     # Existing operations retain their original pre-rollout pin on replay.
                     raise SetupSourceScanRequired()
             if source_sha:
                 payload["expected_source_sha"] = source_sha
                 if created:
-                    op.payload = {**op.payload, "expected_source_sha": source_sha}
+                    op.payload = {**op.payload, "expected_source_sha": source_sha,
+                                  "source_scan_run_id": payload.get("source_scan_run_id") or ""}
                     from .website_nested_review import scope_for
 
                     nested_review = scope_for(connection)
                     if nested_review:
                         op.payload["nested_model_led_review"] = nested_review
-                        op.payload["source_scan_run_id"] = payload.get("source_scan_run_id") or ""
         payload.update(operation_id=str(op.pk), operation_attempt=op.payload.get("attempt", 1), deletion_epoch=deletion_epoch(connection))
         if enroll_setup_delivery(op, payload, connection, workflow, new_run=created) or (created and source_sha):
             fields.insert(0, "payload")
@@ -414,7 +495,7 @@ def without_stale_channel_options(receipt):
     return receipt
 
 
-def prepare_receipt(op):
+def prepare_receipt(op, *, preview_recovery=None):
     """Describe saved preparation without promising an unscheduled retry.
 
     The returned copy also corrects historical terminal receipts on read;
@@ -422,6 +503,10 @@ def prepare_receipt(op):
     """
     from .website_prepare_counters import at_cap, owner_can_retry, same_failure_stops
     receipt = without_stale_channel_options(op.receipt)
+    if op.state in {"pending", "running"}:
+        from .website_setup_restart import restarting
+        if restarting(op):
+            receipt["restarted_setup"] = True
     from .website_prepare_setup_cap import held_for_staff
     if op.state == "cancelled" and held_for_staff(op.state, receipt):
         receipt["message"] = "Website preparation is stopped. Select Try again to ask the MLAI team to review the setup attempt limit."
@@ -437,6 +522,22 @@ def prepare_receipt(op):
         for key in ("failure", "failure_class", "blocked_step", "error_code", "last_error"):
             receipt.pop(key, None)
         return receipt
+    if preview_recovery:
+        from .website_preview_recovery import COPY
+        receipt["message"] = COPY[preview_recovery["state"]][1]
+        receipt.update(owner_can_retry=False, retryable=False)
+        if preview_recovery["state"] != "review_required":
+            # Older clients also follow the legacy action and link. A stale
+            # review must disappear from both places, without rewriting history.
+            receipt.pop("user_action", None)
+            if isinstance(receipt.get("content_files"), dict):
+                receipt["content_files"] = {k: v for k, v in receipt["content_files"].items()
+                                            if k not in ("pr_url", "pr_number")}
+        return receipt
+    if receipt.get("status") == "staff_fixing":
+        from .article_roo_alerts import SENT, acknowledged
+        if acknowledged(op=op):
+            receipt["message"] = SENT
     if receipt.get("status") in {"staff_fixing", "cant_be_done_yet", "delivered_not_live", "handoff_prepared"}:
         # B11/B25: ours to fix, or an honest closed-list answer; never "Try again".
         # C7: delivered as content files, not yet live; a retry cannot change that.
@@ -458,6 +559,16 @@ def prepare_receipt(op):
     promise = re.search(retry_promise, message, flags=re.IGNORECASE)
     stopped = op.state in {"needs_attention", "stopped"}
     failure = receipt.get("failure")
+    if stopped and ("goal" in receipt or "article_preview" in (getattr(op, "payload", None) or {})):
+        # Only restart_setup can preserve the source selection, consent and
+        # existing goal ledger together. The owner journey offers it separately.
+        receipt["owner_can_retry"] = False
+    if stopped and str(receipt.get("reason_code") or "").upper() in {"SEED_DETAIL_ROUTE_NOT_RENDERED", "ADOPTED_SEED_DETAIL_ROUTE_NOT_RENDERED"}:
+        # A settled browser failure cannot be waiting for a deployment. Keep
+        # the original evidence, budget and retry decision, even on old stops.
+        receipt.update(status="needs_attention", retryable=False,
+                       message="The articles page opened, but the example article did not pass the website check.")
+        return receipt
     if stopped and receipt.get("failure_taxonomy_policy_applied") and isinstance(failure, dict) and failure.get("schema_version") == 1 and failure.get("failure_class") == "unsupported":
         # Internal B1 contract/authority failures have no invented owner retry.
         receipt["status"] = "needs_attention"
@@ -492,7 +603,13 @@ def operation_summary(op):
         run = ContentFactoryRun.objects.filter(run_id=op.payload["run_id"]).first()
         if run and run.status in {"completed", "failed", "cancelled", "denied", "blocked"}:
             state = workflow_operation_state(run)
-    receipt = prepare_receipt(op) if op.action == "prepare" else op.receipt
+    from .website_preview_recovery import project
+    recovery = project(op)
+    receipt = prepare_receipt(op, preview_recovery=recovery) if op.action == "prepare" else op.receipt
+    if op.action == "reset" and op.payload.get("recheck"):
+        receipt = {**receipt, "recheck": True}
+        if state == "rechecking":
+            state = "running"
     if op.action == "workflow" and "setup_authorization_incident_v1" in (receipt or {}):
         receipt = dict(receipt)
         receipt.pop("setup_authorization_incident_v1")
@@ -501,12 +618,24 @@ def operation_summary(op):
         from .website_verifier_recovery import RECEIPT
         receipt.pop(RECEIPT, None)
         receipt = public_receipt(op, receipt)
+        # Callbacks wake the operation before preparation rewrites its saved
+        # review request. Like website_status, only offer that action while
+        # waiting for the owner. Leave the durable receipt intact.
+        action = receipt.get("user_action")
+        if (state in {"pending", "running"} and isinstance(action, dict)
+                and action.get("id") in ("review_setup", "approve_setup")):
+            receipt.pop("user_action")
+            if receipt.get("status") == "needs_you":
+                receipt.update(status="working", message="Checking the website setup.")
+            if receipt.get("failure_class") == "needs_user":
+                receipt.pop("failure_class")
     if op.action == "workflow" and "verification_failure" in (receipt or {}):
         receipt = {key: value for key, value in receipt.items() if key != "verification_failure"}
     next_attempt = getattr(op, "next_attempt_at", None)
     if op.action == "prepare" and state not in {"pending", "running"}:
         next_attempt = None
     return {"id": str(op.pk), "action": op.action, "state": state, "attempt": op.payload.get("attempt", 1),
+        **({"previewRecovery": recovery} if recovery else {}),
         "runId": op.payload.get("run_id"), "updatedAt": op.updated_at.isoformat(), "receipt": receipt,
         "nextAttemptAt": next_attempt.isoformat() if next_attempt else None}
 
@@ -613,6 +742,17 @@ def observe_workflow_status(run, payload=None):
         incoming = payload if isinstance(payload, dict) else {}
         incoming_request = incoming.get("run_request") if isinstance(incoming.get("run_request"), dict) else {}
         attempt = incoming.get("operation_attempt", incoming_request.get("operation_attempt"))
+        # The worker mirrors its manual claim while the article is still
+        # blocked. Closing the attempt here would refuse the queued snapshot.
+        # A rollback removes the claim, so a real stop still settles normally.
+        result = run.result if isinstance(run.result, dict) else {}
+        claim = result.get("precondition_resume_claim")
+        if (state == "blocked" and attempt == op.payload.get("attempt")
+                and getattr(run, "workflow", "") in {"article_generation", "direct_generate", "confirmed_topic"}
+                and result.get("precondition_status") == "precondition_failed"
+                and isinstance(claim, dict) and str(claim.get("owner") or "").startswith("manual:")
+                and claim.get("claimed_at") and not claim.get("scan_run_id")):
+            return
         version = execution_version(run.result or {})
         baseline = op.payload.get("resume_execution_version")
         if attempt != op.payload.get("attempt") and (not version or not baseline or tuple(version) <= tuple(baseline)):
@@ -638,6 +778,7 @@ def advance_workflow_attempt(run, *, preserve_run_clock=False, follow_moved_prev
     ``follow_moved_preview`` is only for the owner's preview retry, which
     Content Factory re-pins to a moved site commit (see authority_guard).
     """
+    from workflow_runs.models import ContentFactoryRun
     from .website_connections import authority_guard, scoped_run_contract, contract_for, extend_owner_operation_contract
     binding = scoped_run_contract(run)
     from .run_ownership import owner_receipt
@@ -648,11 +789,13 @@ def advance_workflow_attempt(run, *, preserve_run_clock=False, follow_moved_prev
         follow["require_current_head"] = True
     # A staff continuation needs the original setup source even when ordinary reads can follow a moved head.
     authority = "setup" if expected_stopped_attempt is not None else "read"
+    from .run_user_resume import failed_target_repair, original_draft_ready
+    if authority == "read" and sweep_redrive_version is None and failed_target_repair(run):
+        follow["draft_resume_id"] = run.run_id
     with authority_guard(binding, action=authority, **follow) as website:
         identifier = binding.get("operation_id")
         op = None
         if sweep_redrive_version is not None:
-            from workflow_runs.models import ContentFactoryRun
             from .failure_policy_engine import owns_recovery
             from .run_reconciliation import authoritative_run
 
@@ -666,7 +809,6 @@ def advance_workflow_attempt(run, *, preserve_run_clock=False, follow_moved_prev
                     or (run.result or {}).get("sweep_redrive_attempted") or owns_recovery(run)):
                 raise WebsiteAuthorityError("website_operation_changed", "The blocked run changed before automatic resume.")
         if owned:
-            from workflow_runs.models import ContentFactoryRun
             from .run_ownership import current_execution_ticket, RunOwnershipConflict
             expected_ticket = current_execution_ticket(run)
             run = ContentFactoryRun.objects.select_for_update().get(pk=run.pk)
@@ -687,6 +829,17 @@ def advance_workflow_attempt(run, *, preserve_run_clock=False, follow_moved_prev
             identifier = legacy.pk
         if op is None:
             op = WebsiteConnectionOperation.objects.select_for_update().get(pk=identifier, connection=website)
+        if (getattr(run, "workflow", "") == "repo_scan" and binding.get("scan_purpose") == "setup_repair"
+                and op.payload.get("run_id") != run.run_id):
+            raise WebsiteAuthorityError("website_operation_changed",
+                "Resume the original article after checking the website connection.")
+        if failed_target_repair(run):
+            # Recheck under the existing website and operation fences. A
+            # restart, cancellation or refund may have won since the page load.
+            current = ContentFactoryRun.objects.select_for_update().get(pk=run.pk)
+            if current.run_request != run.run_request or not original_draft_ready(current):
+                raise WebsiteAuthorityError("website_operation_changed",
+                    "Check the saved draft and website setup before resuming this article.")
         if expected_stopped_attempt is not None and (op.state != "blocked"
                 or op.payload.get("attempt") != expected_stopped_attempt or binding.get("operation_attempt") != expected_stopped_attempt):
             raise WebsiteAuthorityError("website_operation_changed", "The stopped website attempt changed.")

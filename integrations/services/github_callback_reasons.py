@@ -29,10 +29,13 @@ legacy success keeps its return and picker, but first binds and starts setup
 when exactly one repository is named like the domain
 (:func:`bind_legacy_domain_repository`).
 
-Slack and user-level OAuth, a missing or non-chat state, and every flow
-with both flags off keep today's responses byte for byte:
-:func:`begin_callback` returns None for them and the callers run their
-unchanged code.
+The signed Articles website step is an explicit, separate consent scope
+in both cohorts. It permits a first inventory only. A stale callback
+cannot replace a saved website or re-enable a disconnected one. The
+ordinary redirect switches never widen inventory consent.
+
+Slack and user-level OAuth, missing or non-chat state, and other flows
+with both flags off still use the existing callback.
 
 Nothing from a state that failed validation is ever used: a bad chat-shaped
 state goes to :func:`state_expired_redirect`, which carries no company, no
@@ -54,6 +57,8 @@ from django.conf import settings
 from django.core import signing
 from django.core.cache import cache
 from django.utils import timezone
+
+from . import github_website_access
 
 logger = logging.getLogger(__name__)
 
@@ -273,6 +278,18 @@ def chat_return_url(*, company_id, return_to, editor_return) -> str:
     return _frontend() + website_return_path(company_id)
 
 
+def inventory_return(value, company_id):
+    """Reconstruct the signed, company-scoped Articles check. Never retain caller URLs."""
+    if not value or not company_id or not isinstance(value, str):
+        return None
+    try:
+        UUID(str(company_id))
+    except ValueError:
+        return None
+    path = "/my-startup/onboarding?" + urlencode({"step": "repository", "company_id": str(company_id)})
+    return path if value in {path, _frontend() + path} else None
+
+
 def website_settings_return(value, company_id):
     """``/my-startup/website?company_id=<uuid>`` when ``value`` is exactly that, else None.
 
@@ -307,6 +324,24 @@ class ChatCallback:
     #: False for a legacy (or redirect-flag-off) organisation: failures still
     #: return with a reason, but success keeps the legacy return and picker.
     new_journey: bool = True
+
+    @property
+    def grant_only(self):
+        """A signed removal or move return only verifies provider access."""
+        context = getattr(self.oauth_state, "chat_context", None) or {}
+        return isinstance(context, dict) and "website_grant" in context
+
+    def installation_failure(self, reason):
+        """Keep the missing-installation result for earlier signed callbacks."""
+        context = getattr(self.oauth_state, "chat_context", None) or {}
+        if reason == UNAVAILABLE and context.get("existing_installation") is not True:
+            return NO_REPO
+        return reason
+
+    @property
+    def inventory_only(self):
+        """Only the signed Articles connect opts into checking before preparation."""
+        return bool(inventory_return(getattr(self.oauth_state, "return_url", None), self._state_company_id()))
 
     def redirect(self, reason):
         """A 302 with ``reason`` to this flow's validated return."""
@@ -373,7 +408,8 @@ def _bad_state(raw_state):
 def begin_callback(request) -> Optional[ChatCallback]:
     """Decide whether a GitHub callback takes the new-journey path.
 
-    Returns None for today's path (flag off, no state, a non-chat state, or a
+    Apart from signed Articles inventory returns, returns None for today's
+    path (flag off, no state, a non-chat state, or a
     valid Chat state of a legacy organisation): the caller then runs its
     unchanged code, so those responses stay byte for byte. Otherwise returns
     a :class:`ChatCallback`; when its ``response`` is set the caller returns
@@ -385,8 +421,7 @@ def begin_callback(request) -> Optional[ChatCallback]:
     route only as :func:`bad_state_redirect_applies` decides; otherwise it
     also returns None, and today's code answers its 400.
     """
-    if not (redirects_enabled() or all_chat_returns_enabled()):
-        return None
+    redirects = redirects_enabled() or all_chat_returns_enabled()
     raw_state = request.GET.get("state")
     if not raw_state or not is_chat_shaped_state(raw_state):
         return None
@@ -396,8 +431,16 @@ def begin_callback(request) -> Optional[ChatCallback]:
     try:
         payload = signing.loads(raw_state, salt=GITHUB_OAUTH_STATE_SALT, max_age=GITHUB_OAUTH_STATE_TIMEOUT_SECONDS)
     except (signing.BadSignature, ValueError, TypeError):
-        return _bad_state(raw_state)
+        return _bad_state(raw_state) if redirects else None
     context = payload.get("chat_context") if isinstance(payload, dict) else None
+    # A signed inventory handoff never falls through to legacy repository
+    # assignment, including when the optional founder redirects are disabled.
+    inventory = isinstance(context, dict) and inventory_return(
+        payload.get("return_url"), context.get("chat_company_id"))
+    grant = isinstance(context, dict) and ("website_grant" in context
+        or github_website_access.requested(payload.get("return_url")))
+    if not redirects and not inventory and not grant:
+        return None
     if not isinstance(context, dict) or payload.get("type") != "org" or _used(raw_state):
         return _bad_state(raw_state)
     from community_chat.startups.oauth_context import valid_chat_oauth_context
@@ -409,7 +452,7 @@ def begin_callback(request) -> Optional[ChatCallback]:
             if context.get("organization_id") is not None else None
     except (ValueError, TypeError):
         organization = None
-    if not chat_return_open(organization):
+    if not inventory and not grant and not chat_return_open(organization):
         return None
     try:
         oauth_state = validate_github_oauth_state(raw_state, request=request)
@@ -429,17 +472,25 @@ def begin_callback(request) -> Optional[ChatCallback]:
         flow.response = flow.redirect(STARTUP_CHANGED)
         return flow
     flow.organization = company.organization
+    if grant:
+        expected = github_website_access.scope(oauth_state.return_url, company, actor)
+        if not expected or expected != context.get("website_grant"):
+            flow.response = flow.redirect(STARTUP_CHANGED)
+            return flow
     if (request.GET.get("setup_action") or "") == "request":
         # Remember who asked, so the owner's approval can connect this founder.
         from integrations.services import github_owner_requests as owner_requests
-        if owner_requests.enabled():
+        # Delayed approvals must never trigger a binding or setup. The
+        # founder can return and explicitly check their access after approval.
+        if not grant and owner_requests.enabled():
             try:
                 # The founder's GitHub login lets the owner's approval be matched
                 # to this founder (GitHub names them as the requester), and to no one else.
                 logins = owner_requests.founder_github_logins(
                     actor, owner_requests.login_from_code(request.GET.get("code")))
                 owner_requests.record_request(organization=company.organization, user_id=context["user_id"],
-                                              company_id=company.pk, github_logins=logins)
+                                              company_id=company.pk, github_logins=logins,
+                                              **({"inventory_only": True} if flow.inventory_only else {}))
             except Exception:
                 logger.exception("github_owner_request_record_failed org=%s",
                                  getattr(company.organization, "pk", None))
@@ -529,50 +580,56 @@ def match_repository(domain, repositories):
     return MULTIPLE_REPOS, None
 
 
-def _user_installations(access_token):
+def _github_inventory(access_token, path, field):
+    """Read the complete authorized list before inferring a repository."""
     from integrations import http_client
-    response = http_client.get("https://api.github.com/user/installations",
-                               headers={"Authorization": f"Bearer {access_token}", "Accept": "application/vnd.github.v3+json"},
-                               timeout=(3, 20))
-    response.raise_for_status()
-    installations = response.json().get("installations")
-    return [row for row in installations if isinstance(row, dict) and row.get("id")] if isinstance(installations, list) else []
+    rows = []
+    for page in range(1, 11):
+        response = http_client.get("https://api.github.com/user/installations" + path,
+            headers={"Authorization": f"Bearer {access_token}", "Accept": "application/vnd.github.v3+json"},
+            params={"per_page": 100, "page": page}, timeout=(3, 20))
+        response.raise_for_status()
+        data = response.json()
+        items = data.get(field)
+        if not isinstance(items, list) or not all(isinstance(row, dict) for row in items):
+            raise ValueError("Incomplete GitHub inventory")
+        rows.extend(items)
+        total = data.get("total_count", len(rows))
+        if total == len(rows):
+            return rows
+        if not items or total < len(rows):
+            break
+    raise ValueError("Incomplete GitHub inventory")
 
 
-def _installation_repositories(access_token, installation_id):
-    from integrations import http_client
-    response = http_client.get(f"https://api.github.com/user/installations/{installation_id}/repositories",
-                               headers={"Authorization": f"Bearer {access_token}", "Accept": "application/vnd.github.v3+json"},
-                               timeout=(3, 20))
-    response.raise_for_status()
-    repositories = response.json().get("repositories")
-    return repositories if isinstance(repositories, list) else []
+def installation_inventory(access_token, installation_id):
+    """List the repositories on an installation returned by GitHub."""
+    return _github_inventory(access_token, f"/{installation_id}/repositories", "repositories")
 
 
-def resolve_installation_id(access_token, domain) -> Optional[str]:
-    """The installation to use when GitHub's callback carried no ``installation_id``.
-
-    Lists ``GET /user/installations`` with the founder's user token and
-    prefers the installation whose repositories include the domain-matching
-    repository; the only installation is used when none matches. Returns None
-    when there is none (the caller answers ``no_repo``).
-    """
+def installation_choice(access_token, domain):
+    """Resolve a code-only callback without choosing the first matching fork."""
     try:
-        installations = _user_installations(access_token)
+        installations = _github_inventory(access_token, "", "installations")
+        if not installations:
+            return None, NO_REPO
+        if any(type(row.get("id")) is not int or row["id"] < 1 for row in installations):
+            return None, UNAVAILABLE
+        if len(installations) == 1:
+            # The callback reads and checks this user's repositories next.
+            return str(installations[0]["id"]), None
+        matches = []
+        for installation in installations:
+            identifier = str(installation["id"])
+            repositories = installation_inventory(access_token, identifier)
+            candidates = domain_matches(domain, repositories)
+            matches.extend(identifier for _ in candidates)
+            if len(matches) > 1:
+                return None, MULTIPLE_REPOS
+        return (matches[0], None) if matches else (None, MULTIPLE_REPOS)
     except Exception:
         logger.warning("founder_github_installation_lookup_failed")
-        return None
-    if not installations:
-        return None
-    for installation in installations:
-        try:
-            repositories = _installation_repositories(access_token, installation["id"])
-        except Exception:
-            continue
-        keys = domain_name_keys(domain)
-        if any(_normalised(str(repo["full_name"]).split("/", 1)[1]) in keys for repo in push_candidates(repositories)):
-            return str(installation["id"])
-    return str(installations[0]["id"]) if len(installations) == 1 else None
+        return None, UNAVAILABLE
 
 
 def _repository_owned_elsewhere(organization, repo) -> bool:
@@ -686,7 +743,36 @@ def bind_legacy_domain_repository(*, config, user, company, repositories, instal
     return config.website_connection.github_repo if config.website_connection_id else None
 
 
-def bind_repository(*, config, user, company, repo, installation_id, owner_click) -> str:
+def bind_inventory_repository(*, config, user, company, repositories, installation_id, owner_click):
+    """Check a unique domain match only. A saved setup or an uncertain match needs the picker."""
+    if not push_candidates(repositories):
+        return NO_REPO
+    matches = domain_matches(config.organization.domain, repositories)
+    if len(matches) != 1 or (not config.website_connection_id and has_repository_setup(config)):
+        return MULTIPLE_REPOS
+    return bind_repository(config=config, user=user, company=company, repo=matches[0],
+                           installation_id=installation_id, owner_click=owner_click, inventory_only=True)
+
+
+def _first_inventory_binding(config, *, user, repo, installation_id):
+    """Verify outside the write lock and refuse if the website changed in the meantime."""
+    from django.db import transaction
+    from organizations.models import Organization
+    from content_factory import website_connections
+
+    prepared = website_connections.prepare_website_binding(config, user=user, repo=repo["full_name"])
+    if (str(prepared.metadata["installation_id"]) != str(installation_id)
+            or (repo.get("id") and repo["id"] != prepared.metadata["repository_id"])):
+        return None
+    with transaction.atomic():
+        Organization.objects.select_for_update().get(pk=config.organization_id)
+        config.refresh_from_db()
+        if has_repository_setup(config):
+            return None
+        return website_connections.bind_verified_website(config, prepared, user=user)
+
+
+def bind_repository(*, config, user, company, repo, installation_id, owner_click, inventory_only=False) -> str:
     """Bind ``repo`` (a GitHub repository dict) and start setup; the reason to return with."""
     from content_factory import website_connections
     from content_factory.founder_journey_cohort import update_marker
@@ -695,6 +781,12 @@ def bind_repository(*, config, user, company, repo, installation_id, owner_click
     full_name = str(repo["full_name"]).strip()
     current = config.website_connection
     if current is not None:
+        if inventory_only:
+            # A delayed grant cannot undo an intervening change of consent.
+            if (current.state == "connected" and same_repository(current, repo)
+                    and current.github_repo.casefold() == full_name.casefold()):
+                return CONNECTED
+            return MULTIPLE_REPOS
         if not same_repository(current, repo) or current.state == "paused":
             # A different or paused website stays as it is; the founder chooses explicitly.
             return MULTIPLE_REPOS
@@ -721,7 +813,12 @@ def bind_repository(*, config, user, company, repo, installation_id, owner_click
     reminted = False
     while True:
         try:
-            website_connections.bind_website(config, user=user, repo=full_name, app_root="", branch="")
+            if inventory_only:
+                bound = _first_inventory_binding(config, user=user, repo=repo, installation_id=installation_id)
+                if bound is None:
+                    return MULTIPLE_REPOS
+            else:
+                bound = website_connections.bind_website(config, user=user, repo=full_name, app_root="", branch="")
             break
         except WebsiteAuthorityError as exc:
             if not reminted and getattr(exc, "code", "") in _REMINT_FAILURES:
@@ -742,8 +839,32 @@ def bind_repository(*, config, user, company, repo, installation_id, owner_click
             update_marker(organization, owner_click_required=True)
         except Exception:
             logger.exception("founder_github_owner_click_marker_failed org=%s", organization.pk)
-    _start_prepare(config, company=company, user=user)
+    if inventory_only:
+        _start_inventory(bound, company=company, user=user)
+    else:
+        _start_prepare(config, company=company, user=user)
     return CONNECTED
+
+
+def _start_inventory(website, *, company, user):
+    """Use the normal guarded scan endpoint. Preparation and publishing require later actions."""
+    from types import SimpleNamespace
+    from content_factory.website_connections import contract_for
+    from content_factory.vibe_marketing_views import VibeMarketingScanView
+    try:
+        key = f"articles-inventory:{website.pk}:{website.generation}:{website.configuration_version}"
+        data = {**contract_for(website), "company_id": str(company.pk),
+                "configuration_revision": website.configuration_version, "scan_purpose": "inventory",
+                "article_surface_mode": "not_sure", "auto_setup_preview": False,
+                "scaffold_if_missing": False, "force_refresh": False, "idempotency_key": key}
+        request = SimpleNamespace(user=user, data=data, method="POST", META={},
+                                  query_params={"company_id": str(company.pk)}, headers={"Idempotency-Key": key})
+        response = VibeMarketingScanView().post(request)
+        if response.status_code >= 400:
+            logger.warning("articles_inventory_refused status=%s", response.status_code)
+    except Exception:
+        # The grant succeeded independently. The client offers Check website when no run exists.
+        logger.exception("articles_inventory_start_failed company=%s", company.pk)
 
 
 def _start_prepare(config, *, company, user) -> None:

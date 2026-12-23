@@ -211,6 +211,9 @@ def start_publish(*, context, source_run, user):
     if (not getattr(settings, 'ARTICLES_PUBLISH_REVIEWED_DRAFT_ENABLED', False)
             or not p2_foundation.p2_applies(organization)):
         raise PublishReviewedError('not_offered', 'Publishing this draft is not available yet.')
+    from .website_removal_manifest import archived_run
+    if archived_run(organization.pk, source_run):
+        raise PublishReviewedError("not_offered", "This article is archived. Its saved copy is read-only.")
     existing_id = _mapping(_mapping(source_run.result).get('publish_offer_v1')).get('run_id')
     if existing_id:
         run = ContentFactoryRun.objects.filter(run_id=existing_id, organization=organization).first()
@@ -310,6 +313,9 @@ def retry_publish(run):
     """Retry only the retained approved body and destination; never read or generate a new draft."""
     from django.contrib.auth import get_user_model
     run.refresh_from_db()
+    from .website_removal_manifest import archived_run
+    if archived_run(run.organization_id, run):
+        raise PublishReviewedError("not_offered", "This article is archived. Its saved copy is read-only.")
     if _mapping(run.run_request).get("hosted_site_id"):
         raise PublishReviewedError("not_offered", "MLAI no longer hosts blogs. Publish this article to your own website.")
     if (not getattr(settings, 'ARTICLES_PUBLISH_REVIEWED_DRAFT_ENABLED', False)
@@ -384,7 +390,8 @@ def sync_published_article(run):
     """Project attested child deployment onto the original article without changing its source identity."""
     from urllib.parse import urlsplit
     from .preview_domain_claim import public_host
-    from .models import WrittenArticle, ArticlePublishStatus
+    from .models import ArticlePublishStatus
+    from .website_removal_manifest import current_articles
     request, result = _mapping(run.run_request), _mapping(run.result)
     source = ContentFactoryRun.objects.filter(run_id=request.get('source_run_id'), organization_id=run.organization_id).first()
     if source is None or getattr(published_child_for_source(source), 'pk', None) != run.pk:
@@ -397,7 +404,7 @@ def sync_published_article(run):
     if (parsed is None or parsed.scheme != 'https' or parsed.username or parsed.password or parsed.query or parsed.fragment
             or public_host(url) != public_host(source.organization.domain)):
         return None
-    article = WrittenArticle.objects.filter(organization_id=source.organization_id, source_run_id=source.run_id).order_by('-created_at').first()
+    article = current_articles(source.organization_id).filter(source_run_id=source.run_id).order_by('-created_at').first()
     if article is None:
         return None
     now = timezone.now()

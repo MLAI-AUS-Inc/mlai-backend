@@ -582,6 +582,7 @@ class NarrativeTests(SimpleTestCase):
             stack.enter_context(patch.object(tools, "company_for", return_value=company))
             stack.enter_context(patch.object(tools, "_brief", return_value={}))
             stack.enter_context(patch.object(tools, "resolve_update", return_value=(draft, False)))
+            stack.enter_context(patch("startup_updates.agent_requests.own_apps_request", return_value=None))
             save = stack.enter_context(patch.object(tools, "save_revision"))
             capture = stack.enter_context(patch.object(tools, "capture_snapshot"))
             result = tools.save_draft.__wrapped__(principal(), arguments)

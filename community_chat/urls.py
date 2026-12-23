@@ -17,6 +17,10 @@ from .account_ban_views import AccountBanView
 from .member_entry_view import member_entry_status
 from .client_events import ClientEventsView
 from .desktop_installs import DesktopHeartbeatView
+from .socials_views import (
+    SocialsCalendarView, SocialsCancelView, SocialsMoveView, SocialsPostView,
+    SocialsUploadView, SocialsUploadCompleteView,
+)
 from .admin_member_progress_views import AdminMemberProgressView
 from .admin_wrapped_stats_views import AdminWrappedStatsSendView, AdminWrappedStatsView
 from .admin_monthly_update_checks import AdminMonthlyUpdateChecksView
@@ -92,6 +96,7 @@ from .mentoring_views import (
     MentoringAdminSessionsView,
 )
 from .mentoring_booking_views import (
+    MentorCalendarCopyView,
     MentorBookingQuoteView,
     MentorInstantBookingView,
     MentorBookingAttemptView,
@@ -163,6 +168,7 @@ urlpatterns = [
     path("mentor/application/check/", MentorApplicationCheckView.as_view(), name="community_chat_mentor_application_check"),
     path("mentor/application/", MentorApplicationView.as_view(), name="community_chat_mentor_application"),
     path("mentor/sessions/", MentorSessionsView.as_view(), name="community_chat_mentor_sessions"),
+    path("mentor/sessions/<uuid:session_id>/calendar.ics", MentorCalendarCopyView.as_view(), name="community_chat_mentor_calendar_copy"),
     path("mentor/sessions/<uuid:session_id>/accept/", MentorSessionAcceptView.as_view(), name="community_chat_mentor_session_accept"),
     path("mentor/sessions/<uuid:session_id>/decline/", MentorSessionDeclineView.as_view(), name="community_chat_mentor_session_decline"),
     path("mentor/sessions/<uuid:session_id>/cancel/", MentorSessionCancelView.as_view(), name="community_chat_mentor_session_cancel"),
@@ -226,6 +232,16 @@ urlpatterns = [
         AdminWrappedStatsSendView.as_view(),
         name="community_chat_admin_wrapped_stats_media_intel",
     ),
+    path("shop/", include("shop.member_urls")),
+    path("admin/shop/", include("shop.urls")),
+    path("admin/socials/", SocialsCalendarView.as_view(), name="community_chat_socials"),
+    # Old servers ignored unknown fields. Advanced posts must never fall back to text.
+    path("admin/socials/posts/", SocialsPostView.as_view(), name="community_chat_socials_post"),
+    path("admin/socials/uploads/", SocialsUploadView.as_view(), name="community_chat_socials_upload"),
+    path("admin/socials/uploads/complete/", SocialsUploadCompleteView.as_view(),
+         name="community_chat_socials_upload_complete"),
+    path("admin/socials/<slug:post_id>/move/", SocialsMoveView.as_view(), name="community_chat_socials_move"),
+    path("admin/socials/<slug:post_id>/cancel/", SocialsCancelView.as_view(), name="community_chat_socials_cancel"),
     path("admin/team/", AdminTeamView.as_view(), name="community_chat_admin_team"),
     path("admin/team/search/", AdminTeamSearchView.as_view(), name="community_chat_admin_team_search"),
     path("admin/team/<int:member_id>/", AdminTeamMemberView.as_view(), name="community_chat_admin_team_member"),
@@ -398,6 +414,7 @@ urlpatterns[_admin_access + 1:_admin_access + 1] = [
 
 urlpatterns[_admin_access + 1:_admin_access + 1] = [
     path(route, lazy_view("community_chat.startup_portfolio_views", view)) for route, view in (
+        ("admin/startups/security/", "SecurityScansView"),
         ("admin/startups/portfolio/", "ListView"),
         ("admin/startups/portfolio/trends/", "TrendsView"),
         ("admin/startups/portfolio/reminders/preview/", "ReminderPreviewView"),

@@ -27,10 +27,29 @@ connector fields. No schema change or regeneration of past updates is required.
   by ID, including distinct bots with the same name. ChatGPT Dot, Grok, Muse and
   Claude Duet use the connected identity and private profile. Review binds the
   recipient, channel, `native_pulse_binding_revision`, startup, month, draft revision,
-  notes, selected files and source choices. Personal agents receive startup context
-  and reviewed notes and file text. Connector credentials and records stay out of
-  the handoff. A changed pairing or draft requires a fresh review. Selection alone
-  sends nothing. If the reviewed endpoint is unavailable, stop without sending a DM.
+  notes, selected files and source choices. A changed pairing or draft requires a
+  fresh request. Selection alone sends nothing. If the endpoint is unavailable, stop
+  without sending a DM.
+- `toolScope` on `agent-draft-reply/` says what the agent may use. `own_apps` ("Draft
+  with <agent>") asks it to search the apps connected to it, read only, and to list
+  every app it tried in `coverageNotes`. `brief_only` keeps it to the startup context,
+  reviewed notes and file text; clients that send no `toolScope` showed the founder
+  that narrower promise, so they keep it. In both, MLAI's own connector credentials
+  and records stay out of the handoff.
+- Each request is one `PulseAgentRequest` row (ids and state only, never message
+  text). The scheduler (`run_agent_scheduler --native`, stage `pulse_agent_requests`)
+  reads the answer when no page is open: 6 hours for ChatGPT and Grok, 24 for Muse
+  and Claude Duet, whose inbox is only read when the founder opens them. Ownership,
+  the startup, the private room and the exact pairing are rechecked every time. A
+  new request for the month replaces the open one. `GET agent-draft-reply/?month=`
+  returns the latest request, so a reloaded page shows its progress.
+- An `own_apps` answer replaces every section (earlier text stays in the revision
+  history). An answer with no highlights and no app sources is not saved. If the
+  founder edited meanwhile, theirs stays and the agent's becomes a separate private
+  draft. Xero and Stripe figures connected to MLAI refresh while the agent writes and
+  join the same revision when ready. `agentProvenance.mentions_amounts` marks text
+  that contains money amounts. With `PULSE_RUN_NOTIFICATIONS_ENABLED`, a finished or
+  stopped request sends the founder one MLAI message and email.
 - The global `PULSE_AGENT_CHAT_REPLY_SAVE_ENABLED` flag controls private drafting.
   With it enabled, `PULSE_AGENT_APPS_DISABLED` can hold back individual routes
   (comma-separated `openai-dot`, `grok-bot`, `meta-muse`, `claude-duet`). Keep

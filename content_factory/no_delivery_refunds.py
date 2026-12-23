@@ -161,6 +161,36 @@ def _original_free_run(run):
     return None
 
 
+def draft_resume_pending(run, *, now=None):
+    """Protect a reserved parent resume until the worker responds or its observation window ends."""
+    from uuid import UUID
+    from .run_user_resume import failed_target_repair
+    from .website_models import WebsiteConnectionOperation
+    if not failed_target_repair(run):
+        return False
+    request = run.run_request
+    attempt = request.get("operation_attempt")
+    generation = request.get("connection_generation")
+    if (request.get("roo_points_billing_status") != "charged" or type(attempt) is not int or attempt < 2
+            or type(generation) is not int):
+        return False
+    try:
+        operation_id = UUID(str(request.get("operation_id")))
+        connection_id = UUID(str(request.get("website_connection_id")))
+    except ValueError:
+        return False
+    # Match the parent's exact reserved attempt. A cancelled scan can leave
+    # resume_pending on the same operation one attempt ahead of its parent.
+    # Bound a lost response like the reconciliation sweep's observation window.
+    now = now or timezone.now()
+    return WebsiteConnectionOperation.objects.filter(
+        pk=operation_id, connection_id=connection_id, connection__organization_id=run.organization_id,
+        generation=generation, action="workflow", state="running", payload__run_id=run.run_id,
+        payload__attempt=attempt, payload__resume_pending=True,
+        updated_at__gte=now - timedelta(minutes=15),
+    ).exists()
+
+
 def refund_decision(run, *, now=None) -> dict:
     """Compute a settlement from current backend evidence, never a requested credit amount."""
     request, result = _mapping(run.run_request), _mapping(run.result)
@@ -173,6 +203,8 @@ def refund_decision(run, *, now=None) -> dict:
     owner_cancel = result.get("cancellation_reason") in OWNER_CANCEL_REASONS and run.status == "cancelled"
     if _delivery(run):
         return {**decision, "action": "keep", "why": "owner_cancelled_after_delivery" if owner_cancel else "delivered"}
+    if draft_resume_pending(run, now=now):
+        return {**decision, "why": "dispatch_unresolved"}
     if _mapping(_mapping(result.get("self_heal_v1")).get("pending_action")).get("state") == "reconciliation_required":
         return {**decision, "why": "dispatch_unresolved"}
     if publication_state(run) == "unknown":

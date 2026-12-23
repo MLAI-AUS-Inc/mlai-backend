@@ -8,7 +8,7 @@ from community_chat.onboarding import has_community_access
 from founder_tools.membership import companies_for_user
 from founder_tools.models import VibeRaisingCompany
 from startup_updates.mcp import draft_task, oauth, private_drafts
-from startup_updates.mcp.config import DOT_SCOPES, availability, capability_catalog, client_catalog, mcp_url, mlai_url, public_base
+from startup_updates.mcp.config import DOT_SCOPES, SOCIALS_SCOPE, availability, capability_catalog, client_catalog, mcp_url, mlai_url, public_base
 from .views import ChatStartupAccess
 from django.conf import settings
 
@@ -39,6 +39,8 @@ def consent_eligibility(member, intent, companies, unavailable):
     """Say before approval, in plain words, when this account cannot receive a token."""
     if not member:
         return {"ok": False, "reason": MEMBERSHIP_REASON, "code": "community_membership_required"}
+    if not intent["scopes"]:
+        return {"ok": False, "reason": "Socials needs a verified MLAI admin or committee device and a calendar account you can publish to.", "code": "socials_unavailable"}
     startup_only = intent["resource"] != mlai_url() or all(scope.startswith(("startup:", "article:")) for scope in intent["scopes"])
     if startup_only and not companies:
         return {"ok": False, "reason": STARTUPS_BLOCKED_REASON if unavailable else NO_STARTUP_REASON, "code": "no_startup"}
@@ -123,8 +125,16 @@ class AgentAuthorizationView(ChatStartupAccess, APIView):
                 # the native relay cannot currently return channel metadata.
                 community_reason = str(exc.detail)
         private = bool(intent.get("privateDraftsOnly"))
+        accounts = []
+        if SOCIALS_SCOPE in intent["scopes"]:
+            from startup_updates.mcp.socials import consent_accounts
+            if member and not private and intent["resource"] == mlai_url():
+                accounts = consent_accounts(request.user, request.auth)
+            if not accounts:
+                intent = {**intent, "scopes": [s for s in intent["scopes"] if s != SOCIALS_SCOPE]}
         capabilities = private_drafts.capabilities(intent["scopes"]) if private else capability_catalog(intent["scopes"])
         return Response({"resource": intent["resource"], "capabilities": capabilities, "privateDraftsOnly": private,
+            **({"socialAccounts": accounts} if accounts else {}),
             "nativeInstallations": native_installations, "nativeInstallationReason": native_reason,
             "communityChannels": channels, "communityReason": community_reason, "requestId": intent["requestId"], "clientName": intent["clientName"],
             "scopes": intent["scopes"], "redirectOrigin": intent["redirectOrigin"], "expiresAt": intent["expiresAt"],
@@ -147,6 +157,7 @@ class AgentAuthorizationView(ChatStartupAccess, APIView):
             url = oauth.approve_intent(request_id, user=request.user, session=request.auth,
                 company_id=company_id, approve=request.data["approve"], scopes=request.data.get("scopes"),
                 community_channel_ids=request.data.get("communityChannelIds"),
+                social_account_ids=request.data.get("socialAccountIds"),
                 native_installation_id=request.data.get("nativeInstallationId"))
         except oauth.OAuthError as exc:
             raise ValidationError(exc.description) from exc
@@ -196,6 +207,17 @@ class AgentDraftReplyView(ChatStartupAccess, APIView):
         from startup_updates.mcp import chat_reply
         chat_reply.require_enabled()
 
+    @property
+    def startup_throttle_scope(self):
+        return "my_startup_poll" if self.request.method == "GET" else super().startup_throttle_scope
+
+    def get(self, request):
+        """The latest request for ``?month=``, so a reloaded page shows its progress again."""
+        from startup_updates.mcp import chat_reply
+        from startup_updates.mcp.tools import month_date
+        return Response({"request": chat_reply.current_request(user=request.user, company=self.company,
+            month=month_date(request.query_params.get("month")))})
+
     def post(self, request):
         from django.utils import timezone
         from startup_updates.models import MonthlyUpdateDraft, StartupProfile
@@ -223,7 +245,8 @@ class AgentDraftReplyView(ChatStartupAccess, APIView):
             zone=draft_task.zone_for(data.get("timezone"), reporting), reporting_zone=draft_task.zone_for(reporting),
             now=timezone.now(), update=update, app_id=data.get("appId", chat_reply.DOT_APP),
             binding_revision=data.get("bindingRevision"),
-            review=chat_reply.review_inputs(data, request.user, self.company, update))
+            review=chat_reply.review_inputs(data, request.user, self.company, update),
+            scope=chat_reply.requested_scope(data))
         return Response(result, status=202)
 
 
@@ -233,6 +256,8 @@ class AgentDraftReplyStatusView(AgentDraftReplyView):
     Polled by the Pulse screen. Reading the reply may save it, so this is a
     POST, charged to the polling budget rather than the write budget.
     """
+
+    http_method_names = ["post", "options"]
 
     @property
     def startup_throttle_scope(self):

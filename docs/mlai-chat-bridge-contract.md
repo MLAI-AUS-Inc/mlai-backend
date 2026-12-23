@@ -242,6 +242,32 @@ Roll out this backend endpoint before the corresponding Public Roo change.
 Both use the existing Roo API key and bridge configuration; no schema or Slack
 scope changes are required. Do not replay an old points request automatically.
 
+## Public Roo observations and meme images
+
+The Roo-only actor endpoint also accepts `purpose=community_post` for
+originals in active public Community mirrors. It requires a current account,
+device, consent and an acknowledged account-bound create from either posting
+mode. The response echoes the exact transport scope and returns
+`source_event_id`, `posting_mode`, `actor_profile_id`, a verified
+`actor_slack_user_id` or empty string, original `text`, `mentions_roo`,
+`has_media` and `images`. A message with a signed tag still needs the
+ordinary mention resolver before it can run a command. The observation
+does not provide recipient authority.
+
+Only untagged top-level images in MLAI's public `#random-and-memes` can
+supply image descriptors. Each descriptor contains `sha256`, `mime` and
+`size`. The limit is three signed JPEG, PNG, GIF or WebP images totalling
+8 MiB. The caption excludes those attachments. Add `image_sha256` to the
+same authenticated query to read one descriptor's bytes. The backend repeats
+the checks and uses the event-scoped adapter export. Caller URLs never
+select media. A size or digest mismatch fails closed. Responses are no-store.
+
+The [automatic reward contract](roo-chat-only-points.md#community-post-rewards)
+covers canonical recipients. Deploy this backend before Public Roo. No new
+configuration, database changes or historical replay are needed. The
+[offline post tests](../integrations/tests_bridge_community_post.py) use
+synthetic receipts and a stub adapter.
+
 ## Automatic link-love replies
 
 The Roo actor endpoint also accepts `purpose=link_love` for original replies in
@@ -253,9 +279,9 @@ and whether the author owns the root. It requires neither a Roo mention nor a
 Slack account and never grants general command or administrator authority.
 
 `POST /api/v1/points/system/award/` can select `target_profile_id` instead of
-`target_slack_id` only with the strict Roo credential, a verified consenting
-account, exactly two points, reason `link-love` and a stable link-love operation
-key. The backend canonicalizes Slack and Chat keys to one member/post operation,
+`target_slack_id` for link-love with the strict Roo credential, a verified
+consenting account, exactly two points, reason `link-love` and a stable
+link-love operation key. The backend canonicalizes Slack and Chat keys to one member/post operation,
 honoring historical Slack awards. It returns the account display name for
 escaped presentation, independently of recipient identity. No schema changes.
 
@@ -775,6 +801,34 @@ Community Chat exposes these owner-authenticated endpoints:
   sharing consent, and Roo's replies in that group DM are mirrored. If Slack
   refuses to add Roo, the 400 carries `code: "roo_group_dm_refused"`. Brief
   shared-budget waits (up to 4 seconds in total) are absorbed before answering.
+- Clients can opt in with `resumable: true`. Enable
+  `MESSAGE_SYNC_DM_COMPOSE_ENABLED` on bridge workers before web servers.
+  The default is off and legacy opens stay synchronous. A busy connection
+  returns HTTP 202 with `state: waiting` before any work is queued. Repeat
+  the original request in this case. HTTP 202 with `state: provisioning`
+  includes a `request_id`. Poll the same endpoint with `resumable: true`,
+  `action: compose_status`, `recipients` and `request_id`. Omit the ID to
+  recover a lost first response. This lookup never enqueues work.
+  The Slack connection's sync cursor holds up to eight intents for three
+  minutes. The last sixteen results are reusable for five minutes. Matching
+  requires the same recipients, workspace, consenting owner, OAuth generation
+  and verified device. Workers never replay an interrupted claim automatically.
+  HTTP 409 requires explicit user action. HTTP 200 with `state: ready`
+  returns both conversation IDs and the display name. Verify relay membership
+  before entering the room. Opening a room sends no message and does not wait
+  for history. For rollback, disable web admission first and let the workers
+  finish pending claims before disabling the worker flag.
+- On the same endpoint, `action: delivery_receipts` accepts `channel_id` and
+  up to twenty hex `event_ids`. The `deliveries` map reports `pending`,
+  `confirmed`, `stopped` or `unconfirmed` for the authenticated device's own
+  creates in the current room audience. Only a completed record with a Slack
+  timestamp confirms delivery. Missing evidence never authorizes a resend.
+  This action works independently of the compose flag.
+- `MESSAGE_SYNC_DM_PRIORITY_ENABLED` defaults off. Enable on web and workers
+  together to let background pages yield briefly during interactive work,
+  bound history read timeouts, prefer outgoing private deliveries and settle
+  a matching Slack owner echo before retry. Disable to restore the prior
+  scheduling policy.
 - When MLAI's own Slack request budget defers a call (or Slack itself returns
   429), both `slack/users/` and `slack/dms/` answer `429` with
   `{"error": "slack_rate_limited", "retry_after_seconds": N, "detail": "..."}`

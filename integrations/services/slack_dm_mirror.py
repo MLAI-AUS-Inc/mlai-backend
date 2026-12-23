@@ -13,6 +13,7 @@ import hashlib
 import hmac
 import json
 import logging
+import re
 import time
 import uuid
 from dataclasses import dataclass
@@ -587,6 +588,8 @@ def _lock_slack_grant_api_authority(
     guard_discovery(grant, connection)
     from integrations.services.message_sync.read_state import guard_read_state
     guard_read_state(grant, connection)
+    from .slack_dm_operations import guard_compose
+    guard_compose(grant, connection)
     return grant, connection
 
 
@@ -605,9 +608,24 @@ def _call_slack_with_grant_authority(
     lease, so a disconnect that wins between pages prevents the next request.
     """
 
+    if method in {"conversations_history", "conversations_replies", "conversations_list"}:
+        from .slack_dm_operations import defer_background_read
+        from .message_sync.scheduler import BudgetDeferred
+        if defer_background_read(authority.user_id):
+            raise BudgetDeferred(2, reason="interactive_dm")
     with transaction.atomic():
+        started = time.monotonic()
         _, connection = _lock_slack_grant_api_authority(authority, required_scopes=required_scopes)
-        return _invoke_slack_with_locked_connection(authority, connection, method, before_request=None, **kwargs)
+        acquired = time.monotonic()
+        try:
+            return _invoke_slack_with_locked_connection(authority, connection, method, before_request=None, **kwargs)
+        finally:
+            finished = time.monotonic()
+            if finished - started >= 1:
+                logger.info(
+                    "Slow private Slack method=%s authority_ms=%.0f transport_ms=%.0f",
+                    method, (acquired - started) * 1000, (finished - acquired) * 1000,
+                )
 
 
 def _invoke_slack_with_locked_connection(authority, connection, method, *, before_request=None, **kwargs):
@@ -625,8 +643,16 @@ def _invoke_slack_with_locked_connection(authority, connection, method, *, befor
     budget_options = {"workspace_id": authority.workspace_id, "app_id": user_app_id()}
     if before_request is not None:
         budget_options["before_request"] = before_request
+    options = {}
+    if getattr(settings, "MESSAGE_SYNC_DM_PRIORITY_ENABLED", False) and method in {
+        "conversations_history", "conversations_replies", "conversations_list",
+    }:
+        # Return control to the worker instead of sleeping/retrying under consent locks.
+        options = {"retry_handlers": []}
     client = budgeted_client(WebClient(
-        token=str(connection.access_token or "").strip(), timeout=_slack_sdk_timeout_seconds(),
+        token=str(connection.access_token or "").strip(),
+        timeout=min(3, _slack_sdk_timeout_seconds()) if options else _slack_sdk_timeout_seconds(),
+        **options,
     ), **budget_options)
     try:
         return getattr(client, method)(**kwargs)
@@ -1030,11 +1056,34 @@ def open_slack_dm(
         if str(value or "").strip()
     }
     expected_members = {grant.slack_user_id, *requested_ids}
+    # Slack can allocate C-prefixed IDs to group DMs. A C prefix is also
+    # used for channels, so require Slack's type and complete membership
+    # before registering one as a private mirror.
+    modern_group_id = len(requested_ids) > 1 and bool(re.fullmatch(r"C[A-Z0-9]+", channel_id))
+    if modern_group_id and not _is_external_shared_conversation(raw_channel):
+        if raw_channel.get("is_mpim") is not True:
+            info = _call_slack_interactive(
+                authority, "conversations_info", required_scopes=required_scopes, channel=channel_id,
+            )
+            raw_channel = info.get("channel") or {}
+        if (
+            not isinstance(raw_channel, dict)
+            or raw_channel.get("id") != channel_id
+            or raw_channel.get("is_mpim") is not True
+            or raw_channel.get("is_im")
+            or _is_external_shared_conversation(raw_channel)
+        ):
+            raise SlackDmMirrorError("Slack returned an unsupported conversation.")
+        returned_members = set(_conversation_participant_ids(
+            authority, raw_channel, owner_slack_user_id=grant.slack_user_id,
+        ))
+        if returned_members != expected_members:
+            raise SlackDmMirrorError("Slack returned an unsupported conversation.")
     if (
         not channel_id
         or _is_external_shared_conversation(raw_channel)
         or (len(requested_ids) == 1 and not channel_id.startswith("D"))
-        or (len(requested_ids) > 1 and not channel_id.startswith("G"))
+        or (len(requested_ids) > 1 and not (channel_id.startswith("G") or modern_group_id))
         or (
             len(requested_ids) == 1
             and returned_counterpart
@@ -1058,7 +1107,10 @@ def open_slack_dm(
         required_scopes=required_scopes,
         slack_conversation_id=channel_id,
         participant_slack_ids=participant_ids,
-        channel_metadata={OWNER_OPENED_KEY: owner_open_intent(grant, authenticated_public_key)},
+        channel_metadata={
+            "kind": "im" if len(requested_ids) == 1 else "mpim",
+            OWNER_OPENED_KEY: owner_open_intent(grant, authenticated_public_key),
+        },
         participant_profiles={
             slack_user_id: profile_cache[slack_user_id]
             for slack_user_id in participant_ids
@@ -3704,6 +3756,22 @@ def _is_slack_echo(
             metadata__slack_ts=message_id,
         ).exists():
             return True
+        # A signed owner echo can arrive after the HTTP response was lost.
+        # Settle the durable create before its retry, under the same audience
+        # lock used by history reconciliation. Never infer success from text.
+        if (client_message_id and message_id and conversation.participant_hash
+                and normalized.get("source_author_id") == conversation.grant.slack_user_id
+                and getattr(settings, "MESSAGE_SYNC_DM_PRIORITY_ENABLED", False)):
+            outbound = query.select_for_update().filter(
+                operation=CommunityBridgeDeliveryType.CREATE,
+                status__in=["pending", "processing"],
+                metadata__participant_hash=conversation.participant_hash,
+                metadata__client_msg_id=client_message_id,
+            ).first()
+            if outbound is not None:
+                _slack_ts_sort_key(message_id)
+                _complete_outbound_history_echo_locked(outbound, slack_ts=message_id)
+                return True
         return bool(
             client_message_id
             and query.filter(
@@ -4284,6 +4352,8 @@ def ingest_mlai_dm_event(payload: dict[str, Any]) -> dict[str, Any] | None:
         CommunityBridgeDeliveryType.REACTION_REMOVE,
     }:
         target_source_message_id = parent_message_id
+    from .slack_dm_operations import prioritize_user
+    prioritize_user(conversation.grant.user_id)
     delivery_metadata = {
         "source_event_id": message_id,
         "source_parent_message_id": parent_message_id,
@@ -4570,6 +4640,14 @@ def _claim_ready_private_delivery_batch(*, limit: int) -> list[SlackDmMirrorDeli
             prioritize_open_conversations,
         )
 
+        priority = ()
+        if getattr(settings, "MESSAGE_SYNC_DM_PRIORITY_ENABLED", False):
+            # Preserve FIFO within each direction. An outbound send should
+            # not wait for a backlog of history from the opposite direction.
+            priority = (Case(
+                When(source_platform=CommunityBridgePlatform.BUZZ, then=Value(0)),
+                default=Value(1),
+            ),)
         if getattr(settings, "MESSAGE_SYNC_ENABLED", False):
             candidate_conversation_id = fair_private_candidate(claim_now, REGISTRATION_STATE_PREFIX)
         else:
@@ -4585,7 +4663,7 @@ def _claim_ready_private_delivery_batch(*, limit: int) -> list[SlackDmMirrorDeli
                     conversation_field="conversation_id",
                 )
                 .exclude(source_message_id__startswith=REGISTRATION_STATE_PREFIX)
-                .order_by("-foreground_refresh", "available_at", "id")
+                .order_by(*priority, "-foreground_refresh", "available_at", "id")
                 .values_list("conversation_id", flat=True)
                 .first()
             )
@@ -4639,7 +4717,7 @@ def _claim_ready_private_delivery_batch(*, limit: int) -> list[SlackDmMirrorDeli
                     available_at__lte=claim_now,
                 )
                 .exclude(source_message_id__startswith=REGISTRATION_STATE_PREFIX)
-                .order_by("available_at", "id")
+                .order_by(*priority, "available_at", "id")
                 .first()
             )
             if seed is None:
@@ -4670,7 +4748,7 @@ def _claim_ready_private_delivery_batch(*, limit: int) -> list[SlackDmMirrorDeli
                     available_at__lte=claim_now,
                 )
                 .exclude(source_message_id__startswith=REGISTRATION_STATE_PREFIX)
-                .order_by("available_at", "id")[:limit]
+                .order_by(*priority, "available_at", "id")[:limit]
             )
             bounded_candidates = []
             text_bytes = 0
@@ -5076,19 +5154,11 @@ def _provision_owner_conversation(
     owner-controlled mirror without their own independent Slack link.
     """
 
+    from .slack_dm_operations import guard_compose
     _reconcile_registration_cleanup(
         conversation.grant_id,
         raise_on_pending=False,
     )
-    with transaction.atomic():
-        SlackDmMirrorGrant.objects.select_for_update().get(pk=conversation.grant_id)
-        if _registration_cleanup_pending_locked(
-            conversation.grant_id,
-            conversation_id=conversation.pk,
-        ):
-            raise SlackDmMirrorError(
-                "Previous private registration cleanup is still pending."
-            )
     provision_request: dict[str, Any] | None = None
     deferred_error: Exception | None = None
     with transaction.atomic():
@@ -5097,6 +5167,14 @@ def _provision_owner_conversation(
         grant = SlackDmMirrorGrant.objects.select_for_update().get(
             pk=conversation.grant_id
         )
+        if _registration_cleanup_pending_locked(
+            conversation.grant_id,
+            conversation_id=conversation.pk,
+        ):
+            raise SlackDmMirrorError(
+                "Previous private registration cleanup is still pending."
+            )
+        guard_compose(grant, None)
         conversation = SlackDmMirrorConversation.objects.select_for_update().get(
             pk=conversation.pk
         )
@@ -5116,6 +5194,7 @@ def _provision_owner_conversation(
     provision_error: Exception | None = None
     authority_error: Exception | None = None
     current_intent = False
+    registration_started = time.monotonic()
     with transaction.atomic():
         # A durable attempt exists before the adapter call, but device revoke
         # must also be unable to return while that POST can still create a
@@ -5125,6 +5204,7 @@ def _provision_owner_conversation(
         grant = SlackDmMirrorGrant.objects.select_for_update().get(
             pk=conversation.grant_id
         )
+        guard_compose(grant, None)
         conversation = SlackDmMirrorConversation.objects.select_for_update().get(
             pk=conversation.pk
         )
@@ -5161,6 +5241,7 @@ def _provision_owner_conversation(
             and [device.public_key.lower() for device in locked_devices]
             == callback_author_pubkeys
         )
+        authority_checked = time.monotonic()
         if not authority_current:
             # The transaction that changed consent, participants, device
             # authority, or the authoritative attempt is responsible for
@@ -5191,18 +5272,26 @@ def _provision_owner_conversation(
                     **({"private_audience": provision_request["private_audience"]} if provision_request.get("private_audience") else {}),
                 )
             except Exception as exc:
+                adapter_finished = time.monotonic()
                 _record_ambiguous_registration_attempt(
                     provision_request["attempt_id"],
                     exc,
                 )
                 provision_error = exc
             else:
+                adapter_finished = time.monotonic()
                 current_intent = _finalize_registration_attempt(
                     provision_request["attempt_id"],
                     channel_id=str(provisioned["channel_id"]),
                 )
     if authority_error is not None:
         raise authority_error
+    logger.info(
+        "Private registration attempt_id=%s authority_ms=%.0f adapter_ms=%.0f finalize_ms=%.0f active=%s",
+        provision_request["attempt_id"], (authority_checked - registration_started) * 1000,
+        (adapter_finished - authority_checked) * 1000, (time.monotonic() - adapter_finished) * 1000,
+        current_intent,
+    )
     if provision_error is not None:
         raise provision_error
     _reconcile_registration_cleanup(
@@ -7710,7 +7799,15 @@ def _deliver_private(delivery: SlackDmMirrorDelivery) -> None:
             record_publication_locked(conversation)
             return
         if delivery.source_platform == CommunityBridgePlatform.BUZZ:
-            _deliver_to_slack(delivery)
+            started = time.monotonic()
+            age = (timezone.now() - delivery.created_at).total_seconds()
+            try:
+                _deliver_to_slack(delivery)
+            finally:
+                logger.info(
+                    "Private outbound delivery_id=%s age_before_send_ms=%.0f send_ms=%.0f",
+                    delivery.pk, age * 1000, (time.monotonic() - started) * 1000,
+                )
             return
         raise SlackDmMirrorError(
             f"Unsupported private delivery source: {delivery.source_platform}"
@@ -8877,11 +8974,21 @@ def ensure_owner_identity(
             raise SlackDmMirrorAuthorizationError(
                 "Slack DM mirroring is no longer active."
             )
+        from .slack_dm_operations import guard_compose
+        guard_compose(locked_grant, locked_grant.connection)
+        # Only a rebind can mutate other conversations. A valid link is
+        # rechecked under the original device and identity locks below.
+        linked_key = CommunityBridgeIdentityLink.objects.filter(
+            slack_workspace_id=locked_grant.slack_workspace_id,
+            slack_user_id=locked_grant.slack_user_id,
+            revoked_at__isnull=True,
+        ).values_list("buzz_pubkey", flat=True).first()
+        needs_repair = not linked_key or not _active_verified_device(locked_grant.user_id, linked_key)
         conversations = list(
             SlackDmMirrorConversation.objects.select_for_update()
             .filter(grant=locked_grant)
             .order_by("id")
-        )
+        ) if needs_repair else []
         requested_device = None
         if requested_key:
             requested_device = _locked_active_verified_device(
@@ -8917,6 +9024,9 @@ def ensure_owner_identity(
             )
             return link, False, authenticated_matches
 
+        if not needs_repair:
+            # Never acquire conversation locks after device locks.
+            raise SlackDmMirrorAuthorizationError("Slack device changed. Open the conversation again.")
         target_device = requested_device
         if target_device is None and allow_preferred_fallback:
             target_device = _preferred_device(locked_grant.user_id)

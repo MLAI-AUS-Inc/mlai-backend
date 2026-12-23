@@ -36,9 +36,15 @@ def explicitly_enrolled(domain):
 
 def required(run):
     from .website_verified_setup_publication import is_recovered
-    if _setup_run(run) and is_recovered(run):
+    if not _setup_run(run):
+        return False
+    # An old, connected setup must not become approvable by branch diff
+    # when its drawing disappears or the visual rollout changes.
+    saved = mapping(getattr(run, "run_request", None))
+    if saved.get("article_preview_required") is True or is_recovered(run) or (saved.get("website_connection_id")
+            and retained(getattr(run, "result", None)).get("kind") == "design"):
         return True
-    if getattr(settings, "ARTICLES_SETUP_VISUAL_PREVIEW_REQUIRED", False) is not True or not _setup_run(run):
+    if getattr(settings, "ARTICLES_SETUP_VISUAL_PREVIEW_REQUIRED", False) is not True:
         return False
     allowed = _configured_domains()
     return allowed is None or str(getattr(run, "domain", "") or "").strip().lower().rstrip(".") in allowed
@@ -308,25 +314,11 @@ def editor_available(run, preview):
 # can offer the stop control beside the line.
 SOURCE_CHANGED_BLOCKER = ("Your website has changed since this preview was made, so it can't be added as it is. "
                           "Stop this setup and start it again to preview your website as it is now.")
-# A setup that waits for the founder with only the drawn layout has no real preview behind it,
-# and a drawing can never authorize a change to their website. Content Factory lists when this
-# still happens (its decision 2026-12-09a, "not covered"). It must say so, not wait in silence.
-NO_REAL_PREVIEW_BLOCKER = ("We couldn't make a real preview of your articles page, so there is nothing to approve yet. "
-                           "Stop this setup and start it again.")
-RESTART_BLOCKERS = frozenset({SOURCE_CHANGED_BLOCKER, NO_REAL_PREVIEW_BLOCKER})
 
 
 def _approval_blocker(run, preview, site):
     if run.status in {"cancelled", "denied", "failed"}:
         return "This setup is closed. Open the current setup to review new changes."
-    if preview["kind"] != "exact":
-        from .website_verified_setup_publication import is_recovered
-
-        # While the setup, or a staff recovery of it, is still working, the real pictures replace
-        # the drawing when the checks pass.
-        if _awaits_owner(run) and not is_recovered(run):
-            return NO_REAL_PREVIEW_BLOCKER
-        return "The verified website preview is still being prepared."
     if not _visible_for_approval(run, preview, site):
         from .website_connections import observed_source_sha
 
@@ -343,7 +335,9 @@ def founder_preview(run, organization):
     from .website_nested_review import deployment_status, publication_enabled
 
     preview, site = visual_for(run, organization)
-    if not preview:
+    # A design is internal recovery state. Keep it in the worker snapshot
+    # so a newer, verified capture can replace it atomically.
+    if not preview or preview["kind"] != "exact":
         return None
     blocker = _approval_blocker(run, preview, site)
     from . import website_verified_setup_publication as hosted
@@ -351,7 +345,7 @@ def founder_preview(run, organization):
     hosted_state = hosted.publication_state(site, run, hosted_pull) if hosted_pull else ""
     return {**preview, "approval_eligible": not blocker, "approval_effect": approval_effect(run, site),
             **({"approval_blocked_reason": blocker} if blocker else {}),
-            **({"approval_restart_required": True} if blocker in RESTART_BLOCKERS else {}),
+            **({"approval_restart_required": True} if blocker == SOURCE_CHANGED_BLOCKER else {}),
             **({"editor_available": True} if editor_available(run, preview) else {}),
             **({"setup_publish_available": True} if hosted_pull or publication_enabled(site) else {}),
             **({"setup_publish_marks_ready": True} if hosted_pull else {}),
@@ -553,7 +547,8 @@ def strip_raw(value):
 
 
 def artifact_for(preview, revision, artifact_id):
-    if not preview or revision != preview["revision"] or not _match(IDENTIFIER, artifact_id):
+    if (not preview or preview.get("kind") != "exact" or revision != preview["revision"]
+            or not _match(IDENTIFIER, artifact_id)):
         return None
     for surface in SURFACES:
         if surface not in preview:

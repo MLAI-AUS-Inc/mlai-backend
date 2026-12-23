@@ -840,7 +840,9 @@ def process_website_connection_operations(*, limit=20, now=None, connection_id=N
     # cancellation branch below would close it and restart its clock.
     from .website_live_status import ACTION as live_status_action
     from .repo_health_operations import ACTION as probe_action
-    excluded.extend((live_status_action, probe_action))
+    from .website_lifecycle import advance_changes
+    advance_changes(now=now, connection_id=connection_id, limit=limit)
+    excluded.extend((live_status_action, probe_action, "remove-articles"))
     if not accounting_enabled():
         excluded.append(usage_action)
     if not getattr(settings, "ARTICLES_OPERATIONAL_ALERTS_ENABLED", False):
@@ -1172,6 +1174,9 @@ def process_website_connection_operations(*, limit=20, now=None, connection_id=N
                 "refunded_run_ids": op.receipt.get("refunded_run_ids", []), "closed_mutation_ids": op.receipt.get("closed_mutation_ids", []),
                 "tokens": op.receipt.get("tokens", {})})
             disconnect_retry_policy(op, now=now, progressed=before_cleanup != after_cleanup)
+        if op.action == "reset" and op.payload.get("recheck") and op.state == "completed":
+            op.state, op.next_attempt_at = "rechecking", now
+            op.receipt.update(status="checking")
         applied = preview_budget.persist(op, claimed_at=claimed_at, now=now)
         # Offboarding may redact the payload while transport runs. Never replace
         # that newer retention/erasure receipt with our pre-request snapshot.

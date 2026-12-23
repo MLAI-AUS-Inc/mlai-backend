@@ -275,6 +275,42 @@ class InstantBookingDatabaseTests(TransactionTestCase):
         self.assertNotIn('synthetic-calendar',str(response))
         self.assertIn('calendar_fingerprint',terms)
 
+    def test_in_person_session_accepts_purchased_topups_and_preserves_tool_credits(self):
+        from roo.models import PointsAccount
+        account = PointsAccount.objects.get(user=self.founder)
+        account.balance_microroo = account.purchased_topup_balance_microroo = 40_000_000
+        account.earned_balance_microroo = 0
+        account.digital_balance_microroo = 50_000_000
+        PointsService._sync_legacy_account(account)
+        account.save()
+
+        attempt = self.book()
+        self.assertEqual(attempt.session.location_type, "mlai_space")
+        self.assertEqual(attempt.session.purchased_points_cost_microroo, 40_000_000)
+        wallet = PointsService.wallet_summary(self.founder)
+        self.assertEqual(wallet["perks_available_microroo"], 0)
+        self.assertEqual(wallet["tools_available_microroo"], 50_000_000)
+        instant.cancel_attempt(attempt.pk, self.founder)
+        account.refresh_from_db()
+        self.assertEqual(account.purchased_topup_balance_microroo, 40_000_000)
+        self.assertEqual(account.earned_balance_microroo, 0)
+        self.assertEqual(account.digital_balance_microroo, 50_000_000)
+
+    def test_in_person_session_cannot_use_tool_credits_to_cover_a_shortfall(self):
+        from roo.models import PointsAccount
+        account = PointsAccount.objects.get(user=self.founder)
+        account.balance_microroo = account.earned_balance_microroo = 39_000_000
+        account.digital_balance_microroo = 50_000_000
+        PointsService._sync_legacy_account(account)
+        account.save()
+        with self.assertRaises(MentoringError) as caught:
+            self.book()
+        self.assertEqual(caught.exception.code, "founder_insufficient_points")
+        self.assertFalse(MentorSession.objects.filter(founder=self.founder).exists())
+        account.refresh_from_db()
+        self.assertEqual(account.balance_microroo, 39_000_000)
+        self.assertEqual(account.digital_balance_microroo, 50_000_000)
+
     def test_refund_restores_exact_purchased_and_earned_split(self):
         from roo.models import PointsAccount
         PointsAccount.objects.filter(user=self.founder).update(
@@ -366,3 +402,67 @@ class InstantBookingDatabaseTests(TransactionTestCase):
         profile_locks=[sql for sql in locked if '"mentoring_mentorprofile"' in sql]
         self.assertTrue(profile_locks)
         self.assertIn('FOR UPDATE OF "mentoring_mentorprofile"',profile_locks[0])
+
+    def test_quick_pickup_racing_sweep_and_submit_replay(self):
+        from mentoring.management.commands.run_mentor_booking_worker import due, run_one
+
+        quote, request_id = self.quote(), str(uuid.uuid4())
+        with transaction.atomic():
+            attempt = self.book(quote=quote, request_id=request_id)
+            # A different connection cannot claim before the payment commits.
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                def read_due():
+                    try:
+                        return due(2)
+                    finally:
+                        connections.close_all()
+                self.assertEqual(pool.submit(read_due).result(timeout=10), [])
+        [(pk, generation)] = due(2)
+        barrier = Barrier(2)
+
+        def race(fn):
+            try:
+                barrier.wait(timeout=10)
+                fn()
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(race, fn) for fn in (
+                lambda: run_one(pk, generation), instant.process_due_bookings,
+            )]
+            for future in futures:
+                future.result(timeout=20)
+        replay = self.book(quote=quote, request_id=request_id)
+        self.assertEqual(replay.pk, attempt.pk)
+        self.assertEqual(replay.status, 'confirmed')
+        self.assertEqual(self.balance(self.founder), 60)
+        self.provider.create_booking.assert_called_once()
+        self.provider.invite_attendees.assert_not_called()
+
+    def test_missed_worker_tick_recovers_on_sweep(self):
+        attempt = self.book()
+        instant.process_due_bookings()
+        attempt.refresh_from_db()
+        self.assertEqual(attempt.status, 'confirmed')
+        self.provider.create_booking.assert_called_once()
+        self.assertEqual(self.balance(self.founder), 60)
+
+    def test_calendar_copy_tracks_current_state_and_participants(self):
+        from mentoring.calendar_copy import calendar_copy
+
+        attempt = self.video_booking()
+        with self.assertRaises(MentoringError):
+            calendar_copy(attempt.session_id, self.founder)
+        instant.process_attempt(attempt.pk)
+        with self.assertRaises(MentoringError):
+            calendar_copy(attempt.session_id, self.user('outsider'))
+        copy = calendar_copy(attempt.session_id, self.host)
+        self.assertIn(self.created['meet_link'].encode(), copy)
+        self.assertEqual(copy, calendar_copy(attempt.session_id, self.founder))
+        self.provider.invite_attendees.assert_not_called()
+        self.assertEqual(self.balance(self.founder), 60)
+        MentoringService.cancel(attempt.session_id, self.founder)
+        with self.assertRaises(MentoringError):
+            calendar_copy(attempt.session_id, self.founder)
+        self.assertEqual(self.balance(self.founder), 100)

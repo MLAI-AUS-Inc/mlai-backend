@@ -19,10 +19,12 @@
         "article"
       ],
       "local_guard_mentioned": false,
-      "function_sha256": "93ed8532e61aa36e566070719d6860e56c94e2a56e39c467fe6db8482028e786",
+      "function_sha256": "54734b7f92ec18633e3bc34d1419cd39b3d24571b2036b27f9d9d518a59c4bf6",
       "classification": "non_cf_model",
-      "test_refs": [],
-      "reason": "The saved article receiver is WrittenArticle, not ContentFactoryRun.",
+      "test_refs": [
+        "content_factory/tests_website_removal.py"
+      ],
+      "reason": "The saved article receiver is WrittenArticle, not ContentFactoryRun. The organization-scoped upsert now protects an archived or moved source under the existing organization lock. An exact repeat is read-only and a distinct claimant receives a conflict.",
       "guard": "WrittenArticle constructor/query assignment; inferred alias over-approximation.",
       "pending_owner": null
     },
@@ -997,15 +999,16 @@
       "direct_model_chain": true,
       "inferred_receivers": [],
       "local_guard_mentioned": true,
-      "function_sha256": "2d841369ac7d1c8421802a1ae3e9ea0c38016acd4cadff6dea2d3a7db96a4d69",
+      "function_sha256": "ab59ff42f08eb9c98c6293ea338a7c274a5c9f5d4ebcfb2044bd03a1a88b1059",
       "classification": "new_admission",
       "test_refs": [
         "content_factory/tests_r3_named_admission.py",
         "content_factory/tests/test_p2_publish_reviewed.py",
         "content_factory/tests_hosting_retirement_unit.py",
-        "content_factory/tests_p2_merge_worker.py"
+        "content_factory/tests_p2_merge_worker.py",
+        "content_factory/tests_website_removal.py"
       ],
-      "reason": "Creates an independently admitted repository-only approved-body child, carries the original charge and seals admission before dispatch. The one-off retirement slug adapter is removed after site migration.",
+      "reason": "Creates an independently admitted repository-only approved-body child, carries the original charge and seals admission before dispatch. The one-off retirement slug adapter is removed after site migration. The historical offer and new worker creation both follow the retained archive check. The existing role and rollout checks still apply.",
       "guard": "Existing same-company current publish consent/body/revision/verified destination; no hosted destination, slug override or grant manufacture.",
       "pending_owner": null
     },
@@ -2077,7 +2080,7 @@
       "identity": "content_factory/setup_delivery_receiver.py:_project_state:6c35e5560fbee9c50db605e5a6906e085fc760a38c900a3f91b580f1314be761:1",
       "path": "content_factory/setup_delivery_receiver.py",
       "function": "_project_state",
-      "line": 377,
+      "line": 386,
       "kind": "inferred_run_save",
       "fields": [
         "status",
@@ -2095,13 +2098,14 @@
         "run"
       ],
       "local_guard_mentioned": false,
-      "function_sha256": "826fa673e44a7a5c90609bb7819bd3c1be6bc553bd5e28464b633759292ab2ac",
+      "function_sha256": "51d65c175015bd0f6da043c35351016f56bc634400b40522723fb58d7c459f68",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_verified_delivery.py",
-        "content_factory/tests_website_setup_preview_unit.py"
+        "content_factory/tests_website_setup_preview_unit.py",
+        "content_factory/tests_setup_delivery_unit.py"
       ],
-      "reason": "Owned observation is intercepted before old setup terminal/lifecycle/Step projection; reservation-only stays old contract.",
+      "reason": "Owned observation is intercepted before old setup terminal/lifecycle/Step projection; reservation-only stays old contract. After the existing Run and Step writes, only the active build phase matching the current step is recorded in delivery metadata. Scope, ordering, approval and accepted proof checks remain unchanged.",
       "guard": "maybe_receive_owned_observation early branch before receiver projection. Typed setup callbacks retain bounded visual references from the authenticated original projection. This does not confer owner approval.",
       "pending_owner": null
     },
@@ -2109,7 +2113,7 @@
       "identity": "content_factory/setup_delivery_receiver.py:_project_state:055117834388b72817c788df978d4cace1bcd3bb5572b227b455e26a56b1eb96:1",
       "path": "content_factory/setup_delivery_receiver.py",
       "function": "_project_state",
-      "line": 382,
+      "line": 391,
       "kind": "model_update_or_create",
       "fields": [],
       "statement_sha256": "055117834388b72817c788df978d4cace1bcd3bb5572b227b455e26a56b1eb96",
@@ -2117,13 +2121,14 @@
       "direct_model_chain": true,
       "inferred_receivers": [],
       "local_guard_mentioned": false,
-      "function_sha256": "826fa673e44a7a5c90609bb7819bd3c1be6bc553bd5e28464b633759292ab2ac",
+      "function_sha256": "51d65c175015bd0f6da043c35351016f56bc634400b40522723fb58d7c459f68",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_verified_delivery.py",
-        "content_factory/tests_website_setup_preview_unit.py"
+        "content_factory/tests_website_setup_preview_unit.py",
+        "content_factory/tests_setup_delivery_unit.py"
       ],
-      "reason": "Owned observation is intercepted before old setup terminal/lifecycle/Step projection; reservation-only stays old contract.",
+      "reason": "Owned observation is intercepted before old setup terminal/lifecycle/Step projection; reservation-only stays old contract. After the existing Run and Step writes, only the active build phase matching the current step is recorded in delivery metadata. Scope, ordering, approval and accepted proof checks remain unchanged.",
       "guard": "maybe_receive_owned_observation early branch before receiver projection. Typed setup callbacks retain bounded visual references from the authenticated original projection. This does not confer owner approval.",
       "pending_owner": null
     },
@@ -2497,7 +2502,7 @@
       "identity": "content_factory/vibe_marketing_views.py:_create_local_run_authorized:82293c0311f93155fc6ac6cf0550f75d56d1f8848e3816aac6f20dc90967ad55:1",
       "path": "content_factory/vibe_marketing_views.py",
       "function": "_create_local_run_authorized",
-      "line": 14280,
+      "line": 14712,
       "kind": "model_get_or_create",
       "fields": [],
       "statement_sha256": "82293c0311f93155fc6ac6cf0550f75d56d1f8848e3816aac6f20dc90967ad55",
@@ -2505,7 +2510,7 @@
       "direct_model_chain": true,
       "inferred_receivers": [],
       "local_guard_mentioned": false,
-      "function_sha256": "944b74fb159babd25a47d1f09fe3172e9959ba57f1a947a29555f4c7f267437b",
+      "function_sha256": "64cb93642e92e88b3d0f9adf781e55168462b793f0184bc5dcedd383fbd02b52",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_ownership.py"
@@ -2936,13 +2941,14 @@
         "current"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "6b21360efb281164290c363e4b288819d8af7e71bcb337811e9e9f44dcd5452e",
+      "function_sha256": "5b7b247f2582544e399672b9983c3f5a5c35c2f3a22cac5c15e9a6baf84c33fc",
       "classification": "owned_backend_command_metadata",
       "test_refs": [
-        "content_factory/tests_run_retired_writers.py"
+        "content_factory/tests_run_retired_writers.py",
+        "content_factory/tests_portable_run_controls_unit.py"
       ],
       "reason": "Original replacement reservation retains current pending receipt under fresh org/Run lock; event-owned save is result-only and original charge reuse guards remain.",
-      "guard": "event_owned(current) update_fields split; immutable original request unchanged.",
+      "guard": "event_owned(current) update_fields split; immutable original request unchanged. A competing restart cannot reserve the same charge while the original paid draft resumes.",
       "pending_owner": null
     },
     {
@@ -3117,7 +3123,7 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "3e332a478b584c187a620b582757548f973c12d0ef73f8374306c66a2ea6c0b0",
+      "function_sha256": "f5c296718ed20e6a3e4eabb7fed084f0dd6efe53c663726d256ac8213ae97012",
       "classification": "canonical_control_before_legacy_projection",
       "test_refs": [
         "content_factory/tests_run_policy_retirement.py",
@@ -3130,10 +3136,12 @@
         "content_factory/tests_staff_setup_recovery.py",
         "content_factory/tests_website_setup_preview_unit.py",
         "content_factory/tests_staff_verified_setup_recovery_unit.py",
-        "content_factory/tests_website_verified_setup_publication_unit.py"
+        "content_factory/tests_website_verified_setup_publication_unit.py",
+        "content_factory/tests_portable_run_controls_unit.py",
+        "content_factory/tests_website_removal.py"
       ],
-      "reason": "Owned approve/resume/deny responses return through exact canonical control/history before raw legacy lifecycle projection. Daily automation retains backend-only consent with ticket CAS and preserves clocks. Keyed owned approve/deny/cancel enter the private durable command wrapper before all prior-consent noops; the legacy writer path remains behind the existing owned response return. Keyed original group/library commands retain target identities before external effects; discard uses the original authority guard and commits its minimal receipt atomically with local deletion. Owned lifecycle writes remain bypassed. Current rights and the captured target are checked again around local group metadata; both cancelled and kept sibling PR cleanup use the original URL allowlist. Founder conflict copy now comes from founder_blocker() over the same stored blocker; the stored staff diagnostics, run write, response status and control authority are unchanged. A resume of a refunded or released run is refused with 409 before any write or dispatch (B1, D16). An internally claimed unspent setup resume is delegated to the original founder control, which still owns its fenced lifecycle write. Its special transport requires the matching queued receipt. An ordinary HTTP body conveys no staff authority.",
-      "guard": "prepare_owned_control; owned_control_response; daily automation owned result-only current-ticket CAS. An enrolled setup approval also requires exact current visual revision, integration proof, and the live repository base before consent or provider dispatch. The Tthuynh editor requires the saved visual and current editorial revisions, blocks outstanding feedback unless explicitly waived, and records draft-only approval. Nested merge is a separate explicit founder command. Exact verifier-only child markers refuse generic resume, restart, revise and quality retry before dispatch. Current owner approval still checks the exact preview and keeps its own write gate. Verified hosted publication is an explicit current founder action. It checks the exact saved operation, independent preview and PR before any provider mutation.",
+      "reason": "Owned approve/resume/deny responses return through exact canonical control/history before raw legacy lifecycle projection. Daily automation retains backend-only consent with ticket CAS and preserves clocks. Keyed owned approve/deny/cancel enter the private durable command wrapper before all prior-consent noops; the legacy writer path remains behind the existing owned response return. Keyed original group/library commands retain target identities before external effects; discard uses the original authority guard and commits its minimal receipt atomically with local deletion. Owned lifecycle writes remain bypassed. Current rights and the captured target are checked again around local group metadata; both cancelled and kept sibling PR cleanup use the original URL allowlist. Founder conflict copy now comes from founder_blocker() over the same stored blocker; the stored staff diagnostics, run write, response status and control authority are unchanged. A resume of a refunded or released run is refused with 409 before any write or dispatch (B1, D16). An internally claimed unspent setup resume is delegated to the original founder control, which still owns its fenced lifecycle write. Its special transport requires the matching queued receipt. An ordinary HTTP body conveys no staff authority. Actions that could republish, revise or rerun a retained publication stop using the run's persisted organization. Read-only work, setup preview checks and the original refund guard keep their paths.",
+      "guard": "prepare_owned_control; owned_control_response; daily automation owned result-only current-ticket CAS. An enrolled setup approval also requires exact current visual revision, integration proof, and the live repository base before consent or provider dispatch. The Tthuynh editor requires the saved visual and current editorial revisions, blocks outstanding feedback unless explicitly waived, and records draft-only approval. Nested merge is a separate explicit founder command. Exact verifier-only child markers refuse generic resume, restart, revise and quality retry before dispatch. Current owner approval still checks the exact preview and keeps its own write gate. Verified hosted publication is an explicit current founder action. It checks the exact saved operation, independent preview and PR before any provider mutation. An article precondition resume requires a matching queued acknowledgement. A blocked repair or pending claim cannot clear a draft blocker.",
       "pending_owner": null
     },
     {
@@ -3258,7 +3266,7 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "3e332a478b584c187a620b582757548f973c12d0ef73f8374306c66a2ea6c0b0",
+      "function_sha256": "f5c296718ed20e6a3e4eabb7fed084f0dd6efe53c663726d256ac8213ae97012",
       "classification": "canonical_control_before_legacy_projection",
       "test_refs": [
         "content_factory/tests_run_policy_retirement.py",
@@ -3271,10 +3279,12 @@
         "content_factory/tests_staff_setup_recovery.py",
         "content_factory/tests_website_setup_preview_unit.py",
         "content_factory/tests_staff_verified_setup_recovery_unit.py",
-        "content_factory/tests_website_verified_setup_publication_unit.py"
+        "content_factory/tests_website_verified_setup_publication_unit.py",
+        "content_factory/tests_portable_run_controls_unit.py",
+        "content_factory/tests_website_removal.py"
       ],
-      "reason": "Owned approve/resume/deny responses return through exact canonical control/history before raw legacy lifecycle projection. Daily automation retains backend-only consent with ticket CAS and preserves clocks. Keyed owned approve/deny/cancel enter the private durable command wrapper before all prior-consent noops; the legacy writer path remains behind the existing owned response return. Keyed original group/library commands retain target identities before external effects; discard uses the original authority guard and commits its minimal receipt atomically with local deletion. Owned lifecycle writes remain bypassed. Current rights and the captured target are checked again around local group metadata; both cancelled and kept sibling PR cleanup use the original URL allowlist. Founder conflict copy now comes from founder_blocker() over the same stored blocker; the stored staff diagnostics, run write, response status and control authority are unchanged. A resume of a refunded or released run is refused with 409 before any write or dispatch (B1, D16). An internally claimed unspent setup resume is delegated to the original founder control, which still owns its fenced lifecycle write. Its special transport requires the matching queued receipt. An ordinary HTTP body conveys no staff authority.",
-      "guard": "prepare_owned_control; owned_control_response; daily automation owned result-only current-ticket CAS. An enrolled setup approval also requires exact current visual revision, integration proof, and the live repository base before consent or provider dispatch. The Tthuynh editor requires the saved visual and current editorial revisions, blocks outstanding feedback unless explicitly waived, and records draft-only approval. Nested merge is a separate explicit founder command. Exact verifier-only child markers refuse generic resume, restart, revise and quality retry before dispatch. Current owner approval still checks the exact preview and keeps its own write gate. Verified hosted publication is an explicit current founder action. It checks the exact saved operation, independent preview and PR before any provider mutation.",
+      "reason": "Owned approve/resume/deny responses return through exact canonical control/history before raw legacy lifecycle projection. Daily automation retains backend-only consent with ticket CAS and preserves clocks. Keyed owned approve/deny/cancel enter the private durable command wrapper before all prior-consent noops; the legacy writer path remains behind the existing owned response return. Keyed original group/library commands retain target identities before external effects; discard uses the original authority guard and commits its minimal receipt atomically with local deletion. Owned lifecycle writes remain bypassed. Current rights and the captured target are checked again around local group metadata; both cancelled and kept sibling PR cleanup use the original URL allowlist. Founder conflict copy now comes from founder_blocker() over the same stored blocker; the stored staff diagnostics, run write, response status and control authority are unchanged. A resume of a refunded or released run is refused with 409 before any write or dispatch (B1, D16). An internally claimed unspent setup resume is delegated to the original founder control, which still owns its fenced lifecycle write. Its special transport requires the matching queued receipt. An ordinary HTTP body conveys no staff authority. Actions that could republish, revise or rerun a retained publication stop using the run's persisted organization. Read-only work, setup preview checks and the original refund guard keep their paths.",
+      "guard": "prepare_owned_control; owned_control_response; daily automation owned result-only current-ticket CAS. An enrolled setup approval also requires exact current visual revision, integration proof, and the live repository base before consent or provider dispatch. The Tthuynh editor requires the saved visual and current editorial revisions, blocks outstanding feedback unless explicitly waived, and records draft-only approval. Nested merge is a separate explicit founder command. Exact verifier-only child markers refuse generic resume, restart, revise and quality retry before dispatch. Current owner approval still checks the exact preview and keeps its own write gate. Verified hosted publication is an explicit current founder action. It checks the exact saved operation, independent preview and PR before any provider mutation. An article precondition resume requires a matching queued acknowledgement. A blocked repair or pending claim cannot clear a draft blocker.",
       "pending_owner": null
     },
     {
@@ -3293,7 +3303,7 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "3e332a478b584c187a620b582757548f973c12d0ef73f8374306c66a2ea6c0b0",
+      "function_sha256": "f5c296718ed20e6a3e4eabb7fed084f0dd6efe53c663726d256ac8213ae97012",
       "classification": "canonical_control_before_legacy_projection",
       "test_refs": [
         "content_factory/tests_run_policy_retirement.py",
@@ -3306,10 +3316,12 @@
         "content_factory/tests_staff_setup_recovery.py",
         "content_factory/tests_website_setup_preview_unit.py",
         "content_factory/tests_staff_verified_setup_recovery_unit.py",
-        "content_factory/tests_website_verified_setup_publication_unit.py"
+        "content_factory/tests_website_verified_setup_publication_unit.py",
+        "content_factory/tests_portable_run_controls_unit.py",
+        "content_factory/tests_website_removal.py"
       ],
-      "reason": "Owned approve/resume/deny responses return through exact canonical control/history before raw legacy lifecycle projection. Daily automation retains backend-only consent with ticket CAS and preserves clocks. Keyed owned approve/deny/cancel enter the private durable command wrapper before all prior-consent noops; the legacy writer path remains behind the existing owned response return. Keyed original group/library commands retain target identities before external effects; discard uses the original authority guard and commits its minimal receipt atomically with local deletion. Owned lifecycle writes remain bypassed. Current rights and the captured target are checked again around local group metadata; both cancelled and kept sibling PR cleanup use the original URL allowlist. Founder conflict copy now comes from founder_blocker() over the same stored blocker; the stored staff diagnostics, run write, response status and control authority are unchanged. A resume of a refunded or released run is refused with 409 before any write or dispatch (B1, D16). An internally claimed unspent setup resume is delegated to the original founder control, which still owns its fenced lifecycle write. Its special transport requires the matching queued receipt. An ordinary HTTP body conveys no staff authority.",
-      "guard": "prepare_owned_control; owned_control_response; daily automation owned result-only current-ticket CAS. An enrolled setup approval also requires exact current visual revision, integration proof, and the live repository base before consent or provider dispatch. The Tthuynh editor requires the saved visual and current editorial revisions, blocks outstanding feedback unless explicitly waived, and records draft-only approval. Nested merge is a separate explicit founder command. Exact verifier-only child markers refuse generic resume, restart, revise and quality retry before dispatch. Current owner approval still checks the exact preview and keeps its own write gate. Verified hosted publication is an explicit current founder action. It checks the exact saved operation, independent preview and PR before any provider mutation.",
+      "reason": "Owned approve/resume/deny responses return through exact canonical control/history before raw legacy lifecycle projection. Daily automation retains backend-only consent with ticket CAS and preserves clocks. Keyed owned approve/deny/cancel enter the private durable command wrapper before all prior-consent noops; the legacy writer path remains behind the existing owned response return. Keyed original group/library commands retain target identities before external effects; discard uses the original authority guard and commits its minimal receipt atomically with local deletion. Owned lifecycle writes remain bypassed. Current rights and the captured target are checked again around local group metadata; both cancelled and kept sibling PR cleanup use the original URL allowlist. Founder conflict copy now comes from founder_blocker() over the same stored blocker; the stored staff diagnostics, run write, response status and control authority are unchanged. A resume of a refunded or released run is refused with 409 before any write or dispatch (B1, D16). An internally claimed unspent setup resume is delegated to the original founder control, which still owns its fenced lifecycle write. Its special transport requires the matching queued receipt. An ordinary HTTP body conveys no staff authority. Actions that could republish, revise or rerun a retained publication stop using the run's persisted organization. Read-only work, setup preview checks and the original refund guard keep their paths.",
+      "guard": "prepare_owned_control; owned_control_response; daily automation owned result-only current-ticket CAS. An enrolled setup approval also requires exact current visual revision, integration proof, and the live repository base before consent or provider dispatch. The Tthuynh editor requires the saved visual and current editorial revisions, blocks outstanding feedback unless explicitly waived, and records draft-only approval. Nested merge is a separate explicit founder command. Exact verifier-only child markers refuse generic resume, restart, revise and quality retry before dispatch. Current owner approval still checks the exact preview and keeps its own write gate. Verified hosted publication is an explicit current founder action. It checks the exact saved operation, independent preview and PR before any provider mutation. An article precondition resume requires a matching queued acknowledgement. A blocked repair or pending claim cannot clear a draft blocker.",
       "pending_owner": null
     },
     {
@@ -3330,7 +3342,7 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "3e332a478b584c187a620b582757548f973c12d0ef73f8374306c66a2ea6c0b0",
+      "function_sha256": "f5c296718ed20e6a3e4eabb7fed084f0dd6efe53c663726d256ac8213ae97012",
       "classification": "canonical_control_before_legacy_projection",
       "test_refs": [
         "content_factory/tests_run_policy_retirement.py",
@@ -3343,10 +3355,12 @@
         "content_factory/tests_staff_setup_recovery.py",
         "content_factory/tests_website_setup_preview_unit.py",
         "content_factory/tests_staff_verified_setup_recovery_unit.py",
-        "content_factory/tests_website_verified_setup_publication_unit.py"
+        "content_factory/tests_website_verified_setup_publication_unit.py",
+        "content_factory/tests_portable_run_controls_unit.py",
+        "content_factory/tests_website_removal.py"
       ],
-      "reason": "Owned approve/resume/deny responses return through exact canonical control/history before raw legacy lifecycle projection. Daily automation retains backend-only consent with ticket CAS and preserves clocks. Keyed owned approve/deny/cancel enter the private durable command wrapper before all prior-consent noops; the legacy writer path remains behind the existing owned response return. Keyed original group/library commands retain target identities before external effects; discard uses the original authority guard and commits its minimal receipt atomically with local deletion. Owned lifecycle writes remain bypassed. Current rights and the captured target are checked again around local group metadata; both cancelled and kept sibling PR cleanup use the original URL allowlist. Founder conflict copy now comes from founder_blocker() over the same stored blocker; the stored staff diagnostics, run write, response status and control authority are unchanged. A resume of a refunded or released run is refused with 409 before any write or dispatch (B1, D16). An internally claimed unspent setup resume is delegated to the original founder control, which still owns its fenced lifecycle write. Its special transport requires the matching queued receipt. An ordinary HTTP body conveys no staff authority.",
-      "guard": "prepare_owned_control; owned_control_response; daily automation owned result-only current-ticket CAS. An enrolled setup approval also requires exact current visual revision, integration proof, and the live repository base before consent or provider dispatch. The Tthuynh editor requires the saved visual and current editorial revisions, blocks outstanding feedback unless explicitly waived, and records draft-only approval. Nested merge is a separate explicit founder command. Exact verifier-only child markers refuse generic resume, restart, revise and quality retry before dispatch. Current owner approval still checks the exact preview and keeps its own write gate. Verified hosted publication is an explicit current founder action. It checks the exact saved operation, independent preview and PR before any provider mutation.",
+      "reason": "Owned approve/resume/deny responses return through exact canonical control/history before raw legacy lifecycle projection. Daily automation retains backend-only consent with ticket CAS and preserves clocks. Keyed owned approve/deny/cancel enter the private durable command wrapper before all prior-consent noops; the legacy writer path remains behind the existing owned response return. Keyed original group/library commands retain target identities before external effects; discard uses the original authority guard and commits its minimal receipt atomically with local deletion. Owned lifecycle writes remain bypassed. Current rights and the captured target are checked again around local group metadata; both cancelled and kept sibling PR cleanup use the original URL allowlist. Founder conflict copy now comes from founder_blocker() over the same stored blocker; the stored staff diagnostics, run write, response status and control authority are unchanged. A resume of a refunded or released run is refused with 409 before any write or dispatch (B1, D16). An internally claimed unspent setup resume is delegated to the original founder control, which still owns its fenced lifecycle write. Its special transport requires the matching queued receipt. An ordinary HTTP body conveys no staff authority. Actions that could republish, revise or rerun a retained publication stop using the run's persisted organization. Read-only work, setup preview checks and the original refund guard keep their paths.",
+      "guard": "prepare_owned_control; owned_control_response; daily automation owned result-only current-ticket CAS. An enrolled setup approval also requires exact current visual revision, integration proof, and the live repository base before consent or provider dispatch. The Tthuynh editor requires the saved visual and current editorial revisions, blocks outstanding feedback unless explicitly waived, and records draft-only approval. Nested merge is a separate explicit founder command. Exact verifier-only child markers refuse generic resume, restart, revise and quality retry before dispatch. Current owner approval still checks the exact preview and keeps its own write gate. Verified hosted publication is an explicit current founder action. It checks the exact saved operation, independent preview and PR before any provider mutation. An article precondition resume requires a matching queued acknowledgement. A blocked repair or pending claim cannot clear a draft blocker.",
       "pending_owner": null
     },
     {
@@ -3609,7 +3623,7 @@
       "direct_model_chain": true,
       "inferred_receivers": [],
       "local_guard_mentioned": true,
-      "function_sha256": "3e332a478b584c187a620b582757548f973c12d0ef73f8374306c66a2ea6c0b0",
+      "function_sha256": "f5c296718ed20e6a3e4eabb7fed084f0dd6efe53c663726d256ac8213ae97012",
       "classification": "canonical_control_before_legacy_projection",
       "test_refs": [
         "content_factory/tests_run_policy_retirement.py",
@@ -3622,10 +3636,12 @@
         "content_factory/tests_staff_setup_recovery.py",
         "content_factory/tests_website_setup_preview_unit.py",
         "content_factory/tests_staff_verified_setup_recovery_unit.py",
-        "content_factory/tests_website_verified_setup_publication_unit.py"
+        "content_factory/tests_website_verified_setup_publication_unit.py",
+        "content_factory/tests_portable_run_controls_unit.py",
+        "content_factory/tests_website_removal.py"
       ],
-      "reason": "Owned approve/resume/deny responses return through exact canonical control/history before raw legacy lifecycle projection. Daily automation retains backend-only consent with ticket CAS and preserves clocks. Keyed owned approve/deny/cancel enter the private durable command wrapper before all prior-consent noops; the legacy writer path remains behind the existing owned response return. Keyed original group/library commands retain target identities before external effects; discard uses the original authority guard and commits its minimal receipt atomically with local deletion. Owned lifecycle writes remain bypassed. Current rights and the captured target are checked again around local group metadata; both cancelled and kept sibling PR cleanup use the original URL allowlist. Founder conflict copy now comes from founder_blocker() over the same stored blocker; the stored staff diagnostics, run write, response status and control authority are unchanged. A resume of a refunded or released run is refused with 409 before any write or dispatch (B1, D16). An internally claimed unspent setup resume is delegated to the original founder control, which still owns its fenced lifecycle write. Its special transport requires the matching queued receipt. An ordinary HTTP body conveys no staff authority.",
-      "guard": "prepare_owned_control; owned_control_response; daily automation owned result-only current-ticket CAS. An enrolled setup approval also requires exact current visual revision, integration proof, and the live repository base before consent or provider dispatch. The Tthuynh editor requires the saved visual and current editorial revisions, blocks outstanding feedback unless explicitly waived, and records draft-only approval. Nested merge is a separate explicit founder command. Exact verifier-only child markers refuse generic resume, restart, revise and quality retry before dispatch. Current owner approval still checks the exact preview and keeps its own write gate. Verified hosted publication is an explicit current founder action. It checks the exact saved operation, independent preview and PR before any provider mutation.",
+      "reason": "Owned approve/resume/deny responses return through exact canonical control/history before raw legacy lifecycle projection. Daily automation retains backend-only consent with ticket CAS and preserves clocks. Keyed owned approve/deny/cancel enter the private durable command wrapper before all prior-consent noops; the legacy writer path remains behind the existing owned response return. Keyed original group/library commands retain target identities before external effects; discard uses the original authority guard and commits its minimal receipt atomically with local deletion. Owned lifecycle writes remain bypassed. Current rights and the captured target are checked again around local group metadata; both cancelled and kept sibling PR cleanup use the original URL allowlist. Founder conflict copy now comes from founder_blocker() over the same stored blocker; the stored staff diagnostics, run write, response status and control authority are unchanged. A resume of a refunded or released run is refused with 409 before any write or dispatch (B1, D16). An internally claimed unspent setup resume is delegated to the original founder control, which still owns its fenced lifecycle write. Its special transport requires the matching queued receipt. An ordinary HTTP body conveys no staff authority. Actions that could republish, revise or rerun a retained publication stop using the run's persisted organization. Read-only work, setup preview checks and the original refund guard keep their paths.",
+      "guard": "prepare_owned_control; owned_control_response; daily automation owned result-only current-ticket CAS. An enrolled setup approval also requires exact current visual revision, integration proof, and the live repository base before consent or provider dispatch. The Tthuynh editor requires the saved visual and current editorial revisions, blocks outstanding feedback unless explicitly waived, and records draft-only approval. Nested merge is a separate explicit founder command. Exact verifier-only child markers refuse generic resume, restart, revise and quality retry before dispatch. Current owner approval still checks the exact preview and keeps its own write gate. Verified hosted publication is an explicit current founder action. It checks the exact saved operation, independent preview and PR before any provider mutation. An article precondition resume requires a matching queued acknowledgement. A blocked repair or pending claim cannot clear a draft blocker.",
       "pending_owner": null
     },
     {
@@ -3688,7 +3704,7 @@
       "identity": "content_factory/website_connections.py:transition_connection:85aa82ff6cfa862782d00e212631b6c8cdf066891f47a27eac4b501d6bb20ca6:1",
       "path": "content_factory/website_connections.py",
       "function": "transition_connection",
-      "line": 1242,
+      "line": 1679,
       "kind": "inferred_run_save",
       "fields": [
         "status",
@@ -3703,12 +3719,13 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "f89ed93abe7c3f8248e80bc9a6a93b561317bf7cfb3652a076affc494d159b77",
+      "function_sha256": "f67a33936b36ca9df2b5ee2122e5a4d565776d5505f01bf8e38f3ca50e93bdb4",
       "classification": "legacy_fenced",
       "test_refs": [
-        "content_factory/tests_run_owned_cancellation.py"
+        "content_factory/tests_run_owned_cancellation.py",
+        "content_factory/tests_website_removal.py"
       ],
-      "reason": "Durable consent revocation and cancellation command capture remain; Run bulkcancel excludes current event owners.",
+      "reason": "Durable consent revocation and cancellation command capture remain; Run bulkcancel excludes current event owners. The existing organization and site locks now hold competing transitions while approved removal is active. Disconnect and revocation retain their separate handling. Revocation stops the pending removal.",
       "guard": "authoritative_run candidate filtering, current execution scope and captured command/ticket hashes.",
       "pending_owner": null
     },
@@ -3728,12 +3745,13 @@
         "locked"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "cfeec3ea573d0b61fa6ad13c6f5c10c37214eefc9f3041020683673755a796b3",
+      "function_sha256": "b537d33278fdfe2199714de3a6531f92522477883d571bb7a1b7271e3d602c1f",
       "classification": "owned_backend_observation",
       "test_refs": [
-        "content_factory/tests_r3_source_operation_control.py"
+        "content_factory/tests_r3_source_operation_control.py",
+        "content_factory/tests_website_removal.py"
       ],
-      "reason": "Exact reviewed provider PR/head intent is persisted under authority guard and fresh Run lock; owned save omits updated_at.",
+      "reason": "Exact reviewed provider PR/head intent is persisted under authority guard and fresh Run lock; owned save omits updated_at. The checked archive can refuse a publication before its merge intent is assembled and again under the run lock before the same write. Existing connection and proposal identity checks remain.",
       "guard": "event_owned(locked) result-only save.",
       "pending_owner": null
     },
@@ -4083,14 +4101,15 @@
         "op"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "7f8abaf171bb09dcab57cbc875091358714c6561e62ac20ced1dce5479186309",
+      "function_sha256": "f0c81613190ca2a8f2e097ee42aa6ea1272198d53d6872f68c9f0092d3fb3c59",
       "classification": "non_cf_model",
       "test_refs": [
         "content_factory/tests_run_owned_cancellation.py",
-        "content_factory/tests_run_goal_authority.py"
+        "content_factory/tests_run_goal_authority.py",
+        "content_factory/tests_portable_run_controls_unit.py"
       ],
       "reason": "This save is WebsiteConnectionOperation derived state/receipt, not CFRun; owned branch derives state from typed current event projection and preserves original Run clocks.",
-      "guard": "Explicit op argument and state/receipt save; event_owned branches; actual R3 owned operation tests.",
+      "guard": "Explicit op argument and state/receipt save; event_owned branches; actual R3 owned operation tests. A manual claim on an active article resume does not settle the operation before the worker queues the draft or reports a stop.",
       "pending_owner": null
     },
     {
@@ -4138,16 +4157,17 @@
         "op"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "dfdf0f7eb22db2f6abe22691ca4082b2312ff6d35b372f1f796a23a789b2fe8e",
+      "function_sha256": "efbb5188f9de9dcd1f0b24cca38a93415ce9be6fdc1bdc3664f5566f7618afbf",
       "classification": "non_cf_model",
       "test_refs": [
         "content_factory/tests_r3_source_operation_control.py",
         "content_factory/tests_staff_setup_recovery.py",
         "content_factory/tests_reconciliation_unit.py",
-        "content_factory/tests_website_connections.py"
+        "content_factory/tests_website_connections.py",
+        "content_factory/tests_portable_run_controls_unit.py"
       ],
       "reason": "WebsiteConnectionOperation ledger save inside the current website authority check. The sweep compares the claimed Run and rejects an owned or changed attempt before the ledger save.",
-      "guard": "WebsiteConnectionOperation query and current website authorization.",
+      "guard": "WebsiteConnectionOperation query and current website authorization. Only the original draft may supersede its stopped single-parent repair under the current website, charge and source checks. A repair scan cannot reserve a new parent attempt.",
       "pending_owner": null
     },
     {
@@ -4168,16 +4188,17 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "dfdf0f7eb22db2f6abe22691ca4082b2312ff6d35b372f1f796a23a789b2fe8e",
+      "function_sha256": "efbb5188f9de9dcd1f0b24cca38a93415ce9be6fdc1bdc3664f5566f7618afbf",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_r3_source_operation_control.py",
         "content_factory/tests_staff_setup_recovery.py",
         "content_factory/tests_reconciliation_unit.py",
-        "content_factory/tests_website_connections.py"
+        "content_factory/tests_website_connections.py",
+        "content_factory/tests_portable_run_controls_unit.py"
       ],
       "reason": "The event owner issues an execution ticket and returns before this legacy Run write. Explicit and staff continuations keep their existing clocks and scope.",
-      "guard": "Current website authority, original operation attempt fence, and backend ticket handling.",
+      "guard": "Current website authority, original operation attempt fence, and backend ticket handling. Only the original draft may supersede its stopped single-parent repair under the current website, charge and source checks. A repair scan cannot reserve a new parent attempt.",
       "pending_owner": null
     },
     {
@@ -4247,16 +4268,17 @@
         "op"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "dfdf0f7eb22db2f6abe22691ca4082b2312ff6d35b372f1f796a23a789b2fe8e",
+      "function_sha256": "efbb5188f9de9dcd1f0b24cca38a93415ce9be6fdc1bdc3664f5566f7618afbf",
       "classification": "non_cf_model",
       "test_refs": [
         "content_factory/tests_r3_source_operation_control.py",
         "content_factory/tests_staff_setup_recovery.py",
         "content_factory/tests_reconciliation_unit.py",
-        "content_factory/tests_website_connections.py"
+        "content_factory/tests_website_connections.py",
+        "content_factory/tests_portable_run_controls_unit.py"
       ],
       "reason": "WebsiteConnectionOperation ledger save inside the current website authority check. The sweep compares the claimed Run and rejects an owned or changed attempt before the ledger save.",
-      "guard": "WebsiteConnectionOperation query and current website authorization.",
+      "guard": "WebsiteConnectionOperation query and current website authorization. Only the original draft may supersede its stopped single-parent repair under the current website, charge and source checks. A repair scan cannot reserve a new parent attempt.",
       "pending_owner": null
     },
     {
@@ -4289,7 +4311,7 @@
       "identity": "content_factory/website_operations.py:reserve_workflow_operation:cacb577350e738e7433fae7c535b1c7d25dbcc19f338a87739ad562d0825aa45:1",
       "path": "content_factory/website_operations.py",
       "function": "reserve_workflow_operation",
-      "line": 294,
+      "line": 365,
       "kind": "inferred_run_save",
       "fields": [
         "updated_at"
@@ -4301,14 +4323,15 @@
         "candidate"
       ],
       "local_guard_mentioned": false,
-      "function_sha256": "7a7fe48308ca42a9e5e51f49e01a2c307d6af6cb1187d32821337decf9ccb2f1",
+      "function_sha256": "a1a9c9849ad0bfda1704775a1d51737d0dd01bc86c82af511ffecec8d1bf3bd3",
       "classification": "non_cf_model",
       "test_refs": [
         "content_factory/tests_dispatch_outcomes_unit.py",
-        "content_factory/tests_website_nested_review_unit.py"
+        "content_factory/tests_website_nested_review_unit.py",
+        "content_factory/tests_website_connections.py"
       ],
       "reason": "candidate is WebsiteConnectionOperation; reservation/supersession modifies operation state only. Newly created setup operations pin their verified scan under the existing connection guard. Replays reuse the recorded operation pin. A newly reserved operation also keeps the exact app-folder review scope when the selected site is enrolled. New explicitly enrolled setups also verify the selected GitHub head before reservation and recheck the exact scan under the website lock. Missing or changed evidence rolls back the operation before any run dispatch. A partial checkpoint may reuse only content-digest-matched complete config inventory from that same generation and verified commit. New nested setup operation payloads retain the verified inventory run ID for replay. The candidate.save witness still belongs to a WebsiteConnectionOperation.",
-      "guard": "WebsiteConnectionOperation query assignment.",
+      "guard": "The locked candidate is a WebsiteConnectionOperation. A new root setup rechecks the selected scan under the connection guard before saving its worker ID and source. A missing source rolls back the reservation. A replay uses the original request digest and pin.",
       "pending_owner": null
     },
     {
@@ -4358,21 +4381,22 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "dfdf0f7eb22db2f6abe22691ca4082b2312ff6d35b372f1f796a23a789b2fe8e",
+      "function_sha256": "efbb5188f9de9dcd1f0b24cca38a93415ce9be6fdc1bdc3664f5566f7618afbf",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_reconciliation_unit.py",
-        "content_factory/tests_website_connections.py"
+        "content_factory/tests_website_connections.py",
+        "content_factory/tests_portable_run_controls_unit.py"
       ],
       "pending_owner": null,
       "reason": "The sweep compares the locked blocked Run and authorized workflow operation before recording the one automatic retry alongside the exact attempt.",
-      "guard": "Current website authority and update-locked Run/operation, exact observed legacy scope, no event ownership, and no already-reserved retry."
+      "guard": "Current website authority and update-locked Run/operation, exact observed legacy scope, no event ownership, and no already-reserved retry. Only the original draft may supersede its stopped single-parent repair under the current website, charge and source checks. A repair scan cannot reserve a new parent attempt."
     },
     {
       "identity": "content_factory/website_prepare.py:_advance_claimed_prepare:59a558ca649a0f901fe6ee3928fed748c5bfa5405967c2b3e6a15d82f619b69a:1",
       "path": "content_factory/website_prepare.py",
       "function": "_advance_claimed_prepare",
-      "line": 1322,
+      "line": 1363,
       "kind": "model_update",
       "fields": [
         "status"
@@ -4384,7 +4408,7 @@
         "op"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "04e1c42979cc68f6cbf2d5de5abacd969b91a69c15c886aa3220831f6f290621",
+      "function_sha256": "ba015a27da758ffe84dfb029ec1d78a2d9963200efba88030976f657170153df",
       "classification": "non_cf_model",
       "test_refs": [
         "content_factory/tests_website_first_article_billing_unit.py",
@@ -4397,14 +4421,14 @@
         "content_factory/tests_stopped_prepare_source_unit.py"
       ],
       "reason": "All reported .update sites are op.receipt Python dictionary updates, not ContentFactoryRun ORM updates. Separate goal/doctor/prepare execution-controller retirement still needs its own behavioral proof. Blog hosting no longer cancels repository setup; remaining receipt dictionary writes and normal setup consent stay unchanged. Late approval reconciliation changes only the original prepare receipt after exact approved-child/PR and current company/connection/generation/repository/branch/root checks; no new control, run or merge authority. Existing compare-and-set persistence and retry history remain intact. Setup dispatch cap (16 Nov 2026): counts dispatched setup run ids in the same op.receipt dictionary and stops with prepare_no_progress; no ORM run write. Phase 2 (19 Nov 2026): C7 content-files settle and C15 CMS stop only update the same op.receipt dictionary and finish the prepare; no ORM run write. C15 stop is limited to repository selection (permissions or setup step, no earlier setup run, open or settled setup PR, or verified integration); read-only checks, no ORM run write. Waits for the same active child before re-pinning. Completion reads the correlated setup run and writes only the prepare receipt, refusing lower-rung readiness without independent proof. An unresolved recovery follows only its existing child using a passive broker receipt. It may persist the preparation state through existing lease and consent checks. It cannot create, resume, or mutate a run. An explicit founder refresh of a stale staff-recovered preview permits one bounded replacement through the ordinary setup dispatcher. Scan before setup (13 Dec 2026): a preparation marked source_reverify whose setup request would name no scan runs its scan step first; it only chooses the step, through the ordinary scan dispatcher and scan budget, with no new ORM run write.",
-      "guard": "Receiver is WebsiteConnectionOperation.receipt, not .objects queryset. A pending design can be surfaced to its founder without satisfying any exact website integration milestone or establishing approval. A retained verifier-only recovery is followed before generic setup and first-article dispatch. Other and founder-approved workflows use the ordinary leased preparation and unchanged writer gates. The refresh reserves a new attempt after checking ownership, old review revision, current source, and absence of a pull request. The worker checks that attempt, source, and cumulative setup count before the single replacement.",
+      "guard": "These calls update the preparation receipt in memory. Existing staff recovery retains its child. A pending drawing enters bounded capture recovery under the current preparation lease before founder review. Missing scan context on a settled setup may re-enter the existing capped scan path after the event-owner and unresolved-dispatch checks. The original approval, billing and replacement limits still apply.",
       "pending_owner": null
     },
     {
       "identity": "content_factory/website_prepare.py:_advance_claimed_prepare:e0f6dc9a8b4e36827f0f0b6dd598f821f3c7219a519e129bd5d062ff6a2c438a:1",
       "path": "content_factory/website_prepare.py",
       "function": "_advance_claimed_prepare",
-      "line": 1518,
+      "line": 1570,
       "kind": "model_update",
       "fields": [
         "current_step",
@@ -4417,7 +4441,7 @@
         "op"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "04e1c42979cc68f6cbf2d5de5abacd969b91a69c15c886aa3220831f6f290621",
+      "function_sha256": "ba015a27da758ffe84dfb029ec1d78a2d9963200efba88030976f657170153df",
       "classification": "non_cf_model",
       "test_refs": [
         "content_factory/tests_website_first_article_billing_unit.py",
@@ -4430,14 +4454,14 @@
         "content_factory/tests_stopped_prepare_source_unit.py"
       ],
       "reason": "All reported .update sites are op.receipt Python dictionary updates, not ContentFactoryRun ORM updates. Separate goal/doctor/prepare execution-controller retirement still needs its own behavioral proof. Blog hosting no longer cancels repository setup; remaining receipt dictionary writes and normal setup consent stay unchanged. Late approval reconciliation changes only the original prepare receipt after exact approved-child/PR and current company/connection/generation/repository/branch/root checks; no new control, run or merge authority. Existing compare-and-set persistence and retry history remain intact. Setup dispatch cap (16 Nov 2026): counts dispatched setup run ids in the same op.receipt dictionary and stops with prepare_no_progress; no ORM run write. Phase 2 (19 Nov 2026): C7 content-files settle and C15 CMS stop only update the same op.receipt dictionary and finish the prepare; no ORM run write. C15 stop is limited to repository selection (permissions or setup step, no earlier setup run, open or settled setup PR, or verified integration); read-only checks, no ORM run write. Waits for the same active child before re-pinning. Completion reads the correlated setup run and writes only the prepare receipt, refusing lower-rung readiness without independent proof. An unresolved recovery follows only its existing child using a passive broker receipt. It may persist the preparation state through existing lease and consent checks. It cannot create, resume, or mutate a run. An explicit founder refresh of a stale staff-recovered preview permits one bounded replacement through the ordinary setup dispatcher. Scan before setup (13 Dec 2026): a preparation marked source_reverify whose setup request would name no scan runs its scan step first; it only chooses the step, through the ordinary scan dispatcher and scan budget, with no new ORM run write.",
-      "guard": "Receiver is WebsiteConnectionOperation.receipt, not .objects queryset. A pending design can be surfaced to its founder without satisfying any exact website integration milestone or establishing approval. A retained verifier-only recovery is followed before generic setup and first-article dispatch. Other and founder-approved workflows use the ordinary leased preparation and unchanged writer gates. The refresh reserves a new attempt after checking ownership, old review revision, current source, and absence of a pull request. The worker checks that attempt, source, and cumulative setup count before the single replacement.",
+      "guard": "These calls update the preparation receipt in memory. Existing staff recovery retains its child. A pending drawing enters bounded capture recovery under the current preparation lease before founder review. Missing scan context on a settled setup may re-enter the existing capped scan path after the event-owner and unresolved-dispatch checks. The original approval, billing and replacement limits still apply.",
       "pending_owner": null
     },
     {
       "identity": "content_factory/website_prepare.py:_advance_claimed_prepare:a8cabcadb8e0fa3cb68cc74238cfdb2c6b9b1e84dcd32c57caa5e8bc9ac13304:1",
       "path": "content_factory/website_prepare.py",
       "function": "_advance_claimed_prepare",
-      "line": 1392,
+      "line": 1438,
       "kind": "model_update",
       "fields": [
         "status"
@@ -4449,7 +4473,7 @@
         "op"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "04e1c42979cc68f6cbf2d5de5abacd969b91a69c15c886aa3220831f6f290621",
+      "function_sha256": "ba015a27da758ffe84dfb029ec1d78a2d9963200efba88030976f657170153df",
       "classification": "non_cf_model",
       "test_refs": [
         "content_factory/tests_website_first_article_billing_unit.py",
@@ -4462,14 +4486,14 @@
         "content_factory/tests_stopped_prepare_source_unit.py"
       ],
       "reason": "All reported .update sites are op.receipt Python dictionary updates, not ContentFactoryRun ORM updates. Separate goal/doctor/prepare execution-controller retirement still needs its own behavioral proof. Blog hosting no longer cancels repository setup; remaining receipt dictionary writes and normal setup consent stay unchanged. Late approval reconciliation changes only the original prepare receipt after exact approved-child/PR and current company/connection/generation/repository/branch/root checks; no new control, run or merge authority. Existing compare-and-set persistence and retry history remain intact. Setup dispatch cap (16 Nov 2026): counts dispatched setup run ids in the same op.receipt dictionary and stops with prepare_no_progress; no ORM run write. Phase 2 (19 Nov 2026): C7 content-files settle and C15 CMS stop only update the same op.receipt dictionary and finish the prepare; no ORM run write. C15 stop is limited to repository selection (permissions or setup step, no earlier setup run, open or settled setup PR, or verified integration); read-only checks, no ORM run write. Waits for the same active child before re-pinning. Completion reads the correlated setup run and writes only the prepare receipt, refusing lower-rung readiness without independent proof. An unresolved recovery follows only its existing child using a passive broker receipt. It may persist the preparation state through existing lease and consent checks. It cannot create, resume, or mutate a run. An explicit founder refresh of a stale staff-recovered preview permits one bounded replacement through the ordinary setup dispatcher. Scan before setup (13 Dec 2026): a preparation marked source_reverify whose setup request would name no scan runs its scan step first; it only chooses the step, through the ordinary scan dispatcher and scan budget, with no new ORM run write.",
-      "guard": "Receiver is WebsiteConnectionOperation.receipt, not .objects queryset. A pending design can be surfaced to its founder without satisfying any exact website integration milestone or establishing approval. A retained verifier-only recovery is followed before generic setup and first-article dispatch. Other and founder-approved workflows use the ordinary leased preparation and unchanged writer gates. The refresh reserves a new attempt after checking ownership, old review revision, current source, and absence of a pull request. The worker checks that attempt, source, and cumulative setup count before the single replacement.",
+      "guard": "These calls update the preparation receipt in memory. Existing staff recovery retains its child. A pending drawing enters bounded capture recovery under the current preparation lease before founder review. Missing scan context on a settled setup may re-enter the existing capped scan path after the event-owner and unresolved-dispatch checks. The original approval, billing and replacement limits still apply.",
       "pending_owner": null
     },
     {
       "identity": "content_factory/website_prepare.py:_advance_claimed_prepare:d422bdb8d43e50d6cf617d30aaa5bdd656e9c8ecd495c20a6cf44abd04f4d81e:1",
       "path": "content_factory/website_prepare.py",
       "function": "_advance_claimed_prepare",
-      "line": 1468,
+      "line": 1520,
       "kind": "model_update",
       "fields": [
         "current_step"
@@ -4481,7 +4505,7 @@
         "op"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "04e1c42979cc68f6cbf2d5de5abacd969b91a69c15c886aa3220831f6f290621",
+      "function_sha256": "ba015a27da758ffe84dfb029ec1d78a2d9963200efba88030976f657170153df",
       "classification": "non_cf_model",
       "test_refs": [
         "content_factory/tests_website_first_article_billing_unit.py",
@@ -4494,14 +4518,14 @@
         "content_factory/tests_stopped_prepare_source_unit.py"
       ],
       "reason": "All reported .update sites are op.receipt Python dictionary updates, not ContentFactoryRun ORM updates. Separate goal/doctor/prepare execution-controller retirement still needs its own behavioral proof. Blog hosting no longer cancels repository setup; remaining receipt dictionary writes and normal setup consent stay unchanged. Late approval reconciliation changes only the original prepare receipt after exact approved-child/PR and current company/connection/generation/repository/branch/root checks; no new control, run or merge authority. Existing compare-and-set persistence and retry history remain intact. Setup dispatch cap (16 Nov 2026): counts dispatched setup run ids in the same op.receipt dictionary and stops with prepare_no_progress; no ORM run write. Phase 2 (19 Nov 2026): C7 content-files settle and C15 CMS stop only update the same op.receipt dictionary and finish the prepare; no ORM run write. C15 stop is limited to repository selection (permissions or setup step, no earlier setup run, open or settled setup PR, or verified integration); read-only checks, no ORM run write. Waits for the same active child before re-pinning. Completion reads the correlated setup run and writes only the prepare receipt, refusing lower-rung readiness without independent proof. An unresolved recovery follows only its existing child using a passive broker receipt. It may persist the preparation state through existing lease and consent checks. It cannot create, resume, or mutate a run. An explicit founder refresh of a stale staff-recovered preview permits one bounded replacement through the ordinary setup dispatcher. Scan before setup (13 Dec 2026): a preparation marked source_reverify whose setup request would name no scan runs its scan step first; it only chooses the step, through the ordinary scan dispatcher and scan budget, with no new ORM run write.",
-      "guard": "Receiver is WebsiteConnectionOperation.receipt, not .objects queryset. A pending design can be surfaced to its founder without satisfying any exact website integration milestone or establishing approval. A retained verifier-only recovery is followed before generic setup and first-article dispatch. Other and founder-approved workflows use the ordinary leased preparation and unchanged writer gates. The refresh reserves a new attempt after checking ownership, old review revision, current source, and absence of a pull request. The worker checks that attempt, source, and cumulative setup count before the single replacement.",
+      "guard": "These calls update the preparation receipt in memory. Existing staff recovery retains its child. A pending drawing enters bounded capture recovery under the current preparation lease before founder review. Missing scan context on a settled setup may re-enter the existing capped scan path after the event-owner and unresolved-dispatch checks. The original approval, billing and replacement limits still apply.",
       "pending_owner": null
     },
     {
       "identity": "content_factory/website_prepare.py:_advance_claimed_prepare:7df6aacf491799a4394ea8be30fd75d393e852241163057d8b859237c1d3aabe:1",
       "path": "content_factory/website_prepare.py",
       "function": "_advance_claimed_prepare",
-      "line": 1418,
+      "line": 1464,
       "kind": "model_update",
       "fields": [
         "status"
@@ -4513,7 +4537,7 @@
         "op"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "04e1c42979cc68f6cbf2d5de5abacd969b91a69c15c886aa3220831f6f290621",
+      "function_sha256": "ba015a27da758ffe84dfb029ec1d78a2d9963200efba88030976f657170153df",
       "classification": "non_cf_model",
       "test_refs": [
         "content_factory/tests_website_first_article_billing_unit.py",
@@ -4526,14 +4550,14 @@
         "content_factory/tests_stopped_prepare_source_unit.py"
       ],
       "reason": "All reported .update sites are op.receipt Python dictionary updates, not ContentFactoryRun ORM updates. Separate goal/doctor/prepare execution-controller retirement still needs its own behavioral proof. Blog hosting no longer cancels repository setup; remaining receipt dictionary writes and normal setup consent stay unchanged. Late approval reconciliation changes only the original prepare receipt after exact approved-child/PR and current company/connection/generation/repository/branch/root checks; no new control, run or merge authority. Existing compare-and-set persistence and retry history remain intact. Setup dispatch cap (16 Nov 2026): counts dispatched setup run ids in the same op.receipt dictionary and stops with prepare_no_progress; no ORM run write. Phase 2 (19 Nov 2026): C7 content-files settle and C15 CMS stop only update the same op.receipt dictionary and finish the prepare; no ORM run write. C15 stop is limited to repository selection (permissions or setup step, no earlier setup run, open or settled setup PR, or verified integration); read-only checks, no ORM run write. Waits for the same active child before re-pinning. Completion reads the correlated setup run and writes only the prepare receipt, refusing lower-rung readiness without independent proof. An unresolved recovery follows only its existing child using a passive broker receipt. It may persist the preparation state through existing lease and consent checks. It cannot create, resume, or mutate a run. An explicit founder refresh of a stale staff-recovered preview permits one bounded replacement through the ordinary setup dispatcher. Scan before setup (13 Dec 2026): a preparation marked source_reverify whose setup request would name no scan runs its scan step first; it only chooses the step, through the ordinary scan dispatcher and scan budget, with no new ORM run write.",
-      "guard": "Receiver is WebsiteConnectionOperation.receipt, not .objects queryset. A pending design can be surfaced to its founder without satisfying any exact website integration milestone or establishing approval. A retained verifier-only recovery is followed before generic setup and first-article dispatch. Other and founder-approved workflows use the ordinary leased preparation and unchanged writer gates. The refresh reserves a new attempt after checking ownership, old review revision, current source, and absence of a pull request. The worker checks that attempt, source, and cumulative setup count before the single replacement.",
+      "guard": "These calls update the preparation receipt in memory. Existing staff recovery retains its child. A pending drawing enters bounded capture recovery under the current preparation lease before founder review. Missing scan context on a settled setup may re-enter the existing capped scan path after the event-owner and unresolved-dispatch checks. The original approval, billing and replacement limits still apply.",
       "pending_owner": null
     },
     {
       "identity": "content_factory/website_prepare.py:_advance_claimed_prepare:ef4dffd46122ec23aeb6f61b7685382377b67a830b501d53bae43c712ab415d0:1",
       "path": "content_factory/website_prepare.py",
       "function": "_advance_claimed_prepare",
-      "line": 1438,
+      "line": 1490,
       "kind": "model_update",
       "fields": [
         "status",
@@ -4546,7 +4570,7 @@
         "op"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "04e1c42979cc68f6cbf2d5de5abacd969b91a69c15c886aa3220831f6f290621",
+      "function_sha256": "ba015a27da758ffe84dfb029ec1d78a2d9963200efba88030976f657170153df",
       "classification": "non_cf_model",
       "test_refs": [
         "content_factory/tests_website_first_article_billing_unit.py",
@@ -4559,7 +4583,7 @@
         "content_factory/tests_stopped_prepare_source_unit.py"
       ],
       "reason": "All reported .update sites are op.receipt Python dictionary updates, not ContentFactoryRun ORM updates. Separate goal/doctor/prepare execution-controller retirement still needs its own behavioral proof. Blog hosting no longer cancels repository setup; remaining receipt dictionary writes and normal setup consent stay unchanged. Late approval reconciliation changes only the original prepare receipt after exact approved-child/PR and current company/connection/generation/repository/branch/root checks; no new control, run or merge authority. Existing compare-and-set persistence and retry history remain intact. Setup dispatch cap (16 Nov 2026): counts dispatched setup run ids in the same op.receipt dictionary and stops with prepare_no_progress; no ORM run write. Phase 2 (19 Nov 2026): C7 content-files settle and C15 CMS stop only update the same op.receipt dictionary and finish the prepare; no ORM run write. C15 stop is limited to repository selection (permissions or setup step, no earlier setup run, open or settled setup PR, or verified integration); read-only checks, no ORM run write. Waits for the same active child before re-pinning. Completion reads the correlated setup run and writes only the prepare receipt, refusing lower-rung readiness without independent proof. An unresolved recovery follows only its existing child using a passive broker receipt. It may persist the preparation state through existing lease and consent checks. It cannot create, resume, or mutate a run. An explicit founder refresh of a stale staff-recovered preview permits one bounded replacement through the ordinary setup dispatcher. Scan before setup (13 Dec 2026): a preparation marked source_reverify whose setup request would name no scan runs its scan step first; it only chooses the step, through the ordinary scan dispatcher and scan budget, with no new ORM run write.",
-      "guard": "Receiver is WebsiteConnectionOperation.receipt, not .objects queryset. A pending design can be surfaced to its founder without satisfying any exact website integration milestone or establishing approval. A retained verifier-only recovery is followed before generic setup and first-article dispatch. Other and founder-approved workflows use the ordinary leased preparation and unchanged writer gates. The refresh reserves a new attempt after checking ownership, old review revision, current source, and absence of a pull request. The worker checks that attempt, source, and cumulative setup count before the single replacement.",
+      "guard": "These calls update the preparation receipt in memory. Existing staff recovery retains its child. A pending drawing enters bounded capture recovery under the current preparation lease before founder review. Missing scan context on a settled setup may re-enter the existing capped scan path after the event-owner and unresolved-dispatch checks. The original approval, billing and replacement limits still apply.",
       "pending_owner": null
     },
     {
@@ -6789,11 +6813,12 @@
     {
       "path": "content_factory/founder_library_commands.py",
       "function": "_claim",
-      "function_sha256": "1755f98a05f7e4af92d67a62f11e7427f228c75dcb9551c1f80c4bee785865f4",
-      "reason": "Current principal/resource identity, permanent unknown-effect custody and atomic local acceptance were reviewed. No Run lifecycle or financial authority is introduced; original group members and discard article remain bound. Refused local requests retain their original article/member identity, and local commit rechecks every original ticket after external cancellation.",
+      "function_sha256": "a330a83d8c2266c58bc836330e88bf64323efd961bb1bb75fc1e120bf257bac9",
+      "reason": "Current principal/resource identity, permanent unknown-effect custody and atomic local acceptance were reviewed. No Run lifecycle or financial authority is introduced; original group members and discard article remain bound. Refused local requests retain their original article/member identity, and local commit rechecks every original ticket after external cancellation. The existing organization-scoped discard claim and row lock exclude retained or archived placements before issuing a destructive claim.",
       "test_refs": [
         "content_factory/tests_founder_run_commands.py",
-        "content_factory/tests_founder_library_commands.py"
+        "content_factory/tests_founder_library_commands.py",
+        "content_factory/tests_website_removal.py"
       ]
     },
     {
@@ -7468,7 +7493,7 @@
     {
       "path": "content_factory/run_owned_observations.py",
       "function": "maybe_receive_owned_observation",
-      "function_sha256": "41d388997bc3a85f9ac3a53fe6c442cdbe679f2e7c12c49770bfcfe63f1881b4",
+      "function_sha256": "0d5930e06ee9d353e6226a508d17bbcfdd3fef4406fb2ef224f275b43e369000",
       "reason": "Typed observations keep lifecycle ownership and retain only the current execution-bound visual review evidence.",
       "test_refs": [
         "content_factory/tests_website_setup_preview_unit.py",
@@ -7507,11 +7532,90 @@
     {
       "path": "content_factory/website_setup_preview_views.py",
       "function": "WebsiteSetupPreviewRecoveryView.post",
-      "function_sha256": "8fcb81fbffa1f48c43a7e8b2b86f06f084dce01d914461778be719938d50dff4",
-      "reason": "Only an authorized founder with the original pending run, matching connection and pinned live source can upgrade its retained exact candidate. Recovery can attach evidence without granting approval.",
+      "function_sha256": "74158811fc0925a0604dea348d0be70e5d993a11d2f6e924b8025f6e8a079769",
+      "reason": "Resolve the run inside the authenticated founder company. The public handler accepts only the editor preference and delegates the same user and saved run to the separately pinned recovery method.",
       "test_refs": [
         "content_factory/tests_website_setup_preview_unit.py",
         "content_factory/tests_website_setup_preview.py"
+      ]
+    },
+    {
+      "path": "content_factory/website_setup_preview_views.py",
+      "function": "WebsiteSetupPreviewRecoveryView.recover",
+      "function_sha256": "d6d48569eaa45524d0963d4b5985a5afaba20fa5ac3ea503a667ae239715860e",
+      "reason": "Both callers must pass membership, selected site, pending candidate, current execution ticket and pinned repository head checks. Only the existing capture endpoint receives recovery. Public responses require an exact preview. The separately pinned save path limits writes to preview evidence.",
+      "test_refs": [
+        "content_factory/tests_website_setup_preview_unit.py",
+        "content_factory/tests_website_setup_preview.py"
+      ]
+    },
+    {
+      "path": "content_factory/website_setup_preview_views.py",
+      "function": "_recovery_control",
+      "function_sha256": "5c2e235988f069daad0de5a9c6d564655e8e3c87e64a4c20cac44b4cf773333f",
+      "reason": "An authoritative run must supply its backend admission and current execution ticket. Missing ownership proof blocks recovery. A legacy run carries no fabricated ticket.",
+      "test_refs": [
+        "content_factory/tests_website_setup_preview_unit.py",
+        "content_factory/tests_website_setup_preview.py"
+      ]
+    },
+    {
+      "path": "content_factory/website_setup_preview_views.py",
+      "function": "await_exact_setup",
+      "function_sha256": "f181239c8e85a6dc1c09ea02ac8a09af72798b939e163a8611428949346e6b93",
+      "reason": "Only a pending, unapproved model-led setup with the assigned child and matching connection generation can make one capture request. Lost leases return without dispatch. A late candidate can claim an unused slot within the original callback window. Neither a sent nor an ambiguous attempt can be sent again. The original observation sets the hard deadline. A staff hold cannot approve, merge or advance a Run.",
+      "test_refs": [
+        "content_factory/tests_website_setup_preview_unit.py",
+        "content_factory/tests_article_roo_alerts_unit.py"
+      ]
+    },
+    {
+      "path": "content_factory/website_setup_preview_views.py",
+      "function": "_reserve_capture",
+      "function_sha256": "f0df2c20ea9acf278c401acfdb5a89205cc9de0a431523e1e2cf447bf420b361",
+      "reason": "Before transport, lock the active preparation and compare its attempt, claim time, connected generation, prior capture and any goal revision and configuration version. Persist only the capture claim on the preparation payload.",
+      "test_refs": [
+        "content_factory/tests_website_setup_preview_unit.py",
+        "content_factory/tests_article_roo_alerts_unit.py"
+      ]
+    },
+    {
+      "path": "content_factory/website_setup_preview_views.py",
+      "function": "capture_rejection_scope",
+      "function_sha256": "57d2c3b5c71bfc291af85f092a00d5edf186239ab1a5195438defe5f051a81d1",
+      "reason": "Bind a recovery refusal to the pending candidate and original source, selected repository and generation, run, operation attempt and current execution. No worker-supplied identity grants control.",
+      "test_refs": [
+        "content_factory/tests_website_setup_preview_unit.py",
+        "content_factory/tests_article_roo_alerts_unit.py"
+      ]
+    },
+    {
+      "path": "content_factory/website_setup_preview_views.py",
+      "function": "_capture_rejection",
+      "function_sha256": "f635136d8ace5d0f5c9cb43369fc67b46c625fdc7ae880140a6a6f87206ceed9",
+      "reason": "Only an explicit proof rejection matching the reconstructed binding digest supplies private evidence. An ordinary conflict or transport failure grants no terminal refusal.",
+      "test_refs": [
+        "content_factory/tests_website_setup_preview_unit.py",
+        "content_factory/tests_article_roo_alerts_unit.py"
+      ]
+    },
+    {
+      "path": "content_factory/website_nested_review.py",
+      "function": "setup_inventory_id",
+      "function_sha256": "e48c9ad4e8988d5c1873d1ec7f60a1457063231f4f10652c315e4b14690aad1f",
+      "reason": "The owner setup resolves a completed worker scan from consent, site scope and same-source evidence. A configuration fingerprint cannot replace a run ID. A retry preserves the reserved identity.",
+      "test_refs": [
+        "content_factory/tests_website_connections.py",
+        "content_factory/tests_website_nested_review_unit.py"
+      ]
+    },
+    {
+      "path": "content_factory/website_prepare.py",
+      "function": "_dispatch_prepare_step",
+      "function_sha256": "f0a475a83649120acee512fc14770b31a3a5a2e5da807f1391003278b3de91df",
+      "reason": "The existing guarded owner views remain the dispatch boundary. A scan instruction on a failed setup response without a run ID uses the bounded rescan path. Other refusals retain normal error handling.",
+      "test_refs": [
+        "content_factory/tests_prepare_journey_unit.py"
       ]
     },
     {
@@ -7527,7 +7631,7 @@
     {
       "path": "content_factory/website_prepare.py",
       "function": "approve_prepared_setup",
-      "function_sha256": "03c2ac32894edb5a5837aecf6dd812a1806a8f6a49bc8b60a92a6d79d4289590",
+      "function_sha256": "9aa76e49150bd34872531faa2f4f560a07338ca1fe13369f8da3935123bd6ce6",
       "reason": "Automatic preparation can expose the current visual for founder review. Enrolled setups cannot automatically consent to repository changes.",
       "test_refs": [
         "content_factory/tests_website_setup_preview_unit.py"
@@ -8176,6 +8280,75 @@
         "content_factory/tests_article_voice_reshape.py"
       ],
       "review": "New writer: touch_run bumps updated_at of a running article Run while Content Factory waits up to about five minutes for the founder's agent. No other field changes."
+    },
+    {
+      "scope": "Root scan pinning and exact setup preview recovery",
+      "source_commit": "ac0b4fe57580aab919aef9fda519bf6b41eccba4",
+      "writer_contexts": [
+        "content_factory/website_operations.py:reserve_workflow_operation:cacb577350e738e7433fae7c535b1c7d25dbcc19f338a87739ad562d0825aa45:1",
+        "content_factory/website_prepare.py:_advance_claimed_prepare:59a558ca649a0f901fe6ee3928fed748c5bfa5405967c2b3e6a15d82f619b69a:1",
+        "content_factory/website_prepare.py:_advance_claimed_prepare:e0f6dc9a8b4e36827f0f0b6dd598f821f3c7219a519e129bd5d062ff6a2c438a:1",
+        "content_factory/website_prepare.py:_advance_claimed_prepare:a8cabcadb8e0fa3cb68cc74238cfdb2c6b9b1e84dcd32c57caa5e8bc9ac13304:1",
+        "content_factory/website_prepare.py:_advance_claimed_prepare:d422bdb8d43e50d6cf617d30aaa5bdd656e9c8ecd495c20a6cf44abd04f4d81e:1",
+        "content_factory/website_prepare.py:_advance_claimed_prepare:7df6aacf491799a4394ea8be30fd75d393e852241163057d8b859237c1d3aabe:1",
+        "content_factory/website_prepare.py:_advance_claimed_prepare:ef4dffd46122ec23aeb6f61b7685382377b67a830b501d53bae43c712ab415d0:1"
+      ],
+      "control_contexts": [
+        "content_factory/website_setup_preview_views.py:WebsiteSetupPreviewRecoveryView.post",
+        "content_factory/website_setup_preview_views.py:WebsiteSetupPreviewRecoveryView.recover",
+        "content_factory/website_setup_preview_views.py:_recovery_control",
+        "content_factory/website_setup_preview_views.py:await_exact_setup",
+        "content_factory/website_setup_preview_views.py:_reserve_capture",
+        "content_factory/website_setup_preview_views.py:capture_rejection_scope",
+        "content_factory/website_setup_preview_views.py:_capture_rejection",
+        "content_factory/website_nested_review.py:setup_inventory_id",
+        "content_factory/website_prepare.py:_dispatch_prepare_step"
+      ],
+      "test_refs": [
+        "content_factory/tests_prepare_journey_unit.py",
+        "content_factory/tests_website_connections.py",
+        "content_factory/tests_website_nested_review_unit.py",
+        "content_factory/tests_website_setup_preview_unit.py",
+        "content_factory/tests_website_setup_preview.py",
+        "content_factory/tests_article_roo_alerts_unit.py",
+        "content_factory/tests_dispatch_outcomes_unit.py",
+        "content_factory/tests_run_retired_writers.py"
+      ],
+      "review": "All seven writer statements are unchanged. The reservation saves a website operation and the preparation updates receipt dictionaries. Both setup recovery callers now share the same owner, scope, ticket and source checks. The leased worker claims a single capture before transport. Run lifecycle, approval and billing stay with their existing owners. Only confirmed, current proof rejection can support a private escalation.",
+      "reviewed_at": "2026-12-16T14:05:22.864628+00:00"
+    },
+    {
+      "scope": "Article recovery evidence and preview-only website preparation",
+      "source_commit": "0106b27e0b48231b963ed2657f5d33b9d7d8ccbd",
+      "writer_contexts": [
+        "content_factory/setup_delivery_receiver.py:_project_state:6c35e5560fbee9c50db605e5a6906e085fc760a38c900a3f91b580f1314be761:1",
+        "content_factory/setup_delivery_receiver.py:_project_state:055117834388b72817c788df978d4cace1bcd3bb5572b227b455e26a56b1eb96:1",
+        "content_factory/vibe_marketing_views.py:_create_local_run_authorized:82293c0311f93155fc6ac6cf0550f75d56d1f8848e3816aac6f20dc90967ad55:1",
+        "content_factory/website_connections.py:transition_connection:85aa82ff6cfa862782d00e212631b6c8cdf066891f47a27eac4b501d6bb20ca6:1",
+        "content_factory/website_operations.py:reserve_workflow_operation:cacb577350e738e7433fae7c535b1c7d25dbcc19f338a87739ad562d0825aa45:1",
+        "content_factory/website_prepare.py:_advance_claimed_prepare:59a558ca649a0f901fe6ee3928fed748c5bfa5405967c2b3e6a15d82f619b69a:1",
+        "content_factory/website_prepare.py:_advance_claimed_prepare:e0f6dc9a8b4e36827f0f0b6dd598f821f3c7219a519e129bd5d062ff6a2c438a:1",
+        "content_factory/website_prepare.py:_advance_claimed_prepare:a8cabcadb8e0fa3cb68cc74238cfdb2c6b9b1e84dcd32c57caa5e8bc9ac13304:1",
+        "content_factory/website_prepare.py:_advance_claimed_prepare:d422bdb8d43e50d6cf617d30aaa5bdd656e9c8ecd495c20a6cf44abd04f4d81e:1",
+        "content_factory/website_prepare.py:_advance_claimed_prepare:7df6aacf491799a4394ea8be30fd75d393e852241163057d8b859237c1d3aabe:1",
+        "content_factory/website_prepare.py:_advance_claimed_prepare:ef4dffd46122ec23aeb6f61b7685382377b67a830b501d53bae43c712ab415d0:1"
+      ],
+      "control_contexts": [
+        "content_factory/run_owned_observations.py:maybe_receive_owned_observation",
+        "content_factory/website_prepare.py:approve_prepared_setup"
+      ],
+      "test_refs": [
+        "content_factory/tests_run_ownership.py",
+        "content_factory/tests_run_event_authority.py",
+        "content_factory/tests_run_execution_control.py",
+        "content_factory/tests_setup_delivery_unit.py",
+        "content_factory/tests_article_recovery.py",
+        "content_factory/tests_prepare_journey_unit.py",
+        "content_factory/tests_website_setup_consent_unit.py",
+        "content_factory/tests_owner_setup_merge_unit.py"
+      ],
+      "review": "Negotiated repair evidence is observed only after the owned observation routing guard. Sparse callbacks cannot manufacture repair evidence. Wire requests still return through admission identity validation. A queued HTTP acknowledgement preserves earlier callback evidence. Connection cleanup retires stale rechecks and recovery metadata. Cancellation continues to skip authoritative runs. The reservation excludes negotiated repair facts from execution identity. Its update still targets a website operation. Preview-only preparation retains owner review. These six dictionary updates still target operation receipts. Owned setup repair evidence is result metadata only. Retention rechecks the admitted ticket and stop intent under lock and rejects stale versions. Preview-only preparation requires review even without a pull request. Existing evidence and explicit owner authorization still govern merge.",
+      "reviewed_at": "2026-12-18T06:28:10.328015+00:00"
     }
   ]
 }

@@ -52,8 +52,7 @@ class CommunityHomeView(APIView):
         configured_roo = str(getattr(settings, "COMMUNITY_CHAT_ROO_PUBLIC_KEY", "") or "").strip().lower()
         roo_public_key = configured_roo if re.fullmatch(r"[0-9a-f]{64}", configured_roo) else None
         slack_roo = public_roo_target()
-        balance = PointsService.get_balance(request.user)
-        available_microroo = PointsService.get_available_microroo(request.user)
+        points = PointsService.wallet_summary(request.user)
 
         today = local_usage_date()
         opportunities = (
@@ -67,8 +66,11 @@ class CommunityHomeView(APIView):
             .distinct()
             .order_by("due_date", "id")[:HOME_ITEM_LIMIT]
         )
+        rewards = RewardsCatalog.objects.filter(is_active=True, event_discount_offer__isnull=True)
+        if settings.SHOP_REWARD_CODES:
+            rewards = rewards.exclude(code__in=settings.SHOP_REWARD_CODES)
         rewards = (
-            RewardsCatalog.objects.filter(is_active=True, event_discount_offer__isnull=True)
+            rewards
             .filter(Q(stock_remaining__isnull=True) | Q(stock_remaining__gt=0))
             .order_by("cost_points", "name")[:100]
         )
@@ -120,17 +122,7 @@ class CommunityHomeView(APIView):
                 "roo_slack_user_id": slack_roo[1] if slack_roo else None,
                 "roo_private_commands": bool(slack_roo and public_roo_command_endpoint()),
                 "roo_requests": roo_request_readiness(request.user),
-                "points": {
-                    "balance": PointsService.microroo_to_legacy_whole(
-                        available_microroo
-                    ),
-                    "earned_balance": balance["earned_balance"],
-                    "purchased_topup_balance": balance[
-                        "purchased_topup_balance"
-                    ],
-                    "lifetime_earned": balance["lifetime_earned"],
-                    "lifetime_spent": balance["lifetime_spent"],
-                },
+                "points": points,
                 "earn_actions": earn_actions,
                 "rewards": [
                     {
@@ -139,12 +131,7 @@ class CommunityHomeView(APIView):
                         "description": reward.description,
                         "cost_points": reward.cost_points,
                         "stock_remaining": reward.stock_remaining,
-                        "can_afford": (
-                            PointsService.microroo_to_legacy_whole(
-                                available_microroo
-                            )
-                            >= reward.cost_points
-                        ),
+                        "can_afford": points["balance"] >= reward.cost_points,
                     }
                     for reward in rewards
                 ],
@@ -152,6 +139,7 @@ class CommunityHomeView(APIView):
                     "event_discounts": event_discounts_enabled(),
                     "coworking_booking": coworking_booking_available(request.user),
                     "link_love": False,
+                    **({"shop": True} if settings.SHOP_ENABLED else {}),
                     "mentor_booking": bool(getattr(settings, "MENTOR_BOOKING_ENABLED", False)),
                     "meeting_rooms": bool(
                         getattr(settings, "MEETING_ROOM_BOOKING_ENABLED", False)
