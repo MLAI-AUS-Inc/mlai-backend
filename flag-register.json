@@ -2369,10 +2369,11 @@
       "expiry": "2027-06-30"
     },
     {
-      "name": "WEBSITE_ADAPTER_SHADOW_ENABLED",
-      "default": "false",
+      "name": "WEBSITE_ADAPTER_DAILY_USD",
+      "default": "100",
       "owner": "platform",
-      "expiry": "2027-06-30"
+      "expiry": "permanent",
+      "reason": "A daily limit on what model work on founders' websites may cost, for all startups together."
     }
   ]
 }

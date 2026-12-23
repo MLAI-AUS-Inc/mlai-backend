@@ -285,7 +285,7 @@ class Press(_Startup, TestCase):
         link = "https://github.com/ada/site/pull/7"
         for problem, state, button, other in (
                 ("needs_review_on_github", "needs_founder", "Open on GitHub", None), ("host_refused", "needs_founder", "Open Vercel", "Try again"),
-                ("needs_setting", "needs_founder", "See which one", "Try again"), ("reconnect_github", "needs_founder", "Connect GitHub", None),
+                ("needs_setting", "needs_founder", "Try again", None), ("reconnect_github", "needs_founder", "Connect GitHub", None),
                 ("our_machine", "needs_us", "Try again", None), ("host_could_not_build", "needs_us", None, None), ("needs_a_person", "needs_us", None, None)):
             WebsiteJob.objects.all().delete()
             self.app.press(self.one)
@@ -365,7 +365,7 @@ class Press(_Startup, TestCase):
         queue.ask(self.website, WebsiteJob.REMOVE, about=[f"article:{self.one.pk}"])
         self.assertIsNone(progress())
         WebsiteJob.objects.all().delete()
-        with patch.object(publishing, "state_of", return_value={"state": "needs_you", "words": "Nothing answers.", "action": None}):
+        with patch.object(publishing, "standing", return_value=({"state": "needs_you", "words": "Nothing answers.", "action": None}, None)):
             self.assertIsNone(publishing.progress(self.website.organization, self.two), "nobody asked for this one")
 
     def test_our_own_trouble_shows_after_a_while(self):
@@ -381,7 +381,7 @@ class Press(_Startup, TestCase):
                                         ("needs_you", "Nothing answers", ("Check the address", "address"))):
             action = {"does": "address", "text": "Check the address", "link": ""} if standing == "needs_you" else None
             said = {"needs_you": "Nothing answers at your website's address.", "cannot": "Your articles live in another system."}.get(standing, "Reading your code")
-            with patch.object(publishing, "state_of", return_value={"state": standing, "words": said, "action": action}):
+            with patch.object(publishing, "standing", return_value=({"state": standing, "words": said, "action": action}, None)):
                 now, answer = self.app.see(self.one), self.app.press(self.one)
             self.assertEqual((now["state"], now["button"]["text"], now["button"]["does"]), (standing, *button))
             self.assertIn(words, now["words"])
@@ -398,7 +398,7 @@ class Press(_Startup, TestCase):
     def test_a_removal_shows_too(self):
         self.record(self.live(self.one))
         queue.ask(self.website, WebsiteJob.REMOVE, about=[f"article:{self.one.pk}"])
-        self.assertEqual((self.app.see(self.one)["state"], self.app.see(self.one)["button"]["text"], self.app.see(self.two)["state"]), ("removing", "Taking it off…", "ready"))
+        self.assertEqual((self.app.see(self.one)["state"], self.app.see(self.one)["button"]["text"], self.app.see(self.two)["state"]), ("removing", "Starting…", "ready"))
         gone = change("removal", state="live", takes_out=[str(WebsiteChange.objects.get().pk)])
         self.turn("done", changes=[gone])
         self.assertEqual((self.app.see(self.one)["state"], self.app.press(self.one).status_code), ("ready", 202), "it can be published again")

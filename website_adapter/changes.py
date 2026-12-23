@@ -99,6 +99,11 @@ def read_bytes(value: Any, *, most: int) -> bytes:
     return found
 
 
+def contents_of(row: WebsiteChange) -> Dict[str, bytes]:
+    """The files of a change by their Git name, as far as we keep them."""
+    return {sha: base64.b64decode(data) for sha, data in _unpack(bytes(row.contents)).items()} if row.contents else {}
+
+
 def _to_keep(row: WebsiteChange) -> bytes:
     """Once it is live, a picture we added needs only its name to be taken out again. Text is kept as it was before and
     after, for good, and so is a file of theirs that we replaced."""

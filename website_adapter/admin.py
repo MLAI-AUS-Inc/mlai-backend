@@ -1,7 +1,7 @@
 """For our staff: what happens on a founder's website, and another go at work that waits for us."""
-from django.contrib import admin
+from django.contrib import admin, messages
 
-from . import queue
+from . import connecting, queue
 from .models import WebsiteChange, WebsiteJob, WebsiteSetup
 
 
@@ -54,6 +54,18 @@ class WebsiteChangeAdmin(_ToRead):
 class WebsiteSetupAdmin(_ToRead):
     list_display = ("website", "method_version", "prepared_at", "updated_at")
     exclude = ("look", "method")
+    actions = ("work_out_again",)
 
     def get_queryset(self, request):
         return super().get_queryset(request).defer("look", "method")
+
+    def has_again_permission(self, request):
+        return request.user.has_perm("website_adapter.change_websitesetup")
+
+    @admin.action(description="Work out this website again, from the start", permissions=["again"])
+    def work_out_again(self, request, setups):
+        for setup in setups.select_related("connection"):
+            try:
+                connecting.start_over(setup.connection, request.user)
+            except connecting.CantConnect as why:
+                self.message_user(request, f"{setup.connection.github_repo}: {why}", messages.WARNING)

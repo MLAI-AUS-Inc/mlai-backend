@@ -38,14 +38,14 @@ class State(TestCase):
             self.assertEqual(website_adapter.state_of(none), {"state": "not_connected", "words": "", "action": None})
 
     def test_connecting(self):
-        asks = {"state": "needs_founder", "problem": "needs_setting", "link": "https://vercel.com/ada/site"}
+        asks = {"state": "needs_founder", "problem": "site_does_not_build", "link": "https://vercel.com/ada/site"}
         for expected, turns in (("getting_ready", ()), ("getting_ready", (None,)), ("getting_ready", ({"state": "again"},)),
                                 ("needs_you", (asks,)), ("needs_you", ({**asks, "again_in": 60}, None)), ("we_are_on_it", ({"state": "needs_us", "problem": "our_machine"},)),
                                 ("cannot", ({"state": "done", "problem": "outside_system"},)), ("ready", ({"state": "done", "setup": {"method": {"files": {}}}},)),
                                 ("not_connected", ({"state": "cancelled"},))):
             self.assertEqual(self.after("connect", *turns, ready=False)["state"], expected, turns)
         said = self.after("connect", asks, ready=False)
-        self.assertEqual(said["action"], {"does": "link", "text": "See which one", "link": "https://vercel.com/ada/site"})
+        self.assertEqual(said["action"], {"does": "link", "text": "See what Vercel says", "link": "https://vercel.com/ada/site"})
 
     def test_a_ready_website_stays_ready_whatever_one_article_does(self):
         for turn in ({"state": "needs_us", "problem": "host_could_not_build"}, {"state": "needs_founder", "problem": "needs_review_on_github"}, None):
@@ -72,10 +72,10 @@ class State(TestCase):
             for host in ("vercel", "", "other"):
                 said = words.said(problem, host=host, link="https://example.test/x")
                 self.assertRegex(said["words"], r"^[A-Z][^{}\u2013\u2014]*\.$")
-                self.assertEqual(said["action"] is not None, problem in words.FOUNDER)
+                self.assertEqual(said["action"] is not None, problem in words.FOUNDER - {"needs_setting"})
         self.assertIn("press Publish there", words.said("press_publish_at_host", host="lovable")["words"])
         self.assertEqual(words.said("press_publish_at_host", host="lovable")["action"], {"does": "link", "text": "Open Lovable", "link": "https://lovable.dev/projects"})
-        self.assertIsNone(words.said("needs_setting")["action"], "a button that leads nowhere is worse than none")
+        self.assertIsNone(words.said("needs_review_on_github")["action"], "a button that leads nowhere is worse than none")
 
 
 @override_settings(ROO_API_KEY=KEY, MY_STARTUP_TRANSITION_NOTIFICATIONS_ENABLED=True, COMMUNITY_CHAT_FRONTEND_URL="https://chat.mlai.au")
@@ -115,15 +115,6 @@ class Told(TestCase):
         said = {"work": "publish", "problem": "not_seen_live", "job": str(self.job.pk)}
         self.assertEqual({name: staff[0]["details"].get(name) for name in said}, said)
         self.assertEqual(WebsiteJob.objects.get().told, "not_seen_live")
-
-    def test_in_shadow_it_only_counts_and_older_work_is_never_told(self):
-        with override_settings(WEBSITE_ADAPTER_SHADOW_ENABLED=True):
-            self.assertEqual(self.turn(state="needs_us", problem="our_machine"), ([], []))
-            self.assertEqual(tell.sweep(), {"status": "completed", "would_tell": 1, "left_waiting": 0})
-        self.assertEqual(WebsiteJob.objects.get().told, "")
-        with override_settings(ARTICLES_FOUNDER_JOURNEY_ALERTS_SINCE="2999-01-01"):
-            self.assertEqual(tell.sweep(), {"status": "completed", "told": 0})
-        self.assertEqual(tell.sweep(), {"status": "completed", "told": 1})
 
     def test_our_staff_can_look_and_give_it_another_go(self):
         self.worker.finish(self.worker.claim(), "needs_us", problem="needs_a_person", words="Their menu is a picture")

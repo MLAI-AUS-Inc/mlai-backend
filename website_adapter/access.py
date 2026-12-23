@@ -43,13 +43,13 @@ def key_for(connection: WebsiteConnection, *, write: bool) -> Key:
         raise NoAccess(f"The connection is {connection.state} and has installation {connection.installation_id or 'none'}")
     allowed, mode = _allowed(connection.installation_id), "write" if write else "read"
     if missing := [name for name in _NEEDED if allowed.get(name) not in (("write",) if write else ("read", "write"))]:
-        _forget(connection.installation_id)
+        forget(connection.installation_id)
         raise NoAccess(f"The installation may not {mode} {' and '.join(missing)}")
     permissions = {**dict.fromkeys(_NEEDED, mode), **{name: "read" for name in _WHERE_ALLOWED if allowed.get(name) in ("read", "write")}}
     which = {"repository_ids": [connection.repository_id]} if connection.repository_id else {"repositories": [connection.github_repo.split("/")[-1]]}
     answer = _ask("POST", f"{connection.installation_id}/access_tokens", json={**which, "permissions": permissions})
     if answer.status_code != 201:
-        _forget(connection.installation_id)
+        forget(connection.installation_id)
         raise NoAccess(f"GitHub gave no key to {connection.github_repo} ({answer.status_code}): {_said(answer)}")
     made = _read(answer)
     until = parse_datetime(str(made.get("expires_at") or ""))
@@ -74,7 +74,8 @@ def _allowed(installation: str) -> Mapping[str, str]:
     return allowed
 
 
-def _forget(installation: str) -> None:
+def forget(installation: str) -> None:
+    """What the founder allowed is asked again the next time."""
     cache.delete(f"website_adapter:allowed:{installation}")
 
 

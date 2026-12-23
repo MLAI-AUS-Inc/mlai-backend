@@ -1,0 +1,180 @@
+"""What a founder's screens show about their website: where it stands, what we found, and what to press.
+
+Like for articles in ``shown.py``, the words and the buttons are part of the answer, so that the web app, the desktop app
+and the phone say the same.
+"""
+from __future__ import annotations
+
+from datetime import timedelta
+from typing import Any, Dict, List, NamedTuple, Optional
+from urllib.parse import urlsplit
+
+from django.utils import timezone
+
+from content_factory.models import OrganizationContentConfig
+from content_factory.website_models import WebsiteConnection
+from integrations.services import github_owner_requests
+from integrations.services.github_installations import user_github_installations
+
+from . import comes_here, files, queue
+from .connecting import holds_ours
+from .models import WebsiteChange, WebsiteJob
+from .publishing import Website
+from .shown import Button, busy, button, leads, on_its_way
+from .state import CANNOT, GETTING_READY, LEAVING, NEEDS_YOU, NOT_CONNECTED, READY, WE_ARE_ON_IT, last_connect
+from .words import BESIDE, CHOOSE, HOSTS, WITH_THE_FIRST
+
+_TITLES = {NOT_CONNECTED: "Connect your website", GETTING_READY: "We are getting your website ready", READY: "Your website is ready for articles",
+           NEEDS_YOU: "Your website needs you", WE_ARE_ON_IT: "We are on it", CANNOT: "We can't add articles to this website",
+           LEAVING: "Your website is being disconnected"}
+_CONNECT = "Connect GitHub, and we get your website ready for articles. Nothing on it changes before you publish."
+_OWNER = "An owner of your GitHub organisation has to approve this first. Once they do, we carry on by ourselves."
+_WHICH = "Which repository holds your website? Choose it, and we get it ready for articles. Nothing on your website changes before you publish."
+_WORKING = "We find the right place for your articles and try it on a copy of your website. This can take up to half an hour, and you can leave this page."
+_LONGER = "This takes longer than usual. We keep trying, and you can leave this page."
+_LONG = timedelta(minutes=20)           # In the queue, before we say so.
+#: In milliseconds, how soon a screen asks again: while we work, while something may have changed, and otherwise.
+_SOON, _LATER, _SELDOM = 4_000, 15_000, 60_000
+_LIVE = "Your articles page is on your website."
+_NOT_OPENED = "We couldn't open your website at {address}, so we went by its code alone."
+_NO_ADDRESS = "We don't know the address of your website yet, so we went by its code alone."
+_SEVERAL = "There is more than one website in this repository. Choose the one your articles belong to."
+_CHOOSE_AGAIN = "Choose the repository again, or another one, and we carry on."
+_NOT_YOURS = "Ask the owner of your startup to do this."
+_TRY_AGAIN, _REPOSITORY, _GITHUB = button("Try again", "try_again"), button("Choose a repository", "choose_repository"), button("Connect GitHub", "connect")
+
+
+class _Shown(NamedTuple):
+    words: str
+    button: Button = None
+    other: Button = None
+
+
+def read(organization, user, *, may: bool) -> Dict[str, Any]:
+    """``newPath`` is no when the older screens are the ones for this website. ``may`` is whether this person may change
+    anything about it, and ``canStartOver`` whether another repository, another folder or a wish is still possible."""
+    website = Website(organization)
+    connection = website.connection
+    if not comes_here(connection, user):
+        return {"newPath": False}
+    if connection:
+        queue.founder_is_back(connection)
+    state, job = website.standing["state"], website.job
+    if state in (NEEDS_YOU, WE_ARE_ON_IT) and job.kind == WebsiteJob.DISCONNECT:
+        state = LEAVING
+    shown = _SHOWN[state](website, job)
+    if shown is _FIRST:
+        shown = _first(organization, user)
+    if not may:
+        kept = [each if each and (each["busy"] or each["does"] == "articles") else None for each in (shown.button, shown.other)]
+        shown = _Shown(_NOT_YOURS if state in (NOT_CONNECTED, NEEDS_YOU, CANNOT) else shown.words, *kept)
+    there = connection is not None and connection.state != WebsiteConnection.State.DISCONNECTED
+    return {"newPath": True, "state": state, "title": _TITLES[state], "words": shown.words, "button": shown.button, "other": shown.other,
+            "choices": _choices(job) if may and state == NEEDS_YOU else [], "website": _about(website) if there else None,
+            "found": _found(website) if state == READY else None, "canChange": may,
+            "canStartOver": may and there and state != LEAVING and not holds_ours(connection),
+            "pollAfterMs": _SOON if any(each and each["busy"] for each in (shown.button, shown.other)) else _LATER if state in (NEEDS_YOU, WE_ARE_ON_IT) else _SELDOM}
+
+
+# --- one or two sentences and what to press, for each state --------------------------------------------------------
+
+_FIRST = _Shown(_CONNECT, _GITHUB)
+
+
+def _not_connected(website: Website, job: Optional[WebsiteJob]) -> _Shown:
+    if action := website.standing["action"]:
+        return _Shown(website.standing["words"], leads(action))
+    return _FIRST
+
+
+def _first(organization, user) -> _Shown:
+    """They may have been to GitHub before, and be only half way."""
+    config = OrganizationContentConfig.objects.filter(organization=organization).first()
+    asked = (github_owner_requests.wait_status(config) or {}).get("state")
+    if asked == "waiting":
+        return _Shown(_OWNER, None, _GITHUB)
+    if asked == "ambiguous" or user_github_installations(user):
+        return _Shown(_WHICH, _REPOSITORY, _GITHUB)
+    return _FIRST
+
+
+def _getting_ready(website: Website, job: WebsiteJob) -> _Shown:
+    late = job.state == WebsiteJob.QUEUED and (job.attempts > 1 or job.updated_at < timezone.now() - _LONG)
+    return _Shown(_LONGER if late else _WORKING, busy("Getting it ready", job.step) if job.step else busy("Starting"))
+
+
+def _ready(website: Website, job: Optional[WebsiteJob]) -> _Shown:
+    page = next((row for row in website.on if row.kind == WebsiteChange.SETUP), None)
+    words, other = WITH_THE_FIRST if website.brings_page else _LIVE if page and page.made.get("files") else BESIDE, None
+    last = last_connect(website.connection)
+    if last and last.state not in queue.ENDED:              # They corrected the address.
+        other = busy("Opening your website")
+    elif not website.facts.get("address"):
+        words += " " + (_NOT_OPENED.format(address=_short(website.site)) if website.site else _NO_ADDRESS)
+        other = button("Correct the address" if website.site else "Add the address", "address")
+    return _Shown(words, button("Write an article", "articles"), other)
+
+
+def _needs_you(website: Website, job: WebsiteJob) -> _Shown:
+    words, action, detail = website.standing["words"], website.standing["action"], _detail(job)
+    if action and action["does"] == CHOOSE:
+        if _choices(job):
+            return _Shown(_SEVERAL, None, _REPOSITORY)
+        return _Shown(f"{detail} {_CHOOSE_AGAIN}" if detail else words, _REPOSITORY, _TRY_AGAIN)
+    words = f"{words} {detail}".strip()
+    if action is None:
+        return _Shown(words, _TRY_AGAIN)
+    return _Shown(words, leads(action), None if job.problem in queue.SEEN_AT_ONCE else _TRY_AGAIN)
+
+
+def _on_us(website: Website, job: WebsiteJob) -> _Shown:
+    return _Shown(website.standing["words"], _TRY_AGAIN if job.problem == "our_machine" else None)
+
+
+def _cannot(website: Website, job: WebsiteJob) -> _Shown:
+    return _Shown(f"{website.standing['words']} {_detail(job)}".strip(), _REPOSITORY, _TRY_AGAIN)
+
+
+def _leaving(website: Website, job: WebsiteJob) -> _Shown:
+    """Its buttons are the ones of ``ways_out.py``."""
+    _, words, first, _ = on_its_way(website, job)
+    return _Shown(words, first if first and first["busy"] else None)
+
+
+_SHOWN = {NOT_CONNECTED: _not_connected, GETTING_READY: _getting_ready, READY: _ready, NEEDS_YOU: _needs_you, WE_ARE_ON_IT: _on_us, CANNOT: _cannot,
+          LEAVING: _leaving}
+
+
+# --- the rest ------------------------------------------------------------------------------------------------------
+
+def _detail(job: WebsiteJob) -> str:
+    """What the worker found out about their problem, in one sentence to them."""
+    return str((job.result or {}).get("detail") or "").strip()
+
+
+def _choices(job: WebsiteJob) -> List[Dict[str, str]]:
+    """The websites in one repository, each by its folder."""
+    folders = (job.result or {}).get("choices") or () if job.problem == CHOOSE else ()
+    return [{"folder": str(folder), "text": str(folder) or "The top of the repository"} for folder in folders]
+
+
+def _about(website: Website) -> Dict[str, str]:
+    connection, seen = website.connection, website.facts.get("build") or {}
+    return {"address": _short(website.site), "link": website.site, "repository": connection.github_repo, "branch": connection.branch,
+            "folder": connection.app_root or str(seen.get("folder") or ""), "host": HOSTS.get(website.host, "")}
+
+
+def _found(website: Website) -> Dict[str, Any]:
+    """Where the articles go, and pictures of how that looks."""
+    connects = WebsiteJob.objects.filter(connection=website.connection, kind=WebsiteJob.CONNECT, state=WebsiteJob.DONE)
+    pictures = connects.order_by("-created_at").values_list("result__pictures", flat=True).first() or ()
+    listing = str(website.facts.get("articles_at") or "")
+    names = {"": "Your home page", listing.rstrip("/"): "Your articles page"}
+    return {"articlesAt": f"{_short(website.site)}/{listing.strip('/')}".rstrip("/") if website.site else listing,
+            "pictures": [{**each, "text": names.get(each["page"].rstrip("/"), "How an article looks")} for each in files.shown(pictures)]}
+
+
+def _short(address: str) -> str:
+    """An address as people say it."""
+    found = urlsplit(address)
+    return f"{found.netloc.removeprefix('www.')}{found.path.rstrip('/')}"

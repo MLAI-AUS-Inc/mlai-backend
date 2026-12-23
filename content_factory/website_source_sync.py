@@ -192,7 +192,7 @@ def sweep(*, now=None, limit=SWEEP_LIMIT, connection_id=None) -> dict:
     from django.core.cache import cache
     from .website_models import WebsiteConnection
     rows = (WebsiteConnection.objects.select_related("organization")
-        .filter(state__in=["connected", "paused"], repository_id__isnull=False).exclude(branch=""))
+        .filter(state__in=["connected", "paused"], repository_id__isnull=False, website_setup=None).exclude(branch=""))
     if connection_id:
         rows = rows.filter(pk=connection_id)
     read, recorded = 0, 0

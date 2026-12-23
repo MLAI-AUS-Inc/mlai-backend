@@ -943,6 +943,18 @@ def github_callback(request):
             except Exception as e:
                 logger.error(f"Failed to auto-retry job {job_id}: {e}")
 
+    if flow is not None and is_org_oauth and chat_company is not None:
+        import website_adapter
+        if website_adapter.comes_here(config.website_connection, chat_user):
+            from website_adapter.back_from_github import came_back
+            try:
+                if repos_data.get("total_count", len(repos)) != len(repos):
+                    repos = github_callback_reasons.installation_inventory(access_token, installation_id)
+                reason = came_back(config, chat_user, repos, installation_id)
+            except Exception:
+                logger.exception("website_not_connected organization=%s", org.pk)
+                reason = github_callback_reasons.UNAVAILABLE
+            return flow.redirect(reason)
     if flow and flow.inventory_only and is_org_oauth and chat_company is not None:
         if repos_data.get("total_count", len(repos)) != len(repos):
             # A second matching website may be on an unseen installation page.

@@ -56,9 +56,9 @@
       "reason": "Shipped before F4 rule 7 with an on/off switch but no shadow mode; gated by MY_STARTUP_ONE_FIELD_START_ENABLED."
     },
     "founder_journey:website_adapter.tell:sweep": {
-      "shadow_flag": "WEBSITE_ADAPTER_SHADOW_ENABLED",
+      "shadow_flag": "MY_STARTUP_TRANSITION_NOTIFICATIONS_ENABLED",
       "history_horizon": "ARTICLES_FOUNDER_JOURNEY_ALERTS_SINCE",
-      "reason": "Shadow counts the work on founders' websites that a founder or our staff would hear about, and tells nobody. Work from before the horizon is never told, and each piece of news is told once."
+      "reason": "Letters about work on a website on the new path (website_adapter). While the switch is off founders get no letters and the news counts as told, so switching it on later sends nothing old. Work from before the alert horizon is never told, and nothing at all happens while no website is on the new path."
     },
     "self_heal:article_roo": {
       "shadow_flag": "ARTICLES_ROO_ESCALATION_SHADOW_ENABLED",

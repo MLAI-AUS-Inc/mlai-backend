@@ -327,7 +327,7 @@ def on_push(payload, *, reader_for=None, fetch=None, now=None) -> dict:
     if not isinstance(repository.get("id"), int) or not sha:
         return {}
     refreshed = stale = 0
-    for connection in WebsiteConnection.objects.filter(repository_id=repository["id"], state="connected"):
+    for connection in WebsiteConnection.objects.filter(repository_id=repository["id"], state="connected", website_setup=None):
         if payload.get("ref") != f"refs/heads/{connection.branch}":
             continue
         try:

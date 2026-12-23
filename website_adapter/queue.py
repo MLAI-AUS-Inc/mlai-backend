@@ -13,15 +13,16 @@ from datetime import timedelta
 import logging
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
+from django.conf import settings
 from django.db import IntegrityError, transaction
-from django.db.models import Case, Exists, IntegerField, OuterRef, Q, Value, When
+from django.db.models import Case, Exists, IntegerField, OuterRef, Q, Sum, Value, When
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
 from content_factory.website_models import WebsiteConnection
 
-from . import changes as list_of_changes
+from . import changes as list_of_changes, ending
 from .changes import NotAllowed
 from .models import WebsiteChange, WebsiteJob, WebsiteSetup
 from .words import PROBLEMS
@@ -35,10 +36,16 @@ ENDED = (WebsiteJob.DONE, WebsiteJob.CANCELLED)
 _WAITS_FOR_A_PERSON = (WebsiteJob.NEEDS_FOUNDER, WebsiteJob.NEEDS_US)
 #: A founder is waiting for the first ones. A check goes last: a press on Publish checks for itself.
 _ORDER = {WebsiteJob.DISCONNECT: 0, WebsiteJob.PUBLISH: 1, WebsiteJob.REMOVE: 1, WebsiteJob.CONNECT: 2, WebsiteJob.CHECK: 3}
+#: What begins again tomorrow when today's money is spent.
+WAITS_FOR_MONEY = frozenset({WebsiteJob.CONNECT, WebsiteJob.CHECK})
 _CANCEL, _MAKE_WAY, _ONCE_MORE = "cancel", "make_way", "once_more"
+#: What a disconnect is about: whether our articles stay in their code.
+KEEP, TAKE_OUT = "keep", "take_out"
 _LARGE = ("saved", "request", "result")
 _SETUP = ("facts", "method", "look", "notes", "prepared_commit", "prepared_at")
 _MOST_LOOK = 8 * 1024 * 1024
+#: These are about the website as a whole, whatever the job was that ran into them.
+WHOLE_WEBSITE = frozenset({"reconnect_github", "choose_website"})
 #: Whether the founder did one of these is seen in seconds. The others need the whole website to be built again.
 SEEN_AT_ONCE = frozenset({"reconnect_github", "needs_review_on_github", "press_publish_at_host", "host_refused", "site_does_not_build"})
 
@@ -63,8 +70,13 @@ def of_setup(change_id) -> str:
     return f"setup:{change_id}"
 
 
+def of_leaving(article_id) -> str:
+    """What a job is ``about`` when it takes an article off, in whatever version it is there."""
+    return f"article:{article_id}"
+
+
 def id_in(name: str) -> str:
-    """Which article a job is ``about``, in whatever version, or ``setup``. A removal says ``article:<id>``."""
+    """Which article a job is ``about``, in whatever version, or ``setup``."""
     kind, _, rest = name.partition(":")
     return rest if kind == "article" else kind
 
@@ -103,9 +115,10 @@ def ask(connection, kind: str, *, request: Optional[Mapping[str, Any]] = None, a
 
 
 @transaction.atomic
-def again(job: WebsiteJob, *, request: Optional[Mapping[str, Any]] = None, user=None) -> None:
+def again(job: WebsiteJob, *, request: Optional[Mapping[str, Any]] = None, user=None, step: str = "") -> None:
     """Somebody asked for another go at a job that waits. ``request`` changes what it was asked, field by field. One that
-    is only looking whether its problem is gone has another go right after that."""
+    is only looking whether its problem is gone has another go right after that. ``step`` is what the founder reads until
+    then."""
     job = _as_it_is(job)
     if job.state in ENDED or job.state == WebsiteJob.WORKING and not job.problem:
         return
@@ -114,8 +127,8 @@ def again(job: WebsiteJob, *, request: Optional[Mapping[str, Any]] = None, user=
         job.stop = job.stop or _ONCE_MORE
     else:
         job.state, job.not_before, job.attempts = WebsiteJob.QUEUED, None, 0
-    job.problem, job.problem_words, job.link, job.asked_by = "", "", "", user or job.asked_by
-    job.save(update_fields=["request", "state", "stop", "not_before", "attempts", "problem", "problem_words", "link", "asked_by", "updated_at"])
+    job.problem, job.problem_words, job.link, job.asked_by, job.step = "", "", "", user or job.asked_by, step or job.step
+    job.save(update_fields=["request", "state", "stop", "not_before", "attempts", "problem", "problem_words", "link", "asked_by", "step", "updated_at"])
 
 
 @transaction.atomic
@@ -167,6 +180,8 @@ def _seen_at_once(*, quiet: int):
 
 def claim(worker: str, kinds: Sequence[str]) -> Optional[Dict[str, Any]]:
     """The next job, with everything the worker needs to know. None when there is nothing to do."""
+    if money_is_spent():
+        kinds = [kind for kind in kinds if kind not in WAITS_FOR_MONEY]
     for _ in range(20):
         try:
             with transaction.atomic():
@@ -184,9 +199,37 @@ def claim(worker: str, kinds: Sequence[str]) -> Optional[Dict[str, Any]]:
     return None
 
 
+def money_is_spent() -> bool:
+    """Whether today's work on all websites has cost as much as it may in one day. What a founder pressed Publish for, or
+    wants taken out, goes on."""
+    today = timezone.now().replace(hour=0, minute=0, second=0, microsecond=0)
+    spent = WebsiteJob.objects.filter(updated_at__gte=today).aggregate(usd=Sum("usd"))["usd"] or 0
+    return spent >= settings.WEBSITE_ADAPTER_DAILY_USD
+
+
 def _due(moment) -> Q:
     return (Q(state=WebsiteJob.QUEUED) & (Q(not_before=None) | Q(not_before__lte=moment)) | Q(state__in=_WAITS_FOR_A_PERSON, not_before__lte=moment)
             | Q(state=WebsiteJob.WORKING, lease_until__lt=moment))
+
+
+def take(job_id, worker: str) -> bool:
+    """Hold this one job, because nobody else comes for it. False while somebody is at work on its website."""
+    try:
+        with transaction.atomic():
+            website = WebsiteJob.objects.values_list("connection_id", flat=True).get(pk=job_id)
+            lock(website)
+            jobs, now = unfinished(website, locked=True), timezone.now()
+            for job in jobs:
+                if job.state == WebsiteJob.WORKING and (job.lease_until > now or job.pk != job_id and not _is_over(job)):
+                    return False
+            job = next((job for job in jobs if job.pk == job_id), None)
+            if job is None:
+                return False
+            job.state, job.worker, job.stop, job.lease_until = WebsiteJob.WORKING, worker, "", now + LEASE
+            job.save(update_fields=["state", "worker", "stop", "lease_until", "updated_at"])
+            return True
+    except IntegrityError:
+        return False
 
 
 def nobody_came(minutes: int):
@@ -238,7 +281,8 @@ def held(job_id, worker: str) -> WebsiteJob:
 
 
 @transaction.atomic
-def beat(job_id, worker: str, *, step: str = "", saved: Optional[Mapping[str, Any]] = None, changes: Sequence[Mapping[str, Any]] = ()) -> bool:
+def beat(job_id, worker: str, *, step: str = "", saved: Optional[Mapping[str, Any]] = None, changes: Sequence[Mapping[str, Any]] = (),
+         setup: Optional[Mapping[str, Any]] = None) -> bool:
     """The worker is still there. False when somebody asked it to stop."""
     job = _held(job_id, worker)
     job.lease_until, job.step = timezone.now() + LEASE, step[:200] or job.step
@@ -247,22 +291,29 @@ def beat(job_id, worker: str, *, step: str = "", saved: Optional[Mapping[str, An
         job.saved = dict(saved)
         fields.append("saved")
     job.save(update_fields=fields)
-    list_of_changes.save(job.connection_id, changes)
+    if not _is_unwanted(job):
+        list_of_changes.save(job.connection_id, changes)
+        _save_setup(job.connection_id, setup)
     return not job.stop
 
 
 @transaction.atomic
 def finish(job_id, worker: str, answer: Mapping[str, Any]) -> None:
     """How a turn ended. All of it is saved, or none. An answer that came before is not taken twice."""
-    website = WebsiteJob.objects.filter(pk=job_id).values_list("connection_id", flat=True).first()
-    if website is None:
+    found = WebsiteJob.objects.filter(pk=job_id).values_list("connection_id", "kind").first()
+    if found is None:
         raise Lost
+    website, kind = found
+    if kind == WebsiteJob.DISCONNECT and answer.get("state") == WebsiteJob.DONE:
+        ending.lock(website)
     lock(website)
     job = WebsiteJob.objects.select_for_update().defer("saved").filter(pk=job_id, worker=worker).first()
     if job is None:
         raise Lost
     if job.state != WebsiteJob.WORKING:
         return
+    if _is_unwanted(job):
+        answer = {"state": WebsiteJob.CANCELLED, "usd": answer.get("usd")}
     list_of_changes.save(job.connection_id, answer.get("changes") or ())
     _save_setup(job.connection_id, answer.get("setup"))
     job.saved, job.usd = dict(answer.get("saved") or {}), answer.get("usd") or 0
@@ -278,13 +329,21 @@ def finish(job_id, worker: str, answer: Mapping[str, Any]) -> None:
         raise NotAllowed(f"A job can't end as {state!r}")
     if job.stop in (_MAKE_WAY, _ONCE_MORE) and job.state == WebsiteJob.CANCELLED or job.stop == _ONCE_MORE and job.state in _WAITS_FOR_A_PERSON:
         job.state, job.not_before, job.problem, job.problem_words, job.link = WebsiteJob.QUEUED, None, "", "", ""
-    elif job.stop == _CANCEL and job.state != WebsiteJob.DONE:
-        job.state = WebsiteJob.CANCELLED
+    elif job.stop == _CANCEL and (job.state != WebsiteJob.DONE or KEEP in job.about):
+        job.state = WebsiteJob.CANCELLED        # Whoever kept the articles, and then wanted them out after all, gets that.
     if job.state in ENDED:
         _end(job, job.state)
     _save(job)
     if job.state == WebsiteJob.DONE:
         _go_on_with_the_others(job)
+        if kind == WebsiteJob.DISCONNECT:
+            ending.end(job)
+
+
+def _is_unwanted(job: WebsiteJob) -> bool:
+    """The founder has said that it is another folder or another branch. What this job still finds out is about the wrong
+    website. Only connecting is like that: anything else that was done really happened."""
+    return job.kind == WebsiteJob.CONNECT and is_ending(job)
 
 
 def _go_on_with_the_others(job: WebsiteJob) -> None:
@@ -398,7 +457,8 @@ def about(connection, setup: Optional[WebsiteSetup]) -> Dict[str, str]:
 
 
 def address_of(connection, setup: Optional[WebsiteSetup]) -> str:
-    address = connection.site_url or (setup.facts.get("address") if setup else "") or connection.organization.domain or ""
+    """Where visitors end up, once we have seen it. Until then what the founder typed."""
+    address = (setup.facts.get("address") if setup else "") or connection.site_url or connection.organization.domain or ""
     return address if not address or "://" in address else f"https://{address}"
 
 

@@ -1,0 +1,219 @@
+"""What a founder's screens show about leaving: each way out with the pages it takes away, how far a press is, and what
+is left for them to do afterwards.
+
+A page stops working when it is ours. The articles page came with the first article, so it goes with the last one. When
+the founder wrote articles of their own there it stays, and only their code can tell. The words are part of the answer, so
+that the web app, the desktop app and the phone say the same.
+"""
+from __future__ import annotations
+
+from datetime import timedelta
+import re
+from typing import Any, Dict, List, Mapping, NamedTuple, Optional, TYPE_CHECKING, Tuple
+
+from django.utils import timezone
+
+from content_factory.website_models import WebsiteConnection
+from content_factory.website_repository_selection import installation_access_url
+from integrations.models import GitHubInstallation
+
+from . import queue
+from .models import WebsiteChange, WebsiteJob
+from .shown import STAY, TAKE_OFF, button, is_out, on_its_way
+from .words import after_leaving
+
+if TYPE_CHECKING:
+    from .publishing import Website
+
+REMOVE_ARTICLE, REMOVE_ALL, KEEP, TAKE_OUT = WAYS = TAKE_OFF, "remove_all", "disconnect_keep", "disconnect_take_out"
+BY_HAND = "by_hand"             # Opens what ``by_yourself.py`` says.
+_LONG, _SHORT = timedelta(days=14), timedelta(hours=1)      # For how long the last one is shown: with something left to do, and without.
+_OWN = "The articles page stays if you wrote articles of your own there."
+#: What the founder may want to look at, by its name in the result of a job.
+_AFTERWARDS = {"still_named": "Your own pages still speak of something that is gone", "by_hand": "Good to know",
+               "edited": "You had changed these yourself, and they went too. The history on GitHub still has them"}
+CLOSED = "This was closed on GitHub, so nothing changed on your website."
+
+
+class Going(NamedTuple):
+    """What stops working."""
+
+    articles: List[WebsiteChange]           # As they are on the website now.
+    page: Optional[WebsiteChange]           # The articles page, when it goes too.
+
+    @property
+    def pages(self) -> int:
+        return sum(max(1, len(row.made.get("addresses") or ())) for row in (*self.articles, *([self.page] if self.page else [])))
+
+
+def going(website: "Website", article_id: str = "") -> Going:
+    """With this article, or with all of them. One that is on its way off doesn't count as one that stays."""
+    there = {row.article_id: row for row in website.on if row.article_id}
+    leaving = {queue.id_in(name) for job in website.jobs if job.kind == WebsiteJob.REMOVE and not queue.is_ending(job) for name in job.about}
+    chosen = [row for each, row in there.items() if not article_id or each == article_id]
+    stays = there.keys() - {row.article_id for row in chosen} - leaving
+    page = next((row for row in website.on if row.kind == WebsiteChange.SETUP and row.made.get("files") and row.made.get("addresses")), None)
+    return Going(chosen, None if stays else page)
+
+
+# --- before the press ----------------------------------------------------------------------------------------------
+
+def article(website: "Website", article_id: str, titles: Mapping[str, str]) -> Optional[Dict[str, Any]]:
+    """How to take this one off. None when it isn't on the website."""
+    what = going(website, article_id)
+    if not what.articles:
+        return None
+    words = f"{_so_many(what)}: this article and your articles page. The page comes back with your next article. {_OWN}" if what.page else \
+        f"{_so_many(what)}: this article. Everything else on your website stays as it is."
+    return _way(website, REMOVE_ARTICLE, "Take this article off your website", words, "Take it off", what, titles)
+
+
+def everything(website: "Website", titles: Mapping[str, str]) -> List[Dict[str, Any]]:
+    """What a founder can choose for the whole website."""
+    if website.connection is None or website.connection.state == WebsiteConnection.State.DISCONNECTED or not website.known:
+        return []
+    what, nothing = going(website), Going([], None)
+    if not what.pages and any(row.made.get("files") for row in website.on):
+        return [_way(website, KEEP, "Disconnect your website", "No page stops working. What MLAI added to your code stays there.", "Disconnect", nothing, titles),
+                _way(website, TAKE_OUT, "Disconnect and take everything out", "No page stops working. All that MLAI added to your code goes, and the rest of it "
+                     "stays as it is.", "Disconnect and take out", nothing, titles)]
+    if not what.pages:
+        return [_way(website, KEEP, "Disconnect your website", "Nothing from MLAI is on your website, so nothing changes there.", "Disconnect", nothing, titles)]
+    ours, own, one = named(what), f" {_OWN}" if what.page else "", what.pages == 1
+    return [
+        _way(website, REMOVE_ALL, "Take all articles off", f"{_so_many(what)}: {ours}. Your website stays connected, and you still have your articles here.{own}",
+             "Take all off", what, titles),
+        _way(website, KEEP, "Disconnect and keep your articles", f"No page stops working: {ours} {'stays' if one else 'stay'} on your website, in your own code. "
+             f"MLAI can't change {'it' if one else 'them'} any more.", "Disconnect", nothing, titles),
+        _way(website, TAKE_OUT, "Disconnect and take everything out", f"{_so_many(what)}: {ours}. All that MLAI added to your code goes, and the rest of it stays "
+             f"as it is.{own}", "Disconnect and take out", what, titles)]
+
+
+def _way(website: "Website", does: str, title: str, words: str, text: str, what: Going, titles: Mapping[str, str]) -> Dict[str, Any]:
+    rows = [{"title": titles.get(row.article_id) or _named_by(website.address(row)), "link": website.address(row)} for row in what.articles]
+    if what.page:
+        rows.append({"title": "Your articles page", "link": website.address(what.page)})
+    return {"does": does, "title": title, "words": words, "pages": what.pages, "list": rows, "button": text}
+
+
+def _named_by(address: str) -> str:
+    """For an article that isn't here any more, what its address says."""
+    words = re.sub(r"[\W_]+", " ", address.rstrip("/").split("/")[-1].partition(".")[0]).strip()
+    return words[:1].upper() + words[1:] or "An article"
+
+
+def _so_many(what: Going) -> str:
+    return "1 page will stop working" if what.pages == 1 else f"{what.pages} pages will stop working"
+
+
+def named(what: Going) -> str:
+    """What it is, for the middle of a sentence."""
+    count, one = len(what.articles), len(what.articles) == 1
+    if not what.page:                       # They had a blog before us, with articles of their own.
+        return "the article from MLAI" if one else f"the {count} articles from MLAI"
+    return f"{'1 article' if one else f'{count} articles'} and your articles page" if count else "your articles page"
+
+
+# --- after it --------------------------------------------------------------------------------------------------------
+
+def leaving_job(website: "Website", article_id: str = "") -> Optional[WebsiteJob]:
+    """The newest one that is on its way: for the whole website, or for this article."""
+    jobs = [job for job in reversed(website.jobs) if not queue.is_ending(job)]
+    return next((job for job in jobs if job.kind == WebsiteJob.DISCONNECT), None) or next(
+        (job for job in jobs if job.kind == WebsiteJob.REMOVE and (queue.of_leaving(article_id) in job.about if article_id else does(job) == REMOVE_ALL)), None)
+
+
+def can_choose(website: "Website", article_id: str = "") -> bool:
+    """Not while one of these is on its way: that has its own buttons. Whoever waits with a removal can still disconnect."""
+    job = leaving_job(website, article_id)
+    return job is None or job.kind == WebsiteJob.REMOVE and bool(job.problem) and not article_id
+
+
+def does(job: WebsiteJob) -> str:
+    """Which press this was."""
+    if job.kind == WebsiteJob.DISCONNECT:
+        return KEEP if queue.KEEP in job.about else TAKE_OUT
+    return REMOVE_ALL if "setup" in job.about else REMOVE_ARTICLE
+
+
+def now(website: "Website", article_id: str = "") -> Optional[Dict[str, Any]]:
+    """The one that is on its way: how far it is, or what stops it and what to press."""
+    job = leaving_job(website, article_id)
+    if job is None:
+        return None
+    which = does(job)
+    state, words, *pressed = on_its_way(website, job)
+    buttons = [{**each, "does": which} if each["does"] == TAKE_OFF else each for each in pressed if each and each["does"] != STAY]
+    if job.problem and which == TAKE_OUT and not is_out(job):
+        buttons.append(button("Disconnect and keep your articles", KEEP))
+    if job.problem == "reconnect_github":
+        buttons.append(button("Take it out yourself", BY_HAND))
+    if job.problem and not is_out(job):
+        buttons.append(button("Stay connected" if job.kind == WebsiteJob.DISCONNECT else "Leave them there" if which == REMOVE_ALL else "Leave it there", STAY))
+    return {"does": which, "title": {REMOVE_ARTICLE: "Taking an article off your website", REMOVE_ALL: "Taking all articles off your website"}.get(
+        which, "Disconnecting your website"), "state": state, "words": words, "buttons": buttons}
+
+
+def last(website: "Website") -> Optional[Dict[str, Any]]:
+    """How the last one ended, for as long as that says something."""
+    if website.connection is None or not website.known:
+        return None
+    job = WebsiteJob.objects.filter(connection=website.connection, kind__in=(WebsiteJob.REMOVE, WebsiteJob.DISCONNECT), state__in=queue.ENDED).defer(
+        "saved").order_by("-ended_at").first()
+    if job is None or job.state == WebsiteJob.CANCELLED and "closed_on_github" not in job.result:
+        return None
+    notes = [{"title": title, "items": [_line(each) for each in job.result[name]]} for name, title in _AFTERWARDS.items() if job.result.get(name)]
+    gone = job.kind == WebsiteJob.DISCONNECT and website.connection.state == WebsiteConnection.State.DISCONNECTED
+    if not gone and job.ended_at < timezone.now() - (_LONG if notes else _SHORT):
+        return None
+    subject, words = ended(job)
+    buttons = [button("See the change on GitHub", "link", link=job.result["pull_request"])] if job.result.get("pull_request") else []
+    if gone and website.on:
+        words += " To take them out later, connect your website again, or do it yourself."
+        buttons.append(button("How to take them out", BY_HAND))
+    if gone and (access := _access(website.connection)):
+        words += " MLAI no longer opens your code. Its app stays on your GitHub account, because Security uses it too. You can remove it there."
+        buttons.append(button("Open GitHub", "link", link=access))
+    return {"does": does(job), "title": subject, "words": words, "notes": notes, "buttons": buttons}
+
+
+def ended(job: WebsiteJob) -> Tuple[str, str]:
+    """``(title, sentence)`` for a removal or a disconnect that ended."""
+    where = (job.connection.site_url or job.connection.organization.domain or "your website").split("://")[-1].strip("/")
+    if job.state == WebsiteJob.CANCELLED:
+        return {REMOVE_ARTICLE: "Your article is still on your website", REMOVE_ALL: "Your articles are still on your website"}.get(
+            does(job), "Your website isn't disconnected"), CLOSED
+    removed, result = job.result.get("removed") or [], job.result
+    if job.kind == WebsiteJob.DISCONNECT:
+        kept = int(result.get("kept") or 0)
+        words = "All that MLAI had added is out of your code." if "removed" in result else \
+            f"Your {'article stays' if kept == 1 else f'{kept} articles stay'} on {where}, in your own code." if kept else f"Nothing changed on {where}."
+        return "Your website is disconnected", _with(words, result)
+    if not removed:                 # The founder had taken them out already.
+        return "Your articles are off your website", f"None of them was on {where} any more."
+    if len(removed) == 1:
+        return "Your article is off your website", _with(f"{str(removed[0].get('title') or 'It')[:180]} is no longer on {where}.", result)
+    return "Your articles are off your website", _with(f"{len(removed)} articles are no longer on {where}.", result)
+
+
+def is_left(job: WebsiteJob) -> bool:
+    """Something of their own that we leave to them."""
+    return bool(job.result.get("by_hand") or job.result.get("still_named"))
+
+
+def _with(words: str, result: Mapping[str, Any]) -> str:
+    if result.get("articles_page") == "theirs":
+        words += " Your articles page stays, because you wrote articles of your own there."
+    if still := result.get("still_shown"):
+        words += f" {after_leaving(still, host=str(result.get('host') or ''))}"
+    return words
+
+
+def _line(each: Mapping[str, Any]) -> Dict[str, Any]:
+    return {"path": str(each.get("path") or ""), "line": each.get("line"), "words": str(each.get("words") or "")}
+
+
+def _access(connection: WebsiteConnection) -> Optional[str]:
+    """Where a founder decides on GitHub what our app may open."""
+    known = GitHubInstallation.objects.filter(installation_id=connection.installation_id).order_by("-updated_at").first() if connection.installation_id else None
+    return installation_access_url(connection.installation_id, account_login=known.account_login, account_type=known.account_type) if known else None

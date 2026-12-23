@@ -1,0 +1,48 @@
+"""A finished article on a copy of the founder's website, before anybody presses Publish.
+
+It shows how the article looks there, and finds what doesn't fit while there is time to mend it. A press on Publish puts
+online exactly what was tried, as long as their code has not changed since.
+"""
+from __future__ import annotations
+
+from typing import Any, Dict, Mapping, Optional
+
+from django.db import transaction
+
+from . import files, queue
+from .models import WebsiteChange, WebsiteJob
+from .publishing import Website
+from .state import READY
+
+
+@transaction.atomic
+def start(connection, package: Mapping[str, Any], user=None) -> Optional[WebsiteJob]:
+    """Ask for it. The job, also when it is on its way already. None when there is nothing to try: the website isn't ready,
+    this version was tried or is live, or the article is just being published or taken out."""
+    article, version = str(package["article_id"]), str(package["version"])
+    name = queue.of_article(article, version)
+    queue.lock(connection.pk)
+    website = Website(connection.organization, locked=True)
+    if website.connection != connection or website.standing["state"] != READY or website.is_live(name) or _tried(connection, article, version):
+        return None
+    same = [job for job in website.jobs if article in map(queue.id_in, job.about) and not queue.is_ending(job)]
+    if any(job.kind != WebsiteJob.CHECK for job in same):
+        return None
+    for job in same:
+        if name not in job.about:
+            queue.stop(job)             # An older version, that nobody will publish.
+    return queue.ask(connection, WebsiteJob.CHECK, about=[name], user=user, request={"articles": [package], "live": website.packages_on([article])})
+
+
+def seen(connection, article_id: str, version: str) -> Optional[Dict[str, Any]]:
+    """What came of it: where the article will be, pictures of it there, and what somebody who looked at it remarked."""
+    row = _tried(connection, article_id, version)
+    if row is None:
+        return None
+    return {"address": next(iter(row.made.get("addresses") or ()), ""), "pictures": files.shown(row.checked.get("pictures") or ()),
+            "remarks": row.checked.get("remarks") or []}
+
+
+def _tried(connection, article_id: str, version: str) -> Optional[WebsiteChange]:
+    there = WebsiteChange.objects.filter(connection=connection, article_id=article_id, article_version=version, checked__passed=True)
+    return there.exclude(state__in=(WebsiteChange.DROPPED, WebsiteChange.TAKEN_BACK)).defer("contents").order_by("number").last()

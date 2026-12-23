@@ -70,7 +70,7 @@ def queue(site, sha=""):
 
 def _selected(site):
     return site.state == "connected" and OrganizationContentConfig.objects.filter(
-        organization_id=site.organization_id, website_connection_id=site.pk).exists()
+        organization_id=site.organization_id, website_connection_id=site.pk, website_connection__website_setup=None).exists()
 
 
 def _matches(site, op):
@@ -150,7 +150,7 @@ def sweep(now=None, limit=10):
     already_queued = WebsiteConnectionOperation.objects.filter(
         connection_id=OuterRef("pk"), generation=OuterRef("generation"), action=ACTION)
     unseen = WebsiteConnection.objects.filter(state="connected", updated_at__gte=since, repository_id__isnull=False,
-        selected_configs__organization_id=F("organization_id")).filter(~Exists(already_queued))
+        website_setup=None, selected_configs__organization_id=F("organization_id")).filter(~Exists(already_queued))
     due = WebsiteConnectionOperation.objects.filter(
         Q(next_attempt_at__isnull=True) | Q(next_attempt_at__lte=now),
         action=ACTION, created_at__gte=since, state__in=("pending", "running"))
