@@ -19,7 +19,7 @@ from content_factory.publish_reviewed_draft import may_publish
 from . import queue, shown
 from .changes import what_is_on
 from .models import WebsiteChange, WebsiteJob, WebsiteSetup
-from .state import READY, standing
+from .state import NEEDS_YOU, READY, standing
 
 _MOST_AT_ONCE = 50
 
@@ -38,10 +38,11 @@ def read(organization, user, *, only: Optional[Sequence[str]] = None) -> Dict[st
     if website.connection:
         queue.founder_is_back(website.connection)
     may = may_publish(user, organization)
-    return {"website": {**website.standing, "host": website.host}, "canPublish": may, "articlesPage": shown.articles_page(website, may=may),
-            "articles": {str(article.pk): shown.article(website, str(article.pk), _written().package_of(article)["version"],
-                                                        not_ready=_written().not_ready(article), may=may)
-                         for article in _articles(organization, only)}}
+    page = shown.articles_page(website, may=may)
+    articles = {str(article.pk): shown.article(website, str(article.pk), _written().version(article), not_ready=_written().not_ready(article), may=may)
+                for article in _articles(organization, only)}
+    return {"website": {**website.standing, "host": website.host}, "canPublish": may, "articlesPage": page, "articles": articles,
+            "pollAfterMs": shown.ask_again_in(website, [page, *articles.values()])}
 
 
 def press(organization, user, *, articles: Sequence[Mapping[str, str]], articles_page: str = "") -> None:
@@ -60,6 +61,25 @@ def press(organization, user, *, articles: Sequence[Mapping[str, str]], articles
             raise CantPublish("Your articles page changed since you looked. Look at it once more, then publish.")
         page = {queue.of_setup(website.setup.pk): None} if website.setup else {}
         _ask(website, packages if articles else page, page, {"by": user.pk, "at": timezone.now().isoformat()}, user)
+
+
+def holds(organization, article_id: str) -> bool:
+    """Whether an article is on the website of a startup, or on its way there or out of there. Then it can't just be deleted."""
+    website = Website(organization)
+    return website.newest(article_id) is not None or any(
+        article_id in map(queue.id_in, job.about) for job in website.jobs if job.kind != WebsiteJob.CHECK)
+
+
+def progress(organization, article) -> Optional[Dict[str, str]]:
+    """How far an article is that somebody published, for a screen with room for one line of it: ``state`` is ``publishing``,
+    ``live``, ``needs_you`` or ``on_us``, ``words`` says why, and ``link`` opens its page. None while there is only a draft."""
+    website, article_id = Website(organization), str(article.pk)
+    now, live = shown.article(website, article_id, _written().version(article), not_ready="", may=True), website.newest(article_id)
+    state = shown.LIVE if now["state"] == shown.CHANGED else now["state"]
+    asked = any(article_id in map(queue.id_in, job.about) for job in website.publishing())
+    if state not in (shown.PUBLISHING, shown.LIVE) and not (asked and state in (NEEDS_YOU, shown.ON_US)):
+        return None
+    return {"state": state, "words": now["words"], "link": website.address(live) if live else ""}
 
 
 def _ask(website: "Website", asked: Dict[str, Any], page: Dict[str, Any], pressed: Mapping[str, Any], user) -> None:
@@ -188,10 +208,10 @@ class Website:
 
     @cached_property
     def cancelled(self) -> Dict[str, Mapping[str, Any]]:
-        """What the last publish of something said, when it ended without getting there."""
+        """What the last publish of an article, or of the articles page, said when it ended without getting there."""
         ended = WebsiteJob.objects.filter(connection=self.connection, kind=WebsiteJob.PUBLISH, state__in=queue.ENDED)
-        last = {name: job for job in ended.only("state", "about", "result").order_by("created_at") for name in job.about}
-        return {name: job.result for name, job in last.items() if job.state == WebsiteJob.CANCELLED}
+        last = {queue.id_in(name): job for job in ended.only("state", "about", "result").order_by("created_at") for name in job.about}
+        return {each: job.result for each, job in last.items() if job.state == WebsiteJob.CANCELLED}
 
     def packages_on(self, articles: Iterable[str]) -> Dict[str, Any]:
         """These articles as they went to the website the last time, for the ones that are on it. Who puts a newer version in

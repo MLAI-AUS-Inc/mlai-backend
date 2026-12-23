@@ -27,7 +27,7 @@ PROBLEMS = (
     ({"problem": "no_public_site"}, "Nothing answers", "address", "try_again"),
     ({"problem": "choose_website", "result": {"choices": ["apps/web", "apps/docs"]}}, "more than one website", None, "choose_repository"),
     ({"problem": "choose_website", "result": {"detail": "This repository is archived on GitHub, so nobody can change it."}}, "is archived", "choose_repository", "try_again"),
-    ({"problem": "choose_website"}, "Choose it once", "choose_repository", "try_again"),
+    ({"problem": "choose_website"}, "Choose where your articles belong", "choose_repository", "try_again"),
     ({"problem": "reconnect_github"}, "Connect GitHub again", "reconnect_github", None),
 )
 
@@ -72,7 +72,7 @@ class WebsiteScreen(TestCase):
 
     def test_while_we_work_nobody_has_to_do_anything(self):
         now = self.connecting()
-        self.assertEqual((now["state"], now["button"]), ("getting_ready", {"text": "Starting…", "does": "", "link": "", "busy": True}))
+        self.assertEqual((now["state"], now["button"]), ("getting_ready", {"text": "Starting…", "does": "", "link": "", "busy": True, "step": ""}))
         self.assertIn("you can leave this page", now["words"])
         self.assertEqual((now["other"], now["found"], now["website"]["repository"], now["canChange"], now["pollAfterMs"]), (None, None, "ada/site", True, 4000))
         self.worker.beat(self.worker.claim(), step="Opening your website")

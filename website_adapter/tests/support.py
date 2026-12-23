@@ -173,6 +173,9 @@ class Written:
     def not_ready(self, article):
         return article.not_ready
 
+    def version(self, article):
+        return article.version
+
     def package_of(self, article):
         return {"format": "mlai-article-2", "article_id": str(article.pk), "version": article.version, "title": article.title}
 

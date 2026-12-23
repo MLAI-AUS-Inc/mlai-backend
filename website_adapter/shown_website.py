@@ -20,7 +20,7 @@ from . import comes_here, files, queue
 from .connecting import holds_ours
 from .models import WebsiteChange, WebsiteJob
 from .publishing import Website
-from .shown import Button, busy, button
+from .shown import Button, busy, button, leads
 from .state import CANNOT, GETTING_READY, LEAVING, NEEDS_YOU, NOT_CONNECTED, READY, WE_ARE_ON_IT, last_connect
 from .words import BESIDE, CHOOSE, HOSTS, WITH_THE_FIRST
 
@@ -81,7 +81,7 @@ _FIRST = _Shown(_CONNECT, _GITHUB)
 
 def _not_connected(website: Website, job: Optional[WebsiteJob]) -> _Shown:
     if action := website.standing["action"]:
-        return _Shown(website.standing["words"], {**action, "busy": False})
+        return _Shown(website.standing["words"], leads(action))
     return _FIRST
 
 
@@ -122,7 +122,7 @@ def _needs_you(website: Website, job: WebsiteJob) -> _Shown:
     words = f"{words} {detail}".strip()
     if action is None:
         return _Shown(words, _TRY_AGAIN)
-    return _Shown(words, {**action, "busy": False}, None if job.problem in queue.SEEN_AT_ONCE else _TRY_AGAIN)
+    return _Shown(words, leads(action), None if job.problem in queue.SEEN_AT_ONCE else _TRY_AGAIN)
 
 
 def _on_us(website: Website, job: WebsiteJob) -> _Shown:

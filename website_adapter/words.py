@@ -27,15 +27,15 @@ class _Said(NamedTuple):
 
 PROBLEMS: Mapping[str, _Said] = {
     # The founder can do something.
-    "reconnect_github": _Said("We can't open your website's code on GitHub any more. Connect GitHub again and we carry on from here.",
+    "reconnect_github": _Said("Your GitHub connection doesn't work any more. Connect GitHub again and we carry on from here.",
                               RECONNECT, "Connect GitHub"),
-    "choose_website": _Said("We can't tell which website or branch your articles belong to. Choose it once and we carry on.",
+    "choose_website": _Said("We found more than one website or blog in your code. Choose where your articles belong, and we carry on.",
                             CHOOSE, "Choose your website"),
     "needs_setting": _Said("Your website can't be built without a private key that only you have. Ask whoever built it to let it build without "
                            "that key, then try again.", AGAIN),
     "no_public_site": _Said("Nothing answers at your website's address. Check the address and try again.", ADDRESS, "Check the address"),
-    "needs_review_on_github": _Said("Your repository wants a review or a passing check first. Once that is done, we carry on by ourselves.",
-                                    LINK, "Open on GitHub"),
+    "needs_review_on_github": _Said("GitHub wants a review or a passing check before your website's code may change. "
+                                    "Once that is done, we carry on by ourselves.", LINK, "Open on GitHub"),
     "press_publish_at_host": _Said("It is in your code. {host} shows it to visitors once you press Publish there.", LINK, "Open {host}"),
     "site_does_not_build": _Said("The newest version of your own code doesn't build at {host}, so we changed nothing. "
                                  "We try again by ourselves once it does.", LINK, "See what {host} says"),

@@ -91,7 +91,8 @@ is taken off.
 ## Publishing
 
 `/api/v1/my-startup/publishing`, for the web app, the desktop app and the phone. `GET` says where the articles of a startup
-stand on its website, all of them or only `?article=<id>`. `POST` is the press on Publish and gives the same answer.
+stand on its website: all of them, only `?article=<id>`, or with `?article=` none, for a screen that shows the articles page
+alone. `POST` is the press on Publish and gives the same answer.
 Reading needs the right to read the startup, and the press needs the right to publish.
 
 ```json
@@ -102,7 +103,8 @@ Reading needs the right to read the startup, and the press needs the right to pu
 {"website": {"state": "ready", "words": "", "action": null, "host": "vercel"}, "canPublish": true,
  "articlesPage": {"id": "...", "state": "ready", "...": "as an article"},
  "articles": {"<id>": {"version": "...", "liveVersion": "", "state": "ready", "label": "Not published", "words": "",
-                       "button": {"text": "Publish", "does": "publish", "link": "", "busy": false}, "other": null}}}
+                       "button": {"text": "Publish", "does": "publish", "link": "", "busy": false, "step": ""}, "other": null}},
+ "pollAfterMs": 60000}
 ```
 
 - `version` comes from the article itself, so a press publishes exactly what the founder saw. One that changed since then
@@ -110,10 +112,21 @@ Reading needs the right to read the startup, and the press needs the right to pu
 - `state` is one of `not_connected`, `getting_ready`, `needs_you`, `on_us`, `cannot`, `leaving`, `not_ready`, `ready`,
   `publishing`, `removing`, `live`, `changed`. A screen needs it for its colours only: `words`, `button`, `other` and
   `label` (for a list) say everything.
-- `button.does` is `publish`, `connect`, `link`, `reconnect_github`, `choose_website`, `address`, or empty when it can't be
-  pressed. The last three open the website screen. `busy` means: show a spinner with this text.
+- `button.does` is `publish`, `link` (open `link`), or what the website screen opens with: `connect`, `reconnect_github`,
+  `choose_website`, `address`, or `articles_page`, to look at the page a first article brings along. It is empty when the
+  button can't be pressed. `busy` means: show a spinner with this text. It is a word or two, so that a button never gets
+  wider than it was, and `step` has all of it for a screen reader.
+- `pollAfterMs` is how long a screen can wait before it asks again: seconds while something is on its way, a minute when
+  nothing is. A screen also asks when the founder comes back to it, and then we look at once whether they did their part.
 - A new version replaces an older one that isn't in their code yet, and follows one that is. Presses that no worker began
   with go together. A check makes way for a press.
+- An article that can't go in with the others never holds them up. It gets a job of its own (`left_out` in the result says
+  which), and there it can be mended. One that was alone already needs a person.
+- When the articles page had to change to fit the founder's newest code, nothing is published. The job ends as `cancelled`
+  with `look_again`, the new page waits in the list of changes with its pictures, and the founder looks at it and presses
+  once more.
+- `publishing.holds(organization, article_id)` says whether an article is on the website or on its way there or out of
+  there. One that is can't be deleted here before it is taken off.
 
 `publishing.py` is the press, and `shown.py` has every state, sentence and button.
 
@@ -131,6 +144,9 @@ the machine that asks. An answer of 409 means: this job is not yours any more, l
 | `<id>/files/` | `name`, `jpeg` | `{"name", "address"}` of a private picture. `files.to_open(address)` makes a link that a screen can show |
 | `<id>/finish/` | `state`, `result`, `problem`, `words`, `link`, `again_in`, `setup`, `changes`, `saved`, `usd` | `{}` |
 
+A claim adds `live` to the request when a job has a newer version of an article that is on the website: that article as it
+went there, by its id. With both, the page keeps its address and what the founder changed around it.
+
 `finish` takes the states `done`, `cancelled`, `needs_founder`, `needs_us`, `later` (look again in `again_in` seconds) and
 `again` (our side failed). Everything in one answer is saved, or nothing. A change whose `id` is known is updated field by
 field, and any other is added with the next number.
@@ -138,9 +154,10 @@ field, and any other is added with the next number.
 ## What a founder reads
 
 A worker names a problem by its code. `words.py` has the one sentence and the one button for each, and every app shows
-those. `tell.sweep` (one of the founder journey's minute sweeps) tells people once: the founder when their website is ready,
-when an article is live, when they have to do something and when what they pressed isn't done yet, and our staff when it is
-ours to do.
+those. They use the same plain words as the apps, which have a list of the ones a founder never reads
+(`desktop/scripts/check-founder-copy.mjs` in MLAI Chat). `tell.sweep` (one of the founder journey's minute sweeps) tells
+people once: the founder when their website is ready, when an article is live, when they have to do something and when what
+they pressed isn't done yet, and our staff when it is ours to do.
 
 ## When a job needs us
 

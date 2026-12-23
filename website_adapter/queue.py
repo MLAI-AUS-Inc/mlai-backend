@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 import logging
-from typing import Any, Dict, List, Mapping, Optional, Sequence
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from django.conf import settings
 from django.db import IntegrityError, transaction
@@ -304,7 +304,7 @@ def finish(job_id, worker: str, answer: Mapping[str, Any]) -> None:
         _end(job, job.state)
     _save(job)
     if job.state == WebsiteJob.DONE:
-        _leave_to_us(job)
+        _go_on_with_the_others(job)
 
 
 def _is_unwanted(job: WebsiteJob) -> bool:
@@ -313,15 +313,17 @@ def _is_unwanted(job: WebsiteJob) -> bool:
     return job.kind == WebsiteJob.CONNECT and is_ending(job)
 
 
-def _leave_to_us(job: WebsiteJob) -> None:
-    """Several articles were asked for and some could not go in with the others. Each of those stays asked for, as a job
-    that waits for our staff."""
+def _go_on_with_the_others(job: WebsiteJob) -> None:
+    """Several articles were asked for, and some could not go in with the rest. Each of those stays asked for, as a job of
+    its own: there it can be mended without holding anything up. One that was alone already needs a person."""
+    packages = _packages(job.request)
     why = {str(each.get("article_id")): str(each.get("why") or "") for each in job.result.get("left_out") or ()}
-    for package in (job.request.get("articles") or ()) if why else ():
-        if package["article_id"] in why:
-            WebsiteJob.objects.create(connection_id=job.connection_id, kind=job.kind, state=WebsiteJob.NEEDS_US, problem="needs_a_person",
-                                      problem_words=why[package["article_id"]][:4000], about=[of_article(package["article_id"], package["version"])],
-                                      request={**job.request, "articles": [package]}, asked_by_id=job.asked_by_id)
+    how = {} if len(packages) > 1 else {"state": WebsiteJob.NEEDS_US, "problem": "needs_a_person"}
+    for article_id, package in packages:
+        if article_id in why:
+            WebsiteJob.objects.create(connection_id=job.connection_id, kind=job.kind, about=[of_article(article_id, package["version"])],
+                                      request={**job.request, "articles": [package]}, problem_words=why[article_id][:4000],
+                                      asked_by_id=job.asked_by_id, **how)
 
 
 def _known(problem: Any) -> str:
@@ -391,10 +393,28 @@ def _with_its_website(job: WebsiteJob) -> Dict[str, Any]:
     connection = WebsiteConnection.objects.select_related("organization").get(pk=job.connection_id)
     setup = WebsiteSetup.objects.filter(pk=connection.pk).defer("look").first()
     rows = WebsiteChange.objects.filter(connection=connection).order_by("number")
-    return {"id": str(job.pk), "kind": job.kind, "request": job.request, "saved": job.saved, "attempts": job.attempts,
+    return {"id": str(job.pk), "kind": job.kind, "request": {**job.request, **_as_live(job, rows)}, "saved": job.saved, "attempts": job.attempts,
             "website": about(connection, setup), "setup": _setup(setup), "author": author(job, connection),
             "changes": [list_of_changes.sent(row, contents=row.state in (WebsiteChange.WAITING, WebsiteChange.PUBLISHING)) for row in rows],
             "others": [{"id": str(other.pk), "kind": other.kind, "state": other.state} for other in unfinished(connection) if other.pk != job.pk]}
+
+
+def _as_live(job: WebsiteJob, rows: Iterable[WebsiteChange]) -> Dict[str, Any]:
+    """``live``: the articles this job has a newer version of, as they are on the website now. The worker needs both, so that
+    a page keeps its address and what the founder changed around it. One that went there before we kept them is left out."""
+    asked = {name for name, _ in _packages(job.request)}
+    versions = {row.article_id: row.article_version for row in list_of_changes.what_is_on(rows) if row.article_id in asked}
+    found = {}
+    for article_id, version in versions.items():
+        brought = WebsiteJob.objects.filter(connection_id=job.connection_id, about__contains=[of_article(article_id, version)])
+        for request in brought.order_by("-created_at").values_list("request", flat=True)[:1]:
+            found.update({name: package for name, package in _packages(request) if (name, package.get("version")) == (article_id, version)})
+    return {"live": found} if found else {}
+
+
+def _packages(request: Mapping[str, Any]) -> List[Tuple[str, Dict[str, Any]]]:
+    """The articles a job was asked to bring, each with its id."""
+    return [(str(package["article_id"]), package) for package in request.get("articles") or () if package.get("article_id")]
 
 
 def about(connection, setup: Optional[WebsiteSetup]) -> Dict[str, str]:
@@ -416,11 +436,11 @@ def _setup(setup: Optional[WebsiteSetup]) -> Optional[Dict[str, Any]]:
             "prepared_commit": setup.prepared_commit, "prepared_at": setup.prepared_at.isoformat() if setup.prepared_at else None}
 
 
-def author(job: WebsiteJob, connection) -> Dict[str, Any]:
+def author(job: WebsiteJob, connection) -> Dict[str, str]:
     """Whose GitHub name our commits carry: whoever pressed, or else whoever connected the website. A host like Vercel
-    only builds a private repository's commit when its author may open the project there."""
+    only builds a private repository's commit when its author may open the project there. Connecting GitHub again renews it."""
     from integrations.models import GitHubInstallation
 
     names = dict(GitHubInstallation.objects.filter(installation_id=connection.installation_id).exclude(github_user_name="")
                  .values_list("user_id", "github_user_name"))
-    return {"login": names.get(job.asked_by_id) or names.get(connection.authorized_by_id) or "", "id": None}
+    return {"login": names.get(job.asked_by_id) or names.get(connection.authorized_by_id) or ""}

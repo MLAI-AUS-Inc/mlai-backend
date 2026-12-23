@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 import logging
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from django.conf import settings
 from django.db.models import F, Q
@@ -68,24 +68,34 @@ def _tell_staff(job: WebsiteJob, news: str) -> None:
 def _tell_founder(job: WebsiteJob, news: str) -> None:
     from content_factory.founder_transitions import notify_website_work
 
-    if news == _DONE and not job.problem:
-        subject, body, button, link = _connected(job) if job.kind == WebsiteJob.CONNECT else _went_live(job)
-    elif news == _DONE:
+    if news == _DONE and job.problem:
         subject, body, button, link = "We can't add articles to your website", f"{said(job.problem)['words']} {job.result.get('detail') or ''}".strip(), "Open MLAI", ""
+    elif news == _DONE and job.kind == WebsiteJob.CONNECT:
+        subject, body, button, link = _is_ready(job)
+    elif news == _DONE:
+        titles = _went_in(job)
+        if not titles and job.request.get("articles"):
+            return                      # Each of them has a job of its own now, and that one tells.
+        subject, body, button, link = _is_live(job, titles)
     else:
         words = next((words for how, words in ENDED.items() if how in job.result), "") if news == _CANCELLED else said(job.problem, host=_host(job))["words"]
-        subject, body, button, link = _NOT_YET.get(job.kind, "Your website needs you"), words, "Open MLAI", ""
+        only_the_page = job.kind == WebsiteJob.PUBLISH and not job.request.get("articles")
+        subject = "Your articles page isn't on your website yet" if only_the_page else _NOT_YET.get(job.kind, "Your website needs you")
+        body, button, link = words, "Open MLAI", ""
     about = "article" if job.kind in (WebsiteJob.PUBLISH, WebsiteJob.REMOVE) else "website"        # Decides who on a team may hear it.
     notify_website_work(job.connection.organization, f"{about}:{job.pk}:{news}", subject=subject, body=body, button=button, link=link, user=job.asked_by)
 
 
-def _connected(job: WebsiteJob) -> Tuple[str, str, str, str]:
+def _is_ready(job: WebsiteJob) -> Tuple[str, str, str, str]:
     return "Your website is ready for articles", WITH_THE_FIRST if job.result.get("changes_code") else BESIDE, "Write an article", ""
 
 
-def _went_live(job: WebsiteJob) -> Tuple[str, str, str, str]:
+def _went_in(job: WebsiteJob) -> List[str]:
     left_out = {each.get("article_id") for each in job.result.get("left_out") or ()}
-    titles = [str(package.get("title") or "") for package in job.request.get("articles") or () if package.get("article_id") not in left_out]
+    return [str(package.get("title") or "") for package in job.request.get("articles") or () if package.get("article_id") not in left_out]
+
+
+def _is_live(job: WebsiteJob, titles: Sequence[str]) -> Tuple[str, str, str, str]:
     where = (job.connection.site_url or job.connection.organization.domain or "your website").split("://")[-1].strip("/")
     link = str(job.result.get("link") or "")
     if not titles:
