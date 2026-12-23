@@ -39,9 +39,11 @@ PROBLEMS: Mapping[str, _Said] = {
     "press_publish_at_host": _Said("It is in your code. {host} shows it to visitors once you press {publish} there.", LINK, "Open {host}"),
     "publish_it_yourself": _Said("It is in your website's code, but the page doesn't show yet. If you usually publish your website yourself, do that now. "
                                  "We keep looking and tell you when it is live.", LINK, "Open {host}"),
-    "site_does_not_build": _Said("The newest version of your own code doesn't build at {host}, so we changed nothing. "
-                                 "We try again by ourselves once it does.", LINK, "See what {host} says"),
-    "host_refused": _Said("{host} doesn't accept changes from your GitHub account for this website. Allow it there, and we carry on by ourselves.",
+    "site_does_not_build": _Said("The newest version of your own code doesn't build at {host}, so nothing new can go online. "
+                                 "We carry on by ourselves once it does.", LINK, "See what {host} says"),
+    "host_refused": _Said("{host} doesn't accept changes from your GitHub account for this website. Allow it there, then press Try again.",
+                          LINK, "Open {host}"),
+    "host_is_full": _Said("{host} allows a certain number of updates a day, and yours are used up. We put this online by ourselves as soon as it takes more.",
                           LINK, "Open {host}"),
     # Nobody can.
     "outside_system": _Said("Your articles live in another system and not in your website's code, so we can't add them for you."),
@@ -56,6 +58,8 @@ PROBLEMS: Mapping[str, _Said] = {
 FOUNDER = frozenset(code for code, said in PROBLEMS.items() if said.does)
 #: These end the work on a website. Nothing that we do again would help.
 NOBODY = frozenset({"outside_system", "host_takes_nothing"})
+#: They may do something about one of these, and needn't. It goes on by itself, so it is not their turn.
+GOES_ON = frozenset({"host_is_full"})
 #: The same problems while something of ours is taken off a website. The other sentences are right either way.
 _OFF: Mapping[str, str] = {
     "reconnect_github": "We can't open your website's code on GitHub any more, so we can't take anything out of it. Connect GitHub again and "
@@ -65,6 +69,7 @@ _OFF: Mapping[str, str] = {
                            "now. We keep looking and tell you when it is gone.",
     "site_does_not_build": "It is out of your code. The newest version of your own code doesn't build at {host}, so visitors still see your "
                            "website as it was before.",
+    "host_is_full": "{host} allows a certain number of updates a day, and yours are used up. Visitors see your website without it as soon as {host} takes more.",
     "host_could_not_build": "{host} couldn't build your website without it, so it is still there. We are looking into it.",
     "not_seen_live": "It is out of your website's code, but visitors can still open it. We keep looking and tell you when it is gone.",
 }

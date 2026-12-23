@@ -232,6 +232,7 @@ class Press(_OnTheirWebsite, TestCase):
                 ("publish_it_yourself", "needs_founder", True, "visitors can still open it. If you usually publish your website yourself", "Open Vercel", None),
                 ("site_does_not_build", "needs_founder", True, "visitors still see your website as it was", "See what Vercel says", None),
                 ("host_refused", "needs_founder", False, "doesn't accept changes", "Open Vercel", "Try again"),
+                ("host_is_full", "needs_founder", True, "without it as soon as Vercel takes more", "Open Vercel", "Try again"),
                 ("host_could_not_build", "needs_us", False, "couldn't build your website without it, so it is still there", None, None),
                 ("not_seen_live", "needs_us", True, "visitors can still open it", None, None), ("our_machine", "needs_us", False, "wrong on our side", "Try again", None)):
             WebsiteJob.objects.all().delete()

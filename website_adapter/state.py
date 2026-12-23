@@ -7,7 +7,7 @@ from content_factory.website_models import WebsiteConnection
 
 from .models import WebsiteJob, WebsiteSetup
 from .queue import ENDED, WHOLE_WEBSITE, unfinished
-from .words import FOUNDER, NOBODY, said
+from .words import FOUNDER, GOES_ON, NOBODY, said
 
 NOT_CONNECTED, GETTING_READY, READY, NEEDS_YOU, WE_ARE_ON_IT, CANNOT, LEAVING = STATES = (
     "not_connected", "getting_ready", "ready", "needs_you", "we_are_on_it", "cannot", "leaving")
@@ -50,7 +50,7 @@ def _of(job: WebsiteJob, host: str, *, at_work: str) -> Dict[str, Any]:
     if job.problem in NOBODY:
         return _is(CANNOT, **said(job.problem, host=host))
     if job.problem and job.state not in ENDED:
-        ours = job.state == WebsiteJob.NEEDS_US or job.problem not in FOUNDER
+        ours = job.state == WebsiteJob.NEEDS_US or job.problem not in FOUNDER - GOES_ON
         return _is(WE_ARE_ON_IT if ours else NEEDS_YOU, **said(job.problem, host=host, link=job.link, off=job.kind == WebsiteJob.DISCONNECT))
     if job.state in _AT_WORK:
         return _is(at_work, words=job.step)

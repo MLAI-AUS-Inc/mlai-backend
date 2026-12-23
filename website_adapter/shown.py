@@ -10,7 +10,7 @@ from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, TYP
 from . import queue
 from .models import WebsiteChange, WebsiteJob
 from .state import GETTING_READY, LEAVING, NEEDS_YOU, NOT_CONNECTED, READY, WE_ARE_ON_IT
-from .words import FOUNDER, said
+from .words import FOUNDER, GOES_ON, said
 
 if TYPE_CHECKING:
     from .publishing import Website
@@ -157,9 +157,9 @@ def _stopped(website: "Website", job: WebsiteJob, view: Button) -> _Shown:
     keep = button("Keep it on your website", STAY) if off and not is_out(job) else None
     if found["action"] is None:
         return NEEDS_YOU, found["words"], again, keep
-    # A host that refused looks again only at something new. For the rest we see by ourselves when it is done.
-    by_itself = job.problem in queue.SEEN_AT_ONCE and job.problem != "host_refused"
-    return NEEDS_YOU, found["words"], leads(found["action"]), keep if by_itself else again
+    # A host that took none of it looks again only at something new. For the rest we see by ourselves when it is done.
+    seen = job.problem in queue.SEEN_AT_ONCE - {"host_refused", "host_is_full"}
+    return ON_US if job.problem in GOES_ON else NEEDS_YOU, found["words"], leads(found["action"]), keep if seen else again
 
 
 def is_out(job: WebsiteJob) -> bool:

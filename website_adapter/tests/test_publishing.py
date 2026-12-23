@@ -285,15 +285,16 @@ class Press(_Startup, TestCase):
         link = "https://github.com/ada/site/pull/7"
         for problem, state, button, other in (
                 ("needs_review_on_github", "needs_founder", "Open on GitHub", None), ("host_refused", "needs_founder", "Open Vercel", "Try again"),
-                ("publish_it_yourself", "needs_founder", "Open Vercel", None),
+                ("host_is_full", "needs_founder", "Open Vercel", "Try again"), ("publish_it_yourself", "needs_founder", "Open Vercel", None),
                 ("needs_setting", "needs_founder", "Try again", None), ("reconnect_github", "needs_founder", "Connect GitHub", None),
                 ("our_machine", "needs_us", "Try again", None), ("host_could_not_build", "needs_us", None, None), ("needs_a_person", "needs_us", None, None)):
             WebsiteJob.objects.all().delete()
             self.app.press(self.one)
             self.turn(state, problem=problem, link=link)
             now = self.app.see(self.one)
+            theirs = state == "needs_founder" and problem != "host_is_full"         # They may do something about that, and needn't.
             self.assertEqual((now["state"], now["button"] and now["button"]["text"], now["other"] and now["other"]["text"]),
-                             ("needs_you" if state == "needs_founder" else "on_us", button, other), problem)
+                             ("needs_you" if theirs else "on_us", button, other), problem)
             self.assertTrue(now["words"].endswith("."), problem)
 
     def test_it_looks_again_when_the_founder_comes_back_or_github_says_something(self):

@@ -60,6 +60,7 @@ class State(TestCase):
     def test_leaving(self):
         self.assertEqual(self.after("disconnect")["state"], "leaving")
         self.assertEqual(self.after("disconnect", {"state": "needs_founder", "problem": "needs_review_on_github"})["state"], "needs_you")
+        self.assertEqual(self.after("disconnect", {"state": "needs_founder", "problem": "host_is_full"})["state"], "we_are_on_it", "it goes on tomorrow without them")
 
     def test_who_comes_to_the_new_path(self):
         staff = founder(is_staff=True)
