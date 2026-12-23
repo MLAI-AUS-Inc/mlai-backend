@@ -166,6 +166,24 @@ def sync_due_sessions(limit=5, time_budget_seconds=15):
     return {'processed': processed}
 
 
+SETTLEMENT_FRESHNESS = timedelta(minutes=5)
+
+
+def settlement_candidates(now):
+    """Skip blocked linked events without consuming the bounded batch.
+
+    Sync writes UTC ISO timestamps. As with next_check, this is only a
+    prefilter. Always recheck the live state and parsed time under lock.
+    """
+    return (
+        Q(calendar_snapshot={}) | Q(calendar_event_id='')
+        | Q(meeting_provisioning__calendar_sync__status='synced',
+            meeting_provisioning__calendar_sync__claim__isnull=True,
+            meeting_provisioning__calendar_sync__checked_at__gte=(now - SETTLEMENT_FRESHNESS).isoformat(),
+            meeting_provisioning__calendar_sync__checked_at__lte=now.isoformat())
+    )
+
+
 def settlement_ready(session):
     """Do not automatically pay out a stale local time after an external edit."""
     if not getattr(session, 'calendar_snapshot', {}) or not getattr(session, 'calendar_event_id', ''):
@@ -173,7 +191,7 @@ def settlement_ready(session):
     state = _state(session)
     checked = parse_datetime(state.get('checked_at', ''))
     return bool(state.get('status') == 'synced' and not state.get('claim') and checked
-                and timedelta(0) <= timezone.now() - checked <= timedelta(minutes=5))
+                and timedelta(0) <= timezone.now() - checked <= SETTLEMENT_FRESHNESS)
 
 
 def public_status(session):
