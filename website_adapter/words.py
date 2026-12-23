@@ -64,6 +64,9 @@ GOES_ON = frozenset({"host_is_full"})
 _OFF: Mapping[str, str] = {
     "reconnect_github": "We can't open your website's code on GitHub any more, so we can't take anything out of it. Connect GitHub again and "
                         "we carry on from here.",
+    # Then it is never one of several. The branch has another name, or is gone.
+    "choose_website": "We can't find your website's code where it was on GitHub, so we can't take anything out of it. Choose your website once more and "
+                      "we carry on from here.",
     "press_publish_at_host": "It is out of your code. {host} shows your website without it once you press {publish} there.",
     "publish_it_yourself": "It is out of your website's code, but visitors can still open it. If you usually publish your website yourself, do that "
                            "now. We keep looking and tell you when it is gone.",
