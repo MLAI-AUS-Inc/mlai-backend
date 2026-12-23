@@ -224,7 +224,13 @@ def _commands(article: Article, part_id: str, about: Mapping, result: Mapping) -
         if about["kind"] == ADD_PICTURE:
             return [keep, {"do": "add", "after": part_id, "part": {"id": new_id(), "kind": PICTURE, "picture": key}}]
         return [keep, {"do": "show-picture", "part": part_id, "picture": key}]
-    kind = _part(article.document, part_id)["kind"]
+    kind, becomes = _part(article.document, part_id)["kind"], result.get("becomes")
+    if becomes in ("points", "steps") and kind in (TEXT, LIST) and part_id != "description":
+        return [{"do": "become", "part": part_id, "kind": LIST, "ordered": becomes == "steps"},
+                {"do": "set", "part": part_id, "values": {"items": result["items" if kind == LIST else "paragraphs"]}}]
+    if becomes == "paragraphs" and kind == LIST:
+        return [{"do": "set", "part": part_id, "values": {"items": result["items"][:1]}}, {"do": "become", "part": part_id, "kind": TEXT},
+                *edits.in_paragraphs(part_id, result["items"])]
     if kind in (LIST, QUOTE):
         return [{"do": "set", "part": part_id, "values": {"items": result["items"]}}]
     if kind == QUESTION:

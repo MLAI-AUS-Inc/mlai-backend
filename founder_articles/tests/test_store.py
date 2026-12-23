@@ -231,6 +231,24 @@ class AskedTests(_WithArticle):
         self.assertEqual(self.ask("undo", press=press()).data["around"]["title"], article()["title"])
         self.assertEqual(self.ask("change", part="author", words="Shorter", press=press()).status_code, 409)
 
+    def test_a_paragraph_becomes_a_list_and_a_list_paragraphs_when_that_is_what_was_asked_for(self):
+        results = {"intro": {"paragraphs": ["Look at the **spot**.", "Pick a tree."], "becomes": "steps"}, "points": {"items": ["First.", "Then."], "becomes": "paragraphs"},
+                   "steps": {"items": ["One", "Two"], "becomes": "points"}, "description": {"paragraphs": ["Look.", "Pick."], "becomes": "steps"}}
+        for part_id, result in results.items():
+            name = press()
+            self.assertEqual(self.ask("change", part=part_id, words="Another form, please", press=name).status_code, 202)
+            self.answers[name] = Answer(200, {"status": "done", "result": result})
+        latest = self.ask("latest", number=0)
+        self.assertEqual((latest.data["working"], latest.data["failed"], latest.data["around"]["description"]), ({}, {}, "Look. Pick."))
+        document = Article.objects.get().document
+        self.assertEqual(part(document, "intro"), {"id": "intro", "kind": "list", "ordered": True, "items": ["Look at the **spot**.", "Pick a tree."]})
+        self.assertEqual(part(document, "steps"), {"id": "steps", "kind": "list", "ordered": False, "items": ["One", "Two"]})
+        self.assertEqual([(item["kind"], item["text"]) for item in document["parts"][2:4]], [("text", "First."), ("text", "Then.")])
+        self.assertIn("<ol", latest.data["body"].split("Look at the")[0])
+        for _ in results:
+            self.ask("undo", press=press())
+        self.assertEqual(Article.objects.get().document, article())
+
     def test_words_typed_meanwhile_stay_and_a_part_that_is_gone_is_left_alone(self):
         name = press()
         self.ask("change", part="intro", words="Shorter", press=name)
