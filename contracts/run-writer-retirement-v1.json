@@ -3703,14 +3703,14 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "30c4551b9a16c87f1f760e29101883e70e595cb9bb9d9b2b3511a8f4443101ee",
+      "function_sha256": "dcdedec8ddf21619bc4ae156c481538b934064376461cac09fef783d2a1283b5",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_owned_cancellation.py",
         "content_factory/tests_website_removal.py",
         "website_adapter/tests/test_leaving.py"
       ],
-      "reason": "Durable consent revocation and cancellation command capture remain; Run bulkcancel excludes current event owners. The existing organization and site locks now hold competing transitions while approved removal is active. Disconnect and revocation retain their separate handling. Revocation stops the pending removal. A disconnect or a purge of a saved connection also tells the website adapter, which forgets what it knew about that website and stops its own jobs. That writes the adapter's own tables only.",
+      "reason": "Durable consent revocation and cancellation command capture remain; Run bulkcancel excludes current event owners. The existing organization and site locks now hold competing transitions while approved removal is active. They still exclude each other, and since 23 December they let a report add rows that belong to the startup (FOR NO KEY UPDATE), so the two can't deadlock. Disconnect and revocation retain their separate handling. Revocation stops the pending removal. A disconnect or a purge of a saved connection also tells the website adapter, which forgets what it knew about that website and stops its own jobs. That writes the adapter's own tables only.",
       "guard": "authoritative_run candidate filtering, current execution scope and captured command/ticket hashes.",
       "pending_owner": null
     },

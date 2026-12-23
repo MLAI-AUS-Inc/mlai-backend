@@ -20,10 +20,12 @@ _KNOWN_NOTHING = {"facts": {}, "method": {}, "method_version": 0, "look": None, 
 
 
 def lock(connection_id) -> None:
-    """Older code locks the startup first and its website after that, so whoever ends a connection does the same."""
+    """Older code locks the startup first and its website after that, so whoever ends a connection does the same. The
+    writer reports on its runs meanwhile, and each report adds rows that belong to the startup. With the stronger lock it
+    and we would wait for each other (no_key)."""
     startup = WebsiteConnection.objects.values_list("organization_id", flat=True).get(pk=connection_id)
-    Organization.objects.select_for_update().only("pk").get(pk=startup)
-    WebsiteConnection.objects.select_for_update().only("pk").get(pk=connection_id)
+    Organization.objects.select_for_update(no_key=True).only("pk").get(pk=startup)
+    WebsiteConnection.objects.select_for_update(no_key=True).only("pk").get(pk=connection_id)
 
 
 def end(job: WebsiteJob) -> None:

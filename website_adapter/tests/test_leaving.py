@@ -5,7 +5,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.db import connection as database
-from django.test import TestCase, TransactionTestCase, override_settings
+from django.test import TestCase, TransactionTestCase, override_settings, skipUnlessDBFeature
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 import website_adapter
@@ -14,6 +15,7 @@ from content_factory.website_connections import contract_for, offboard_website_c
 from content_factory.website_models import WebsiteConnection
 from content_factory.website_reconciliation import process_website_connection_operations
 from founder_tools.models import VibeRaisingCompany, VibeRaisingProfile
+from organizations.models import Organization
 from workflow_runs.models import ContentFactoryRun
 
 from .. import ending, leaving, queue, tell
@@ -554,6 +556,18 @@ class Disconnecting(_OnTheirWebsite, TestCase):
         run.refresh_from_db()
         self.assertEqual(run.status, "cancelled")
         self.assertEqual(self.connection().operations.get(action="disconnect").payload["refund_run_ids"], ["run-1"])
+
+    @skipUnlessDBFeature("has_select_for_no_key_update")
+    def test_the_end_and_a_report_of_the_writer_do_not_wait_for_each_other(self):
+        """The writer reports on a run while its website goes, and each report adds rows that belong to the startup."""
+        self.app.leave("disconnect_keep")
+        job = self.worker.claim()
+        with CaptureQueriesContext(database) as asked:
+            self.worker.finish(job, "done", result={"kept": 2})
+        locks = {(model.__name__, query["sql"].rsplit(" FOR ", 1)[1]) for query in asked for model in (Organization, WebsiteConnection)
+                 if f'FROM "{model._meta.db_table}"' in query["sql"] and " FOR " in query["sql"]}
+        self.assertEqual(locks, {("Organization", "NO KEY UPDATE"), ("WebsiteConnection", "NO KEY UPDATE")})
+        self.assertEqual(self.connection().state, "disconnected")
 
 
 @override_settings(ROO_API_KEY=KEY)

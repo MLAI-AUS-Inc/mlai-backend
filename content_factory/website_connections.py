@@ -1552,14 +1552,15 @@ def transition_connection(config, *, action, expected, idempotency_key="", verif
     if len(idempotency_key) > 200:
         raise WebsiteAuthorityError("invalid_operation_key", "Operation key is too long.", status=400)
     with transaction.atomic():
-        Organization.objects.select_for_update().get(pk=config.organization_id)
+        # The writer's reports add rows that belong to the startup, so the stronger lock could end one of us (no_key).
+        Organization.objects.select_for_update(no_key=True).get(pk=config.organization_id)
         config.refresh_from_db()
         if not config.website_connection_id:
             from .website_connection_codes import not_connected
             raise not_connected("Connect this website before changing its lifecycle.")
         if not contract:
             raise WebsiteAuthorityError("website_connection_required", "Reload the web app or update MLAI, then change this website's lifecycle.")
-        connection = WebsiteConnection.objects.select_for_update().get(pk=config.website_connection_id)
+        connection = WebsiteConnection.objects.select_for_update(no_key=True).get(pk=config.website_connection_id)
         key = f"{connection.pk}:{idempotency_key or uuid.uuid4()}"
         existing = WebsiteConnectionOperation.objects.filter(idempotency_key=key).first()
         if existing:
