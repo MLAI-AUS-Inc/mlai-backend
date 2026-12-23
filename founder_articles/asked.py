@@ -14,7 +14,7 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
 from . import edits, inline, package, store, writer
-from .document import HEADING, LIST, PICTURE, QUESTION, QUOTE, TEXT, NotAnArticle, new_id, position
+from .document import HEADING, LIST, PICTURE, QUESTION, QUOTE, TEXT, NotAnArticle, new_id, position, shown_picture
 from .models import Article, ArticleEdit
 
 logger = logging.getLogger(__name__)
@@ -71,13 +71,6 @@ def _give_back(about: Mapping) -> None:
                              reference_type="CONTENT_FACTORY_IMAGE", reference_id=about["job"])
 
 
-def _shown(document: Mapping, part_id: str) -> Mapping:
-    """The picture that is there now, or an empty one."""
-    index = position(document, part_id)
-    key = document["main_picture"] if part_id == "main-picture" else document["parts"][index].get("picture") if index >= 0 else ""
-    return document["pictures"].get(key, {})
-
-
 def _has_place(document: Mapping, part_id: str, kind: str) -> bool:
     """Whether the result of this change still has somewhere to go."""
     index = position(document, part_id)
@@ -92,7 +85,7 @@ def _request(article: Article, part_id: str, about: Mapping) -> Dict[str, Any]:
     request = {"job": about["job"], "domain": article.organization.domain, "title": document["title"],
                "description": document["description"], "words": about["words"]}
     if about["kind"] != REWRITE:
-        now = _shown(document, part_id) if about["kind"] == NEW_PICTURE else {}
+        now = shown_picture(document, part_id) if about["kind"] == NEW_PICTURE else {}
         asked_by_run = article.run.run_request if article.run_id and isinstance(article.run.run_request, dict) else {}
         return {**request, "kind": "picture", "place": "main" if part_id == "main-picture" else "body",
                 "picture": {name: now.get(name, "") for name in ("asked", "alt", "caption")},
@@ -110,7 +103,8 @@ def start(article: Article, part_id: str, kind: str, words: str, *, press: str, 
             raise NotPossible("That part is no longer in the article.")
         if kind == ADD_PICTURE and not words:
             raise NotPossible("Say what the picture should show.", 400)
-        cost = picture_cost(article.organization)
+        # The founder paid for an article with its pictures, so one that is still missing costs nothing.
+        cost = 0 if kind == NEW_PICTURE and shown_picture(article.document, part_id).get("url") == "" else picture_cost(article.organization)
         if cost is None:
             raise NotPossible("New pictures can't be made right now.")
     else:
@@ -118,10 +112,11 @@ def start(article: Article, part_id: str, kind: str, words: str, *, press: str, 
             raise NotPossible("That part is no longer in the article." if part is None else "That part can't be rewritten.")
         if not words:
             raise NotPossible("Say what should change.", 400)
-        # Each one is paid for by MLAI, so a script or a stuck app must not ask without end.
-        if article.edits.filter(kind=ArticleEdit.REWRITE, created_at__gte=timezone.now() - timedelta(days=1)).count() >= A_DAY:
-            raise NotPossible(f"That is {A_DAY} changes to this article in one day. You can keep typing in it yourself, and ask again tomorrow.", 429)
         cost = 0
+    # What costs the founder nothing is paid for by MLAI, so a script or a stuck app must not ask without end.
+    if not cost and article.edits.filter(kind__in=(ArticleEdit.REWRITE, ArticleEdit.PICTURE),
+                                         created_at__gte=timezone.now() - timedelta(days=1)).count() >= A_DAY:
+        raise NotPossible(f"That is {A_DAY} changes to this article in one day. You can keep typing in it yourself, and ask again tomorrow.", 429)
     about = {"kind": kind, "job": press, "words": words[:2_000], "at": timezone.now().isoformat(), "user": user.pk, "cost": cost}
     if not store.start_work(article.pk, part_id, about):
         raise NotPossible("A change is already being made here.")
@@ -200,7 +195,7 @@ def _commands(article: Article, part_id: str, about: Mapping, result: Mapping) -
     """The writer's answer as ordinary changes, so that undo and history work as for any other."""
     if about["kind"] != REWRITE:
         key = "pic-" + about["job"][:16].lower()
-        keep = {"do": "keep-picture", "id": key, "picture": {"caption": _shown(article.document, part_id).get("caption", ""), **result["picture"]}}
+        keep = {"do": "keep-picture", "id": key, "picture": {"caption": shown_picture(article.document, part_id).get("caption", ""), **result["picture"]}}
         if about["kind"] == ADD_PICTURE:
             return [keep, {"do": "add", "after": part_id, "part": {"id": new_id(), "kind": PICTURE, "picture": key}}]
         return [keep, {"do": "show-picture", "part": part_id, "picture": key}]

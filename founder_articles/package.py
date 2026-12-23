@@ -46,6 +46,8 @@ def _heading(level: int, text: str) -> str:
 
 
 def _picture(picture: Mapping) -> str:
+    if not picture["url"]:
+        return ""  # It could not be made. Nobody but its founder sees that place.
     alt = inline.from_plain(picture["alt"] or picture["caption"]).replace("\n", " ")
     written = f"![{alt}]({inline.safe_link(picture['url'])})"
     caption = inline.from_plain(picture["caption"])
@@ -92,9 +94,12 @@ def body_markdown(document: Mapping) -> str:
     written: List[str] = []
     before = ""
     for part in document["parts"]:
+        text = part_markdown(part, document)
+        if not text:
+            continue
         # Sources in a row are one list.
         joined = "\n" if part["kind"] == before == SOURCE else "\n\n"
-        written.extend([joined if written else "", part_markdown(part, document)])
+        written.extend([joined if written else "", text])
         before = part["kind"]
     return "".join(written) + ("\n" if written else "")
 
@@ -133,7 +138,7 @@ def _content(document: Mapping) -> Dict[str, Any]:
         "description": document["description"], "topics": list(document["topics"]),
         "author": {**document["author"], "picture": address(document["author"]["picture"])},
         "main_picture": address(document["main_picture"]), "body_markdown": markdown, "body_html": body_html(markdown),
-        "pictures": [{field: pictures[key][field] for field in _PICTURE_FIELDS} for key in dict.fromkeys(shown) if key],
+        "pictures": [{field: pictures[key][field] for field in _PICTURE_FIELDS} for key in dict.fromkeys(shown) if address(key)],
         "files": [dict(document["files"][key]) for key in dict.fromkeys(files)],
         "questions": [{"question": part["question"], "answer": _answer(part["items"])}
                       for part in document["parts"] if part["kind"] == QUESTION],

@@ -13,7 +13,7 @@ from content_factory.models import OrganizationContentConfig
 from founder_articles import asked, lease, publishing, runs, store, website
 from founder_articles.edits import changed
 from founder_articles.models import Article, ArticleEdit
-from founder_articles.tests.sample import STORE, article, part
+from founder_articles.tests.sample import MISSING, STORE, article, part, without_pictures
 from founder_articles.writer import Answer
 from roo.permissions import InsufficientBalanceError
 from workflow_runs.models import ContentFactoryRun
@@ -188,6 +188,8 @@ class OpeningTests(_WithArticle):
             [row] = publishing.listed(self.organization)
         self.assertEqual((row["id"], row["runId"], row["title"], row["picture"]),
                          (str(self.article.pk), self.run_.run_id, "How to pick a street tree", STORE + "hero.webp"))
+        Article.objects.filter(pk=self.article.pk).update(document=without_pictures())
+        self.assertEqual(publishing.listed(self.organization)[0]["picture"], "", "the main picture could not be made")
 
 
 class AskedTests(_WithArticle):
@@ -285,6 +287,24 @@ class AskedTests(_WithArticle):
         self.answers[name] = Answer(200, {"status": "done", "result": {"picture": {"url": STORE + url, "alt": "A wattle", "asked": "A wattle"}}})
         return self.ask("latest", number=Article.objects.get().number).data
 
+    def test_a_picture_that_is_still_missing_is_made_at_no_cost(self):
+        Article.objects.update(document=without_pictures())
+        with mock.patch("founder_articles.asked.picture_cost", return_value=2), mock.patch("roo.services.PointsService.spend") as spend, \
+                mock.patch("roo.services.PointsService.refund") as refund:
+            failed, name = press(), press()
+            self.assertEqual(self.ask("picture", part="map", words="", press=failed).status_code, 202)
+            self.assertEqual(self.sent[0]["picture"], {"asked": MISSING["asked"], "alt": "", "caption": "Noon"})
+            self.answers[failed] = Answer(200, {"status": "failed"})
+            self.assertEqual(set(self.ask("latest", number=0).data["failed"]), {"map"})
+            self.ask("picture", part="map", words="", press=name)
+            self.assertEqual(len(self.picture(name)["notes"]), 2)
+            self.assertEqual(part(Article.objects.get().document, "map")["picture"], "pic-" + name[:16].lower())
+            spend.assert_not_called()
+            refund.assert_not_called()
+            # Another one instead of it is a new picture like any other.
+            self.ask("picture", part="map", words="A wattle", press=press())
+            self.assertEqual(spend.call_args.kwargs["delta"], 2)
+
     @mock.patch("founder_articles.asked.picture_cost", return_value=0)
     def test_a_picture_is_added_after_a_part_and_undo_takes_it_out(self, _cost):
         name = press()
@@ -327,7 +347,11 @@ class AskedTests(_WithArticle):
             self.answers[name] = Answer(200, {"status": "done", "result": {"paragraphs": ["Trees."]}})
             self.ask("latest", number=0)
             answer = self.ask("change", part="why", words="Shorter", press=press())
-        self.assertEqual(answer.status_code, 429)
+            Article.objects.update(document=without_pictures())
+            missing = self.ask("picture", part="map", words="", press=press())
+            with mock.patch("founder_articles.asked.picture_cost", return_value=2), mock.patch("roo.services.PointsService.spend"):
+                paid = self.ask("picture", part="intro", words="A wattle", add=True, press=press())
+        self.assertEqual((answer.status_code, missing.status_code, paid.status_code), (429, 429, 202))
         self.assertIn("You can keep typing", answer.data["detail"])
 
     def test_an_answer_that_cannot_be_used_counts_as_a_failure(self):

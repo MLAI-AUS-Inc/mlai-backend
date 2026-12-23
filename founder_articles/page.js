@@ -489,7 +489,7 @@
   function become(id, kind, more) {
     const piece = pieces(id)[0], place = piece ? caretAt(piece) : 0;
     if (fresh.has(id)) {
-      const next = place_new(id, kind === "list" || kind === "quote" ? kind : kind);
+      const next = place_new(id, kind);
       go(next);
       return;
     }
@@ -637,7 +637,7 @@
       panel.hidden = false;
       opened = name;
       settle();
-      if (document.hasFocus()) (panel.querySelector("input,textarea") || panel.querySelector("button"))?.focus({ preventScroll: true });
+      if (document.hasFocus()) (panel.querySelector("input,textarea") || panel.querySelector(".main") || panel.querySelector("button"))?.focus({ preventScroll: true });
     }
     function close() { panel.hidden = true; opened = ""; }
     function back() {
@@ -650,11 +650,16 @@
     const linkHere = () => (getSelection().anchorNode?.nodeType === 1 ? getSelection().anchorNode : getSelection().anchorNode?.parentElement)?.closest("[data-at] a");
     const row = (...buttons) => { const holder = document.createElement("div"); holder.className = "row"; holder.append(...buttons); return holder; };
 
+    const isPicture = (id) => id === "main-picture" || kindOf(id) === "picture";
+    const missing = (id) => (details.pictures || {})[id]?.made === false;
     function notePanel(note) {
       const words = document.createElement("small");
       words.textContent = note.text;
       close();
-      open("note", [words, row(button("This is right", () => { close(); queue.push({ do: "settle", part: note.part, words: note.words }); save(); }, { cls: "main" }))]);
+      const right = () => { close(); queue.push({ do: "settle", part: note.part, words: note.words }); save(); };
+      open("note", [words, isPicture(note.part) && missing(note.part)
+        ? row(button("Leave it out", () => { remove(note.part); choose(""); }), button("Make the picture", () => askFor(note.part, "", { picture: true }), { cls: "main", disabled: Boolean(working[note.part]) }))
+        : row(button("This is right", right, { cls: "main" }))]);
       // A website that does not show this part, such as the author, still lets its note be read.
       if (strip.hidden) panel.style.cssText = "position:fixed;left:50%;right:auto;top:auto;bottom:18px;transform:translateX(-50%)";
     }
@@ -679,19 +684,22 @@
       input.addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); apply(); } });
       open("link", [holder, row(...(linked ? [button("Remove link", () => { input.value = ""; apply(); })] : []), button("Save", apply, { cls: "main" }))]);
     }
+    async function askFor(id, words, { picture = false, add = false } = {}) {
+      close();
+      await save();
+      const { status, body } = await ask(picture ? "picture" : "change", { press: press(), number, part: id, words, ...(add ? { add } : {}) });
+      if (status >= 200 && status < 300) { takeIn(body); lookAgain(); } else say(body?.detail || "That did not work. Please try again.");
+      tell();
+    }
     function askPanel(id, { add = false } = {}) {
-      const picture = add || kindOf(id) === "picture" || id === "main-picture", first = add || !(details.pictures || {})[id];
+      const picture = add || isPicture(id), first = add || !(details.pictures || {})[id];
       const { holder, input } = field(picture ? "What should the new picture show?" : "What should change here?", "", { long: true,
         hint: !picture ? "For example: shorter, and mention that we are in Melbourne" : first ? "For example: a gardener planting a young tree" : "Leave empty to try the same idea again",
-        help: picture ? start.picture_price || "" : "" });
-      const go_on = async () => {
+        help: picture && (add || !missing(id)) ? start.picture_price || "" : "" });
+      const go_on = () => {
         const words = input.value.trim();
-        if ((!picture || add) && !words) return input.focus();
-        close();
-        await save();
-        const { status, body } = await ask(picture ? "picture" : "change", { press: press(), number, part: id, words, ...(add ? { add } : {}) });
-        if (status >= 200 && status < 300) { takeIn(body); lookAgain(); } else say(body?.detail || "That did not work. Please try again.");
-        tell();
+        if ((!picture || add) && !words) input.focus();
+        else askFor(id, words, { picture, add });
       };
       input.addEventListener("keydown", (event) => { if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) go_on(); });
       open("ask", [holder, row(button(picture ? "Make the picture" : "Change it", go_on, { cls: "main" }))]);
@@ -736,7 +744,7 @@
       if (rich || id in (details.links || {})) parts.push(button("Link", () => linkPanel(id)));
       if (["text", "heading", "list", "quote"].includes(kind)) parts.push(button("Style", () => menuOf("style", BECOMES.map(([to, label, more]) => [label, () => become(id, to, more)]))));
       if (kind === "table") parts.push(...rowTools(id));
-      if (kind === "picture" || id === "main-picture") parts.push(button("New picture", () => askPanel(id), { disabled: busy }), button("Describe", () => describePanel(id)));
+      if (isPicture(id)) parts.push(button("New picture", () => askPanel(id), { disabled: busy }), ...(missing(id) ? [] : [button("Describe", () => describePanel(id))]));
       if (inBody(id)) parts.push(button("Add", () => menuOf("add", [...ADDS.map(([what, label]) => [label, () => go(place(id, make(what)))]),
         ...(busy || fresh.has(id) ? [] : [["Picture", () => askPanel(id, { add: true })]])])), line(),
         button("\u2191", () => move(id, -1), { title: "Move up", disabled: index <= 0 || fresh.has(id) }),

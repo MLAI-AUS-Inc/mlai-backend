@@ -2,6 +2,7 @@
 from founder_articles.document import FORMAT, checked
 
 STORE = "https://pictures.example/"
+MISSING = {"url": "", "asked": "A young gum tree beside a road", "caption": "Noon"}
 
 
 def article(**changes):
@@ -35,6 +36,11 @@ def article(**changes):
         ],
         "notes": [{"part": "intro", "text": "This needs a source.", "words": "Councils plant thousands of trees."}],
         **changes})
+
+
+def without_pictures(**changes):
+    """The same article from a day on which neither of its two pictures could be made."""
+    return article(pictures={**article()["pictures"], "hero": MISSING, "shade": MISSING}, **changes)
 
 
 def part(document, part_id):

@@ -5,7 +5,7 @@ import re
 import unittest
 
 from founder_articles import look, package, page
-from founder_articles.tests.sample import article
+from founder_articles.tests.sample import STORE, article, without_pictures
 
 STATE = {"number": 3, "undo": True, "redo": False, "working": {}, "failed": {}, "key": "k"}
 
@@ -37,6 +37,17 @@ class PageTests(unittest.TestCase):
     def test_the_page_shows_exactly_what_the_website_will_get(self):
         document = article()
         self.assertEqual(plain(page.body_html(document, look.PLAIN)), plain(package.package(document, article_id="a")["body_html"]))
+
+    def test_a_missing_picture_has_a_place_that_can_be_seen_and_chosen(self):
+        document = without_pictures()
+        for saved in (look.PLAIN, look.read(site())):
+            html = re.sub(r"<template\b.*?</template>", "", page.page(document, look=saved, state=STATE, nonce="n"), flags=re.S)
+            self.assertEqual(len(re.findall(r'<img [^>]*src="data:image/svg\+xml;base64,', html)), 2)
+            self.assertNotRegex(html, r'<img [^>]*src=""')
+        answer = page.answer(document, state=STATE, look=look.PLAIN, touched={"about:main_picture"})
+        self.assertTrue(answer["around"]["main-picture.url"].startswith("data:image/svg+xml;base64,"))
+        self.assertEqual({part: about["made"] for part, about in page.details(document)["pictures"].items()}, {"main-picture": False, "map": False})
+        self.assertEqual({about["made"] for about in page.details(article())["pictures"].values()}, {True})
 
     def test_every_text_has_a_handle_that_names_its_part(self):
         body = page.body_html(article(), look.PLAIN)

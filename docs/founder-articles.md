@@ -77,6 +77,10 @@ the apps put "Check your website" before the founder's article.
 
 A frame checks `event.source` and `key`. The phone app receives the same messages through the handler `mlaiArticle`.
 
+**A picture that could not be made** keeps its place in the article: its `url` is empty and `asked` says what belongs there.
+The page shows a grey box, and the founder makes the picture at no cost or leaves it out. Until then it is one of the
+`notes`. Only the founder sees that place: it is left out of what is copied, published or given to an agent.
+
 **A save** names what it changes and carries a `press` of its own, so sending it twice saves it once. It is refused only when
 somebody else changed the same parts since `number`. The answer then holds the article as it is, and nothing typed is lost.
 

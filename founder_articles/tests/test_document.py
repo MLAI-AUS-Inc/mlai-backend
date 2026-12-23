@@ -5,8 +5,8 @@ import random
 import unittest
 
 from founder_articles import edits, package
-from founder_articles.document import FORMAT, NotAnArticle, checked, current_notes, new_id, signed, words_in
-from founder_articles.tests.sample import STORE, article, part
+from founder_articles.document import FORMAT, NO_PICTURE, NotAnArticle, checked, current_notes, new_id, signed, words_in
+from founder_articles.tests.sample import MISSING, STORE, article, part, without_pictures
 
 
 def change(document, *commands, **more):
@@ -25,7 +25,8 @@ class DocumentTests(unittest.TestCase):
                         {"parts": [{"id": "../x", "kind": "text", "text": "a"}]}, {"parts": [{"id": "title", "kind": "text", "text": "a"}]},
                         {"parts": [{"id": "aa", "kind": "text", "text": "a"}, {"id": "aa", "kind": "text", "text": "b"}]},
                         {"parts": [{"id": "aa", "kind": "picture", "picture": "gone"}]}, {"main_picture": "gone"},
-                        {"pictures": {"p1": {"url": "http://plain.example/a.png"}}}, {"pictures": {"p1": {"url": "javascript:1"}}}):
+                        {"pictures": {"p1": {"url": "http://plain.example/a.png"}}}, {"pictures": {"p1": {"url": "javascript:1", "asked": "A tree"}}},
+                        {"pictures": {"p1": {"url": ""}}}, {"pictures": {"p1": {"url": "", "asked": " "}}}, {"pictures": {"p1": {"asked": "A tree"}}}):
             with self.subTest(changes=changes), self.assertRaises(NotAnArticle):
                 checked({"format": FORMAT, "title": "T", "parts": [], **changes})
 
@@ -34,6 +35,27 @@ class DocumentTests(unittest.TestCase):
         self.assertEqual(len(current_notes(document)), 1)
         edited = change(document, {"do": "words", "part": "intro", "at": "text", "html": "Councils plant many trees."})
         self.assertEqual(current_notes(edited), [])
+
+    def test_a_picture_that_could_not_be_made_keeps_its_place_and_says_so(self):
+        document = without_pictures(notes=[])
+        self.assertEqual(checked(json.loads(json.dumps(document))), document)
+        self.assertEqual(document["pictures"]["shade"]["asked"], MISSING["asked"])
+
+        def said(document):
+            self.assertLessEqual({note["text"] for note in current_notes(document)}, {NO_PICTURE})
+            return [note["part"] for note in current_notes(document)]
+
+        self.assertEqual(said(document), ["main-picture", "map"])
+        # Saying that it is right doesn't settle it. It goes when the picture is there or the place is gone, and comes back with an undo.
+        with self.assertRaises(edits.NoSuchPart):
+            change(document, {"do": "settle", "part": "map", "words": ""})
+        made = edits.changed(document, [{"do": "keep-picture", "id": "new", "picture": {"url": STORE + "new.webp"}},
+                                        {"do": "show-picture", "part": "main-picture", "picture": "new"}], own=True)
+        self.assertEqual(said(made.document), ["map"])
+        left_out = edits.changed(made.document, [{"do": "remove", "part": "map"}])
+        self.assertEqual(said(left_out.document), [])
+        back = edits.put_back(left_out.document, left_out.change).document
+        self.assertEqual((said(back), said(edits.put_back(back, made.change).document)), (["map"], ["main-picture", "map"]))
 
     def test_an_article_without_an_author_carries_the_startups_name_until_another_is_written(self):
         asks = {"part": "author", "text": "Choose whose name goes on it.", "words": ""}
@@ -154,6 +176,12 @@ class PackageTests(unittest.TestCase):
         self.assertEqual([item["url"] for item in made["pictures"]], [STORE + "hero.webp", STORE + "shade.webp", STORE + "ada.webp"])
         self.assertEqual((made["main_picture"], made["author"]["picture"]), (STORE + "hero.webp", STORE + "ada.webp"))
         self.assertEqual([item["name"] for item in made["files"]], ["list.pdf"])
+
+    def test_the_place_of_a_missing_picture_is_not_handed_over(self):
+        made, whole = (package.package(document, article_id="a1") for document in (without_pictures(), article()))
+        self.assertEqual((made["main_picture"], [item["url"] for item in made["pictures"]]), ("", [STORE + "ada.webp"]))
+        self.assertEqual(made["body_markdown"], whole["body_markdown"].replace(f"![Shade \\[map\\]]({STORE}shade.webp)\n\n*Shade \\* at noon*\n\n", ""))
+        self.assertNotRegex(made["body_html"], "<img|Noon")
 
     def test_the_version_follows_the_content_and_returns_after_an_undo(self):
         document = article()

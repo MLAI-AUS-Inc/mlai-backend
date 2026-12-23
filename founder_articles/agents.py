@@ -42,7 +42,7 @@ class _Text(NamedTuple):
 
 
 def _picture(part: str, picture: Optional[Mapping]) -> Iterator[_Text]:
-    if picture:
+    if picture and picture["url"]:
         yield _Text(part, "alt", "Picture description", picture["alt"], True)
         yield _Text(part, "caption", "Picture caption", picture["caption"], True)
 

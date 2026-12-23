@@ -33,6 +33,7 @@ TEXT, HEADING, LIST, QUOTE, TABLE, PICTURE, CODE, QUESTION, BUTTON, SOURCE, FILE
     "text", "heading", "list", "quote", "table", "picture", "code", "question", "button", "source", "file")
 # The parts of the page around the body. They always exist, so they are never added, moved or removed.
 FIXED = ("title", "description", "main-picture", "author")
+NO_PICTURE = "We couldn't make this picture. Make it again at no cost, or leave it out."
 AUTHOR_FIELDS = ("name", "role", "bio", "link", "picture")
 
 
@@ -144,7 +145,8 @@ _FILE_TYPES = {"application/pdf": "pdf"}
 
 
 def checked_picture(key: str, picture: Any) -> Dict[str, Any]:
-    if not isinstance(picture, Mapping) or not web_address(picture.get("url")):
+    """One picture. Without an address it is the place of one that could not be made, and ``asked`` says what belongs there."""
+    if not isinstance(picture, Mapping) or not (web_address(picture.get("url")) or picture.get("url") == "" and line(picture.get("asked"))):
         raise NotAnArticle("A picture in this article has no address.")
     kind = picture.get("type") if picture.get("type") in _PICTURE_TYPES else ""
     return {"url": web_address(picture["url"]), "name": _named(picture.get("name"), _PICTURE_TYPES.get(kind, "webp"), key),
@@ -259,9 +261,18 @@ def signed(document: Mapping, name: str) -> Mapping:
         {**note, "words": note["words"] or author["name"]} if note["part"] == "author" else note for note in document["notes"]]}
 
 
+def shown_picture(document: Mapping, part_id: str) -> Mapping[str, Any]:
+    """The picture that stands in a place now, or nothing."""
+    index = position(document, part_id)
+    key = document["main_picture"] if part_id == "main-picture" else document["parts"][index].get("picture") if index >= 0 else ""
+    return document["pictures"].get(key, {})
+
+
 def current_notes(document: Mapping) -> List[Dict[str, str]]:
-    """Notes from the writer, each only while the words it is about are still there."""
+    """Notes from the writer, each only while the words it is about are still there, and one for each picture that is still missing."""
     texts = {part["id"]: " ".join(inline.words(text) for _, text in words_in(part)) for part in document["parts"]}
     texts.update({"title": document["title"], "description": document["description"], "main-picture": "", "author": document["author"]["name"]})
-    return [note for note in document["notes"]
-            if note["part"] in texts and (not note["words"] or note["words"] in texts[note["part"]])]
+    places = ["main-picture", *(part["id"] for part in document["parts"] if part["kind"] == PICTURE)]
+    return [*(note for note in document["notes"]
+              if note["part"] in texts and (not note["words"] or note["words"] in texts[note["part"]])),
+            *({"part": place, "text": NO_PICTURE, "words": ""} for place in places if shown_picture(document, place).get("url") == "")]

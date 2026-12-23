@@ -10,6 +10,7 @@ one script, ours, and talks to the app through messages. See ``page.js``.
 """
 from __future__ import annotations
 
+from base64 import b64encode
 from functools import lru_cache
 import json
 import math
@@ -23,6 +24,13 @@ from .document import (BUTTON, CODE, FILE, HEADING, LIST, PICTURE, QUESTION, QUO
 from .look import Look, filled, plain
 
 _HERE = Path(__file__).resolve().parent
+# Stands where a picture is still missing, until the founder makes it or leaves it out.
+_MISSING = "data:image/svg+xml;base64," + b64encode(
+    b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" width="1200" height="630">'
+    b'<rect width="1200" height="630" fill="#8a8a85" fill-opacity=".2"/><g fill="none" stroke="#77776f" stroke-width="10" stroke-linejoin="round">'
+    b'<rect x="495" y="185" width="210" height="160" rx="14"/><circle cx="555" cy="235" r="16"/><path d="M500 330l65-55 45 35 45-45 45 45"/></g>'
+    b'<text x="600" y="430" text-anchor="middle" font-family="system-ui,sans-serif" font-size="46" font-weight="600" fill="#77776f">'
+    b'No picture yet</text></svg>').decode()
 _BODY, _BODY_END = "<!--mlai:body-->", "<!--mlai:body-end-->"
 _CONTENTS, _CONTENTS_END = "<!--mlai:contents-->", "<!--mlai:contents-end-->"
 _OPTIONAL = re.compile(r"<!--mlai:(?:if ([a-z-]+)|end)-->")
@@ -59,6 +67,10 @@ def _link(part: Mapping, address: str, look: Look) -> str:
     return drawn.replace("<a ", f'<a{_handle("at", "text")} ', 1)
 
 
+def _source(picture: Mapping) -> str:
+    return (picture["url"] or _MISSING) if picture else ""
+
+
 def part_html(part: Mapping, document: Mapping, look: Look) -> str:
     """One part as the reader sees it. Every outer tag carries the part's name, every text its place in the part."""
     kind, blocks = part["kind"], look.blocks
@@ -87,7 +99,7 @@ def part_html(part: Mapping, document: Mapping, look: Look) -> str:
                      ROWS="".join(cells("td", row, f"rows.{number}") for number, row in enumerate(part["rows"])))
     if kind == PICTURE:
         picture = document["pictures"][part["picture"]]
-        shown, caption = {"SRC": plain(picture["url"]), "ALT": plain(picture["alt"] or picture["caption"])}, plain(picture["caption"])
+        shown, caption = {"SRC": plain(_source(picture)), "ALT": plain(picture["alt"] or picture["caption"])}, plain(picture["caption"])
         if caption and "picture-captioned" in blocks:
             return block("picture-captioned", text=caption, at="caption", **shown)
         return block("picture", **shown) + (block("caption", text=caption, at="caption") if caption else "")
@@ -128,7 +140,7 @@ def _around(document: Mapping) -> Dict[str, str]:
     return {"TITLE": plain(document["title"]), "DESCRIPTION": plain(document["description"]), "AUTHOR-NAME": plain(author["name"]),
             "AUTHOR-ROLE": plain(author["role"]), "AUTHOR-BIO": plain(author["bio"]), "AUTHOR-PICTURE": plain(face.get("url", "")),
             "AUTHOR-INITIALS": plain("".join(word[0] for word in author["name"].split()[:2]).upper()),
-            "MAIN-PICTURE": plain(main.get("url", "")), "MAIN-PICTURE-ALT": plain(main.get("alt", "") or main.get("caption", "")),
+            "MAIN-PICTURE": plain(_source(main)), "MAIN-PICTURE-ALT": plain(main.get("alt", "") or main.get("caption", "")),
             "TOPIC": plain(document["topics"][0] if document["topics"] else "")}
 
 
@@ -261,9 +273,9 @@ def details(document: Mapping) -> Dict[str, Any]:
     return {"links": links, "pictures": pictures}
 
 
-def _described(document: Mapping, key: str) -> Dict[str, str]:
+def _described(document: Mapping, key: str) -> Dict[str, Any]:
     picture = document["pictures"][key]
-    return {"alt": picture["alt"], "caption": picture["caption"], "asked": picture["asked"]}
+    return {"alt": picture["alt"], "caption": picture["caption"], "asked": picture["asked"], "made": bool(picture["url"])}
 
 
 def changed_parts(document: Mapping, touched: Iterable[str], look: Look) -> Dict[str, Any]:
@@ -294,5 +306,5 @@ def around(document: Mapping) -> Dict[str, str]:
     pictures, author = document["pictures"], document["author"]
     main = pictures.get(document["main_picture"], {})
     return {"title": document["title"], "description": document["description"], "author.name": author["name"],
-            "author.role": author["role"], "author.bio": author["bio"], "main-picture.url": main.get("url", ""),
+            "author.role": author["role"], "author.bio": author["bio"], "main-picture.url": _source(main),
             "main-picture.alt": main.get("alt", "") or main.get("caption", "")}

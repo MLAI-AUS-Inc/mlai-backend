@@ -12,7 +12,7 @@ from founder_articles import agents, deletion, inline, runs, store, website
 from founder_articles.document import CODE, HEADING, TEXT
 from founder_articles.models import Article
 from founder_articles.package import as_text
-from founder_articles.tests.sample import article as sample, part
+from founder_articles.tests.sample import MISSING, article as sample, part, without_pictures
 from founder_articles.tests.test_runs import _OnNewPath, adapter
 from startup_updates.mcp import articles as connector
 
@@ -78,6 +78,14 @@ class ReadingTests(_WithAnAgent):
             self.assertIn(older.run_id, titles)
             self.assertNotIn(gone.run_id, titles)
         self.assertEqual(len(tools.list_articles(self.user, self.company, limit=1)["drafts"]), 1)
+
+    def test_the_place_of_a_missing_picture_is_not_shown_as_a_picture(self):
+        document = without_pictures()
+        Article.objects.filter(pk=self.article.pk).update(document=document)
+        found = self.read()
+        self.assertEqual([item["url"] for item in found["articleExport"]["media"]], [document["pictures"]["face"]["url"]])
+        self.assertEqual([name for name in self.texts() if name.startswith(("main-picture", "map"))], [])
+        self.assertNotIn(MISSING["caption"], str(found))
 
     def test_a_draft_that_is_still_on_its_way_is_not_an_article_yet(self):
         writing = self.run_(document=False)
