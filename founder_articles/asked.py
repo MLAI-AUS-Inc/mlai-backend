@@ -182,9 +182,14 @@ def collect(article: Article) -> bool:
             moved = True
         elif answer.status == 404 and _has_place(article.document, part_id, about["kind"]):
             # The first request may never have arrived. The same job is charged and started once.
-            if about.get("cost") and _asked_by(about):
-                _charge(article, user=_asked_by(about), job=about["job"], cost=about["cost"])
-            writer.ask(_request(article, part_id, about))
+            try:
+                if about.get("cost") and _asked_by(about):
+                    _charge(article, user=_asked_by(about), job=about["job"], cost=about["cost"])
+            except NotPossible as exc:
+                store.end_work(article.pk, part_id, about["job"], failed=str(exc))
+                moved = True
+            else:
+                writer.ask(_request(article, part_id, about))
     return moved
 
 

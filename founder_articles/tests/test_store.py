@@ -280,6 +280,17 @@ class AskedTests(_WithArticle):
         self.ask("latest", number=0)
         self.assertEqual([request["job"] for request in self.sent], [name, name])
 
+    def test_a_picture_that_can_no_longer_be_paid_is_told_and_the_article_still_opens(self):
+        name = press()
+        self.answers[name] = Answer(404, {})
+        about = {"kind": "picture", "job": name, "words": "A wattle", "at": timezone.now().isoformat(), "user": self.user.pk, "cost": 2}
+        Article.objects.update(working={"map": about})
+        with mock.patch("roo.services.PointsService.spend", side_effect=InsufficientBalanceError("not enough")):
+            opened = self.client_.get(self.url())
+        self.assertEqual((opened.status_code, opened.data["working"], opened.data["failed"]),
+                         (200, {}, {"map": "A new picture uses 2 Roo Points, and you have fewer than that."}))
+        self.assertEqual(self.sent, [])
+
     def test_a_new_picture_is_charged_once_and_paid_back_when_it_fails(self):
         with mock.patch("founder_articles.asked.picture_cost", return_value=2), mock.patch("roo.services.PointsService.spend") as spend, \
                 mock.patch("roo.services.PointsService.refund") as refund, mock.patch("roo.models.Ledger.objects") as ledger:
