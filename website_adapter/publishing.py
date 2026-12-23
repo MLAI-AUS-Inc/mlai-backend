@@ -38,10 +38,12 @@ def read(organization, user, *, only: Optional[Sequence[str]] = None) -> Dict[st
     if website.connection:
         queue.founder_is_back(website.connection)
     may = may_publish(user, organization)
-    return {"website": {**website.standing, "host": website.host}, "canPublish": may, "articlesPage": shown.articles_page(website, may=may),
-            "articles": {str(article.pk): shown.article(website, str(article.pk), _written().package_of(article)["version"],
-                                                        not_ready=_written().not_ready(article), may=may)
-                         for article in _articles(organization, only)}}
+    page = shown.articles_page(website, may=may)
+    articles = {str(article.pk): shown.article(website, str(article.pk), _written().package_of(article)["version"],
+                                               not_ready=_written().not_ready(article), may=may)
+                for article in _articles(organization, only)}
+    return {"website": {**website.standing, "host": website.host}, "canPublish": may, "articlesPage": page, "articles": articles,
+            "pollAfterMs": shown.ask_again_in(website, [page, *articles.values()])}
 
 
 def press(organization, user, *, articles: Sequence[Mapping[str, str]], articles_page: str = "") -> None:

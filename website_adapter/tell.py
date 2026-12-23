@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 import logging
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from django.db.models import F, Q
 from django.utils import timezone
@@ -63,7 +63,10 @@ def _tell_founder(job: WebsiteJob, news: str) -> None:
     from content_factory.founder_transitions import notify_website_work
 
     if news == _DONE:
-        subject, body, button, link = _went_live(job)
+        titles = _went_in(job)
+        if not titles and job.request.get("articles"):
+            return                      # Each of them has a job of its own now, and that one tells.
+        subject, body, button, link = _is_live(job, titles)
     else:
         words = next((words for how, words in ENDED.items() if how in job.result), "") if news == _CANCELLED else said(job.problem, host=_host(job))["words"]
         subject, body, button, link = _NOT_YET.get(job.kind, "Your website needs you"), words, "Open MLAI", ""
@@ -71,9 +74,12 @@ def _tell_founder(job: WebsiteJob, news: str) -> None:
     notify_website_work(job.connection.organization, f"{about}:{job.pk}:{news}", subject=subject, body=body, button=button, link=link, user=job.asked_by)
 
 
-def _went_live(job: WebsiteJob) -> Tuple[str, str, str, str]:
+def _went_in(job: WebsiteJob) -> List[str]:
     left_out = {each.get("article_id") for each in job.result.get("left_out") or ()}
-    titles = [str(package.get("title") or "") for package in job.request.get("articles") or () if package.get("article_id") not in left_out]
+    return [str(package.get("title") or "") for package in job.request.get("articles") or () if package.get("article_id") not in left_out]
+
+
+def _is_live(job: WebsiteJob, titles: Sequence[str]) -> Tuple[str, str, str, str]:
     where = (job.connection.site_url or job.connection.organization.domain or "your website").split("://")[-1].strip("/")
     link = str(job.result.get("link") or "")
     if not titles:

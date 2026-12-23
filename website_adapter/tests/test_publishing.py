@@ -75,7 +75,7 @@ class Press(_Startup, TestCase):
         self.assertEqual((seen["website"]["state"], seen["canPublish"], seen["articlesPage"]["id"], seen["articlesPage"]["state"]), ("ready", True, page["id"], "ready"))
         article = seen["articles"][str(self.one.pk)]
         self.assertEqual((article["state"], article["label"], article["words"], article["button"]),
-                         ("ready", "Not published", "This also puts your articles page on your website.", {"text": "Publish", "does": "publish", "link": "", "busy": False}))
+                         ("ready", "Not published", "This also puts your articles page on your website.", {"text": "Publish", "does": "publish", "link": "", "busy": False, "step": ""}))
 
         answer = self.app.press(self.one, page=page["id"])
         self.assertEqual((answer.status_code, answer.json()["articles"][str(self.one.pk)]["button"]["text"]), (202, "Starting…"))
@@ -84,7 +84,8 @@ class Press(_Startup, TestCase):
         self.assertEqual((job["kind"], job["request"]["setup"], job["request"]["articles"][0]["title"], job["request"]["pressed"]["by"], job["author"]["login"]),
                          ("publish", page["id"], "How to pitch", self.founder.pk, "ada-codes"))
         self.worker.beat(job, step="Adding it to your website")
-        self.assertEqual(self.app.see(self.one)["button"], {"text": "Adding it to your website…", "does": "", "link": "", "busy": True})
+        self.assertEqual(self.app.see(self.one)["button"], {"text": "Adding it…", "does": "", "link": "", "busy": True, "step": "Adding it to your website"})
+        self.assertIn("You can leave this page", self.app.see(self.one)["words"])
         self.worker.finish(job, "later", again_in=15, changes=[{**page, "state": "live"}, self.article_change(self.one, state="live")])
         self.assertEqual(self.app.see(self.one)["state"], "publishing", "it is in their code, and no visitor has it yet")
         later(seconds=15)
@@ -92,7 +93,7 @@ class Press(_Startup, TestCase):
                                    for row in job_rows(self.website)])
         article = self.app.see(self.one)
         self.assertEqual((article["state"], article["label"], article["words"], article["liveVersion"], article["other"]), ("live", "Live", "", "v1", None))
-        self.assertEqual(article["button"], {"text": "View article", "does": "link", "link": "https://example.test/blog/how-to-pitch", "busy": False})
+        self.assertEqual(article["button"], {"text": "View article", "does": "link", "link": "https://example.test/blog/how-to-pitch", "busy": False, "step": ""})
         self.assertEqual(self.app.see()["articlesPage"]["button"]["link"], "https://example.test/blog")
         self.assertEqual(self.app.see(self.two)["words"], "", "the next article brings no page")
 
@@ -186,6 +187,17 @@ class Press(_Startup, TestCase):
                          ("changed", "v2", "v1", "Live, without your last changes", "Publish changes", "https://example.test/blog/how-to-pitch"))
         self.assertEqual(now["words"], "Your website still shows it without your last changes.")
 
+    def test_a_new_version_comes_with_the_one_that_is_live(self):
+        self.app.press(self.one)
+        self.assertNotIn("live", self.turn("done", changes=[self.live(self.one)])["request"])
+        self.edit(self.one)
+        self.app.press(self.one, self.two)
+        live = self.worker.claim()["request"]["live"]
+        self.assertEqual({name: (package["title"], package["version"]) for name, package in live.items()}, {str(self.one.pk): ("How to pitch", "v1")})
+        WebsiteJob.objects.all().delete()
+        self.app.press(self.one)
+        self.assertNotIn("live", self.worker.claim()["request"], "one that went there before we kept them")
+
     # --- several articles, and checks
 
     def test_presses_nobody_began_with_go_together(self):
@@ -222,16 +234,28 @@ class Press(_Startup, TestCase):
             self.worker.beat(self.worker.claim(), step="Building a copy of your website")
             self.app.press(self.one)
             self.assertEqual(self.jobs(CHECK)[0].stop, ends or "")
-            self.assertEqual(self.app.see(self.one)["button"]["text"], "Waiting…" if ends else "Building a copy of your website…")
+            self.assertEqual(self.app.see(self.one)["button"]["text"], "Waiting…" if ends else "Checking…")
 
-    def test_an_article_that_could_not_go_with_the_others_is_ours_to_look_at(self):
+    def test_an_article_that_could_not_go_with_the_others_gets_a_turn_of_its_own(self):
         self.app.press(self.one, self.two)
-        self.turn("done", changes=[self.live(self.one)], result={"left_out": [{"article_id": str(self.two.pk), "why": "Its table is too wide"}]})
-        self.assertEqual((self.app.see(self.one)["state"], self.app.see(self.two)["state"], self.app.see(self.two)["button"]), ("live", "on_us", None))
-        ours = self.jobs()[1]
-        self.assertEqual((ours.state, ours.problem, ours.problem_words, len(ours.request["articles"])), ("needs_us", "needs_a_person", "Its table is too wide", 1))
+        left_out = {"left_out": [{"article_id": str(self.two.pk), "why": "Its table is too wide"}]}
+        self.turn("done", changes=[self.live(self.one)], result=left_out)
+        self.assertEqual((self.app.see(self.one)["state"], self.app.see(self.two)["state"]), ("live", "publishing"), "what works goes live now")
+        alone = self.turn("done", result=left_out)
+        self.assertEqual([each["title"] for each in alone["request"]["articles"]], ["How to hire"])
+        self.assertEqual((self.app.see(self.two)["state"], self.app.see(self.two)["button"]), ("on_us", None), "it was alone, so a person has to look")
+        ours = self.jobs()[2]
+        self.assertEqual((ours.state, ours.problem, ours.problem_words), ("needs_us", "needs_a_person", "Its table is too wide"))
         queue.again(ours)
-        self.assertEqual(self.turn("done", changes=[self.live(self.two)])["request"]["articles"][0]["title"], "How to hire")
+        self.turn("done", changes=[self.live(self.two)])
+        self.assertEqual((self.app.see(self.two)["state"], len(self.jobs())), ("live", 3))
+
+    def test_a_screen_asks_again_soon_only_while_something_happens(self):
+        self.assertEqual(self.app.see()["pollAfterMs"], 60_000)
+        self.assertEqual(self.app.press(self.one).json()["pollAfterMs"], 3_000)
+        self.assertEqual(self.app.see()["pollAfterMs"], 3_000)
+        self.turn("needs_founder", problem="host_refused")
+        self.assertEqual(self.app.see()["pollAfterMs"], 20_000)
 
     # --- when it can't go on
 
@@ -297,9 +321,9 @@ class Press(_Startup, TestCase):
 
     def test_our_own_trouble_shows_after_a_while(self):
         self.app.press(self.one)
-        for turn, words in enumerate(("", "This takes longer than usual. We keep trying, and you can leave this page.")):
+        for longer in (False, True):
             self.turn("again", words="GitHub: 502")
-            self.assertEqual((self.app.see(self.one)["state"], self.app.see(self.one)["words"]), ("publishing", words), turn)
+            self.assertEqual((self.app.see(self.one)["state"], "longer than usual" in self.app.see(self.one)["words"]), ("publishing", longer))
             later(hours=1)
 
     def test_a_website_that_is_not_ready(self):
@@ -325,7 +349,7 @@ class Press(_Startup, TestCase):
     def test_a_removal_shows_too(self):
         self.record(self.live(self.one))
         queue.ask(self.website, WebsiteJob.REMOVE, about=[f"article:{self.one.pk}"])
-        self.assertEqual((self.app.see(self.one)["state"], self.app.see(self.one)["button"]["text"], self.app.see(self.two)["state"]), ("removing", "Taking it off your website…", "ready"))
+        self.assertEqual((self.app.see(self.one)["state"], self.app.see(self.one)["button"]["text"], self.app.see(self.two)["state"]), ("removing", "Taking it off…", "ready"))
         gone = change("removal", state="live", takes_out=[str(WebsiteChange.objects.get().pk)])
         self.turn("done", changes=[gone])
         self.assertEqual((self.app.see(self.one)["state"], self.app.press(self.one).status_code), ("ready", 202), "it can be published again")
@@ -393,7 +417,10 @@ class Afterwards(_Startup, TestCase):
     def test_several_articles_of_which_one_stayed_behind(self):
         three = self.written.write("How to sell")
         self.app.press(self.one, self.two, three)
-        self.turn("done", changes=[self.live(self.one), self.live(three)], result={"left_out": [{"article_id": str(self.two.pk), "why": "Its table is too wide"}]})
+        left_out = {"left_out": [{"article_id": str(self.two.pk), "why": "Its table is too wide"}]}
+        self.turn("done", changes=[self.live(self.one), self.live(three)], result=left_out)
+        self.assertEqual(self.told(), ([], ["Your articles are live!"]))
+        self.turn("done", result=left_out)
         staff, letters = self.told()
         self.assertEqual((staff, sorted(letters)), (["needs_a_person"], ["Your article isn't on your website yet", "Your articles are live!"]))
         written = OrganizationContentConfig.objects.get(organization=self.website.organization).pillar_strategy

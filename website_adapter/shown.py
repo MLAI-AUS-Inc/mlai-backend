@@ -5,7 +5,7 @@ answer, so that the web app, the desktop app and the phone say the same.
 """
 from __future__ import annotations
 
-from typing import Any, Dict, List, NamedTuple, Optional, TYPE_CHECKING, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, TYPE_CHECKING, Tuple
 
 from . import queue
 from .models import WebsiteChange, WebsiteJob
@@ -17,9 +17,17 @@ if TYPE_CHECKING:
 
 NOT_READY, PUBLISHING, REMOVING, ON_US, LIVE, CHANGED = "not_ready", "publishing", "removing", "on_us", "live", "changed"
 #: What a list says beside an article. In every other state it is live in an older version, or it is not published.
-_LABELS = {PUBLISHING: "Publishing", REMOVING: "Being taken off", NEEDS_YOU: "Needs you", ON_US: "We are on it", LIVE: "Live",
+_LABELS = {PUBLISHING: "Publishing", REMOVING: "Being taken off", NEEDS_YOU: "Your turn", ON_US: "We are on it", LIVE: "Live",
            CHANGED: "Live, without your last changes"}
+#: The button says in a word or two what a worker is doing, so that it never gets wider than it was before the press.
+_IN_SHORT = {"Checking it with your newest code": "Checking", "Adding it to a copy of your website": "Checking", "Looking at every page": "Checking",
+             "Fitting it to your newest code": "Fitting it in", "Waiting for your other change to go in first": "Waiting",
+             "Adding it to your website": "Adding it", "Trying it at your host first": "Testing it", "Going live": "Going live",
+             "Taking it out again": "Taking it back"}
+#: Milliseconds until a screen asks again. It also asks when the founder comes back to it.
+_SOON, _WHILE, _LATER = 3_000, 20_000, 60_000
 NOT_YOURS = "Ask the owner of your startup to publish this."
+_LEAVE = "You can leave this page. We tell you when it is live."
 _LONGER = "This takes longer than usual. We keep trying, and you can leave this page."
 _BEHIND = "Something else on your website is being finished first. This one follows by itself."
 _EARLIER = "The version from before your last change is going live now. Publish again for this one."
@@ -62,6 +70,14 @@ def articles_page(website: "Website", *, may: bool) -> Optional[Dict[str, Any]]:
     return {"id": str(row.pk), **_as_sent(thing, _of(website, thing), may)}
 
 
+def ask_again_in(website: "Website", things: Iterable[Optional[Mapping[str, Any]]]) -> int:
+    """How long a screen that shows ``things`` can wait before it asks how they are."""
+    states = {website.standing["state"], *(thing["state"] for thing in things if thing)}
+    if states & {PUBLISHING, REMOVING}:
+        return _SOON
+    return _WHILE if states & {GETTING_READY, LEAVING, NEEDS_YOU, WE_ARE_ON_IT, ON_US} else _LATER
+
+
 def _as_sent(thing: _Thing, shown: _Shown, may: bool) -> Dict[str, Any]:
     state, words, button, other = shown
     if not may:
@@ -75,7 +91,7 @@ def _as_sent(thing: _Thing, shown: _Shown, may: bool) -> Dict[str, Any]:
 def _of(website: "Website", thing: _Thing) -> _Shown:
     same_article: List[WebsiteJob] = [job for job in reversed(website.jobs) if queue.id_in(thing.name) in map(queue.id_in, job.about)]
     if removal := next((job for job in same_article if job.kind == WebsiteJob.REMOVE), None):
-        return REMOVING, "", _busy(removal.step or "Taking it off your website"), None
+        return REMOVING, "", _busy("Taking it off", removal.step), None
     publishing = [job for job in website.publishing() if job in same_article]
     if job := next((job for job in publishing if thing.name in job.about), None):
         return _on_its_way(website, thing, job)
@@ -103,23 +119,23 @@ def website_first(website: "Website") -> Tuple[str, str, Button]:
         words = "We are getting your website ready. You can publish as soon as that is done."
     elif state == LEAVING:
         words = "Your website is being disconnected."
-    return ON_US if state == WE_ARE_ON_IT else state, words, {**action, "busy": False} if action else _button("Publish", "")
+    return ON_US if state == WE_ARE_ON_IT else state, words, _leads(action) if action else _button("Publish", "")
 
 
 def _on_its_way(website: "Website", thing: _Thing, job: WebsiteJob) -> _Shown:
     if job.problem:
         return _stopped(website, thing, job)
     if job.state == WebsiteJob.QUEUED and job.attempts > 1:
-        return PUBLISHING, _LONGER, _busy(job.step or "Publishing"), None
+        return PUBLISHING, _LONGER, _publishing(job.step), None
     if job.state == WebsiteJob.QUEUED and not job.step:
         working = next((other for other in website.jobs if other.state == WebsiteJob.WORKING), None)
         if working and thing.name in working.about:         # It is being checked. That counts.
-            return PUBLISHING, "", _busy(working.step or "Checking it"), None
+            return PUBLISHING, _LEAVE, _busy("Checking", working.step), None
         first = [other for other in website.jobs if other.kind in (WebsiteJob.PUBLISH, WebsiteJob.REMOVE) and other.created_at < job.created_at]
         if working or any(not other.problem for other in first):
             return PUBLISHING, _BEHIND, _busy("Waiting"), None
-        return PUBLISHING, "", _busy("Starting"), None
-    return PUBLISHING, "", _busy(job.step or "Publishing"), None
+        return PUBLISHING, _LEAVE, _busy("Starting"), None
+    return PUBLISHING, _LEAVE, _publishing(job.step), None
 
 
 def _stopped(website: "Website", thing: _Thing, job: WebsiteJob) -> _Shown:
@@ -130,16 +146,25 @@ def _stopped(website: "Website", thing: _Thing, job: WebsiteJob) -> _Shown:
         return NEEDS_YOU, found["words"], again, None
     # A host that refused looks again only at something new. For the rest we see by ourselves when it is done.
     by_itself = job.problem in queue.SEEN_AT_ONCE and job.problem != "host_refused"
-    return NEEDS_YOU, found["words"], {**found["action"], "busy": False}, None if by_itself else again
+    return NEEDS_YOU, found["words"], _leads(found["action"]), None if by_itself else again
 
 
-def _button(text: str, does: str, *, link: str = "", busy: bool = False) -> Dict[str, Any]:
-    """``does``: publish, connect, link, reconnect_github, choose_website or address. Empty when it can't be pressed."""
-    return {"text": text, "does": does, "link": link, "busy": busy}
+def _button(text: str, does: str, *, link: str = "", busy: bool = False, step: str = "") -> Dict[str, Any]:
+    """``does``: publish, connect, link, reconnect_github, choose_website or address. Empty when it can't be pressed.
+    ``step``: what is happening right now in full, for who can't see a button or rests on it."""
+    return {"text": text, "does": does, "link": link, "busy": busy, "step": step}
 
 
-def _busy(step: str) -> Dict[str, Any]:
-    return _button(f"{step}…", "", busy=True)
+def _leads(action: Mapping[str, str]) -> Dict[str, Any]:
+    return _button(action["text"], action["does"], link=action["link"])
+
+
+def _publishing(step: str) -> Dict[str, Any]:
+    return _busy(_IN_SHORT.get(step, "Publishing"), step)
+
+
+def _busy(text: str, step: str = "") -> Dict[str, Any]:
+    return _button(f"{text}…", "", busy=True, step=step)
 
 
 def _view(text: str, link: str) -> Button:
