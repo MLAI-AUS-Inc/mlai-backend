@@ -686,7 +686,7 @@
       "identity": "content_factory/island_research.py:refund_empty_or_failed_research:359df41f8947d95120db2d04df6fef4134183028112abfcb58bdac6bb37fb2b6:1",
       "path": "content_factory/island_research.py",
       "function": "refund_empty_or_failed_research",
-      "line": 72,
+      "line": 75,
       "kind": "inferred_run_save",
       "fields": [
         "updated_at"
@@ -698,12 +698,13 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "d0ac6427583ccc361617c55e8846c23433584436e546d8a571832f943df036c4",
+      "function_sha256": "94329d5b1ff115a31247a5b32354ad8cae6f812a542d2461445f109194ca549e",
       "classification": "legacy_fenced",
       "test_refs": [
-        "content_factory/tests_run_retired_writers.py"
+        "content_factory/tests_run_retired_writers.py",
+        "tests/test_island_research_contract.py"
       ],
-      "reason": "Old research-result inference and release are retired for authoritative event-owned Run before refund/result/clock effects.",
+      "reason": "Old research-result inference and release are retired for authoritative event-owned Run before refund/result/clock effects. Topic research is settled by refund_failed_topic_research, after the same early return.",
       "guard": "authoritative_run(run) early return.",
       "pending_owner": null
     },
@@ -1577,7 +1578,7 @@
       "identity": "content_factory/service_views.py:_sync_generation_callback_to_run:cc48be87c6fa708e91aeb7e30727cefc8ec9440cfc2087ca01dea10125975a8b:1",
       "path": "content_factory/service_views.py",
       "function": "_sync_generation_callback_to_run",
-      "line": 2382,
+      "line": 2403,
       "kind": "model_update_or_create",
       "fields": [],
       "statement_sha256": "cc48be87c6fa708e91aeb7e30727cefc8ec9440cfc2087ca01dea10125975a8b",
@@ -1585,14 +1586,15 @@
       "direct_model_chain": true,
       "inferred_receivers": [],
       "local_guard_mentioned": false,
-      "function_sha256": "579864e0f5aa010053903539c465fd14e38727a44cb3a3530f23bd187b4932ee",
+      "function_sha256": "2f829d94dbb2a2d43ef02bcfdd36beef2b7c750d61a4d1136b756c56a3d0084c",
       "classification": "upstream_legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_retired_writers.py",
         "content_factory/tests_run_verified_delivery.py",
-        "content_factory/tests_r3_event_callback.py"
+        "content_factory/tests_r3_event_callback.py",
+        "tests/test_island_research_contract.py"
       ],
-      "reason": "Old callback handlers are reached only after authoritative observation routing; ordered callback dispatcher refuses current/validated owner before any handler writes. Binding target collision is separately fenced.",
+      "reason": "Old callback handlers are reached only after authoritative observation routing; ordered callback dispatcher refuses current/validated owner before any handler writes. Binding target collision is separately fenced. A message without a workflow leaves the known run's workflow as it is.",
       "guard": "ContentFactoryCallbackView observation ingress then _dispatch_ordered_callback authoritative_run checks;09af binder target guard.",
       "pending_owner": null
     },
@@ -1651,7 +1653,7 @@
       "identity": "content_factory/service_views.py:_sync_generation_callback_to_run:0c3203e7fb433b0688a3107b99417c9aee70dab15ade328f72cddb23ca12c1d6:1",
       "path": "content_factory/service_views.py",
       "function": "_sync_generation_callback_to_run",
-      "line": 2406,
+      "line": 2427,
       "kind": "model_update_or_create",
       "fields": [],
       "statement_sha256": "0c3203e7fb433b0688a3107b99417c9aee70dab15ade328f72cddb23ca12c1d6",
@@ -1659,14 +1661,15 @@
       "direct_model_chain": true,
       "inferred_receivers": [],
       "local_guard_mentioned": false,
-      "function_sha256": "579864e0f5aa010053903539c465fd14e38727a44cb3a3530f23bd187b4932ee",
+      "function_sha256": "2f829d94dbb2a2d43ef02bcfdd36beef2b7c750d61a4d1136b756c56a3d0084c",
       "classification": "upstream_legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_retired_writers.py",
         "content_factory/tests_run_verified_delivery.py",
-        "content_factory/tests_r3_event_callback.py"
+        "content_factory/tests_r3_event_callback.py",
+        "tests/test_island_research_contract.py"
       ],
-      "reason": "Old callback handlers are reached only after authoritative observation routing; ordered callback dispatcher refuses current/validated owner before any handler writes. Binding target collision is separately fenced.",
+      "reason": "Old callback handlers are reached only after authoritative observation routing; ordered callback dispatcher refuses current/validated owner before any handler writes. Binding target collision is separately fenced. A message without a workflow leaves the known run's workflow as it is.",
       "guard": "ContentFactoryCallbackView observation ingress then _dispatch_ordered_callback authoritative_run checks;09af binder target guard.",
       "pending_owner": null
     },
@@ -2502,7 +2505,7 @@
       "identity": "content_factory/vibe_marketing_views.py:_create_local_run_authorized:82293c0311f93155fc6ac6cf0550f75d56d1f8848e3816aac6f20dc90967ad55:1",
       "path": "content_factory/vibe_marketing_views.py",
       "function": "_create_local_run_authorized",
-      "line": 14712,
+      "line": 14525,
       "kind": "model_get_or_create",
       "fields": [],
       "statement_sha256": "82293c0311f93155fc6ac6cf0550f75d56d1f8848e3816aac6f20dc90967ad55",
@@ -2510,12 +2513,13 @@
       "direct_model_chain": true,
       "inferred_receivers": [],
       "local_guard_mentioned": false,
-      "function_sha256": "944b74fb159babd25a47d1f09fe3172e9959ba57f1a947a29555f4c7f267437b",
+      "function_sha256": "6f3b3f8adf77bcc68e0c5683465b4c3dba59f3bcbf4790cf8f70566b255f079a",
       "classification": "legacy_fenced",
       "test_refs": [
-        "content_factory/tests_run_ownership.py"
+        "content_factory/tests_run_ownership.py",
+        "tests/test_run_billing_link_persistence.py"
       ],
-      "reason": "Wire-marked admitted dispatch returns existing verified reservation/pending response before update_or_create or post-response snapshot status.",
+      "reason": "Wire-marked admitted dispatch returns existing verified reservation/pending response before update_or_create or post-response snapshot status. The payment of the request it was started with is handed to _merge_job_billing_into_run_request.",
       "guard": "WIRE_REQUEST_KEY exact admission check/early return.",
       "pending_owner": null
     },
@@ -3128,7 +3132,7 @@
       "identity": "content_factory/vibe_marketing_views.py:_merge_job_billing_into_run_request:8bb0750b0de2ad47b399c13f699efd876458b4d44dc8dde729a69d9d61990bcb:1",
       "path": "content_factory/vibe_marketing_views.py",
       "function": "_merge_job_billing_into_run_request",
-      "line": 14087,
+      "line": 14332,
       "kind": "inferred_run_save",
       "fields": [
         "run_request",
@@ -3141,12 +3145,13 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "75d651314282f77732a80fd84eecc874ae35d83973dff4851362e460795c77c1",
+      "function_sha256": "cd4972058f45ff1d8390e2e452ab75c679ac129df6d722f6c17c0c01fb28ba41",
       "classification": "legacy_fenced",
       "test_refs": [
-        "content_factory/tests_run_billing_lineage_owned.py"
+        "content_factory/tests_run_billing_lineage_owned.py",
+        "tests/test_run_billing_link_persistence.py"
       ],
-      "reason": "Any admitted original request is immutable; old Job enrichment skips admitted Run entirely.",
+      "reason": "Any admitted original request is immutable; old Job enrichment skips admitted Run entirely. The payment words of the original request are kept when they name the same charge.",
       "guard": "owner_receipt(run) early return.",
       "pending_owner": null
     },
@@ -6124,6 +6129,33 @@
       "pending_owner": null,
       "reason": "Touches only updated_at of a running article Run while Content Factory waits on the founder's agent, so the stalled-run sweep does not cancel a run that is waiting on purpose. No status, step, result or ownership field changes.",
       "guard": "Runs only for a request still queued, sending or waiting, read with the voice-reshape service key, and only when the Run's status is still running; the request deadline is under five minutes."
+    },
+    {
+      "identity": "content_factory/island_research.py:refund_failed_topic_research:8bb0750b0de2ad47b399c13f699efd876458b4d44dc8dde729a69d9d61990bcb:1",
+      "path": "content_factory/island_research.py",
+      "function": "refund_failed_topic_research",
+      "line": 116,
+      "kind": "inferred_run_save",
+      "fields": [
+        "run_request",
+        "updated_at"
+      ],
+      "statement_sha256": "8bb0750b0de2ad47b399c13f699efd876458b4d44dc8dde729a69d9d61990bcb",
+      "duplicate_ordinal": 1,
+      "direct_model_chain": false,
+      "inferred_receivers": [
+        "run"
+      ],
+      "local_guard_mentioned": true,
+      "function_sha256": "a6357337344b2bd531f70aaf2d80c0aab902181eee2751ed2ad9b19daad83c69",
+      "classification": "legacy_fenced",
+      "test_refs": [
+        "content_factory/tests_run_retired_writers.py",
+        "tests/test_island_research_contract.py"
+      ],
+      "reason": "Marks the payment of a founder's failed topic research as refunded, after the ledger's own key has given the points back once. Runs of a daily automation, of the scheduler and authoritative event-owned Runs are left alone before any effect.",
+      "guard": "authoritative_run(run) early return.",
+      "pending_owner": null
     }
   ],
   "control_contexts": [

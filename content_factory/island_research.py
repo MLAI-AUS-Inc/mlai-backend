@@ -41,7 +41,10 @@ def refund_empty_or_failed_research(run):
         return
     request = run.run_request if isinstance(run.run_request, dict) else {}
     result = run.result if isinstance(run.result, dict) else {}
-    if not request.get("island_research_brief") or request.get("dispatch_pending_resolution"):
+    if request.get("dispatch_pending_resolution"):
+        return
+    if not request.get("island_research_brief"):
+        refund_failed_topic_research(run)
         return
     if result.get("island_research_refunded"):
         return
@@ -70,6 +73,48 @@ def refund_empty_or_failed_research(run):
     )
     run.result = {**result, "island_research_refunded": True, "refunded_points": -charge.delta}
     run.save(update_fields=["result", "updated_at"])
+
+
+def topic_research_by_founder(run) -> bool:
+    """Research for article topics that a founder started, not one of a daily automation or the scheduler."""
+    from .founder_journey_alerts import is_automation_research, is_scheduler_run
+    request = run.run_request if isinstance(run.run_request, dict) else {}
+    return (run.workflow == "auto_discovery" and not request.get("notification_context")
+            and not is_automation_research(run) and not is_scheduler_run(run))
+
+
+def refund_failed_topic_research(run) -> int:
+    """A founder's own search for article topics that failed: the points come back, or the free first batch does.
+
+    Returns the points that are back, also when they came back earlier. Every report of the run, every look at it and
+    the worker's failure message settle it: one of them can get lost, or come before the payment is saved with the
+    run. The ledger's keys make it happen once. A daily automation's research keeps its own rules.
+    """
+    from .run_reconciliation import authoritative_run
+    request = run.run_request if isinstance(run.run_request, dict) else {}
+    key = request.get("client_request_id")
+    # Blocked research counts too: the app says "try again", and that is a new search with a new payment.
+    if (run.status not in {"failed", "blocked", "denied"} or not key or request.get("dispatch_pending_resolution")
+            or not topic_research_by_founder(run) or authoritative_run(run)):
+        return 0
+    from integrations.services.article_generation import refund_content_factory_topic_generation_for_user
+    from roo.models import Ledger
+    from .first_article_entitlement import release_topic_batch
+    charge = Ledger.objects.select_related("user").filter(
+        idempotency_key=f"content_factory:topic_generation:charge:{key}", kind="SPEND",
+    ).first()
+    if charge is None:
+        release_topic_batch(client_request_id=key, organization=run.organization_id)
+        return 0
+    if request.get("roo_points_billing_status") != "refunded":
+        if not charge.user or refund_content_factory_topic_generation_for_user(
+                user=charge.user, actor_id=charge.created_by_slack_id or "", article_request={"client_request_id": key},
+                resolved_domain=run.domain, reason=run.error or "Research could not complete.") is None:
+            return 0
+        # What the app reads as "your points are back".
+        run.run_request = {**request, "roo_points_billing_status": "refunded"}
+        run.save(update_fields=["run_request", "updated_at"])
+    return -charge.delta_microroo // 1_000_000
 
 
 def proposal_for_adoption(run, proposal_id):

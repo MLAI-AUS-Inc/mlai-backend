@@ -2337,12 +2337,13 @@ def _sync_generation_callback_to_run(*, data: dict, run_status: str, step_status
         or data.get("step")
         or ""
     ).strip()
-    workflow = str(data.get("workflow") or "direct_generate").strip() or "direct_generate"
+    existing_run = ContentFactoryRun.objects.filter(run_id=run_id).first()
+    # A message that names no workflow is about the run we know: failed research is no failed article.
+    workflow = str(data.get("workflow") or getattr(existing_run, "workflow", "") or "").strip() or "direct_generate"
     error_message = str(data.get("error") or data.get("error_message") or "").strip()
     failure = data.get("failure") if isinstance(data.get("failure"), dict) else {}
     from .no_generic_stop import uncoded_failure_code
     error_code = str(data.get("error_code") or failure.get("code") or (uncoded_failure_code() if run_status in {"failed", "blocked"} else "")).strip()
-    existing_run = ContentFactoryRun.objects.filter(run_id=run_id).first()
     emitted_at = _callback_event_emitted_at(data)
     if not data.get("_execution_version_validated") and _callback_event_is_stale(existing_run=existing_run, emitted_at=emitted_at):
         logger.info(
@@ -6365,6 +6366,8 @@ class ContentFactoryCallbackView(APIView):
             run_status=ContentFactoryRunStatus.FAILED,
             step_status=ContentFactoryStepStatus.FAILED,
         )
+        if workflow == 'unknown' and getattr(synced_run, 'workflow', '') == 'auto_discovery':
+            workflow = 'auto_discovery'
         # ARTICLES_READINESS_RECHECK_RULES_ENABLED: a delivery/publish failure for a
         # changed source queues one verify-only check per commit (never a setup).
         from .website_readiness_rules import queue_after_run_failure
@@ -6493,9 +6496,12 @@ class ContentFactoryCallbackView(APIView):
                         f"This doesn't affect any scan or scaffold work already in progress."
                     )
                 elif workflow == 'auto_discovery':
+                    # The worker's own words only where they say what to add (plan F7).
+                    reason = error_message if error_code == 'VALIDATION_ERROR' else (
+                        "Something went wrong on our side. You can start the research again.")
                     message = (
                         f"❌ *Research failed for {domain}*\n\n"
-                        f"{error_message}\n\n"
+                        f"{reason}\n\n"
                         f"This doesn't affect any scan or scaffold work already in progress."
                     )
                 elif workflow == 'repo_scan':

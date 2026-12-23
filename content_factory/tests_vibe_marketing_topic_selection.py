@@ -52,7 +52,8 @@ class VibeMarketingTopicSelectionTest(TestCase):
         expected = selection_request_id(source.organization_id, source.run_id)
         pending = pending_discovery(self.config)
         self.assertEqual(selection_request_id(pending.organization_id, pending.run_id), expected)
-        for workflow in ("confirmed_topic", "article_generation"):
+        # "direct_generate" is what the worker calls an article once it has started on it.
+        for workflow in ("confirmed_topic", "article_generation", "direct_generate"):
             with self.subTest(workflow=workflow):
                 child = ContentFactoryRun.objects.create(organization=self.organization, workflow=workflow,
                     run_id="child-" + workflow, status="queued", run_request={"source_run_id": source.run_id})
@@ -61,6 +62,20 @@ class VibeMarketingTopicSelectionTest(TestCase):
         ContentFactoryRun.objects.create(organization=self.organization, domain=self.organization.domain,
             run_id="later-discovery", workflow="auto_discovery", status="awaiting_confirmation", result={})
         self.assertIsNone(pending_discovery(self.config))
+
+    def test_a_choice_sent_twice_finds_the_article_it_started(self):
+        from core.actor_ids import preferred_actor_id_for_user
+        from django.contrib.auth import get_user_model
+        from .discovery_handoff import previously_started_article
+        founder = get_user_model().objects.create_user(email="choice@example.test")
+        for workflow in ("article_generation", "direct_generate"):
+            with self.subTest(workflow=workflow):
+                article = ContentFactoryRun.objects.create(organization=self.organization, workflow=workflow,
+                    run_id="chosen-" + workflow, status="running", slack_user_id=preferred_actor_id_for_user(founder),
+                    run_request={"source_run_id": "research", "client_request_id": "press", "topic_candidate_id": "topic:1"})
+                self.assertEqual(previously_started_article(self.config, "research", "topic:1", "press", founder).run_id, article.run_id)
+                self.assertIsNone(previously_started_article(self.config, "research", "topic:2", "press", founder))
+                article.delete()
 
     def test_canonical_candidate_id_resolves_clicked_ai_detectors_topic(self):
         candidates = _topic_selection_candidate_pool(self.organization, self.config)
