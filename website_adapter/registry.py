@@ -48,7 +48,8 @@ def _follow(organization_id) -> None:
     written = publishing._written()
     if written is None:
         return
-    startup = Organization.objects.select_for_update().get(pk=organization_id)          # As everybody does who writes there.
+    # As everybody does who writes there. The weaker lock lets the writer add rows of this startup meanwhile, while it holds a row that we want.
+    startup = Organization.objects.select_for_update(no_key=True).get(pk=organization_id)
     changes = list(WebsiteChange.objects.filter(connection__organization=startup).defer("contents", "checked"))
     ours = {row.article_id for row in changes}
     seen = {row.article_id: row.landed for row in what_is_on(changes) if row.landed.get("seen_live_at")}

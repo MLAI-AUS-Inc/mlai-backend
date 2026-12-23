@@ -564,9 +564,9 @@ class Disconnecting(_OnTheirWebsite, TestCase):
         """The writer reports on a run while its website goes, and each report adds rows that belong to the startup."""
         self.app.leave("disconnect_keep")
         job = self.worker.claim()
-        with CaptureQueriesContext(database) as asked:
+        with CaptureQueriesContext(database) as asked, self.captureOnCommitCallbacks(execute=True):
             self.worker.finish(job, "done", result={"kept": 2})
-        locks = {(model.__name__, query["sql"].rsplit(" FOR ", 1)[1]) for query in asked for model in (Organization, WebsiteConnection)
+        locks = {(model.__name__, query["sql"].rsplit(" FOR ", 1)[1].split(" OF ")[0]) for query in asked for model in (Organization, WebsiteConnection)
                  if f'FROM "{model._meta.db_table}"' in query["sql"] and " FOR " in query["sql"]}
         self.assertEqual(locks, {("Organization", "NO KEY UPDATE"), ("WebsiteConnection", "NO KEY UPDATE")})
         self.assertEqual(self.connection().state, "disconnected")
