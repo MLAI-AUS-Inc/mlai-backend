@@ -167,21 +167,23 @@ def connection_of(organization):
 
 
 class Website:
-    """A founder's website at this moment: what is on it, and what is on its way."""
+    """A founder's website at this moment: what is on it, and what is on its way. With ``older`` also one that this app doesn't
+    look after, and that its owner leaves through it (``older.py``)."""
 
-    def __init__(self, organization, *, locked: bool = False) -> None:
+    def __init__(self, organization, *, locked: bool = False, older: bool = False) -> None:
         self.connection = connection_of(organization)
         self.standing, self.job = standing(self.connection)     # Where it stands, and the job that this is about.
         self.host, self.facts, self.site = "", {}, ""
         self.setup: Optional[WebsiteChange] = None      # The articles page, while it is not on their website.
         self.on: List[WebsiteChange] = []
         self.jobs: List[WebsiteJob] = []
-        self.known = False                              # Whether this app looks after it.
         record = WebsiteSetup.objects.filter(connection=self.connection).only("facts").first() if self.connection else None
-        if record is None:
+        self.known = record is not None                 # Whether this app looks after it.
+        self.older = older and self.connection is not None and not self.known
+        if not self.known and not self.older:
             return
-        self.known, self.facts, self.site = True, record.facts, queue.address_of(self.connection, record)
-        self.host = str(record.facts.get("host") or "")
+        self.facts, self.site = record.facts if record else {}, queue.address_of(self.connection, record)
+        self.host = str(self.facts.get("host") or "")
         rows = list(WebsiteChange.objects.filter(connection=self.connection).defer("contents", "checked"))
         self.on = what_is_on(rows)
         self.setup = next((row for row in reversed(rows) if row.kind == WebsiteChange.SETUP and row.state in (

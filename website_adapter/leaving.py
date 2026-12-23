@@ -20,7 +20,7 @@ from django.utils import timezone
 from content_factory.publish_reviewed_draft import may_publish
 from founder_tools.services import user_may_use_organization
 
-from . import by_yourself, publishing, queue, ways_out
+from . import by_yourself, older, publishing, queue, ways_out
 from .changes import what_is_on
 from .models import WebsiteChange, WebsiteJob
 from .shown import STAY, is_out
@@ -43,24 +43,35 @@ class CantLeave(Exception):
 
 def read(organization, user, *, article: str = "") -> Dict[str, Any]:
     """The ways out of a startup's website that this person may take, or the one for an ``article``, and how far the last
-    press is."""
-    website = publishing.Website(organization)
+    press is. ``here`` is no for an older website whose owner doesn't leave it this way yet."""
+    website = _website(organization, user)
     if website.connection:
         queue.founder_is_back(website.connection)
     owner, titles, now = user_may_use_organization(user, organization), _titles(organization, website), ways_out.now(website, article)
+    may_take_it_off = bool(article) and may_publish(user, organization)
+    if website.older and now is None and (owner or may_take_it_off) and (look := older.look(website, user)):
+        now, may_take_it_off = ways_out.looking(website, look), False
     ways = ways_out.everything(website, titles) if owner and ways_out.can_choose(website) else []
-    one = bool(article) and may_publish(user, organization) and ways_out.can_choose(website, article)
-    if now and not owner and not (one or now["does"] == REMOVE_ARTICLE and article and may_publish(user, organization)):
+    one = may_take_it_off and ways_out.can_choose(website, article)
+    if now and not owner and not (one or now["does"] == REMOVE_ARTICLE and may_take_it_off):
         now = {**now, "buttons": []}
-    return {"website": {**website.standing, "host": website.host}, "ways": [way for way in ways if not now or way["does"] != now["does"]],
-            "article": ways_out.article(website, article, titles) if one else None, "now": now, "last": ways_out.last(website) if owner else None}
+    return {"here": website.known or website.older, "website": {**website.standing, "host": website.host},
+            "ways": [way for way in ways if not now or way["does"] != now["does"]], "article": ways_out.article(website, article, titles) if one else None,
+            "now": now, "last": ways_out.last(website) if owner else None}
+
+
+def _website(organization, user, *, locked: bool = False) -> publishing.Website:
+    website = publishing.Website(organization, locked=locked, older=older.leaves_here(publishing.connection_of(organization), user))
+    if website.older:
+        website.host = older.host_of(website.connection)
+    return website
 
 
 def by_hand(organization, user) -> str:
     """How to take everything out without us. Empty when nothing of ours is there."""
     if not user_may_use_organization(user, organization):
         raise CantLeave(NOT_YOURS, 403)
-    return by_yourself.said(publishing.Website(organization))
+    return by_yourself.said(_website(organization, user))
 
 
 def press(organization, user, *, does: str, article: str = "", pages: Optional[int] = None) -> None:
@@ -71,7 +82,7 @@ def press(organization, user, *, does: str, article: str = "", pages: Optional[i
     with transaction.atomic():
         if connection := publishing.connection_of(organization):
             queue.lock(connection.pk)
-        website = publishing.Website(organization, locked=True)
+        website = _website(organization, user, locked=True)
         if does == STAY:
             _stay(website, article, user, owner=owner)
         elif not _is_on_its_way(website, does, article, user):
@@ -86,12 +97,14 @@ def _ask(website: publishing.Website, does: str, article: str, pages: Optional[i
     choices = ways_out.everything(website, {})
     if not choices:
         raise CantLeave("Your website isn't connected.")
+    if website.older and does != KEEP and not older.is_known(website):
+        raise CantLeave("We are still finding what MLAI added to your website. Look again in a minute.")
     way = ways_out.article(website, article, {}) if does == REMOVE_ARTICLE else next((way for way in choices if way["does"] == does), None)
     if way is None:
         raise CantLeave("This article isn't on your website." if does == REMOVE_ARTICLE else "Nothing from MLAI is on your website.")
     if pages is not None and pages != way["pages"]:
         raise CantLeave("Something on your website changed since you looked. Look at it once more.")
-    articles = {row.article_id for row in ways_out.going(website, article).articles}
+    articles = {row.article_id for row in ways_out.going(website, article, disconnects=disconnects).articles}
     if disconnects:             # This ends all other work there by itself.
         kind, about, asked = WebsiteJob.DISCONNECT, [queue.KEEP if does == KEEP else queue.TAKE_OUT], {"keep_articles": does == KEEP}
     else:
@@ -195,10 +208,9 @@ def _titles(organization, website: publishing.Website) -> Dict[str, str]:
 
 def _as_written(organization, articles: Collection[str]) -> Dict[str, Mapping[str, str]]:
     """The same, as they are here now. One that was deleted here is missing."""
-    written = publishing._written()
-    if written is None or not articles:
-        return {}
-    return {str(article.pk): _about(written.package_of(article)) for article in written.of(organization).filter(pk__in=list(articles))}
+    written = publishing._written() if articles else None
+    here = {str(article.pk): _about(written.package_of(article)) for article in written.of(organization).filter(pk__in=list(articles))} if written else {}
+    return {**older.titles(organization, set(articles) - here.keys()), **here}
 
 
 def _about(package: Mapping[str, Any]) -> Dict[str, str]:

@@ -152,7 +152,8 @@ def validate_authority(connection, payload, *, action="read", domain="", github_
     if action in WRITE_ACTIONS or action in {"config_write", "custom_contract", "preview"}:
         from .website_lifecycle import guard_removal
         guard_removal(connection)
-    if action in WRITE_ACTIONS and connection.state != "connected":
+    from website_adapter import is_leaving
+    if action in WRITE_ACTIONS and (connection.state != "connected" or is_leaving(connection)):
         raise WebsiteAuthorityError("website_publishing_paused", "Publishing is paused for this website.")
     if action in PAUSED_BY_BLOCKER_ACTIONS and _held_by_repository_blocker(connection):
         raise WebsiteAuthorityError("website_publishing_paused", "Publishing is paused for this website.")

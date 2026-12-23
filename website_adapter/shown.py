@@ -34,7 +34,7 @@ TAKE_OFF, STAY = "remove_article", "stay"
 #: While it goes on by itself.
 _LEAVE = {PUBLISHING: "You can leave this page. We'll tell you when it's live.", REMOVING: "You can leave this page. We'll tell you when it's done.",
           LEAVING: "You can leave this page. We'll tell you when it's done."}
-_LONGER = "This takes longer than usual. We keep trying, and you can leave this page."
+LONGER = "This takes longer than usual. We keep trying, and you can leave this page."
 _BEHIND = "Something else on your website is being finished first. This one follows by itself."
 _EARLIER = "The version from before your last change is going live now. Publish again for this one."
 _WITH_PAGE = "This also puts your articles page on your website."
@@ -137,7 +137,7 @@ def on_its_way(website: "Website", job: WebsiteJob, *, name: str = "", view: But
     if job.problem:
         return _stopped(website, job, view)
     if job.state == WebsiteJob.QUEUED and job.attempts > 1:
-        return state, _LONGER, working_on_it, None
+        return state, LONGER, working_on_it, None
     if job.state == WebsiteJob.QUEUED and not job.step:
         working = next((other for other in website.jobs if other.state == WebsiteJob.WORKING), None)
         if working and name in working.about:         # It is being checked. That counts.

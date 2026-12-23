@@ -35,10 +35,12 @@ class Unavailable(Exception):
 class Key(NamedTuple):
     token: str
     seconds: int
+    workflows: bool = False         # It may change what GitHub runs for them as well.
 
 
-def key_for(connection: WebsiteConnection, *, write: bool) -> Key:
-    """Open ``connection``'s repository, to read or also to write."""
+def key_for(connection: WebsiteConnection, *, write: bool, workflows: bool = False) -> Key:
+    """Open ``connection``'s repository, to read or also to write. ``workflows``: also what GitHub runs there when somebody
+    pushes, where the founder has allowed that. GitHub refuses a change to those files without it."""
     if connection.state in (WebsiteConnection.State.DISCONNECTED, WebsiteConnection.State.REVOKED) or not connection.installation_id.isdigit():
         raise NoAccess(f"The connection is {connection.state} and has installation {connection.installation_id or 'none'}")
     allowed, mode = _allowed(connection.installation_id), "write" if write else "read"
@@ -46,6 +48,8 @@ def key_for(connection: WebsiteConnection, *, write: bool) -> Key:
         forget(connection.installation_id)
         raise NoAccess(f"The installation may not {mode} {' and '.join(missing)}")
     permissions = {**dict.fromkeys(_NEEDED, mode), **{name: "read" for name in _WHERE_ALLOWED if allowed.get(name) in ("read", "write")}}
+    if workflows and write and allowed.get("workflows") == "write":
+        permissions["workflows"] = "write"
     which = {"repository_ids": [connection.repository_id]} if connection.repository_id else {"repositories": [connection.github_repo.split("/")[-1]]}
     answer = _ask("POST", f"{connection.installation_id}/access_tokens", json={**which, "permissions": permissions})
     if answer.status_code != 201:
@@ -55,7 +59,7 @@ def key_for(connection: WebsiteConnection, *, write: bool) -> Key:
     until = parse_datetime(str(made.get("expires_at") or ""))
     if not made.get("token") or until is None:
         raise Unavailable("GitHub's answer could not be read")
-    return Key(str(made["token"]), max(60, int((until - datetime.now(timezone.utc)).total_seconds())))
+    return Key(str(made["token"]), max(60, int((until - datetime.now(timezone.utc)).total_seconds())), "workflows" in permissions)
 
 
 def _allowed(installation: str) -> Mapping[str, str]:

@@ -141,14 +141,16 @@ press is and how the one before ended. `?article=<id>` adds the way out for that
 ```
 
 ```json
-{"website": {"state": "ready", "words": "", "action": null, "host": "vercel"},
+{"here": true, "website": {"state": "ready", "words": "", "action": null, "host": "vercel"},
  "ways": [{"does": "remove_all", "title": "Take all articles off", "words": "3 pages will stop working: ...", "pages": 3,
            "list": [{"title": "How to pitch", "link": "https://..."}], "button": "Take all off"}],
  "article": null,
  "now": {"does": "remove_all", "title": "...", "state": "removing", "words": "", "buttons": [{"text": "...", "does": "", "link": "", "busy": true, "step": "..."}]},
- "last": {"does": "...", "title": "...", "words": "...", "notes": [{"title": "...", "items": [{"path": "", "line": 3, "words": ""}]}], "buttons": []}}
+ "last": {"does": "...", "title": "...", "words": "...", "notes": [{"title": "...", "items": [{"path": "", "line": 3, "words": "", "link": ""}]}], "buttons": []}}
 ```
 
+- `here` is false for an older website that its owner doesn't leave this way (below). Its older screens have their own buttons
+  then.
 - `does` is `remove_article`, `remove_all` (and stay connected), `disconnect_keep`, `disconnect_take_out`, or `stay` (leave
   it as it is after all, while it isn't out of their code yet). Whoever may publish may take one article off. The rest is
   the owner's.
@@ -169,6 +171,24 @@ under a new connection, because another website came in between say, the list co
 is in (`ending.follow`). Such a website is looked after by this app even while the switch for new ones is off. Our GitHub app is never uninstalled by us, because Security
 uses it too. The founder is told where to remove it.
 
+### Websites that were connected before this app
+
+They have no record here and the older code looks after them, but their owners take the same ways out (`older.py`). That
+begins with the switch for new websites, `WEBSITE_ADAPTER_NEW_CONNECTIONS`. A disconnect or a removal that began in the older
+code ends there.
+
+- Nobody wrote down what MLAI changed in their code. So the first `GET` has a worker look, a `check` job about `look_back`:
+  it finds our changes in the history of the repository and adds them to the list, marked `imported`. It changes nothing in
+  the code and costs nothing. Until it is done, `now` has `"does": "look_back"`, and the only way out is to disconnect and
+  keep the articles. What it found counts for an hour. Each removal looks again before it does anything.
+- The articles page stays when articles are taken off, because the older code needs it for the next one. It goes when the
+  founder disconnects and takes everything out.
+- From the press on a disconnect the older code puts nothing new on the website (`is_leaving`, in `validate_authority`).
+- The older lists of articles go by the receipts of removals. `older.taken_off` leaves one, so that an article that is off
+  the website is shown among those that aren't on it any more.
+- Articles that were published the older way may load their pictures from MLAI. Those keep working, and the founder reads
+  that before they choose to keep the articles.
+
 ## What Content Factory's worker calls
 
 `POST /api/v1/website-adapter/jobs/...`, JSON, with the service key (`X-API-Key`). Every body has `worker`, the name of
@@ -179,12 +199,16 @@ the machine that asks. An answer of 409 means: this job is not yours any more, l
 | `claim/` | `kinds` | `{"job": {...}}`, or 204 when there is nothing to do |
 | `<id>/beat/` | `step`, `saved`, `changes`, `setup` | `{"go_on": true}`, or false when somebody asked it to stop |
 | `<id>/contents/` | `ids` | `{"contents": {id: ...}}`, the files of changes that a claim leaves out |
-| `<id>/token/` | `write` | `{"token", "seconds"}` for this one repository, or `{"problem": "reconnect_github"}` |
+| `<id>/token/` | `write` | `{"token", "seconds", "workflows"}` for this one repository, or `{"problem": "reconnect_github"}`. `workflows`: whether it may change what GitHub runs there, which only a removal from an older website needs |
 | `<id>/files/` | `name`, `jpeg` | `{"name", "address"}` of a private picture. `files.to_open(address)` makes a link that a screen can show |
 | `<id>/finish/` | `state`, `result`, `problem`, `words`, `link`, `again_in`, `setup`, `changes`, `saved`, `usd` | `{}` |
 
 A claim adds `live` to the request when a job has a newer version of an article that is on the website: that article as it
 went there, by its id. With both, the page keeps its address and what the founder changed around it.
+
+It adds `look_back` for an older website, and for one that is connected again after it was: `website` (an id that stays the
+same), `articles_at`, our `articles` (each with `article_id`, `title`, `slug`, `address`, `date` and `pull_requests`) and the
+numbers of all our `pull_requests` in that repository. The worker puts what isn't on the list yet on it before anything else.
 
 `finish` takes the states `done`, `cancelled`, `needs_founder`, `needs_us`, `later` (look again in `again_in` seconds) and
 `again` (our side failed). Everything in one answer is saved, or nothing. A change whose `id` is known is updated field by
