@@ -121,7 +121,7 @@ P2_REASON_LABELS = {
     "article_staff_hold": "An article's final check is held for staff",
     "article_staff_hold_24h": "An article has been held for staff for 24 hours",
     # founder_articles.runs: the founder was told to leave, and nobody else would tell them.
-    "finished_draft_not_saved": "A finished draft could not be saved for its founder for an hour",
+    "finished_draft_not_saved": "An article ended an hour ago, and we still can't give its founder the draft or the points",
 }
 P2_ALERT_REASONS = frozenset(P2_REASON_LABELS)
 ALERT_REASONS = ALERT_REASONS | P2_ALERT_REASONS

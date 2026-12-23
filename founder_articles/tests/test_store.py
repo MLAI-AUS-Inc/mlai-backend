@@ -23,6 +23,15 @@ def press():
     return uuid4().hex
 
 
+def text(words):
+    return {"kind": "text", "text": words}
+
+
+def written(*parts):
+    """The writer's answer to a change that was asked for: the parts that go in the place of one."""
+    return Answer(200, {"status": "done", "result": {"parts": list(parts)}})
+
+
 class _WithArticle(TestCase):
     def setUp(self):
         made = make_new_journey_org()
@@ -210,7 +219,7 @@ class AskedTests(_WithArticle):
         self.assertEqual((self.sent[0]["part"]["text"], self.sent[0]["words"], self.sent[0]["job"]), (part(article(), "intro")["text"], "Shorter", name))
         self.assertEqual(self.ask("change", part="intro", words="Again", press=press()).status_code, 409)
         self.assertEqual(self.ask("latest", number=0).data["working"], {"intro": "rewrite"})
-        self.answers[name] = Answer(200, {"status": "done", "result": {"paragraphs": ["Trees **last**.", "A second one."]}})
+        self.answers[name] = written(text("Trees **last**."), text("A second one."))
         latest = self.ask("latest", number=0)
         self.assertEqual((latest.data["working"], latest.data["number"], len(latest.data["changed"])), ({}, 1, 2))
         self.assertIn("Trees <strong>last</strong>.", latest.data["body"])
@@ -220,10 +229,10 @@ class AskedTests(_WithArticle):
         title, description = press(), press()
         self.assertEqual(self.ask("change", part="title", words="Shorter", press=title).status_code, 202)
         self.ask("change", part="description", words="Mention Melbourne", press=description)
-        self.assertEqual([request["part"] for request in self.sent], [{"kind": "heading", "text": article()["title"]}, {"kind": "text", "text": article()["description"]}])
+        self.assertEqual([request["part"] for request in self.sent], [{"kind": "title", "text": article()["title"]}, {"kind": "description", "text": article()["description"]}])
         self.assertEqual(len(self.sent[0]["near"]), 3, "how the article begins")
-        self.answers.update({title: Answer(200, {"status": "done", "result": {"paragraphs": ["Pick a **street** tree"]}}),
-                             description: Answer(200, {"status": "done", "result": {"paragraphs": ["For Melbourne.", "And beyond."]}})})
+        self.answers.update({title: written({"kind": "title", "text": "Pick a **street** tree"}),
+                             description: written({"kind": "description", "text": "For Melbourne. And beyond."})})
         latest = self.ask("latest", number=0)
         self.assertEqual((latest.data["working"], latest.data["around"]["title"], latest.data["around"]["description"]),
                          ({}, "Pick a street tree", "For Melbourne. And beyond."))
@@ -231,11 +240,36 @@ class AskedTests(_WithArticle):
         self.assertEqual(self.ask("undo", press=press()).data["around"]["title"], article()["title"])
         self.assertEqual(self.ask("change", part="author", words="Shorter", press=press()).status_code, 409)
 
+    def test_whatever_the_writer_gives_back_goes_in_the_place_of_the_part_and_undo_brings_it_back(self):
+        steps = {"kind": "list", "ordered": True, "items": ["Look at the **spot**.", "Pick a tree."]}
+        table = {"kind": "table", "head": ["Tree"], "rows": [["Gum"]]}
+        question = {"kind": "question", "question": "How often?", "items": ["Daily."]}
+        for part_id, given, kept in (
+                ("intro", [steps], [{**steps, "id": "intro"}]),
+                ("why", [text("Trees cool a street.")], [{**text("Trees cool a street."), "id": "why"}]),
+                ("steps", [{"kind": "heading", "text": "In short"}, steps], [{"kind": "heading", "text": "In short", "level": 2}, {**steps, "id": "steps"}]),
+                ("sizes", [table, text("In metres.")], [{**table, "id": "sizes"}, text("In metres.")]),
+                ("often", [question], [{**question, "id": "often"}]),
+                ("tip", [], [])):
+            with self.subTest(part_id):
+                name, before = press(), Article.objects.get().document
+                at = [item["id"] for item in before["parts"]].index(part_id)
+                self.assertEqual(self.ask("change", part=part_id, words="Another way, please", press=name).status_code, 202)
+                self.assertEqual({**self.sent[-1]["part"], "id": part_id}, before["parts"][at])
+                self.answers[name] = written(*given)
+                latest = self.ask("latest", number=0)
+                self.assertEqual((latest.data["working"], latest.data["failed"]), ({}, {}))
+                after = Article.objects.get().document["parts"]
+                self.assertEqual(after[at:at + len(kept)], [{"id": item["id"], **new} for item, new in zip(after[at:], kept)])
+                self.assertEqual(after[:at] + after[at + len(kept):], before["parts"][:at] + before["parts"][at + 1:])
+                self.ask("undo", press=press())
+                self.assertEqual(Article.objects.get().document, before)
+
     def test_words_typed_meanwhile_stay_and_a_part_that_is_gone_is_left_alone(self):
         name = press()
         self.ask("change", part="intro", words="Shorter", press=name)
         self.ask("edits", number=0, press=press(), commands=[{"do": "remove", "part": "intro"}])
-        self.answers[name] = Answer(200, {"status": "done", "result": {"paragraphs": ["Trees."]}})
+        self.answers[name] = written(text("Trees."))
         latest = self.ask("latest", number=1)
         self.assertEqual((latest.data["working"], latest.data["number"]), ({}, 1))
 
@@ -257,7 +291,7 @@ class AskedTests(_WithArticle):
         done, failed = press(), press()
         self.ask("change", part="intro", words="Shorter", press=done)
         self.ask("change", part="why", words="Shorter", press=failed)
-        self.answers.update({done: Answer(200, {"status": "done", "result": {"paragraphs": ["Trees."]}}), failed: Answer(200, {"status": "failed"})})
+        self.answers.update({done: written(text("Trees.")), failed: Answer(200, {"status": "failed"})})
         now = timezone.now()
         self.assertEqual(runs.collect(now)["settled"], 1)
         self.article.refresh_from_db()
@@ -381,10 +415,12 @@ class AskedTests(_WithArticle):
         self.assertIn("You can keep typing", answer.data["detail"])
 
     def test_an_answer_that_cannot_be_used_counts_as_a_failure(self):
-        name = press()
-        self.ask("change", part="points", words="Shorter", press=name)
-        self.answers[name] = Answer(200, {"status": "done", "result": {"paragraphs": ["wrong form"]}})
-        self.assertEqual(set(self.ask("latest", number=0).data["failed"]), {"points"})
+        for result in ({}, {"parts": "words"}, {"parts": [text(" ")]}, {"parts": [{"kind": "picture", "picture": "hero"}]}, {"parts": [{"kind": "music"}]}):
+            name = press()
+            self.ask("change", part="points", words="Shorter", press=name)
+            self.answers[name] = Answer(200, {"status": "done", "result": result})
+            self.assertEqual(set(self.ask("latest", number=0).data["failed"]), {"points"}, result)
+        self.assertEqual(Article.objects.get().document, article())
 
 
 class HistoryTests(_WithArticle):

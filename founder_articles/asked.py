@@ -14,13 +14,14 @@ from django.core.cache import cache
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
-from . import edits, inline, package, store, writer
-from .document import HEADING, LIST, PICTURE, QUESTION, QUOTE, TEXT, NotAnArticle, new_id, position, shown_picture
+from . import inline, package, store, writer
+from .document import HEADING, LIST, PICTURE, QUESTION, QUOTE, TABLE, TEXT, NotAnArticle, checked_part, new_id, position, shown_picture
 from .models import Article, ArticleEdit
 
 logger = logging.getLogger(__name__)
 # One part written again, another picture in place of one, or a picture added after a part.
 REWRITE, NEW_PICTURE, ADD_PICTURE = "rewrite", "picture", "add"
+WORDS = ("title", "description", TEXT, HEADING, LIST, QUOTE, QUESTION, TABLE)  # The kinds of parts that can be written again.
 LONGEST = timedelta(minutes=15)
 A_DAY = 100
 SORRY = {REWRITE: "That change could not be made. Your words are as they were. Please try again.",
@@ -73,9 +74,9 @@ def _give_back(about: Mapping) -> None:
 
 
 def _part(document: Mapping, part_id: str) -> Optional[Mapping]:
-    """A part that can be written again. The title counts as a heading and the description as a paragraph."""
+    """A part that can be written again. The title and the description are parts of their own kind here."""
     if part_id in ("title", "description"):
-        return {"kind": HEADING if part_id == "title" else TEXT, "text": inline.from_plain(document[part_id])}
+        return {"kind": part_id, "text": inline.from_plain(document[part_id])}
     index = position(document, part_id)
     return document["parts"][index] if index >= 0 else None
 
@@ -129,7 +130,7 @@ def start(article: Article, part_id: str, kind: str, words: str, *, press: str, 
             raise NotPossible("New pictures can't be made right now.")
     else:
         part = _part(article.document, part_id)
-        if part is None or part["kind"] not in (TEXT, HEADING, LIST, QUOTE, QUESTION):
+        if part is None or part["kind"] not in WORDS:
             raise NotPossible("That part is no longer in the article." if part is None else "That part can't be rewritten.")
         if not words:
             raise NotPossible("Say what should change.", 400)
@@ -224,13 +225,11 @@ def _commands(article: Article, part_id: str, about: Mapping, result: Mapping) -
         if about["kind"] == ADD_PICTURE:
             return [keep, {"do": "add", "after": part_id, "part": {"id": new_id(), "kind": PICTURE, "picture": key}}]
         return [keep, {"do": "show-picture", "part": part_id, "picture": key}]
-    kind = _part(article.document, part_id)["kind"]
-    if kind in (LIST, QUOTE):
-        return [{"do": "set", "part": part_id, "values": {"items": result["items"]}}]
-    if kind == QUESTION:
-        return [{"do": "words", "part": part_id, "at": "question", "html": inline.to_html(inline.from_plain(result["question"]))},
-                {"do": "set", "part": part_id, "values": {"items": result["items"]}}]
-    paragraphs = [text for text in result["paragraphs"] if text.strip()]
-    if part_id == "description" and paragraphs:
-        paragraphs = [" ".join(paragraphs)]
-    return edits.in_paragraphs(part_id, paragraphs if kind == TEXT else paragraphs[:1])
+    if part_id in ("title", "description"):
+        [line] = result["parts"]
+        return [{"do": "words", "part": part_id, "at": "text", "html": inline.to_html(line["text"])}]
+    # The writer names no ids and knows no pictures or files. An answer with anything but words is refused.
+    parts = [checked_part({**part, "id": new_id()}, pictures={}, files={}) for part in result["parts"]]
+    if None in parts:
+        raise NotAnArticle("Part of the answer was empty.")
+    return [{"do": "instead", "part": part_id, "parts": parts}]

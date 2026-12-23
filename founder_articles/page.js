@@ -745,7 +745,7 @@
       // What helps most comes first: a phone shows only the first few tools without scrolling.
       const parts = [];
       if (marked) parts.push(button("Check this", () => (opened === "note" ? close() : notePanel(marked))));
-      if ((head || ["text", "heading", "list", "quote", "question"].includes(kind)) && !fresh.has(id)) parts.push(button("Ask for a change", () => askPanel(id), { disabled: busy }));
+      if ((head || RICH.has(kind)) && !fresh.has(id)) parts.push(button("Ask for a change", () => askPanel(id), { disabled: busy }));
       if (parts.length && (whole || bare)) parts.push(line());
       if (bare) parts.push(button("Add a main picture", () => askPanel("main-picture"), { disabled: Boolean(working["main-picture"]) }));
       if (rich && kind !== "heading") parts.push(button("B", () => { document.execCommand("bold"); touch(id); draw(); }, { title: "Bold", cls: "b", pressed: has("bold") }),
