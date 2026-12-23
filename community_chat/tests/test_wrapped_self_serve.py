@@ -765,11 +765,15 @@ class WrappedSelfServeTests(TestCase):
         job = WrappedCleanup.objects.get()
         self.assertGreater(job.due, timezone.now())
         self.assertEqual(self.status()["state"], "withdrawn")
+        waiting = wrapped.worker_status()
+        self.assertEqual((waiting["holding_media"], waiting["photos_past_deadline"], waiting["cleanup_due"],
+                          waiting["cleanup_pending"]), (0, 0, 0, 1))
         self.bucket.fail_deletes = False
         self.assertEqual(wrapped.tick()["prefixes_cleaned"], 0)
         WrappedCleanup.objects.update(due=timezone.now())
         self.assertEqual(wrapped.tick()["prefixes_cleaned"], 1)
         self.assertEqual((self.bucket.names(), WrappedCleanup.objects.count()), ([], 0))
+        self.assertEqual(wrapped.worker_status()["cleanup_pending"], 0)
 
     def test_deleting_the_account_removes_its_media_without_the_worker(self):
         self.ready()
@@ -796,7 +800,7 @@ class WrappedSelfServeTests(TestCase):
         call_command("process_wrapped", "--status", stdout=out)
         self.assertEqual(json.loads(out.getvalue()), {
             "states": {}, "alerts_owed": 0, "snapshots_missing": 0, "holding_media": 0,
-            "photos_past_deadline": 0, "cleanup_due": 0,
+            "photos_past_deadline": 0, "cleanup_due": 0, "cleanup_pending": 0,
         })
 
     def test_worker_status_counts_requests_that_still_hold_media(self):

@@ -436,15 +436,19 @@ operator's change could not empty at once. In production
 it runs as the `wrapped-worker` service (Compose profile `wrapped`) every 30
 seconds. `--status` prints counts only: requests per state, `alerts_owed`,
 `snapshots_missing`, `holding_media` (requests that still hold a photo, a
-video or a poster), `photos_past_deadline` and `cleanup_due`.
+video or a poster), `photos_past_deadline`, `cleanup_due` (storage removals
+the next pass will try) and `cleanup_pending` (every storage removal still
+scheduled, including retries and orphan checks that are not due yet).
 
 `deploy.sh` starts the worker when `COMMUNITY_CHAT_WRAPPED_ENABLED` or
 `COMMUNITY_CHAT_WRAPPED_WORKER_ENABLED` is `true`. After switching Wrapped
 off, keep `COMMUNITY_CHAT_WRAPPED_WORKER_ENABLED=true` until
 `process_wrapped --status` shows `holding_media`, `photos_past_deadline` and
-`cleanup_due` all at zero. While any request still holds media, a later
-withdrawal or account deletion can leave storage for the worker to empty, and
-photos already stored must still be deleted on time.
+`cleanup_pending` all at zero. `cleanup_due` alone is not enough: a removal
+that failed is retried five minutes later, and until then it is pending but
+not due while the files are still in storage. While any request still holds
+media, a later withdrawal or account deletion can leave storage for the worker
+to empty, and photos already stored must still be deleted on time.
 
 ### Privacy rules the code keeps
 

@@ -913,4 +913,5 @@ def worker_status():
             Q(selfie__isnull=False) | Q(video__isnull=False) | Q(poster__isnull=False)).count(),
         "photos_past_deadline": WrappedRequest.objects.filter(selfie__isnull=False, selfie_expires_at__lte=now).count(),
         "cleanup_due": WrappedCleanup.objects.filter(due__lte=now).count(),
+        "cleanup_pending": WrappedCleanup.objects.count(),
     }
