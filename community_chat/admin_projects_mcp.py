@@ -1,20 +1,19 @@
 """Admin status, enable/disable toggle, and grant revocation for MLAI Projects MCP."""
 from __future__ import annotations
 
-import time
+import logging
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.utils import timezone
-from rest_framework.exceptions import AuthenticationFailed, PermissionDenied
+from rest_framework.exceptions import PermissionDenied
 
 from roo.permissions import mlai_admin_role
 from startup_updates.mcp import oauth
 from startup_updates.mcp.config import (
     CAPABILITIES,
     PROJECTS_ADMIN_CONFIG_CACHE_KEY,
-    PROJECTS_ADMIN_GRANTS_CACHE_KEY,
     PROJECTS_SCOPES,
     availability,
     client_catalog,
@@ -26,6 +25,9 @@ from startup_updates.mcp.config import (
 
 from . import mcp_relay
 from .admin_access import AdminError
+
+logger = logging.getLogger(__name__)
+AUDIT_TARGET = "projects_mcp"
 
 
 class ProjectsMcpAdminError(Exception):
@@ -48,34 +50,29 @@ def _relay_configured() -> tuple[bool, str | None]:
         return False, str(exc.detail)
 
 
+def _audit(actor, change: str, detail: dict) -> None:
+    """Emit structured audit log and persist CrmAuditEvent when the database is available."""
+    logger.info("admin.projects_mcp.%s actor_id=%s detail=%s", change, getattr(actor, "pk", None), detail)
+    try:
+        from crm.models import CrmAuditEvent
+
+        if getattr(actor, "pk", None) and hasattr(actor, "_state"):
+            CrmAuditEvent.objects.create(
+                actor=actor,
+                action=CrmAuditEvent.Action.EDIT,
+                target_type=AUDIT_TARGET,
+                detail={"change": change, **detail},
+            )
+    except Exception:
+        # Never block emergency disable/revocation on audit table unavailability.
+        logger.debug("admin.projects_mcp.%s database audit skipped", change)
+
+
 def _active_grants() -> list[dict]:
-    grant_ids = cache.get(PROJECTS_ADMIN_GRANTS_CACHE_KEY) or []
-    if not isinstance(grant_ids, list) or not grant_ids:
+    live_grants = oauth.list_projects_grants()
+    if not live_grants:
         return []
-    now = time.time()
-    live_ids = []
-    live_grants = []
-    user_ids = set()
-    for grant_id in grant_ids:
-        grant = cache.get(oauth.key("grant", grant_id))
-        if (
-            not isinstance(grant, dict)
-            or grant.get("revoked")
-            or cache.get(oauth.key("revoked", grant_id))
-            or grant.get("expiresAt", 0) <= now
-            or not (set(grant.get("scopes") or []) & PROJECTS_SCOPES)
-        ):
-            continue
-        try:
-            oauth.valid_grant(grant_id)
-        except (AuthenticationFailed, PermissionDenied):
-            continue
-        live_ids.append(grant_id)
-        live_grants.append(grant)
-        if grant.get("user_id") is not None:
-            user_ids.add(grant["user_id"])
-    if len(live_ids) != len(grant_ids):
-        cache.set(PROJECTS_ADMIN_GRANTS_CACHE_KEY, live_ids, timeout=oauth.INDEX_TTL)
+    user_ids = {grant["user_id"] for grant in live_grants if grant.get("user_id") is not None}
     users = {
         user.pk: user
         for user in get_user_model().objects.filter(pk__in=user_ids).only("id", "email", "first_name", "last_name")
@@ -142,6 +139,7 @@ def set_enabled(actor, enabled) -> dict:
     _require_projects_admin(actor)
     if not isinstance(enabled, bool):
         raise ProjectsMcpAdminError("invalid_enabled_flag", status=400)
+    previous = projects_mcp_enabled()
     actor_label = (
         f"{getattr(actor, 'first_name', '')} {getattr(actor, 'last_name', '')}".strip()
         or getattr(actor, "email", "")
@@ -156,6 +154,7 @@ def set_enabled(actor, enabled) -> dict:
         },
         timeout=None,
     )
+    _audit(actor, "toggle", {"before": previous, "after": enabled})
     return get_status(actor)
 
 
@@ -164,15 +163,13 @@ def revoke_grant(actor, grant_id) -> dict:
     _require_projects_admin(actor)
     if not isinstance(grant_id, str) or not grant_id.strip() or len(grant_id) > 255:
         raise ProjectsMcpAdminError("invalid_grant_id", status=400)
-    grant = cache.get(oauth.key("grant", grant_id))
-    if not isinstance(grant, dict) or not (set(grant.get("scopes") or []) & PROJECTS_SCOPES):
+    grant = oauth.get_projects_grant(grant_id)
+    if grant is None:
         raise ProjectsMcpAdminError("grant_not_found", status=404)
     oauth.revoke_grant(grant_id)
-    existing = cache.get(PROJECTS_ADMIN_GRANTS_CACHE_KEY) or []
-    if isinstance(existing, list) and grant_id in existing:
-        cache.set(
-            PROJECTS_ADMIN_GRANTS_CACHE_KEY,
-            [item for item in existing if item != grant_id],
-            timeout=oauth.INDEX_TTL,
-        )
+    _audit(
+        actor,
+        "revoke_grant",
+        {"grant_id": grant_id, "target_user_id": grant.get("user_id"), "client": grant.get("clientName")},
+    )
     return get_status(actor)

@@ -377,12 +377,41 @@ def _latest_by_d(events):
     return latest
 
 
+def _query_all(principal, resource, owner, base_filter, *, scope=PROJECTS_READ_SCOPE, max_pages=10):
+    """Fetch bounded 100-event pages using until pagination so teams with >100 items aren't truncated."""
+    seen_ids = set()
+    events = []
+    until = None
+    for _ in range(max_pages):
+        flt = {**base_filter, "limit": 100}
+        if until is not None:
+            flt["until"] = until
+        page = _query(principal, resource, owner, [flt], scope=scope)
+        if not page:
+            break
+        added = 0
+        oldest = None
+        for ev in page:
+            ev_id = ev.get("id")
+            if ev_id not in seen_ids:
+                seen_ids.add(ev_id)
+                events.append(ev)
+                added += 1
+            ts = ev.get("created_at")
+            if isinstance(ts, int) and (oldest is None or ts < oldest):
+                oldest = ts
+        if len(page) < 100 or added == 0 or oldest is None or oldest <= 0:
+            break
+        until = oldest - 1
+    return events
+
+
 def _team_state(principal, resource, owner, scope=PROJECTS_READ_SCOPE):
     events = _query(
         principal,
         resource,
         owner,
-        [{"kinds": [KIND_TEAM_STATE], "#h": [resource["id"]], "#d": ["team"], "limit": 5}],
+        [{"kinds": [KIND_TEAM_STATE], "#h": [resource["id"]], "#d": [resource["id"]], "limit": 5}],
         scope=scope,
     )
     if not events:
@@ -391,6 +420,19 @@ def _team_state(principal, resource, owner, scope=PROJECTS_READ_SCOPE):
     data = _parse_json_content(latest)
     data.setdefault("teamId", resource["id"])
     return data
+
+
+def _item_event_by_id(principal, resource, owner, item_id, *, scope=PROJECTS_READ_SCOPE):
+    events = _query(
+        principal,
+        resource,
+        owner,
+        [{"kinds": [KIND_ITEM_STATE], "#h": [resource["id"]], "#d": [item_id], "limit": 5}],
+        scope=scope,
+    )
+    if not events:
+        raise ValidationError("Work item not found in this team.")
+    return max(events, key=lambda ev: (ev.get("created_at", 0), ev.get("id", "")))
 
 
 def _resolve_state_id(team_state, *, state_id=None, state_name=None):
@@ -423,9 +465,16 @@ def _submit_tracker(principal, resource, owner, *, scope, kind, content, request
         receipt = cache.get(receipt_key)
         if receipt and receipt["hash"] != digest:
             raise ValidationError("This requestId was already used for a different Projects write.")
-        if receipt and receipt.get("accepted"):
-            return {**receipt["result"], "replayed": True}
         if receipt:
+            # Recheck live relay/team ACL before replaying an accepted receipt
+            # and refuse stale unconfirmed retries after 120 seconds.
+            _team_state(principal, resource, owner, scope=scope)
+            if receipt.get("accepted"):
+                return {**receipt["result"], "replayed": True}
+            if receipt["event"]["created_at"] < time.time() - 120:
+                raise ValidationError(
+                    "This Projects write needs reconciliation in MLAI Chat. Keep the same requestId; do not resend as a new change."
+                )
             event = receipt["event"]
         else:
             event = relay.signed_tracker_event(
@@ -466,18 +515,22 @@ def _submit_tracker(principal, resource, owner, *, scope, kind, content, request
         return {**result, "replayed": False}
 
 
-def _apply_catalog_ops(existing_rows, operations, field_label):
+def _apply_catalog_ops(existing_rows, operations, field_label, *, grant_id, request_id):
     rows = [dict(row) for row in existing_rows]
     by_id = {row["id"]: row for row in rows if isinstance(row, dict) and row.get("id")}
     added_ids = []
     updated_ids = []
-    for op in operations:
+    for index, op in enumerate(operations):
         action = op["action"]
         if action == "add":
             name = str(op.get("name") or "").strip()
             if not name or len(name.encode()) > 256:
                 raise ValidationError(f"Provide a valid {field_label} name (1-256 bytes).")
-            entry_id = _uuid(op["id"], "id") if op.get("id") else str(uuid.uuid4())
+            entry_id = (
+                _uuid(op["id"], "id")
+                if op.get("id")
+                else str(uuid.uuid5(uuid.NAMESPACE_URL, f"mlai-mcp-{field_label}:{grant_id}:{request_id}:{index}"))
+            )
             if entry_id in by_id:
                 raise ValidationError(f"A {field_label} with id {entry_id} already exists.")
             color = op.get("color")
@@ -563,7 +616,7 @@ def _call_tool(principal, name, arguments):
 
     if name == "list_projects":
         include_archived = bool(arguments.get("includeArchived", False))
-        events = _query(principal, resource, owner, [{"kinds": [KIND_PROJECT_STATE], "#h": [team_id], "limit": 200}])
+        events = _query_all(principal, resource, owner, {"kinds": [KIND_PROJECT_STATE], "#h": [team_id]})
         projects = []
         for event in _latest_by_d(events).values():
             data = _parse_json_content(event)
@@ -582,13 +635,13 @@ def _call_tool(principal, name, arguments):
         module_id = _uuid(arguments["moduleId"], "moduleId") if "moduleId" in arguments else None
         label_id = _uuid(arguments["labelId"], "labelId") if "labelId" in arguments else None
         state_id = _uuid(arguments["stateId"], "stateId") if "stateId" in arguments else None
-        flt = {"kinds": [KIND_ITEM_STATE], "#h": [team_id], "limit": 200}
+        flt = {"kinds": [KIND_ITEM_STATE], "#h": [team_id]}
         if "search" in arguments:
             q = str(arguments["search"]).strip()
             if not q or len(q) > 200:
                 raise ValidationError("Use a search query between 1 and 200 characters.")
             flt["search"] = q
-        events = _query(principal, resource, owner, [flt])
+        events = _query_all(principal, resource, owner, flt)
         items = []
         for event in _latest_by_d(events).values():
             data = _parse_json_content(event)
@@ -612,9 +665,14 @@ def _call_tool(principal, name, arguments):
         needle = str(arguments["item"]).strip()
         try:
             item_uuid = str(UUID(needle))
-            events = _query(principal, resource, owner, [{"kinds": [KIND_ITEM_STATE], "#h": [team_id], "#d": [f"item:{item_uuid}"], "limit": 5}])
+            item_event = _item_event_by_id(principal, resource, owner, item_uuid)
+            data = _parse_json_content(item_event)
+            root_id = _tag_value(item_event, "root")
+            if root_id:
+                data["root"] = root_id
+            return {"teamId": team_id, "item": data}
         except ValueError:
-            events = _query(principal, resource, owner, [{"kinds": [KIND_ITEM_STATE], "#h": [team_id], "limit": 200}])
+            events = _query_all(principal, resource, owner, {"kinds": [KIND_ITEM_STATE], "#h": [team_id]})
         for event in _latest_by_d(events).values():
             data = _parse_json_content(event)
             if (
@@ -622,6 +680,9 @@ def _call_tool(principal, name, arguments):
                 or str(data.get("key", "")).casefold() == needle.casefold()
                 or needle.casefold() in [str(a).casefold() for a in (data.get("aliases") or [])]
             ):
+                root_id = _tag_value(event, "root")
+                if root_id:
+                    data["root"] = root_id
                 return {"teamId": team_id, "item": data}
         raise ValidationError("Work item not found in this team.")
 
@@ -630,12 +691,9 @@ def _call_tool(principal, name, arguments):
         limit = arguments.get("limit", 50)
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100:
             raise ValidationError("Use a limit between 1 and 100.")
-        item_events = _query(principal, resource, owner, [{"kinds": [KIND_ITEM_STATE], "#h": [team_id], "#d": [f"item:{item_id}"], "limit": 5}])
-        if not item_events:
-            raise ValidationError("Work item not found in this team.")
-        item_data = _parse_json_content(max(item_events, key=lambda ev: (ev.get("created_at", 0), ev.get("id", ""))))
-        root_event_id = item_data.get("create_event_id")
-        if not root_event_id:
+        item_event = _item_event_by_id(principal, resource, owner, item_id)
+        root_event_id = _tag_value(item_event, "root")
+        if not root_event_id or not re.fullmatch(r"[0-9a-f]{64}", str(root_event_id)):
             return {"teamId": team_id, "itemId": item_id, "comments": []}
         comments = _query(principal, resource, owner, [{"kinds": [KIND_COMMENT], "#h": [team_id], "#e": [root_event_id], "limit": limit}])
         return {
@@ -784,19 +842,14 @@ def _call_tool(principal, name, arguments):
         body = str(arguments["body"])
         if not body.strip() or len(body) > 20000:
             raise ValidationError("Comment body must be between 1 and 20,000 characters.")
-        item_events = _query(
-            principal,
-            resource,
-            owner,
-            [{"kinds": [KIND_ITEM_STATE], "#h": [team_id], "#d": [f"item:{item_id}"], "limit": 5}],
-            scope=PROJECTS_WRITE_SCOPE,
-        )
-        if not item_events:
-            raise ValidationError("Work item not found in this team.")
-        item_data = _parse_json_content(max(item_events, key=lambda ev: (ev.get("created_at", 0), ev.get("id", ""))))
-        root_event_id = item_data.get("create_event_id")
+        item_event = _item_event_by_id(principal, resource, owner, item_id, scope=PROJECTS_WRITE_SCOPE)
+        root_event_id = _tag_value(item_event, "root")
+        relay_pubkey = item_event.get("pubkey")
         if not root_event_id or not re.fullmatch(r"[0-9a-f]{64}", str(root_event_id)):
             raise ValidationError("This work item cannot accept comments right now.")
+        extra_tags = [["e", root_event_id, "", "root"]]
+        if isinstance(relay_pubkey, str) and re.fullmatch(r"[0-9a-f]{64}", relay_pubkey):
+            extra_tags.append(["a", f"{KIND_ITEM_STATE}:{relay_pubkey}:{item_id}"])
         result = _submit_tracker(
             principal,
             resource,
@@ -805,7 +858,7 @@ def _call_tool(principal, name, arguments):
             kind=KIND_COMMENT,
             content=body,
             request_id=request_id,
-            extra_tags=[["e", root_event_id, "", "root"]],
+            extra_tags=extra_tags,
             append_attribution=True,
             digest_payload=arguments,
         )
@@ -818,7 +871,13 @@ def _call_tool(principal, name, arguments):
         version = team_state.get("version")
         if not isinstance(version, int) or version < 1:
             raise ValidationError("Team version is unavailable; refresh and try again.")
-        next_rows, added_ids, updated_ids = _apply_catalog_ops(team_state.get(catalog_key) or [], arguments["operations"], singular)
+        next_rows, added_ids, updated_ids = _apply_catalog_ops(
+            team_state.get(catalog_key) or [],
+            arguments["operations"],
+            singular,
+            grant_id=principal.grant["id"],
+            request_id=request_id,
+        )
         result = _submit_tracker(
             principal,
             resource,
@@ -834,13 +893,22 @@ def _call_tool(principal, name, arguments):
 
     if name == "create_or_update_project":
         creating = "baseVersion" not in arguments
-        project_id = _uuid(arguments["projectId"], "projectId") if "projectId" in arguments else str(uuid.uuid5(uuid.NAMESPACE_URL, f"mlai-mcp-project:{principal.grant['id']}:{request_id}"))
-        patch = {}
+        if not creating:
+            base_version = arguments["baseVersion"]
+            if isinstance(base_version, bool) or not isinstance(base_version, int) or base_version < 1:
+                raise ValidationError("Provide a positive integer baseVersion.")
+            if "projectId" not in arguments:
+                raise ValidationError("Updating a project requires projectId.")
+        project_id = (
+            _uuid(arguments["projectId"], "projectId")
+            if "projectId" in arguments
+            else str(uuid.uuid5(uuid.NAMESPACE_URL, f"mlai-mcp-project:{principal.grant['id']}:{request_id}"))
+        )
+        patch = {"id": project_id}
         if creating:
             name_val = str(arguments.get("name") or "").strip()
             if not name_val or len(name_val.encode()) > 256:
                 raise ValidationError("Creating a project requires a name (1-256 bytes).")
-            patch["id"] = project_id
             patch["name"] = name_val
         elif "name" in arguments:
             name_val = str(arguments["name"]).strip()
@@ -859,9 +927,9 @@ def _call_tool(principal, name, arguments):
             patch["target_date"] = arguments["targetDate"]
         if "archived" in arguments:
             patch["archived"] = bool(arguments["archived"])
-        if not creating and not patch:
+        if not creating and len(patch) == 1:
             raise ValidationError("Provide at least one project field to update.")
-        extra_tags = [] if creating else [["project", project_id], ["base", str(arguments["baseVersion"])]]
+        extra_tags = [] if creating else [["base", str(arguments["baseVersion"])]]
         result = _submit_tracker(
             principal,
             resource,

@@ -1,5 +1,5 @@
 """Chat-authenticated MCP setup, startup selection, consent and revocation."""
-from rest_framework.exceptions import AuthenticationFailed, NotFound, PermissionDenied, ValidationError
+from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -150,7 +150,7 @@ class AgentAuthorizationView(ChatStartupAccess, APIView):
                     ]
                     if not project_teams:
                         projects_reason = "No active Projects teams are available on this device."
-                except (AuthenticationFailed, PermissionDenied, ValidationError) as exc:
+                except (PermissionDenied, ValidationError) as exc:
                     projects_reason = str(exc.detail)
         capabilities = private_drafts.capabilities(intent["scopes"]) if private else capability_catalog(intent["scopes"])
         return Response({"resource": intent["resource"], "capabilities": capabilities, "privateDraftsOnly": private,

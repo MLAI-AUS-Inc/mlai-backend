@@ -763,6 +763,61 @@ def revoke_grant(grant_id):
             cache.set(key("grant", grant_id), grant, timeout=max(1, int(grant["expiresAt"] - time.time())))
             # Outlives any expiry a concurrent refresh could have written.
             cache.set(key("revoked", grant_id), True, timeout=max(GRANT_TTL, grant_idle_ttl()) + 86400)
+            if set(grant.get("scopes") or []) & PROJECTS_SCOPES:
+                remove_projects_grant(grant_id)
+
+
+def list_projects_grants():
+    """Return live Projects MCP grants while pruning expired/revoked IDs under the index lock."""
+    with lock("projects-admin-index", "grants", wait=REFRESH_LOCK_WAIT):
+        grant_ids = cache.get(PROJECTS_ADMIN_GRANTS_CACHE_KEY) or []
+        if not isinstance(grant_ids, list) or not grant_ids:
+            return []
+        now = time.time()
+        live_ids = []
+        live_grants = []
+        for grant_id in grant_ids:
+            grant = cache.get(key("grant", grant_id))
+            if (
+                not isinstance(grant, dict)
+                or grant.get("revoked")
+                or cache.get(key("revoked", grant_id))
+                or grant.get("expiresAt", 0) <= now
+                or not (set(grant.get("scopes") or []) & PROJECTS_SCOPES)
+            ):
+                continue
+            try:
+                valid_grant(grant_id)
+            except (AuthenticationFailed, PermissionDenied):
+                continue
+            live_ids.append(grant_id)
+            live_grants.append(grant)
+        if len(live_ids) != len(grant_ids):
+            cache.set(PROJECTS_ADMIN_GRANTS_CACHE_KEY, live_ids, timeout=INDEX_TTL)
+        return live_grants
+
+
+def remove_projects_grant(grant_id):
+    """Remove a grant ID from the admin Projects MCP index under lock."""
+    try:
+        with lock("projects-admin-index", "grants", wait=REFRESH_LOCK_WAIT):
+            existing = cache.get(PROJECTS_ADMIN_GRANTS_CACHE_KEY) or []
+            if isinstance(existing, list) and grant_id in existing:
+                cache.set(
+                    PROJECTS_ADMIN_GRANTS_CACHE_KEY,
+                    [item for item in existing if item != grant_id],
+                    timeout=INDEX_TTL,
+                )
+    except OAuthError:
+        pass
+
+
+def get_projects_grant(grant_id):
+    """Return a cached Projects MCP grant dict if present and scoped to Projects."""
+    grant = cache.get(key("grant", grant_id))
+    if isinstance(grant, dict) and (set(grant.get("scopes") or []) & PROJECTS_SCOPES):
+        return grant
+    return None
 
 
 def disconnect_company(user, company_id):
