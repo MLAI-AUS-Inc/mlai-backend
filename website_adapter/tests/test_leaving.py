@@ -170,6 +170,10 @@ class Press(_OnTheirWebsite, TestCase):
             self.assertEqual(len(answer.json()["ways"]), 3, "the answer has what they need to press again")
         self.assertEqual(WebsiteJob.objects.count(), 0)
 
+    def test_the_screen_of_one_article_has_the_other_ways_out_too(self):
+        self.assertEqual(self.app.leave("disconnect_take_out", self.one, pages=3).status_code, 202)
+        self.assertEqual({each["article_id"] for each in self.worker.claim()["request"]["articles"]}, {str(self.one.pk), str(self.two.pk)}, "it means the whole website")
+
     def test_two_that_nobody_began_with_go_together(self):
         self.app.leave("remove_article", self.one)
         self.app.leave("remove_article", self.two)

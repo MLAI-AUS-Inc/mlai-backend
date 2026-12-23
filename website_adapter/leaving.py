@@ -77,7 +77,9 @@ def by_hand(organization, user) -> str:
 def press(organization, user, *, does: str, article: str = "", pages: Optional[int] = None) -> None:
     """Take this way out. ``pages`` is how many would stop working when the founder looked."""
     owner = user_may_use_organization(user, organization)
-    if not owner and not (does in (REMOVE_ARTICLE, STAY) and article and may_publish(user, organization)):
+    if does not in (REMOVE_ARTICLE, STAY):
+        article = ""            # The screen of one article has the other ways out as well.
+    if not owner and not (article and may_publish(user, organization)):
         raise CantLeave(NOT_YOURS, 403)
     with transaction.atomic():
         if connection := publishing.connection_of(organization):
