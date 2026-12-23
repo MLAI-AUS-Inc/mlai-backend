@@ -249,7 +249,10 @@ class UnwrittenTests(_OnNewPath):
                 run = self.stopped(status="cancelled", **done, **facts)
                 self.assertEqual(self.home(run)[:3], (None, "You stopped this article", says))
                 self.assertNotEqual(self.home()[1], "You stopped this article")
-                self.assertNotIn("copyId", self.get(f"vibe-marketing/runs/{run.run_id}").data)
+                seen = self.get(f"vibe-marketing/runs/{run.run_id}").data
+                self.assertNotIn("copyId", seen)
+                # The older run pages say the same line.
+                self.assertEqual(seen["pointsOutcome"], unwritten.points(run))
 
     def test_an_agent_hears_the_same_as_the_founder(self):
         self.replace(views, "_call_content_factory_run_status", return_value={"status": "failed", "current_step": "assemble_article"})

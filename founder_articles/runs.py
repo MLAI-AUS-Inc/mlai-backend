@@ -216,7 +216,13 @@ def about(article: Optional[Article]) -> Optional[Dict[str, str]]:
 def told(run, article: Optional[Article]) -> Dict[str, Any]:
     """What a marked run says besides what every run says: how to open its article, how far the writing is until then,
     and what became of the points when there will be none."""
+    from content_factory.founder_journey import is_owner_initiated_stop
+
     if not marked(run):
         return {}
-    stopped = {"copyId": "stopped", "pointsOutcome": unwritten.points(run)} if article is None and unwritten.over(run) else {}
-    return {"article": about(article), "writing": None if article else progress.lines(run), **stopped}
+    words = {"article": about(article), "writing": None if article else progress.lines(run)}
+    if article is None and unwritten.over(run):
+        words["copyId"] = "stopped"
+    if "copyId" in words or article is None and is_owner_initiated_stop(run):
+        words["pointsOutcome"] = unwritten.points(run)
+    return words
