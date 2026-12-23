@@ -19,7 +19,6 @@ from content_factory import vibe_marketing_views as marketing
 from content_factory import notification_channel_views as notifications
 from content_factory import website_views as websites
 from content_factory import website_removal
-from content_factory import article_recovery_views as recovery
 from content_factory.github_repository_views import VibeMarketingGitHubRepositoryView
 from core.views import CurrentUserView
 from founder_tools import membership, views as founder
@@ -236,14 +235,6 @@ class ActiveCompanyView(MyStartupAccess, founder.FounderToolsActiveCompanyView):
 
 class BootstrapView(MyStartupAccess, marketing.VibeMarketingBootstrapView):
     startup_read_bucket = "bootstrap"
-
-    def get(self, request):
-        response = super().get(request)
-        return recovery.bootstrap(response, self.company, request.user)
-
-
-class ArticleRecoveryView(MyStartupAccess, recovery.RecoveryView):
-    """Connecting owners alone can read and act on a private Articles issue."""
 
 
 class SettingsView(MyStartupAccess, marketing.VibeMarketingSettingsView):

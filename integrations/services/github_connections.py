@@ -182,18 +182,6 @@ def _parse_legacy_github_oauth_state(raw_state: str) -> GitHubOAuthState:
     )
 
 
-def parse_github_oauth_state(raw_state: str) -> GitHubOAuthState:
-    if not raw_state:
-        raise ValueError("Missing state")
-
-    try:
-        return _parse_signed_github_oauth_state(raw_state)
-    except signing.SignatureExpired as exc:
-        raise ValueError("Expired state") from exc
-    except (signing.BadSignature, ValueError, TypeError):
-        return _parse_legacy_github_oauth_state(raw_state)
-
-
 def store_github_oauth_state(state: GitHubOAuthState, request=None) -> None:
     if request is not None:
         request.session["github_oauth_state"] = state.raw

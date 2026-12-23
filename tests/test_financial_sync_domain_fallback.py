@@ -2,10 +2,11 @@ from django.contrib.auth import get_user_model
 from django.test import TestCase
 from rest_framework.test import APIClient
 
-from core.models import ContentFactoryRun, Organization
 from integrations.models import ExternalServiceConnection, ExternalServiceProvider
 from integrations.services.finance import FINANCIAL_MONTHLY_METRICS_WORKFLOW
+from organizations.models import Organization
 from startup_updates.models import UserStartupBinding
+from workflow_runs.models import ContentFactoryRun
 
 User = get_user_model()
 

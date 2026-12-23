@@ -252,11 +252,6 @@ def validate_envelope(payload, *, expected_kind=None, path_run_id=None):
     if len(encoded) > MAX_BYTES:
         raise DeliveryContractError("delivery_payload_too_large", ["/"])
     schema = json.loads(SCHEMA_PATH.read_text())
-    # The pinned registry schema is immutable. Extend exactly two setup-only
-    # fields on this fresh copy, then check both closed contracts below. Keep
-    # the incoming bytes intact for hash comparison, duplicate and pull paths.
-    result_schema = schema["properties"]["body"]["properties"]["state_projection"]["properties"]["result"]
-    result_schema["properties"].update(adapter_outcome={"type": "object"}, repair_facts_v1={"type": "object"})
     body = payload.get("body")
     projected = body.get("state_projection") if isinstance(body, dict) else None
     errors = _tree_errors(payload.get("scope"), "/scope") + _tree_errors(projected, "/body/state_projection")
@@ -292,15 +287,6 @@ def validate_envelope(payload, *, expected_kind=None, path_run_id=None):
         raise DeliveryContractError("delivery_failure_invalid", ["/body/state_projection/failure"])
     if len(projection["current_step"]) > 120:
         raise DeliveryContractError("delivery_schema_invalid", ["/body/state_projection/current_step"])
-    from .adapter_outcome_contract import validate_outcome
-    from .repair_facts_contract import validate_facts, validate_location
-    try:
-        validate_location(payload["workflow"], projection)
-        for key, validator in (("adapter_outcome", validate_outcome), ("repair_facts_v1", validate_facts)):
-            if key in projection["result"]:
-                validator(projection["result"][key])
-    except ValueError:
-        raise DeliveryContractError("delivery_schema_invalid", ["/body/state_projection/result"]) from None
     errors = _result_errors(projection["result"])
     if errors:
         raise DeliveryContractError("delivery_schema_invalid", errors)

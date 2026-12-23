@@ -319,13 +319,3 @@ def run_capability_record_sweep(now=None, limit=None) -> dict:
             counts["checked"] += 1
             counts["dropped"] += int(record["tierDropped"])
     return counts
-
-
-def staff_tier_counts(connections) -> dict:
-    """Sites by tier for the staff view, from stored snapshots only."""
-    counts = {tier: 0 for tier in TIERS}
-    counts["unknown"] = 0
-    for connection in connections:
-        tier = staff_tier(connection)
-        counts[tier or "unknown"] += 1
-    return counts

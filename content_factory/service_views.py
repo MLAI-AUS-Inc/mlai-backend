@@ -7672,7 +7672,7 @@ from content_factory.serializers import (
     KeywordBulkUpsertSerializer, SemanticClusterSerializer,
     ClusterBulkUpsertSerializer, WrittenArticleSerializer,
     WrittenArticleCreateSerializer,
-    KeywordStatusUpdateSerializer, SEODashboardSerializer,
+    KeywordStatusUpdateSerializer,
     ResearchFeedbackSerializer, TopicFeedbackRequestSerializer,
     ContentIslandSerializer,
 )
@@ -9291,7 +9291,7 @@ def _merge_django_owned_run_request(existing_request, incoming_request, *, drift
             incoming["expected_source_sha"] = history["last_to_sha"]
     merged = {key: deepcopy(value) for key, value in incoming.items()
               if (not existing or key not in immutable or key in existing)
-              and (key not in {"setup_delivery_v1","article_delivery_v1","workflow_order_v1","repair_facts_v1"} or key in existing)}
+              and (key not in {"setup_delivery_v1","article_delivery_v1","workflow_order_v1"} or key in existing)}
     merged = {key: value for key, value in merged.items()
               if not (key.startswith("roo_points_") or key in {"article_publish_approval_receipt", "article_publish_approval_revoked", "website_access_lost", "first_article_goal_operation_id", "first_article_goal_id"}) or key in existing}
     def unset_as_none(value):
@@ -9309,7 +9309,7 @@ def _merge_django_owned_run_request(existing_request, incoming_request, *, drift
                 raise conflict
             merged[key] = deepcopy(value)
             continue
-        if key in {"setup_delivery_v1","article_delivery_v1","workflow_order_v1","repair_facts_v1"} | P2_BACKEND_REQUEST_KEYS | R3_BACKEND_REQUEST_KEYS | publish_owned:
+        if key in {"setup_delivery_v1","article_delivery_v1","workflow_order_v1"} | P2_BACKEND_REQUEST_KEYS | R3_BACKEND_REQUEST_KEYS | publish_owned:
             merged[key] = deepcopy(value)
             continue
         if not (key.startswith("roo_points_") or key in {"article_publish_approval_receipt", "article_publish_approval_revoked", "website_access_lost", "first_article_goal_operation_id", "first_article_goal_id"}):

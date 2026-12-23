@@ -179,5 +179,3 @@ class TierDropTests(SimpleTestCase):
         self.assertEqual(capability.staff_tier(connection(capabilities={"capabilityRecord": stored})), "agentic")
         self.assertIsNone(capability.staff_tier(connection(generation=3, capabilities={"capabilityRecord": stored})))
         self.assertIsNone(capability.staff_tier(None))
-        counts = capability.staff_tier_counts([connection(capabilities={"capabilityRecord": stored}), connection()])
-        self.assertEqual((counts["agentic"], counts["unknown"]), (1, 1))

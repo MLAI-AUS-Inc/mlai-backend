@@ -2098,7 +2098,7 @@
         "run"
       ],
       "local_guard_mentioned": false,
-      "function_sha256": "51d65c175015bd0f6da043c35351016f56bc634400b40522723fb58d7c459f68",
+      "function_sha256": "e602ec83fe800e3839067a6dd8cd1088fa29057fe7ed427485ac4594be75d68c",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_verified_delivery.py",
@@ -2121,7 +2121,7 @@
       "direct_model_chain": true,
       "inferred_receivers": [],
       "local_guard_mentioned": false,
-      "function_sha256": "51d65c175015bd0f6da043c35351016f56bc634400b40522723fb58d7c459f68",
+      "function_sha256": "e602ec83fe800e3839067a6dd8cd1088fa29057fe7ed427485ac4594be75d68c",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_verified_delivery.py",
@@ -2510,7 +2510,7 @@
       "direct_model_chain": true,
       "inferred_receivers": [],
       "local_guard_mentioned": false,
-      "function_sha256": "64cb93642e92e88b3d0f9adf781e55168462b793f0184bc5dcedd383fbd02b52",
+      "function_sha256": "944b74fb159babd25a47d1f09fe3172e9959ba57f1a947a29555f4c7f267437b",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_ownership.py"
@@ -2576,29 +2576,6 @@
       ],
       "reason": "Signedbed42 retires old deferred-refund/status helper for event owner; only durable closed-proof consumer may settle original charge.",
       "guard": "authoritative_run early return; old refund/controller logic below it.",
-      "pending_owner": null
-    },
-    {
-      "identity": "content_factory/vibe_marketing_views.py:_pin_merged_setup_verification_scan:00ad7fe327a91da4d78a9bc91d7f05e67f50c0a75d630218435a4ff3b78c8a57:1",
-      "path": "content_factory/vibe_marketing_views.py",
-      "function": "_pin_merged_setup_verification_scan",
-      "line": 17721,
-      "kind": "inferred_run_save",
-      "fields": [
-        "updated_at"
-      ],
-      "statement_sha256": "00ad7fe327a91da4d78a9bc91d7f05e67f50c0a75d630218435a4ff3b78c8a57",
-      "duplicate_ordinal": 1,
-      "direct_model_chain": false,
-      "inferred_receivers": [
-        "config"
-      ],
-      "local_guard_mentioned": false,
-      "function_sha256": "38952512387304e2b0e5e5519d82a31f453a1a3d6cc866bc6ada2b68ac76a485",
-      "classification": "non_cf_model",
-      "test_refs": [],
-      "reason": "These saves update OrganizationContentConfig pending setup metadata, not canonical Run lifecycle or clocks.",
-      "guard": "Receiver config is OrganizationContentConfig; linked Run ID is only a configuration fact.",
       "pending_owner": null
     },
     {
@@ -3719,7 +3696,7 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "617356c7ae374448d3466f0aa74b898e244226b5128da0b3b9430a84a20290fc",
+      "function_sha256": "30c4551b9a16c87f1f760e29101883e70e595cb9bb9d9b2b3511a8f4443101ee",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_owned_cancellation.py",
@@ -4324,7 +4301,7 @@
         "candidate"
       ],
       "local_guard_mentioned": false,
-      "function_sha256": "a1a9c9849ad0bfda1704775a1d51737d0dd01bc86c82af511ffecec8d1bf3bd3",
+      "function_sha256": "8405aaa03b9567ac3ec864673e98c94e9bbdf1fe0e5325b2cd60d966193e97a4",
       "classification": "non_cf_model",
       "test_refs": [
         "content_factory/tests_dispatch_outcomes_unit.py",
@@ -4731,55 +4708,6 @@
       ],
       "reason": "Named new support child admission sealed before dispatch; later verification projection is delegated to owned-aware _project_legacy_verification.",
       "guard": "Created-only seal + fresh event-owned lifecycle exclusion.",
-      "pending_owner": null
-    },
-    {
-      "identity": "integrations/api_views_content_factory_app.py:_create_local_run_placeholder:4f401aada6aa5a2cc6319a7c2222fa8547994ae43e8c1c06270132e8fcc069d6:1",
-      "path": "integrations/api_views_content_factory_app.py",
-      "function": "_create_local_run_placeholder",
-      "line": 307,
-      "kind": "model_update_or_create",
-      "fields": [],
-      "statement_sha256": "4f401aada6aa5a2cc6319a7c2222fa8547994ae43e8c1c06270132e8fcc069d6",
-      "duplicate_ordinal": 1,
-      "direct_model_chain": true,
-      "inferred_receivers": [],
-      "local_guard_mentioned": false,
-      "function_sha256": "2e2e21f234be898b1fa64af59986e81ed3529a1cca711353ac47106fb6d0da6d",
-      "classification": "new_admission",
-      "test_refs": [
-        "content_factory/tests_r3_user_resume.py"
-      ],
-      "reason": "Owned controls reuse/validate admitted identity; old placeholder constructor is not an owned status snapshot writer.",
-      "guard": "Owned branch uses admission/binding and explicit current control scope before legacy placeholder.",
-      "pending_owner": null
-    },
-    {
-      "identity": "integrations/api_views_content_factory_app.py:ContentFactoryAppRunControlView.post:d527239ec63200afded8abdb9a61560b40e3496c1b5387009db28da1b25c0109:1",
-      "path": "integrations/api_views_content_factory_app.py",
-      "function": "ContentFactoryAppRunControlView.post",
-      "line": 968,
-      "kind": "inferred_run_save",
-      "fields": [
-        "status",
-        "resume_available",
-        "updated_at"
-      ],
-      "statement_sha256": "d527239ec63200afded8abdb9a61560b40e3496c1b5387009db28da1b25c0109",
-      "duplicate_ordinal": 1,
-      "direct_model_chain": false,
-      "inferred_receivers": [
-        "run"
-      ],
-      "local_guard_mentioned": true,
-      "function_sha256": "0d5719b75fa2c8855766e7f83ad5ad7ffcce291b7722460179b9a1aaa2bcfd74",
-      "classification": "legacy_fenced",
-      "test_refs": [
-        "content_factory/tests_run_retired_writers.py",
-        "content_factory/tests_r3_user_resume.py"
-      ],
-      "reason": "Owned branch forwards current admission/ticket, records local stop consent when appropriate, and does not apply old acknowledgement lifecycle fields.",
-      "guard": "authoritative_run owner branch before local legacy status/approval save.",
       "pending_owner": null
     },
     {
@@ -6238,16 +6166,6 @@
     },
     {
       "path": "content_factory/failure_policy_engine.py",
-      "function": "_write_run",
-      "function_sha256": "980a2a8a5fa73242d40acca94229682ff46f70f881ee0ad691b7397baf529266",
-      "reason": "Private policy metadata writes use the already locked fresh Run, retain event-owner refusal and unrelated result fields, preserve the worker clock, and keep every original authority and decision check in apply. All five apply call sites and the lock-acquiring compatibility wrapper were manually reviewed.",
-      "test_refs": [
-        "content_factory/tests_p2_policy.py",
-        "content_factory/tests_run_policy_retirement.py"
-      ]
-    },
-    {
-      "path": "content_factory/failure_policy_engine.py",
       "function": "_execute_run",
       "function_sha256": "c93270374cf39f3980188429ef2d94ed4c86fdb32620d20d3c14764c6000b122",
       "reason": "Separately reviewed execution-effect policy selector and entrypoint excludes current owners or saved owned goal children before attempts or dispatch. Only an exact versioned refusal for this setup recovery key proves the task was never reserved. A conflict transfers the uncertain attempt to staff.",
@@ -6391,12 +6309,11 @@
     {
       "path": "content_factory/founder_journey_contract.py",
       "function": "enrich_journey",
-      "function_sha256": "ff62f41f8a71bae8cb76e3826e73b9a6906a9b1c88b9cb28856b964ead3ca56e",
-      "reason": "Canonical current article DTO calls the read-only rights, verified review/resume and stop-control projections; no local lifecycle or monetary effects. Retired hosted delivery maps to contentOnly and emits no hosting capabilities. The website step reads has_connected_website (read-only) to stay pending until the site is connected when ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE is on. Re-reviewed 21 Nov 2026 (owner approved, backend #1399): adds the read-only repoHealth projection (ARTICLES_REPO_HEALTH_ENABLED, default off); no lifecycle or monetary effect. The repo-health projection reads evidence for the selected target and grants no command authority. 28 Nov 2026 (backend #1432, awaiting owner review): the failed flag also skips owner-initiated stops (is_owner_initiated_stop, which replaces is_owner_cancel) and stale setup runs (is_stale_setup_run); both are read-only checks of the run record and connection generation, with no lifecycle or monetary effect.",
+      "function_sha256": "191ffe1b714da83e6495e89e134a1a424fb4e1391a19d2de82e7967fe97209bd",
+      "reason": "Canonical current article DTO calls the read-only rights, verified review/resume and stop-control projections; no local lifecycle or monetary effects. Retired hosted delivery maps to contentOnly and emits no hosting capabilities. The website step reads has_connected_website (read-only) to stay pending until the site is connected when ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE is on. 28 Nov 2026 (backend #1432, awaiting owner review): the failed flag also skips owner-initiated stops (is_owner_initiated_stop, which replaces is_owner_cancel) and stale setup runs (is_stale_setup_run); both are read-only checks of the run record and connection generation, with no lifecycle or monetary effect.",
       "test_refs": [
         "content_factory.tests_founder_article_contract",
-        "content_factory.tests_founder_article_controls",
-        "content_factory/tests_repo_health_unit.py"
+        "content_factory.tests_founder_article_controls"
       ]
     },
     {
@@ -7494,7 +7411,7 @@
     {
       "path": "content_factory/run_owned_observations.py",
       "function": "maybe_receive_owned_observation",
-      "function_sha256": "0d5930e06ee9d353e6226a508d17bbcfdd3fef4406fb2ef224f275b43e369000",
+      "function_sha256": "41d388997bc3a85f9ac3a53fe6c442cdbe679f2e7c12c49770bfcfe63f1881b4",
       "reason": "Typed observations keep lifecycle ownership and retain only the current execution-bound visual review evidence.",
       "test_refs": [
         "content_factory/tests_website_setup_preview_unit.py",
@@ -8365,6 +8282,62 @@
       ],
       "review": "The Run save, its fields and the candidates it is made for are unchanged. The new call comes after the connection was saved, in the same transaction and under the same locks. It updates WebsiteSetup, WebsiteJob and WebsiteChange rows of this connection. It neither reads nor writes a Run, a Step or an Attempt, and it does nothing for a website the adapter doesn't look after.",
       "reviewed_at": "2026-12-23T06:40:08.173176+00:00"
+    },
+    {
+      "scope": "Removal of the never-enabled recheck, private help and repair facts",
+      "source_commit": "2ea916a12f1fd4d526561752bd713126d11c70d8",
+      "writer_contexts": [
+        "content_factory/setup_delivery_receiver.py:_project_state:6c35e5560fbee9c50db605e5a6906e085fc760a38c900a3f91b580f1314be761:1",
+        "content_factory/setup_delivery_receiver.py:_project_state:055117834388b72817c788df978d4cace1bcd3bb5572b227b455e26a56b1eb96:1",
+        "content_factory/vibe_marketing_views.py:_create_local_run_authorized:82293c0311f93155fc6ac6cf0550f75d56d1f8848e3816aac6f20dc90967ad55:1",
+        "content_factory/website_connections.py:transition_connection:85aa82ff6cfa862782d00e212631b6c8cdf066891f47a27eac4b501d6bb20ca6:1",
+        "content_factory/website_operations.py:reserve_workflow_operation:cacb577350e738e7433fae7c535b1c7d25dbcc19f338a87739ad562d0825aa45:1"
+      ],
+      "control_contexts": [
+        "content_factory/run_owned_observations.py:maybe_receive_owned_observation"
+      ],
+      "test_refs": [
+        "content_factory/tests_dispatch_outcomes_unit.py",
+        "content_factory/tests_run_owned_cancellation.py",
+        "content_factory/tests_run_ownership.py",
+        "content_factory/tests_run_verified_delivery.py",
+        "content_factory/tests_setup_delivery_unit.py",
+        "content_factory/tests_website_connections.py",
+        "content_factory/tests_website_nested_review_unit.py",
+        "content_factory/tests_website_removal.py",
+        "content_factory/tests_website_setup_preview.py",
+        "content_factory/tests_website_setup_preview_unit.py"
+      ],
+      "review": "The recheck of a stopped setup, its private help and the repair facts were never enabled for any organization and are removed. All five writer statements are unchanged. Setup projection no longer filters or observes repair facts, local run creation no longer looks for an earlier repair observation, disconnection no longer clears recheck rows, and the reservation digest no longer excludes the removed marker. Owned observations keep the exact visual review evidence only. Ownership guards, stop intent, approval and billing are unchanged."
+    },
+    {
+      "scope": "Removal of the never-enabled repository health check",
+      "source_commit": "640b7f6ee859651dfdf64ff8847ab26d50d4e98f",
+      "writer_contexts": [],
+      "control_contexts": [
+        "content_factory/founder_journey_contract.py:enrich_journey"
+      ],
+      "test_refs": [
+        "content_factory.tests_founder_article_contract",
+        "content_factory.tests_founder_article_controls"
+      ],
+      "review": "The read-only repoHealth block in the founder journey was never enabled and is removed with its probes, addresses and sweep. The journey keeps every other projection. No run writer, lifecycle, approval or billing effect changes."
+    },
+    {
+      "scope": "Remove functions no production path calls",
+      "source_commit": "e68748dd541be83a32bb28fa38a97fd75ce77734",
+      "writer_contexts": [],
+      "control_contexts": [],
+      "test_refs": [],
+      "review": "Deletes the inventory pin of a merged setup, which no scan view called, and the policy writer that locked its own row, which only tests called. Every remaining writer keeps its body, its owner and its fences."
+    },
+    {
+      "scope": "Remove the unused content-factory/app addresses",
+      "source_commit": "42033a3f7aa434f78f92602e173795059970bc37",
+      "writer_contexts": [],
+      "control_contexts": [],
+      "test_refs": [],
+      "review": "The second set of app addresses had no caller in any released app or on the website, and is removed with its two writers: the local run placeholder and the run control. Every founder-facing start and control goes through the My startup and Vibe marketing addresses, whose writers are unchanged."
     }
   ]
 }

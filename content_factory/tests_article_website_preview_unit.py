@@ -4,7 +4,7 @@ Database-free: run with scripts/test_without_database.py. ORM, provider and
 billing seams are fakes, so these cases prove delivery-mode policy and control
 flow, not persistence or real website authority.
 """
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager
 import importlib
 from types import SimpleNamespace as Obj
 from unittest.mock import Mock, patch
@@ -173,26 +173,6 @@ class SettingsWriterTests(SimpleTestCase):
                 self.assertEqual(cfg.save.called, saved)
                 if saved:
                     self.assertIn("article_delivery_mode", cfg.save.call_args.kwargs["update_fields"])
-
-    def test_content_factory_app_settings_store_review_draft(self):
-        from integrations import api_views_content_factory_app as app_views
-        cfg = config(mode="content_only", default_timezone="UTC", brand_name="", company_context="", save=Mock())
-        organization = Obj(domain="example.test")
-        request = Obj(user=Obj(), data={"domain": "example.test", "article_delivery_mode": "content_only"})
-        with patch.object(app_views, "_ensure_actor_id", return_value="mlai_user:1"), \
-             patch.object(app_views, "actor_ids_for_user", return_value={"mlai_user:1"}), \
-             patch.object(app_views, "_assert_domain_access", return_value=(None, "example.test")), \
-             patch.object(app_views, "_get_config_for_domain", return_value=cfg), \
-             patch.object(app_views.transaction, "atomic", return_value=nullcontext()), \
-             patch.object(app_views.Organization.objects, "update_or_create", return_value=(organization, False)), \
-             patch.object(app_views.OrganizationContentConfig.objects, "get_or_create", return_value=(cfg, False)), \
-             patch.object(app_views, "_serialize_config", return_value={}), \
-             patch.object(app_views, "_serialize_github_status", return_value={}):
-            response = app_views.ContentFactoryAppSettingsView().put(request)
-        self.assertEqual(response.status_code, 200, response.data)
-        self.assertEqual(cfg.article_delivery_mode, "review_draft")
-        cfg.save.assert_called_once()
-
 
 class ArticleStartTests(SimpleTestCase):
     """Rules 4 and 5: an explicit content_only start never yields a portable draft."""

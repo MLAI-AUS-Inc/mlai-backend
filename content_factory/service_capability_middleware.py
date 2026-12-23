@@ -48,16 +48,6 @@ def blocked_view(view_func, method, payload=None):
         return True
     if method in SAFE_METHODS:
         return False
-    if (method == "POST" and entries and entries[0] == ("community_chat.my_startup_views", "ArticleRecoveryView")
-            and ("content_factory.article_recovery_views", "RecoveryView") in entries
-            and isinstance(payload, dict)):
-        # Advice and staff support are independent of Content Factory. Never
-        # exempt the whole view: rechecks and continuation are service commands.
-        fields = {"action", "caseId", "revision", "idempotencyKey"}
-        if payload.get("action") == "support" and set(payload) == fields:
-            return False
-        if payload.get("action") == "send" and set(payload) == fields | {"token"}:
-            return False
     names = {name for module, name in entries if module.startswith("content_factory.")}
     if method == "DELETE" and "VibeMarketingNotificationChannelDetailView" in names:
         return False
@@ -90,7 +80,6 @@ def blocked_view(view_func, method, payload=None):
     if names.intersection(LOCAL_WRITES):
         return False
     return any(module.startswith("content_factory.")
-               or module == "integrations.api_views_content_factory_app"
                or module == "integrations.api_views" and name in INTEGRATION_VIEWS
                or name in REMOTE_ADAPTERS
                and module.startswith(("community_chat.", "founder_tools.")) for module, name in entries)

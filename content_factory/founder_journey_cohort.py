@@ -49,19 +49,6 @@ POSTED_ARTICLES_KEY = "founder_posted_articles"
 # notices; IF-P2-28), which are stripped the same way.
 PRIVATE_STRATEGY_KEYS = (MARKER_KEY, FIRST_PROFILE_KEY, POSTED_ARTICLES_KEY, *P2_PRIVATE_STRATEGY_KEYS)
 
-
-
-def without_private_keys(strategy):
-    """A copy of ``strategy`` without the founder-journey keys, for anything sent to a worker.
-
-    Every other key is kept as it is, so a strategy that never held a
-    founder-journey key comes back unchanged.
-    """
-    if not isinstance(strategy, dict):
-        return strategy
-    return {key: value for key, value in strategy.items() if key not in PRIVATE_STRATEGY_KEYS}
-
-
 MARKER_VERSION = 1
 LEGACY = "legacy"
 NEW_JOURNEY = "new_journey"

@@ -17,9 +17,6 @@ ROOT = Path(__file__).resolve().parents[1]
 WINDOWS = '[{"start": "2026-11-07T22:00:00Z", "end": "2026-11-08T03:00:00Z"}]'
 # The P1 founder journey keys that are neither switches nor counts.
 JOURNEY_VALUES = {
-    "ARTICLES_RECOVERY_ORGANIZATIONS": "42,43",
-    "ARTICLES_RECOVERY_PROVIDERS": "openai-dot,meta-muse,claude-duet,grok-bot",
-    "ARTICLES_RECOVERY_DIRECT_PROVIDERS": "meta-muse,grok-bot",
     "ARTICLES_SAVED_PREVIEW_RECOVERY_DOMAINS": "mlai.au,fixture.example.com",
     "ARTICLES_READINESS_DOMAINS": "talathrive.com,fixture.example.com",
     "ARTICLES_SETUP_VISUAL_PREVIEW_DOMAINS": "mlai.au,talathrive.com",
@@ -185,15 +182,6 @@ class ArticlesDeployConfigTests(unittest.TestCase):
             for key in ("CONTENT_FACTORY_DISCOVERY_RECONCILIATION_SINCE", "CONTENT_FACTORY_NIGHTLY_REFRESH_RECONCILIATION_SINCE"):
                 self.assertEqual(upsert(key, "disabled").returncode, 0)
                 self.assertIn(f"{key}=disabled\n", env_file.read_text())
-
-    def test_private_advice_provider_rollout_is_closed(self):
-        for key, value in (("ARTICLES_RECOVERY_PROVIDERS", "*"),
-                           ("ARTICLES_RECOVERY_PROVIDERS", "arbitrary-app"),
-                           ("ARTICLES_RECOVERY_DIRECT_PROVIDERS", "claude-duet"),
-                           ("ARTICLES_RECOVERY_ORGANIZATIONS", "all"),
-                           ("ARTICLES_RECOVERY_ORGANIZATIONS", "1,1")):
-            with self.assertRaises(ValueError):
-                validate({key: value})
 
     def test_every_setting_is_read_by_the_backend(self):
         # A misspelt name would install a value nothing reads.

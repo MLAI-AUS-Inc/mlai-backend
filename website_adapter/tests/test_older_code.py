@@ -5,7 +5,7 @@ from unittest.mock import patch
 from django.core.cache import cache
 from django.test import TestCase, override_settings
 
-from content_factory import (github_webhook, repo_health_operations, website_capability_record, website_connection_invariants, website_prepare,
+from content_factory import (github_webhook, website_capability_record, website_connection_invariants, website_prepare,
                              website_setup_doctor, website_source_sync)
 from content_factory.models import OrganizationContentConfig
 from content_factory.website_connections import authority_guard, contract_for
@@ -20,7 +20,7 @@ from .test_connecting import ON, _Founder
 PUSH = {"ref": "refs/heads/main", "after": "a" * 40, "repository": {"id": 42, "full_name": "ada/site"}, "installation": {"id": 123}}
 
 
-@override_settings(**ON, ARTICLES_REPO_HEALTH_ENABLED=True, ARTICLES_SOURCE_SYNC_ENABLED=True)
+@override_settings(**ON, ARTICLES_SOURCE_SYNC_ENABLED=True)
 class RegularRounds(TestCase):
     def setUp(self):
         cache.clear()
@@ -36,9 +36,8 @@ class RegularRounds(TestCase):
 
         did = {}
         with self.github, ExitStack() as stack:
-            stack.enter_context(patch("content_factory.repo_health_operations.advance"))
             for name, each in {
-                    "the health of a repository": repo_health_operations.sweep, "a push": lambda: github_webhook.process_github_event("push", PUSH),
+                    "a push": lambda: github_webhook.process_github_event("push", PUSH),
                     "its newest commit": website_source_sync.sweep, "what it can do": website_capability_record.run_capability_record_sweep}.items():
                 before = left()
                 each()

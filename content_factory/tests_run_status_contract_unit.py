@@ -80,12 +80,3 @@ class CallSiteTests(SimpleTestCase):
         from workflow_runs.models import ContentFactoryRunStatus
         from .reconciliation import ACTIVE_RUN_STATUSES
         self.assertEqual(set(ACTIVE_RUN_STATUSES), {ContentFactoryRunStatus.QUEUED, ContentFactoryRunStatus.RUNNING})
-
-    def test_app_run_view_refreshes_active_awaiting_and_blocked_runs(self):
-        from workflow_runs.models import ContentFactoryRunStatus as Status
-        from integrations.api_views_content_factory_app import REMOTE_REFRESH_RUN_STATUSES
-        self.assertEqual(REMOTE_REFRESH_RUN_STATUSES, {
-            Status.QUEUED, Status.RUNNING, Status.BLOCKED, Status.AWAITING_CONFIRMATION,
-            Status.AWAITING_DELIVERY_MODE, Status.AWAITING_APPROVAL, Status.APPROVAL_REQUIRED,
-        })
-        self.assertNotIn(Status.COMPLETED, REMOTE_REFRESH_RUN_STATUSES)

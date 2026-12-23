@@ -6009,7 +6009,6 @@ class VibeMarketingComponentCommentTests(_PublishRetryApprovalFixture, TestCase)
             ),
             patch("content_factory.vibe_marketing_views._github_api_request", side_effect=ValueError("At least 1 approving review is required.")),
             patch("content_factory.vibe_marketing_views.http_client.get", side_effect=setup_branch_policy_get_fixture),
-            patch("content_factory.vibe_marketing_views._enable_native_auto_merge", return_value={"status": "enabled", "message": "ok"}) as native_auto_merge,
         ):
             response = self.client.post(f"/api/v1/vibe-marketing/runs/{setup_run.run_id}/merge-setup-pr", {}, format="json")
 
@@ -6018,7 +6017,6 @@ class VibeMarketingComponentCommentTests(_PublishRetryApprovalFixture, TestCase)
         self.assertEqual(response.status_code, 409)
         setup_run.refresh_from_db()
         self.assertEqual(setup_run.result["merge_status"], "manual_merge_required")
-        native_auto_merge.assert_not_called()
 
     def test_merge_setup_pr_records_manual_merge_required_when_github_blocks_api_merge(self):
         config = self._prepare_articles_setup_gate(status="pr_created")
@@ -6056,10 +6054,6 @@ class VibeMarketingComponentCommentTests(_PublishRetryApprovalFixture, TestCase)
             ),
             patch("content_factory.vibe_marketing_views._github_api_request", side_effect=ValueError("Merge blocked by branch protection.")),
             patch("content_factory.vibe_marketing_views.http_client.get", side_effect=setup_branch_policy_get_fixture),
-            patch(
-                "content_factory.vibe_marketing_views._enable_native_auto_merge",
-                return_value={"status": "unavailable", "message": "Auto-merge is not allowed for this repository"},
-            ),
         ):
             response = self.client.post(f"/api/v1/vibe-marketing/runs/{setup_run.run_id}/merge-setup-pr", {}, format="json")
 

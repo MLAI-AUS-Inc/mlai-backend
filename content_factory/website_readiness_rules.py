@@ -151,11 +151,6 @@ def sealed_for(connection) -> bool:
         return True
 
 
-def is_verify_only(op) -> bool:
-    """Whether ``op`` is a readiness verify-only source check."""
-    return bool(_mapping(getattr(op, "payload", None)).get("verify_only"))
-
-
 # --- push rule ---------------------------------------------------------------
 
 def footprint_for(row, config) -> list[str]:
