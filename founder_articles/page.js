@@ -190,8 +190,16 @@
     found.forEach((element) => { element.dataset.new = ""; setTimeout(() => delete element.dataset.new, 1700); });
     if (found[0]) {
       const box = found[0].getBoundingClientRect();
-      if (box.top < 60 || box.bottom > innerHeight - 60) found[0].scrollIntoView({ block: "center", behavior: "smooth" });
+      if (box.top < 60 || box.bottom > innerHeight - 60) bring(found[0]);
     }
+  }
+  /* The page goes there by itself, so the bar looks for its place again once the page stands still. */
+  let still = 0;
+  function moving() { clearTimeout(still); still = setTimeout(() => { removeEventListener("scroll", moving); bar.settle(); }, 120); }
+  function bring(element) {
+    addEventListener("scroll", moving, { passive: true });
+    moving();
+    element.scrollIntoView({ block: "center", behavior: "smooth" });
   }
   function reveal(id) { choose(id); show([id]); }
   /* Go to the next place the writer marked, from the top of the page down. */
@@ -631,6 +639,7 @@
     };
     function open(name, contents, menu = false) {
       if (opened === name) return close();
+      hush();  // A passing message can lie where the panel goes.
       kept = selected();
       panel.replaceChildren(...contents);
       panel.classList.toggle("menu", menu);
@@ -728,15 +737,15 @@
       // While a panel is open the words it is about still count as the ones being edited.
       const id = chosen, kind = kindOf(id), piece = document.activeElement === host ? kept && pieces(kept.id).find((other) => other.dataset.at === kept.at) : pieceOf(document.activeElement);
       const marked = notes.find((note) => note.part === id), whole = inBody(id) || id === "main-picture";
-      const bare = (id === "title" || id === "description") && !(details.pictures || {})["main-picture"];
-      if (!id || !outer(id).length || !(whole || marked || bare)) { strip.hidden = true; close(); return; }
+      const head = id === "title" || id === "description", bare = head && !(details.pictures || {})["main-picture"];
+      if (!id || !outer(id).length || !(whole || marked || head)) { strip.hidden = true; close(); return; }
       const known = order(), index = known.indexOf(id), busy = Boolean(working[id]);
       const rich = piece && !plainOnly(piece);
       const has = (name) => { try { return document.queryCommandState(name); } catch { return false; } };
       // What helps most comes first: a phone shows only the first few tools without scrolling.
       const parts = [];
       if (marked) parts.push(button("Check this", () => (opened === "note" ? close() : notePanel(marked))));
-      if (["text", "heading", "list", "quote", "question"].includes(kind) && !fresh.has(id)) parts.push(button("Ask for a change", () => askPanel(id), { disabled: busy }));
+      if ((head || ["text", "heading", "list", "quote", "question"].includes(kind)) && !fresh.has(id)) parts.push(button("Ask for a change", () => askPanel(id), { disabled: busy }));
       if (parts.length && (whole || bare)) parts.push(line());
       if (bare) parts.push(button("Add a main picture", () => askPanel("main-picture"), { disabled: Boolean(working["main-picture"]) }));
       if (rich && kind !== "heading") parts.push(button("B", () => { document.execCommand("bold"); touch(id); draw(); }, { title: "Bold", cls: "b", pressed: has("bold") }),

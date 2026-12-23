@@ -43,7 +43,7 @@ def finished_article(run_id: str) -> Optional[Dict[str, Any]]:
     if status == 200 and isinstance(body.get("document"), dict):
         return body
     said = body.get("detail")
-    return {} if status == 404 and isinstance(said, dict) and said.get("code") == "no_draft" else None
+    return {} if status == 404 and isinstance(said, dict) and said.get("state") == "no_draft" else None
 
 
 def ask(request: Mapping) -> Answer:

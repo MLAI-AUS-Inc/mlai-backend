@@ -216,6 +216,21 @@ class AskedTests(_WithArticle):
         self.assertIn("Trees <strong>last</strong>.", latest.data["body"])
         self.assertIn("Councils plant", self.ask("undo", press=press()).data["body"])
 
+    def test_the_title_and_the_description_are_written_again_too(self):
+        title, description = press(), press()
+        self.assertEqual(self.ask("change", part="title", words="Shorter", press=title).status_code, 202)
+        self.ask("change", part="description", words="Mention Melbourne", press=description)
+        self.assertEqual([request["part"] for request in self.sent], [{"kind": "heading", "text": article()["title"]}, {"kind": "text", "text": article()["description"]}])
+        self.assertEqual(len(self.sent[0]["near"]), 3, "how the article begins")
+        self.answers.update({title: Answer(200, {"status": "done", "result": {"paragraphs": ["Pick a **street** tree"]}}),
+                             description: Answer(200, {"status": "done", "result": {"paragraphs": ["For Melbourne.", "And beyond."]}})})
+        latest = self.ask("latest", number=0)
+        self.assertEqual((latest.data["working"], latest.data["around"]["title"], latest.data["around"]["description"]),
+                         ({}, "Pick a street tree", "For Melbourne. And beyond."))
+        self.ask("undo", press=press())
+        self.assertEqual(self.ask("undo", press=press()).data["around"]["title"], article()["title"])
+        self.assertEqual(self.ask("change", part="author", words="Shorter", press=press()).status_code, 409)
+
     def test_words_typed_meanwhile_stay_and_a_part_that_is_gone_is_left_alone(self):
         name = press()
         self.ask("change", part="intro", words="Shorter", press=name)
@@ -278,8 +293,8 @@ class AskedTests(_WithArticle):
             refund.assert_not_called()
             second = press()
             self.ask("picture", part="map", words="", press=second)
-            self.answers[second] = Answer(200, {"status": "failed"})
-            self.assertEqual(set(self.ask("latest", number=1).data["failed"]), {"map"})
+            self.answers[second] = Answer(200, {"status": "failed", "reason": "Try to describe it another way."})
+            self.assertEqual(self.ask("latest", number=1).data["failed"], {"map": "Try to describe it another way. Any points were returned."})
             self.assertEqual(refund.call_args.kwargs["original_spend_key"], f"founder-article:{second}:charge")
         self.assertEqual(asked.picture_price(self.organization) == "" or "Roo Point" in asked.picture_price(self.organization), True)
 
@@ -344,7 +359,7 @@ class AskedTests(_WithArticle):
         with mock.patch.object(asked, "A_DAY", 1):
             name = press()
             self.ask("change", part="intro", words="Shorter", press=name)
-            self.answers[name] = Answer(200, {"status": "done", "result": {"paragraphs": ["Trees."]}})
+            self.answers[name] = Answer(200, {"status": "failed"})
             self.ask("latest", number=0)
             answer = self.ask("change", part="why", words="Shorter", press=press())
             Article.objects.update(document=without_pictures())

@@ -10,6 +10,7 @@ from datetime import timedelta
 import logging
 from typing import Any, Dict, List, Mapping, Optional
 
+from django.core.cache import cache
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
@@ -71,17 +72,38 @@ def _give_back(about: Mapping) -> None:
                              reference_type="CONTENT_FACTORY_IMAGE", reference_id=about["job"])
 
 
+def _part(document: Mapping, part_id: str) -> Optional[Mapping]:
+    """A part that can be written again. The title counts as a heading and the description as a paragraph."""
+    if part_id in ("title", "description"):
+        return {"kind": HEADING if part_id == "title" else TEXT, "text": inline.from_plain(document[part_id])}
+    index = position(document, part_id)
+    return document["parts"][index] if index >= 0 else None
+
+
 def _has_place(document: Mapping, part_id: str, kind: str) -> bool:
     """Whether the result of this change still has somewhere to go."""
+    if kind == REWRITE:
+        return _part(document, part_id) is not None
     index = position(document, part_id)
     if kind == NEW_PICTURE:
         return part_id == "main-picture" or index >= 0 and document["parts"][index]["kind"] == PICTURE
     return index >= 0
 
 
+def _too_many(article: Article) -> bool:
+    """What costs the founder nothing is paid for by MLAI, so a script or a stuck app must not ask without end."""
+    key = f"founder-article-asks:{article.pk}"
+    try:
+        cache.add(key, 0, timeout=86_400)
+        return cache.incr(key) > A_DAY
+    except Exception:
+        logger.exception("The changes asked for on article %s could not be counted.", article.pk)
+        return False
+
+
 def _request(article: Article, part_id: str, about: Mapping) -> Dict[str, Any]:
     """Everything the writer needs. It reads nothing about the website."""
-    document, index = article.document, position(article.document, part_id)
+    document, index = article.document, max(0, position(article.document, part_id))
     request = {"job": about["job"], "domain": article.organization.domain, "title": document["title"],
                "description": document["description"], "words": about["words"]}
     if about["kind"] != REWRITE:
@@ -92,12 +114,10 @@ def _request(article: Article, part_id: str, about: Mapping) -> Dict[str, Any]:
                 "stock": asked_by_run.get("image_source") == "stock"}
     request["kind"] = "rewrite"
     near = [package.part_markdown(part, document) for part in document["parts"][max(0, index - 3):index + 3] if part["id"] != part_id]
-    return {**request, "part": {key: value for key, value in document["parts"][index].items() if key != "id"}, "near": near}
+    return {**request, "part": {key: value for key, value in _part(document, part_id).items() if key != "id"}, "near": near}
 
 
 def start(article: Article, part_id: str, kind: str, words: str, *, press: str, user) -> None:
-    index = position(article.document, part_id)
-    part = article.document["parts"][index] if index >= 0 else None
     if kind != REWRITE:
         if not _has_place(article.document, part_id, kind):
             raise NotPossible("That part is no longer in the article.")
@@ -108,14 +128,13 @@ def start(article: Article, part_id: str, kind: str, words: str, *, press: str, 
         if cost is None:
             raise NotPossible("New pictures can't be made right now.")
     else:
+        part = _part(article.document, part_id)
         if part is None or part["kind"] not in (TEXT, HEADING, LIST, QUOTE, QUESTION):
             raise NotPossible("That part is no longer in the article." if part is None else "That part can't be rewritten.")
         if not words:
             raise NotPossible("Say what should change.", 400)
         cost = 0
-    # What costs the founder nothing is paid for by MLAI, so a script or a stuck app must not ask without end.
-    if not cost and article.edits.filter(kind__in=(ArticleEdit.REWRITE, ArticleEdit.PICTURE),
-                                         created_at__gte=timezone.now() - timedelta(days=1)).count() >= A_DAY:
+    if not cost and _too_many(article):
         raise NotPossible(f"That is {A_DAY} changes to this article in one day. You can keep typing in it yourself, and ask again tomorrow.", 429)
     about = {"kind": kind, "job": press, "words": words[:2_000], "at": timezone.now().isoformat(), "user": user.pk, "cost": cost}
     if not store.start_work(article.pk, part_id, about):
@@ -154,8 +173,9 @@ def collect(article: Article) -> bool:
                                kind=ArticleEdit.REWRITE if about["kind"] == REWRITE else ArticleEdit.PICTURE)
                 moved = True
                 continue
-        elif status == "failed" and about["kind"] == REWRITE and isinstance(answer.body.get("reason"), str):
-            why = " ".join(answer.body["reason"].split())[:300] or why  # What the founder has to add, in the writer's words.
+        elif status == "failed" and isinstance(answer.body.get("reason"), str) and answer.body["reason"].strip():
+            # What the founder can do about it, in the writer's words.
+            why = " ".join(answer.body["reason"].split())[:300] + (" Any points were returned." if about.get("cost") else "")
         if status == "failed" or timezone.now() - (_when(about) or timezone.now()) > LONGEST:
             store.end_work(article.pk, part_id, about["job"], failed=why)
             _give_back(about)
@@ -199,11 +219,13 @@ def _commands(article: Article, part_id: str, about: Mapping, result: Mapping) -
         if about["kind"] == ADD_PICTURE:
             return [keep, {"do": "add", "after": part_id, "part": {"id": new_id(), "kind": PICTURE, "picture": key}}]
         return [keep, {"do": "show-picture", "part": part_id, "picture": key}]
-    kind = article.document["parts"][position(article.document, part_id)]["kind"]
+    kind = _part(article.document, part_id)["kind"]
     if kind in (LIST, QUOTE):
         return [{"do": "set", "part": part_id, "values": {"items": result["items"]}}]
     if kind == QUESTION:
         return [{"do": "words", "part": part_id, "at": "question", "html": inline.to_html(inline.from_plain(result["question"]))},
                 {"do": "set", "part": part_id, "values": {"items": result["items"]}}]
     paragraphs = [text for text in result["paragraphs"] if text.strip()]
+    if part_id == "description" and paragraphs:
+        paragraphs = [" ".join(paragraphs)]
     return edits.in_paragraphs(part_id, paragraphs if kind == TEXT else paragraphs[:1])
