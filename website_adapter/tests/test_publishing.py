@@ -341,6 +341,33 @@ class Press(_Startup, TestCase):
             self.assertNotEqual(job["request"]["pressed"], before)
             self.worker.finish(job, "needs_founder", problem="host_refused", again_in=0)
 
+    def test_the_startups_home_hears_how_far_it_is(self):
+        def progress():
+            now = publishing.progress(self.website.organization, self.one)
+            return now and (now["state"], now["link"])
+
+        self.assertIsNone(progress())
+        self.app.press(self.one)
+        self.assertEqual(progress(), ("publishing", ""))
+        self.turn("needs_founder", problem="host_refused")
+        self.assertEqual(progress(), ("needs_you", ""))
+        self.assertEqual(publishing.progress(self.website.organization, self.one)["words"], self.app.see(self.one)["words"])
+        self.edit(self.one)
+        self.assertIsNone(progress(), "a new version is a draft until it is published")
+        self.app.press(self.one)
+        self.turn("done", changes=[self.live(self.one)])
+        self.assertEqual(progress(), ("live", "https://example.test/blog/how-to-pitch"))
+        self.edit(self.one)
+        self.assertEqual(progress()[0], "live")
+        self.app.press(self.one)
+        self.turn("needs_us", problem="needs_a_person")
+        self.assertEqual(progress(), ("on_us", "https://example.test/blog/how-to-pitch"))
+        queue.ask(self.website, WebsiteJob.REMOVE, about=[f"article:{self.one.pk}"])
+        self.assertIsNone(progress())
+        WebsiteJob.objects.all().delete()
+        with patch.object(publishing, "state_of", return_value={"state": "needs_you", "words": "Nothing answers.", "action": None}):
+            self.assertIsNone(publishing.progress(self.website.organization, self.two), "nobody asked for this one")
+
     def test_our_own_trouble_shows_after_a_while(self):
         self.app.press(self.one)
         for longer in (False, True):

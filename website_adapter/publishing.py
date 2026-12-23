@@ -19,7 +19,7 @@ from content_factory.publish_reviewed_draft import may_publish
 from . import queue, shown
 from .changes import what_is_on
 from .models import WebsiteChange, WebsiteJob, WebsiteSetup
-from .state import READY, state_of
+from .state import NEEDS_YOU, READY, state_of
 
 _MOST_AT_ONCE = 50
 
@@ -68,6 +68,18 @@ def holds(organization, article_id: str) -> bool:
     website = Website(organization)
     return website.newest(article_id) is not None or any(
         article_id in map(queue.id_in, job.about) for job in website.jobs if job.kind != WebsiteJob.CHECK)
+
+
+def progress(organization, article) -> Optional[Dict[str, str]]:
+    """How far an article is that somebody published, for a screen with room for one line of it: ``state`` is ``publishing``,
+    ``live``, ``needs_you`` or ``on_us``, ``words`` says why, and ``link`` opens its page. None while there is only a draft."""
+    website, article_id = Website(organization), str(article.pk)
+    now, live = shown.article(website, article_id, _written().version(article), not_ready="", may=True), website.newest(article_id)
+    state = shown.LIVE if now["state"] == shown.CHANGED else now["state"]
+    asked = any(article_id in map(queue.id_in, job.about) for job in website.publishing())
+    if state not in (shown.PUBLISHING, shown.LIVE) and not (asked and state in (NEEDS_YOU, shown.ON_US)):
+        return None
+    return {"state": state, "words": now["words"], "link": website.address(live) if live else ""}
 
 
 def _ask(website: "Website", asked: Dict[str, Any], page: Dict[str, Any], pressed: Mapping[str, Any], user) -> None:
