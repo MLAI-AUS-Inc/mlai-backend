@@ -252,6 +252,25 @@ class NoticeTests(_OnNewPath):
         self.minute()
         self.assertEqual(len(self.sent), 1)
 
+    def test_the_switch_for_older_drafts_holds_back_only_those(self):
+        self.run_(marked=False)
+        outbox.enqueue_ready_drafts()        # Its notice waits, and then the switch goes off.
+        with override_settings(ARTICLES_DRAFT_READY_NOTIFICATIONS_ENABLED=False):
+            self.minute()
+            self.assertEqual(self.sent, [])
+            self.run_(marked=False, keyword="lawns")
+            self.kept(keyword="hedges")
+            self.minute()
+            self.assertEqual(len(self.sent), 1)
+            self.assertIn("/my-startup/articles/", self.sent[0])
+            self.assertIs(outbox.can_notify(self.organization, self.user), True)
+            self.adapter = adapter(on=False)
+            self.assertIs(outbox.can_notify(self.organization, self.user), False)
+        with override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=False):
+            self.kept(keyword="roots")
+            self.minute()
+        self.assertEqual(len(self.sent), 1)
+
     def test_nothing_reminds_a_founder_to_read_and_a_run_without_a_draft_is_still_told(self):
         def state(run):
             return item_state(self.organization, run, config=self.made.config, now=timezone.now())["state"]

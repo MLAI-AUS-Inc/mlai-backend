@@ -12,12 +12,13 @@ this outbox is keyed on the run alone and stores its once-only rows as
 - ``claimed_at`` the drain lease, ``processed_at`` once the channel is done.
 
 :func:`enqueue_ready_drafts` and :func:`drain` are the two minute sweeps
-(``founder_journey_sweeps.SWEEPS``). Both do nothing unless
-``ARTICLES_DRAFT_READY_NOTIFICATIONS_ENABLED`` and V2 are on. A row is made for
-new-journey organisations (``founder_journey_cohort.is_new_journey``), and for
-every run whose article is kept in ``founder_articles``, whoever wrote it: that
-founder was told to leave while it is written. Such a run is announced once its
-article can be opened, also when our own check stopped it, and never before.
+(``founder_journey_sweeps.SWEEPS``). Both do nothing unless V2 is on. A row is
+made for every run whose article is kept in ``founder_articles``, whoever wrote
+it: that founder was told to leave while it is written. Such a run is announced
+once its article can be opened, also when our own check stopped it, and never
+before. Other runs are announced for new-journey organisations only
+(``founder_journey_cohort.is_new_journey``), and only while
+``ARTICLES_DRAFT_READY_NOTIFICATIONS_ENABLED`` is on.
 
 Email goes through Resend with ``Idempotency-Key: articles-draft-ready/{run_id}``
 to the founder who started the run (falling back to the startup owner). The
@@ -82,22 +83,24 @@ DEFAULT_SENDER_ADDRESS = "notifications@mlai.au"
 
 
 def enabled() -> bool:
-    """True when ``ARTICLES_DRAFT_READY_NOTIFICATIONS_ENABLED`` and V2 are both on."""
+    """True when ``ARTICLES_DRAFT_READY_NOTIFICATIONS_ENABLED`` and V2 are both on: also a run without a kept article is told."""
     return bool(getattr(settings, FLAG, False)) and cohort.v2_enabled()
 
 
 def can_notify(organization, user) -> bool:
     """Whether a draft-ready email can reach ``user`` for this organisation.
 
-    The flag is on, the organisation is new-journey, Resend is configured and
-    the user has an email. be-journey reports it as ``draftReadyNotifications``.
+    Resend is configured, the user has an email, and either the flag is on and
+    the organisation is new-journey, or its articles are kept in
+    ``founder_articles``. be-journey reports it as ``draftReadyNotifications``.
     """
+    from founder_articles.website import writes_on_new_path
     from .founder_journey_p2 import recipient_checks_enabled, verified_email
-    if recipient_checks_enabled(organization) and not verified_email(user):
+    if organization is None or not cohort.v2_enabled() or not system_mail.resend_key():
         return False
-    return bool(enabled() and organization is not None and cohort.is_new_journey(organization)
-                and system_mail.resend_key()
-                and str(getattr(user, "email", "") or "").strip())
+    if not str(getattr(user, "email", "") or "").strip() or recipient_checks_enabled(organization) and not verified_email(user):
+        return False
+    return enabled() and cohort.is_new_journey(organization) or writes_on_new_path(organization, user)
 
 
 def event_id(organization_id, run_id, channel) -> str:
@@ -178,25 +181,28 @@ def _cohort_and_config(organization, cache):
 
 
 def enqueue_ready_drafts(now=None) -> dict:
-    """Create one row per channel for every ready new-journey draft created in the last 48 hours.
+    """Create one row per channel for every ready draft created in the last 48 hours.
 
     The run has no completion timestamp, and ``updated_at`` moves on any save
     (reconciles, edits), so both the window and the join bound use
     ``created_at``.
 
     Uses ``get_or_create`` on the unique ``event_id``, so a second sweep adds
-    nothing. Legacy organisations, runs from before the organisation joined the
-    new journey, drafts the founder already copied or posted, discarded drafts
-    and revision children are skipped.
+    nothing. Drafts the founder already copied or posted, discarded drafts and
+    revision children are skipped. A draft that is not kept in
+    ``founder_articles`` is also skipped while the flag is off, for a legacy
+    organisation, and from before the organisation joined the new journey.
     """
     from workflow_runs.models import ContentFactoryRun
     from .models import ContentFactoryCallbackEvent
-    if not enabled():
+    if not cohort.v2_enabled():
         return {"status": "disabled"}
     now = now or timezone.now()
+    ready = Q(founder_article__isnull=False)
+    if enabled():
+        ready |= Q(status__in=READY_STATUSES) | Q(result__draft_ready_v1__version=1)
     runs = list(ContentFactoryRun.objects.select_related("organization", "founder_article")
-                .filter(Q(status__in=READY_STATUSES) | Q(result__draft_ready_v1__version=1) | Q(founder_article__isnull=False))
-                .filter(workflow__in=ANNOUNCED_WORKFLOWS,
+                .filter(ready, workflow__in=ANNOUNCED_WORKFLOWS,
                         created_at__gte=now - READY_WINDOW, organization__isnull=False)
                 .order_by("-created_at")[:ENQUEUE_LIMIT])
     configs, wanted = {}, []
@@ -430,12 +436,14 @@ def drain(now=None, *, clock=time.monotonic) -> dict:
     from workflow_runs.models import ContentFactoryRun
     from . import website_notification_transport as transport
     from .models import ContentFactoryCallbackEvent
-    if not enabled():
+    if not cohort.v2_enabled():
         return {"status": "disabled"}
     now = now or timezone.now()
-    rows = list(ContentFactoryCallbackEvent.objects.filter(
-                event_type__in=(EVENT_TYPE, BRANDED_EMAIL_EVENT_TYPE), processed_at__isnull=True)
-                .filter(Q(claimed_at__isnull=True) | Q(claimed_at__lt=now - CLAIM_LEASE))
+    waiting = ContentFactoryCallbackEvent.objects.filter(
+        event_type__in=(EVENT_TYPE, BRANDED_EMAIL_EVENT_TYPE), processed_at__isnull=True)
+    if not enabled():
+        waiting = waiting.filter(job_id__in=ContentFactoryRun.objects.filter(founder_article__isnull=False).values("run_id"))
+    rows = list(waiting.filter(Q(claimed_at__isnull=True) | Q(claimed_at__lt=now - CLAIM_LEASE))
                 .order_by("created_at")[:DRAIN_LIMIT])
     counts = {"sent": 0, "skipped": 0, "retry": 0, "failed": 0, "deferred": 0}
     deadline = clock() + DRAIN_SECONDS

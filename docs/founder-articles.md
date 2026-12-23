@@ -17,8 +17,9 @@ a plain page. Publishing belongs to `website_adapter`, which asks `founder_artic
   draft no later failure takes the draft away.
 - `runs.collect` runs every minute. It fetches each finished draft once, keeps it, and brings in changes that founders asked
   for before they left. A kept draft counts as delivered everywhere: for refunds, for the free first article and for retries.
-- The founder gets one notice, through `founder_notification_outbox`, once the article can be opened. It needs
-  `ARTICLES_DRAFT_READY_NOTIFICATIONS_ENABLED`.
+- The founder gets one notice, by email and as a chat message, once the article can be opened
+  (`founder_notification_outbox`). `ARTICLES_DRAFT_READY_NOTIFICATIONS_ENABLED` is only about drafts of the older path:
+  these notices go out without it.
 - Screens that are too old for the article's page get 409 with `code: "article_moved"` and the article's id.
 
 ## The page

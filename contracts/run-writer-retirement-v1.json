@@ -6314,11 +6314,12 @@
     {
       "path": "content_factory/founder_journey_contract.py",
       "function": "enrich_journey",
-      "function_sha256": "191ffe1b714da83e6495e89e134a1a424fb4e1391a19d2de82e7967fe97209bd",
-      "reason": "Canonical current article DTO calls the read-only rights, verified review/resume and stop-control projections; no local lifecycle or monetary effects. Retired hosted delivery maps to contentOnly and emits no hosting capabilities. The website step reads has_connected_website (read-only) to stay pending until the site is connected when ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE is on. 28 Nov 2026 (backend #1432, awaiting owner review): the failed flag also skips owner-initiated stops (is_owner_initiated_stop, which replaces is_owner_cancel) and stale setup runs (is_stale_setup_run); both are read-only checks of the run record and connection generation, with no lifecycle or monetary effect.",
+      "function_sha256": "c64261c037cb6addf14212cf5a3a6abe67e315866b5f7601461682884a1ec05b",
+      "reason": "Canonical current article DTO calls the read-only rights, verified review/resume and stop-control projections; no local lifecycle or monetary effects. Retired hosted delivery maps to contentOnly and emits no hosting capabilities. The website step reads has_connected_website (read-only) to stay pending until the site is connected when ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE is on. 28 Nov 2026 (backend #1432, awaiting owner review): the failed flag also skips owner-initiated stops (is_owner_initiated_stop, which replaces is_owner_cancel) and stale setup runs (is_stale_setup_run); both are read-only checks of the run record and connection generation, with no lifecycle or monetary effect. A run with the saved_article mark says how far its article is in the lines of founder_articles.progress, which reads the run's steps and writes nothing; other runs keep a line for each step.",
       "test_refs": [
         "content_factory.tests_founder_article_contract",
-        "content_factory.tests_founder_article_controls"
+        "content_factory.tests_founder_article_controls",
+        "founder_articles/tests/test_runs.py"
       ]
     },
     {
@@ -6415,8 +6416,8 @@
     {
       "path": "content_factory/vibe_marketing_views.py",
       "function": "VibeMarketingRunView.get",
-      "function_sha256": "6f17b90c8a0b2c8ff62067b3028119691c61bbc07d21d5260f08d74254a8b0da",
-      "reason": "Scoped visible new-cohort route descriptor returns before revision/status/provider/metadata/refund work; only actual article workflows route to the article journey. A run with the saved_article mark answers with its kept article before the older recovery work. Until its draft is kept it takes the same path as before and adds an article field; keeping the draft reads it from the writer and writes only the article's own row. While its finished draft is still on the way here, the answer shows it as running. That is an unsaved copy for the answer: the stored status stays.",
+      "function_sha256": "2a48b8c33c5b896889b4208f9c2eb43977a721d9b18620caa0f48d133b0b4a9b",
+      "reason": "Scoped visible new-cohort route descriptor returns before revision/status/provider/metadata/refund work; only actual article workflows route to the article journey. A run with the saved_article mark answers with its kept article before the older recovery work. Until its draft is kept it takes the same path as before and adds an article field; keeping the draft reads it from the writer and writes only the article's own row. While its finished draft is still on the way here, the answer shows it as running. That is an unsaved copy for the answer: the stored status stays. While that article can't be opened yet, the answer also carries its progress lines, which read the run's steps and write nothing.",
       "test_refs": [
         "content_factory.tests_founder_article_contract",
         "founder_articles/tests/test_runs.py"
