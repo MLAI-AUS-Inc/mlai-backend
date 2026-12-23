@@ -28,7 +28,7 @@ ENDED = ("completed", *unwritten.STOPPED)
 # The writer clears a run after 14 days.
 FINDABLE = timedelta(days=13)
 FORGOTTEN = timedelta(days=7)
-# A founder was told that they will hear from us, so a finished draft we can't get at is for our staff by then.
+# A founder was told that they will hear from us. When the writer still can't say what became of their article, it is for our staff.
 OVERDUE = timedelta(hours=1)
 SECONDS = 20
 READY = "Read it and change anything you like. Nothing is on your website until you publish it."
@@ -191,7 +191,7 @@ def collect(now=None, *, clock=time.monotonic) -> Dict[str, Any]:
                 saved += 1
             elif unwritten.closed(run):
                 closed += 1
-            elif run.status == "completed" and _since_it_ended(run) >= OVERDUE and _wait(f"overdue:{run.pk}", 86_400):
+            elif (run.status == "completed" or unwritten.given_up(run)) and _since_it_ended(run) >= OVERDUE and _wait(f"overdue:{run.pk}", 86_400):
                 queue_founder_journey_alert(organization=run.organization, alert_reason="finished_draft_not_saved", run=run)
         except Exception:
             # One startup's article never holds up the others.

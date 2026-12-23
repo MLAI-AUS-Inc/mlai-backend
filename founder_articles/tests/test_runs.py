@@ -215,14 +215,16 @@ class KeepingTests(_OnNewPath):
         self.assertEqual(self.collect()["saved"], 0)
         self.asked_for.assert_not_called()
 
-    def test_our_staff_hear_of_a_finished_draft_that_cannot_be_kept(self):
-        self.run_(document=False, ended=timedelta(hours=2))
+    def test_our_staff_hear_once_of_an_article_whose_end_the_writer_cannot_tell(self):
+        long_ago = [self.run_(status=status, document=False, ended=timedelta(hours=2)) for status in ("completed", "failed")]
         self.run_(document=False)
-        self.run_(status="failed", document=False, ended=timedelta(hours=2))
+        trying = {"self_heal_v1": {"last_action": "retry", "next_at": (timezone.now() + timedelta(minutes=5)).isoformat()}}
+        self.run_(status="failed", document=False, ended=timedelta(hours=2), **trying)
         with mock.patch("content_factory.founder_journey_alerts.queue_founder_journey_alert") as alert:
             self.collect()
             self.collect()
-        self.assertEqual([call.kwargs["alert_reason"] for call in alert.call_args_list], ["finished_draft_not_saved"])
+        self.assertCountEqual([(call.kwargs["alert_reason"], call.kwargs["run"].pk) for call in alert.call_args_list],
+                              [("finished_draft_not_saved", run.pk) for run in long_ago])
 
     @override_settings(**ALL_FLAGS_ON)
     def test_a_run_is_at_work_until_its_article_can_be_read_and_then_leads_to_it(self):

@@ -68,8 +68,10 @@ STAFF_HOLD_REASONS = {
     "article_staff_hold": "An article's final check is held for staff",
     "article_staff_hold_24h": "An article has been held for staff for 24 hours",
 }
-# founder_articles.runs: a marked run that finished an hour ago, and still no article.
-SAVED_ARTICLE_REASONS = {"finished_draft_not_saved": "A finished draft could not be saved for its founder for an hour"}
+# founder_articles.runs: a marked run that ended an hour ago, and still nobody knows what became of its article.
+SAVED_ARTICLE_REASONS = {
+    "finished_draft_not_saved": "An article ended an hour ago, and we still can't give its founder the draft or the points",
+}
 ARTICLE_RECOVERY_REASONS = {
     "resume_reconciliation_required": "An article recovery needs staff to reconcile its dispatch",
 }
