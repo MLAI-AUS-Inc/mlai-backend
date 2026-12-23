@@ -165,11 +165,15 @@ def titles(organization, articles: Collection[str]) -> Dict[str, Dict[str, str]]
     return {str(article.pk): {"title": article.title, "date": _day(article)} for article in rows}
 
 
-def taken_off(job: WebsiteJob) -> None:
-    """The older app lists articles by what it knows itself. What this job took off goes to the articles that it keeps apart
-    because they aren't on the website any more: one that was removed there leaves the same receipt."""
+def follow(job: WebsiteJob) -> None:
+    """The older app lists articles by what it knows itself. One that isn't on the website any more after this job goes to the
+    articles that it keeps apart for that: one that was removed there leaves the same receipt. One that is on it again leaves it."""
     rows = list(WebsiteChange.objects.filter(connection=job.connection_id).defer("contents", "checked"))
-    gone: Set[str] = {row.article_id for row in rows if row.imported and row.article_id} - {row.article_id for row in what_is_on(rows)}
+    known, there = ({row.article_id for row in some if row.article_id} for some in ([row for row in rows if row.imported], what_is_on(rows)))
+    if not known:
+        return
+    put_back(job.connection_id, known & there)
+    gone: Set[str] = known - there
     if not gone:
         return
     connection = WebsiteConnection.objects.select_related("organization").get(pk=job.connection_id)
@@ -187,8 +191,8 @@ def taken_off(job: WebsiteJob) -> None:
 
 
 def put_back(connection_id, articles: Collection[str]) -> None:
-    """Somebody undid that on GitHub. So the receipt doesn't count any more, and the older app lists them as it did before."""
+    """Somebody undid that. So the receipt doesn't count any more, and the older app lists them as it did before."""
     for receipt in WebsiteConnectionOperation.objects.filter(connection=connection_id, action=ACTION, state="completed", payload__has_key="website_job"):
         if any(each["id"] in articles for each in receipt.payload["inventory"]["selected"]):
-            receipt.state, receipt.receipt = "cancelled", {**receipt.receipt, "status": "cancelled", "message": "Taking this off was undone on GitHub."}
+            receipt.state, receipt.receipt = "cancelled", {**receipt.receipt, "status": "cancelled", "message": "It is on your website again."}
             receipt.save(update_fields=["state", "receipt", "updated_at"])

@@ -141,6 +141,20 @@ class Registry(_Registry, TestCase):
             heard_from_github("pull_request", {"action": "closed", "repository": {"id": 42}, "pull_request": {"merged": True, "body": "Reverts ada/site#9", "base": {"ref": "main"}}})
         self.assertEqual((self.everybody(), self.says(self.one)), ({"How to pitch", "How to hire"}, before))
 
+    def test_one_that_went_with_an_earlier_version_is_live_nowhere_until_it_is_back(self):
+        """A worker saw in their code that it went, and that it came again."""
+        registry.follow(self.website.pk)
+        before = self.says(self.one)
+        for state, everybody in (("taken_back", {"How to hire"}), ("live", {"How to pitch", "How to hire"})):
+            heard_from_github("push", {"repository": {"id": 42}, "ref": "refs/heads/main", "after": "f" * 40, "commits": [
+                {"message": f"Reverted to commit {'d' * 40}", "removed": ["blog/one.webp"]}]})
+            job = self.worker.claim()
+            self.worker.beat(job, changes=[{"id": self.rows[str(self.one.pk)], "state": state}])
+            with self.captureOnCommitCallbacks(execute=True):
+                self.worker.finish(job, "done", result={"looked_at": "f" * 40})
+            self.assertEqual(self.everybody(), everybody)
+        self.assertEqual(self.says(self.one), before)
+
     def test_a_page_that_we_could_not_open_is_not_called_live(self):
         WebsiteChange.objects.all().delete()
         self.app.press(self.one)

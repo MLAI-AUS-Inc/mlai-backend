@@ -37,8 +37,6 @@ ENDED = (WebsiteJob.DONE, WebsiteJob.CANCELLED)
 _WAITS_FOR_A_PERSON = (WebsiteJob.NEEDS_FOUNDER, WebsiteJob.NEEDS_US)
 #: A founder is waiting for the first ones. A check goes last: a press on Publish checks for itself.
 _ORDER = {WebsiteJob.DISCONNECT: 0, WebsiteJob.PUBLISH: 1, WebsiteJob.REMOVE: 1, WebsiteJob.CONNECT: 2, WebsiteJob.CHECK: 3}
-#: What puts something on a website or takes it off.
-_ON_THEIR_WEBSITE = (WebsiteJob.PUBLISH, WebsiteJob.REMOVE, WebsiteJob.DISCONNECT)
 #: What begins again tomorrow when today's money is spent.
 WAITS_FOR_MONEY = frozenset({WebsiteJob.CONNECT, WebsiteJob.CHECK})
 _CANCEL, _MAKE_WAY, _ONCE_MORE = "cancel", "make_way", "once_more"
@@ -46,6 +44,8 @@ _CANCEL, _MAKE_WAY, _ONCE_MORE = "cancel", "make_way", "once_more"
 KEEP, TAKE_OUT = "keep", "take_out"
 #: What a check is about that only finds out what of ours is in the code of an older website (``older.py``).
 LOOK_BACK = "look_back"
+#: And one that only looks whether the list of changes is still true, after somebody touched a file of ours (``put_back.py``).
+LOOK = "look"
 _LARGE = ("saved", "request", "result")
 _SETUP = ("facts", "method", "look", "notes", "prepared_commit", "prepared_at")
 _MOST_LOOK = 8 * 1024 * 1024
@@ -189,7 +189,7 @@ def claim(worker: str, kinds: Sequence[str]) -> Optional[Dict[str, Any]]:
     """The next job, with everything the worker needs to know. None when there is nothing to do."""
     may = Q(kind__in=list(kinds))
     if money_is_spent():
-        may &= ~Q(kind__in=WAITS_FOR_MONEY) | Q(about__contains=[LOOK_BACK])        # Looking back costs nothing.
+        may &= ~Q(kind__in=WAITS_FOR_MONEY) | Q(about__contains=[LOOK_BACK]) | Q(about__contains=[LOOK])        # Looking costs nothing.
     for _ in range(20):
         try:
             with transaction.atomic():
@@ -344,12 +344,11 @@ def finish(job_id, worker: str, answer: Mapping[str, Any]) -> None:
     if job.state in ENDED:
         _end(job, job.state)
     _save(job)
-    if kind in _ON_THEIR_WEBSITE:
-        transaction.on_commit(partial(registry.follow, website))
+    transaction.on_commit(partial(registry.follow, website))
+    if job.state in ENDED:
+        older.follow(job)
     if job.state == WebsiteJob.DONE:
         _go_on_with_the_others(job)
-        if kind in (WebsiteJob.REMOVE, WebsiteJob.DISCONNECT):
-            older.taken_off(job)
         if kind == WebsiteJob.DISCONNECT:
             ending.end(job)
 

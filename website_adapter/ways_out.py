@@ -36,7 +36,7 @@ _AFTERWARDS = {"still_named": "Your own pages still speak of something that is g
                "went": "These files went too, because they were there for nothing else. The history on GitHub still has them.",
                "edited": "You had changed what MLAI had added here, and that went too. The history on GitHub still has it."}
 CLOSED = "This was closed on GitHub, so nothing changed on your website."
-PUT_BACK = "Taking out what MLAI had added was undone on GitHub, so it is in your code again."
+PUT_BACK = "Taking out what MLAI had added was undone, so it is in your code again."
 
 
 class Going(NamedTuple):

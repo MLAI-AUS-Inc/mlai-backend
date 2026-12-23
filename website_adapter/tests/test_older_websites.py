@@ -241,7 +241,26 @@ class WaysOut(_Older):
         self.assertEqual((set(current_articles(self.website.organization)), set(archive_records(self.website.organization))), ({self.hire, self.draft}, {str(self.pitch.pk)}))
         self.assertEqual((self.app.leaving(self.hire)["article"]["pages"], self.app.leaving(self.pitch)["article"]), (1, None))
         self.assertEqual({row.state: row.receipt["message"] for row in WebsiteConnectionOperation.objects.filter(action="remove-articles")}, {
-            "completed": "Taken off your website.", "cancelled": "Taking this off was undone on GitHub."})
+            "completed": "Taken off your website.", "cancelled": "It is on your website again."})
+
+    def test_the_older_lists_know_what_somebody_deleted_themselves(self):
+        """A website that this app looks after since it was connected anew. For an older one the next look back is soon enough: opening the screen asks for it."""
+        def look(state="", *articles):
+            website_adapter.heard_from_github("push", {"repository": {"id": 42}, "ref": "refs/heads/main", "after": "f" * 40, "commits": [{"removed": ["content/how-to-pitch.md"]}]})
+            if not articles:
+                return self.assertIsNone(self.worker.claim())
+            self.turn("done", changes=[{"id": str(uuid.uuid5(self.website.pk, f"pull request {article.pr_number}")), "state": state} for article in articles])
+
+        self.looked()
+        look()
+        WebsiteSetup.objects.create(connection=self.website)
+        look("taken_back", self.pitch, self.hire)
+        self.assertEqual((set(current_articles(self.website.organization)), set(archive_records(self.website.organization))), ({self.draft}, {str(self.pitch.pk), str(self.hire.pk)}))
+        look("live", self.pitch)
+        self.assertEqual((set(current_articles(self.website.organization)), set(archive_records(self.website.organization))), ({self.pitch, self.draft}, {str(self.hire.pk)}))
+        look("live", self.hire)
+        self.assertEqual((set(current_articles(self.website.organization)), archive_records(self.website.organization)), ({self.pitch, self.hire, self.draft}, {}))
+        self.assertEqual([row.state for row in WebsiteConnectionOperation.objects.filter(action="remove-articles")], ["cancelled", "cancelled"])
 
     def test_taking_everything_out_ends_what_the_older_code_has_going(self):
         run = ContentFactoryRun.objects.create(run_id="run-1", organization=self.website.organization, workflow="article_generation", status="running", github_repo="ada/site",

@@ -1,27 +1,38 @@
-"""A founder undoes on GitHub what we took off their website, and every screen knows it."""
+"""A founder undoes something of ours in their own code, and every screen knows it."""
+from datetime import timedelta
+from unittest.mock import patch
+
 from django.test import TestCase, override_settings
+from django.utils import timezone
 
 import website_adapter
+from content_factory.website_models import WebsiteConnection
 
-from .. import put_back, ways_out
+from .. import put_back, queue, tell, ways_out
 from ..changes import what_is_on
 from ..models import WebsiteChange, WebsiteJob
-from .support import KEY, change
+from .support import KEY, change, website
 from .test_leaving import _OnTheirWebsite
 
 OURS = "a" * 40
 BUTTON = "Reverts ada/site#9"
 GIT = f'Revert "Remove 2 articles"\n\nThis reverts commit {OURS}.\n'
+LOVABLE = f"Reverted to commit {'d' * 40}"             # It names the version that they went back to.
+MARK = "Published with MLAI Chat.\n\nMLAI-Change: 5f0c"
 
 
-@override_settings(ROO_API_KEY=KEY)
-class PutBack(_OnTheirWebsite, TestCase):
+def files(*paths, before="old", after="new"):
+    """As a change has them. ``None`` for the side where there is none."""
+    return [{"path": path, "before": before and {"sha": before, "mode": "100644"}, "after": after and {"sha": after, "mode": "100644"}, "text": True} for path in paths]
+
+
+class _OnGitHub(_OnTheirWebsite):
     def setUp(self):
         self.begin()
 
-    def take_off(self, *articles, page=False, does="remove_all"):
+    def take_off(self, *articles, page=False, does="remove_all", **values):
         self.app.leave(does, *(articles if does == "remove_article" else ()))
-        out = {**self.gone(*articles, page=page), "landed": {"pull_request": 9, "commit": OURS, "parent": "e" * 40, "at": "2026-12-23T05:00:00+00:00"}}
+        out = {**self.gone(*articles, page=page), "landed": {"pull_request": 9, "commit": OURS, "parent": "e" * 40, "at": "2026-12-23T05:00:00+00:00"}, **values}
         waits = [change("setup", state="waiting", made=self.page["made"])] if page and does != "disconnect_take_out" else []
         self.turn("done", changes=[out, *waits], result=self.told(*articles, articles_page="gone" if page else "stays"))
         return out["id"]
@@ -32,11 +43,20 @@ class PutBack(_OnTheirWebsite, TestCase):
     def merged(self, body, *, base="main", merged=True, action="closed", **more):
         self.hear("pull_request", action=action, pull_request={"merged": merged, "body": body, "base": {"ref": base}}, **more)
 
+    def push(self, *commits, branch="main", after="f" * 40, **more):
+        """Each commit names the files that came, changed and went."""
+        self.hear("push", ref=f"refs/heads/{branch}", after=after, commits=[{"message": "Update", "added": [], "modified": [], "removed": [], **each} for each in commits], **more)
+
     def on(self):
         return {row.article_id or row.kind for row in what_is_on(WebsiteChange.objects.all())}
 
     def state(self, row):
         return WebsiteChange.objects.get(pk=row).state
+
+
+@override_settings(ROO_API_KEY=KEY)
+class PutBack(_OnGitHub, TestCase):
+    """What GitHub's events say by themselves."""
 
     def test_the_button_on_the_pull_request(self):
         """The articles are live again, with their page, and everything can be taken off once more."""
@@ -72,7 +92,7 @@ class PutBack(_OnTheirWebsite, TestCase):
         self.assertTrue(self.app.leaving()["last"]["words"].startswith("All that MLAI had added is out of your code."))
         self.merged(BUTTON)
         last = self.app.leaving()["last"]
-        self.assertTrue(last["words"].startswith("Taking out what MLAI had added was undone on GitHub, so it is in your code again. To take them out later, connect your website "
+        self.assertTrue(last["words"].startswith("Taking out what MLAI had added was undone, so it is in your code again. To take them out later, connect your website "
                                                  "again, or do it yourself."), last["words"])
         self.assertEqual((last["title"], last["buttons"][1]["does"]), ("Your website is disconnected", "by_hand"))
 
@@ -111,12 +131,13 @@ class PutBack(_OnTheirWebsite, TestCase):
         self.hear("deployment_status", ref="refs/heads/main", commits=[{"message": GIT}])
         self.assertEqual((self.state(off), self.on()), ("live", {str(self.two.pk), "setup"}))
 
-    def test_an_article_that_they_undid_stays_on_the_list(self):
-        """It may be there in part. Here they can still take off what is left of it."""
+    def test_an_article_that_they_undid_stays_on_the_list_until_somebody_looked(self):
+        """It may be there in part, and then they can still take off what is left of it."""
         WebsiteChange.objects.filter(pk=self.rows[str(self.one.pk)]).update(landed={"pull_request": 9, "commit": OURS})
         self.merged(BUTTON)
-        self.hear("push", ref="refs/heads/main", commits=[{"message": GIT}])
+        self.push({"message": GIT, "removed": ["blog/one.webp"]})
         self.assertIn(str(self.one.pk), self.on())
+        self.assertEqual(WebsiteJob.objects.get().request, {"look": True})
 
     def test_once_is_enough(self):
         self.take_off(self.one, self.two, page=True)
@@ -127,7 +148,8 @@ class PutBack(_OnTheirWebsite, TestCase):
         for odd in (None, "text", [], {}, {"repository": 5}, {"repository": {"id": "42"}}, {"repository": {"id": True}}, {"repository": {"id": 42}, "pull_request": "x", "commits": "x"},
                     {"repository": {"id": 42}, "action": "closed", "pull_request": {"merged": True, "body": None, "base": None}},
                     {"repository": {"id": 42}, "action": "closed", "pull_request": {"merged": True, "body": BUTTON, "base": "main"}},
-                    {"repository": {"id": 42}, "ref": 7, "commits": [None, {"message": 3}, {"message": GIT}]}):
+                    {"repository": {"id": 42}, "ref": 7, "commits": [None, {"message": 3}, {"message": GIT}]},
+                    {"repository": {"id": 42}, "ref": "refs/heads/main", "forced": "yes", "commits": [{"added": "blog/one.webp", "removed": 7, "modified": [None, 3, ["blog/one.webp"]]}]}):
             for event in ("pull_request", "push", "ping", ""):
                 with self.subTest(event=event, odd=odd):
                     self.assertEqual(put_back.heard_from_github(event, odd), 0)
@@ -138,3 +160,148 @@ class PutBack(_OnTheirWebsite, TestCase):
         self.record(self.live(self.one))
         self.assertIsNone(self.app.leaving()["last"])
         self.assertEqual(WebsiteJob.objects.filter(kind="remove").count(), 1)
+
+
+@override_settings(ROO_API_KEY=KEY)
+class Looked(_OnGitHub, TestCase):
+    """Somebody touched a file of ours, with whatever tool. What that means a worker sees in their code."""
+
+    def looks(self):
+        return [job for job in self.jobs("check") if queue.LOOK in job.about and job.state not in queue.ENDED]
+
+    def look(self, *changes):
+        """A worker looks, and says so while it is still at it."""
+        job = self.worker.claim()
+        self.assertEqual((job["kind"], job["request"]), ("check", {"look": True}))
+        self.worker.beat(job, changes=list(changes))
+        self.assertEqual(self.worker.finish(job, "done", result={"looked_at": "f" * 40}).status_code, 200)
+
+    def test_an_article_that_went_with_an_earlier_version_is_not_live_any_more(self):
+        """At Lovable, say. It can be published again, and nothing offers to take it off."""
+        self.assertEqual(self.app.see(self.one)["state"], "live")
+        self.push({"message": LOVABLE, "removed": ["blog/one.webp"], "modified": ["src/App.tsx"]})
+        [job] = self.looks()
+        self.assertEqual((job.about, job.asked_by, self.app.see(self.one)["state"]), (["look", "f" * 40], None, "live"))
+        self.look({"id": self.rows[str(self.one.pk)], "state": "taken_back"})
+        self.assertEqual((self.on(), self.app.see(self.one)["state"], self.app.leaving(self.one)["article"]), ({str(self.two.pk), "setup"}, "ready", None))
+        self.assertEqual([(way["does"], way["pages"]) for way in self.app.leaving()["ways"]], [("remove_all", 2), ("disconnect_keep", 0), ("disconnect_take_out", 2)])
+
+    def test_everything_came_back_with_an_earlier_version(self):
+        """Every file that the removal had deleted. So the screens know it at once, and somebody looks all the same."""
+        gone = {"files": [*files("blog/one.md", "blog/two.md", "blog/one.webp", after=None), *files("src/App.tsx")]}
+        off = self.take_off(self.one, self.two, page=True, made=gone)
+        self.push({"added": ["blog/one.md"]}, {"message": LOVABLE, "added": ["blog/two.md", "blog/one.webp"], "modified": ["src/App.tsx"]})
+        self.assertEqual((self.state(off), self.on()), ("taken_back", {str(self.one.pk), str(self.two.pk), "setup"}))
+        self.assertEqual((self.app.see(self.one)["state"], self.app.leaving()["last"], len(self.app.leaving()["ways"]), len(self.looks())), ("live", None, 3, 1))
+        self.assertFalse(WebsiteChange.objects.filter(kind="setup", state="waiting").exists())
+
+    def test_a_part_of_it_came_back(self):
+        """Then the event doesn't say what is there, and the code does."""
+        gone = {"files": files("blog/one.md", "blog/two.md", after=None)}
+        off = self.take_off(self.one, self.two, page=True, made=gone)
+        self.push({"message": LOVABLE, "added": ["blog/one.md"]})
+        self.assertEqual((self.state(off), self.on(), self.app.leaving()["last"]["title"]), ("live", set(), "Your articles are off your website"))
+        self.look({"id": off, "takes_out": [self.rows[str(self.two.pk)]]})
+        self.assertEqual((self.on(), self.app.see(self.one)["state"], self.app.see(self.two)["state"]), ({str(self.one.pk), "setup"}, "live", "ready"))
+
+    def test_one_file_alone_may_be_a_page_of_their_own(self):
+        off = self.take_off(self.one, does="remove_article", made={"files": files("blog/one.md", after=None)})
+        self.push({"added": ["blog/one.md"]})
+        self.assertEqual((self.state(off), len(self.looks())), ("live", 1))
+
+    def test_it_came_and_went_in_one_push(self):
+        off = self.take_off(self.one, does="remove_article", made={"files": files("blog/one.md", "blog/one.webp", after=None)})
+        both = ["blog/one.md", "blog/one.webp"]
+        self.push({"message": LOVABLE, "added": both}, {"removed": both})
+        self.assertEqual((self.state(off), len(self.looks())), ("live", 1))
+
+    def test_after_they_left_nobody_opens_their_code(self):
+        """The event alone says that everything is there again, and so does the screen."""
+        gone = {"files": files("blog/one.md", "blog/two.md", after=None)}
+        self.take_off(self.one, self.two, page=True, does="disconnect_take_out", made=gone)
+        self.push({"message": LOVABLE, "added": ["blog/one.md"]})
+        self.assertTrue(self.app.leaving()["last"]["words"].startswith("All that MLAI had added is out of your code."))
+        self.push({"message": LOVABLE, "added": ["blog/one.md", "blog/two.md"]})
+        last = self.app.leaving()["last"]
+        self.assertTrue(last["words"].startswith("Taking out what MLAI had added was undone, so it is in your code again."), last["words"])
+        self.assertEqual(([each["does"] for each in last["buttons"]][1:2], self.looks()), (["by_hand"], []))
+
+    def test_an_article_without_a_file_of_its_own(self):
+        """It is one entry in a list of theirs, so each change of that list counts."""
+        WebsiteChange.objects.exclude(kind="setup").update(made={"addresses": ["/blog/one"], "files": files("src/posts.json")})
+        self.push({"modified": ["src/prices.json"]})
+        self.assertEqual(self.looks(), [])
+        self.push({"modified": ["src/posts.json"]})
+        self.assertEqual(len(self.looks()), 1)
+
+    def test_who_has_no_need_of_it(self):
+        """Their own work, what a worker put there itself, another branch, and a website that has nothing of ours."""
+        ours = {"added": ["blog/one.webp"], "modified": ["blog/one.md"]}
+        for said, more in (({"added": ["blog/three.md"], "modified": ["blog/one.md"], "removed": ["old.md"]}, {}), ({**ours, "message": f"Add article\n\n{MARK}"}, {}),
+                           ({**ours, "message": "Put the website online again\n\nEvery file is as it was.\n\nMade with MLAI Chat."}, {}),
+                           (ours, {"branch": "next"}), (ours, {"repository": 43}), ({**ours, "added": [], "message": GIT}, {})):
+            with self.subTest(said=said, **more):
+                self.push(said, **more)
+                self.assertEqual(self.looks(), [])
+        WebsiteChange.objects.update(state="waiting")
+        self.push(ours, forced=True)
+        self.assertEqual(self.looks(), [])
+
+    def test_ours_and_theirs_in_one_push(self):
+        """They merged ours by hand, and changed a file of ours in the same go."""
+        self.push({"message": f"Add article\n\n{MARK}", "added": ["blog/one.webp"]}, {"removed": ["blog/one.webp"]})
+        self.assertEqual(len(self.looks()), 1)
+
+    def test_what_a_worker_takes_back_itself_is_not_undone_by_the_founder(self):
+        """Their host could not build it without ours. The job that put it back says so when it is done."""
+        out = {**self.gone(self.one, self.two, page=True), "made": {"files": files("blog/one.md", "blog/two.md", after=None)}, "landed": {"pull_request": 9, "commit": OURS}}
+        self.app.leave("remove_all")
+        job = self.worker.claim()
+        self.worker.beat(job, changes=[out], saved={"leaving": {"removal": out["id"]}})
+        self.push({"message": f"Put back: Remove 2 articles\n\n{MARK}", "added": ["blog/one.md", "blog/two.md"]})
+        self.push({"message": f"Put back: Remove 2 articles\n\n{MARK}", "added": ["blog/one.md", "blog/two.md"]}, {"message": "Merge pull request #12", "added": ["blog/one.md", "blog/two.md"]})
+        self.assertEqual((self.state(out["id"]), self.worker.beat(job).json()["go_on"]), ("live", True))
+
+    def test_their_branch_was_set_to_something_else(self):
+        self.push(forced=True)
+        self.assertEqual(len(self.looks()), 1)
+
+    def test_one_look_is_enough_until_somebody_begins(self):
+        """What comes after that may have been missed, so somebody looks again."""
+        for commit in "bcd":
+            self.push({"removed": ["blog/one.webp"]}, after=commit * 40)
+        self.assertEqual([job.about for job in self.looks()], [["look", "b" * 40]])
+        job = self.worker.claim()
+        self.push({"added": ["blog/one.webp"]}, after="e" * 40)
+        self.push({"added": ["blog/one.webp"]}, after="e" * 40)
+        self.assertEqual([each.about[1][0] for each in self.looks()], ["b", "e"])
+        self.worker.finish(job, "done")
+        self.look()
+        self.assertEqual((self.looks(), self.worker.claim()), ([], None))
+
+    def test_whoever_leaves_needs_no_look(self):
+        self.app.leave("disconnect_take_out")
+        self.push({"removed": ["blog/one.webp"]})
+        self.assertEqual((self.looks(), self.worker.claim()["kind"]), ([], "disconnect"))
+
+    def test_where_our_access_ended(self):
+        WebsiteConnection.objects.update(state="revoked")
+        self.push({"removed": ["blog/one.webp"]})
+        self.assertEqual(self.looks(), [])
+
+    def test_another_startup_with_the_same_repository(self):
+        other = website(repository_id=42, app_root="docs")
+        self.push({"removed": ["blog/one.webp"]})
+        self.assertEqual([job.connection_id for job in self.looks()], [self.website.pk])
+        self.assertFalse(WebsiteJob.objects.filter(connection=other).exists())
+
+    def test_it_costs_nothing_and_nobody_gets_a_letter(self):
+        self.push({"removed": ["blog/one.webp"]})
+        with patch.object(queue, "money_is_spent", return_value=True):
+            job = self.worker.claim()
+        self.assertEqual(job["request"], {"look": True})
+        self.worker.finish(job, "needs_founder", problem="reconnect_github")
+        with patch("content_factory.founder_transitions.notify_website_work") as letter:
+            tell.sweep(timezone.now() + timedelta(minutes=5))
+        letter.assert_not_called()
+        self.assertEqual(self.app.see()["website"]["state"], "needs_you", "the screens say it")
