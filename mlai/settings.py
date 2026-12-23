@@ -2803,6 +2803,9 @@ MLAI_MCP_COMMUNITY_SECRET = os.getenv("MLAI_MCP_COMMUNITY_SECRET", "")
 # Catch up tools (get_catch_up, mark_channels_read, undo_mark_read) and the
 # "Mark channels read for me" consent box. Needs the community relay above.
 MLAI_MCP_CATCH_UP_ENABLED = _env_is_true("MLAI_MCP_CATCH_UP_ENABLED", False)
+# MLAI Projects (NIP-WT) tools on /mcp/mlai. Off by default; verified admins
+# can also toggle it at /admin/projects-mcp.
+MLAI_MCP_PROJECTS_ENABLED = _env_is_true("MLAI_MCP_PROJECTS_ENABLED", False)
 MLAI_MCP_CLIENT_INSTALL_URLS = json.loads(os.getenv("MLAI_MCP_CLIENT_INSTALL_URLS", "{}"))
 VALLEY_MCP_ENABLED = _env_is_true("VALLEY_MCP_ENABLED", False)
 VALLEY_MCP_PUBLIC_BASE_URL = os.getenv("VALLEY_MCP_PUBLIC_BASE_URL", "")

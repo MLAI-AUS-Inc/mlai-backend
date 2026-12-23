@@ -229,6 +229,9 @@ another review. The [network rules](socials-calendar.md) apply across clients.
 | `article:draft:write` | `revise_article_draft`: bounded edits to the exact current private revision |
 | `article:publish` | `prepare_article_publication`, `publish_article`: only continue the exact existing founder-approved publication handoff; never approve a draft from agent input or merge a PR |
 | `socials:schedule` | `get_social_calendar`, `schedule_social_post` on explicitly selected publisher accounts |
+| `projects:read` | `list_project_teams`, `get_project_team`, `list_projects`, `list_project_items`, `get_project_item`, `list_project_item_comments` on explicitly selected Projects tracker teams |
+| `projects:write` | `create_project_item`, `update_project_item`, `link_project_item`, `comment_project_item` (requires `projects:read`; enforces live owner membership/project ACLs and UUID retry protection) |
+| `projects:admin` | `manage_project_modules`, `manage_project_labels`, `create_or_update_project` (requires `projects:read` and an owner/admin role on every selected Projects team) |
 | `community:read` | `list_community_channels`, `read_community_messages`, `search_community_messages`, `read_community_thread` |
 | `community:write` | `post_community_message`, `reply_community_message`: signed and visibly attributed MCP actor, exact-channel ACL and content-sensitive UUID retry protection |
 
@@ -291,6 +294,12 @@ startup revision schemas remain prerequisites.
   `MLAI_MCP_COMMUNITY_SECRET` of at least 32 bytes. Configure the matching relay
   origin and delegation secret described in its runtime configuration. Put secrets
   in the deployment secret store, never repository variables, packages or evidence.
+- `MLAI_MCP_PROJECTS_ENABLED=false` gates the `projects:*` scopes and tools on
+  `/mcp/mlai` (off by default). Verified MLAI admins and superusers can also
+  inspect readiness, toggle Projects MCP on/off, copy the MCP connection URL,
+  and revoke active Projects grants at `/admin/projects-mcp`
+  (`GET`/`PATCH /api/v1/community-chat/admin/projects-mcp/` and
+  `DELETE /api/v1/community-chat/admin/projects-mcp/grants/<grant_id>/`).
 - The backend deploy workflow passes the new booleans and public catalogue through
   validated SSH-stdin environment upserts. The delegation secret uses a GitHub
   **secret**, with no value logging. Omitted relay credentials preserve existing

@@ -67,6 +67,8 @@ def admin_sections(request) -> list[str]:
         sections.append("studio_sales")
     # Users and teams: every MLAI admin may see who else is one.
     sections.append("team")
+    if mlai_admin_role(request.user) in {"admin", "superuser"}:
+        sections.append("projects_mcp")
     if getattr(settings, "MY_STARTUP_STAFF_CONSOLE_ENABLED", False) and getattr(request.user, "is_staff", False):
         sections.append("startups")
     sections += member_progress_capabilities(request.user)

@@ -10,6 +10,12 @@ SCOPES = frozenset({"startup:brief:read", "startup:draft:write"})
 DOT_SCOPES = frozenset({"agent:mentions:listen", "agent:thread:read", "agent:thread:reply"})
 DOT_MESSAGES_SCOPE = "agent:messages:send"
 SOCIALS_SCOPE = "socials:schedule"
+PROJECTS_READ_SCOPE = "projects:read"
+PROJECTS_WRITE_SCOPE = "projects:write"
+PROJECTS_ADMIN_SCOPE = "projects:admin"
+PROJECTS_SCOPES = frozenset({PROJECTS_READ_SCOPE, PROJECTS_WRITE_SCOPE, PROJECTS_ADMIN_SCOPE})
+PROJECTS_ADMIN_CONFIG_CACHE_KEY = "valley-mcp:projects-admin:config"
+PROJECTS_ADMIN_GRANTS_CACHE_KEY = "valley-mcp:projects-admin:grants"
 CAPABILITIES = (
     {"id": "pulse", "title": "Pulse updates", "description": "Read your startup brief and save private narrative drafts for founder review. Financial evidence remains server-owned.", "scopes": ["startup:brief:read", "startup:draft:write"]},
     {"id": "articles-read", "title": "Read articles", "description": "Read article setup, Roo prices, existing drafts and run progress.", "scopes": ["article:read"]},
@@ -17,6 +23,9 @@ CAPABILITIES = (
     {"id": "articles-edit", "title": "Edit article drafts", "description": "Revise private article drafts with revision conflict protection.", "scopes": ["article:draft:write"]},
     {"id": "articles-publish", "title": "Publish reviewed articles", "description": "Publish the exact reviewed article through your verified repository integration.", "scopes": ["article:publish"]},
     {"id": "socials", "title": "Socials calendar", "description": "Your AI can read posts and schedule new ones for the accounts you choose. Posts go live automatically. It cannot move or cancel posts.", "scopes": [SOCIALS_SCOPE]},
+    {"id": "projects-read", "title": "Read MLAI Projects", "description": "List teams, projects, workflow states, modules, labels, work items and item comments in selected Projects teams.", "scopes": [PROJECTS_READ_SCOPE]},
+    {"id": "projects-write", "title": "Create and edit work items", "description": "Create, update, link and comment on work items in your selected Projects teams.", "scopes": [PROJECTS_WRITE_SCOPE]},
+    {"id": "projects-admin", "title": "Manage project modules and labels", "description": "Create or update projects, modules and labels in selected Projects teams where you are a team admin.", "scopes": [PROJECTS_ADMIN_SCOPE]},
     {"id": "community-read", "title": "Read community messages", "description": "List, read and search only the channels you select and can currently access.", "scopes": ["community:read"]},
     {"id": "community-read-state", "title": "Mark channels read for me", "description": "After your agent catches you up, it can clear unread badges in your selected public channels, only up to what it showed you. Mentions stay unread unless you ask. You can undo for two minutes.", "scopes": ["community:read-state"]},
     {"id": "community-write", "title": "Send community messages", "description": "Post and reply in your selected channels with visible agent attribution.", "scopes": ["community:write"]},
@@ -25,6 +34,23 @@ CAPABILITIES = (
 )
 ALL_SCOPES = frozenset(scope for item in CAPABILITIES for scope in item["scopes"])
 STARTUP_IDENTITY_SCOPES = ("startup:brief:read", "article:read", "startup:draft:write", "article:generate", "article:draft:write", "article:publish")
+
+
+def projects_mcp_admin_state():
+    """Return the persisted admin toggle state for Projects MCP, or an empty dict."""
+    try:
+        value = caches["default"].get(PROJECTS_ADMIN_CONFIG_CACHE_KEY)
+    except Exception:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def projects_mcp_enabled():
+    """Projects MCP honours an explicit admin override in cache, falling back to settings (off by default)."""
+    state = projects_mcp_admin_state()
+    if isinstance(state.get("enabled"), bool):
+        return state["enabled"]
+    return bool(getattr(settings, "MLAI_MCP_PROJECTS_ENABLED", False))
 
 
 def mlai_url():
