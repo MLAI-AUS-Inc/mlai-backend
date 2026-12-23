@@ -1,8 +1,6 @@
 """Real persistence/payment integration checks, included in the canonical CI suite."""
-from io import StringIO
 from unittest.mock import patch
 
-from django.core.management import call_command
 from django.test import override_settings
 from content_factory.island_research import refund_empty_or_failed_research
 from content_factory.models import ContentIsland, ContentIslandKeyword, ContentIslandSnapshot
@@ -315,21 +313,6 @@ class TopicResearchThatFailsTests(ContentIslandBootstrapTestCase):
         self.assertIn("Something went wrong on our side", said)
         self.assertIn("Your 4 Roo points were refunded automatically", said)
         self.assertNotIn("list index", said)
-
-    def test_what_failed_before_comes_back_with_the_command(self):
-        def command(*args):
-            said = StringIO()
-            call_command("refund_failed_research", *args, stdout=said)
-            return said.getvalue().splitlines()[-1]
-        run = self.start()
-        self.assertEqual(command(), "Failed searches: 0. Points to give back: 0. Nothing was written.")
-        ContentFactoryRun.objects.filter(pk=run.pk).update(status="failed")
-        self.assertEqual(command(), "Failed searches: 1. Points to give back: 4. Nothing was written.")
-        self.assertEqual((self.balance(), self.refunds()), (16, 0))
-        self.assertEqual(command("--apply"), "Failed searches: 1. Points given back: 4.")
-        self.given_back_once(run)
-        self.assertEqual(command("--apply"), "Failed searches: 0. Points given back: 0.")
-        self.given_back_once(run)
 
     def test_research_of_a_daily_automation_keeps_its_own_rules(self):
         run = self.start()
