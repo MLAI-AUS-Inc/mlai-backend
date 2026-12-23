@@ -13,7 +13,7 @@ from rest_framework.throttling import AnonRateThrottle
 from rest_framework.views import APIView
 
 from . import oauth, private_drafts, tools, registry
-from .config import PROTOCOL_VERSIONS, SCOPES, ALL_SCOPES, SOCIALS_SCOPE, DOT_MESSAGES_SCOPE, DOT_SCOPES, availability, is_mlai_resource, mcp_url, mlai_url, public_base, socials_url
+from .config import PROTOCOL_VERSIONS, SCOPES, ALL_SCOPES, SOCIALS_SCOPE, DOT_MESSAGES_SCOPE, DOT_SCOPES, PROJECTS_SCOPES, availability, is_mlai_resource, mcp_url, mlai_url, projects_mcp_enabled, public_base, socials_url
 
 MAX_BODY = 256 * 1024
 
@@ -52,7 +52,12 @@ MLAI_SCOPE_WITHOUT_CATCH_UP = " ".join(sorted(ALL_SCOPES - DOT_SCOPES - {DOT_MES
 
 def mlai_scope():
     from django.conf import settings
-    return MLAI_SCOPE if getattr(settings, "MLAI_MCP_CATCH_UP_ENABLED", False) else MLAI_SCOPE_WITHOUT_CATCH_UP
+    scopes = set(ALL_SCOPES - DOT_SCOPES - {DOT_MESSAGES_SCOPE})
+    if not getattr(settings, "MLAI_MCP_CATCH_UP_ENABLED", False):
+        scopes.discard("community:read-state")
+    if not projects_mcp_enabled():
+        scopes -= PROJECTS_SCOPES
+    return " ".join(sorted(scopes))
 
 
 def metadata_url(resource):

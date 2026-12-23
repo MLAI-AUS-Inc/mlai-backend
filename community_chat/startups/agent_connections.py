@@ -1,5 +1,5 @@
 """Chat-authenticated MCP setup, startup selection, consent and revocation."""
-from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
+from rest_framework.exceptions import AuthenticationFailed, NotFound, PermissionDenied, ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -8,7 +8,7 @@ from community_chat.onboarding import has_community_access
 from founder_tools.membership import companies_for_user
 from founder_tools.models import VibeRaisingCompany
 from startup_updates.mcp import draft_task, oauth, private_drafts
-from startup_updates.mcp.config import DOT_SCOPES, SOCIALS_SCOPE, availability, capability_catalog, client_catalog, is_mlai_resource, mcp_url, mlai_url, public_base, socials_url
+from startup_updates.mcp.config import DOT_SCOPES, PROJECTS_SCOPES, SOCIALS_SCOPE, availability, capability_catalog, client_catalog, is_mlai_resource, mcp_url, mlai_url, projects_mcp_enabled, public_base, socials_url
 from .views import ChatStartupAccess
 from django.conf import settings
 
@@ -134,9 +134,28 @@ class AgentAuthorizationView(ChatStartupAccess, APIView):
                 accounts = consent_accounts(request.user, request.auth)
             if not accounts:
                 intent = {**intent, "scopes": [s for s in intent["scopes"] if s != SOCIALS_SCOPE]}
+        project_teams = []
+        projects_reason = None
+        if not member:
+            projects_reason = MEMBERSHIP_REASON
+        elif set(intent["scopes"]) & PROJECTS_SCOPES:
+            if not projects_mcp_enabled():
+                projects_reason = "MLAI Projects MCP access is currently switched off in Admin."
+            else:
+                from startup_updates.mcp.projects import consent_teams
+                try:
+                    project_teams = [
+                        {"id": item["id"], "name": item["name"], "role": item["role"], "visibility": item["visibility"]}
+                        for item in consent_teams(request.user, request.auth)
+                    ]
+                    if not project_teams:
+                        projects_reason = "No active Projects teams are available on this device."
+                except (AuthenticationFailed, PermissionDenied, ValidationError) as exc:
+                    projects_reason = str(exc.detail)
         capabilities = private_drafts.capabilities(intent["scopes"]) if private else capability_catalog(intent["scopes"])
         return Response({"resource": intent["resource"], "capabilities": capabilities, "privateDraftsOnly": private,
             **({"socialAccounts": accounts} if accounts else {}),
+            "projectTeams": project_teams, "projectsReason": projects_reason,
             "nativeInstallations": native_installations, "nativeInstallationReason": native_reason,
             "communityChannels": channels, "communityReason": community_reason, "requestId": intent["requestId"], "clientName": intent["clientName"],
             "scopes": intent["scopes"], "redirectOrigin": intent["redirectOrigin"], "expiresAt": intent["expiresAt"],
@@ -160,6 +179,7 @@ class AgentAuthorizationView(ChatStartupAccess, APIView):
                 company_id=company_id, approve=request.data["approve"], scopes=request.data.get("scopes"),
                 community_channel_ids=request.data.get("communityChannelIds"),
                 social_account_ids=request.data.get("socialAccountIds"),
+                project_team_ids=request.data.get("projectTeamIds"),
                 native_installation_id=request.data.get("nativeInstallationId"))
         except oauth.OAuthError as exc:
             raise ValidationError(exc.description) from exc

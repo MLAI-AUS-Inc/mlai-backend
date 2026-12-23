@@ -34,7 +34,26 @@ from community_chat.onboarding import require_community_access
 from founder_tools.membership import active_memberships, companies_for_user
 from founder_tools.models import VibeRaisingCompany
 from . import private_drafts
-from .config import ALL_SCOPES, DOT_MESSAGES_SCOPE, DOT_SCOPES, SCOPES, SOCIALS_SCOPE, availability, is_mlai_resource, mcp_url, mlai_url, public_base, resource_scopes, socials_url
+from .config import (
+    ALL_SCOPES,
+    DOT_MESSAGES_SCOPE,
+    DOT_SCOPES,
+    PROJECTS_ADMIN_GRANTS_CACHE_KEY,
+    PROJECTS_ADMIN_SCOPE,
+    PROJECTS_READ_SCOPE,
+    PROJECTS_SCOPES,
+    PROJECTS_WRITE_SCOPE,
+    SCOPES,
+    SOCIALS_SCOPE,
+    availability,
+    is_mlai_resource,
+    mcp_url,
+    mlai_url,
+    projects_mcp_enabled,
+    public_base,
+    resource_scopes,
+    socials_url,
+)
 
 CODE_TTL = 300
 INTENT_TTL = 600
@@ -260,6 +279,8 @@ def create_intent(query):
                 scopes.discard(write)
     if not getattr(settings, "MLAI_MCP_CATCH_UP_ENABLED", False):
         scopes.discard("community:read-state")
+    if not projects_mcp_enabled():
+        scopes -= PROJECTS_SCOPES
     if not scopes:
         raise OAuthError("invalid_scope")
     state = str(query.get("state") or "")
@@ -374,7 +395,7 @@ def grant_subject(company_id):
     return str(_company_uuid(company_id)) if company_id else "account"
 
 
-def approve_intent(request_id, *, user, session, company_id, approve, scopes=None, community_channel_ids=None, native_installation_id=None, social_account_ids=None):
+def approve_intent(request_id, *, user, session, company_id, approve, scopes=None, community_channel_ids=None, native_installation_id=None, social_account_ids=None, project_team_ids=None):
     if not isinstance(approve, bool):
         raise ValidationError("Choose whether to connect this agent.")
     with lock("intent", request_id):
@@ -426,6 +447,21 @@ def approve_intent(request_id, *, user, session, company_id, approve, scopes=Non
             channels = validate_channel_selection(user, session, community_channel_ids)
         elif community_channel_ids:
             raise ValidationError("Select Community permissions before choosing channels.")
+        project_teams = []
+        if selected & PROJECTS_SCOPES:
+            if not projects_mcp_enabled():
+                raise ValidationError("MLAI Projects MCP access is currently disabled by an administrator.")
+            if (selected & {PROJECTS_WRITE_SCOPE, PROJECTS_ADMIN_SCOPE}) and PROJECTS_READ_SCOPE not in selected:
+                raise ValidationError("Select Read MLAI Projects before granting Projects write or admin permissions.")
+            from .projects import validate_team_selection
+            project_teams = validate_team_selection(
+                user,
+                session,
+                project_team_ids,
+                require_admin=PROJECTS_ADMIN_SCOPE in selected,
+            )
+        elif project_team_ids:
+            raise ValidationError("Select Projects permissions before choosing Projects teams.")
         grant_id = secrets.token_urlsafe(32)
         value = {"id": grant_id, "user_id": user.pk, "auth_version": user.auth_version,
             "session_id": str(session.pk), "company_id": str(company.pk) if company else None, "client_id": intent["client_id"],
@@ -433,6 +469,7 @@ def approve_intent(request_id, *, user, session, company_id, approve, scopes=Non
             "clientName": intent["clientName"], "redirectOrigin": intent["redirectOrigin"], "scopes": sorted(selected), "resource": intent["resource"], "community_channels": channels,
             "createdAt": timezone.now().isoformat(), "expiresAt": int(time.time()) + (GRANT_TTL if native else grant_idle_ttl()), "revoked": False,
             **({"social_accounts": accounts} if accounts else {}),
+            **({"project_teams": project_teams} if project_teams else {}),
             **({} if session_bound(selected) else account_binding(session)),
             "revocation_epoch": cache.get(key("epoch", f"{user.pk}:{grant_subject(company.pk if company else None)}")) or ""}
         # A disconnect marker must outlive every grant issued after it.
@@ -454,6 +491,15 @@ def approve_intent(request_id, *, user, session, company_id, approve, scopes=Non
                     earlier = cache.get(index_key) or []
                     live = cache.get_many([key("grant", item) for item in earlier])
                     cache.set(index_key, [*(item for item in earlier if key("grant", item) in live), grant_id], timeout=INDEX_TTL)
+                if project_teams:
+                    with lock("projects-admin-index", "grants", wait=REFRESH_LOCK_WAIT):
+                        earlier_proj = cache.get(PROJECTS_ADMIN_GRANTS_CACHE_KEY) or []
+                        live_proj = cache.get_many([key("grant", item) for item in earlier_proj])
+                        cache.set(
+                            PROJECTS_ADMIN_GRANTS_CACHE_KEY,
+                            [*(item for item in earlier_proj if key("grant", item) in live_proj), grant_id],
+                            timeout=INDEX_TTL,
+                        )
                 cache.set(key("code", code), {"grant_id": grant_id, "client_id": intent["client_id"],
                     "redirect_uri": intent["redirect_uri"], "code_challenge": intent["code_challenge"],
                     "resource": intent["resource"]}, timeout=CODE_TTL)

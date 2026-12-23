@@ -15,8 +15,8 @@ def modules(resource):
     if resource == mcp_url():
         return (tools,)
     if resource == mlai_url():
-        from . import articles, community, socials
-        return (tools, articles, community, socials)
+        from . import articles, community, projects, socials
+        return (tools, articles, community, projects, socials)
     raise PermissionDenied("Choose an authorised MCP resource.")
 
 
@@ -45,8 +45,14 @@ def _required(scope, private):
 
 def hidden_names(principal):
     """Apply the same product limits to discovery and direct calls."""
-    from . import catch_up
-    return frozenset() if catch_up.enabled() else catch_up.NAMES
+    from . import catch_up, projects
+    from .config import projects_mcp_enabled
+    hidden = set()
+    if not catch_up.enabled():
+        hidden.update(catch_up.NAMES)
+    if not projects_mcp_enabled():
+        hidden.update(projects.NAMES)
+    return frozenset(hidden)
 
 
 def catalogue(principal):
