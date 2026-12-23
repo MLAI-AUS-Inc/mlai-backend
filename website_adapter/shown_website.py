@@ -158,7 +158,8 @@ def _on_us(website: Website, job: WebsiteJob) -> _Shown:
 
 
 def _cannot(website: Website, job: WebsiteJob) -> _Shown:
-    return _Shown(f"{website.standing['words']} {_detail(job)}".strip(), _REPOSITORY, _TRY_AGAIN)
+    elsewhere = button("Correct the address", "address") if job.problem == "host_takes_nothing" else _REPOSITORY         # It may have moved.
+    return _Shown(f"{website.standing['words']} {_detail(job)}".strip(), elsewhere, _TRY_AGAIN)
 
 
 def _leaving(website: Website, job: WebsiteJob) -> _Shown:

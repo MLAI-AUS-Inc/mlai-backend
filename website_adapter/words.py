@@ -8,7 +8,7 @@ from __future__ import annotations
 from typing import Any, Dict, Mapping, NamedTuple, Optional
 
 HOSTS = {"vercel": "Vercel", "netlify": "Netlify", "cloudflare": "Cloudflare", "github_pages": "GitHub Pages", "render": "Render",
-         "lovable": "Lovable"}
+         "lovable": "Lovable", "replit": "Replit", "bolt": "Bolt", "base44": "Base44", "emergent": "Emergent"}
 
 #: Where new articles go on a website that is ready for them: with a page that we made, or beside the ones that are there.
 WITH_THE_FIRST = "We made an articles page in the style of your website. It goes on your website together with your first article."
@@ -36,7 +36,7 @@ PROBLEMS: Mapping[str, _Said] = {
     "no_public_site": _Said("Nothing answers at your website's address. Check the address and try again.", ADDRESS, "Check the address"),
     "needs_review_on_github": _Said("GitHub wants a review or a passing check before your website's code may change. "
                                     "Once that is done, we carry on by ourselves.", LINK, "Open on GitHub"),
-    "press_publish_at_host": _Said("It is in your code. {host} shows it to visitors once you press Publish there.", LINK, "Open {host}"),
+    "press_publish_at_host": _Said("It is in your code. {host} shows it to visitors once you press {publish} there.", LINK, "Open {host}"),
     "publish_it_yourself": _Said("It is in your website's code, but the page doesn't show yet. If you usually publish your website yourself, do that now. "
                                  "We keep looking and tell you when it is live.", LINK, "Open {host}"),
     "site_does_not_build": _Said("The newest version of your own code doesn't build at {host}, so we changed nothing. "
@@ -45,6 +45,8 @@ PROBLEMS: Mapping[str, _Said] = {
                           LINK, "Open {host}"),
     # Nobody can.
     "outside_system": _Said("Your articles live in another system and not in your website's code, so we can't add them for you."),
+    "host_takes_nothing": _Said("Your website is online at {host}, and {host} takes no changes from GitHub. Articles that we add to your code would never "
+                                "show there. Once your website goes online from GitHub, try again."),
     # We have to.
     "host_could_not_build": _Said("{host} couldn't build your website with this change, so it isn't on your website. We are looking into it."),
     "not_seen_live": _Said("It is in your website's code, but the page doesn't show yet. We keep looking and tell you when it does."),
@@ -52,11 +54,13 @@ PROBLEMS: Mapping[str, _Said] = {
     "needs_a_person": _Said("This needs a person at MLAI. We have been told, and you don't have to do anything."),
 }
 FOUNDER = frozenset(code for code, said in PROBLEMS.items() if said.does)
+#: These end the work on a website. Nothing that we do again would help.
+NOBODY = frozenset({"outside_system", "host_takes_nothing"})
 #: The same problems while something of ours is taken off a website. The other sentences are right either way.
 _OFF: Mapping[str, str] = {
     "reconnect_github": "We can't open your website's code on GitHub any more, so we can't take anything out of it. Connect GitHub again and "
                         "we carry on from here.",
-    "press_publish_at_host": "It is out of your code. {host} shows your website without it once you press Publish there.",
+    "press_publish_at_host": "It is out of your code. {host} shows your website without it once you press {publish} there.",
     "publish_it_yourself": "It is out of your website's code, but visitors can still open it. If you usually publish your website yourself, do that "
                            "now. We keep looking and tell you when it is gone.",
     "site_does_not_build": "It is out of your code. The newest version of your own code doesn't build at {host}, so visitors still see your "
@@ -66,7 +70,7 @@ _OFF: Mapping[str, str] = {
 }
 #: The same once more, for a founder who is disconnected by now. Nobody of ours looks there any more.
 _AFTER_LEAVING: Mapping[str, str] = {
-    "press_publish_at_host": "{host} shows your website without it once you press Publish there.",
+    "press_publish_at_host": "{host} shows your website without it once you press {publish} there.",
     "publish_it_yourself": "Visitors can still open the pages until your website is published again. If you usually do that yourself, do it now.",
     "site_does_not_build": "Your newest code doesn't build at {host}. Until it does, visitors see your website as it was before.",
     "host_refused": "{host} didn't take this change from your GitHub account. Until your next update, visitors see your website as it was before.",
@@ -74,7 +78,10 @@ _AFTER_LEAVING: Mapping[str, str] = {
 }
 #: Where a founder finds their website at a host, when the host gave us no link of its own.
 _AT_HOST = {"vercel": "https://vercel.com/dashboard", "netlify": "https://app.netlify.com/", "cloudflare": "https://dash.cloudflare.com/",
-            "lovable": "https://lovable.dev/projects", "render": "https://dashboard.render.com/"}
+            "lovable": "https://lovable.dev/projects", "render": "https://dashboard.render.com/", "replit": "https://replit.com/", "bolt": "https://bolt.new/",
+            "base44": "https://base44.com/"}
+#: What a founder presses there before visitors see what is in the code. Elsewhere it is Publish alone.
+_PUBLISH = {"replit": "Pull in the Git pane and then Publish", "bolt": "Publish and then Update"}
 
 
 def host_name(host: str) -> str:
@@ -96,7 +103,7 @@ def after_leaving(problem: str, *, host: str = "") -> str:
 
 
 def _fill(text: str, host: str) -> str:
-    text = text.replace("{host}", host_name(host))
+    text = text.replace("{host}", host_name(host)).replace("{publish}", _PUBLISH.get(host, "Publish"))
     return text[:1].upper() + text[1:]
 
 

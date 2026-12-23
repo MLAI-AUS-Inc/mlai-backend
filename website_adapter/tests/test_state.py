@@ -41,7 +41,7 @@ class State(TestCase):
         asks = {"state": "needs_founder", "problem": "site_does_not_build", "link": "https://vercel.com/ada/site"}
         for expected, turns in (("getting_ready", ()), ("getting_ready", (None,)), ("getting_ready", ({"state": "again"},)),
                                 ("needs_you", (asks,)), ("needs_you", ({**asks, "again_in": 60}, None)), ("we_are_on_it", ({"state": "needs_us", "problem": "our_machine"},)),
-                                ("cannot", ({"state": "done", "problem": "outside_system"},)), ("ready", ({"state": "done", "setup": {"method": {"files": {}}}},)),
+                                ("cannot", ({"state": "done", "problem": "outside_system"},)), ("cannot", ({"state": "done", "problem": "host_takes_nothing"},)), ("ready", ({"state": "done", "setup": {"method": {"files": {}}}},)),
                                 ("not_connected", ({"state": "cancelled"},))):
             self.assertEqual(self.after("connect", *turns, ready=False)["state"], expected, turns)
         said = self.after("connect", asks, ready=False)
@@ -69,12 +69,14 @@ class State(TestCase):
 
     def test_every_problem_has_one_plain_sentence(self):
         for problem in words.PROBLEMS:
-            for host in ("vercel", "", "other"):
+            for host in ("vercel", "", "other", "replit", "emergent"):
                 said = words.said(problem, host=host, link="https://example.test/x")
                 self.assertRegex(said["words"], r"^[A-Z][^{}\u2013\u2014]*\.$")
                 self.assertEqual(said["action"] is not None, problem in words.FOUNDER - {"needs_setting"})
         self.assertIn("press Publish there", words.said("press_publish_at_host", host="lovable")["words"])
         self.assertEqual(words.said("press_publish_at_host", host="lovable")["action"], {"does": "link", "text": "Open Lovable", "link": "https://lovable.dev/projects"})
+        self.assertIn("once you press Pull in the Git pane and then Publish there", words.said("press_publish_at_host", host="replit")["words"])
+        self.assertIn("without it once you press Publish and then Update there", words.after_leaving("press_publish_at_host", host="bolt"))
         self.assertIsNone(words.said("needs_review_on_github")["action"], "a button that leads nowhere is worse than none")
         self.assertEqual([words.said("publish_it_yourself", host=host)["action"] for host in ("netlify", "")],
                          [{"does": "link", "text": "Open Netlify", "link": "https://app.netlify.com/"}, None], "a website somebody puts online by hand")

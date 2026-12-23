@@ -7,7 +7,7 @@ from content_factory.website_models import WebsiteConnection
 
 from .models import WebsiteJob, WebsiteSetup
 from .queue import ENDED, WHOLE_WEBSITE, unfinished
-from .words import FOUNDER, said
+from .words import FOUNDER, NOBODY, said
 
 NOT_CONNECTED, GETTING_READY, READY, NEEDS_YOU, WE_ARE_ON_IT, CANNOT, LEAVING = STATES = (
     "not_connected", "getting_ready", "ready", "needs_you", "we_are_on_it", "cannot", "leaving")
@@ -47,8 +47,8 @@ def last_connect(connection) -> Optional[WebsiteJob]:
 
 def _of(job: WebsiteJob, host: str, *, at_work: str) -> Dict[str, Any]:
     """What one job makes of it. While a job only looks again whether something was done, it still waits for that."""
-    if job.problem == "outside_system":
-        return _is(CANNOT, **said(job.problem))
+    if job.problem in NOBODY:
+        return _is(CANNOT, **said(job.problem, host=host))
     if job.problem and job.state not in ENDED:
         ours = job.state == WebsiteJob.NEEDS_US or job.problem not in FOUNDER
         return _is(WE_ARE_ON_IT if ours else NEEDS_YOU, **said(job.problem, host=host, link=job.link, off=job.kind == WebsiteJob.DISCONNECT))

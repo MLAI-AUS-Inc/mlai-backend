@@ -105,6 +105,11 @@ class WebsiteScreen(TestCase):
         self.assertEqual((now["state"], *self.pressed(now)), ("cannot", "choose_repository", "try_again"))
         self.assertIn("WordPress", now["words"])
         self.assertEqual(self.app.say().json()["state"], "getting_ready", "they moved it since")
+        now = self.connecting({"state": "done", "problem": "host_takes_nothing", "setup": {"facts": {"host": "emergent"}}})
+        self.assertEqual((now["state"], *self.pressed(now)), ("cannot", "address", "try_again"))
+        self.assertIn("online at Emergent, and Emergent takes no changes from GitHub", now["words"])
+        self.assertEqual(self.app.say(address="new.banksia.example").json()["state"], "getting_ready", "it is online somewhere else")
+        self.assertEqual(self.worker.claim("connect")["request"].get("only"), None, "nobody has looked at their code yet")
 
     def test_a_ready_website_says_where_articles_go(self):
         page = {"kind": "setup"}
@@ -239,7 +244,8 @@ class WebsiteScreen(TestCase):
                                     ({**ready, "result": {"articles_at": "/blog", "changes_code": False}}, "Your website is ready for articles", words.BESIDE),
                                     ({"state": "needs_founder", "problem": "no_public_site"}, "Your website isn't ready for articles yet", "Nothing answers"),
                                     ({"state": "needs_us", "problem": "our_machine"}, "Your website isn't ready for articles yet", "we are on it"),
-                                    ({"state": "done", "problem": "outside_system", "result": {"detail": "They are in Webflow."}}, "We can't add articles to your website", "Webflow")):
+                                    ({"state": "done", "problem": "outside_system", "result": {"detail": "They are in Webflow."}}, "We can't add articles to your website", "Webflow"),
+                                    ({"state": "done", "problem": "host_takes_nothing", "setup": {"facts": {"host": "emergent"}}}, "We can't add articles to your website", "Emergent takes no changes")):
             with self.subTest(turn):
                 self.connecting(turn)
                 (told, *more), _ = self.letters()

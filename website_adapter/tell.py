@@ -77,7 +77,7 @@ def _tell_founder(job: WebsiteJob, news: str) -> None:
             body += " Something in your own pages may need a look: MLAI shows you where."
         button, link = "Open MLAI", ""
     elif news == _DONE and job.problem:
-        subject, body, button, link = "We can't add articles to your website", f"{said(job.problem)['words']} {job.result.get('detail') or ''}".strip(), "Open MLAI", ""
+        subject, body, button, link = "We can't add articles to your website", f"{said(job.problem, host=_host(job))['words']} {job.result.get('detail') or ''}".strip(), "Open MLAI", ""
     elif news == _DONE and job.kind == WebsiteJob.CONNECT:
         subject, body, button, link = _is_ready(job)
     elif news == _DONE:
