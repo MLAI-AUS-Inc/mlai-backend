@@ -3719,13 +3719,14 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "f67a33936b36ca9df2b5ee2122e5a4d565776d5505f01bf8e38f3ca50e93bdb4",
+      "function_sha256": "617356c7ae374448d3466f0aa74b898e244226b5128da0b3b9430a84a20290fc",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_owned_cancellation.py",
-        "content_factory/tests_website_removal.py"
+        "content_factory/tests_website_removal.py",
+        "website_adapter/tests/test_leaving.py"
       ],
-      "reason": "Durable consent revocation and cancellation command capture remain; Run bulkcancel excludes current event owners. The existing organization and site locks now hold competing transitions while approved removal is active. Disconnect and revocation retain their separate handling. Revocation stops the pending removal.",
+      "reason": "Durable consent revocation and cancellation command capture remain; Run bulkcancel excludes current event owners. The existing organization and site locks now hold competing transitions while approved removal is active. Disconnect and revocation retain their separate handling. Revocation stops the pending removal. A disconnect or a purge of a saved connection also tells the website adapter, which forgets what it knew about that website and stops its own jobs. That writes the adapter's own tables only.",
       "guard": "authoritative_run candidate filtering, current execution scope and captured command/ticket hashes.",
       "pending_owner": null
     },
@@ -8349,6 +8350,21 @@
       ],
       "review": "Negotiated repair evidence is observed only after the owned observation routing guard. Sparse callbacks cannot manufacture repair evidence. Wire requests still return through admission identity validation. A queued HTTP acknowledgement preserves earlier callback evidence. Connection cleanup retires stale rechecks and recovery metadata. Cancellation continues to skip authoritative runs. The reservation excludes negotiated repair facts from execution identity. Its update still targets a website operation. Preview-only preparation retains owner review. These six dictionary updates still target operation receipts. Owned setup repair evidence is result metadata only. Retention rechecks the admitted ticket and stop intent under lock and rejects stale versions. Preview-only preparation requires review even without a pull request. Existing evidence and explicit owner authorization still govern merge.",
       "reviewed_at": "2026-12-18T06:28:10.328015+00:00"
+    },
+    {
+      "scope": "The website adapter lets go of a website whose connection ended",
+      "source_commit": "d1febb698517e26521dc58b466534968892cbbfa",
+      "writer_contexts": [
+        "content_factory/website_connections.py:transition_connection:85aa82ff6cfa862782d00e212631b6c8cdf066891f47a27eac4b501d6bb20ca6:1"
+      ],
+      "control_contexts": [],
+      "test_refs": [
+        "website_adapter/tests/test_leaving.py",
+        "content_factory/tests_run_owned_cancellation.py",
+        "content_factory/tests_website_removal.py"
+      ],
+      "review": "The Run save, its fields and the candidates it is made for are unchanged. The new call comes after the connection was saved, in the same transaction and under the same locks. It updates WebsiteSetup, WebsiteJob and WebsiteChange rows of this connection. It neither reads nor writes a Run, a Step or an Attempt, and it does nothing for a website the adapter doesn't look after.",
+      "reviewed_at": "2026-12-23T06:40:08.173176+00:00"
     }
   ]
 }
