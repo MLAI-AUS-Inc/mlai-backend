@@ -42,7 +42,8 @@ is taken off.
 ## Publishing
 
 `/api/v1/my-startup/publishing`, for the web app, the desktop app and the phone. `GET` says where the articles of a startup
-stand on its website, all of them or only `?article=<id>`. `POST` is the press on Publish and gives the same answer.
+stand on its website: all of them, only `?article=<id>`, or with `?article=` none, for a screen that shows the articles page
+alone. `POST` is the press on Publish and gives the same answer.
 Reading needs the right to read the startup, and the press needs the right to publish.
 
 ```json

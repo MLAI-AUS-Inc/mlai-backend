@@ -27,7 +27,7 @@ _IN_SHORT = {"Checking it with your newest code": "Checking", "Adding it to a co
 #: Milliseconds until a screen asks again. It also asks when the founder comes back to it.
 _SOON, _WHILE, _LATER = 3_000, 20_000, 60_000
 NOT_YOURS = "Ask the owner of your startup to publish this."
-_LEAVE = "You can leave this page. We tell you when it is live."
+_LEAVE = "You can leave this page. We'll tell you when it's live."
 _LONGER = "This takes longer than usual. We keep trying, and you can leave this page."
 _BEHIND = "Something else on your website is being finished first. This one follows by itself."
 _EARLIER = "The version from before your last change is going live now. Publish again for this one."

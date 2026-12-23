@@ -14,13 +14,15 @@ from . import publishing
 
 
 class PublishingView(MyStartupAccess, APIView):
-    """GET: where the startup's articles stand on its website, or only the ones named in ``article``.
+    """GET: where the startup's articles stand on its website, or only the ones named in ``article``. An empty one names none,
+    which leaves the articles page.
     POST: publish these versions. The answer is the same, and a press that can't be taken also says why."""
 
     startup_read_bucket = "poll"
 
     def get(self, request):
-        return Response(self._read([_article(each) for each in request.query_params.getlist("article")] or None))
+        named = request.query_params.getlist("article")
+        return Response(self._read([_article(each) for each in named if each] if named else None))
 
     def post(self, request):
         articles, page = _versions(request.data.get("articles")), request.data.get("articlesPage") or ""

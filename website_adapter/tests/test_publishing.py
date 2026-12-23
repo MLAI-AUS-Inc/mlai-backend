@@ -121,6 +121,8 @@ class Press(_Startup, TestCase):
 
     def test_the_articles_page_can_go_first_and_a_blog_they_had_needs_none(self):
         self.record(page := change("setup"))
+        alone = self.app.http.get("/api/v1/my-startup/publishing/", {"company_id": str(self.company.pk), "article": ""}).json()
+        self.assertEqual((alone["articlesPage"]["id"], alone["articles"]), (page["id"], {}), "a screen can ask for this page alone")
         self.assertEqual(self.app.press(page=page["id"]).status_code, 202)
         self.assertEqual((self.jobs()[0].about, self.jobs()[0].request["articles"]), ([f"setup:{page['id']}"], []))
         self.app.press(self.one, page=page["id"])
