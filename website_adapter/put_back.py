@@ -77,12 +77,16 @@ def heard_from_github(event_type: str, payload: Any) -> int:
 
 
 def _look(connection_id, commit: str) -> None:
-    """Have a worker see what of ours is in their code now. One that nobody has begun with yet will see this, too."""
+    """Have a worker see what of ours is in their code now. A look that waits, for its turn or because it failed, sees this too."""
     website = WebsiteConnection.objects.filter(pk=connection_id, website_setup__isnull=False).exclude(state__in=_NOBODY_LOOKS).first()
-    if website is None or any(queue.LOOK in job.about and job.state == WebsiteJob.QUEUED for job in queue.unfinished(website)):
+    if website is None:
         return
+    waits = next((job for job in queue.unfinished(website) if queue.LOOK in job.about and job.state != WebsiteJob.WORKING), None)
     try:
-        queue.ask(website, WebsiteJob.CHECK, about=[queue.LOOK, commit], request={"look": True})
+        if waits:
+            queue.again(waits)
+        else:
+            queue.ask(website, WebsiteJob.CHECK, about=[queue.LOOK, commit], request={"look": True})
     except queue.Leaving:
         pass                    # Taking everything out begins with the same look.
 

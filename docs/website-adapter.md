@@ -184,9 +184,10 @@ press is and how the one before ended. `?article=<id>` adds the way out for that
   file that the removal had deleted, as Lovable does when somebody goes back to an earlier version. What still waited for the
   pages to go ends as `cancelled` with `undone_on_github`.
 - When somebody else touches a file of ours, or sets their branch to something else, a worker looks whether the list of changes
-  is still true: a `check` job about `look`, asked `{"look": true}`. It builds nothing and costs nothing, and one that hasn't
-  begun is enough for all that comes before it does. An article that is gone from their code is `taken_back` then, and one that
-  is there again is `live`. After a disconnect nobody opens their code any more, so only the events count.
+  is still true: a `check` job about `look`, asked `{"look": true}`. It builds nothing and costs nothing. One that nobody has
+  begun with sees what comes meanwhile too, and one that failed gets another go then. An article that is gone from their code is
+  `taken_back` after it, and one that is there again is `live`. After a disconnect nobody opens their code any more, so only the
+  events count.
 - `/api/v1/my-startup/leaving/by-hand` is a text for the owner: how to take everything out without us (`by_yourself.py`).
   A founder who left and kept the articles gets it, and one whose GitHub access is gone.
 

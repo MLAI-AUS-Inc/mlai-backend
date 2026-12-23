@@ -279,6 +279,19 @@ class Looked(_OnGitHub, TestCase):
         self.look()
         self.assertEqual((self.looks(), self.worker.claim()), ([], None))
 
+    def test_one_that_failed_has_another_go_with_the_next_push(self):
+        """Whether it waits for our staff, for the founder, or only for a while."""
+        self.push({"removed": ["blog/one.webp"]})
+        for state, how in (("needs_us", {"problem": "our_machine"}), ("needs_founder", {"problem": "reconnect_github", "again_in": 3600}), ("again", {"words": "GitHub is down"})):
+            with self.subTest(state):
+                self.worker.finish(self.worker.claim(), state, **how)
+                self.assertIsNone(self.worker.claim())
+                self.push({"removed": ["blog/one.webp"]}, after="b" * 40)
+                [job] = self.looks()
+                self.assertEqual((job.state, job.problem, job.attempts, job.about), ("queued", "", 0, ["look", "f" * 40]))
+        self.look()
+        self.assertEqual(self.looks(), [])
+
     def test_whoever_leaves_needs_no_look(self):
         self.app.leave("disconnect_take_out")
         self.push({"removed": ["blog/one.webp"]})
