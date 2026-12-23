@@ -451,9 +451,10 @@ def _packages(request: Mapping[str, Any]) -> List[Tuple[str, Dict[str, Any]]]:
 
 
 def about(connection, setup: Optional[WebsiteSetup]) -> Dict[str, str]:
-    """Which website it is: its repository, its branch, the folder of its app, and the address visitors know."""
+    """Which website it is: its repository, its branch, the folder of its app, the address visitors know, and the one the
+    founder ``typed``, which may lead somewhere else by now."""
     return {"id": str(connection.pk), "repository": connection.github_repo, "branch": connection.branch, "app_folder": connection.app_root,
-            "address": address_of(connection, setup)}
+            "address": address_of(connection, setup), "typed": address_of(connection, None)}
 
 
 def address_of(connection, setup: Optional[WebsiteSetup]) -> str:

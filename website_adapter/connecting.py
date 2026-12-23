@@ -11,8 +11,10 @@ from typing import Any, Optional
 from urllib.parse import urlsplit
 
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
+from content_factory.models import OrganizationContentConfig
 from content_factory.website_connections import valid_branch
 from content_factory.website_contract import WebsiteAuthorityError, safe_repository_path
 from content_factory.website_models import WebsiteConnection
@@ -38,14 +40,30 @@ class CantConnect(WebsiteAuthorityError):
         self.words, self.args = words, (words,)         # The older list of failures has its own words for this code.
 
 
+class Taken(CantConnect):
+    """Another startup has this repository."""
+
+    WORDS = "This repository is connected to another startup on MLAI already. Choose another one, or write to us if it is yours."
+
+
 # --- a repository is chosen ----------------------------------------------------------------------------------------
 
 def begin(connection, user) -> bool:
     """A founder just chose this repository. True when its website is ours from now on, and then the work is asked for."""
     if not on_new_path(connection) and not new_path_open(user):
         return False
+    if _taken(connection):
+        raise Taken(Taken.WORDS)
     start_over(connection, user)
     return True
+
+
+def _taken(connection) -> bool:
+    """With two lists of changes for one place in the code, neither could take its own out again."""
+    others = WebsiteConnection.objects.exclude(organization=connection.organization_id).exclude(state=_DISCONNECTED)
+    older = OrganizationContentConfig.objects.exclude(organization=connection.organization_id).filter(website_connection=None)
+    return (others.filter(Q(repository_id=connection.repository_id) | Q(github_repo__iexact=connection.github_repo)).exists()
+            or older.filter(github_repo__iexact=connection.github_repo).exists())
 
 
 @transaction.atomic
@@ -186,19 +204,19 @@ def _public(typed: str) -> str:
 _RETURNED = frozenset({("installation", "unsuspend"), ("installation", "new_permissions_accepted"), ("installation_repositories", "added")})
 
 
-@transaction.atomic
 def access_returned(event_type: str, payload: Any) -> int:
     """A founder took away our access on GitHub, and gives it back there. What waited for that goes on. Who installs our app
     anew has another installation, and says in MLAI Chat which website it is for."""
     said = payload if isinstance(payload, dict) else {}
     installation = said["installation"].get("id") if isinstance(said.get("installation"), dict) else None
     if not installation or (event_type, said.get("action")) not in _RETURNED:
-        return 0
+        return 0                                    # GitHub tells us of everything, and most of it needs no look at anything.
     access.forget(str(installation))
     ours = WebsiteConnection.objects.filter(website_setup__isnull=False, installation_id=str(installation), state=_REVOKED)
     if event_type == "installation_repositories":
         ours = ours.filter(repository_id__in=[each["id"] for each in said.get("repositories_added") or () if isinstance(each, dict) and type(each.get("id")) is int])
-    there = list(ours.values_list("pk", flat=True))
-    WebsiteConnection.objects.filter(pk__in=there).update(state=_CONNECTED, disconnected_at=None, updated_at=timezone.now())
-    queue.look_now(WebsiteJob.objects.filter(connection__in=there, problem="reconnect_github"))
+    with transaction.atomic():
+        there = list(ours.values_list("pk", flat=True))
+        WebsiteConnection.objects.filter(pk__in=there).update(state=_CONNECTED, disconnected_at=None, updated_at=timezone.now())
+        queue.look_now(WebsiteJob.objects.filter(connection__in=there, problem="reconnect_github"))
     return len(there)

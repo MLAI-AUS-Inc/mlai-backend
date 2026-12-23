@@ -8,14 +8,13 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
-from content_factory.website_connections import bind_website
+from content_factory.models import OrganizationContentConfig
 from content_factory.website_contract import WebsiteAuthorityError
-from content_factory.website_models import WebsiteConnection
 from content_factory.website_repository_selection import host_config_hints, rank_repositories
 from integrations.services import github_callback_reasons as github
-from integrations.services.github_owner_requests import clear_request
 
-from . import on_new_path
+from . import comes_here, repositories as choice
+from .connecting import Taken
 
 logger = logging.getLogger(__name__)
 
@@ -27,50 +26,60 @@ _SURE = frozenset({"homepage_matches_domain", "domain_in_host_config", "name_mat
 def came_back(config, user, repositories: Sequence[Mapping[str, Any]], installation_id) -> str:
     """Connect the website of a founder who just let us in. ``repositories`` are all that we may see now. The answer is one
     of ``github_callback_reasons``, which the screens know: ``connected``, or why it isn't."""
-    known = _connected(config)
-    possible = [each for each in github.push_candidates(repositories) if not each.get("archived")]
-    if known:
-        found = [each for each in possible if github.same_repository(known, each)]
-    else:
-        found = possible if len(possible) == 1 else _surely(config.organization, possible, installation_id)
+    possible = _possible(repositories)
+    found = _theirs(config, [{"installationId": installation_id, **each} for each in possible])
     if len(found) != 1:
         return github.MULTIPLE_REPOS if possible else github.NO_REPO
     return connect(config, user, found[0], installation_id)
 
 
-def _connected(config) -> Optional[WebsiteConnection]:
-    known = config.website_connection
-    return known if on_new_path(known) and known.state != WebsiteConnection.State.DISCONNECTED else None
+def connect(config, user, repository: Mapping[str, Any], installation_id) -> str:
+    """This repository is their website. How that went, as the return from GitHub says it."""
+    try:
+        choice.take(config, user, repository, installation_id)
+    except Taken:
+        return github.OWNED_ELSEWHERE
+    except WebsiteAuthorityError as refused:
+        logger.warning("website_not_connected organization=%s code=%s", config.organization_id, refused.code)
+        return github.failure_reason(refused)
+    return github.CONNECTED
 
 
-def _surely(organization, repositories: List[Mapping[str, Any]], installation_id) -> List[Mapping[str, Any]]:
-    """The ones that belong to the founder's address. Files are only read when what GitHub's list says is not enough."""
-    asked = [{"installationId": installation_id, **each} for each in repositories]
+def which_account(organization, user, *, user_token: str, **signed_in: Any) -> Optional[str]:
+    """Our app is in several accounts that this founder can open, and GitHub didn't say which one they mean. All of them are
+    kept, so that they can choose from everything there. The answer is the installation with the one repository that is
+    surely theirs, if there is one."""
+    config, _ = OrganizationContentConfig.objects.get_or_create(organization=organization)
+    if not comes_here(config.website_connection, user):
+        return None
+    try:
+        there = choice.shown_to(user_token)
+        choice.keep(user, there, user_token=user_token, **signed_in)
+        found = _theirs(config, _possible(there))
+    except Exception:
+        logger.exception("website_accounts_unknown organization=%s", organization.pk)
+        return None
+    return found[0]["installationId"] if len(found) == 1 else None
+
+
+def _possible(repositories: Sequence[Mapping[str, Any]]) -> List[Mapping[str, Any]]:
+    return [each for each in github.push_candidates(repositories) if not each.get("archived")]
+
+
+def _theirs(config, possible: List[Mapping[str, Any]]) -> List[Mapping[str, Any]]:
+    """The one they have already, the only one there is, or the ones that belong to their address."""
+    if known := choice.linked(config):
+        return [each for each in possible if github.same_repository(known, each)]
+    return possible if len(possible) == 1 else _surely(config.organization, possible)
+
+
+def _surely(organization, possible: List[Mapping[str, Any]]) -> List[Mapping[str, Any]]:
+    """Files are only read when what GitHub's list says is not enough."""
     about: Dict[str, Any] = {"domain": organization.domain or "", "brand": organization.name or ""}
 
     def sure(**known: Any) -> List[Mapping[str, Any]]:
-        names = {row["fullName"] for row in rank_repositories(asked, **about, **known) if _SURE & set(row["reasons"])}
-        return [each for each in repositories if each["full_name"] in names]
+        names = {row["fullName"] for row in rank_repositories(possible, **about, **known) if _SURE & set(row["reasons"])}
+        return [each for each in possible if each["full_name"] in names]
 
-    return (sure() or sure(hints=host_config_hints(asked, rank_repositories(asked, **about), domain=about["domain"]))
-            or github.domain_matches(about["domain"], repositories))
-
-
-def connect(config, user, repository: Mapping[str, Any], installation_id) -> str:
-    """This repository is their website."""
-    name, known = str(repository["full_name"]).strip(), _connected(config)
-    same = known is not None and github.same_repository(known, repository)
-    if not same and github.repository_owned_elsewhere(config.organization, name):
-        return github.OWNED_ELSEWHERE
-    for last in (False, True):
-        try:
-            bind_website(config, user=user, repo=name, repository_id=known.repository_id if same else None)
-            break
-        except WebsiteAuthorityError as refused:
-            fresh = not last and refused.code in github.REMINT_FAILURES
-            if not fresh or not github.remint_installation_token(github.bind_installation_id(user, name, installation_id), name):
-                logger.warning("website_not_connected organization=%s code=%s", config.organization_id, refused.code)
-                return github.failure_reason(refused)
-    config.refresh_from_db()
-    clear_request(config)
-    return github.CONNECTED
+    return (sure() or sure(hints=host_config_hints(possible, rank_repositories(possible, **about), domain=about["domain"]))
+            or github.domain_matches(about["domain"], possible))

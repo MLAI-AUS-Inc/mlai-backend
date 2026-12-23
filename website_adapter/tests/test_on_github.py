@@ -1,0 +1,270 @@
+"""Between Connect GitHub and a website: several accounts, a list to choose from, and trips that end elsewhere."""
+from datetime import timedelta
+from unittest.mock import patch
+
+from django.core.cache import cache
+from django.test import override_settings
+from django.utils import timezone
+
+from content_factory.models import OrganizationContentConfig
+from content_factory.website_models import WebsiteConnection
+from integrations.models import GitHubInstallation
+from integrations.services import github_callback_reasons as github
+
+from .. import trips
+from ..models import WebsiteChange, WebsiteJob
+from .support import App, GitHub, founder, startup, website
+from .test_connecting import ON, _Founder
+
+
+@override_settings(**ON)
+class SeveralAccounts(_Founder):
+    """Ada has MLAI in her own account and in the organisation she works in."""
+
+    def setUp(self):
+        super().setUp()
+        GitHubInstallation.objects.all().delete()
+        self.github = GitHub("ada")
+        self.github.also_in("456", "wattle-labs")
+
+    def test_whoever_only_signs_in_can_choose_from_all_of_them(self):
+        self.github.repository("ada/notes")
+        self.github.repository("wattle-labs/api", at="456")
+        self.github.repository("wattle-labs/www", at="456", homepage="https://else.example", pushed_at=timezone.now().isoformat())
+        self.assertEqual(self.app.connect(self.github, existing_installation=True), "multiple_repos")
+        now = self.app.website()
+        self.assertEqual((now["button"]["does"], self.jobs()), ("choose_repository", []))
+        listed = self.app.repositories(self.github)
+        self.assertEqual(listed.status_code, 200)
+        self.assertEqual((sorted(listed.json()["repositories"]), listed.json()["button"]["does"]), (["ada/notes", "wattle-labs/api", "wattle-labs/www"], "connect"))
+        self.assertIn("Not in the list?", listed.json()["words"])
+        chosen = self.app.choose(self.github, "wattle-labs/www")
+        self.assertEqual((chosen.status_code, chosen.json()["state"]), (202, "getting_ready"))
+        self.assertEqual((self.connection.github_repo, self.connection.installation_id), ("wattle-labs/www", "456"))
+
+    def test_the_one_that_belongs_to_their_address_is_theirs_in_whichever_account(self):
+        self.github.repository("ada/notes")
+        self.github.repository("ada/api")
+        for number, about in enumerate(({"homepage": "https://www.banksia.example"}, {"files": {"CNAME": "banksia.example"}})):
+            with self.subTest(about):
+                cache.clear()
+                WebsiteJob.objects.all().delete()
+                OrganizationContentConfig.objects.all().delete()
+                self.github.repositories = self.github.repositories[:2]
+                self.github.repository("wattle-labs/www", 70 + number, at="456", **about)
+                self.github.repository("wattle-labs/app", 80 + number, at="456")
+                self.assertEqual(self.app.connect(self.github, existing_installation=True), "connected")
+                self.assertEqual((self.connection.repository_id, self.connection.installation_id), (70 + number, "456"))
+                self.assertEqual(self.jobs(), [("connect", "queued")])
+
+    def test_an_account_where_our_app_is_suspended_is_in_nobodys_way(self):
+        self.github.suspended.add("456")
+        self.github.repository("ada/notes")
+        self.github.repository("wattle-labs/www", at="456")
+        self.assertEqual(self.app.connect(self.github, existing_installation=True), "connected", "it is the only one there is")
+        self.assertEqual(self.connection.github_repo, "ada/notes")
+
+    def test_when_github_goes_away_in_between_they_try_again(self):
+        way = self.app.to_github(existing_installation=True)
+        with patch("integrations.services.github_callback_reasons.installation_choice", return_value=(None, github.UNAVAILABLE)), \
+                patch("website_adapter.access.listed", side_effect=OSError("away")):
+            self.assertEqual(self.app.connect(self.github, way=way, existing_installation=True), "unavailable")
+        now = self.app.website()
+        self.assertEqual((now["button"]["text"], now["button"]["does"], now["other"]["does"]), ("Try again", "sign_in", "connect"))
+        self.assertIn("didn't answer", now["words"])
+
+
+@override_settings(**ON)
+class TheList(_Founder):
+    def setUp(self):
+        super().setUp()
+        self.user = founder("ada", account_login="ada")
+        self.company = startup(self.user, "wattle.example", "Wattle")
+        self.app, self.github = App(self.user, self.company), GitHub("ada")
+
+    def signed_in(self, installation="123", hours=8, **values):
+        GitHubInstallation.objects.update_or_create(user=self.user, installation_id=installation, defaults={
+            "github_user_name": "ada", "github_user_token_encrypted": "of-the-founder", "github_token_expires_at": timezone.now() + timedelta(hours=hours), **values})
+
+    def names(self):
+        answer = self.app.repositories(self.github)
+        self.assertEqual(answer.status_code, 200, answer.content)
+        return answer.json()["repositories"]
+
+    def test_the_likeliest_comes_first_and_only_what_they_may_change(self):
+        self.signed_in()
+        for name, about in (("ada/tools", {}), ("ada/old-site", {"archived": True}), ("ada/theirs", {"permissions": {"push": False, "pull": True}}),
+                            ("ada/website", {"homepage": "https://wattle.example"}), ("ada/api", {})):
+            self.github.repository(name, **about)
+        names = self.names()
+        self.assertEqual((names[0], sorted(names)), ("ada/website", ["ada/api", "ada/tools", "ada/website"]))
+
+    def test_more_than_a_hundred(self):
+        self.signed_in()
+        for number in range(230):
+            self.github.repository(f"ada/n{number}")
+        self.assertEqual(len(self.names()), 230)
+        self.assertEqual(self.app.choose(self.github, "ada/N229").status_code, 202)
+        self.assertEqual(self.connection.github_repo, "ada/n229")
+
+    def test_after_their_sign_in_ran_out_only_their_own_account_answers(self):
+        self.github.also_in("456", "wattle-labs")
+        self.github.repository("ada/site")
+        self.github.repository("wattle-labs/secret-plans", at="456")
+        self.signed_in(hours=-1)
+        self.assertEqual(self.names(), ["ada/site"], "that is all there is")
+        self.assertIn("Give MLAI access", self.app.repositories(self.github).json()["words"])
+        self.signed_in("456", hours=-1, account_login="wattle-labs", account_type="Organization")
+        listed = self.app.repositories(self.github).json()
+        self.assertEqual((listed["repositories"], listed["button"]["does"]), (["ada/site"], "sign_in"))
+        self.assertNotIn("secret-plans", str(listed), "not everybody in an organisation sees all of it")
+        refused = self.app.choose(self.github, "wattle-labs/secret-plans")
+        self.assertEqual((refused.status_code, self.jobs()), (409, []))
+        self.assertIn("can't see wattle-labs/secret-plans", refused.json()["detail"])
+        self.signed_in("456", account_login="wattle-labs", account_type="Organization")
+        self.assertEqual(sorted(self.names()), ["ada/site", "wattle-labs/secret-plans"])
+        self.github.signed_in = False
+        self.assertEqual(self.names(), ["ada/site"], "they took it back on GitHub")
+
+    def test_two_users_on_github_are_one_founder_here(self):
+        self.github.also_in("456", "wattle-labs")
+        self.github.repository("ada/site")
+        self.github.repository("wattle-labs/www", at="456")
+        self.signed_in(hours=-1)
+        self.signed_in("456", github_user_name="ada-at-work", account_login="wattle-labs")
+        self.assertEqual(sorted(self.names()), ["ada/site", "wattle-labs/www"])
+        self.assertEqual(self.app.choose(self.github, "wattle-labs/www").status_code, 202)
+        self.assertEqual(GitHubInstallation.objects.get(installation_id="456").github_user_name, "ada-at-work")
+
+    def test_nothing_to_choose_from_says_what_to_do(self):
+        listed = self.app.repositories(self.github).json()
+        self.assertEqual((listed["repositories"], listed["button"]["does"]), ([], "connect"))
+        self.assertIn("can't see a repository of yours yet", listed["words"])
+        GitHubInstallation.objects.filter(user=self.user).delete()
+        self.assertEqual(self.names(), [])
+        self.signed_in("456", hours=-1, account_login="wattle-labs")
+        listed = self.app.repositories(self.github).json()
+        self.assertEqual((listed["repositories"], listed["button"]["text"]), ([], "Sign in to GitHub"))
+
+    def test_while_github_is_away(self):
+        self.signed_in()
+        self.github.repository("ada/site")
+        self.github.away = True
+        for answer in (self.app.repositories(self.github), self.app.choose(self.github, "ada/site")):
+            self.assertIn("GitHub doesn't answer", answer.json()["detail"])
+        self.assertEqual((self.app.repositories(self.github).status_code, self.jobs()), (503, []))
+
+    def test_what_can_not_be_taken_says_why(self):
+        self.signed_in()
+        self.github.repository("ada/site", 9)
+        website(founder("bo"), github_repo="ada/site", repository_id=9)
+        self.assertIn("another startup", self.app.choose(self.github, "ada/site").json()["detail"])
+        self.github.repository("ada/mine")
+        self.github.may["contents"] = "none"
+        refused = self.app.choose(self.github, "ada/mine")
+        self.assertEqual((refused.status_code, refused.json()["state"]), (409, "not_connected"))
+        self.assertIn("ontents", refused.json()["detail"], "the permission that is missing")
+        self.github.may["contents"] = "write"
+        with patch("website_adapter.repositories.bind_website", side_effect=github_says("github_repository_unavailable")):
+            self.assertIn("can't open ada/mine", self.app.choose(self.github, "ada/mine").json()["detail"])
+        with patch("website_adapter.repositories.bind_website", side_effect=github_says("github_repository_transient")):
+            self.assertIn("doesn't answer", self.app.choose(self.github, "ada/mine").json()["detail"])
+        self.assertEqual(self.jobs(), [])
+        self.assertEqual(self.app.choose(self.github, "ada/mine", folder="apps/web").status_code, 202)
+        self.assertEqual((self.connection.github_repo, self.connection.app_root), ("ada/mine", "apps/web"))
+        self.assertEqual(self.app.say(repository=["ada/mine"]).status_code, 400)
+
+    def test_a_repository_that_another_startup_left_is_free_again(self):
+        self.signed_in()
+        self.github.repository("ada/site", 9)
+        there = website(founder("bo"), github_repo="ada/site", repository_id=9)
+        self.assertEqual(self.app.choose(self.github, "ada/site").status_code, 409)
+        WebsiteConnection.objects.filter(pk=there.pk).update(state="disconnected")
+        for _ in range(2):
+            self.assertEqual(self.app.choose(self.github, "ada/site").status_code, 202)
+        self.assertEqual(self.jobs(), [("connect", "queued")])
+        OrganizationContentConfig.objects.filter(organization=there.organization).update(website_connection=None)
+        OrganizationContentConfig.objects.filter(organization=self.company.organization).update(website_connection=None)
+        WebsiteConnection.objects.all().delete()
+        self.assertEqual(self.app.choose(self.github, "ada/site").status_code, 409, "one that was connected before there were connections")
+
+    def test_only_the_owner_has_it(self):
+        stranger = App(founder("bo"), self.company)
+        for answer in (stranger.repositories(self.github), stranger.choose(self.github, "ada/site"),
+                       stranger.http.post("/api/v1/my-startup/website/github", {"company_id": str(self.company.pk)}, format="json")):
+            self.assertIn(answer.status_code, (403, 404))
+
+
+@override_settings(**ON)
+class Trips(_Founder):
+    def setUp(self):
+        super().setUp()
+        GitHubInstallation.objects.all().delete()
+
+    def shows(self):
+        now = self.app.website()
+        return now["words"], *(each and (each["text"], each["does"]) for each in (now["button"], now["other"]))
+
+    def test_the_way_back_leads_to_the_website_page_in_every_app(self):
+        self.github.repository("ada/site")
+        self.assertEqual(self.app.connect(self.github), "connected")
+        self.assertEqual(self.app.landed, f"https://chat.example/my-startup/website?company_id={self.company.pk}&github=connected")
+        for app in ("mobile", "desktop-dev"):
+            self.app.connect(self.github, returnTo=app)
+            self.assertRegex(self.app.landed, rf"^mlaichat(-dev)?://connections\?company_id={self.company.pk}&provider=github$")
+
+    def test_who_comes_back_by_hand_is_told_what_helps(self):
+        words, button, other = self.shows()
+        self.assertEqual((button, other), (("Connect GitHub", "connect"), None))
+        self.app.to_github()
+        words, button, other = self.shows()
+        self.assertIn("installed already", words)
+        self.assertEqual((button, other), (("Connect GitHub", "connect"), ("Check access", "sign_in")))
+        self.github.repository("ada/site")
+        self.assertEqual(self.app.connect(self.github, existing_installation=True), "connected")
+        self.assertEqual(trips.last(self.company.organization), "")
+
+    def test_each_end_has_its_words(self):
+        for reason, says, button, other in (
+                (github.NO_REPO, "can't see a repository", "connect", "sign_in"), (github.REPOSITORY_ACCESS, "couldn't open your repository", "connect", "sign_in"),
+                (github.OWNED_ELSEWHERE, "another startup", "choose_repository", "connect"), (github.MULTIPLE_REPOS, "Which repository", "choose_repository", "connect"),
+                (github.AUTHORIZATION_FAILED, "didn't finish", "sign_in", "connect"), (github.STARTUP_CHANGED, "didn't finish", "sign_in", "connect"),
+                (github.UNAVAILABLE, "didn't answer", "sign_in", "connect"), (github.CANCELLED, "installed already", "connect", "sign_in"),
+                (github.CONNECTED, "we get your website ready", "connect", None)):
+            with self.subTest(reason):
+                trips.ended(self.company.organization, reason)
+                words, *pressed = self.shows()
+                self.assertIn(says, words)
+                self.assertEqual([each and each[1] for each in pressed], [button, other])
+
+    def test_a_founder_who_has_been_there_for_another_startup_chooses(self):
+        GitHubInstallation.objects.create(user=self.user, installation_id="123", github_user_name="ada-codes")
+        self.app.to_github()
+        words, button, _ = self.shows()
+        self.assertIn("Which repository", words)
+        self.assertEqual(button[1], "choose_repository")
+
+    def test_a_website_that_needs_its_access_back_says_what_is_still_missing(self):
+        self.connected()
+        self.worker.finish(self.worker.claim(), "needs_founder", problem="reconnect_github", again_in=3600)
+        words, *pressed = self.shows()
+        self.assertNotIn("yet", words)
+        self.assertEqual([each[1] for each in pressed], ["reconnect_github", "sign_in"])
+        self.github.repositories[0]["at"] = "elsewhere"
+        self.assertEqual(self.app.connect(self.github), "no_repo")
+        self.assertIn("can't open ada/site there yet", self.shows()[0])
+
+    def test_choosing_ends_it_too(self):
+        self.github.repository("ada/one")
+        self.github.repository("ada/two")
+        self.app.connect(self.github)
+        self.assertEqual(trips.last(self.company.organization), "multiple_repos")
+        self.app.choose(self.github, "ada/one")
+        self.assertEqual(trips.last(self.company.organization), "")
+        self.assertEqual(WebsiteChange.objects.count(), 0)
+
+
+def github_says(code):
+    from content_factory.website_contract import WebsiteAuthorityError
+
+    return WebsiteAuthorityError(code, "older words")

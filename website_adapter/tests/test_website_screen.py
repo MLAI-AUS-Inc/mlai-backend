@@ -28,7 +28,7 @@ PROBLEMS = (
     ({"problem": "choose_website", "result": {"choices": ["apps/web", "apps/docs"]}}, "more than one website", None, "choose_repository"),
     ({"problem": "choose_website", "result": {"detail": "This repository is archived on GitHub, so nobody can change it."}}, "is archived", "choose_repository", "try_again"),
     ({"problem": "choose_website"}, "Choose where your articles belong", "choose_repository", "try_again"),
-    ({"problem": "reconnect_github"}, "Connect GitHub again", "reconnect_github", None),
+    ({"problem": "reconnect_github"}, "Connect GitHub again", "reconnect_github", "sign_in"),
 )
 
 
