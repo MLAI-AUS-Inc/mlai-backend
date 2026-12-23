@@ -269,6 +269,14 @@ class LaterOn(_Founder):
         self.worker.beat(job, setup={"branch": "live"})
         self.assertEqual(self.connection.branch, "main", "the founder has said since that it is this one")
 
+    def test_a_worker_finds_the_branch_under_another_name(self):
+        self.connected()
+        job = self.worker.claim()
+        self.worker.finish(job, "later", again_in=0, setup={"branch": "trunk"})
+        self.assertEqual((self.connection.branch, self.app.website()["state"]), ("trunk", "getting_ready"), "and nobody is asked")
+        again = self.worker.claim()
+        self.assertEqual((again["id"], again["website"]["branch"]), (job["id"], "trunk"))
+
     def test_what_is_not_text_or_not_a_folder(self):
         self.connected()
         for wrong in ({"folder": ["a"]}, {"folder": "../secrets"}, {"folder": "a" * 501}, {"note": {"a": 1}}, {"address": 7}):
