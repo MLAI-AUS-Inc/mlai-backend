@@ -248,9 +248,20 @@ def words_in(part: Mapping) -> Iterator[Tuple[str, str]]:
                 yield f"rows.{row}.{index}", cell
 
 
+def signed(document: Mapping, name: str) -> Mapping:
+    """The article with this name on it when nobody was chosen to be its author. Otherwise its page would say "By" and then
+    nothing, with no place to write a name. A note that asks for a name is settled by writing another one.
+    """
+    if document["author"]["name"]:
+        return document
+    author = checked_author({**document["author"], "name": name}, pictures=document["pictures"])
+    return {**document, "author": author, "notes": [
+        {**note, "words": note["words"] or author["name"]} if note["part"] == "author" else note for note in document["notes"]]}
+
+
 def current_notes(document: Mapping) -> List[Dict[str, str]]:
     """Notes from the writer, each only while the words it is about are still there."""
     texts = {part["id"]: " ".join(inline.words(text) for _, text in words_in(part)) for part in document["parts"]}
-    texts.update({"title": document["title"], "description": document["description"], "main-picture": "", "author": ""})
+    texts.update({"title": document["title"], "description": document["description"], "main-picture": "", "author": document["author"]["name"]})
     return [note for note in document["notes"]
             if note["part"] in texts and (not note["words"] or note["words"] in texts[note["part"]])]

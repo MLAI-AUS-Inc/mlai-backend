@@ -120,7 +120,13 @@ class LookTests(unittest.TestCase):
     def test_an_author_without_a_picture_has_initials_where_the_website_shows_them(self):
         inside = '<!--mlai:if author--><i>%%MLAI:AUTHOR-INITIALS%%</i><!--mlai:if author-picture--><img src="%%MLAI:AUTHOR-PICTURE%%"><!--mlai:end--><!--mlai:end-->'
         self.assertEqual(self.around(inside, article(author={"name": "Amara O'Neill"})), "<i>AO</i>")
-        self.assertEqual(self.around(inside, article(author={"name": ""})), "")
+
+    def test_an_emptied_name_of_the_author_keeps_its_place_and_nothing_else_does(self):
+        inside = ('By <!--mlai:if author--><b data-part="author" data-at="name">%%MLAI:AUTHOR-NAME%%</b>'
+                  '<!--mlai:if author-role--><i data-part="author" data-at="role">%%MLAI:AUTHOR-ROLE%%</i><!--mlai:end--><!--mlai:end-->')
+        self.assertEqual(self.around(inside, article(author={"name": "Amara", "role": "Founder"})),
+                         'By <b data-part="author" data-at="name">Amara</b><i data-part="author" data-at="role">Founder</i>')
+        self.assertEqual(self.around(inside, article(author={"name": "", "role": ""})), 'By <b data-part="author" data-at="name"></b>')
 
     def test_a_picture_and_its_words_stay_together_where_the_website_keeps_them_together(self):
         saved = look.read(site(**{"picture-captioned": '<figure%%MLAI:PART%%><img src="%%MLAI:SRC%%" alt="%%MLAI:ALT%%"><figcaption%%MLAI:AT%%>%%MLAI:WORDS%%</figcaption></figure>',

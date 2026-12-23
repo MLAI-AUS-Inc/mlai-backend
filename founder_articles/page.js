@@ -7,7 +7,8 @@
   const BECOMES = [["text", "Text", {}], ["heading", "Heading", { level: 2 }], ["heading", "Small heading", { level: 3 }],
     ["list", "List", {}], ["list", "Numbered list", { ordered: true }], ["quote", "Quote", {}]];
   const ADDS = [["text", "Text"], ["heading", "Heading"], ["list", "List"], ["quote", "Quote"], ["question", "Question and answer"]];
-  const HINTS = { title: "Title", description: "A sentence that says what this article is about", text: "Write here", question: "Question" };
+  const HINTS = { title: "Title", description: "A sentence that says what this article is about", text: "Write here", question: "Question",
+    name: "Name of the author", role: "Role", bio: "A few words about the author" };
 
   /* ---------------------------------------------------------------- talking to the app */
   const waiting = new Map();

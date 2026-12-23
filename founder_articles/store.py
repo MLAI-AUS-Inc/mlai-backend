@@ -6,7 +6,7 @@ from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Set
 from django.db import transaction
 
 from . import edits
-from .document import checked
+from .document import checked, signed
 from .models import Article, ArticleEdit
 
 
@@ -25,8 +25,17 @@ class NothingToTakeBack(Exception):
 
 def keep(run, document: Mapping) -> Article:
     """The article of a run. The first hand-over counts: later ones never replace what a founder may have changed."""
-    article, _ = Article.objects.get_or_create(run=run, defaults={"organization_id": run.organization_id, "document": checked(document)})
+    article, _ = Article.objects.get_or_create(run=run, defaults={
+        "organization_id": run.organization_id, "document": signed(checked(document), _name_of(run.organization))})
     return article
+
+
+def _name_of(organization) -> str:
+    """The name a startup goes by in public."""
+    from content_factory.models import OrganizationContentConfig
+
+    brand = OrganizationContentConfig.objects.filter(organization=organization).values_list("brand_name", flat=True).first()
+    return str(brand or "").strip() or organization.name
 
 
 def _history(article: Article) -> Iterable[Dict[str, Any]]:

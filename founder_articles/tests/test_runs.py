@@ -348,6 +348,14 @@ class ProgressTests(_OnNewPath):
     def test_nothing_is_now_while_an_article_waits_in_line(self):
         self.assertEqual(self.standing(self.run_(status="queued", document=False)), ["Up next"] * 6)
 
+    def test_everything_is_done_once_the_article_can_be_opened(self):
+        run = self.run_(document=False)
+        self.at(run, over=11)
+        self.assertEqual(self.standing(run), ["Done"] * 5 + ["Now"])
+        self.found[run.run_id] = {"complete": True, "document": article()}
+        runs.collect()
+        self.assertEqual(self.standing(run), ["Done"] * 6)
+
     def test_a_run_that_stopped_says_where_and_can_be_tried_again(self):
         run = self.run_(status="failed", document=False)
         ContentFactoryRun.objects.filter(pk=run.pk).update(resume_available=True)

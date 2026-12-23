@@ -192,7 +192,7 @@ def _optional(template: str, drawn: Callable[[str, str], str]) -> str:
 def _drawn(document: Mapping, look: Look) -> Tuple[str, List[str]]:
     """What stands around the body, and each list of contents in it."""
     author, contents = document["author"], []
-    shown = {"main-picture": document["main_picture"], "author": author["name"], "author-role": author["role"], "author-bio": author["bio"],
+    shown = {"main-picture": document["main_picture"], "author-role": author["role"], "author-bio": author["bio"],
              "author-picture": author["picture"], "description": document["description"], "topic": document["topics"]}
 
     def optional(name: str, inside: str) -> str:
@@ -203,6 +203,8 @@ def _drawn(document: Mapping, look: Look) -> Tuple[str, List[str]]:
         if name == "contents":
             contents.append(_contents(document, inside))
             return contents[-1]
+        if name == "author":
+            return inside  # An emptied name keeps its place, so that another one can be written there.
         if name == "main-picture" and not shown[name]:
             return f'<template data-mlai-spare="main-picture">{inside}</template>'  # Its place, for when a founder adds one.
         return inside if shown.get(name) else ""

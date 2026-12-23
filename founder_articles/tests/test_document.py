@@ -5,7 +5,7 @@ import random
 import unittest
 
 from founder_articles import edits, package
-from founder_articles.document import FORMAT, NotAnArticle, checked, current_notes, new_id, words_in
+from founder_articles.document import FORMAT, NotAnArticle, checked, current_notes, new_id, signed, words_in
 from founder_articles.tests.sample import STORE, article, part
 
 
@@ -34,6 +34,17 @@ class DocumentTests(unittest.TestCase):
         self.assertEqual(len(current_notes(document)), 1)
         edited = change(document, {"do": "words", "part": "intro", "at": "text", "html": "Councils plant many trees."})
         self.assertEqual(current_notes(edited), [])
+
+    def test_an_article_without_an_author_carries_the_startups_name_until_another_is_written(self):
+        asks = {"part": "author", "text": "Choose whose name goes on it.", "words": ""}
+        document = signed(article(author={}, notes=[asks]), "Banksia & Co")
+        self.assertEqual((document["author"]["name"], current_notes(document)), ("Banksia & Co", [{**asks, "words": "Banksia & Co"}]))
+        self.assertEqual(checked(document), document)
+        for name in ("Amara Osei", ""):
+            edited = change(document, {"do": "words", "part": "author", "at": "name", "html": name})
+            self.assertEqual((edited["author"]["name"], current_notes(edited)), (name, []))
+        chosen = article(notes=[asks])
+        self.assertEqual((signed(chosen, "Banksia & Co"), current_notes(chosen)), (chosen, [asks]))
 
 
 class ChangeTests(unittest.TestCase):

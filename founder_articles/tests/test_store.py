@@ -9,6 +9,7 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from content_factory.founder_journey_testing import make_new_journey_org
+from content_factory.models import OrganizationContentConfig
 from founder_articles import asked, lease, publishing, runs, store, website
 from founder_articles.edits import changed
 from founder_articles.models import Article, ArticleEdit
@@ -47,6 +48,16 @@ class SavingTests(_WithArticle):
         self.words("Mine.")
         again = store.keep(self.run_, article(title="Something else"))
         self.assertEqual((again.pk, again.document["title"], again.number), (self.article.pk, "How to pick a street tree", 1))
+
+    def test_an_article_nobody_was_chosen_for_carries_the_name_of_the_startup(self):
+        def name():
+            Article.objects.all().delete()
+            return store.keep(self.run_, article(author={})).document["author"]["name"]
+
+        self.assertEqual(self.article.document["author"]["name"], "Ada Lovelace")
+        self.assertEqual(name(), self.organization.name)
+        OrganizationContentConfig.objects.filter(organization=self.organization).update(brand_name="Banksia & Co")
+        self.assertEqual(name(), "Banksia & Co")
 
     def test_a_save_is_kept_once_however_often_it_is_sent(self):
         name = press()

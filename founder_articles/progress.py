@@ -23,7 +23,7 @@ _OVER = ("completed", "failed", "skipped")
 def lines(run) -> List[Dict[str, Any]]:
     """The lines and where each stands, as the progress page of the apps reads them."""
     steps, stopped = dict(run.steps.values_list("step_key", "status")), run.status in _STOPPED
-    at = -1 if run.status in _WAITING else _stopped_at(steps) if stopped else _at(steps)
+    at = -1 if run.status in _WAITING else len(LINES) if run.status == "completed" else _stopped_at(steps) if stopped else _at(steps)
     now, later = (("failed", "Stopped here"), ("pending", None)) if stopped else (("running", "Now"), ("pending", "Up next"))
     shown = []
     for index, (name, words, _) in enumerate(LINES):
