@@ -409,11 +409,11 @@ def _setup(setup: Optional[WebsiteSetup]) -> Optional[Dict[str, Any]]:
             "prepared_commit": setup.prepared_commit, "prepared_at": setup.prepared_at.isoformat() if setup.prepared_at else None}
 
 
-def author(job: WebsiteJob, connection) -> Dict[str, Any]:
+def author(job: WebsiteJob, connection) -> Dict[str, str]:
     """Whose GitHub name our commits carry: whoever pressed, or else whoever connected the website. A host like Vercel
-    only builds a private repository's commit when its author may open the project there."""
+    only builds a private repository's commit when its author may open the project there. Connecting GitHub again renews it."""
     from integrations.models import GitHubInstallation
 
     names = dict(GitHubInstallation.objects.filter(installation_id=connection.installation_id).exclude(github_user_name="")
                  .values_list("user_id", "github_user_name"))
-    return {"login": names.get(job.asked_by_id) or names.get(connection.authorized_by_id) or "", "id": None}
+    return {"login": names.get(job.asked_by_id) or names.get(connection.authorized_by_id) or ""}

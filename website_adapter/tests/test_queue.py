@@ -60,7 +60,7 @@ class Queue(TestCase):
         self.assertEqual(job["website"], {"id": str(self.website.pk), "repository": "ada/site", "branch": "main", "app_folder": "",
                                           "address": "https://example.test"})
         self.assertEqual((job["kind"], job["request"], job["saved"]), ("publish", {"articles": [{"title": "One"}]}, {}))
-        self.assertEqual((job["author"], job["others"]), ({"login": "ada-codes", "id": None}, []))
+        self.assertEqual((job["author"], job["others"]), ({"login": "ada-codes"}, []))
         self.assertEqual((job["setup"]["facts"], job["setup"]["method_version"]), ({"host": "vercel"}, 1))
         self.assertEqual([row["number"] for row in job["changes"]], [1, 2])
         self.assertEqual(unpacked(job["changes"][0]["contents"])["new"], b"after")

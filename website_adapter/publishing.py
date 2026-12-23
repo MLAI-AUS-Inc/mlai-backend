@@ -39,8 +39,7 @@ def read(organization, user, *, only: Optional[Sequence[str]] = None) -> Dict[st
         queue.founder_is_back(website.connection)
     may = may_publish(user, organization)
     page = shown.articles_page(website, may=may)
-    articles = {str(article.pk): shown.article(website, str(article.pk), _written().package_of(article)["version"],
-                                               not_ready=_written().not_ready(article), may=may)
+    articles = {str(article.pk): shown.article(website, str(article.pk), _written().version(article), not_ready=_written().not_ready(article), may=may)
                 for article in _articles(organization, only)}
     return {"website": {**website.standing, "host": website.host}, "canPublish": may, "articlesPage": page, "articles": articles,
             "pollAfterMs": shown.ask_again_in(website, [page, *articles.values()])}
@@ -62,6 +61,13 @@ def press(organization, user, *, articles: Sequence[Mapping[str, str]], articles
             raise CantPublish("Your articles page changed since you looked. Look at it once more, then publish.")
         page = {queue.of_setup(website.setup.pk): None} if website.setup else {}
         _ask(website, packages if articles else page, page, {"by": user.pk, "at": timezone.now().isoformat()}, user)
+
+
+def holds(organization, article_id: str) -> bool:
+    """Whether an article is on the website of a startup, or on its way there or out of there. Then it can't just be deleted."""
+    website = Website(organization)
+    return website.newest(article_id) is not None or any(
+        article_id in map(queue.id_in, job.about) for job in website.jobs if job.kind != WebsiteJob.CHECK)
 
 
 def _ask(website: "Website", asked: Dict[str, Any], page: Dict[str, Any], pressed: Mapping[str, Any], user) -> None:
@@ -190,10 +196,10 @@ class Website:
 
     @cached_property
     def cancelled(self) -> Dict[str, Mapping[str, Any]]:
-        """What the last publish of something said, when it ended without getting there."""
+        """What the last publish of an article, or of the articles page, said when it ended without getting there."""
         ended = WebsiteJob.objects.filter(connection=self.connection, kind=WebsiteJob.PUBLISH, state__in=queue.ENDED)
-        last = {name: job for job in ended.only("state", "about", "result").order_by("created_at") for name in job.about}
-        return {name: job.result for name, job in last.items() if job.state == WebsiteJob.CANCELLED}
+        last = {queue.id_in(name): job for job in ended.only("state", "about", "result").order_by("created_at") for name in job.about}
+        return {each: job.result for each, job in last.items() if job.state == WebsiteJob.CANCELLED}
 
     def address(self, row: WebsiteChange) -> str:
         """Where a visitor finds it."""

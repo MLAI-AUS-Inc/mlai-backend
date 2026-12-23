@@ -21,7 +21,8 @@ _LABELS = {PUBLISHING: "Publishing", REMOVING: "Being taken off", NEEDS_YOU: "Yo
            CHANGED: "Live, without your last changes"}
 #: The button says in a word or two what a worker is doing, so that it never gets wider than it was before the press.
 _IN_SHORT = {"Checking it with your newest code": "Checking", "Adding it to a copy of your website": "Checking", "Looking at every page": "Checking",
-             "Fitting it to your newest code": "Fitting it in", "Waiting for your other change to go in first": "Waiting",
+             "Building a copy of your website": "Checking", "Checking every page": "Checking", "Fitting it to your newest code": "Fitting it in",
+             "Making a place for your articles": "Fitting it in", "Waiting for your other change to go in first": "Waiting",
              "Adding it to your website": "Adding it", "Trying it at your host first": "Testing it", "Going live": "Going live",
              "Taking it out again": "Taking it back"}
 #: Milliseconds until a screen asks again. It also asks when the founder comes back to it.
@@ -36,7 +37,7 @@ _OLDER_LIVE = "Your website still shows it without your last changes."
 _NOT_OPENED = "It is in your website's code. We couldn't open your website to look at it."
 #: Why a publish ended without getting there, when nobody planned that in the app.
 ENDED = {"look_again": "Your articles page changed after you pressed Publish. Look at it once more, then publish again.",
-         "closed_on_github": "This was closed on GitHub, so it isn't on your website. Publish again when you want it there."}
+         "closed_on_github": "This was closed on GitHub, so nothing changed on your website. Publish again when you want it there."}
 
 Button = Optional[Dict[str, Any]]
 _Shown = Tuple[str, str, Button, Button]        # The state, one sentence, what to press, and what else to press.
@@ -49,14 +50,14 @@ class _Thing(NamedTuple):
     live: Optional[WebsiteChange]           # How it is on the website now, in whatever version.
     is_live: bool                           # In this version.
     view: Button                            # Opens it there.
-    first: str = ""                         # What the founder should know before they press.
+    page: Button = None                     # Shows the articles page that comes along.
     not_ready: str = ""                     # Why it can't be published yet.
 
 
 def article(website: "Website", article_id: str, version: str, *, not_ready: str, may: bool) -> Dict[str, Any]:
     name, live = queue.of_article(article_id, version), website.newest(article_id)
     thing = _Thing(name, live, website.is_live(name), live and _view("View article", website.address(live)),
-                   _WITH_PAGE if website.brings_page else "", not_ready)
+                   _button("See that page", "articles_page") if website.brings_page else None, not_ready)
     return {"version": version, "liveVersion": live.article_version if live else "", **_as_sent(thing, _of(website, thing), may)}
 
 
@@ -105,9 +106,10 @@ def _of(website: "Website", thing: _Thing) -> _Shown:
     if any(not job.problem for job in publishing):
         words = _EARLIER
     else:
-        ended = website.cancelled.get(thing.name, {})
-        words = next((words for how, words in ENDED.items() if how in ended), _OLDER_LIVE if thing.live else thing.first)
-    return CHANGED if thing.live else READY, words, _button("Publish changes" if thing.live else "Publish", "publish"), thing.view
+        ended = website.cancelled.get(queue.id_in(thing.name), {})
+        words = next((words for how, words in ENDED.items() if how in ended), _OLDER_LIVE if thing.live else _WITH_PAGE if thing.page else "")
+    other = thing.view or (thing.page if words in (_WITH_PAGE, ENDED["look_again"]) else None)
+    return CHANGED if thing.live else READY, words, _button("Publish changes" if thing.live else "Publish", "publish"), other
 
 
 def website_first(website: "Website") -> Tuple[str, str, Button]:
@@ -150,7 +152,8 @@ def _stopped(website: "Website", thing: _Thing, job: WebsiteJob) -> _Shown:
 
 
 def _button(text: str, does: str, *, link: str = "", busy: bool = False, step: str = "") -> Dict[str, Any]:
-    """``does``: publish, connect, link, reconnect_github, choose_website or address. Empty when it can't be pressed.
+    """``does``: publish, link, or what to open the website screen for: connect, reconnect_github, choose_website, address or
+    articles_page. Empty when it can't be pressed.
     ``step``: what is happening right now in full, for who can't see a button or rests on it."""
     return {"text": text, "does": does, "link": link, "busy": busy, "step": step}
 

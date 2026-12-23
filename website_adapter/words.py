@@ -22,7 +22,7 @@ class _Said(NamedTuple):
 
 PROBLEMS: Mapping[str, _Said] = {
     # The founder can do something.
-    "reconnect_github": _Said("We can't open your website's code on GitHub any more. Connect GitHub again and we carry on from here.",
+    "reconnect_github": _Said("Your GitHub connection doesn't work any more. Connect GitHub again and we carry on from here.",
                               RECONNECT, "Connect GitHub"),
     "choose_website": _Said("We found more than one website or blog in your code. Choose where your articles belong, and we carry on.",
                             CHOOSE, "Choose your website"),

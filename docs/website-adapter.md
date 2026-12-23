@@ -63,15 +63,21 @@ Reading needs the right to read the startup, and the press needs the right to pu
 - `state` is one of `not_connected`, `getting_ready`, `needs_you`, `on_us`, `cannot`, `leaving`, `not_ready`, `ready`,
   `publishing`, `removing`, `live`, `changed`. A screen needs it for its colours only: `words`, `button`, `other` and
   `label` (for a list) say everything.
-- `button.does` is `publish`, `connect`, `link`, `reconnect_github`, `choose_website`, `address`, or empty when it can't be
-  pressed. `busy` means: show a spinner with this text. It is a word or two, so that a button never gets wider than it was,
-  and `step` has all of it for a screen reader.
+- `button.does` is `publish`, `link` (open `link`), or what the website screen opens with: `connect`, `reconnect_github`,
+  `choose_website`, `address`, or `articles_page`, to look at the page a first article brings along. It is empty when the
+  button can't be pressed. `busy` means: show a spinner with this text. It is a word or two, so that a button never gets
+  wider than it was, and `step` has all of it for a screen reader.
 - `pollAfterMs` is how long a screen can wait before it asks again: seconds while something is on its way, a minute when
   nothing is. A screen also asks when the founder comes back to it, and then we look at once whether they did their part.
 - A new version replaces an older one that isn't in their code yet, and follows one that is. Presses that no worker began
   with go together. A check makes way for a press.
 - An article that can't go in with the others never holds them up. It gets a job of its own (`left_out` in the result says
   which), and there it can be mended. One that was alone already needs a person.
+- When the articles page had to change to fit the founder's newest code, nothing is published. The job ends as `cancelled`
+  with `look_again`, the new page waits in the list of changes with its pictures, and the founder looks at it and presses
+  once more.
+- `publishing.holds(organization, article_id)` says whether an article is on the website or on its way there or out of
+  there. One that is can't be deleted here before it is taken off.
 
 `publishing.py` is the press, and `shown.py` has every state, sentence and button.
 

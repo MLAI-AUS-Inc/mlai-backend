@@ -69,7 +69,9 @@ def _tell_founder(job: WebsiteJob, news: str) -> None:
         subject, body, button, link = _is_live(job, titles)
     else:
         words = next((words for how, words in ENDED.items() if how in job.result), "") if news == _CANCELLED else said(job.problem, host=_host(job))["words"]
-        subject, body, button, link = _NOT_YET.get(job.kind, "Your website needs you"), words, "Open MLAI", ""
+        only_the_page = job.kind == WebsiteJob.PUBLISH and not job.request.get("articles")
+        subject = "Your articles page isn't on your website yet" if only_the_page else _NOT_YET.get(job.kind, "Your website needs you")
+        body, button, link = words, "Open MLAI", ""
     about = "article" if job.kind in (WebsiteJob.PUBLISH, WebsiteJob.REMOVE) else "website"        # Decides who on a team may hear it.
     notify_website_work(job.connection.organization, f"{about}:{job.pk}:{news}", subject=subject, body=body, button=button, link=link, user=job.asked_by)
 

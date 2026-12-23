@@ -76,6 +76,7 @@ class Press(_Startup, TestCase):
         article = seen["articles"][str(self.one.pk)]
         self.assertEqual((article["state"], article["label"], article["words"], article["button"]),
                          ("ready", "Not published", "This also puts your articles page on your website.", {"text": "Publish", "does": "publish", "link": "", "busy": False, "step": ""}))
+        self.assertEqual((article["other"]["text"], article["other"]["does"], seen["articlesPage"]["other"]), ("See that page", "articles_page", None))
 
         answer = self.app.press(self.one, page=page["id"])
         self.assertEqual((answer.status_code, answer.json()["articles"][str(self.one.pk)]["button"]["text"]), (202, "Starting…"))
@@ -95,7 +96,7 @@ class Press(_Startup, TestCase):
         self.assertEqual((article["state"], article["label"], article["words"], article["liveVersion"], article["other"]), ("live", "Live", "", "v1", None))
         self.assertEqual(article["button"], {"text": "View article", "does": "link", "link": "https://example.test/blog/how-to-pitch", "busy": False, "step": ""})
         self.assertEqual(self.app.see()["articlesPage"]["button"]["link"], "https://example.test/blog")
-        self.assertEqual(self.app.see(self.two)["words"], "", "the next article brings no page")
+        self.assertEqual((self.app.see(self.two)["words"], self.app.see(self.two)["other"]), ("", None), "the next article brings no page")
 
     def test_pressing_twice_publishes_once(self):
         for _ in range(3):
@@ -114,6 +115,25 @@ class Press(_Startup, TestCase):
             self.assertIn(said, answer.json()["detail"])
             self.assertEqual(answer.json()["articles"][str(self.one.pk)]["state"], "ready", "the answer has what they need to press again")
         self.assertEqual(self.jobs(), [])
+
+    def test_an_articles_page_that_had_to_change_is_looked_at_once_more(self):
+        """The founder's own website changed, and the page they saw did not fit it any more."""
+        for articles in ((self.one,), ()):
+            WebsiteJob.objects.all().delete()
+            WebsiteChange.objects.all().delete()
+            self.record(page := change("setup"))
+            self.app.press(*articles, page=page["id"])
+            self.turn("cancelled", result={"look_again": True}, changes=[{"id": page["id"], "state": "dropped"}, new := change("setup")])
+            seen = self.app.see()
+            article = seen["articles"][str(self.one.pk)]
+            self.assertEqual((seen["articlesPage"]["id"], seen["articlesPage"]["words"], seen["articlesPage"]["state"]), (new["id"], shown.ENDED["look_again"], "ready"))
+            self.assertEqual((article["words"], article["other"]["does"]), (shown.ENDED["look_again"] if articles else "This also puts your articles page on your website.", "articles_page"))
+            self.edit(self.one)
+            self.assertEqual(self.app.see(self.one)["words"], article["words"], "an edit doesn't make it untrue")
+            self.assertEqual(self.app.press(*articles, page=page["id"]).status_code, 409, "that is the page from before")
+            self.app.press(*articles, page=new["id"])
+            self.turn("done", changes=[{"id": new["id"], "state": "live", "landed": {"seen_live_at": "2026-12-23T05:02:00+00:00"}}, *map(self.live, articles)])
+            self.assertEqual({each["words"] for each in (self.app.see()["articlesPage"], *self.app.see()["articles"].values())}, {""})
 
     def edited_meanwhile(self, app, page):
         body = {"company_id": str(self.company.pk), "articlesPage": page, "articles": [{"id": str(self.one.pk), "version": "v0"}]}
@@ -356,6 +376,24 @@ class Press(_Startup, TestCase):
         self.turn("done", changes=[gone])
         self.assertEqual((self.app.see(self.one)["state"], self.app.press(self.one).status_code), ("ready", 202), "it can be published again")
 
+    def test_what_is_on_the_website_or_on_its_way_there_can_not_just_be_deleted(self):
+        def held():
+            return publishing.holds(self.website.organization, str(self.one.pk)), publishing.holds(self.website.organization, str(self.two.pk))
+
+        queue.ask(self.website, CHECK, about=[queue.of_article(self.one.pk, "v1")])
+        self.assertEqual(held(), (False, False), "a check puts nothing online")
+        self.app.press(self.one)
+        self.assertEqual(held(), (True, False))
+        self.turn("done", changes=[self.live(self.one)])
+        self.edit(self.one)
+        self.assertEqual(held(), (True, False), "in whatever version")
+        queue.ask(self.website, WebsiteJob.REMOVE, about=[f"article:{self.one.pk}"])
+        self.assertEqual(held(), (True, False))
+        self.turn("done", changes=[change("removal", state="live", takes_out=[str(WebsiteChange.objects.get().pk)])])
+        self.assertEqual(held(), (False, False))
+        OrganizationContentConfig.objects.filter(organization=self.website.organization).update(website_connection=None)
+        self.assertEqual(held(), (False, False))
+
     # --- who may
 
     def test_only_those_who_may_publish_can(self):
@@ -412,6 +450,12 @@ class Afterwards(_Startup, TestCase):
             self.assertEqual((self.app.see(self.one)["state"], self.app.see(self.one)["words"]), ("ready", words))
             staff, letters = self.told()
         self.assertEqual((staff, letters), ([], ["Your article isn't on your website yet"] * 2))
+        self.record(page := change("setup"))
+        self.app.press(page=page["id"])
+        self.turn("needs_founder", problem="host_refused")
+        self.assertIn("Your articles page isn't on your website yet", self.told()[1])
+        WebsiteChange.objects.all().delete()
+        WebsiteJob.objects.all().delete()
         self.app.press(self.one)
         self.turn("done", changes=[self.live(self.one)])
         self.assertEqual(self.app.see(self.one)["words"], "")
