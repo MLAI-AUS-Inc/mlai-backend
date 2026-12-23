@@ -248,6 +248,21 @@ def _keep_picture(document: Dict[str, Any], command: Mapping) -> None:
     document["pictures"][key] = checked_picture(key, command.get("picture"))
 
 
+def _instead(document: Dict[str, Any], command: Mapping) -> None:
+    """Other parts in the place of one. The first of the same kind goes on as that part, and its notes stay with it."""
+    old, parts = _part(document, command.get("part")), [dict(part) for part in command["parts"]]
+    if len(document["parts"]) + len(parts) > MAX_PARTS:
+        raise NotAnArticle("This article has too many parts.")
+    index = position(document, old["id"])
+    above = next((part["level"] for part in reversed(document["parts"][:index]) if part["kind"] == HEADING), 2)
+    for part in parts:
+        if part["kind"] == HEADING:
+            part["level"] = old.get("level", above)
+    goes_on = next((part for part in parts if part["kind"] == old["kind"]), parts[0] if parts else {})
+    goes_on["id"] = old["id"]
+    document["parts"][index:index + 1] = [kept for kept in (_kept(document, part) for part in parts) if kept]
+
+
 def in_paragraphs(part_id: str, texts: Sequence[str]) -> List[Dict[str, Any]]:
     """The commands that put these paragraphs in the place of one."""
     first, *more = texts
@@ -263,8 +278,8 @@ def in_paragraphs(part_id: str, texts: Sequence[str]) -> List[Dict[str, Any]]:
 # What the founder's app may send.
 COMMANDS = {"words": _set_words, "add": _add, "remove": _remove, "move": _move, "set": _set, "become": _become, "about": _about,
             "show-picture": _show_picture, "settle": _settle}
-# What only this server does, after it made or checked a picture itself.
-OWN_COMMANDS = {**COMMANDS, "keep-picture": _keep_picture}
+# What only this server does, with what the writer or the picture maker gave it.
+OWN_COMMANDS = {**COMMANDS, "keep-picture": _keep_picture, "instead": _instead}
 
 
 def changed(document: Mapping, commands: Sequence[Mapping], *, own: bool = False) -> Changed:

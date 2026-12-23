@@ -81,6 +81,12 @@ A frame checks `event.source` and `key`. The phone app receives the same message
 The page shows a grey box, and the founder makes the picture at no cost or leaves it out. Until then it is one of the
 `notes`. Only the founder sees that place: it is left out of what is copied, published or given to an agent.
 
+**A change asked for in words** is made in content-factory (`POST /api/article-changes`). It gets the part, a few parts around
+it, the title and the description, and nothing about the website. `result.parts` is what goes in the place of that part, in the
+format of the document but without ids: another kind of part, several, or none. The first of the same kind keeps the id, so its
+notes stay with it. The title and the description come back as one line. When nothing can be changed, `reason` tells the founder
+which fact is missing, or which button does what they asked for.
+
 **A save** names what it changes and carries a `press` of its own, so sending it twice saves it once. It is refused only when
 somebody else changed the same parts since `number`. The answer then holds the article as it is, and nothing typed is lost.
 
