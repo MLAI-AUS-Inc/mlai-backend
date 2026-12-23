@@ -32,6 +32,11 @@ def lines(run) -> List[Dict[str, Any]]:
     return shown
 
 
+def doing(run) -> str:
+    """What is happening to the article at this moment. Empty while it waits for its turn."""
+    return next((line["copy"]["headline"] for line in lines(run) if line["status"] == "running"), "")
+
+
 def _at(steps: Mapping[str, str]) -> int:
     """The furthest line that was begun, or the one after it when nothing in it is left to do. The last one stays until
     the article can be opened."""

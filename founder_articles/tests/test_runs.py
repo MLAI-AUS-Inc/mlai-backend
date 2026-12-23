@@ -315,11 +315,15 @@ class ProgressTests(_OnNewPath):
             run.steps.update_or_create(step_key=name, defaults={
                 "display_order": order, "status": "completed" if order < over else state if name == now else "pending"})
 
-    def page(self, run):
+    def journey(self, run=None):
+        """What the home page hears, or the page of one run."""
         with override_settings(**ALL_FLAGS_ON):
-            answer = self.client_.get("/api/v1/my-startup/journey", {"company_id": str(self.company.pk), "runId": run.run_id})
+            answer = self.client_.get("/api/v1/my-startup/journey", {"company_id": str(self.company.pk), **({"runId": run.run_id} if run else {})})
         self.assertEqual(answer.status_code, 200, answer.data)
-        return answer.data["article"]
+        return answer.data
+
+    def page(self, run):
+        return self.journey(run)["article"]
 
     def standing(self, run):
         return [line["copy"]["body"] for line in self.page(run)["progress"]]
@@ -351,6 +355,32 @@ class ProgressTests(_OnNewPath):
         self.assertEqual(self.standing(run), ["Done"] * 3 + ["Stopped here", None, None])
         self.assertIs(self.page(run)["resumeAvailable"], True)
 
+    def test_the_home_page_says_what_is_being_done_and_leads_there(self):
+        run = self.run_(status="queued", document=False)
+
+        def hears(headline, body):
+            for journey in (self.journey(), self.journey(run)):
+                self.assertEqual((journey["state"], journey["headline"], journey["body"]), ("working", headline, body))
+                self.assertEqual((journey["next"]["kind"], journey["next"]["label"], journey["next"]["runId"]), ("view_progress", "See progress", run.run_id))
+                self.assertIsNone(journey.get("copyId"))        # With one, the apps would use general words of their own.
+
+        hears("Your article is on its way", "We're about to start.")
+        ContentFactoryRun.objects.filter(pk=run.pk).update(result={"queue_name": "default", "queued_at": timezone.now().isoformat()})
+        hears("Your article is on its way", "You're 1st in line.")
+        ContentFactoryRun.objects.filter(pk=run.pk).update(status="running")
+        self.at(run, over=4, now="plan_article")
+        hears("We're writing your article", "Planning the article.")
+        ContentFactoryRun.objects.filter(pk=run.pk).update(created_at=timezone.now() - timedelta(hours=5))
+        hears("We're writing your article", "Planning the article. This one takes a little longer than usual.")
+        ContentFactoryRun.objects.filter(pk=run.pk).update(status="completed", created_at=timezone.now())
+        self.at(run, over=11)
+        hears("We're writing your article", "Getting it ready for you to read.")        # Until the article can be opened.
+
+    def test_a_founder_we_can_write_to_hears_that_a_letter_comes(self):
+        self.run_(status="running", document=False)
+        with mock.patch("content_factory.founder_journey.draft_ready_notifications", return_value=True):
+            self.assertEqual(self.journey()["body"], "Reading what others wrote about this topic. We'll email you when it's ready.")
+
     def test_a_run_on_the_older_path_shows_its_steps_as_before(self):
         run = self.run_(status="running", marked=False, document=False)
         ContentFactoryRun.objects.filter(pk=run.pk).update(resume_available=True)
@@ -358,6 +388,7 @@ class ProgressTests(_OnNewPath):
         page = self.page(run)
         self.assertEqual([line["id"] for line in page["progress"]], list(self.STEPS))
         self.assertIs(page["resumeAvailable"], True)
+        self.assertEqual((self.journey()["headline"], self.journey()["copyId"]), ("Working on it", "working"))
 
 
 class TeamTests(_OnNewPath):
