@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 import re
-from typing import Any, Dict, List, Mapping, NamedTuple, Optional, TYPE_CHECKING, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, TYPE_CHECKING, Tuple
 
 from django.utils import timezone
 
@@ -48,12 +48,17 @@ class Going(NamedTuple):
         return sum(max(1, len(row.made.get("addresses") or ())) for row in (*self.articles, *([self.page] if self.page else [])))
 
 
+def articles_of(on: Iterable[WebsiteChange]) -> Dict[str, WebsiteChange]:
+    """The articles that visitors find there, by id, each as it is there now. One from before this app has no address any more
+    when the founder deleted its page."""
+    there = {row.article_id: row for row in on if row.article_id}
+    return {each: row for each, row in there.items() if row.made.get("addresses") or not row.imported}
+
+
 def going(website: "Website", article_id: str = "", *, disconnects: bool = False) -> Going:
-    """With this article, or with all of them. One that is on its way off doesn't count as one that stays, and one from before
-    this app that has no page any more doesn't count at all. The articles page of an older website is looked after by the
-    older code, so it only goes when its owner disconnects."""
-    there = {row.article_id: row for row in website.on if row.article_id}
-    there = {each: row for each, row in there.items() if row.made.get("addresses") or not row.imported}
+    """With this article, or with all of them. One that is on its way off doesn't count as one that stays. The articles page
+    of an older website is looked after by the older code, so it only goes when its owner disconnects."""
+    there = articles_of(website.on)
     leaving = {queue.id_in(name) for job in website.jobs if job.kind == WebsiteJob.REMOVE and not queue.is_ending(job) for name in job.about}
     chosen = [row for each, row in there.items() if not article_id or each == article_id]
     stays = there.keys() - {row.article_id for row in chosen} - leaving

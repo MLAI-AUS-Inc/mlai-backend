@@ -228,7 +228,7 @@ def sweep(now: Optional[datetime] = None) -> Dict[str, Any]:
         try:
             if queue.take(job.pk, "the backend"):
                 rows = WebsiteChange.objects.filter(connection=job.connection).defer("contents", "checked")
-                kept = {row.article_id for row in what_is_on(rows) if row.article_id}
+                kept = ways_out.articles_of(what_is_on(rows))
                 queue.finish(job.pk, "the backend", {"state": WebsiteJob.DONE, "result": {"kept": len(kept)}})
                 ended += 1
         except Exception:

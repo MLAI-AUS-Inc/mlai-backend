@@ -252,6 +252,13 @@ class WaysOut(_Older):
         self.assertEqual(self.app.leaving()["last"]["words"].partition(".")[0], "Nothing changed on example")
         self.assertEqual(set(current_articles(self.website.organization)), {self.pitch, self.hire, self.draft})
 
+    def test_only_what_is_still_there_is_kept(self):
+        self.looked(*self.found(self.pitch, self.hire, self.draft, gone=[self.draft]))
+        self.app.leave("disconnect_keep")
+        WebsiteJob.objects.filter(kind=DISCONNECT).update(created_at=timezone.now() - timedelta(minutes=11))
+        leaving.sweep()
+        self.assertTrue(self.app.leaving()["last"]["words"].startswith("Your 2 articles stay on example.test, in your own code. To take them out later, connect"))
+
     def test_without_us_when_our_access_is_gone(self):
         self.looked()
         self.app.leave("disconnect_take_out")
