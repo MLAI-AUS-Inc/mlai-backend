@@ -30,7 +30,8 @@ _TITLES = {NOT_CONNECTED: "Connect your website", GETTING_READY: "We are getting
 _CONNECT = "Connect GitHub, and we get your website ready for articles. Nothing on it changes before you publish."
 _OWNER = "An owner of your GitHub organisation has to approve this first. Once they do, we carry on by ourselves."
 _WHICH = "Which repository holds your website? Choose it, and we get it ready for articles. Nothing on your website changes before you publish."
-_WORKING = "We find the right place for your articles and try it on a copy of your website. This can take up to half an hour, and you can leave this page."
+_WORKING = ("We find the right place for your articles and try it on a copy of your website. This can take up to half an hour. "
+            "You can leave this page, and we let you know when it is ready.")
 _LONGER = "This takes longer than usual. We keep trying, and you can leave this page."
 _LONG = timedelta(minutes=20)           # In the queue, before we say so.
 #: In milliseconds, how soon a screen asks again: while we work, while something may have changed, and otherwise.
@@ -44,7 +45,7 @@ _NOT_YOURS = "Ask the owner of your startup to do this."
 _TRY_AGAIN, _REPOSITORY, _GITHUB = button("Try again", "try_again"), button("Choose a repository", "choose_repository"), button("Connect GitHub", "connect")
 #: Signing in on GitHub is enough where MLAI is installed already. GitHub's page for that sends nobody back to us.
 _CHECK, _GIVE = button("Check access", "sign_in"), button("Give access", "connect")
-_THERE_ALREADY = "Does GitHub say that MLAI is installed already? Then press Check access."
+_ON_GITHUB = "Finish on GitHub, and we carry on here. Does GitHub say that MLAI is installed already? Then press Check access."
 
 
 class _Shown(NamedTuple):
@@ -112,7 +113,7 @@ def _first(organization, user) -> _Shown:
         return _AFTER_A_TRIP[trip]
     if asked == "ambiguous" or trip == github.MULTIPLE_REPOS or user_github_installations(user):
         return _ASK_WHICH
-    return _Shown(f"{_CONNECT} {_THERE_ALREADY}", _GITHUB, _CHECK) if trip else _FIRST
+    return _Shown(_ON_GITHUB, _GITHUB, _CHECK) if trip else _FIRST
 
 
 def _access(website: Website, words: str, press: Button) -> _Shown:

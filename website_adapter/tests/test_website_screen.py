@@ -73,7 +73,7 @@ class WebsiteScreen(TestCase):
     def test_while_we_work_nobody_has_to_do_anything(self):
         now = self.connecting()
         self.assertEqual((now["state"], now["button"]), ("getting_ready", {"text": "Starting…", "does": "", "link": "", "busy": True, "step": ""}))
-        self.assertIn("you can leave this page", now["words"])
+        self.assertIn("leave this page", now["words"])
         self.assertEqual((now["other"], now["found"], now["website"]["repository"], now["canChange"], now["pollAfterMs"]), (None, None, "ada/site", True, 4000))
         self.worker.beat(self.worker.claim(), step="Opening your website")
         self.assertEqual(self.app.website()["button"]["step"], "Opening your website")
