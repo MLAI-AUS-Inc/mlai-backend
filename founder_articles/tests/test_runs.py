@@ -195,6 +195,19 @@ class KeepingTests(_OnNewPath):
         self.assertEqual(set(Article.objects.values_list("run_id", flat=True)), {given_up.pk, long_over.pk})
         self.assertIsNone(runs.fetch(fresh, someone_waits=True))
 
+    def test_one_article_that_breaks_does_not_hold_up_the_others(self):
+        fine, broken = self.run_(), self.run_()
+        real = runs.store.keep
+        def keep(run, document):
+            if run.pk == broken.pk:
+                raise ValueError("Something nobody thought of")
+            return real(run, document)
+        self.replace(runs.store, "keep", side_effect=keep)
+        with self.assertLogs("founder_articles.runs", "ERROR"):
+            said = self.collect()
+        self.assertEqual((said["saved"], said["broken"]), (1, 1))
+        self.assertEqual(Article.objects.get().run_id, fine.pk)
+
     def test_other_runs_are_left_alone(self):
         self.run_(marked=False)
         self.run_(status="running")
@@ -416,6 +429,7 @@ class ProgressTests(_OnNewPath):
         self.assertEqual(self.standing(run), ["Done"] * 3 + ["Now"] + ["Up next"] * 2)
         self.assertIs(self.page(run)["resumeAvailable"], False)
         ContentFactoryRun.objects.filter(pk=run.pk).update(result={"self_heal_v1": {"last_action": "stop"}})
+        run.refresh_from_db()
         self.assertIs(unwritten.close(run), True)
         self.assertEqual(self.standing(run), ["Done"] * 3 + ["Stopped here", None, None])
         self.assertIs(self.page(run)["resumeAvailable"], False)

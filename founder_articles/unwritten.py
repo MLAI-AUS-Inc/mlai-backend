@@ -69,6 +69,11 @@ def over(run) -> bool:
                            and not is_owner_initiated_stop(run))
 
 
+def _to_close(run) -> bool:
+    return (run.status in STOPPED and not closed(run) and given_up(run)
+            and not Article.objects.filter(run_id=run.pk).exists())
+
+
 def close(run) -> bool:
     """Close a stopped run that brought no draft, and give back what its founder paid. True when that was done now."""
     from content_factory.article_publication_evidence import restart_reused_charge
@@ -77,12 +82,15 @@ def close(run) -> bool:
     from organizations.models import Organization
     from workflow_runs.models import ContentFactoryRun
 
+    if not _to_close(run):
+        return False
     with transaction.atomic():
-        # In the order in which everything that gives points back takes its locks.
-        Organization.objects.select_for_update().filter(pk=run.organization_id).first()
+        # In the order in which everything that gives points back takes its locks. The writer reports on its runs all the
+        # time, and each report adds rows that belong to the startup. With the stronger lock it and we would wait for each
+        # other (no_key).
+        Organization.objects.select_for_update(no_key=True).filter(pk=run.organization_id).first()
         current = ContentFactoryRun.objects.select_for_update(of=("self",)).select_related("organization").get(pk=run.pk)
-        if (current.status not in STOPPED or closed(current) or not given_up(current)
-                or Article.objects.filter(run_id=current.pk).exists()):
+        if not _to_close(current):
             return False
         receipt = dict(_receipt(current))
         if receipt.get("status") not in ("refunded", "not_required"):

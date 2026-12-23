@@ -175,7 +175,7 @@ def collect(now=None, *, clock=time.monotonic) -> Dict[str, Any]:
     from workflow_runs.models import ContentFactoryRun
 
     now, deadline = now or timezone.now(), clock() + SECONDS
-    saved = closed = settled = 0
+    saved = closed = settled = broken = 0
     reason = "result__article_terminal_refund__settlement_reason"
     runs = ContentFactoryRun.objects.select_related("organization").filter(
         Q(**{f"{reason}__isnull": True}) | ~Q(**{reason: unwritten.REASON}) | Q(result__reconciliation_refund_pending=True),
@@ -184,19 +184,28 @@ def collect(now=None, *, clock=time.monotonic) -> Dict[str, Any]:
     for run in runs:
         if clock() >= deadline:
             break
-        if unwritten.closed(run):
-            unwritten.give_back(run)
-        elif fetch(run) is not None:
-            saved += 1
-        elif unwritten.closed(run):
-            closed += 1
-        elif run.status == "completed" and _since_it_ended(run) >= OVERDUE and _wait(f"overdue:{run.pk}", 86_400):
-            queue_founder_journey_alert(organization=run.organization, alert_reason="finished_draft_not_saved", run=run)
+        try:
+            if unwritten.closed(run):
+                unwritten.give_back(run)
+            elif fetch(run) is not None:
+                saved += 1
+            elif unwritten.closed(run):
+                closed += 1
+            elif run.status == "completed" and _since_it_ended(run) >= OVERDUE and _wait(f"overdue:{run.pk}", 86_400):
+                queue_founder_journey_alert(organization=run.organization, alert_reason="finished_draft_not_saved", run=run)
+        except Exception:
+            # One startup's article never holds up the others.
+            logger.exception("The article of run %s could not be looked after.", run.run_id)
+            broken += 1
     for article in Article.objects.select_related("organization", "run").exclude(working={}).order_by("pk")[:200]:
         if clock() >= deadline:
             break
-        settled += asked.settle(article, forget_before=now - FORGOTTEN)
-    return {"status": "completed", "saved": saved, "closed": closed, "settled": settled}
+        try:
+            settled += asked.settle(article, forget_before=now - FORGOTTEN)
+        except Exception:
+            logger.exception("What was asked of article %s could not be settled.", article.pk)
+            broken += 1
+    return {"status": "completed", "saved": saved, "closed": closed, "settled": settled, "broken": broken}
 
 
 def about(article: Optional[Article]) -> Optional[Dict[str, str]]:

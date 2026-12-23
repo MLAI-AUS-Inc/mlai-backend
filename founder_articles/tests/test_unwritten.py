@@ -5,7 +5,9 @@ from unittest import mock
 from uuid import uuid4
 
 from django.core.cache import cache
-from django.test import override_settings
+from django.db import connection
+from django.test import override_settings, skipUnlessDBFeature
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from content_factory import (
@@ -136,6 +138,18 @@ class UnwrittenTests(_OnNewPath):
         undecided.refresh_from_db()
         self.assertIs(unwritten.given_up(undecided, now + timedelta(minutes=31)), False)
         self.assertEqual((self.closes(), self.balance()), (0, 0))
+
+    @skipUnlessDBFeature("has_select_for_no_key_update")
+    def test_the_sweep_and_the_writer_do_not_wait_for_each_other(self):
+        """The writer reports on a run while the sweep looks at it, and each report adds rows that belong to the startup."""
+        def locks(run):
+            with CaptureQueriesContext(connection) as asked:
+                unwritten.close(run)
+            return [query["sql"].rsplit("FOR ", 1)[1] for query in asked if " FOR " in query["sql"]]
+        self.assertEqual(locks(self.stopped()), [])
+        startup, run, *_ = locks(self.stopped(self_heal_v1=GIVEN_UP))
+        self.assertEqual(startup, "NO KEY UPDATE")
+        self.assertTrue(run.startswith("UPDATE OF"), run)
 
     def test_nothing_is_decided_before_the_writer_said_that_there_is_no_draft(self):
         silent = self.stopped(nothing=False, self_heal_v1=GIVEN_UP)

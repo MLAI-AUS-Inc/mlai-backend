@@ -7900,7 +7900,7 @@
     {
       "path": "founder_articles/unwritten.py",
       "function": "close",
-      "function_sha256": "93ba96ce5876e34fa2b1d5180525e6e2632ac3d7e86d3ac8347962c1db61125c",
+      "function_sha256": "74626ca7049f613d6b428c523524bf4454eabbb78d314067b12ea63325944ba4",
       "reason": "Closes a run of the saved-article path that stopped without a draft. Under the organization and run locks it checks again that the run stopped, was given up and has no kept article. It writes only the settlement receipt, the pending-refund mark and resume_available, never the status. The credit stays with _refund_failed_run and its idempotent ledger key.",
       "test_refs": [
         "founder_articles/tests/test_unwritten.py"
