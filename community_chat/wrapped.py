@@ -346,7 +346,7 @@ def clean_photo(upload):
 
     try:
         with Image.open(io.BytesIO(raw)) as picture:
-            kind = picture.format
+            kind = "JPEG" if picture.format == "MPO" else picture.format
             # Checked from the header, before any pixel is decoded.
             if kind not in PHOTO_TYPES or max(picture.size) > MAX_PHOTO_SIDE or min(picture.size) < MIN_PHOTO_SIDE:
                 raise invalid
@@ -777,7 +777,7 @@ def report(row):
         Q(report_alerted_at__isnull=True) | Q(report_alerted_at__lte=now - REPORT_ALERT_GAP),
     ).update(report_alerted_at=now)
     if due:
-        WrappedRequest.objects.filter(pk=row.pk, alert_due="").update(alert_due="report")
+        WrappedRequest.objects.filter(pk=row.pk).update(alert_due="report")
         _event(row, "reported")
         deliver_alert(row.pk)
 

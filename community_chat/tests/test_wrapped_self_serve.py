@@ -228,6 +228,19 @@ class WrappedSelfServeTests(TestCase):
         stored = Image.open(io.BytesIO(self.bucket.objects[self.row().selfie["key"]].data))
         self.assertEqual((dict(stored.getexif()), stored.size), ({}, (480, 640)))
 
+    def test_a_jpeg_carrying_a_second_picture_is_accepted_and_only_the_first_is_stored(self):
+        extra = Image.new("RGB", (640, 480), (10, 200, 90))
+        upload = photo("MPO", save_all=True, append_images=[extra])
+        sent = Image.open(io.BytesIO(upload))
+        self.assertEqual((upload[:3], sent.format, sent.n_frames), (b"\xff\xd8\xff", "MPO", 2))
+        self.assertEqual(self.start(image=upload).status_code, 201)
+        row = self.row()
+        stored = Image.open(io.BytesIO(self.bucket.objects[row.selfie["key"]].data))
+        self.assertEqual((row.selfie["content_type"], stored.format, stored.size), ("image/jpeg", "JPEG", (640, 480)))
+        self.assertEqual(getattr(stored, "n_frames", 1), 1)
+        red, green, blue = stored.getpixel((320, 240))
+        self.assertTrue(red > green > blue, (red, green, blue))
+
     def test_comments_and_text_are_removed_from_the_stored_photo(self):
         note = b"taken at 12 Example Street"
         text = PngImagePlugin.PngInfo()
@@ -558,6 +571,17 @@ class WrappedSelfServeTests(TestCase):
         WrappedRequest.objects.filter(pk=row.pk).update(report_alerted_at=timezone.now() - timedelta(hours=2))
         self.client.post(f"/wrapped/{code}/report", REMOTE_ADDR="203.0.113.10")
         self.assertEqual(self.slack.call_count, 2)
+
+    def test_a_report_is_alerted_even_while_an_earlier_alert_is_still_owed(self):
+        self.slack.return_value = (False, None)
+        code = self.shared()
+        self.assertEqual(self.row().alert_due, "new")
+        self.slack.return_value = (True, "3.0")
+        self.slack.reset_mock()
+        self.client.post(f"/wrapped/{code}/report")
+        self.assertEqual(self.slack.call_count, 1)
+        self.assertIn("reported Ada Lovelace's shared MLAI Wrapped", self.slack.call_args.args[1])
+        self.assertEqual((self.row().alert_due, wrapped.tick()["alerts"], self.slack.call_count), ("", 0, 1))
 
     # ---------------------------------------------------------- withdrawal
 
