@@ -25,7 +25,7 @@ class RegularRounds(TestCase):
     def setUp(self):
         cache.clear()
         self.addCleanup(cache.clear)
-        self.website, self.github = website(founder()), GitHub()
+        self.website, self.github = website(founder(), blockers=[{"code": "repository_source_changed"}]), GitHub()
         self.github.repository("ada/site", 42)
 
     def rounds(self):
@@ -34,7 +34,7 @@ class RegularRounds(TestCase):
             row = WebsiteConnection.objects.values().get()
             return row, WebsiteConnectionOperation.objects.count(), WebsiteScanSnapshot.objects.count(), len(self.github.asked)
 
-        did = {}
+        did = {"what is wrong with it": bool(website_connection_invariants.find_violations())}      # First: the others put it right.
         with self.github, ExitStack() as stack:
             for name, each in {
                     "a push": lambda: github_webhook.process_github_event("push", PUSH),
@@ -42,7 +42,6 @@ class RegularRounds(TestCase):
                 before = left()
                 each()
                 did[name] = left() != before
-        did["what is wrong with it"] = bool(website_connection_invariants.find_violations())
         did["why it isn't ready"] = bool(website_setup_doctor.report()["startups"])
         return did
 
@@ -52,7 +51,7 @@ class RegularRounds(TestCase):
         WebsiteSetup.objects.all().delete()
         cache.clear()
         acted = self.rounds()
-        self.assertGreaterEqual(sum(acted.values()), 5, f"the same rounds do something on an older website: {acted}")
+        self.assertEqual(set(acted.values()), {True}, f"the same rounds do something on an older website: {acted}")
 
     def test_what_older_code_begins_ends_with_one_sentence(self):
         config = OrganizationContentConfig.objects.select_related("website_connection").get()
