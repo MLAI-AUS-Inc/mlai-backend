@@ -884,8 +884,9 @@ def _candidates(now, limit, organization_id=None):
         logger.warning('self_heal_candidates_skipped reason=alerts_since_invalid')
         return []
     # Scheduler runs are background work: never self-healed, alerted or charged (A2).
+    # Nor is a run whose draft was kept: trying it again could only write a second article nobody asked for.
     query = ContentFactoryRun.objects.filter(legacy_event_rows(), founder_run_q(), workflow__in=WORKFLOWS, organization__isnull=False,
-        created_at__gte=since,
+        created_at__gte=since, founder_article__isnull=True,
         status__in=['failed', 'blocked', 'precondition_failed', 'preview_failed']).select_related('organization__content_config')
     if organization_id is not None:
         query = query.filter(organization_id=organization_id)

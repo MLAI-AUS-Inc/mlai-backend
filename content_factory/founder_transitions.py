@@ -339,6 +339,10 @@ SETUP_WORKFLOWS = frozenset({"article_system_setup", "hosted_native_verification
 
 def item_state(organization, run, *, config, now):
     """A notification item reads durable state, without the full dashboard queries."""
+    from founder_articles.runs import article_of, marked
+    if marked(run) and (run.status == "completed" or article_of(run)):
+        # founder_notification_outbox says once that the article can be opened. Reading it is no task to remind about.
+        return {"state": "done", "ask": None, "copyId": None, "run_id": run.run_id, "run": run}
     decision = projection.run_decision(organization, run, config=config, user=None, now=now)
     receipt = mapping(mapping(run.result).get("publish_pr_v1"))
     if (run.workflow in {"article_system_setup", "hosted_native_verification"}

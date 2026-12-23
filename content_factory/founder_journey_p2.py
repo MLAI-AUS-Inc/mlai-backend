@@ -46,6 +46,9 @@ def recipient_checks_enabled(organization):
 
 def claims_count(run):
     """Actual current findings, falling back to the durable strict-pass count."""
+    from founder_articles import publishing, runs as saved_articles
+    if (article := saved_articles.article_of(run)) is not None:
+        return publishing.marked_places(article)
     result = mapping(getattr(run, "result", None))
     findings = result.get("reviewFindings")
     if isinstance(findings, list):
@@ -273,6 +276,10 @@ def _run_decision(organization, run, *, config, user, now, queue=None, follow_pu
             # A publish the owner's website action stopped is not still publishing.
             return None
         return line("working_publishing", run=run)
+    from founder_articles.runs import article_of
+    if run.status in {"completed", "failed", "blocked"} and article_of(run):
+        # There is an article to read, whatever stopped the run after its draft was written.
+        return line("ask_review_draft", run=run)
     from .founder_journey import SETUP_WORKFLOWS, _connection, is_owner_initiated_stop, is_stale_setup_run
     # The owner's own cancel, Clear saved setup, a disconnect or Stop, or a
     # setup run a reset, reconnect or disconnect started over. Such a stop is

@@ -322,7 +322,7 @@ class PrivateStrategyKeyTests(TestCase):
 
     def test_result_and_request_keys(self):
         self.assertEqual(p2_foundation.P2_BACKEND_RESULT_KEYS, frozenset(RECEIPT_BUILDERS))
-        self.assertEqual(p2_foundation.P2_BACKEND_REQUEST_KEYS, frozenset({"self_heal_policy_v1", "merge_policy"}))
+        self.assertEqual(p2_foundation.P2_BACKEND_REQUEST_KEYS, frozenset({"self_heal_policy_v1", "merge_policy", "saved_article"}))
 
 
 class SeamHelperTests(SimpleTestCase):

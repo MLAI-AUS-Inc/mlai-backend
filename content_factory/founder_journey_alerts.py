@@ -119,6 +119,8 @@ P2_REASON_LABELS = {
     "resume_reconciliation_required": "An article recovery needs staff to reconcile its dispatch",
     "article_staff_hold": "An article's final check is held for staff",
     "article_staff_hold_24h": "An article has been held for staff for 24 hours",
+    # founder_articles.runs: the founder was told to leave, and nobody else would tell them.
+    "finished_draft_not_saved": "A finished draft could not be saved for its founder for an hour",
 }
 P2_ALERT_REASONS = frozenset(P2_REASON_LABELS)
 ALERT_REASONS = ALERT_REASONS | P2_ALERT_REASONS
@@ -188,7 +190,7 @@ WEBSITE_WORKFLOW_MARKERS = ("setup", "scaffold", "scan", "prepare", "connect", "
 ARTICLE_REASONS = frozenset({"no_draft_24h", "your_turn_72h", "first_article_attempts_exhausted",
                              "article_safety_review_required", "article_quality_review_required",
                              "article_staff_hold", "article_staff_hold_24h", "claim_findings_delivered",
-                             "free_budget_exhausted", "repair_loop_exhausted"})
+                             "free_budget_exhausted", "repair_loop_exhausted", "finished_draft_not_saved"})
 PRIVATE_DETAIL_MARKERS = ("email", "name", "title", "text", "content", "body", "article", "markdown", "prompt", "phone")
 
 

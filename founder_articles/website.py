@@ -25,6 +25,12 @@ def _adapter():
     return website_adapter
 
 
+def _publishing():
+    from website_adapter import publishing
+
+    return publishing
+
+
 def connection_of(organization):
     from content_factory.models import OrganizationContentConfig
 
@@ -75,6 +81,18 @@ def start_check(organization, package: Mapping, user) -> Optional[str]:
     except Exception:
         logger.exception("The check of an article could not be started.")
         return None
+
+
+def reason_to_keep(article) -> str:
+    """Why an article can't be deleted now, for the founder, or nothing when its website has nothing of it."""
+    try:
+        if _adapter() is None or connection_of(article.organization) is None:
+            return ""
+        on_it = _publishing().holds(article.organization, str(article.pk))
+    except Exception:
+        logger.exception("Whether an article is on its website could not be read, so it stays.")
+        return "We can't tell just now whether this article is on your website. Try again in a few minutes."
+    return "Take this article off your website first. Then you can delete it." if on_it else ""
 
 
 def writes_on_new_path(organization, user) -> bool:

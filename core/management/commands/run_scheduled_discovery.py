@@ -18,6 +18,7 @@ from content_factory.website_setup_doctor_repairs import run_setup_doctor_repair
 from content_factory.system_stopped_runs import run_system_stopped_run_sweep
 from content_factory.website_connection_invariants import run_connection_invariant_sweep
 from content_factory.founder_journey_sweeps import scheduled_founder_journey_sweeps
+from founder_articles.runs import collect as collect_founder_articles
 from startup_updates.pulse_notifications import scheduled_pulse_sweeps
 from content_factory.founder_website_checks import scheduled_founder_website_checks
 from content_factory.self_heal_sweeps import scheduled_self_heal_sweeps
@@ -176,6 +177,9 @@ class Command(BaseCommand):
             # draft card with one Restart notice. A founder's cancel gives nothing.
             ("system_stopped_runs", run_system_stopped_run_sweep),
             ("security_review_notifications", drain_security_review_notifications),
+            # Keeps each finished draft, so that the notice below finds it, and
+            # settles changes that founders asked for before they left.
+            ("founder_articles", collect_founder_articles),
             # P1 founder-journey sweeps (first profile, draft-ready outbox).
             # Runs only while MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED is on;
             # each sweep checks its own flag and never raises.

@@ -88,9 +88,10 @@ class LookTests(unittest.TestCase):
             self.assertEqual(look.read(site(p=example)).blocks["p"], look.PLAIN_BLOCKS["p"])
 
     def test_no_main_picture_leaves_no_broken_picture(self):
-        document = article(main_picture="")
-        self.assertFalse('data-part="main-picture"' in page.page(document, look=look.read(site()), state=STATE, nonce="n"))
-        self.assertIsNotNone(part(document, "intro"))
+        html = page.page(article(main_picture=""), look=look.read(site()), state=STATE, nonce="n")
+        seen, waiting = re.subn(r"<template\b.*?</template>", "", html, flags=re.S), re.findall(r"<template\b.*?</template>", html, flags=re.S)
+        self.assertFalse('data-part="main-picture"' in seen[0])
+        self.assertTrue(any('data-part="main-picture"' in kept for kept in waiting), "the page keeps the place for one that is added")
 
 
 if __name__ == "__main__":

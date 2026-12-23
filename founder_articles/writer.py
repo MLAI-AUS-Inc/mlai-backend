@@ -36,10 +36,11 @@ def _call(method: str, path: str, body: Optional[Mapping] = None) -> Answer:
 
 
 def finished_article(run_id: str) -> Optional[Dict[str, Any]]:
-    """The article a finished run wrote, in the form of document.py, or None while there is none."""
+    """What a run wrote: ``document`` in the form of document.py, and ``complete`` when nothing more will come of it.
+
+    None while there is no draft."""
     answer = _call("GET", f"/api/runs/{quote(str(run_id), safe='')}/finished-article")
-    found = answer.body.get("document") if answer.status == 200 else None
-    return found if isinstance(found, dict) else None
+    return answer.body if answer.status == 200 and isinstance(answer.body.get("document"), dict) else None
 
 
 def ask(request: Mapping) -> Answer:

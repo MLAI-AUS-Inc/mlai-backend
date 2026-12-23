@@ -13,9 +13,11 @@ this outbox is keyed on the run alone and stores its once-only rows as
 
 :func:`enqueue_ready_drafts` and :func:`drain` are the two minute sweeps
 (``founder_journey_sweeps.SWEEPS``). Both do nothing unless
-``ARTICLES_DRAFT_READY_NOTIFICATIONS_ENABLED`` and V2 are on, and only
-new-journey organisations (``founder_journey_cohort.is_new_journey``) ever get
-a row, so the legacy cohort never receives anything new.
+``ARTICLES_DRAFT_READY_NOTIFICATIONS_ENABLED`` and V2 are on. A row is made for
+new-journey organisations (``founder_journey_cohort.is_new_journey``), and for
+every run whose article is kept in ``founder_articles``, whoever wrote it: that
+founder was told to leave while it is written. Such a run is announced once its
+article can be opened, also when our own check stopped it, and never before.
 
 Email goes through Resend with ``Idempotency-Key: articles-draft-ready/{run_id}``
 to the founder who started the run (falling back to the startup owner). The
@@ -153,9 +155,16 @@ def _draft_deleted(run) -> bool:
     return bool(_mapping(run.result).get(DRAFT_DELETED_AT_KEY))
 
 
+def _article_of(run):
+    """The article kept from this run, or None."""
+    return getattr(run, "founder_article", None)
+
+
 def _announceable(run, now) -> bool:
+    from founder_articles.runs import marked
     from .founder_journey_p2 import ready_before_preview
-    return (run.workflow in ANNOUNCED_WORKFLOWS and (run.status in READY_STATUSES or ready_before_preview(run))
+    ready = _article_of(run) is not None if marked(run) else run.status in READY_STATUSES or ready_before_preview(run)
+    return (run.workflow in ANNOUNCED_WORKFLOWS and ready
             and run.created_at is not None and run.created_at >= now - READY_WINDOW and not _draft_deleted(run))
 
 
@@ -185,8 +194,8 @@ def enqueue_ready_drafts(now=None) -> dict:
     if not enabled():
         return {"status": "disabled"}
     now = now or timezone.now()
-    runs = list(ContentFactoryRun.objects.select_related("organization")
-                .filter(Q(status__in=READY_STATUSES) | Q(result__draft_ready_v1__version=1))
+    runs = list(ContentFactoryRun.objects.select_related("organization", "founder_article")
+                .filter(Q(status__in=READY_STATUSES) | Q(result__draft_ready_v1__version=1) | Q(founder_article__isnull=False))
                 .filter(workflow__in=ANNOUNCED_WORKFLOWS,
                         created_at__gte=now - READY_WINDOW, organization__isnull=False)
                 .order_by("-created_at")[:ENQUEUE_LIMIT])
@@ -194,11 +203,12 @@ def enqueue_ready_drafts(now=None) -> dict:
     for run in runs:
         organization = run.organization
         new_journey, config = _cohort_and_config(organization, configs)
-        if not new_journey:
-            continue
-        joined = _joined_at(cohort.read_marker(organization, config))
-        if joined is not None and run.created_at < joined:
-            continue
+        if _article_of(run) is None:
+            if not new_journey:
+                continue
+            joined = _joined_at(cohort.read_marker(organization, config))
+            if joined is not None and run.created_at < joined:
+                continue
         if not _announceable(run, now) or handled_by_founder(config, run.run_id):
             continue
         wanted.extend((event_id(organization.pk, run.run_id, channel), run) for channel in CHANNELS)
@@ -256,11 +266,11 @@ def recipient(run, organization):
     return None, None
 
 
-def draft_link(run_id, company_id) -> str:
-    """``{COMMUNITY_CHAT_FRONTEND_URL}/my-startup/runs/<run_id>/draft?company_id=<uuid>``: ids only."""
+def draft_link(run_id, company_id, *, article=None) -> str:
+    """``{COMMUNITY_CHAT_FRONTEND_URL}/my-startup/runs/<run_id>/draft?company_id=<uuid>``, or ``articles/<id>``: ids only."""
     origin = str(getattr(settings, "COMMUNITY_CHAT_FRONTEND_URL", "") or "https://chat.mlai.au").strip().rstrip("/")
-    return (f"{origin}/my-startup/runs/{quote(str(run_id), safe='')}/draft?"
-            + urlencode({"company_id": str(UUID(str(company_id)))}))
+    place = f"articles/{article.pk}" if article is not None else f"runs/{quote(str(run_id), safe='')}/draft"
+    return f"{origin}/my-startup/{place}?" + urlencode({"company_id": str(UUID(str(company_id)))})
 
 
 def _sender() -> str:
@@ -268,12 +278,12 @@ def _sender() -> str:
     return formataddr((SENDER_NAME, address if "@" in address else DEFAULT_SENDER_ADDRESS))
 
 
-def email_payload(email, link, *, branded=True) -> dict:
+def email_payload(email, link, *, branded=True, body=BODY) -> dict:
     """Render the Resend request in the format selected when the row was enqueued."""
-    payload = {"from": _sender(), "to": [email], "subject": SUBJECT, "text": f"{BODY}\n\n{link}"}
+    payload = {"from": _sender(), "to": [email], "subject": SUBJECT, "text": f"{body}\n\n{link}"}
     if branded:
         payload["html"] = render_transactional_email(
-            title=SUBJECT, paragraphs=(BODY,), action_label="Review your draft", action_url=link,
+            title=SUBJECT, paragraphs=(body,), action_label="Review your draft", action_url=link,
         )
     return payload
 
@@ -321,20 +331,22 @@ def _devices(user):
     ).order_by("public_key").values_list("public_key", flat=True).distinct()[:MAX_DM_RECIPIENTS + 1])
 
 
-def dm_event(channel_id, pubkeys, notice_id, link, created_at) -> dict:
+def dm_event(channel_id, pubkeys, notice_id, link, created_at, *, body=BODY) -> dict:
     """One signed Chat message; the same inputs always give the same event id."""
     from agent_runtime import native_crypto
     from . import website_notification_transport as transport
     return native_crypto.sign_event(
         transport.notifier_key(), kind=9, created_at=created_at,
         tags=[["h", str(UUID(str(channel_id)))], ["mlai-draft-ready", notice_id]] + [["p", key] for key in sorted(pubkeys)],
-        content=f"{SUBJECT}\n\n{BODY}\n\n{link}")
+        content=f"{SUBJECT}\n\n{body}\n\n{link}")
 
 
 def _send(row, run, organization, user, company):
     """Send one channel. Returns ``"sent"`` or ``"skipped"``; raises ``NotificationTransportError``."""
+    from founder_articles.runs import READY
     from . import website_notification_transport as transport
-    link = draft_link(run.run_id, company.pk)
+    article = _article_of(run)
+    link, body = draft_link(run.run_id, company.pk, article=article), BODY if article is None else READY
     if _channel_of(row) == "email":
         from .founder_journey_p2 import recipient_checks_enabled, verified_email
         if recipient_checks_enabled(organization) and not verified_email(user):
@@ -343,7 +355,7 @@ def _send(row, run, organization, user, company):
         if not email:
             return "skipped"
         # An existing plain-text row may already have been accepted by Resend.
-        payload = email_payload(email, link, branded=row.event_type == BRANDED_EMAIL_EVENT_TYPE)
+        payload = email_payload(email, link, branded=row.event_type == BRANDED_EMAIL_EVENT_TYPE, body=body)
         if recipient_checks_enabled(organization):
             current, _company = recipient(run, organization)
             if current is None or current.pk != user.pk or not verified_email(current) or current.email != email:
@@ -360,7 +372,7 @@ def _send(row, run, organization, user, company):
         current, _company = recipient(run, organization)
         if current is None or current.pk != user.pk or _devices(current) != devices:
             return "skipped"
-    transport.post_event(dm_event(channel_id, devices, notice_id, link, int(row.created_at.timestamp())))
+    transport.post_event(dm_event(channel_id, devices, notice_id, link, int(row.created_at.timestamp()), body=body))
     return "sent"
 
 
@@ -399,7 +411,7 @@ def _deliverable(run, now):
     if organization is None or not _announceable(run, now):
         return None, None
     config = OrganizationContentConfig.objects.filter(organization_id=organization.pk).first()
-    if not cohort.is_new_journey(organization, config) or handled_by_founder(config, run.run_id):
+    if _article_of(run) is None and not cohort.is_new_journey(organization, config) or handled_by_founder(config, run.run_id):
         return None, None
     return organization, config
 
@@ -433,7 +445,7 @@ def drain(now=None, *, clock=time.monotonic) -> dict:
             break
         if not _claim(row, now):
             continue
-        run = ContentFactoryRun.objects.select_related("organization").filter(run_id=row.job_id).first()
+        run = ContentFactoryRun.objects.select_related("organization", "founder_article").filter(run_id=row.job_id).first()
         organization, _config = _deliverable(run, now)
         user, company = recipient(run, organization) if organization is not None else (None, None)
         channel = _channel_of(row)

@@ -3,6 +3,7 @@ from django.urls import path, re_path
 from . import views
 
 urlpatterns = [
+    path("articles", views.ArticlesView.as_view(), name="founder-articles"),
     path("articles/<uuid:article_id>", views.ArticleView.as_view(), name="founder-article"),
     path("articles/<uuid:article_id>/prepare", views.ArticlePrepareView.as_view(), name="founder-article-prepare"),
     re_path(r"^articles/(?P<article_id>[0-9a-f-]{36})/page/(?P<action>edits|undo|redo|latest|change|picture)$",

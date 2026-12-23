@@ -99,6 +99,14 @@ def start_work(article_id, part: str, about: Mapping) -> bool:
 
 
 @transaction.atomic
+def forget(article_id, parts: Iterable[str]) -> None:
+    """Drop old news of changes that could not be made."""
+    article = Article.objects.select_for_update().get(pk=article_id)
+    article.working = {part: about for part, about in article.working.items() if part not in parts or not about.get("failed")}
+    article.save(update_fields=["working"])
+
+
+@transaction.atomic
 def end_work(article_id, part: str, job: str, *, commands: Optional[List[Mapping]] = None, kind: str = "", user=None,
              failed: str = "") -> Saved:
     """A change that was asked for is done, or could not be made. It goes in once, however often this runs."""

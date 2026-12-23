@@ -72,6 +72,7 @@ subsystem-specific contracts and runbooks.
 - [Article performance health evidence](article-performance-health.md) — publication age, scoped competitor observations and report metric provenance
 - [Topic picker research metrics](content-topic-metrics.md) — difficulty provenance, dated trends and sparse research persistence
 
+- [A founder's article](founder-articles.md) — from a request to a draft, the page it is edited on, and the look of a website
 - [Editorial and onboarding contract](content-factory-editorial-contract.md) — approved audience/offer persistence and drafting during website setup
 
 - [Content islands](content-islands.md) — paid topic research, measured island suggestions and scoped article ideas

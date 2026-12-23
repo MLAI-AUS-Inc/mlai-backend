@@ -148,6 +148,8 @@ def _shell(document: Mapping, look: Look) -> str:
         name, inside = found.groups()
         if name == "contents":
             return _contents(document, inside)
+        if name == "main-picture" and not shown[name]:
+            return f'<template data-mlai-spare="main-picture">{inside}</template>'  # Its place, for when a founder adds one.
         return inside if shown.get(name) else ""
 
     page = _OPTIONAL.sub(optional, look.page)

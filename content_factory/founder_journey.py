@@ -793,10 +793,11 @@ def project_founder_journey(organization, *, user, company, now=None, run_id=Non
     from . import founder_journey_p2 as p2
     from .p2_foundation import policy_v2_applies, p2_applies
     p2_active = p2_applies(organization)
+    from founder_articles.runs import article_of
     from .run_reconciliation import authoritative_run
     from .founder_draft_views import is_delivered_article
     if (decision is None and run is not None and run.status in {"failed", "blocked", "cancelled", "denied"}
-            and authoritative_run(run) and is_delivered_article(run)):
+            and (authoritative_run(run) or article_of(run)) and is_delivered_article(run)):
         # A later execution stop cannot revoke the independently earned body.
         # This affects presentation only; the article DTO retains typed status.
         live = _live_article(organization, run)
@@ -974,6 +975,11 @@ def project_founder_journey(organization, *, user, company, now=None, run_id=Non
         elif decision["state"] == "working":
             copy_id = "working_website_update" if decision["stage"] == "publishing" else "working_slow" if decision.get("holdingReason") == "slow" else "working"
             decision = p2.line(copy_id, run=run, notify=p2.emailable(organization, user))
+
+    if (run is not None and decision.get("runId") == run.run_id
+            and _mapping(decision.get("action")).get("id") == "review_draft" and article_of(run)):
+        from founder_articles.runs import READY
+        decision["body"] = READY
 
     if run_id is not None:
         if decision.get("runId") not in {None, run_id}:

@@ -1,17 +1,20 @@
 """Keeping, changing and opening articles, on a real database."""
+from datetime import timedelta
 import json
 from unittest import mock
 from uuid import uuid4
 
 from django.test import TestCase
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from content_factory.founder_journey_testing import make_new_journey_org
-from founder_articles import asked, lease, publishing, store, website
+from founder_articles import asked, lease, publishing, runs, store, website
 from founder_articles.edits import changed
 from founder_articles.models import Article, ArticleEdit
 from founder_articles.tests.sample import STORE, article, part
 from founder_articles.writer import Answer
+from roo.permissions import InsufficientBalanceError
 from workflow_runs.models import ContentFactoryRun
 
 
@@ -144,6 +147,19 @@ class OpeningTests(_WithArticle):
         self.assertEqual(self.ask("undo", press=press()).data["version"], first)
         self.assertEqual(list(publishing.of(self.article.organization)), [self.article])
 
+    def test_a_list_of_articles_reads_and_works_out_each_of_them_once(self):
+        with mock.patch.object(publishing, "version_of", wraps=publishing.version_of) as worked_out:
+            for _ in range(3):
+                [listed] = publishing.of(self.organization)
+                with self.assertNumQueries(1 if _ == 0 else 0):
+                    self.assertEqual(publishing.version(listed), publishing.package_of(self.article)["version"])
+                    self.assertEqual(publishing.marked_places(listed), 1)
+            self.assertEqual(worked_out.call_count, 1)
+        with self.assertNumQueries(1):
+            [row] = publishing.listed(self.organization)
+        self.assertEqual((row["id"], row["runId"], row["title"], row["picture"]),
+                         (str(self.article.pk), self.run_.run_id, "How to pick a street tree", STORE + "hero.webp"))
+
 
 class AskedTests(_WithArticle):
     def setUp(self):
@@ -184,6 +200,33 @@ class AskedTests(_WithArticle):
         self.assertEqual(set(self.ask("latest", number=0).data["failed"]), {"intro"})
         self.assertEqual(self.ask("change", part="intro", words="Shorter", press=press()).status_code, 202)
 
+    def test_the_founder_reads_what_is_missing_when_the_writer_says_so(self):
+        name = press()
+        self.ask("change", part="intro", words="Say how many trees", press=name)
+        self.answers[name] = Answer(200, {"status": "failed", "reason": "We don't know how many trees.\n Add the number and ask again."})
+        self.assertEqual(self.ask("latest", number=0).data["failed"], {"intro": "We don't know how many trees. Add the number and ask again."})
+        self.assertEqual(self.client_.get(self.url()).data["failed"], {"intro": "We don't know how many trees. Add the number and ask again."})
+
+    def test_what_was_asked_for_is_finished_when_nobody_comes_back(self):
+        done, failed = press(), press()
+        self.ask("change", part="intro", words="Shorter", press=done)
+        self.ask("change", part="why", words="Shorter", press=failed)
+        self.answers.update({done: Answer(200, {"status": "done", "result": {"paragraphs": ["Trees."]}}), failed: Answer(200, {"status": "failed"})})
+        now = timezone.now()
+        self.assertEqual(runs.collect(now)["settled"], 1)
+        self.article.refresh_from_db()
+        self.assertEqual((part(self.article.document, "intro")["text"], set(self.article.working)), ("Trees.", {"why"}))
+        runs.collect(now + timedelta(days=8))
+        self.article.refresh_from_db()
+        self.assertEqual(self.article.working, {}, "old news of a change that could not be made is dropped")
+
+    def test_a_change_that_never_comes_back_is_given_up(self):
+        name = press()
+        self.ask("change", part="intro", words="Shorter", press=name)
+        about = {**Article.objects.get().working["intro"], "at": (timezone.now() - timedelta(minutes=16)).isoformat()}
+        Article.objects.update(working={"intro": about})
+        self.assertEqual(set(self.ask("latest", number=0).data["failed"]), {"intro"})
+
     def test_a_request_that_never_arrived_is_sent_again(self):
         name = press()
         self.ask("change", part="intro", words="Shorter", press=name)
@@ -208,6 +251,55 @@ class AskedTests(_WithArticle):
             self.assertEqual(set(self.ask("latest", number=1).data["failed"]), {"map"})
             self.assertEqual(refund.call_args.kwargs["original_spend_key"], f"founder-article:{second}:charge")
         self.assertEqual(asked.picture_price(self.organization) == "" or "Roo Point" in asked.picture_price(self.organization), True)
+
+    def picture(self, name, url="new.webp"):
+        self.answers[name] = Answer(200, {"status": "done", "result": {"picture": {"url": STORE + url, "alt": "A wattle", "asked": "A wattle"}}})
+        return self.ask("latest", number=Article.objects.get().number).data
+
+    @mock.patch("founder_articles.asked.picture_cost", return_value=0)
+    def test_a_picture_is_added_after_a_part_and_undo_takes_it_out(self, _cost):
+        name = press()
+        self.assertEqual(self.ask("picture", part="intro", words="", add=True, press=press()).status_code, 400)
+        self.assertEqual(self.ask("picture", part="intro", words="A wattle", add=True, press=name).data["working"], {"intro": "add"})
+        self.assertEqual((self.sent[0]["kind"], self.sent[0]["place"], self.sent[0]["picture"]), ("picture", "body", {"asked": "", "alt": "", "caption": ""}))
+        self.assertIn(STORE + "new.webp", self.picture(name)["body"])
+        parts = Article.objects.get().document["parts"]
+        self.assertEqual([each["kind"] for each in parts[:3]], ["text", "picture", "heading"])
+        self.assertNotIn(STORE + "new.webp", self.ask("undo", press=press()).data["body"])
+
+    @mock.patch("founder_articles.asked.picture_cost", return_value=0)
+    def test_an_article_without_a_main_picture_gets_one(self, _cost):
+        Article.objects.update(document=article(main_picture=""))
+        name = press()
+        self.assertEqual(self.ask("picture", part="main-picture", words="A wattle", press=name).status_code, 202)
+        self.assertEqual((self.sent[0]["place"], self.sent[0]["picture"]["asked"]), ("main", ""))
+        self.assertEqual(self.picture(name)["around"]["main-picture.url"], STORE + "new.webp")
+        self.assertEqual(self.ask("undo", press=press()).data["around"]["main-picture.url"], "")
+
+    @mock.patch("founder_articles.asked.picture_cost", return_value=0)
+    def test_a_founder_who_chose_real_photos_keeps_getting_them(self, _cost):
+        self.ask("picture", part="map", words="A wattle", press=press())
+        self.run_.run_request = {"image_source": "stock"}
+        self.run_.save(update_fields=["run_request"])
+        self.ask("picture", part="main-picture", words="A wattle", press=press())
+        self.assertEqual([request["stock"] for request in self.sent], [False, True])
+
+    def test_a_picture_that_costs_more_than_the_founder_has_is_not_started(self):
+        with mock.patch("founder_articles.asked.picture_cost", return_value=2), \
+                mock.patch("roo.services.PointsService.spend", side_effect=InsufficientBalanceError("not enough")):
+            answer = self.ask("picture", part="map", words="A wattle", press=press())
+        self.assertEqual((answer.status_code, answer.data["detail"]), (402, "A new picture uses 2 Roo Points, and you have fewer than that."))
+        self.assertEqual((self.sent, Article.objects.get().working), ([], {}))
+
+    def test_there_is_an_end_to_changes_in_one_day(self):
+        with mock.patch.object(asked, "A_DAY", 1):
+            name = press()
+            self.ask("change", part="intro", words="Shorter", press=name)
+            self.answers[name] = Answer(200, {"status": "done", "result": {"paragraphs": ["Trees."]}})
+            self.ask("latest", number=0)
+            answer = self.ask("change", part="why", words="Shorter", press=press())
+        self.assertEqual(answer.status_code, 429)
+        self.assertIn("You can keep typing", answer.data["detail"])
 
     def test_an_answer_that_cannot_be_used_counts_as_a_failure(self):
         name = press()

@@ -116,8 +116,11 @@ def publication_state(run, *, result=None):
 
 
 def useful_delivery(run, *, result=None):
-    """A completed package or article review is value; unreviewed source is not."""
+    """A kept article, a completed package or an article review is value; unreviewed source is not."""
+    from founder_articles.runs import kept
     from .run_reconciliation import authoritative_run
+    if kept(run):
+        return True
     if authoritative_run(run):
         from .run_verified_delivery import has_verified_delivery
         return has_verified_delivery(run)

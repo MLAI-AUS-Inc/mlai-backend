@@ -75,11 +75,23 @@
       if (piece.dataset.at.startsWith("items") && kindOf(idOf(piece)) === "question") piece.dataset.hint = "Answer";
     }
     for (const link of all("a[href]", root)) link.setAttribute("draggable", "false");
-    for (const [id, kind] of Object.entries(working)) outer(id).forEach((element) => { element.dataset.working = kind; });
+    all("[data-mlai-coming]").forEach((element) => element.remove());
+    for (const [id, kind] of Object.entries(working)) {
+      const spare = id === "main-picture" && document.querySelector('template[data-mlai-spare="main-picture"]'), last = outer(id).pop();
+      if (kind !== "add" && !spare) outer(id).forEach((element) => { element.dataset.working = kind; });
+      else (spare || last)?.after(coming());
+    }
     const noted = new Set(notes.map((note) => note.part));
     for (const element of all("[data-part]")) element.toggleAttribute("data-note", noted.has(element.dataset.part));
   }
 
+  function coming() {
+    const box = document.createElement("div");
+    box.dataset.mlaiComing = "";
+    box.setAttribute("role", "status");
+    box.textContent = "Your new picture is being made. You can keep editing.";
+    return box;
+  }
   function fragment(html) {
     const holder = document.createElement("template");
     holder.innerHTML = html;
@@ -141,6 +153,8 @@
     for (const [name, value] of Object.entries(around || {})) {
       const [id, at = "text"] = name.split(".");
       if (id === "main-picture") {
+        const spare = at === "url" && value && document.querySelector('template[data-mlai-spare="main-picture"]');
+        if (spare) spare.replaceWith(spare.content);
         const picture = outer(id).map((element) => (element.tagName === "IMG" ? element : element.querySelector("img"))).find(Boolean);
         if (picture && at === "url" && value && picture.getAttribute("src") !== value) { picture.removeAttribute("srcset"); picture.src = value; }
         if (picture && at === "url") outer(id).forEach((element) => { element.hidden = !value; });
@@ -650,17 +664,17 @@
       input.addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); apply(); } });
       open("link", [holder, row(...(linked ? [button("Remove link", () => { input.value = ""; apply(); })] : []), button("Save", apply, { cls: "main" }))]);
     }
-    function askPanel(id) {
-      const picture = kindOf(id) === "picture" || id === "main-picture";
+    function askPanel(id, { add = false } = {}) {
+      const picture = add || kindOf(id) === "picture" || id === "main-picture", first = add || !(details.pictures || {})[id];
       const { holder, input } = field(picture ? "What should the new picture show?" : "What should change here?", "", { long: true,
-        hint: picture ? "Leave empty to try the same idea again" : "For example: shorter, and mention that we are in Melbourne",
+        hint: !picture ? "For example: shorter, and mention that we are in Melbourne" : first ? "For example: a gardener planting a young tree" : "Leave empty to try the same idea again",
         help: picture ? start.picture_price || "" : "" });
       const go_on = async () => {
         const words = input.value.trim();
-        if (!picture && !words) return input.focus();
+        if ((!picture || add) && !words) return input.focus();
         close();
         await save();
-        const { status, body } = await ask(picture ? "picture" : "change", { press: press(), number, part: id, words });
+        const { status, body } = await ask(picture ? "picture" : "change", { press: press(), number, part: id, words, ...(add ? { add } : {}) });
         if (status >= 200 && status < 300) { takeIn(body); lookAgain(); } else say(body?.detail || "That did not work. Please try again.");
         tell();
       };
@@ -691,20 +705,23 @@
       // While a panel is open the words it is about still count as the ones being edited.
       const id = chosen, kind = kindOf(id), piece = document.activeElement === host ? kept && pieces(kept.id).find((other) => other.dataset.at === kept.at) : pieceOf(document.activeElement);
       const marked = notes.find((note) => note.part === id), whole = inBody(id) || id === "main-picture";
-      if (!id || !outer(id).length || !(whole || marked)) { strip.hidden = true; close(); return; }
+      const bare = (id === "title" || id === "description") && !(details.pictures || {})["main-picture"];
+      if (!id || !outer(id).length || !(whole || marked || bare)) { strip.hidden = true; close(); return; }
       const known = order(), index = known.indexOf(id), busy = Boolean(working[id]);
       const rich = piece && !plainOnly(piece);
       const has = (name) => { try { return document.queryCommandState(name); } catch { return false; } };
       const parts = [];
       if (marked) parts.push(button("Check this", () => (opened === "note" ? close() : notePanel(marked))));
-      if (marked && whole) parts.push(line());
+      if (marked && (whole || bare)) parts.push(line());
+      if (bare) parts.push(button("Add a main picture", () => askPanel("main-picture"), { disabled: Boolean(working["main-picture"]) }));
       if (rich && kind !== "heading") parts.push(button("B", () => { document.execCommand("bold"); touch(id); draw(); }, { title: "Bold", cls: "b", pressed: has("bold") }),
         button("I", () => { document.execCommand("italic"); touch(id); draw(); }, { title: "Italic", cls: "it", pressed: has("italic") }));
       if (rich || id in (details.links || {})) parts.push(button("Link", () => linkPanel(id)));
       if (["text", "heading", "list", "quote"].includes(kind)) parts.push(button("Style", () => menuOf("style", BECOMES.map(([to, label, more]) => [label, () => become(id, to, more)]))));
       if (kind === "table") parts.push(...rowTools(id));
       if (kind === "picture" || id === "main-picture") parts.push(button("New picture", () => askPanel(id), { disabled: busy }), button("Describe", () => describePanel(id)));
-      if (inBody(id)) parts.push(button("Add", () => menuOf("add", ADDS.map(([what, label]) => [label, () => go(place(id, make(what)))]))), line(),
+      if (inBody(id)) parts.push(button("Add", () => menuOf("add", [...ADDS.map(([what, label]) => [label, () => go(place(id, make(what)))]),
+        ...(busy || fresh.has(id) ? [] : [["Picture", () => askPanel(id, { add: true })]])])), line(),
         button("\u2191", () => move(id, -1), { title: "Move up", disabled: index <= 0 || fresh.has(id) }),
         button("\u2193", () => move(id, 1), { title: "Move down", disabled: index < 0 || index >= known.length - 1 || fresh.has(id) }), line());
       if (["text", "heading", "list", "quote", "question"].includes(kind) && !fresh.has(id)) parts.push(button("Ask for a change", () => askPanel(id), { disabled: busy }));

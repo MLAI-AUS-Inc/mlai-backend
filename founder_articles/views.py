@@ -15,11 +15,10 @@ from rest_framework.views import APIView
 
 from community_chat.my_startup_views import MyStartupAccess
 
-from . import asked, lease, page, store, website
+from . import asked, deletion, lease, page, publishing, store, website
 from .document import NotAnArticle, current_notes
 from .edits import NoSuchPart
 from .models import Article, ArticleEdit
-from .package import version_of
 from .publishing import not_ready, package_of
 
 PRESS = re.compile(r"[a-z0-9-]{16,64}")
@@ -34,7 +33,7 @@ def _number(value: Any) -> int:
 
 def _state(article: Article) -> Dict[str, Any]:
     """What the page and the screen around it need beside the words."""
-    return {**store.state(article), "version": version_of(article.document), "notReady": not_ready(article)}
+    return {**store.state(article), "version": publishing.version(article), "notReady": not_ready(article)}
 
 
 def _press(value: Any) -> str:
@@ -46,11 +45,19 @@ def _press(value: Any) -> str:
 class _ArticleOf(MyStartupAccess):
     """An article of the chosen startup. Any other one is not found."""
 
-    def article(self, article_id) -> Article:
+    @property
+    def organization(self):
         if self.company is None or self.company.organization_id is None:
-            raise NotFound("Article not found.")
-        return get_object_or_404(Article.objects.select_related("organization", "run"), pk=article_id,
-                                 organization_id=self.company.organization_id)
+            raise NotFound("Startup not found.")
+        return self.company.organization
+
+    def article(self, article_id) -> Article:
+        return get_object_or_404(publishing.of(self.organization).defer(None).select_related("organization", "run"), pk=article_id)
+
+    @property
+    def may_delete(self) -> bool:
+        """Only the owner. Someone they invited to write can change every word, and that can be undone."""
+        return getattr(self, "startup_context", None) is None
 
     def describe(self, article: Article) -> Dict[str, Any]:
         """What the screen around the page needs."""
@@ -59,7 +66,15 @@ class _ArticleOf(MyStartupAccess):
         return {"id": str(article.pk), "runId": article.run.run_id if article.run_id else None, "title": article.document["title"],
                 "page": {"url": self.request.build_absolute_uri(address.address), "key": address.key, "expiresIn": lease.LIFETIME},
                 "showsWebsite": look.of_website, "website": website.state_of(article.organization),
-                "updatedAt": article.updated_at, "notes": len(current_notes(article.document)), **_state(article)}
+                "updatedAt": article.updated_at, "notes": len(current_notes(article.document)), "canDelete": self.may_delete,
+                **_state(article)}
+
+
+class ArticlesView(_ArticleOf, APIView):
+    """Every article of a startup, newest first. How each stands on the website is for publishing to say."""
+
+    def get(self, request):
+        return Response({"articles": publishing.listed(self.organization), "canDelete": self.may_delete})
 
 
 class ArticleView(_ArticleOf, APIView):
@@ -70,6 +85,14 @@ class ArticleView(_ArticleOf, APIView):
         if asked.collect(article):
             article = self.article(article_id)
         return Response(self.describe(article))
+
+    def delete(self, request, article_id):
+        article = self.article(article_id)
+        try:
+            deletion.delete(article)
+        except deletion.NotPossible as exc:
+            return Response({"detail": str(exc)}, status=409)
+        return Response(status=204)
 
 
 class ArticlePageActionView(_ArticleOf, APIView):
@@ -139,7 +162,8 @@ class ArticlePageActionView(_ArticleOf, APIView):
         return self._ask(article, data, asked.REWRITE)
 
     def _picture(self, article: Article, data) -> Response:
-        return self._ask(article, data, asked.NEW_PICTURE)
+        """Another picture in place of one, or with ``add`` one more picture after a part."""
+        return self._ask(article, data, asked.ADD_PICTURE if data.get("add") is True else asked.NEW_PICTURE)
 
 
 class ArticlePrepareView(_ArticleOf, APIView):

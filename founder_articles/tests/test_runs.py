@@ -1,0 +1,402 @@
+"""From asking for an article to its draft: starting it, keeping it, saying so once, and what older screens may still do."""
+from datetime import timedelta
+from types import SimpleNamespace
+from unittest import mock
+from uuid import uuid4
+
+from django.core.cache import cache
+from django.test import TestCase, override_settings
+from django.utils import timezone
+from rest_framework.response import Response
+from rest_framework.test import APIClient
+
+from content_factory import failure_policy_engine, founder_notification_outbox as outbox, vibe_marketing_views as views
+from content_factory.article_publication_evidence import useful_delivery
+from content_factory.article_review_views import remote_review
+from content_factory.founder_journey_testing import ALL_P1_FLAGS_ON, _article, _connect, make_named_legacy_org, make_new_journey_org
+from content_factory.founder_transitions import item_state
+from content_factory.models import KeywordStatus, ResearchedKeyword, WrittenArticle
+from content_factory.publish_reviewed_draft import publish_offer
+from content_factory.run_cancellation import DRAFT_DELETED_AT_KEY
+from content_factory.self_heal_testing import ALL_FLAGS_ON
+from content_factory.website_contract import CONNECTION_FIELDS
+from core.models import User
+from founder_articles import deletion, runs, website, writer
+from founder_articles.models import Article
+from founder_articles.tests.sample import article
+from founder_tools import startup_team
+from founder_tools.services import FounderCompanyContext
+from workflow_runs.models import ContentFactoryRun
+
+LONG_AGO = timedelta(minutes=30)
+
+
+def adapter(on=True, **more):
+    """The connect stage as this app sees it, for a startup that is on the new path or not."""
+    return SimpleNamespace(on_new_path=lambda connection: on, new_path_open=lambda user: on, start_check=mock.Mock(return_value=None),
+                           state_of=lambda connection: {"state": "ready", "words": "", "action": None}, **more)
+
+
+class _OnNewPath(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.made = make_new_journey_org()
+        self.organization, self.company, self.user = self.made.organization, self.made.company, self.made.owner
+        self.client_ = APIClient()
+        self.client_.force_authenticate(self.user)
+        self.adapter = adapter()
+        self.replace(website, "_adapter", side_effect=lambda: self.adapter)
+        self.found = {}
+        self.asked_for = self.replace(writer, "finished_article", side_effect=lambda run_id: self.found.get(run_id))
+
+    def replace(self, target, name, **how):
+        patcher = mock.patch.object(target, name, **how)
+        self.addCleanup(patcher.stop)
+        return patcher.start()
+
+    def context(self):
+        return FounderCompanyContext(profile=self.company.profile, company=self.company, organization=self.organization)
+
+    def run_(self, *, status="completed", ended=timedelta(0), marked=True, keyword="street trees", document=None, complete=True, **result):
+        run = ContentFactoryRun.objects.create(
+            run_id=f"run-{uuid4().hex[:12]}", workflow="article_generation", domain=self.organization.domain, organization=self.organization, status=status,
+            run_request={"topic": keyword, "target_keyword": keyword, "delivery_mode": "content_only", "delivery_mode_explicit": True,
+                         "delivery_mode_confirmed": True, "github_repo": "", "roo_points_requested_by_user_id": self.user.pk,
+                         **({runs.MARK: True} if marked else {})},
+            result={"delivery_mode": "content_only", **result})
+        ContentFactoryRun.objects.filter(pk=run.pk).update(last_event_emitted_at=timezone.now() - ended)
+        run.refresh_from_db()
+        if document is not False:
+            self.found[run.run_id] = {"complete": complete, "document": document or article()}
+        return run
+
+    def kept(self, **how):
+        """A run whose draft is here already."""
+        run = self.run_(**how)
+        self.assertIsNotNone(runs.fetch(run, someone_waits=True))
+        return run
+
+    def post(self, place, data):
+        return self.client_.post(f"/api/v1/my-startup/{place}?company_id={self.company.pk}", data, format="json")
+
+    def get(self, place):
+        return self.client_.get(f"/api/v1/my-startup/{place}?company_id={self.company.pk}")
+
+    def nothing_is_sent(self):
+        return self.replace(views, "_call_content_factory_run_action", side_effect=AssertionError("Nothing should be sent to the writer."))
+
+
+class StartTests(_OnNewPath):
+    def setUp(self):
+        super().setUp()
+        self.queued = self.replace(views, "_queue_content_factory_run", return_value=SimpleNamespace(run_id="new-run", status="queued"))
+        self.replace(views, "_charge_roo_points_for_article", return_value=(self.user, None, {}, None))
+        self.replace(views, "_mark_keyword_in_progress")
+
+    def start(self, **data):
+        answer = self.post("vibe-marketing/article", {"topic": "Street trees", **data})
+        self.assertEqual(answer.status_code, 202, answer.data)
+        return self.queued.call_args.kwargs["payload"]
+
+    def test_an_article_is_asked_for_whatever_state_the_website_is_in(self):
+        for name in ("no website", "a website that can't take an article"):
+            with self.subTest(name):
+                if name != "no website":
+                    connection, _ = _connect(self.organization, self.made.config, repo="example/website")
+                    connection.state, connection.verified_sha = "revoked", ""
+                    connection.save(update_fields=["state", "verified_sha"])
+                asked = self.start(deliveryMode="review_draft", deliveryModeExplicit=True)
+                self.assertIs(asked[runs.MARK], True)
+                self.assertEqual((asked["delivery_mode"], asked["github_repo"]), ("content_only", ""))
+                self.assertIs(asked["delivery_mode_confirmed"], True)
+                self.assertFalse({*CONNECTION_FIELDS, "branch", "app_root"} & asked.keys())
+
+    def test_a_startup_on_the_older_path_starts_as_before(self):
+        self.adapter = adapter(on=False)
+        self.assertNotIn(runs.MARK, self.start(deliveryMode="content_only", deliveryModeConfirmed=True, deliveryModeExplicit=True))
+        self.adapter = None
+        self.assertNotIn(runs.MARK, self.start(deliveryMode="content_only", deliveryModeConfirmed=True, deliveryModeExplicit=True))
+
+    def test_another_try_is_written_the_same_way(self):
+        def again(run):
+            return views._restart_article_payload_from_run(run=run, context=self.context(), config=self.made.config, actor_id="mlai_user:1")
+
+        self.made.config.github_repo = "example/website"
+        failed = self.run_(status="failed", document=False)
+        for path in (adapter(on=False), None):
+            self.adapter = path
+            asked = again(failed)
+            self.assertEqual((asked[runs.MARK], asked["github_repo"], asked["delivery_mode"]), (True, "", "content_only"))
+        older = self.run_(status="failed", marked=False, document=False)
+        self.assertNotIn(runs.MARK, again(older))
+        self.adapter = adapter()
+        self.assertIs(again(older)[runs.MARK], True)
+
+
+class KeepingTests(_OnNewPath):
+    def collect(self, **minutes):
+        return runs.collect(timezone.now() + timedelta(**minutes))
+
+    def test_a_finished_draft_is_kept_once_and_its_website_starts_on_it(self):
+        _connect(self.organization, self.made.config, repo="example/website")
+        run = self.run_(document=article(notes=[]))
+        self.assertEqual(self.collect()["saved"], 1)
+        self.assertEqual(self.collect()["saved"], 0)
+        kept = Article.objects.get(run=run)
+        self.assertEqual((kept.organization_id, kept.document["title"]), (self.organization.pk, "How to pick a street tree"))
+        (_, package, user), _ = self.adapter.start_check.call_args
+        self.assertEqual((package["article_id"], user), (str(kept.pk), self.user))
+        self.assertEqual(self.adapter.start_check.call_count, 1)
+
+    def test_a_website_that_fails_does_not_keep_a_draft_from_the_founder(self):
+        _connect(self.organization, self.made.config, repo="example/website")
+        self.adapter = adapter()
+        self.adapter.start_check.side_effect = RuntimeError("their website is down")
+        self.run_(document=article(notes=[]))
+        self.assertEqual(self.collect()["saved"], 1)
+
+    def test_a_half_finished_draft_waits_until_nothing_better_can_come(self):
+        fresh = self.run_(status="failed", complete=False)
+        self.assertEqual(self.collect()["saved"], 0)
+        given_up = self.run_(status="failed", complete=False, self_heal_v1={"last_action": "stop"})
+        long_over = self.run_(status="blocked", complete=False, ended=LONG_AGO)
+        self.assertEqual(self.collect()["saved"], 2)
+        self.assertEqual(set(Article.objects.values_list("run_id", flat=True)), {given_up.pk, long_over.pk})
+        self.assertIsNone(runs.fetch(fresh, someone_waits=True))
+
+    def test_other_runs_are_left_alone(self):
+        self.run_(marked=False)
+        self.run_(status="running")
+        self.run_(**{DRAFT_DELETED_AT_KEY: timezone.now().isoformat()})
+        self.assertEqual(self.collect()["saved"], 0)
+        self.asked_for.assert_not_called()
+
+    def test_our_staff_hear_of_a_finished_draft_that_cannot_be_kept(self):
+        self.run_(document=False, ended=timedelta(hours=2))
+        self.run_(document=False)
+        self.run_(status="failed", document=False, ended=timedelta(hours=2))
+        with mock.patch("content_factory.founder_journey_alerts.queue_founder_journey_alert") as alert:
+            self.collect()
+            self.collect()
+        self.assertEqual([call.kwargs["alert_reason"] for call in alert.call_args_list], ["finished_draft_not_saved"])
+
+    def test_the_run_leads_to_its_article(self):
+        run = self.run_(document=False)
+        with mock.patch.object(views, "_call_content_factory_run_status", return_value={}):
+            self.assertIsNone(self.get(f"vibe-marketing/runs/{run.run_id}").data["article"])
+            cache.clear()
+            self.found[run.run_id] = {"complete": True, "document": article()}
+            answer = self.get(f"vibe-marketing/runs/{run.run_id}")
+        self.assertEqual(answer.data["article"], {"id": str(Article.objects.get(run=run).pk), "title": "How to pick a street tree"})
+        self.assertNotIn("article", views._serialize_run(self.run_(marked=False), context=self.context()))
+
+
+class _Sent(list):
+    """What Resend and the chat relay were given."""
+
+    def email(self, payload, *_, **__):
+        self.append(payload["text"])
+
+
+@override_settings(**ALL_P1_FLAGS_ON, RESEND_API_KEY="synthetic", COMMUNITY_CHAT_FRONTEND_URL="https://chat.example")
+class NoticeTests(_OnNewPath):
+    def setUp(self):
+        super().setUp()
+        self.sent = _Sent()
+        self.replace(outbox, "post_email", side_effect=self.sent.email)
+        self.replace(outbox, "_devices", return_value=[])
+
+    def minute(self):
+        outbox.enqueue_ready_drafts()
+        outbox.drain()
+
+    def test_one_notice_that_opens_the_article_and_only_once_it_can_be_opened(self):
+        run = self.run_()
+        self.minute()
+        self.assertEqual(self.sent, [])
+        kept = runs.fetch(run, someone_waits=True)
+        self.minute()
+        self.minute()
+        self.assertEqual(self.sent, [f"{runs.READY}\n\nhttps://chat.example/my-startup/articles/{kept.pk}?company_id={self.company.pk}"])
+
+    def test_a_stopped_run_with_a_draft_is_announced_and_a_deleted_one_is_not(self):
+        self.kept(status="blocked", ended=LONG_AGO, complete=False)
+        gone = self.kept(keyword="hedges")
+        deletion.delete(Article.objects.get(run=gone))
+        self.minute()
+        self.assertEqual(len(self.sent), 1)
+
+    def test_a_startup_with_an_older_history_is_told_as_well(self):
+        older = make_named_legacy_org("talathrive")
+        self.organization, self.company, self.user = older.organization, older.company, older.owner
+        self.kept()
+        self.run_(marked=False)
+        self.minute()
+        self.assertEqual(len(self.sent), 1)
+
+    def test_nothing_reminds_a_founder_to_read_and_a_run_without_a_draft_is_still_told(self):
+        def state(run):
+            return item_state(self.organization, run, config=self.made.config, now=timezone.now())["state"]
+
+        self.assertEqual([state(self.kept()), state(self.kept(status="failed", ended=LONG_AGO))], ["done", "done"])
+        self.assertNotEqual(state(self.run_(status="failed", document=False)), "done")
+
+
+class HomeCardTests(_OnNewPath):
+    def card(self):
+        answer = self.get("journey")
+        self.assertEqual(answer.status_code, 200, answer.data)
+        return answer.data
+
+    def test_the_home_card_asks_the_founder_to_read_the_article_whatever_stopped_its_run(self):
+        run = self.kept(status="blocked", ended=LONG_AGO, complete=False)
+        for flags in (ALL_P1_FLAGS_ON, ALL_FLAGS_ON):
+            with self.subTest(p2=flags is ALL_FLAGS_ON), override_settings(**flags):
+                card = self.card()
+                self.assertEqual((card["state"], card["action"]["id"], card["runId"], card["body"]), ("your_turn", "review_draft", run.run_id, runs.READY))
+                self.assertIsNone(card.get("publishOffer"))
+        self.assertEqual((card["action"]["label"], card["claims"]), ("Read your article", {"count": 1}))
+
+    @override_settings(**ALL_FLAGS_ON)
+    def test_a_deleted_article_is_not_asked_about_again(self):
+        run = self.kept()
+        deletion.delete(run.founder_article)
+        self.assertNotEqual(self.card()["runId"], run.run_id)
+
+
+class TeamTests(_OnNewPath):
+    @override_settings(**ALL_FLAGS_ON)
+    def test_a_member_of_the_team_reads_and_changes_an_article_and_only_the_owner_deletes_it(self):
+        run = self.kept()
+        owner = self.client_
+        member = User.objects.create_user(email=f"{uuid4().hex}@member.example", first_name="Member")
+        for user in (self.user, member):
+            User.objects.filter(pk=user.pk).update(email_verified_at=timezone.now())
+            user.refresh_from_db()
+        with mock.patch.object(startup_team, "_notify"):
+            startup_team.request_join(user=member, join_reference=startup_team.issue_join_reference(user=member, organization=self.organization))
+            self.made.config.refresh_from_db()
+            asked = self.made.config.pillar_strategy["startup_team"]["requests"][0]["request_id"]
+            startup_team.decide_request(organization=self.organization, user=self.user, request_id=asked, decision="approve")
+        self.client_ = APIClient()
+        self.client_.force_authenticate(member)
+        listed = self.get("articles").data
+        self.assertEqual((len(listed["articles"]), listed["canDelete"]), (1, False))
+        address = f"articles/{run.founder_article.pk}"
+        self.assertIs(self.get(address).data["canDelete"], False)
+        saved = self.post(f"{address}/page/edits", {"number": 0, "press": uuid4().hex, "commands": [
+            {"do": "words", "part": "intro", "at": "text", "html": "Theirs."}]})
+        self.assertEqual((saved.status_code, saved.data["number"]), (200, 1), saved.data)
+        self.assertIn(self.client_.delete(f"/api/v1/my-startup/{address}?company_id={self.company.pk}").status_code, (403, 404))
+        self.assertIs(owner.get(f"/api/v1/my-startup/{address}?company_id={self.company.pk}").data["canDelete"], True)
+
+
+class OlderScreensTests(_OnNewPath):
+    def test_a_draft_that_is_here_counts_as_delivered_for_good(self):
+        run = self.kept(status="failed", ended=LONG_AGO)
+        failed = self.run_(status="failed", document=False, ended=LONG_AGO)
+        self.assertEqual((useful_delivery(run), useful_delivery(failed)), (True, False))
+        with mock.patch("content_factory.founder_journey_alerts.alerts_since", return_value=timezone.now() - timedelta(days=1)):
+            tried_again = {candidate.pk for candidate in failure_policy_engine._candidates(timezone.now(), 50)}
+        self.assertEqual((run.pk in tried_again, failed.pk in tried_again), (False, True))
+        deletion.delete(Article.objects.get(run=run))
+        run.refresh_from_db()
+        self.assertTrue(useful_delivery(run))
+        self.assertIsNone(runs.article_of(run))
+
+    def test_older_steps_say_where_the_article_is(self):
+        run = self.kept()
+        sent = self.nothing_is_sent()
+        for action in ("approve", "publish-pr", "resume", "restart", "revise"):
+            answer = views.control_article_run(user=self.user, context=self.context(), run=run, action=action, data={})
+            self.assertEqual((answer.status_code, answer.data["code"], answer.data["articleId"]), (409, "article_moved", str(run.founder_article.pk)), action)
+        review = remote_review(run)
+        self.assertEqual((review.status_code, review.data["code"]), (409, "article_moved"))
+        self.assertEqual(self.get(f"vibe-marketing/runs/{run.run_id}/article-review").status_code, 409)
+        self.assertIsNone(publish_offer(run))
+        self.assertFalse(sent.called)
+
+    def test_an_older_list_shows_it_as_ready_with_the_title_it_has_now(self):
+        run = self.kept(status="blocked", ended=LONG_AGO, livePreview={"previewUnavailableReason": "content_only_no_render_artifact", "status": "not_available"})
+        Article.objects.filter(run=run).update(document={**article(), "title": "My title"})
+        card = next(card for card in views._recent_article_drafts(self.organization) if card["runId"] == run.run_id)
+        self.assertEqual((card["title"], card["status"], card["actionKind"], card["restartAvailable"], card["resumeAvailable"]),
+                         ("My title", "completed", "continue", False, False))
+        self.assertEqual(ContentFactoryRun.objects.get(pk=run.pk).status, "blocked")
+
+
+class DeletingTests(_OnNewPath):
+    def setUp(self):
+        super().setUp()
+        self.nothing_is_sent()
+
+    def hidden(self, run):
+        return bool(ContentFactoryRun.objects.get(pk=run.pk).result.get(DRAFT_DELETED_AT_KEY))
+
+    def written(self, run, keyword="street trees"):
+        """The row the topic memory and the older library have of it."""
+        row = _article(self.organization, slug=keyword.replace(" ", "-"), published=False, run=run)
+        WrittenArticle.objects.filter(pk=row.pk).update(publish_status="written", primary_keyword=keyword, pr_url="")
+        topic = ResearchedKeyword.objects.create(organization=self.organization, keyword=keyword, keyword_normalized=keyword,
+                                                 status=KeywordStatus.WRITTEN, written_article=row)
+        return row, topic
+
+    def test_deleting_takes_one_article_and_frees_its_topic(self):
+        run, other = self.kept(status="completed"), self.kept(keyword="hedges")
+        before, (row, topic) = run.updated_at, self.written(run)
+        failed = self.run_(status="failed", document=False)
+        delivered = self.run_(marked=False, document=False, draft_ready_v1={"version": 1})
+        address = f"/api/v1/my-startup/articles/{run.founder_article.pk}?company_id={self.company.pk}"
+        self.assertEqual(self.client_.delete(address).status_code, 204)
+        self.assertEqual((self.client_.get(address).status_code, self.client_.delete(address).status_code), (404, 404))
+        run.refresh_from_db()
+        topic.refresh_from_db()
+        self.assertEqual((run.status, run.updated_at, self.hidden(run), topic.status), ("completed", before, True, KeywordStatus.PENDING))
+        self.assertFalse(WrittenArticle.objects.filter(pk=row.pk).exists())
+        self.assertTrue(self.hidden(failed), "an earlier failed try does not come back in its place")
+        self.assertEqual((self.hidden(other), self.hidden(delivered)), (False, False))
+        self.assertEqual([each["runId"] for each in self.get("articles").data["articles"]], [other.run_id])
+
+    def test_a_topic_that_is_live_stays_covered(self):
+        run = self.kept()
+        row, topic = self.written(run)
+        WrittenArticle.objects.filter(pk=row.pk).update(publish_status="live")
+        deletion.delete(run.founder_article)
+        topic.refresh_from_db()
+        self.assertEqual(topic.status, KeywordStatus.WRITTEN)
+
+    def test_an_article_on_the_website_stays_until_it_is_taken_off_there(self):
+        _connect(self.organization, self.made.config, repo="example/website")
+        run = self.kept()
+        address = f"/api/v1/my-startup/articles/{run.founder_article.pk}?company_id={self.company.pk}"
+        for holds, words in ((mock.Mock(return_value=True), "off your website"), (mock.Mock(side_effect=RuntimeError), "can't tell")):
+            with mock.patch.object(website, "_publishing", return_value=SimpleNamespace(holds=holds)):
+                answer = self.client_.delete(address)
+                self.assertEqual(answer.status_code, 409)
+                self.assertIn(words, answer.data["detail"])
+                older = self.post(f"vibe-marketing/runs/{run.run_id}/cancel", {"cancel_group": True})
+                self.assertEqual(older.status_code, 409, older.data)
+        self.assertFalse(self.hidden(run))
+        with mock.patch.object(website, "_publishing", return_value=SimpleNamespace(holds=mock.Mock(return_value=False))):
+            self.assertEqual(self.client_.delete(address).status_code, 204)
+
+    def test_the_older_delete_buttons_take_only_that_article(self):
+        first, second, newer = self.kept(), self.kept(), self.run_(status="failed", document=False)
+        answer = self.post(f"vibe-marketing/runs/{first.run_id}/cancel", {"cancel_group": True})
+        self.assertEqual((answer.status_code, answer.data["cancelledRunIds"], answer.data["protectedRunIds"]), (202, [first.run_id], []), answer.data)
+        self.assertEqual((self.hidden(first), self.hidden(second)), (True, False))
+        self.assertNotIn(second.pk, {member.pk for member in views._article_draft_group_members(newer, self.organization)})
+        row, _ = self.written(second)
+        with mock.patch.object(views, "refresh_publish_statuses"):
+            answer = self.client_.post(f"/api/v1/vibe-marketing/written-articles/{row.pk}/discard/", {"companyId": str(self.company.pk)}, format="json")
+        self.assertEqual((answer.status_code, answer.data["discarded"], answer.data["cancelledRunIds"]), (200, True, [second.run_id]), answer.data)
+        self.assertTrue(self.hidden(second))
+        self.assertFalse(WrittenArticle.objects.filter(pk=row.pk).exists())
+
+    def test_an_article_whose_run_is_gone_is_really_deleted(self):
+        run = self.kept()
+        kept = run.founder_article
+        ContentFactoryRun.objects.filter(pk=run.pk).delete()
+        kept.refresh_from_db()
+        deletion.delete(kept)
+        self.assertFalse(Article.objects.filter(pk=kept.pk).exists())
