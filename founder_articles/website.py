@@ -79,6 +79,24 @@ def notice(organization) -> str:
     return "" if look_of(organization).of_website else PLAIN_PAGE.get(state_of(organization)["state"], PLAIN_ELSE)
 
 
+def no_older_steps(connection, company_id) -> Optional[Dict[str, Any]]:
+    """What the apps hear about a website on the new path where they ask how its older setup is going: nothing is left to
+    do there. Otherwise the home and Articles pages say "Check your website", in the place of the founder's article.
+    """
+    try:
+        adapter = _adapter()
+        if adapter is None or connection is None or not adapter.on_new_path(connection):
+            return None
+    except Exception:
+        logger.exception("Whether a website is on the new path could not be read.")
+        return None
+    return {"version": 1, "mode": "legacy", "state": "done", "title": "Your website",
+            "message": "MLAI looks after this website in a newer way now. Update your app to see it.",       # Only older apps show it.
+            "companyId": str(company_id), "connectionId": str(connection.pk), "connectionGeneration": connection.generation,
+            "configurationRevision": connection.configuration_version, "step": None, "action": None, "milestones": [], "evidence": [],
+            **dict.fromkeys(("goalId", "target", "operationId", "updatedAt", "nextAttemptAt", "expectedTime"))}
+
+
 def start_check(organization, package: Mapping, user) -> Optional[str]:
     """Build and check an article on the website ahead of time. A website that is not ready is no reason to stop."""
     try:

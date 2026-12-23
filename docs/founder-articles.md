@@ -30,7 +30,7 @@ through messages. The app passes each request on with the founder's own sign-in.
 | Address, below `/api/v1/my-startup/` | |
 |---|---|
 | `GET articles` | every article of the startup, newest first, and `canDelete` |
-| `GET articles/<id>` | one article: `page` (`url` for 15 minutes, `key`), `notice` (why the page doesn't look like their website, or nothing), `notes`, `number`, `undo`, `redo`, `working`, `failed`, `version`, `notReady`, `canDelete` |
+| `GET articles/<id>` | one article: `page` (`url`, a path on this server that works for 15 minutes, and `key`), `notice` (why the page doesn't look like their website, or nothing), `notes`, `number`, `undo`, `redo`, `working`, `failed`, `version`, `notReady`, `canDelete` |
 | `GET articles/<id>/copy` | the article for the clipboard: `html`, and `text` as Markdown |
 | `DELETE articles/<id>` | 204, or 409 with `detail` while the website has it. Only the owner may |
 | `POST articles/<id>/page/<verb>` | what the page asks for: `edits`, `undo`, `redo`, `latest`, `change`, `picture` |
@@ -38,7 +38,11 @@ through messages. The app passes each request on with the founder's own sign-in.
 | `GET article-page/<token>/` | the page itself. Its address is the permission |
 
 A run on this path gives `article: {id, title}`, or `null` while its draft is on its way. Until then it shows as being
-written. In a founder's journey, `url` of the step to review the draft is the address of the article in the apps.
+written. In a founder's journey, `url` of the step to review the draft is the address of the article in the apps, and
+`article.progress` holds six lines on how far the writing is (`progress.py`), each `Done`, `Now` or `Up next`.
+
+For a website on the new path, `websiteStatus` says that no older setup step is left (`website.no_older_steps`). Without it
+the apps put "Check your website" before the founder's article.
 
 **From the page to the app:** `{source: "mlai-article", v: 1, key, type}`, with `type`
 

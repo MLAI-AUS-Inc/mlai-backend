@@ -304,6 +304,62 @@ class HomeCardTests(_OnNewPath):
         self.assertNotEqual(self.card()["runId"], run.run_id)
 
 
+class ProgressTests(_OnNewPath):
+    """What a founder sees while an article is written."""
+    STEPS = ("fetch_org_config", "load_context", "discover_research_landscape", "collect_research_bundle", "plan_article", "assemble_article",
+             "plan_resource_asset", "generate_resource_pdf", "generate_content_images", "package_content_delivery", "finalize")
+
+    def at(self, run, *, over, now="", state="running"):
+        """The run with its first steps over, and the next one in a state."""
+        for order, name in enumerate(self.STEPS):
+            run.steps.update_or_create(step_key=name, defaults={
+                "display_order": order, "status": "completed" if order < over else state if name == now else "pending"})
+
+    def page(self, run):
+        with override_settings(**ALL_FLAGS_ON):
+            answer = self.client_.get("/api/v1/my-startup/journey", {"company_id": str(self.company.pk), "runId": run.run_id})
+        self.assertEqual(answer.status_code, 200, answer.data)
+        return answer.data["article"]
+
+    def standing(self, run):
+        return [line["copy"]["body"] for line in self.page(run)["progress"]]
+
+    def test_each_line_says_something_else_and_one_of_them_is_now(self):
+        run = self.run_(status="running", document=False)
+        ContentFactoryRun.objects.filter(pk=run.pk).update(resume_available=True)
+        for over, now, line in ((0, "", 0), (2, "discover_research_landscape", 0), (3, "", 1), (3, "collect_research_bundle", 1), (5, "assemble_article", 3),
+                                (6, "", 4), (8, "generate_content_images", 4), (9, "", 5), (11, "", 5)):
+            with self.subTest(over=over, now=now):
+                self.at(run, over=over, now=now)
+                self.assertEqual(self.standing(run), ["Done"] * line + ["Now"] + ["Up next"] * (5 - line))
+        page = self.page(run)
+        self.assertEqual(len({line["copy"]["headline"] for line in page["progress"]}), 6)
+        self.assertIs(page["resumeAvailable"], False)
+
+    def test_a_step_that_was_passed_over_does_not_hold_up_the_lines(self):
+        run = self.run_(status="running", document=False)
+        self.at(run, over=8, now="generate_content_images", state="failed")
+        self.assertEqual(self.standing(run), ["Done"] * 5 + ["Now"])
+
+    def test_nothing_is_now_while_an_article_waits_in_line(self):
+        self.assertEqual(self.standing(self.run_(status="queued", document=False)), ["Up next"] * 6)
+
+    def test_a_run_that_stopped_says_where_and_can_be_tried_again(self):
+        run = self.run_(status="failed", document=False)
+        ContentFactoryRun.objects.filter(pk=run.pk).update(resume_available=True)
+        self.at(run, over=5, now="assemble_article", state="failed")
+        self.assertEqual(self.standing(run), ["Done"] * 3 + ["Stopped here", None, None])
+        self.assertIs(self.page(run)["resumeAvailable"], True)
+
+    def test_a_run_on_the_older_path_shows_its_steps_as_before(self):
+        run = self.run_(status="running", marked=False, document=False)
+        ContentFactoryRun.objects.filter(pk=run.pk).update(resume_available=True)
+        self.at(run, over=2, now="discover_research_landscape")
+        page = self.page(run)
+        self.assertEqual([line["id"] for line in page["progress"]], list(self.STEPS))
+        self.assertIs(page["resumeAvailable"], True)
+
+
 class TeamTests(_OnNewPath):
     @override_settings(**ALL_FLAGS_ON)
     def test_a_member_of_the_team_reads_and_changes_an_article_and_only_the_owner_deletes_it(self):
@@ -356,6 +412,23 @@ class OlderScreensTests(_OnNewPath):
         self.assertEqual(self.get(f"vibe-marketing/runs/{run.run_id}/article-review").status_code, 409)
         self.assertIsNone(publish_offer(run))
         self.assertFalse(sent.called)
+
+    def test_no_older_setup_step_stands_before_the_article_whatever_the_website_waits_for(self):
+        connection, _ = _connect(self.organization, self.made.config, repo="example/website")
+        for older_steps in (True, False):
+            with override_settings(ARTICLES_WEBSITE_STATUS_V1_ENABLED=older_steps):
+                self.adapter = adapter()
+                for path in ("vibe-marketing/bootstrap/", "vibe-marketing/website-connection/"):
+                    data = self.get(path).data
+                    said, journey = data["websiteStatus"], data["websiteJourney"]
+                    self.assertEqual((said["state"], said["action"], said["milestones"], "setupPlan" in said), ("done", None, [], False))
+                    # The apps turn down a status that is about another website, or an older version of this one.
+                    self.assertEqual([said[key] for key in ("companyId", "connectionId", "connectionGeneration", "configurationRevision")],
+                                     [journey[key] for key in ("companyId", "connectionId", "connectionGeneration", "configurationRevision")])
+                    self.assertEqual((said["connectionId"], said["operationId"]), (str(connection.pk), None))
+                self.adapter = adapter(on=False)
+                older = self.get("vibe-marketing/website-connection/").data.get("websiteStatus")
+                self.assertEqual(older and older["state"], "stopped" if older_steps else None)
 
     def test_an_older_list_shows_it_as_ready_with_the_title_it_has_now(self):
         run = self.kept(status="blocked", ended=LONG_AGO, livePreview={"previewUnavailableReason": "content_only_no_render_artifact", "status": "not_available"})

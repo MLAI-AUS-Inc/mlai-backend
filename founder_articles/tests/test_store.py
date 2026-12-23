@@ -101,7 +101,9 @@ class OpeningTests(_WithArticle):
         described = self.client_.get(self.url()).data
         self.assertEqual((described["title"], described["number"], described["notice"], described["notes"]),
                          ("How to pick a street tree", 0, website.PLAIN_PAGE["not_connected"], 1))
-        address = described["page"]["url"].replace("http://testserver", "")
+        address = described["page"]["url"]
+        # Without a host: behind a proxy this server may take itself for another one than the app asked.
+        self.assertTrue(address.startswith("/api/v1/my-startup/article-page/"), address)
         opened = APIClient().get(address)
         html = opened.content.decode()
         self.assertEqual(opened.status_code, 200)
@@ -115,7 +117,7 @@ class OpeningTests(_WithArticle):
         self.assertEqual(APIClient().get("/api/v1/my-startup/article-page/forged/").status_code, 410)
 
     def test_the_address_stops_when_the_person_leaves_the_startup(self):
-        address = self.client_.get(self.url()).data["page"]["url"].replace("http://testserver", "")
+        address = self.client_.get(self.url()).data["page"]["url"]
         self.user.is_active = False
         self.user.save()
         self.assertEqual(APIClient().get(address).status_code, 410)

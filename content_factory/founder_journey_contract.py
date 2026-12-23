@@ -219,12 +219,8 @@ def enrich_journey(payload, *, organization, company, config, user, run, connect
     payload["article"] = None
     if run is not None:
         from .founder_article_controls import article_controls
-        progress = []
-        for index, step in enumerate(run.steps.all().order_by("display_order", "pk")[:100]):
-            identifier = step.step_key if re.fullmatch(r"[A-Za-z0-9_.:-]{1,120}", step.step_key) else f"step-{index + 1}"
-            progress.append({"id": identifier, "status": step.status,
-                "copy": _copy("Article step complete" if step.status == "completed" else
-                    "Article step needs attention" if step.status == "failed" else "Preparing your article")})
+        from founder_articles import progress as saved_progress, runs as saved_articles
+        progress = saved_progress.lines(run) if saved_articles.marked(run) else _steps_of(run)
         payload["article"] = {"runId": run.run_id, "status": run.status,
             "approvalState": effective_approval_state(run), "currentStep": run.current_step or None,
             "deliveryMode": delivery, "resumeAvailable": _resume_available(run, user),
@@ -240,7 +236,22 @@ def enrich_journey(payload, *, organization, company, config, user, run, connect
     return payload
 
 
+def _steps_of(run):
+    """The progress of an article on the older path: a line for each step of the writer."""
+    progress = []
+    for index, step in enumerate(run.steps.all().order_by("display_order", "pk")[:100]):
+        identifier = step.step_key if re.fullmatch(r"[A-Za-z0-9_.:-]{1,120}", step.step_key) else f"step-{index + 1}"
+        progress.append({"id": identifier, "status": step.status,
+            "copy": _copy("Article step complete" if step.status == "completed" else
+                "Article step needs attention" if step.status == "failed" else "Preparing your article")})
+    return progress
+
+
 def _resume_available(run, user):
+    from founder_articles.runs import marked
+    from .founder_journey import FAILED_STATUSES
+    if marked(run) and run.status not in FAILED_STATUSES:
+        return False        # The writer says of every run at work that it could be taken up again. A founder has nothing to try again.
     from .website_run_authority import event_owned
     if event_owned(run):
         from .run_user_resume import can_request_user_resume

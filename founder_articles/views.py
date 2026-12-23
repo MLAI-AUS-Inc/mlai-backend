@@ -61,10 +61,13 @@ class _ArticleOf(MyStartupAccess):
         return getattr(self, "startup_context", None) is None
 
     def describe(self, article: Article) -> Dict[str, Any]:
-        """What the screen around the page needs. ``notice`` says why the page doesn't look like their website, if so."""
+        """What the screen around the page needs. ``notice`` says why the page doesn't look like their website, if so.
+
+        The page's address has no host: the app asks for it where it asked for this, whatever stands between the two.
+        """
         address = lease.issue(article, user=self.request.user, company_id=self.company.pk)
         return {"id": str(article.pk), "title": article.document["title"], "notice": website.notice(article.organization),
-                "page": {"url": self.request.build_absolute_uri(address.address), "key": address.key},
+                "page": {"url": address.address, "key": address.key},
                 "notes": len(current_notes(article.document)), "canDelete": self.may_delete, **_state(article)}
 
 
