@@ -186,6 +186,7 @@ class ArticleStartTests(SimpleTestCase):
         self.legacy_data = {"topic": "Delivery", "deliveryMode": "content_only", "deliveryModeExplicit": "true",
                             "website_connection_id": CONNECTION_ID, "connection_generation": "3"}
         self.start = views.start_article_generation
+        self.enterContext(patch("founder_articles.website.writes_on_new_path", return_value=False))
 
     def run_start(self, data, *, capabilities=READY, cfg=None, **kwargs):
         captured = {}
