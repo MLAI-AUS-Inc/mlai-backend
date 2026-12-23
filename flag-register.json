@@ -2367,6 +2367,12 @@
       "default": "off",
       "owner": "platform",
       "expiry": "2027-06-30"
+    },
+    {
+      "name": "WEBSITE_ADAPTER_SHADOW_ENABLED",
+      "default": "false",
+      "owner": "platform",
+      "expiry": "2027-06-30"
     }
   ]
 }

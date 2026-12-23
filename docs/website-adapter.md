@@ -78,6 +78,8 @@ Reading needs the right to read the startup, and the press needs the right to pu
   once more.
 - `publishing.holds(organization, article_id)` says whether an article is on the website or on its way there or out of
   there. One that is can't be deleted here before it is taken off.
+- `publishing.progress(organization, article)` says how far one article is, for the startup's home: `publishing`, `live`,
+  `needs_you` or `on_us` with the sentence and the link, and nothing while there is only a draft.
 
 `publishing.py` is the press, and `shown.py` has every state, sentence and button.
 
@@ -106,8 +108,10 @@ field, and any other is added with the next number.
 
 A worker names a problem by its code. `words.py` has the one sentence and the one button for each, and every app shows
 those. They use the same plain words as the apps, which have a list of the ones a founder never reads
-(`desktop/scripts/check-founder-copy.mjs` in MLAI Chat). `tell.sweep` (one of the founder journey's minute sweeps) tells people once: the founder when it is live, when they
-have to do something and when what they pressed isn't done yet, and our staff when it is ours to do.
+(`desktop/scripts/check-founder-copy.mjs` in MLAI Chat). `tell.sweep` (one of the founder journey's minute sweeps) tells
+people once: the founder when it is live, when they have to do something and when what they pressed isn't done yet, and our
+staff when it is ours to do. With `WEBSITE_ADAPTER_SHADOW_ENABLED` it only counts them, and work from before
+`ARTICLES_FOUNDER_JOURNEY_ALERTS_SINCE` is never told. A release can set both `WEBSITE_ADAPTER_` switches.
 
 ## When a job needs us
 

@@ -116,6 +116,15 @@ class Told(TestCase):
         self.assertEqual({name: staff[0]["details"].get(name) for name in said}, said)
         self.assertEqual(WebsiteJob.objects.get().told, "not_seen_live")
 
+    def test_in_shadow_it_only_counts_and_older_work_is_never_told(self):
+        with override_settings(WEBSITE_ADAPTER_SHADOW_ENABLED=True):
+            self.assertEqual(self.turn(state="needs_us", problem="our_machine"), ([], []))
+            self.assertEqual(tell.sweep(), {"status": "completed", "would_tell": 1, "left_waiting": 0})
+        self.assertEqual(WebsiteJob.objects.get().told, "")
+        with override_settings(ARTICLES_FOUNDER_JOURNEY_ALERTS_SINCE="2999-01-01"):
+            self.assertEqual(tell.sweep(), {"status": "completed", "told": 0})
+        self.assertEqual(tell.sweep(), {"status": "completed", "told": 1})
+
     def test_our_staff_can_look_and_give_it_another_go(self):
         self.worker.finish(self.worker.claim(), "needs_us", problem="needs_a_person", words="Their menu is a picture")
         self.client.force_login(get_user_model().objects.create_superuser(email="staff@example.test", password="x"))

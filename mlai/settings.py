@@ -1445,6 +1445,8 @@ ARTICLES_WEBSITE_BULK_REMOVAL_ENABLED = _env_is_true('ARTICLES_WEBSITE_BULK_REMO
 # Which newly connected websites the new path looks after (website_adapter): 'off', 'staff' or 'on'. A website that has
 # a WebsiteSetup row stays on the new path whatever this says. For the rollout only: it goes when every website is on.
 WEBSITE_ADAPTER_NEW_CONNECTIONS = os.getenv('WEBSITE_ADAPTER_NEW_CONNECTIONS', 'off')
+# Its work of every minute only counts what it would tell or do, and leaves everything as it is.
+WEBSITE_ADAPTER_SHADOW_ENABLED = _env_is_true('WEBSITE_ADAPTER_SHADOW_ENABLED', False)
 ARTICLES_WEBSITE_LIFECYCLE_ENABLED = os.getenv('ARTICLES_WEBSITE_LIFECYCLE_ENABLED', 'true').lower() == 'true'
 ARTICLES_WEBSITE_STATUS_V1_ENABLED = os.getenv('ARTICLES_WEBSITE_STATUS_V1_ENABLED', 'false').lower() == 'true'
 ARTICLES_WEBSITE_CONSISTENCY_ENABLED = os.getenv('ARTICLES_WEBSITE_CONSISTENCY_ENABLED', 'false').lower() == 'true'
