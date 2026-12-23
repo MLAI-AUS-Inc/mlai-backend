@@ -45,8 +45,9 @@ class ArticleMCPBoundaryTests(SimpleTestCase):
                 articles.call_tool(self.principal, "get_article_draft", {"companyId": str(uuid4()), "runId": "run-1"})
         draft.assert_not_called()
 
-    def test_generate_has_mandatory_price_identity_and_reviewed_website(self):
-        for key in ("expectedCostPoints", "idempotencyKey", "websiteConnection"):
+    def test_generate_has_mandatory_price_and_identity(self):
+        # Whether an article needs a reviewed website depends on the startup, so mcp_operations.start decides that.
+        for key in ("expectedCostPoints", "idempotencyKey"):
             value = deepcopy(self.generate)
             value.pop(key)
             with self.subTest(key=key), patch.object(articles, "valid_grant") as grant:

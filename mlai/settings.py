@@ -272,6 +272,7 @@ INSTALLED_APPS = [
     'startup_updates',
     'content_factory',
     'content_analytics',
+    'founder_articles',
     'community_chat',
     'agent_runtime',
     'founder_tools',
@@ -608,6 +609,8 @@ REST_FRAMEWORK = {
         'my_startup_read': os.getenv('MY_STARTUP_READ_RATE', '120/minute'),
         'my_startup_poll': os.getenv('MY_STARTUP_POLL_RATE', '120/minute'),
         'my_startup_write': os.getenv('MY_STARTUP_WRITE_RATE', '30/minute'),
+        # An article saves itself while the founder types.
+        'founder_article_page': '240/minute',
         # Plan E1: each uncached website preflight fetches a homepage and may
         # try a few close spellings, so it has its own per-account budget.
         'founder_website_preflight': os.getenv('FOUNDER_WEBSITE_PREFLIGHT_RATE', '20/minute'),

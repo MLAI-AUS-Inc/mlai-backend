@@ -296,8 +296,9 @@ class DraftReadyOutboxTests(TestCase):
         _draft(self.org)
         for flags in (FLAG_OFF, V2_OFF):
             with self.subTest(v2=flags["MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED"]), override_settings(**flags):
-                self.assertEqual(outbox.enqueue_ready_drafts(), {"status": "disabled"})
-                self.assertEqual(outbox.drain(), {"status": "disabled"})
+                # With only the flag off the sweeps still look for articles kept in founder_articles (its own tests).
+                self.assertEqual(outbox.enqueue_ready_drafts().get("created", 0), 0)
+                self.assertEqual(outbox.drain().get("sent", 0), 0)
                 run_founder_journey_sweeps()
         self.assertFalse(_rows().exists())
         self.assertEqual(self.providers.emails, [])

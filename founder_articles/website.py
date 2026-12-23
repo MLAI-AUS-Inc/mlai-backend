@@ -1,0 +1,151 @@
+"""The one place where articles know about a founder's website.
+
+Everything here may fail or be missing. An article is written, opened, changed
+and kept all the same: only the picture of the website is then left out.
+"""
+from __future__ import annotations
+
+from functools import lru_cache
+import logging
+from typing import Any, Dict, Mapping, Optional
+
+from django.apps import apps
+
+from . import look
+
+logger = logging.getLogger(__name__)
+NOT_CONNECTED = {"state": "not_connected", "words": "", "action": None}
+PLAIN_PAGE = {"not_connected": "This is a plain page. Connect your website to see your article as it will look there.",
+              "getting_ready": "This is a plain page. Once your website is ready, you see your article here as it will look there."}
+PLAIN_ELSE = "This is a plain page. On your website, your article will look like the rest of it."
+
+
+def _adapter():
+    if not apps.is_installed("website_adapter"):
+        return None
+    import website_adapter
+
+    return website_adapter
+
+
+def _publishing():
+    from website_adapter import publishing
+
+    return publishing
+
+
+def connection_of(organization):
+    from content_factory.models import OrganizationContentConfig
+
+    config = OrganizationContentConfig.objects.select_related("website_connection").filter(organization=organization).first()
+    return config.website_connection if config else None
+
+
+@lru_cache(maxsize=4)
+def _opened(setup_id: str, saved_at: str) -> look.Look:
+    model = apps.get_model("website_adapter", "WebsiteSetup")
+    return look.read(model.objects.filter(pk=setup_id).values_list("look", flat=True).first())
+
+
+def connected(organization) -> bool:
+    """Whether a startup has connected a website on the new path, ready or not: an article is written while it is prepared."""
+    try:
+        adapter, connection = _adapter(), connection_of(organization)
+        return bool(adapter and connection and connection.state != connection.State.DISCONNECTED and adapter.on_new_path(connection))
+    except Exception:
+        logger.exception("Whether a website is connected could not be read.")
+        return False
+
+
+def look_of(organization) -> look.Look:
+    """How articles look on this startup's website, or the plain page."""
+    try:
+        if _adapter() is None:
+            return look.PLAIN
+        connection = connection_of(organization)
+        setup = apps.get_model("website_adapter", "WebsiteSetup").objects.filter(connection=connection).only(
+            "pk", "method_version", "prepared_at").first() if connection else None
+        return _opened(str(setup.pk), f"{setup.method_version} {setup.prepared_at}") if setup else look.PLAIN
+    except Exception:
+        logger.exception("The look of a website could not be read; its articles show on the plain page.")
+        return look.PLAIN
+
+
+def state_of(organization) -> Dict[str, Any]:
+    """Where the website stands, in the words of the connect stage."""
+    try:
+        adapter, connection = _adapter(), connection_of(organization)
+        if adapter is None or connection is None or not adapter.on_new_path(connection):
+            return dict(NOT_CONNECTED)
+        found = adapter.state_of(connection)
+        return dict(found) if isinstance(found, Mapping) else {**NOT_CONNECTED, "state": str(found)}
+    except Exception:
+        logger.exception("The state of a website could not be read.")
+        return {**NOT_CONNECTED, "state": "unknown"}
+
+
+def notice(organization) -> str:
+    """Why an article stands on the plain page, for the screen around it. Nothing when it looks like their website."""
+    return "" if look_of(organization).of_website else PLAIN_PAGE.get(state_of(organization)["state"], PLAIN_ELSE)
+
+
+def no_older_steps(connection, company_id) -> Optional[Dict[str, Any]]:
+    """What the apps hear about a website on the new path where they ask how its older setup is going: nothing is left to
+    do there. Otherwise the home and Articles pages say "Check your website", in the place of the founder's article.
+    """
+    try:
+        adapter = _adapter()
+        if adapter is None or connection is None or not adapter.on_new_path(connection):
+            return None
+    except Exception:
+        logger.exception("Whether a website is on the new path could not be read.")
+        return None
+    return {"version": 1, "mode": "legacy", "state": "done", "title": "Your website",
+            "message": "MLAI looks after this website in a newer way now. Update your app to see it.",       # Only older apps show it.
+            "companyId": str(company_id), "connectionId": str(connection.pk), "connectionGeneration": connection.generation,
+            "configurationRevision": connection.configuration_version, "step": None, "action": None, "milestones": [], "evidence": [],
+            **dict.fromkeys(("goalId", "target", "operationId", "updatedAt", "nextAttemptAt", "expectedTime"))}
+
+
+def start_check(organization, package: Mapping, user) -> Optional[str]:
+    """Build and check an article on the website ahead of time. A website that is not ready is no reason to stop."""
+    try:
+        adapter, connection = _adapter(), connection_of(organization)
+        if adapter is None or connection is None or not adapter.on_new_path(connection):
+            return None
+        return str(getattr(adapter.start_check(connection, package, user), "pk", "") or "") or None
+    except Exception:
+        logger.exception("The check of an article could not be started.")
+        return None
+
+
+def reason_to_keep(article) -> str:
+    """Why an article can't be deleted now, for the founder, or nothing when its website has nothing of it."""
+    try:
+        if _adapter() is None or connection_of(article.organization) is None:
+            return ""
+        on_it = _publishing().holds(article.organization, str(article.pk))
+    except Exception:
+        logger.exception("Whether an article is on its website could not be read, so it stays.")
+        return "We can't tell just now whether this article is on your website. Try again in a few minutes."
+    return "Take this article off your website first. Then you can delete it." if on_it else ""
+
+
+def progress_of(article) -> Optional[Dict[str, str]]:
+    """How far an article is that the founder published: ``state``, ``words`` and ``link``. None while it is only a draft."""
+    try:
+        if _adapter() is None or connection_of(article.organization) is None:
+            return None
+        return _publishing().progress(article.organization, article)
+    except Exception:
+        logger.exception("Whether an article is live could not be read.")
+        return None
+
+
+def writes_on_new_path(organization, user) -> bool:
+    """Whether a new article for this startup is written and reviewed here rather than on the older path."""
+    adapter = _adapter()
+    if adapter is None:
+        return False
+    connection = connection_of(organization)
+    return bool(adapter.on_new_path(connection) if connection else adapter.new_path_open(user))

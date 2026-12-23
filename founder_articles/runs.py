@@ -1,0 +1,228 @@
+"""From a run of the writer to a saved article: how an article is asked for, and when its draft is fetched.
+
+A marked run belongs to this path. It is written without any website, so the state of a website can neither hold it
+up nor stop it, and its draft is kept here as soon as there is one. Runs without the mark belong to the older path,
+and nothing here touches them.
+"""
+from __future__ import annotations
+
+from copy import copy
+from datetime import timedelta
+import logging
+import time
+from typing import Any, Dict, Mapping, Optional
+from urllib.parse import urlencode
+
+from django.core.cache import cache
+from django.db.models import Q
+from django.utils import timezone
+
+from . import asked, progress, store, unwritten, website, writer
+from .document import NotAnArticle
+from .models import Article
+from .publishing import not_ready, package_of
+
+logger = logging.getLogger(__name__)
+MARK = "saved_article"
+ENDED = ("completed", *unwritten.STOPPED)
+# The writer clears a run after 14 days.
+FINDABLE = timedelta(days=13)
+FORGOTTEN = timedelta(days=7)
+# A founder was told that they will hear from us, so a finished draft we can't get at is for our staff by then.
+OVERDUE = timedelta(hours=1)
+SECONDS = 20
+READY = "Read it and change anything you like. Nothing is on your website until you publish it."
+# What the older screens do to a draft. An article is changed, tried again and published from its own page.
+OLDER_STEPS = frozenset({"restart", "resume", "revise", "regenerate-image", "regenerate-images", "retry-preview-quality",
+                         "promote-bundle", "publish-pr", "approve", "merge-publish-pr"})
+
+
+def marked(run) -> bool:
+    request = getattr(run, "run_request", None)
+    return isinstance(request, dict) and request.get(MARK) is True
+
+
+def kept(run) -> bool:
+    """Whether the draft of a run was kept, also when the founder threw it away since. That run did what it was paid for."""
+    return marked(run) and Article.objects.filter(run_id=run.pk).exists()
+
+
+def article_of(run) -> Optional[Article]:
+    """The article of a run, unless the founder threw it away. Only a marked run is looked up."""
+    from content_factory.founder_journey import is_hidden_run
+
+    return None if not marked(run) or is_hidden_run(run) else Article.objects.filter(run_id=run.pk).first()
+
+
+def moved(run) -> Optional[Dict[str, str]]:
+    """What an app that is too old for an article's page is told. None for every draft that has no such page."""
+    article = article_of(run)
+    return {"detail": "This article opens in the newest version of MLAI Chat. Update the app to read and change it.",
+            "code": "article_moved", "articleId": str(article.pk)} if article else None
+
+
+def shown(run, *, someone_waits: bool = False):
+    """The run as a founder should see it, and its article: finished once that can be read, and at work until then.
+
+    Only for showing: the run itself stays as it is. ``someone_waits``: a founder looks at this run now.
+    """
+    article = fetch(run, someone_waits=True) if someone_waits else article_of(run)
+    if article is None and not _on_its_way(run):
+        return run, None
+    seen = copy(run)
+    seen.status, seen.resume_available, seen.error = "completed" if article else "running", False, ""
+    # As long as a stopped run may be tried again, what stopped it is our business.
+    told = (run.result or {}) if article or run.status == "completed" else {}
+    seen.result = {key: value for key, value in told.items() if key not in ("livePreview", "live_preview")}
+    return seen, article
+
+
+def _on_its_way(run) -> bool:
+    """Whether an article may still come of a run that ended: its draft has to come here first, or a stopped run is
+    tried again."""
+    from content_factory.founder_journey import is_hidden_run
+
+    return marked(run) and run.status in ENDED and not is_hidden_run(run) and not unwritten.closed(run)
+
+
+def address(article, company_id) -> str:
+    """Where the apps show an article."""
+    return f"/my-startup/articles/{article.pk}?{urlencode({'company_id': str(company_id)})}"
+
+
+def request_of(data: Mapping) -> Dict[str, Any]:
+    """The same request for an article, asking for the article and nothing on a website."""
+    from content_factory.portable_drafts import copy_ready_request
+
+    return copy_ready_request(data)
+
+
+def again(run, data: Mapping, *, organization, user) -> Dict[str, Any]:
+    """The request for another try at a draft that could not be written. It is written where this startup writes now."""
+    if not marked(run) and not website.writes_on_new_path(organization, user):
+        return dict(data)
+    return {**request_of(data), "github_repo": "", MARK: True}
+
+
+def start(request):
+    """Start an article on this path. None for a startup that still writes on the older one."""
+    from content_factory.paid_article_commands import execute
+    from content_factory.vibe_marketing_views import start_article_generation
+    from content_factory.website_views import _context
+
+    context, _config, error = _context(request, portable=True)
+    if error is not None or not website.writes_on_new_path(context.organization, request.user):
+        return None
+    data = request_of(request.data)
+    return execute(context=context, user=request.user, data=data, header=request.headers.get("Idempotency-Key"),
+                   start=lambda: start_article_generation(user=request.user, context=context, data=data))
+
+
+def _wait(name: str, seconds: float) -> bool:
+    """True when this may be tried now. The next try is this many seconds away."""
+    return bool(cache.add(f"founder-article:{name}", 1, max(1, int(seconds))))
+
+
+def fetch(run, *, someone_waits: bool = False) -> Optional[Article]:
+    """The article of a run. Its draft is fetched the first time there is one."""
+    from content_factory.founder_journey import is_hidden_run
+
+    article = article_of(run)
+    if article is not None or not marked(run) or run.status not in ENDED or is_hidden_run(run) or unwritten.closed(run):
+        return article
+    since, given_up = _since_it_ended(run), unwritten.given_up(run)
+    if someone_waits:
+        due = _wait(f"seen:{run.pk}", 5)
+    else:
+        # Less and less often, and at once when a run ended again or nothing will try it any more.
+        due = _wait(f"swept:{run.pk}:{unwritten.ended_at(run).timestamp():.0f}:{given_up}", min(max(50.0, since.total_seconds() / 4), 3_600))
+    found = writer.finished_article(run.run_id) if due else None
+    if found is None or (found and not (found.get("complete") is True or since >= unwritten.SETTLED or given_up)):
+        return None
+    article = _keep(run, found["document"]) if found else None
+    if article is None and not someone_waits:
+        unwritten.close(run)
+    return article
+
+
+def _keep(run, document: Mapping) -> Optional[Article]:
+    try:
+        article = store.keep(run, document)
+    except NotAnArticle:
+        logger.exception("The draft of run %s can't be kept.", run.run_id)
+        return None
+    logger.info("founder_article_kept run=%s article=%s status=%s notes=%s", run.run_id, article.pk, run.status, len(article.document["notes"]))
+    if not not_ready(article):
+        website.start_check(run.organization, package_of(article), _started_by(run))
+    return article
+
+
+def _since_it_ended(run) -> timedelta:
+    return timezone.now() - unwritten.ended_at(run)
+
+
+def _started_by(run):
+    from django.contrib.auth import get_user_model
+
+    user_id = str(run.run_request.get("roo_points_requested_by_user_id") or "")
+    return get_user_model().objects.filter(pk=int(user_id)).first() if user_id.isdigit() else None
+
+
+def collect(now=None, *, clock=time.monotonic) -> Dict[str, Any]:
+    """Every minute: keep each draft that is finished, close the runs that will not bring one, and bring in what
+    founders asked for before they left."""
+    from content_factory.founder_journey_alerts import queue_founder_journey_alert
+    from workflow_runs.models import ContentFactoryRun
+
+    now, deadline = now or timezone.now(), clock() + SECONDS
+    saved = closed = settled = broken = 0
+    reason = "result__article_terminal_refund__settlement_reason"
+    runs = ContentFactoryRun.objects.select_related("organization").filter(
+        Q(**{f"{reason}__isnull": True}) | ~Q(**{reason: unwritten.REASON}) | Q(result__reconciliation_refund_pending=True),
+        **{f"run_request__{MARK}": True}, status__in=ENDED, founder_article__isnull=True, organization__isnull=False,
+        created_at__gte=now - FINDABLE).order_by("-created_at")[:200]
+    for run in runs:
+        if clock() >= deadline:
+            break
+        try:
+            if unwritten.closed(run):
+                unwritten.give_back(run)
+            elif fetch(run) is not None:
+                saved += 1
+            elif unwritten.closed(run):
+                closed += 1
+            elif run.status == "completed" and _since_it_ended(run) >= OVERDUE and _wait(f"overdue:{run.pk}", 86_400):
+                queue_founder_journey_alert(organization=run.organization, alert_reason="finished_draft_not_saved", run=run)
+        except Exception:
+            # One startup's article never holds up the others.
+            logger.exception("The article of run %s could not be looked after.", run.run_id)
+            broken += 1
+    for article in Article.objects.select_related("organization", "run").exclude(working={}).order_by("pk")[:200]:
+        if clock() >= deadline:
+            break
+        try:
+            settled += asked.settle(article, forget_before=now - FORGOTTEN)
+        except Exception:
+            logger.exception("What was asked of article %s could not be settled.", article.pk)
+            broken += 1
+    return {"status": "completed", "saved": saved, "closed": closed, "settled": settled, "broken": broken}
+
+
+def about(article: Optional[Article]) -> Optional[Dict[str, str]]:
+    """What an app needs to open the article of a run instead of the run."""
+    return {"id": str(article.pk), "title": article.document["title"]} if article else None
+
+
+def told(run, article: Optional[Article]) -> Dict[str, Any]:
+    """What a marked run says besides what every run says: how to open its article, how far the writing is until then,
+    and what became of the points when there will be none."""
+    from content_factory.founder_journey import is_owner_initiated_stop
+
+    if not marked(run):
+        return {}
+    words = {"article": about(article), "writing": None if article else progress.lines(run)}
+    if article is None and unwritten.over(run):
+        words["copyId"] = "stopped"
+    if "copyId" in words or article is None and is_owner_initiated_stop(run):
+        words["pointsOutcome"] = unwritten.points(run)
+    return words

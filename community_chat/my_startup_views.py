@@ -39,6 +39,11 @@ MEMBER_ACCESS = {
     ('community_chat.my_startup_views', 'ArticleCommentsView'): {'GET': 'read', 'HEAD': 'read', 'POST': 'write_articles'},
     ('community_chat.my_startup_views', 'ArticleView'): {'GET': 'read', 'HEAD': 'read', 'POST': 'write_articles'},
     ('community_chat.my_startup_views', 'ArticleRunActionView'): {'POST': 'publish'},
+    ('founder_articles.views', 'ArticlesView'): {'GET': 'read', 'HEAD': 'read'},
+    ('founder_articles.views', 'ArticleView'): {'GET': 'read', 'HEAD': 'read'},
+    ('founder_articles.views', 'ArticleCopyView'): {'GET': 'read', 'HEAD': 'read'},
+    ('founder_articles.views', 'ArticlePageActionView'): {'POST': 'write_articles'},
+    ('founder_articles.views', 'ArticlePrepareView'): {'POST': 'write_articles'},
     ('content_factory.publish_reviewed_draft_views', 'PublishReviewedDraftView'): {'POST': 'publish'},
     ('website_adapter.founder_views', 'PublishingView'): {'GET': 'read', 'HEAD': 'read', 'POST': 'publish'},
     ('website_adapter.founder_views', 'WebsiteView'): {'GET': 'read', 'HEAD': 'read'},
@@ -407,6 +412,12 @@ class CompanyBillingView(MyStartupAccess, ContentCompanyBillingView):
 
 class ArticleView(MyStartupAccess, marketing.VibeMarketingArticleView):
     """Start a paid draft within the selected startup."""
+
+    def post(self, request):
+        """A startup on the new path writes whatever state its website is in, so that is not asked first."""
+        from founder_articles.runs import start
+        started = start(request)
+        return super().post(request) if started is None else started
 
 
 class ArticleRunActionView(MyStartupAccess, marketing.VibeMarketingRunControlView):

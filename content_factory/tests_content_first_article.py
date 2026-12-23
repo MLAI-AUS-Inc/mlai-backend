@@ -332,10 +332,14 @@ class StartTests(CardFixture, TestCase):
         self.assertEqual(len(self.card_submissions), 1)
 
     def test_an_article_already_in_flight_that_is_not_ours_is_in_progress(self):
-        ContentFactoryRun.objects.create(run_id=f"run-{uuid4().hex[:8]}", workflow="article_generation",
-                                         domain=self.org.domain, organization=self.org, status="running",
-                                         run_request={"client_request_id": "other", "delivery_mode": "content_only"})
-        self.assertFalse(self.card()["available"])
+        running = ContentFactoryRun.objects.create(
+            run_id=f"run-{uuid4().hex[:8]}", workflow="article_generation",
+            domain=self.org.domain, organization=self.org, status="running",
+            run_request={"client_request_id": "other", "delivery_mode": "content_only"})
+        card = self.card()
+        self.assertFalse(card["available"])
+        # "See progress" opens the article that is being written.
+        self.assertEqual(card["firstArticle"]["runId"], running.run_id)
         response = self.press()
         self.assertEqual((response.status_code, response.data["reason"]), (409, "in_progress"))
 

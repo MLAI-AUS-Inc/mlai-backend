@@ -106,6 +106,7 @@ class ActivationAdmissionTests(SimpleTestCase):
         with patch.object(views, "_resolve_context_or_response", return_value=(self.context, None)), \
              patch.object(views, "_get_config", return_value=config()), \
              patch.object(views, "_setup_blocked_response_for_generation", return_value=blocked), \
+             patch("founder_articles.website.writes_on_new_path", return_value=False), \
              patch.object(views, "_charge_roo_points_for_article") as billing, \
              patch.object(views, "_queue_content_factory_run") as queue:
             # This fixture isolates activation; the combined consent wrapper is
@@ -296,6 +297,7 @@ class ActivationRequestAndLegacyTests(SimpleTestCase):
         with patch.object(views, "_resolve_context_or_response", return_value=(context, None)), \
              patch.object(views, "_get_config", return_value=config()), \
              patch.object(views, "_setup_blocked_response_for_generation", return_value=Response({"code": "article_system_setup_blocked"}, status=409)), \
+             patch("founder_articles.website.writes_on_new_path", return_value=False), \
              patch.object(views, "_charge_roo_points_for_article") as charge, \
              patch.object(views, "_queue_content_factory_run") as queue, \
              patch.object(views.VibeMarketingArticleView, "post", views.VibeMarketingArticleView.post.__wrapped__):

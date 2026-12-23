@@ -40,6 +40,7 @@ urlpatterns = [
     path('api/v1/founder-tools/', include('founder_tools.urls')),
     path('api/v1/my-startup/', include('community_chat.my_startup_urls')),
     path('api/v1/my-startup/cybertest/', include('roo.cybertest_account_urls')),
+    path('api/v1/my-startup/', include('founder_articles.urls')),
     path('api/v1/my-startup/', include('founder_tools.my_startup.urls')),
     path('api/v1/my-startup/', include('website_adapter.founder_urls')),
     path('api/v1/website-adapter/', include('website_adapter.urls')),

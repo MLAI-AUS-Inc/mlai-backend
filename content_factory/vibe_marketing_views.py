@@ -3437,6 +3437,9 @@ def _serialize_article_draft(run, *, written_keys):
         title = "Untitled article draft"
     from .run_user_resume import project_reverified_draft
     run = project_reverified_draft(run)
+    from founder_articles import runs as saved_articles
+    run, article = saved_articles.shown(run)
+    title = article.document["title"] if article else title
     action_kind, action_label = _article_draft_action(run)
     return {
         "runId": run.run_id,
@@ -7728,15 +7731,73 @@ def _release_cancelled_article_keyword(organization, run):
     return keyword
 
 
+def _delete_written_article(article):
+    """Delete a library row that never went live, and let its topic be picked again."""
+    organization = article.organization
+    # Reset keywords BEFORE the delete: written_article is SET_NULL, so
+    # the FK lookup only works while the row still exists.
+    ResearchedKeyword.objects.filter(
+        organization=organization,
+        written_article=article,
+    ).update(
+        status=KeywordStatus.PENDING,
+        written_article=None,
+        cooldown_until=None,
+        status_changed_at=timezone.now(),
+    )
+    normalized_keyword = _normalize_keyword_memory(article.primary_keyword)
+    if normalized_keyword and not (
+        WrittenArticle.objects.filter(
+            organization=organization,
+            primary_keyword__iexact=article.primary_keyword,
+        )
+        .exclude(pk=article.pk)
+        .exists()
+    ):
+        # Coverage memory also keys off bare WRITTEN keywords with no
+        # FK; free those too unless another article still covers them.
+        ResearchedKeyword.objects.filter(
+            organization=organization,
+            keyword_normalized=normalized_keyword,
+            status=KeywordStatus.WRITTEN,
+            written_article__isnull=True,
+        ).update(
+            status=KeywordStatus.PENDING,
+            cooldown_until=None,
+            status_changed_at=timezone.now(),
+        )
+    article.delete()
+
+
+def forget_deleted_draft(organization, run):
+    """Let the topic of a deleted draft be picked again, and keep earlier failed tries at it from taking its place.
+
+    A topic that is live on the website stays covered.
+    """
+    from .article_publication_evidence import useful_delivery
+    for attempt in _article_draft_group_members(run, organization):
+        if attempt.pk != run.pk and attempt.status in FAILED_RUN_STATUSES and not useful_delivery(attempt):
+            _hide_kept_draft_sibling(attempt, now=timezone.now())
+    written = WrittenArticle.objects.filter(organization=organization, source_run_id=run.run_id).first()
+    if written is None:
+        _release_cancelled_article_keyword(organization, run)
+    elif written.publish_status == ArticlePublishStatus.WRITTEN:
+        _delete_written_article(written)
+
+
 def _release_failed_article_keyword(organization, run):
     """Free an undelivered terminal topic without releasing another run's claim."""
+    from founder_articles import unwritten
     from .incident_guards import delivered_content
 
+    def came_to_nothing(attempt):
+        return unwritten.closed(attempt) or (attempt.status == ContentFactoryRunStatus.FAILED
+                                             and not attempt.resume_available and not delivered_content(attempt))
+
     if (run.workflow not in RESTARTABLE_ARTICLE_WORKFLOWS
-            or run.status != ContentFactoryRunStatus.FAILED
             or run.domain != organization.domain
             or getattr(run, "organization_id", None) not in (None, organization.pk)
-            or run.resume_available or delivered_content(run)):
+            or not came_to_nothing(run)):
         return None
     keyword_key = _normalize_keyword_memory(_article_keyword_from_run(run))
     if not keyword_key:
@@ -7760,8 +7821,7 @@ def _release_failed_article_keyword(organization, run):
                 continue
             if _normalize_keyword_memory(_article_keyword_from_run(sibling)) != keyword_key:
                 continue
-            if (sibling.status != ContentFactoryRunStatus.FAILED
-                    or sibling.resume_available or delivered_content(sibling)):
+            if not came_to_nothing(sibling):
                 return None
         keyword.status = KeywordStatus.PENDING
         keyword.status_changed_at = timezone.now()
@@ -8231,7 +8291,8 @@ def _restart_article_payload_from_run(*, run, context, config, actor_id):
     article_voice = article_voice_for_dispatch(config.pillar_strategy)
     if article_voice:
         payload["article_voice"] = article_voice
-    return payload
+    from founder_articles import runs as saved_articles
+    return saved_articles.again(run, payload, organization=context.organization, user=context.profile.user)
 
 
 def _draft_recovery_blocks_restart(run):
@@ -9043,12 +9104,14 @@ def _article_draft_group_members(run, organization):
     publishes, restarts, independent regenerations) into one card keyed by the
     topic job key. Deleting that card must cancel the whole job; otherwise
     cancelling only the representative run just promotes another attempt back into
-    the card.
+    the card. A kept article (founder_articles) is not an attempt: it is deleted
+    on its own, by the founder who opened it.
     """
     members = list(
         ContentFactoryRun.objects.filter(
             domain=organization.domain,
             workflow__in=ARTICLE_WORKFLOWS,
+            founder_article__isnull=True,
         ).exclude(status=ContentFactoryRunStatus.CANCELLED).order_by("-updated_at")
     )
     source_map = {member.run_id: _run_source_run_id(member) for member in members}
@@ -16932,6 +16995,7 @@ def _written_article_lineage_members(article, organization):
         ContentFactoryRun.objects.filter(
             domain=organization.domain,
             workflow__in=ARTICLE_WORKFLOWS,
+            founder_article__isnull=True,
         ).exclude(status=ContentFactoryRunStatus.CANCELLED)
     )
     seeds = [
@@ -16962,6 +17026,20 @@ class VibeMarketingWrittenArticleDiscardView(APIView):
         if article is None:
             # Also the double-click case: the first request deleted the row.
             return Response({"detail": "Article not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        from founder_articles import deletion, runs as saved_articles
+        kept = saved_articles.article_of(ContentFactoryRun.objects.filter(
+            organization=context.organization, run_id=article.source_run_id).first())
+        if kept is not None:
+            outcome = {"discarded": True, "articleId": str(article_id), "slug": article.slug,
+                "keyword": article.primary_keyword, "cancelledRunIds": [article.source_run_id]}
+            try:
+                with library.local_commit("discard"):
+                    deletion.delete(kept)
+                    library.accept_local("discard", outcome)
+            except deletion.NotPossible as exc:
+                return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
+            return Response(outcome, status=status.HTTP_200_OK)
 
         # Best-effort: pick up a merge/live transition that happened since the
         # last bootstrap so the gate below sees fresh state.
@@ -17035,7 +17113,6 @@ class VibeMarketingWrittenArticleDiscardView(APIView):
         cancelled_run_ids = []
         keyword_text = article.primary_keyword
         slug = article.slug
-        normalized_keyword = _normalize_keyword_memory(article.primary_keyword)
         with library.local_commit("discard"):
             for member in members:
                 _cancel_local_article_run(
@@ -17046,38 +17123,7 @@ class VibeMarketingWrittenArticleDiscardView(APIView):
                     cancelled_by="owner",
                 )
                 cancelled_run_ids.append(member.run_id)
-            # Reset keywords BEFORE the delete: written_article is SET_NULL, so
-            # the FK lookup only works while the row still exists.
-            ResearchedKeyword.objects.filter(
-                organization=context.organization,
-                written_article=article,
-            ).update(
-                status=KeywordStatus.PENDING,
-                written_article=None,
-                cooldown_until=None,
-                status_changed_at=timezone.now(),
-            )
-            if normalized_keyword and not (
-                WrittenArticle.objects.filter(
-                    organization=context.organization,
-                    primary_keyword__iexact=article.primary_keyword,
-                )
-                .exclude(pk=article.pk)
-                .exists()
-            ):
-                # Coverage memory also keys off bare WRITTEN keywords with no
-                # FK; free those too unless another article still covers them.
-                ResearchedKeyword.objects.filter(
-                    organization=context.organization,
-                    keyword_normalized=normalized_keyword,
-                    status=KeywordStatus.WRITTEN,
-                    written_article__isnull=True,
-                ).update(
-                    status=KeywordStatus.PENDING,
-                    cooldown_until=None,
-                    status_changed_at=timezone.now(),
-                )
-            article.delete()
+            _delete_written_article(article)
             library.accept_local("discard", {"discarded": True, "articleId": str(article_id),
                 "slug": slug, "keyword": keyword_text, "cancelledRunIds": cancelled_run_ids})
 
@@ -18893,7 +18939,13 @@ def start_article_generation(*, user, context, data, request_hash=None, website_
         article_start_delivery_mode = None
     if article_start_delivery_mode is not None and article_start_delivery_mode(organization=context.organization, request=dict(command.data)) == "content_only":
         command = ContentCommand(user=command.user, data=copy_ready_request(command.data))
-    if requests_content_only(command.data) and has_connected_website(config):
+    from founder_articles import runs as saved_articles
+    from founder_articles.website import writes_on_new_path
+    saved_here = goal_operation_id is None and writes_on_new_path(context.organization, user)
+    if saved_here:
+        # Written without the website, then read, changed and published from the copy we keep.
+        command, website_contract = ContentCommand(user=command.user, data=saved_articles.request_of(command.data)), None
+    elif requests_content_only(command.data) and has_connected_website(config):
         # P1.8 (IF-P1-10): a new-journey article started before the website
         # verifies (or before the owner chose "Publish automatically") stays
         # copy-ready and continues below as a portable run, made explicit so a
@@ -19127,6 +19179,7 @@ def start_article_generation(*, user, context, data, request_hash=None, website_
         },
         "request_source": CONTENT_FACTORY_REQUEST_SOURCE,
         "analytics_article_id": str(uuid.uuid4()),
+        **({saved_articles.MARK: True} if saved_here else {}),
     }
     # Resolve the explicit decision without dropping null/conflicting aliases
     # or treating an empty configured catalogue as legacy permission.
@@ -19282,6 +19335,13 @@ class VibeMarketingRunView(APIView):
             resolved = _resolve_dispatch_token_run(run)
             if resolved is not None:
                 run = ContentFactoryRun.objects.prefetch_related("steps").get(pk=resolved.pk)
+        from founder_articles import runs as saved_articles
+        shown, article = saved_articles.shown(run, someone_waits=True)
+        if shown is not run:
+            # The draft is written, so there is nothing left to ask the writer about this run.
+            return _timed_vibe_response(
+                {**_serialize_run(shown, context=context, mode=view), **saved_articles.told(shown, article)},
+                started_at=started_at, metric_name="vibe_run", view=view)
         if run.workflow in ARTICLE_WORKFLOWS:
             _recover_publish_child_for_run(run, request=request, context=context)
             run = ContentFactoryRun.objects.prefetch_related("steps").get(pk=run.pk)
@@ -19509,7 +19569,9 @@ class VibeMarketingRunView(APIView):
             # once. No-op unless the flag is on and the org is new-journey.
             from content_factory.startup_first_profile import apply_on_poll
             apply_on_poll(run)
-        payload = _serialize_run(run, context=context, mode=view)
+        # The writer may have said just now that it is finished.
+        run, article = saved_articles.shown(run, someone_waits=True)
+        payload = {**_serialize_run(run, context=context, mode=view), **saved_articles.told(run, article)}
         if (run.run_request or {}).get("island_research_brief") and _run_pending_remote_dispatch(run):
             payload["status"] = "queued"
         if view == "status":
@@ -20615,6 +20677,9 @@ def control_article_run(*, user, context, run, action, data, run_id=None, goal_o
             and run.workflow in ARTICLE_WORKFLOWS | {"article_publish", "publish_article"}
             and archived_run(getattr(run, "organization_id", None), run)):
         return Response({"detail": "This article is archived. Its saved copy is read-only."}, status=409)
+    from founder_articles import runs as saved_articles
+    if action in saved_articles.OLDER_STEPS and (moved := saved_articles.moved(run)):
+        return Response(moved, status=409)
     from .website_verified_setup_publication import is_recovered
     if is_recovered(run) and action in {"resume", "restart", "revise", "retry-preview-quality"}:
         return Response({"detail": "This setup is limited to review of its verified preview."}, status=409)
@@ -20805,6 +20870,16 @@ def control_article_run(*, user, context, run, action, data, run_id=None, goal_o
             return Response({"detail": "Only article runs can be cancelled from this action."}, status=status.HTTP_400_BAD_REQUEST)
 
         if bool(payload.get("cancel_group") or payload.get("cancelGroup")):
+            from founder_articles import deletion
+            kept = saved_articles.article_of(run)
+            if kept is not None:
+                try:
+                    deletion.delete(kept)
+                except deletion.NotPossible as exc:
+                    return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
+                run = ContentFactoryRun.objects.prefetch_related("steps").get(pk=run.pk)
+                return Response({**_serialize_run(run, context=context), "cancelledRunIds": [run.run_id],
+                                 "protectedRunIds": []}, status=status.HTTP_202_ACCEPTED)
             from .draft_pull_request_cleanup import blocked_detail, close_draft_pull_request
             # The owner deleted this draft card: cancel the run they pressed and
             # every sibling still going. Delivered, failed and earlier-stopped

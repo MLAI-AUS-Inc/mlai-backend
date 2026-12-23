@@ -144,6 +144,11 @@ COPY = {
     "writing_running_no_eta": ("Working on it", "Writing your article.", "See progress"),
     "writing_slow": ("Working on it", "Taking a little longer than usual.", "See progress"),
     "writing_retrying": ("Working on it", "Taking a little longer than usual.", "See progress"),
+    # An article that gets a page of its own. {doing} is the line its progress page is at.
+    "article_waiting": ("Your article is on its way", "You're {ordinal} in line.", "See progress"),
+    "article_starting": ("Your article is on its way", "We're about to start.", "See progress"),
+    "article_writing": ("We're writing your article", "{doing}.", "See progress"),
+    "article_writing_slow": ("We're writing your article", "{doing}. This one takes a little longer than usual.", "See progress"),
     "review": ("Your draft is ready", "Tap anything to suggest a change, then copy it to your website.",
                "Review your draft"),
     "approve_setup": ("Your blog page is ready", "Take a look, then add it to your website.", "Take a look"),
@@ -155,6 +160,9 @@ COPY = {
                           "Open on GitHub"),
     "publishing": ("Publishing…", "Waiting for your website to update.", None),
     "done_live": ("Your article is live!", None, "View article"),
+    # Published from its own page, which has the button for whatever there is to do.
+    "publishing_article": ("Publishing…", "We'll tell you when it's live.", "Open your article"),
+    "publishing_stopped": ("Your article isn't online yet", None, "Open your article"),
     "done_files": ("Your article files are on GitHub",
                    "Connect the files to your blog to make the article live.", "Review your draft"),
     # Plan C14 fallback; the ask itself carries the host class's copy.
@@ -183,7 +191,8 @@ COPY = {
 }
 # Bodies that carry the email clause when the draft-ready outbox can email.
 EMAIL_CLAUSE_CASES = frozenset({"writing_queued", "writing_queued_no_eta", "writing_running",
-                                "writing_running_no_eta", "writing_slow"})
+                                "writing_running_no_eta", "writing_slow", "article_waiting", "article_starting",
+                                "article_writing", "article_writing_slow"})
 
 
 def api_enabled() -> bool:
@@ -787,8 +796,20 @@ def project_founder_journey(organization, *, user, company, now=None, run_id=Non
         setup_run = run if run.workflow in SETUP_WORKFLOWS else None
     else:
         run = latest_article_run(organization)
-    decision = _files_only_delivery(organization, run)
+    from founder_articles import runs as saved_articles
+    run, article = saved_articles.shown(run, someone_waits=run_id is not None)
     facts = {"etaSeconds": None, "queuePosition": None, "switchTopicAvailable": False}
+
+    def being_written():
+        return _writing_decision(run, facts, organization=organization, user=user, company=company, config=config,
+                                 first_article=first_article, notify=notify, now=now)
+
+    # An article with a page of its own says itself how it stands.
+    decision = own_words = _published_article(run, article)
+    if decision is None and saved_articles.marked(run) and run.status in ACTIVE_STATUSES:
+        decision = own_words = being_written()
+    if decision is None:
+        decision = _files_only_delivery(organization, run)
 
     from . import founder_journey_p2 as p2
     from .p2_foundation import policy_v2_applies, p2_applies
@@ -867,23 +888,7 @@ def project_founder_journey(organization, *, user, company, now=None, run_id=Non
                                holding="slow")
 
     if decision is None and run is not None and (run.status in ACTIVE_STATUSES or is_retrying(run)):
-        writing = writing_facts(run, now=now)
-        facts["etaSeconds"], facts["queuePosition"] = writing["etaSeconds"], writing["queuePosition"]
-        facts["switchTopicAvailable"] = bool(
-            writing["slow"] and first_article["attemptsUsed"] < first_article["attemptsAllowed"]
-            and switch_topic_admissible(organization, user=user, company=company, run=run, config=config, now=now))
-        if writing["retrying"]:
-            case = "writing_retrying"
-        elif writing["slow"]:
-            case = "writing_slow"
-        elif writing["queuePosition"]:
-            case = "writing_queued" if writing["etaSeconds"] is not None else "writing_queued_no_eta"
-        else:
-            case = "writing_running" if writing["etaSeconds"] is not None else "writing_running_no_eta"
-        decision = _decide("writing", "working", case, next_kind="view_progress", run_id=run.run_id,
-                           holding="slow" if writing["slow"] else None, notify=notify,
-                           ordinal=ordinal(writing["queuePosition"] or 1),
-                           minutes=minutes(writing["etaSeconds"] or 0))
+        decision = being_written()
 
     if decision is None and run is not None and (
             (run.status in FAILED_STATUSES and not is_retrying(run))
@@ -956,7 +961,7 @@ def project_founder_journey(organization, *, user, company, now=None, run_id=Non
                             if item is not None and decided_id and item.run_id == decided_id), setup_run)
         decision = _reviewer_decision(decision, connection=connection, run=decided_run)
 
-    if policy_v2_applies(organization) and not decision.get("copyId"):
+    if policy_v2_applies(organization) and not decision.get("copyId") and decision is not own_words:
         ask = _mapping(decision.get("action")).get("id")
         if ask in {DEPLOY_ACTION, REVIEWER_ACTION} or ask in OWNER_REQUEST_ASKS:
             # The host class's (C14), the reviewer's (E8) or the owner
@@ -976,7 +981,10 @@ def project_founder_journey(organization, *, user, company, now=None, run_id=Non
             decision = p2.line(copy_id, run=run, notify=p2.emailable(organization, user))
 
     if run_id is not None:
-        if decision.get("runId") not in {None, run_id}:
+        if saved_articles.marked(run) and is_owner_initiated_stop(run):
+            from founder_articles import unwritten
+            decision = unwritten.after_their_stop(run, decision)
+        elif decision.get("runId") not in {None, run_id}:
             decision = _decide("writing", "working", "still_working", next_kind="view_progress", run_id=run_id)
         else:
             decision["runId"] = run_id
@@ -1032,6 +1040,13 @@ def project_founder_journey(organization, *, user, company, now=None, run_id=Non
                 name = str(getattr(bound.authorized_by, "first_name", "") or "").strip().split()
                 if name and "@" not in name[0]:
                     payload["website"]["connectedBy"] = {"firstName": name[0][:100]}
+    if article is not None and payload["runId"] == run.run_id:
+        # It is read, changed and published on its own page.
+        for step in filter(None, (payload["action"], payload["next"])):
+            if (step.get("id") or step.get("kind")) in {"review_draft", "view_draft"}:
+                step["url"] = saved_articles.address(article, company_id)
+                if decision is not own_words:
+                    payload["body"] = saved_articles.READY
     if getattr(user, "is_staff", False) and getattr(settings, "MY_STARTUP_STAFF_CONSOLE_ENABLED", False):
         payload["staffConsole"] = True
     if include_setup:
@@ -1283,6 +1298,49 @@ def _live_article(organization, run=None):
     if run is not None:
         articles = articles.filter(source_run_id=run.run_id)
     return articles.order_by("-live_verified_at", "-published_at").first()
+
+
+def _writing_decision(run, facts, *, organization, user, company, config, first_article, notify, now):
+    """What a founder hears while an article is written. ``facts`` takes the numbers that go beside it."""
+    from founder_articles import progress, runs as saved_articles
+
+    writing, own_page = writing_facts(run, now=now), saved_articles.marked(run)
+    doing = progress.doing(run) if own_page else ""
+    facts["etaSeconds"], facts["queuePosition"] = writing["etaSeconds"], writing["queuePosition"]
+    facts["switchTopicAvailable"] = bool(
+        writing["slow"] and first_article["attemptsUsed"] < first_article["attemptsAllowed"]
+        and switch_topic_admissible(organization, user=user, company=company, run=run, config=config, now=now))
+    if own_page:
+        case = ("article_waiting" if writing["queuePosition"] else "article_starting" if not doing
+                else "article_writing_slow" if writing["slow"] else "article_writing")
+    elif writing["retrying"]:
+        case = "writing_retrying"
+    elif writing["slow"]:
+        case = "writing_slow"
+    elif writing["queuePosition"]:
+        case = "writing_queued" if writing["etaSeconds"] is not None else "writing_queued_no_eta"
+    else:
+        case = "writing_running" if writing["etaSeconds"] is not None else "writing_running_no_eta"
+    return _decide("writing", "working", case, next_kind="view_progress", run_id=run.run_id,
+                   holding="slow" if writing["slow"] and not own_page else None, notify=notify,
+                   ordinal=ordinal(writing["queuePosition"] or 1), minutes=minutes(writing["etaSeconds"] or 0), doing=doing)
+
+
+def _published_article(run, article):
+    """How far an article is that the founder published from its own page. None for every other run."""
+    from founder_articles.website import progress_of
+
+    found = progress_of(article) if article is not None else None
+    if not found:
+        return None
+    if found["state"] == "live":
+        url = _https_or_none(found["link"])
+        return _decide("done", "done", "done_live", next_kind="view_article" if url else "view_draft", run_id=run.run_id, url=url)
+    if found["state"] == "publishing":
+        return _decide("publishing", "working", "publishing_article", next_kind="view_draft", run_id=run.run_id)
+    theirs = {"action": "review_draft"} if found["state"] == "needs_you" else {"next_kind": "view_draft"}
+    stopped = _decide("publishing", "your_turn" if found["state"] == "needs_you" else "working", "publishing_stopped", run_id=run.run_id, **theirs)
+    return {**stopped, "body": found["words"]}
 
 
 def _files_only_delivery(organization, run):

@@ -403,7 +403,8 @@ def _failure_recorded() -> Q:
 RUN_FIELDS = ("pk", "run_id", "organization_id", "workflow", "status", "updated_at",
               "result__error_code", "result__failure_code", "result__failure__code", "result__authority_denied__code",
               "result__failure__action__id", "result__failure__action_id", "result__action_id",
-              "result__self_heal_v1__next_at", "result__self_heal_v1__capped", "result__self_heal_v1__stop__code")
+              "result__self_heal_v1__next_at", "result__self_heal_v1__capped", "result__self_heal_v1__stop__code",
+              "result__article_terminal_refund__settlement_reason")
 
 
 def _stopped_runs(*, now, scope) -> list[StuckCondition]:
@@ -480,7 +481,10 @@ def _run_code(row) -> str:
 
 
 def _founder_has_next_action(row, code) -> bool:
-    """A named founder action, or a registry stop the founder can fix, is Your turn, not stuck."""
+    """A named founder action, a registry stop the founder can fix, or an article they can start anew is not stuck."""
+    from founder_articles.unwritten import REASON
+    if row.get("result__article_terminal_refund__settlement_reason") == REASON:
+        return True
     for key in ("result__failure__action__id", "result__failure__action_id", "result__action_id"):
         value = row.get(key)
         if isinstance(value, str) and value.strip():

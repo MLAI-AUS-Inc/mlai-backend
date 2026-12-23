@@ -23,11 +23,17 @@ def remote_review(run, *, payload=None, child_operation=False, include_content_f
     ``_review_dispatch_contract`` reserved for a comment revision. That fence
     belongs to the revision child, not to the source run, so it is checked
     without the source run's identity; the source keeps its own fence check.
+
+    An article that is kept in founder_articles has no draft here any more, so
+    an app that is too old for its page is told so.
     """
     if payload is not None:
         from .service_capabilities import require_writable
         require_writable()
     views.require_unlocked_remote_call()
+    from founder_articles.runs import moved
+    if (elsewhere := moved(run)) is not None:
+        return Response(elsewhere, status=409)
     if payload is not None:
         original = views.scoped_run_contract(run)
         try:

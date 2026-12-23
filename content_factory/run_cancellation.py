@@ -31,7 +31,10 @@ SYSTEM_STEP_MESSAGE = "Stopped."
 DRAFT_DELETE_KEEPS_STATUSES = frozenset({"completed", "failed", "denied", "cancelled"})
 # Set on a sibling the delete kept, so the drafts list does not show it again
 # in place of the card the owner deleted. Backend-owned: snapshots keep it.
+# founder_articles sets it on a run whose kept article the owner deleted. Such
+# a run may also be blocked, because nothing tries it again.
 DRAFT_DELETED_AT_KEY = "draft_deleted_at"
+DRAFT_DELETE_HIDES_STATUSES = DRAFT_DELETE_KEEPS_STATUSES | {"blocked"}
 
 
 def hidden_by_draft_delete(status, result) -> bool:
@@ -41,7 +44,7 @@ def hidden_by_draft_delete(status, result) -> bool:
     finished: a run the worker revives is live work again and shows.
     """
     result = result if isinstance(result, dict) else {}
-    return bool(result.get(DRAFT_DELETED_AT_KEY)) and str(status or "") in DRAFT_DELETE_KEEPS_STATUSES
+    return bool(result.get(DRAFT_DELETED_AT_KEY)) and str(status or "") in DRAFT_DELETE_HIDES_STATUSES
 
 
 def _text(value) -> str:

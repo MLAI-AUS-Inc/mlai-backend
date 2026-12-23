@@ -116,8 +116,11 @@ def publication_state(run, *, result=None):
 
 
 def useful_delivery(run, *, result=None):
-    """A completed package or article review is value; unreviewed source is not."""
+    """A kept article, a completed package or an article review is value; unreviewed source is not."""
+    from founder_articles.runs import kept
     from .run_reconciliation import authoritative_run
+    if kept(run):
+        return True
     if authoritative_run(run):
         from .run_verified_delivery import has_verified_delivery
         return has_verified_delivery(run)
@@ -265,7 +268,9 @@ def cancellation_result(run, payload):
 
 def exhausted_article_candidate(run):
     """Stop an exhausted blocked run or an existing terminal refund obligation."""
-    if run.workflow not in ARTICLE_WORKFLOWS or run.status not in {"blocked", *TERMINAL_REFUND_STATUSES}:
+    from founder_articles import unwritten
+    if (run.workflow not in ARTICLE_WORKFLOWS or run.status not in {"blocked", *TERMINAL_REFUND_STATUSES}
+            or unwritten.settles(run)):
         return False
     if mapping(run.run_request).get("first_article_goal_operation_id"):
         return False  # Its goal's repair budget and terminal refund own the decision.
@@ -349,8 +354,13 @@ def restart_reused_charge(run):
 
 
 def refund_owns_charge(run):
-    """A recorded refund obligation owns this payment until it settles; a restart cannot reuse it."""
-    return mapping(mapping(run.result).get("article_terminal_refund")).get("status") in REFUND_OWNED_STATUSES
+    """A recorded refund obligation owns this payment until it settles; a restart cannot reuse it.
+
+    An article that will not be written is over, also when it was free.
+    """
+    from founder_articles import unwritten
+    return (mapping(mapping(run.result).get("article_terminal_refund")).get("status") in REFUND_OWNED_STATUSES
+        or unwritten.closed(run))
 
 
 # Content Factory's ``harness.failure_policy.OPERATOR_ONLY_ACTIONS`` (F4 rule 5):
@@ -371,12 +381,13 @@ def unrecoverable_refund_code(run):
     No callback reserves that credit. Recorded effects, delivery or a restart
     that reused the charge keep it; the credit itself still needs a stop.
     """
+    from founder_articles import unwritten
     from .billing_lineage import settlement_owed_request
     from .incident_guards import delivered_content
     from .website_failure_contract import load_registry
     request, result = mapping(run.run_request), mapping(run.result)
     failure = mapping(result.get("failure"))
-    if (run.workflow not in ARTICLE_WORKFLOWS or run.status != "failed" or run.resume_available
+    if (run.workflow not in ARTICLE_WORKFLOWS or run.status != "failed" or run.resume_available or unwritten.settles(run)
             or not settlement_owed_request(request) or request.get("first_article_goal_operation_id")
             or request.get("pending_billing_refund") or request.get("roo_points_billing_status") == "refunded"
             or restart_reused_charge(run)):
@@ -402,6 +413,10 @@ def refund_reconciliation_reason(run):
     """Recheck current proof immediately before credit; absence requires a stop."""
     if getattr(run, "workflow", None) not in ARTICLE_WORKFLOWS:
         return None
+    from founder_articles import unwritten
+    if unwritten.closed(run):
+        # It had no website, and its writer was asked for a draft: there is none, and none will come.
+        return "needs_reconciliation" if restart_reused_charge(run) else None
     if (run.status not in TERMINAL_REFUND_STATUSES or publication_state(run) in {"article", "unknown"} or useful_delivery(run)
             or restart_reused_charge(run)):
         return "needs_reconciliation"

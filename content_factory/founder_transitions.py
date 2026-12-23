@@ -229,8 +229,12 @@ def _copy(event, state, organization):
     if event == "article_live":return "Your article is live!", f"{title} is now on {host}.", "View article"
     if event == "research_ready":return "Your research is ready", "Choose a topic for your next article.", "View your articles"
     if event == "article_stopped":
-        line = projection.line("stopped", run=run, outcome=projection.article_outcome(run))
-        return "We couldn't write this one", line["body"], "Open your startup"
+        from founder_articles import unwritten
+        body = projection.line("stopped", run=run, outcome=projection.article_outcome(run))["body"]
+        if unwritten.over(run):
+            # In the chat these words stand alone, without the subject.
+            body = f"We couldn't write {unwritten.name_of(run)}. {body}"
+        return "We couldn't write this one", body, "Open your startup"
     return {
         "ladder_exhausted": ("Your website's checks didn't accept the blog page", "Your articles are still ready to copy.", "Open your startup"),
         "staff_fixing_update": ("We're still fixing your blog setup", "This one is on us and nothing is needed from you. "
@@ -339,6 +343,14 @@ SETUP_WORKFLOWS = frozenset({"article_system_setup", "hosted_native_verification
 
 def item_state(organization, run, *, config, now):
     """A notification item reads durable state, without the full dashboard queries."""
+    from founder_articles import unwritten
+    from founder_articles.runs import article_of, marked
+    if marked(run):
+        # founder_notification_outbox says once that the article can be opened. Reading it is no task to remind about.
+        done, copy_id = run.status == "completed" or article_of(run) is not None, None
+        if not done and unwritten.over(run) and unwritten.points(run)["state"] != "pending":
+            done, copy_id = True, "stopped"
+        return {"state": "done" if done else "working", "ask": None, "copyId": copy_id, "run_id": run.run_id, "run": run}
     decision = projection.run_decision(organization, run, config=config, user=None, now=now)
     receipt = mapping(mapping(run.result).get("publish_pr_v1"))
     if (run.workflow in {"article_system_setup", "hosted_native_verification"}

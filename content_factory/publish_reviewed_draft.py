@@ -78,6 +78,9 @@ def _destination(organization):
 
 
 def _delivered_source(run):
+    from founder_articles.runs import marked
+    if marked(run):
+        return False  # Its own page publishes it, as the founder changed it there.
     if is_delivered_content_only(run):
         return True
     result = _mapping(run.result)
