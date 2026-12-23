@@ -683,6 +683,11 @@ def github_callback(request):
         # install that finished elsewhere). Find it from the founder's own
         # installations; GitHub confirms access through the listing below.
         installation_id, reason = github_callback_reasons.installation_choice(access_token, normalized_domain)
+        if not installation_id and chat_company is not None and not flow.grant_only:
+            from website_adapter.back_from_github import which_account
+            installation_id = which_account(
+                chat_company.organization, chat_user, user_token=access_token, refresh_token=refresh_token,
+                token_expires_at=token_expires_at, github_user_name=github_login or "")
         if not installation_id:
             return flow.redirect(flow.installation_failure(reason))
 

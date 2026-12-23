@@ -29,9 +29,9 @@ from ..models import WebsiteChange, WebsiteJob, WebsiteSetup
 KEY = "a-key-for-tests-only-0123456789abcdef"
 
 
-def founder(login="ada-codes", installation="123", **values):
+def founder(login="ada-codes", installation="123", *, account_login="", **values):
     user = get_user_model().objects.create_user(email=f"founder-{uuid.uuid4().hex[:8]}@example.test", **values)
-    GitHubInstallation.objects.create(user=user, installation_id=installation, github_user_name=login)
+    GitHubInstallation.objects.create(user=user, installation_id=installation, github_user_name=login, account_login=account_login)
     return user
 
 
@@ -80,17 +80,24 @@ def change(kind=WebsiteChange.ARTICLE, **values):
 
 
 class GitHub:
-    """GitHub as our server sees it: one founder, their repositories, and our app installed there. While it is open, all
-    that our server asks GitHub comes here."""
+    """GitHub as our server sees it: one founder, the accounts where our app is installed, and the repositories in them. While
+    it is open, all that our server asks GitHub comes here."""
 
     MAY = {"contents": "write", "pull_requests": "write", "metadata": "read", "checks": "read", "statuses": "read"}
 
     def __init__(self, login="ada-codes", installation="123"):
         self.login, self.installation, self.repositories, self.may, self.asked = login, installation, [], dict(self.MAY), []
+        self.accounts, self.suspended = {installation: {"login": "ada", "type": "User"}}, set()
+        self.signed_in, self.away = True, False
 
-    def repository(self, name, number=None, *, files=None, **about):
+    def also_in(self, installation, login):
+        """An organisation that let our app in too."""
+        self.accounts[installation] = {"login": login, "type": "Organization"}
+
+    def repository(self, name, number=None, *, files=None, at="", **about):
         self.repositories.append({"id": number or 1000 + len(self.repositories), "full_name": name, "owner": {"login": name.split("/")[0], "type": "User"},
-                                  "default_branch": "main", "archived": False, "homepage": "", "permissions": {"push": True}, "files": files or {}, **about})
+                                  "default_branch": "main", "archived": False, "homepage": "", "permissions": {"push": True}, "files": files or {},
+                                  "at": at or self.installation, **about})
         return self.repositories[-1]
 
     def __enter__(self):
@@ -103,32 +110,55 @@ class GitHub:
     def __exit__(self, *failed):
         return self.open.__exit__(*failed)
 
-    def request(self, method, address, *, json=None, **_):
+    def request(self, method, address, *, json=None, headers=None, params=None, **_):
         self.asked.append((method, address))
         path = unquote(urlsplit(address).path).strip("/")
-        status, body = self._answer(method, path, json or {})
+        key = (headers or {}).get("Authorization", "").rpartition(" ")[2]
+        status, body = (502, {}) if self.away else self._answer(method, path, json or {}, key, (params or {}).get("page", 1))
         answer = http_client.requests.Response()
         answer.status_code, answer._content = status, body.encode() if isinstance(body, str) else _json(body)
         return answer
 
-    def _answer(self, method, path, asked):
+    def _in(self, installation, page):
+        """The repositories that GitHub lists for one account, a hundred at a time."""
+        there = [{key: value for key, value in each.items() if key not in ("files", "at")} for each in self.repositories if each["at"] == installation]
+        return 200, {"total_count": len(there), "repositories": there[100 * (page - 1):100 * page]}
+
+    def _answer(self, method, path, asked, key, page):
         if path == "login/oauth/access_token":
+            self.signed_in = True
             return 200, {"access_token": "of-the-founder", "refresh_token": "again", "expires_in": 28800}
         if path == "installation/token":
             return 204, ""
-        mine = f"installations/{self.installation}"
-        shown = [{key: value for key, value in each.items() if key != "files"} for each in self.repositories]
+        if path == "installation/repositories":
+            return self._in(key.removeprefix("ghs_"), page)
+        first, *more = path.split("/")
+        if first == "user":
+            return self._to_the_founder(more, page) if self.signed_in else (401, {"message": "Bad credentials"})
+        if path == "app":
+            return 200, {"permissions": self.MAY}
+        if more[:1] == ["installations"]:
+            number = more[1]
+            if number not in self.accounts:
+                return 404, {"message": "Not Found"}
+            if more[2:] == ["access_tokens"]:
+                return 201, {"token": f"ghs_{number}", "permissions": asked.get("permissions"), "expires_at": (timezone.now() + timedelta(minutes=59)).isoformat()}
+            return 200, {"id": int(number), "permissions": self.may, "suspended_at": timezone.now().isoformat() if number in self.suspended else None}
         there = next((each for each in self.repositories if path in (f"repositories/{each['id']}", f"repos/{each['full_name']}")
                       or path.startswith(f"repos/{each['full_name']}/contents")), None)
-        if there and "/contents" in path:
+        if there is None:
+            return 404, {"message": "Not Found"}
+        if "/contents" in path:
             name = path.partition("/contents")[2].strip("/")
             return (200, there["files"].get(name) or [{"name": each, "type": "file"} for each in there["files"]]) if not name or name in there["files"] else (404, {})
-        return {"user": (200, {"login": self.login}), "user/installations": (200, {"total_count": 1, "installations": [{"id": int(self.installation)}]}),
-                f"user/{mine}/repositories": (200, {"total_count": len(shown), "repositories": shown}),
-                "app": (200, {"permissions": self.may}), f"app/{mine}": (200, {"id": int(self.installation), "permissions": self.may, "suspended_at": None}),
-                f"app/{mine}/access_tokens": (201, {"token": "ghs_x", "permissions": asked.get("permissions"),
-                                                    "expires_at": (timezone.now() + timedelta(minutes=59)).isoformat()}),
-                }.get(path) or ((200, {key: value for key, value in there.items() if key != "files"}) if there else (404, {"message": "Not Found"}))
+        return 200, {key: value for key, value in there.items() if key not in ("files", "at")}
+
+    def _to_the_founder(self, path, page):
+        if not path:
+            return 200, {"login": self.login}
+        if path == ["installations"]:
+            return 200, {"total_count": len(self.accounts), "installations": [{"id": int(each), "account": account} for each, account in self.accounts.items()]}
+        return (403, {"message": "Suspended"}) if path[1] in self.suspended else self._in(path[1], page)
 
 
 def _json(body):
@@ -210,28 +240,36 @@ class App:
         """Press a button there, or save what somebody wrote."""
         return self.http.post("/api/v1/my-startup/website", {"company_id": str(self.company.pk), **said}, format="json")
 
-    def connect(self, github, *, setup_action="install", **sign_in):
-        """Press Connect GitHub, let MLAI in there and come back. How the return says it went. ``setup_action`` is what
-        GitHub calls it: a ``request`` waits for the owner of an organisation."""
-        page = f"/my-startup/onboarding?step=repository&company_id={self.company.pk}"
-        said = self.http.post("/api/v1/my-startup/vibe-marketing/github/connect", {
-            "company_id": str(self.company.pk), "force_reconnect": True, "returnUrl": page, **sign_in}, format="json")
+    def to_github(self, **asked):
+        """Press Connect GitHub. The way there, for a browser that opens it once."""
+        said = self.http.post("/api/v1/my-startup/website/github", {"company_id": str(self.company.pk), **asked}, format="json")
         assert said.status_code == 200, said.content
+        return said.json()["authorizationUrl"]
+
+    def connect(self, github, *, setup_action="install", way="", **asked):
+        """Press Connect GitHub, let MLAI in there and come back. How the return says it went. ``setup_action`` is what
+        GitHub calls it: a ``request`` waits for the owner of an organisation. ``way`` is one that an app got before."""
         browser = Client()
-        sent = browser.get(said.json()["authorizationUrl"])
+        sent = browser.get(way or self.to_github(**asked))
         assert sent.status_code == 302, sent.content
         there = parse_qs(urlsplit(sent["Location"]).query)
         with github:
             back = browser.get(reverse("github_callback"), {"code": "once", "state": there["state"][0], **(
-                {} if sign_in.get("existing_installation") else {"setup_action": "request"} if setup_action == "request" else
+                {} if asked.get("existing_installation") else {"setup_action": "request"} if setup_action == "request" else
                 {"installation_id": github.installation, "setup_action": setup_action})})
         assert back.status_code == 302, back.content
-        return parse_qs(urlsplit(back["Location"]).query).get("github", [back["Location"]])[0]
+        self.landed = back["Location"]
+        return parse_qs(urlsplit(self.landed).query).get("github", [self.landed])[0]
 
-    def choose(self, github, repository):
-        """Pick a repository from the list."""
+    def repositories(self, github):
+        """The list to choose from."""
         with github:
-            return self.http.put("/api/v1/my-startup/vibe-marketing/github/repository", {"company_id": str(self.company.pk), "githubRepo": repository}, format="json")
+            return self.http.get("/api/v1/my-startup/website/repositories", {"company_id": str(self.company.pk)})
+
+    def choose(self, github, repository, **said):
+        """Pick one from the list."""
+        with github:
+            return self.say(repository=repository, **said)
 
     def press(self, *articles, page="", company=None):
         """Publish these, in the version they have now."""

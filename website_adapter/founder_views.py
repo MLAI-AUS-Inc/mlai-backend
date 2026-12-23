@@ -11,7 +11,7 @@ from rest_framework.views import APIView
 from community_chat.my_startup_views import MyStartupAccess
 from content_factory.website_contract import WebsiteAuthorityError
 
-from . import connecting, leaving, publishing, shown_website
+from . import access, comes_here, connecting, leaving, publishing, repositories, shown_website, trips
 
 
 class _Founder(MyStartupAccess, APIView):
@@ -25,18 +25,22 @@ class _Founder(MyStartupAccess, APIView):
 
 class WebsiteView(_Founder):
     """GET: where the startup's website stands, what we found there, and what to press.
-    POST: another go, with what the founder says about it: its ``folder``, its ``branch``, its ``address``, or in a ``note``
-    what isn't right. The answer is the same, and a press that can't be taken also says why."""
+    POST: another go, with what the founder says about it: which ``repository`` it is in, its ``folder``, its ``branch``, its
+    ``address``, or in a ``note`` what isn't right. The answer is the same, and a press that can't be taken also says why."""
 
     def get(self, request):
         return Response(self._read())
 
     def post(self, request):
-        said = {name: request.data[name] for name in ("folder", "branch", "address", "note") if request.data.get(name) is not None}
+        said = {name: request.data[name] for name in ("repository", "folder", "branch", "address", "note") if request.data.get(name) is not None}
         if not all(isinstance(each, str) for each in said.values()):
             raise ValidationError({"detail": "Write it as text."})
+        repository = said.pop("repository", "")
         try:
-            connecting.press(publishing.connection_of(self._organization()), request.user, **said)
+            if repository:
+                repositories.choose(self._organization(), request.user, repository)
+            if said or not repository:
+                connecting.press(publishing.connection_of(self._organization()), request.user, **said)
         except WebsiteAuthorityError as why:
             return Response({**self._read(), "detail": str(why)}, status=why.status)
         return Response(self._read(), status=202)
@@ -44,6 +48,37 @@ class WebsiteView(_Founder):
     def _read(self) -> Dict[str, Any]:
         """Somebody of the team who isn't its owner sees all of it, and changes nothing."""
         return shown_website.read(self._organization(), self.request.user, may=getattr(self, "startup_context", None) is None)
+
+
+class RepositoriesView(_Founder):
+    """GET: the repositories to choose from, likeliest first, and what helps who doesn't find theirs."""
+
+    startup_read_bucket = "read"
+
+    def get(self, request):
+        try:
+            return Response(repositories.read(self._organization(), request.user))
+        except access.Unavailable:
+            return Response({"detail": repositories.AWAY}, status=503)
+
+
+class GitHubView(_Founder):
+    """POST: the way to GitHub, once, for this founder and this startup. They let us in there. With ``existing_installation``
+    they only sign in, which is enough where MLAI is installed already. ``returnTo`` names the app they come from, when that
+    is not the website."""
+
+    def post(self, request):
+        from community_chat.startups.connections import ConnectView
+
+        organization = self._organization()
+        if not comes_here(publishing.connection_of(organization), request.user):
+            raise NotFound("Update your app to connect GitHub.")
+        handoff = ConnectView()
+        handoff.company = self.company
+        answer = handoff.post(request, "github")
+        if answer.status_code == 200:
+            trips.begins(organization)
+        return answer
 
 
 class PublishingView(_Founder):

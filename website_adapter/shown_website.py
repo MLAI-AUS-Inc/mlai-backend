@@ -13,24 +13,25 @@ from django.utils import timezone
 
 from content_factory.models import OrganizationContentConfig
 from content_factory.website_models import WebsiteConnection
-from integrations.services import github_owner_requests
+from integrations.services import github_callback_reasons as github, github_owner_requests
 from integrations.services.github_installations import user_github_installations
 
-from . import comes_here, files, queue
-from .connecting import holds_ours
+from . import comes_here, files, queue, trips
+from .connecting import Taken, holds_ours
 from .models import WebsiteChange, WebsiteJob
 from .publishing import Website
 from .shown import Button, busy, button, leads, on_its_way
 from .state import CANNOT, GETTING_READY, LEAVING, NEEDS_YOU, NOT_CONNECTED, READY, WE_ARE_ON_IT, last_connect
-from .words import BESIDE, CHOOSE, HOSTS, WITH_THE_FIRST
+from .words import BESIDE, CHOOSE, HOSTS, RECONNECT, WITH_THE_FIRST
 
 _TITLES = {NOT_CONNECTED: "Connect your website", GETTING_READY: "We are getting your website ready", READY: "Your website is ready for articles",
            NEEDS_YOU: "Your website needs you", WE_ARE_ON_IT: "We are on it", CANNOT: "We can't add articles to this website",
            LEAVING: "Your website is being disconnected"}
 _CONNECT = "Connect GitHub, and we get your website ready for articles. Nothing on it changes before you publish."
 _OWNER = "An owner of your GitHub organisation has to approve this first. Once they do, we carry on by ourselves."
-_WHICH = "Which repository holds your website? Choose it, and we get it ready for articles. Nothing on your website changes before you publish."
-_WORKING = "We find the right place for your articles and try it on a copy of your website. This can take up to half an hour, and you can leave this page."
+_WHICH = "Where is your website's code on GitHub? Choose it, and we get your website ready for articles. Nothing on it changes before you publish."
+_WORKING = ("We find the right place for your articles and try it on a copy of your website. This can take up to half an hour. "
+            "You can leave this page, and we let you know when it is ready.")
 _LONGER = "This takes longer than usual. We keep trying, and you can leave this page."
 _LONG = timedelta(minutes=20)           # In the queue, before we say so.
 #: In milliseconds, how soon a screen asks again: while we work, while something may have changed, and otherwise.
@@ -38,10 +39,13 @@ _SOON, _LATER, _SELDOM = 4_000, 15_000, 60_000
 _LIVE = "Your articles page is on your website."
 _NOT_OPENED = "We couldn't open your website at {address}, so we went by its code alone."
 _NO_ADDRESS = "We don't know the address of your website yet, so we went by its code alone."
-_SEVERAL = "There is more than one website in this repository. Choose the one your articles belong to."
-_CHOOSE_AGAIN = "Choose the repository again, or another one, and we carry on."
+_SEVERAL = "There is more than one website in this code. Choose the one your articles belong to."
+_CHOOSE_AGAIN = "Choose where your website's code is, and we carry on."
 _NOT_YOURS = "Ask the owner of your startup to do this."
-_TRY_AGAIN, _REPOSITORY, _GITHUB = button("Try again", "try_again"), button("Choose a repository", "choose_repository"), button("Connect GitHub", "connect")
+_TRY_AGAIN, _REPOSITORY, _GITHUB = button("Try again", "try_again"), button("Choose your website's code", "choose_repository"), button("Connect GitHub", "connect")
+#: Signing in on GitHub is enough where MLAI is installed already. GitHub's page for that sends nobody back to us.
+_CHECK, _GIVE = button("Check access", "sign_in"), button("Give access", "connect")
+_ON_GITHUB = "Finish on GitHub, and we carry on here. Does GitHub say that MLAI is installed already? Then press Check access."
 
 
 class _Shown(NamedTuple):
@@ -79,23 +83,43 @@ def read(organization, user, *, may: bool) -> Dict[str, Any]:
 # --- one or two sentences and what to press, for each state --------------------------------------------------------
 
 _FIRST = _Shown(_CONNECT, _GITHUB)
+_ASK_WHICH = _Shown(_WHICH, _REPOSITORY, _GITHUB)
+_NO_ANSWER = "GitHub didn't answer just now. Wait a minute, then try again."
+_NOT_FINISHED = _Shown("GitHub didn't finish connecting. Please try again.", button("Try again", "sign_in"), _GITHUB)
+#: How a trip to GitHub ended that brought no website. Any other end leaves them with the question which repository it is.
+_AFTER_A_TRIP = {
+    github.NO_REPO: _Shown("We can't see your website's code on GitHub yet. Give MLAI access to it.", _GIVE, _CHECK),
+    github.REPOSITORY_ACCESS: _Shown("We couldn't open your website's code on GitHub. Give MLAI access to it, and we carry on.", _GIVE, _CHECK),
+    github.OWNED_ELSEWHERE: _Shown(Taken.WORDS, _REPOSITORY, _GITHUB), github.UNAVAILABLE: _Shown(_NO_ANSWER, button("Try again", "sign_in"), _GITHUB),
+    **dict.fromkeys((github.AUTHORIZATION_FAILED, github.STATE_EXPIRED, github.STARTUP_CHANGED), _NOT_FINISHED)}
+#: The same for a website that only needs its access back.
+_STILL_NOT = {**dict.fromkeys((github.NO_REPO, github.MULTIPLE_REPOS, github.REPOSITORY_ACCESS), "We can't open {repository} there yet. Give MLAI access to it."),
+              github.UNAVAILABLE: _NO_ANSWER, github.AUTHORIZATION_FAILED: _NOT_FINISHED.words}
 
 
 def _not_connected(website: Website, job: Optional[WebsiteJob]) -> _Shown:
     if action := website.standing["action"]:
-        return _Shown(website.standing["words"], leads(action))
+        return _access(website, website.standing["words"], leads(action))
     return _FIRST
 
 
 def _first(organization, user) -> _Shown:
     """They may have been to GitHub before, and be only half way."""
     config = OrganizationContentConfig.objects.filter(organization=organization).first()
-    asked = (github_owner_requests.wait_status(config) or {}).get("state")
+    asked, trip = (github_owner_requests.wait_status(config) or {}).get("state"), trips.last(organization)
     if asked == "waiting":
         return _Shown(_OWNER, None, _GITHUB)
-    if asked == "ambiguous" or user_github_installations(user):
-        return _Shown(_WHICH, _REPOSITORY, _GITHUB)
-    return _FIRST
+    if trip in _AFTER_A_TRIP:
+        return _AFTER_A_TRIP[trip]
+    if asked == "ambiguous" or trip == github.MULTIPLE_REPOS or user_github_installations(user):
+        return _ASK_WHICH
+    return _Shown(_ON_GITHUB, _GITHUB, _CHECK) if trip else _FIRST
+
+
+def _access(website: Website, words: str, press: Button) -> _Shown:
+    """We can't open their code any more. They may have been to GitHub for that already."""
+    why = _STILL_NOT.get(trips.last(website.connection.organization), "").format(repository=website.connection.github_repo)
+    return _Shown(f"{words} {why}".strip(), press, _CHECK)
 
 
 def _getting_ready(website: Website, job: WebsiteJob) -> _Shown:
@@ -124,6 +148,8 @@ def _needs_you(website: Website, job: WebsiteJob) -> _Shown:
     words = f"{words} {detail}".strip()
     if action is None:
         return _Shown(words, _TRY_AGAIN)
+    if action["does"] == RECONNECT:
+        return _access(website, words, leads(action))
     return _Shown(words, leads(action), None if job.problem in queue.SEEN_AT_ONCE else _TRY_AGAIN)
 
 
@@ -155,7 +181,7 @@ def _detail(job: WebsiteJob) -> str:
 def _choices(job: WebsiteJob) -> List[Dict[str, str]]:
     """The websites in one repository, each by its folder."""
     folders = (job.result or {}).get("choices") or () if job.problem == CHOOSE else ()
-    return [{"folder": str(folder), "text": str(folder) or "The top of the repository"} for folder in folders]
+    return [{"folder": str(folder), "text": str(folder) or "The top folder"} for folder in folders]
 
 
 def _about(website: Website) -> Dict[str, str]:

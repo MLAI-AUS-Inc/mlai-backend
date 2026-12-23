@@ -288,6 +288,8 @@ def held(job_id, worker: str) -> WebsiteJob:
 def beat(job_id, worker: str, *, step: str = "", saved: Optional[Mapping[str, Any]] = None, changes: Sequence[Mapping[str, Any]] = (),
          setup: Optional[Mapping[str, Any]] = None) -> bool:
     """The worker is still there. False when somebody asked it to stop."""
+    if setup and (website := WebsiteJob.objects.filter(pk=job_id).values_list("connection_id", flat=True).first()):
+        lock(website)               # The founder may be changing the same at this moment.
     job = _held(job_id, worker)
     job.lease_until, job.step = timezone.now() + LEASE, step[:200] or job.step
     fields = ["lease_until", "step", "updated_at"]
@@ -399,9 +401,11 @@ def _save(job: WebsiteJob) -> None:
 
 
 def _save_setup(connection_id, setup: Optional[Mapping[str, Any]]) -> None:
-    """What a worker learnt about a website. Only what it sends is changed."""
+    """What a worker learnt about a website. Only what it sends is changed. ``branch`` is the one their host puts online."""
     if not setup:
         return
+    if branch := setup.get("branch"):
+        WebsiteConnection.objects.filter(pk=connection_id).update(branch=str(branch)[:255], updated_at=timezone.now())
     row = WebsiteSetup.objects.select_for_update().defer("look").filter(pk=connection_id).first()
     if row is None:
         raise NotAllowed("This website is not looked after here any more")
@@ -458,9 +462,10 @@ def _packages(request: Mapping[str, Any]) -> List[Tuple[str, Dict[str, Any]]]:
 
 
 def about(connection, setup: Optional[WebsiteSetup]) -> Dict[str, str]:
-    """Which website it is: its repository, its branch, the folder of its app, and the address visitors know."""
+    """Which website it is: its repository, its branch, the folder of its app, the address visitors know, and the one the
+    founder ``typed``, which may lead somewhere else by now."""
     return {"id": str(connection.pk), "repository": connection.github_repo, "branch": connection.branch, "app_folder": connection.app_root,
-            "address": address_of(connection, setup)}
+            "address": address_of(connection, setup), "typed": address_of(connection, None)}
 
 
 def address_of(connection, setup: Optional[WebsiteSetup]) -> str:

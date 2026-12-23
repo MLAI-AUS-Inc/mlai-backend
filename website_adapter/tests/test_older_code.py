@@ -68,10 +68,32 @@ class RegularRounds(TestCase):
 
 @override_settings(**ON)
 class OlderDoors(_Founder):
+    """An app that doesn't have our screens yet has a page of its own for GitHub, with a list of repositories."""
+
+    def way(self, **asked):
+        said = self.app.http.post("/api/v1/my-startup/vibe-marketing/github/connect", {"company_id": str(self.company.pk), "force_reconnect": True,
+                                  "returnUrl": f"/my-startup/onboarding?step=repository&company_id={self.company.pk}", **asked}, format="json")
+        self.assertEqual(said.status_code, 200, said.content)
+        return said.json()["authorizationUrl"]
+
+    def pick(self, repository, app=None):
+        app = app or self.app
+        with self.github:
+            return app.http.put("/api/v1/my-startup/vibe-marketing/github/repository", {"company_id": str(app.company.pk), "githubRepo": repository}, format="json")
+
+    def test_whoever_comes_in_by_them_gets_the_same_website(self):
+        self.github.repository("ada/one")
+        self.assertEqual(self.app.connect(self.github, way=self.way()), "connected")
+        self.assertIn("/my-startup/onboarding?", self.app.landed, "back to the page they came from")
+        self.github.repository("ada/two")
+        self.assertEqual(self.pick("ada/two").status_code, 200)
+        self.assertEqual((self.connection.github_repo, self.jobs(), self.app.website()["state"]),
+                         ("ada/two", [("connect", "cancelled"), ("connect", "queued")], "getting_ready"))
+        self.assertEqual(self.app.connect(self.github, way=self.way(existing_installation=True), existing_installation=True), "connected")
+
     def test_a_repository_is_not_unlinked_by_the_older_picker(self):
         self.connected()
-        answer = self.app.choose(self.github, "")
-        self.assertEqual(answer.status_code, 409)
+        self.assertEqual(self.pick("").status_code, 409)
         self.assertEqual((self.connection.state, self.connection.github_repo), ("connected", "ada/site"))
 
     def test_an_owner_who_lets_us_in_later_starts_the_work(self):
@@ -89,10 +111,13 @@ class OlderDoors(_Founder):
 
     def test_a_startup_that_connected_the_older_way_keeps_it(self):
         with override_settings(WEBSITE_ADAPTER_NEW_CONNECTIONS="off"), patch("content_factory.website_prepare.start_prepare"):
-            self.connected("ada/banksia")
+            self.github.repository("ada/banksia")
+            self.app.connect(self.github, way=self.way())
         self.assertEqual(self.app.website(), {"newPath": False})
         with patch("content_factory.website_prepare.start_prepare"):
-            self.app.connect(self.github)
+            self.app.connect(self.github, way=self.way())
+        for press in (self.app.say(repository="ada/banksia"), self.app.http.post("/api/v1/my-startup/website/github", {"company_id": str(self.company.pk)}, format="json")):
+            self.assertIn(press.status_code, (404, 409))
         self.assertEqual((WebsiteSetup.objects.count(), WebsiteJob.objects.count()), (0, 0))
         WebsiteConnection.objects.update(state="disconnected")
         self.assertEqual(self.app.website()["state"], "not_connected", "after a disconnect it begins on the new path")
@@ -103,5 +128,6 @@ class OlderDoors(_Founder):
         self.connected()
         other = founder("bo")
         app = App(other, website(other, repository_id=9, github_repo="bo/site").organization.founder_companies.get())
-        self.assertIn(app.choose(self.github, "ada/site").status_code, (400, 403, 409))
+        self.assertIn(self.pick("ada/site", app).status_code, (400, 403, 409))
+        self.assertEqual(app.choose(self.github, "ada/site").status_code, 409)
         self.assertEqual(WebsiteConnection.objects.get(github_repo="ada/site").organization, self.company.organization)

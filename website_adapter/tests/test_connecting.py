@@ -116,9 +116,10 @@ class FromGitHub(_Founder):
         self.assertEqual(self.app.connect(self.github), "multiple_repos")
         now = self.app.website()
         self.assertEqual((self.jobs(), now["state"], now["button"]["does"], now["other"]["does"]), ([], "not_connected", "choose_repository", "connect"))
-        self.assertIn("Which repository", now["words"], "also when they come back tomorrow")
-        self.assertEqual(self.app.choose(self.github, "ada/two").status_code, 200)
-        self.assertEqual((self.connection.github_repo, self.jobs(), self.app.website()["state"]), ("ada/two", [("connect", "queued")], "getting_ready"))
+        self.assertIn("Where is your website's code", now["words"], "also when they come back tomorrow")
+        answer = self.app.choose(self.github, "ada/two")
+        self.assertEqual((answer.status_code, answer.json()["state"], answer.json()["website"]["repository"]), (202, "getting_ready", "ada/two"))
+        self.assertEqual((self.connection.github_repo, self.jobs()), ("ada/two", [("connect", "queued")]))
 
     def test_without_a_website_among_them_nothing_starts(self):
         self.github.repository("ada/lib", permissions={"push": False})
@@ -144,9 +145,11 @@ class FromGitHub(_Founder):
 
     def test_while_the_switch_is_off_nothing_changes(self):
         self.github.repository("ada/banksia")
-        with override_settings(WEBSITE_ADAPTER_NEW_CONNECTIONS="off"), patch("content_factory.website_prepare.start_prepare") as older:
+        way = self.app.to_github()
+        with override_settings(WEBSITE_ADAPTER_NEW_CONNECTIONS="off"), patch("content_factory.website_prepare.start_prepare"):
             self.assertEqual(self.app.website(), {"newPath": False})
-            self.app.connect(self.github)
+            self.assertEqual(self.app.http.post("/api/v1/my-startup/website/github", {"company_id": str(self.company.pk)}, format="json").status_code, 404)
+            self.app.connect(self.github, way=way)
             self.assertFalse(on_new_path(self.connection))
         self.assertEqual((WebsiteJob.objects.count(), WebsiteSetup.objects.count()), (0, 0))
         self.assertEqual(self.app.website(), {"newPath": False}, "a website that is connected the older way stays there when the switch goes on")
@@ -169,7 +172,7 @@ class LaterOn(_Founder):
         self.worker.finish(job, "needs_founder", problem="choose_website", result={"choices": ["apps/web", ""]}, setup={"facts": {"host": "vercel"}})
         now = self.app.website()
         self.assertEqual((now["state"], [each["folder"] for each in now["choices"]], now["button"]), ("needs_you", ["apps/web", ""], None))
-        self.assertEqual(now["choices"][1]["text"], "The top of the repository")
+        self.assertEqual(now["choices"][1]["text"], "The top folder")
         for folder in ("", "/apps/web/"):
             now = self.app.say(folder=folder)
             self.assertEqual((now.status_code, now.json()["state"], now.json()["choices"]), (202, "getting_ready", []))
@@ -223,6 +226,15 @@ class LaterOn(_Founder):
         self.assertEqual((now["state"], now["other"], now["website"]["address"]), ("ready", None, "new.banksia.example"))
         self.assertEqual(self.setup.method_version, 1)
 
+    def test_a_worker_reads_what_they_typed_beside_where_it_leads(self):
+        self.connected()
+        self.made_ready()
+        self.app.say(address="banksia.example")
+        job = self.worker.claim()
+        self.worker.finish(job, "done", setup={"facts": {"address": "https://shop.banksia.example"}}, result={"address": "https://shop.banksia.example"})
+        website = queue.about(self.connection, self.setup)
+        self.assertEqual((website["typed"], website["address"]), ("https://banksia.example", "https://shop.banksia.example"))
+
     def test_an_address_that_comes_while_we_work_is_taken_in(self):
         self.connected()
         job = self.worker.claim()
@@ -235,9 +247,27 @@ class LaterOn(_Founder):
     def test_another_branch(self):
         self.connected()
         self.assertEqual(self.app.say(branch="website").status_code, 202)
-        self.assertEqual((self.connection.branch, self.worker.claim()["website"]["branch"]), ("website", "website"))
+        job = self.worker.claim()
+        self.assertEqual((self.connection.branch, job["website"]["branch"], job["request"]["branch"]), ("website", "website", "website"))
         for wrong in ("a..b", "-x", "a b", "x.lock"):
             self.assertEqual(self.refused(branch=wrong)[0], 400, wrong)
+        self.worker.finish(job, "again", words="the machine stopped")
+        self.app.say(branch="website", note="Under /news, please")
+        self.assertEqual(self.worker.claim()["request"]["branch"], "website", "it counts until they say something else")
+
+    def test_a_worker_sees_which_branch_is_online(self):
+        self.connected()
+        job = self.worker.claim()
+        self.assertNotIn("branch", job["request"], "nobody chose one")
+        self.assertTrue(self.worker.beat(job, setup={"branch": "live"}).json()["go_on"])
+        self.assertEqual((self.connection.branch, self.app.website()["website"]["branch"], self.setup.facts), ("live", "live", {}))
+        self.worker.finish(job, "again", words="the machine stopped")
+        self.app.say()
+        self.assertEqual(self.worker.claim()["website"]["branch"], "live")
+
+        self.app.say(branch="main")
+        self.worker.beat(job, setup={"branch": "live"})
+        self.assertEqual(self.connection.branch, "main", "the founder has said since that it is this one")
 
     def test_what_is_not_text_or_not_a_folder(self):
         self.connected()
@@ -266,7 +296,7 @@ class LaterOn(_Founder):
         self.connected()
         self.made_ready()
         self.github.repository("ada/second", 88, default_branch="live")
-        self.assertEqual(self.app.choose(self.github, "ada/second").status_code, 200)
+        self.assertEqual(self.app.choose(self.github, "ada/second").status_code, 202)
         connection = self.connection
         self.assertEqual((connection.github_repo, connection.repository_id, connection.branch), ("ada/second", 88, "live"))
         self.assertEqual((self.app.website()["state"], WebsiteSetup.objects.get(connection=connection).facts), ("getting_ready", {}))
@@ -281,8 +311,10 @@ class LaterOn(_Founder):
         self.assertEqual((now["button"]["does"], now["other"]["does"]), ("choose_repository", "try_again"))
         self.assertIn("The branch main is gone", now["words"])
         self.github.repositories[0]["default_branch"] = "trunk"
-        self.assertEqual(self.app.choose(self.github, "ada/site").status_code, 200)
-        self.assertEqual((self.connection.branch, self.app.website()["state"], self.worker.claim()["website"]["branch"]), ("trunk", "getting_ready", "trunk"))
+        self.assertEqual(self.app.choose(self.github, "ada/site").status_code, 202)
+        job = self.worker.claim()
+        self.assertEqual((self.connection.branch, self.app.website()["state"], job["website"]["branch"]), ("trunk", "getting_ready", "trunk"))
+        self.assertNotIn("branch", job["request"], "they chose the code, and not the branch in it")
 
     def test_who_is_only_on_the_team_reads_and_changes_nothing(self):
         self.connected()
@@ -389,14 +421,14 @@ class AccessThatComesAndGoes(_Founder):
         self.assertEqual(self.app.leave("disconnect_keep").status_code, 202)
         self.worker.finish(self.worker.claim(), "done", result={"kept": 0})
         self.github.repository("ada/second", 88)
-        self.assertEqual(self.app.choose(self.github, "ada/second").status_code, 200)
+        self.assertEqual(self.app.choose(self.github, "ada/second").status_code, 202)
         self.assertEqual((self.connection.github_repo, self.app.leaving()["ways"][0]["words"]),
                          ("ada/second", "Nothing from MLAI is on your website, so nothing changes there."))
         self.app.leave("disconnect_keep")
         self.worker.finish(self.worker.claim("disconnect"), "done", result={"kept": 0})
 
         with self.settings(WEBSITE_ADAPTER_NEW_CONNECTIONS="off"):
-            self.assertEqual(self.app.choose(self.github, "ada/site").status_code, 200)
+            self.assertEqual(self.app.choose(self.github, "ada/site").status_code, 202)
         there = self.connection
         self.assertNotEqual(there.pk, first.pk)
         self.assertEqual((there.repository_id, there.app_root, there.branch, self.app.website()["state"]), (1000, "apps/web", "live", "getting_ready"))

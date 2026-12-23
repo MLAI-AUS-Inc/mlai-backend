@@ -213,6 +213,14 @@ def _bad_ticket_is_new_journey(ticket):
     return company is not None and _new_journey_organization(company) is not None
 
 
+def _on_new_website_path(company, user):
+    """Whether the website adapter looks after this startup's website. Its page is the one that shows how it went."""
+    from website_adapter import comes_here
+    from website_adapter.publishing import connection_of
+    organization = getattr(company, "organization_id", None)
+    return organization is not None and comes_here(connection_of(organization), user)
+
+
 def _new_journey_return(payload, company):
     """The new-journey return: the website page on the web, today's native link on the desktop."""
     from integrations.services.github_callback_reasons import chat_return_url
@@ -386,7 +394,7 @@ def connect_browser(request):
         request.chat_oauth_context["website_grant"] = grant
     if provider == "github" and editor_return:
         return_url = f"{frontend}{editor_return}"
-    if new_journey_org is not None:
+    if new_journey_org is not None or provider == "github" and _on_new_website_path(company, user):
         return_url = _new_journey_return(payload, company)
     if payload.get("return_to") in {"mobile", "desktop-dev"}:
         return_url = chat_connection_return_url(company.pk, provider, return_to=payload["return_to"])

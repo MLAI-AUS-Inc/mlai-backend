@@ -58,7 +58,7 @@ class Queue(TestCase):
         self.worker.finish(first, "later", changes=[shown, live], again_in=0)
         job = self.worker.claim()
         self.assertEqual(job["website"], {"id": str(self.website.pk), "repository": "ada/site", "branch": "main", "app_folder": "",
-                                          "address": "https://example.test"})
+                                          "address": "https://example.test", "typed": "https://example.test"})
         self.assertEqual((job["kind"], job["request"], job["saved"]), ("publish", {"articles": [{"title": "One"}]}, {}))
         self.assertEqual((job["author"], job["others"]), ({"login": "ada-codes"}, []))
         self.assertEqual((job["setup"]["facts"], job["setup"]["method_version"]), ({"host": "vercel"}, 1))

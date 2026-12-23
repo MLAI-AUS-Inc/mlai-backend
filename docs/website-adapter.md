@@ -24,7 +24,20 @@ A founder presses Connect GitHub and nothing else. When GitHub sends them back, 
 repository that belongs to their address: the only one they may write to, or the one that has their address as its
 website, in the settings for its host or as its name. `connecting.begin` makes the `WebsiteSetup` row and asks for a
 `connect` job. When nothing says which repository it is, the screen shows the list and they choose once. Nothing in their
-code changes before their first press on Publish.
+code changes before their first press on Publish. A repository belongs to one startup at a time.
+
+`POST /api/v1/my-startup/website/github` gives `authorizationUrl`, the way to GitHub for one trip. With
+`existing_installation` they only sign in there, which is enough where MLAI is installed already. `returnTo` is `mobile` or
+`desktop-dev` for an app, and the website page is where a browser lands. When GitHub doesn't say which account they mean,
+because MLAI is in several, all of them are kept and the repository that is surely theirs decides
+(`back_from_github.which_account`).
+
+`GET /api/v1/my-startup/website/repositories` is the list to choose from, likeliest first, with one sentence and one button
+for who doesn't find theirs. GitHub is asked as the founder, for as long as their sign-in counts. After that only their own
+account is listed, because an organisation often lets our app see more than each of its people may see.
+
+A trip that brings no website is remembered for a day (`trips.py`), so that the screen says what helps, also to who comes
+back by another way. GitHub sends nobody back when MLAI is installed already and there is nothing to ask.
 
 `/api/v1/my-startup/website`, for the web app, the desktop app and the phone. `GET` says where the website stands. `POST`
 is every press on that screen and gives the same answer, with `detail` when it can't be taken.
@@ -32,22 +45,24 @@ is every press on that screen and gives the same answer, with `detail` when it c
 | Sends | Means |
 |---|---|
 | nothing | try again. What they said before still counts |
-| `folder` | this folder holds the website (`""` is the top of the repository). Begins from the start |
+| `repository` | `owner/name` from the list. It holds the website, and the work begins |
+| `folder` | this folder holds the website (`""` is the top folder). Begins from the start |
 | `note` | what isn't right, in their own words. Begins from the start, and the agent reads it |
 | `address` | the address visitors use. A website that is ready stays ready, and only the address is looked at |
-| `branch` | the branch that is on their website |
+| `branch` | the branch that is on their website. Until they say so, the worker looks which one their host puts online |
 
 ```json
 {"newPath": true, "state": "needs_you", "title": "Your website needs you", "words": "There is more than one website in this repository. ...",
- "button": null, "other": {"text": "Choose a repository", "does": "choose_repository", "link": "", "busy": false},
+ "button": null, "other": {"text": "Choose your website's code", "does": "choose_repository", "link": "", "busy": false},
  "choices": [{"folder": "apps/web", "text": "apps/web"}], "website": {"address": "...", "link": "...", "repository": "...", "branch": "...", "folder": "...", "host": "..."},
  "found": null, "canChange": true, "canStartOver": true, "pollAfterMs": 15000}
 ```
 
 - `newPath` false: the older screens are the ones for this website.
 - `state` is one of `not_connected`, `getting_ready`, `needs_you`, `we_are_on_it`, `cannot`, `ready`, `leaving`. A screen
-  needs it for its colours only. `button.does` is `connect`, `reconnect_github`, `choose_repository`, `address`, `link`,
-  `try_again`, `articles`, or empty for one that only shows that we are at work (`busy`).
+  needs it for its colours only. `button.does` is `connect`, `reconnect_github`, `sign_in` (the trip with
+  `existing_installation`), `choose_repository`, `address`, `link`, `try_again`, `articles`, or empty for one that only
+  shows that we are at work (`busy`).
 - `pollAfterMs` is how soon a screen asks again. Asking also tells us that the founder is back, so what waits for them is
   looked at at once.
 - A founder can be half way: an owner of their GitHub organisation has to approve first, or GitHub let us in and they have

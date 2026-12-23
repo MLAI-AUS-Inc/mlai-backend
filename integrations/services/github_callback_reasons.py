@@ -245,6 +245,9 @@ def redirect_with_reason(reason, *, organization, company_id, return_url):
     if reason not in REASONS:
         raise ValueError("Unknown GitHub return reason")
     log_return(organization, reason)
+    if organization is not None:
+        from website_adapter import trips
+        trips.ended(organization, reason)
     native = native_chat_connection_return_url(return_url)
     if native:
         if organization is not None:

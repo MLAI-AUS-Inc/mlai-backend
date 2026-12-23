@@ -6,7 +6,7 @@ import re
 
 from django.test import SimpleTestCase
 
-from .. import publishing, shown, state, tell, words
+from .. import by_yourself, connecting, leaving, older_screens, publishing, repositories, shown, shown_website, state, tell, ways_out, words
 
 OURS = re.compile(r"\b(repositor(y|ies)|repos?|branch(es)?|pull requests?|PRs?|deploy\w*|production|merged?|commits?|CI|workflows?|adapters?|integrations?|"
                   r"verif\w+|operations?|runs?|jobs?|workers?|backend|Needs you|Blocked|[a-z]+_[a-z_]+)\b")
@@ -14,7 +14,7 @@ OURS = re.compile(r"\b(repositor(y|ies)|repos?|branch(es)?|pull requests?|PRs?|d
 
 class PlainWords(SimpleTestCase):
     def test_every_sentence_we_send(self):
-        for module in (publishing, shown, state, tell, words):
+        for module in (by_yourself, connecting, leaving, older_screens, publishing, repositories, shown, shown_website, state, tell, ways_out, words):
             for text in sentences_in(module):
                 with self.subTest(module=module.__name__, text=text):
                     self.assertIsNone(OURS.search(re.sub(r"\{\w+\}", "", text)))

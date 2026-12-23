@@ -31,6 +31,7 @@ logger = logging.getLogger(__name__)
 PRESSES = (REMOVE_ARTICLE, REMOVE_ALL, KEEP, TAKE_OUT, STAY)
 NOT_YOURS = "Ask the owner of your startup to do this."
 _NOBODY_CAME = timedelta(minutes=10)            # Then whoever keeps the articles is disconnected without a worker.
+_HERE = "mlai-backend"                          # Who did that work.
 
 
 class CantLeave(Exception):
@@ -228,10 +229,10 @@ def sweep(now: Optional[datetime] = None) -> Dict[str, Any]:
     waiting = WebsiteJob.objects.filter(kind=WebsiteJob.DISCONNECT, about__contains=[queue.KEEP], created_at__lt=late).exclude(state__in=queue.ENDED)
     for job in waiting.select_related("connection__organization").defer("saved")[:20]:
         try:
-            if queue.take(job.pk, "the backend"):
+            if queue.take(job.pk, _HERE):
                 rows = WebsiteChange.objects.filter(connection=job.connection).defer("contents", "checked")
                 kept = ways_out.articles_of(what_is_on(rows))
-                queue.finish(job.pk, "the backend", {"state": WebsiteJob.DONE, "result": {"kept": len(kept)}})
+                queue.finish(job.pk, _HERE, {"state": WebsiteJob.DONE, "result": {"kept": len(kept)}})
                 ended += 1
         except Exception:
             logger.exception("website_not_disconnected job=%s", job.pk)
