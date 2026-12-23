@@ -55,6 +55,8 @@ class AdminAccessMatrixDatabaseTests(CrmApiMixin, TestCase):
             sections.append("member_progress")
         if locations:
             sections.append("member_progress_locations")
+        if progress:
+            sections.append("monthly_update_checks")
         self.assertEqual((access.status_code, access.json()), (200, {
             "is_admin": True, "sections": sections, "can_access_projects": progress,
         }))
@@ -65,6 +67,123 @@ class AdminAccessMatrixDatabaseTests(CrmApiMixin, TestCase):
             self.assertEqual(response.status_code, 403)
             self.assertEqual(response.json(), {"error": "not_authorised", "outcome": "not_authorised"})
         self.assertEqual((access.status_code, access.json()), (200, {"is_admin": False, "sections": []}))
+
+    def test_monthly_report_keeps_private_memo_out_and_counts_credit_once(self):
+        from organizations.models import Organization
+        from roo.models import Ledger
+        from startup_updates.models import (
+            MonthlyEvidenceSnapshot, MonthlyUpdateApproval, MonthlyUpdateDraft, MonthlyUpdateRevision,
+        )
+        from startup_updates.rewards import MELBOURNE, STANDARD_POINTS
+
+        path = "/api/v1/community-chat/admin/monthly-update-checks/"
+        self.assertEqual(self.client.get(path).status_code, 403)
+        actor = self.chat_user("pulse-founder@example.test", "h")
+        admin = self.account_client(self.chat_user("pulse-admin@example.test", "i", role="admin"))
+        now = timezone.now()
+        month = now.astimezone(MELBOURNE).date().replace(day=1)
+        org = Organization.objects.create(name="Demo", domain="pulse.example.test")
+        snapshot = MonthlyEvidenceSnapshot.objects.create(organization=org, month=month, content_hash="a" * 64)
+        draft = MonthlyUpdateDraft.objects.create(
+            organization=org, month=month, published_at=now, first_published_at=now,
+        )
+        for number in (1, 2):
+            revision = MonthlyUpdateRevision.objects.create(
+                draft=draft, snapshot=snapshot, number=number, audience="private",
+                content_hash=str(number) * 64, structured_memo={"summary": "private memo withheld"},
+            )
+            MonthlyUpdateApproval.objects.create(
+                revision=revision, actor=actor, audience_visibility=["just_me"], content_hash=revision.content_hash,
+            )
+        Ledger.objects.create(
+            user=actor, kind="EARN", source="STARTUP_UPDATE", delta=STANDARD_POINTS,
+            reference_type="MONTHLY_UPDATE_DRAFT", reference_id=str(draft.pk),
+        )
+        response = admin.get(path)
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn(b"private memo withheld", response.content)
+        self.assertNotIn(actor.email.encode(), response.content)
+        self.assertEqual([(r["points"], r["reasons"][0]["code"]) for r in response.json()["results"]],
+                         [(0, "previously_approved"), (STANDARD_POINTS, "private")])
+
+    def test_monthly_discounts_follow_pricing_even_without_an_award(self):
+        from datetime import datetime, timezone as utc
+        from unittest.mock import patch
+
+        from core.models import SlackFounderAccountLink
+        from founder_tools.models import VibeRaisingCompany
+        from organizations.models import Organization
+        from startup_updates.benefits import has_monthly_update_discount
+        from startup_updates.models import (
+            MonthlyEvidenceSnapshot, MonthlyUpdateApproval, MonthlyUpdateDraft, MonthlyUpdateRevision, UserStartupBinding,
+        )
+        from startup_updates.rewards import MELBOURNE
+
+        path = "/api/v1/community-chat/admin/monthly-update-checks/"
+        admin = self.account_client(self.chat_user("report@example.test", "h", role="admin"))
+        actor = self.chat_user("owner@example.test", "i")
+        slack = self.chat_user("alias@example.test", "j")
+        actor.first_name = "Example"
+        actor.save(update_fields=["first_name"])
+        SlackFounderAccountLink.objects.create(slack_user=slack, founder_user=actor)
+        org = Organization.objects.create(name="Synthetic Studio", domain="synthetic.example.test")
+        binding = UserStartupBinding.objects.create(user=actor, organization=org, role="Director")
+        # Cross both Melbourne's spring DST boundary and a calendar month.
+        then = datetime(2026, 9, 15, 1, tzinfo=utc.utc)
+        month = then.astimezone(MELBOURNE).date().replace(day=1)
+        company = VibeRaisingCompany.objects.create(
+            organization=org, name=org.name, registered=True, abn="89000000019",
+            entity_type_code="OIE", abr_verified_at=then,
+        )
+        expiry = then + timedelta(days=30)
+
+        def check(code=None, *, now=expiry - timedelta(microseconds=1)):
+            # Freeze the report and pricing clocks without moving the API session's expiry.
+            from community_chat import admin_monthly_update_checks as report
+
+            with patch.object(report, "timezone") as clock:
+                clock.now.return_value = now
+                response = admin.get(path)
+            self.assertEqual(response.status_code, 200)
+            self.assertNotIn(company.abn.encode(), response.content)
+            self.assertNotIn(str(actor.community_chat_profile_id).encode(), response.content)
+            rows = response.json()["discounts"]
+            self.assertTrue(any(not r["startups"] for r in rows))
+            matches = [r for r in rows if r["name"] == "Example"]
+            self.assertEqual(len(matches), 1)
+            row = matches[0]
+            with patch("roo.services.timezone.now", return_value=now):
+                self.assertEqual(row["status"] == "active", has_monthly_update_discount(slack))
+            if code:
+                self.assertEqual(row["reasons"][0]["code"], code)
+            else:
+                self.assertEqual(row["expires_at"], expiry.isoformat())
+                self.assertEqual(row["reasons"], [])
+
+        check("missing")
+        draft = MonthlyUpdateDraft.objects.create(organization=org, month=month)
+        check("pending", now=then)
+        draft.published_at = draft.first_published_at = then
+        draft.save()
+        snapshot = MonthlyEvidenceSnapshot.objects.create(organization=org, month=month, content_hash="a" * 64)
+        for number, audience in enumerate(("private", "community", "private"), 1):
+            revision = MonthlyUpdateRevision.objects.create(
+                draft=draft, snapshot=snapshot, number=number, audience=audience, content_hash=str(number) * 64,
+                structured_memo={"summary": "We opened our pilot with local schools."},
+            )
+            approval = MonthlyUpdateApproval.objects.create(
+                revision=revision, actor=actor, content_hash=revision.content_hash,
+                audience_visibility=["just_me" if audience == "private" else audience],
+            )
+            MonthlyUpdateApproval.objects.filter(pk=approval.pk).update(approved_at=then + timedelta(days=number - 1))
+            check("private" if number == 1 else None)
+        check("expired", now=expiry)
+        company.abr_verified_at = None
+        company.save(update_fields=["abr_verified_at"])
+        check("unverified")
+        binding.coworking_discount_eligible = False
+        binding.save(update_fields=["coworking_discount_eligible"])
+        check("disabled")
 
     def test_committee_admin_and_superusers_get_in(self):
         self.assert_admin(self.client)

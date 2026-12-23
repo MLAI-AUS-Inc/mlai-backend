@@ -570,6 +570,49 @@ on 16 November 2026 are described in
 
 The editor sends `displayConfig.coverImage`: watercolor artwork IDs, minimal month numbers (1–12), or a cropped HTTP(S) upload URL. Twelve watercolor designs are the default collection. Selections are validated, frozen with the reviewed revision, retained by older clients and regeneration, and included in owner and shared projections. No schema migration is required. Existing server-receipted `coverImage` assets continue to be supported.
 
+## Monthly update checks (Chat Admin)
+
+Verified, active MLAI admins and superusers receive the `monthly_update_checks`
+section in `admin/access/`. Committee-only accounts cannot access the report.
+`GET /api/v1/community-chat/admin/monthly-update-checks/` is read-only and
+not cacheable. `checked_at`, `month`, `month_end` and `timezone`
+(Australia/Melbourne) anchor both views. Refresh on expiry and month rollover.
+
+### Discounts today
+
+`discounts` lists active approved community members, verified Chat accounts
+without an application, Slack members, startup owners, bound accounts and this
+month’s submitters, excluding pending account deletion. Verified Slack-to-founder
+links select one Founder Tools identity. No previous publication, points or badge
+is required. Each row has a display `name`, `startups`, `status` (active,
+inactive or unknown), nullable `expires_at` and `reasons` (code/message pairs).
+
+This is the [shared discount](shared-update-benefits.md) for coworking today,
+article generation and boosts. It is not a quote for a future booking. An
+eligible binding, role or business-profile ownership and ABR verification are
+checked using pricing rules. Any qualifying startup suffices. The latest
+qualifying expiry wins. The 30 elapsed days can span Melbourne months and DST.
+Reapproving or editing does not restart the window. Inconsistent dates and
+unverifiable disclosure receipts are flagged for review. Only a qualifying
+publication counts. An unpublished draft can explain what remains to do,
+but there is no rejected-approval state. Website matching is an award rule.
+
+### Awards this month
+
+`full_points`, `standard_points`, `submitter_count` and `results` describe
+approved revisions this Melbourne calendar month, newest first, including
+private approvals and other reporting months. Rows contain `approval_id`,
+`submitter_name`, `startup_name`, `approved_at`, `reporting_month`,
+`recipient_name` (nullable), `points`, `status` (full, shortfall or unknown)
+and `reasons`. The credit belongs to the original publication. Edits
+(`previously_approved`) do not pay again. Full reversals count as zero.
+The receipt may identify a different recipient.
+
+No historical per-check decision log exists. Missing decisions are labelled
+as such. Current registration and website hints cannot prove a past failure.
+Reads neither contact external registries nor disclose raw ABNs, account
+IDs, emails, ledger keys, update text or evidence.
+
 ## Startup Pulse rewards
 
 Any startup may publish. One substantive current-month approval can earn points
