@@ -18,7 +18,7 @@ from founder_tools.models import VibeRaisingCompany, VibeRaisingProfile
 from organizations.models import Organization
 from workflow_runs.models import ContentFactoryRun
 
-from .. import ending, leaving, queue, tell
+from .. import ending, leaving, publishing, queue, tell
 from ..models import WebsiteChange, WebsiteJob, WebsiteSetup
 from .support import KEY, App, change, founder, later, packed, website
 from .test_publishing import _Startup
@@ -375,6 +375,9 @@ class Disconnecting(_OnTheirWebsite, TestCase):
         self.assert_disconnected()
         self.assertEqual({(row.kind, row.state) for row in WebsiteChange.objects.all()}, {("setup", "live"), ("article", "live"), ("article_edit", "dropped")},
                          "the list stays, or nobody could ever take them out")
+        seen = self.app.see(self.one)
+        self.assertEqual((seen["label"], seen["liveVersion"], self.app.leaving(self.one)["article"]), ("Live", "", None), "we can't take it off any more")
+        self.assertFalse(publishing.holds(self.website.organization, str(self.one.pk)), "so the founder can delete it here")
         last = self.app.leaving()["last"]
         self.assertEqual((last["title"], [(each["does"], each["link"]) for each in last["buttons"]]),
                          ("Your website is disconnected", [("by_hand", ""), ("link", "https://github.com/settings/installations/123")]))

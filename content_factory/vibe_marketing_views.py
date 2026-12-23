@@ -117,7 +117,7 @@ from content_analytics.services.config import (
     analytics_article_manifest,
     analytics_config_for_content_factory,
 )
-from content_factory.website_removal_manifest import archived_run, current_articles
+from content_factory.website_removal_manifest import archived_run, current_articles, shown_articles
 from content_factory.article_publish_status import (
     advance_publish_status,
     article_bucket,
@@ -3139,7 +3139,7 @@ def _recent_written_topics(organization, *, limit=8):
     # by slug changes) still yields up to `limit` cards.
     articles = _collapse_written_articles_by_topic(
         list(
-            current_articles(organization)
+            shown_articles(organization)
             .order_by("-created_at")[: max(limit * 5, 40)]
         )
     )[:limit]
@@ -12597,6 +12597,10 @@ def _bootstrap_state_fingerprint(organization, company, config) -> str:
     # Our own publishing changes no run, so an article that goes live or comes off counts by itself.
     articles = WrittenArticle.objects.filter(organization=organization).aggregate(
         c=Count("id"), m=Max("created_at"), live=Count("id", filter=Q(publish_status=ArticlePublishStatus.LIVE)), seen=Max("live_verified_at"))
+    # Deleting an article leaves its run's state as it is, and its row too while it is on a website that was disconnected.
+    from founder_articles.publishing import deleted_runs
+
+    deleted = deleted_runs(organization).count()
     baseline_updated = WebsiteBaselineSnapshot.objects.filter(organization=organization).aggregate(m=Max("updated_at"))["m"]
     from content_factory.models import NotificationChannel as _NotificationChannel
 
@@ -12618,7 +12622,7 @@ def _bootstrap_state_fingerprint(organization, company, config) -> str:
         runs["c"], runs["m"], run_states,
         keywords["c"], keywords["m"],
         feedback["c"], feedback["m"],
-        articles["c"], articles["m"], articles["live"], articles["seen"],
+        articles["c"], articles["m"], articles["live"], articles["seen"], deleted,
         channels["c"], channels["m"],
         islands["c"], islands["m"], islands.get("r"),
         island_members["c"], island_members["m"],

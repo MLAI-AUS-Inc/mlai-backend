@@ -63,7 +63,7 @@ def article(website: "Website", article_id: str, version: str, *, not_ready: str
     name, live = queue.of_article(article_id, version), website.newest(article_id)
     thing = _Thing(name, live, website.is_live(name), live and view("View article", website.address(live)),
                    button("See that page", "articles_page") if website.brings_page else None, not_ready)
-    return {"version": version, "liveVersion": live.article_version if live else "", **_as_sent(thing, _of(website, thing), may)}
+    return {"version": version, "liveVersion": live.article_version if live and not website.left else "", **_as_sent(thing, _of(website, thing), may)}
 
 
 def articles_page(website: "Website", *, may: bool) -> Optional[Dict[str, Any]]:

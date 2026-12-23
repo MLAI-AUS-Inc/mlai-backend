@@ -66,8 +66,8 @@ def press(organization, user, *, articles: Sequence[Mapping[str, str]], articles
 def holds(organization, article_id: str) -> bool:
     """Whether an article is on the website of a startup, or on its way there or out of there. Then it can't just be deleted."""
     website = Website(organization)
-    return website.newest(article_id) is not None or any(
-        article_id in map(queue.id_in, job.about) for job in website.jobs if job.kind != WebsiteJob.CHECK)
+    return not website.left and (website.newest(article_id) is not None or any(
+        article_id in map(queue.id_in, job.about) for job in website.jobs if job.kind != WebsiteJob.CHECK))
 
 
 def progress(organization, article) -> Optional[Dict[str, str]]:
@@ -189,6 +189,11 @@ class Website:
         self.setup = next((row for row in reversed(rows) if row.kind == WebsiteChange.SETUP and row.state in (
             WebsiteChange.WAITING, WebsiteChange.PUBLISHING)), None)
         self.jobs = queue.unfinished(self.connection, locked=locked)
+
+    @property
+    def left(self) -> bool:
+        """The founder disconnected it. What stayed there is in their own code, and nobody here can change it any more."""
+        return self.connection is not None and self.connection.state == self.connection.State.DISCONNECTED
 
     @property
     def brings_page(self) -> bool:

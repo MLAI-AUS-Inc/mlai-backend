@@ -10,7 +10,7 @@ from django.utils import timezone
 from rest_framework.response import Response
 from rest_framework.test import APIClient
 
-from content_factory import failure_policy_engine, founder_notification_outbox as outbox, vibe_marketing_views as views
+from content_factory import failure_policy_engine, founder_journey, founder_notification_outbox as outbox, vibe_marketing_views as views
 from content_factory.article_publication_evidence import useful_delivery
 from content_factory.article_review_views import remote_review
 from content_factory.content_first_article import website_gate_open
@@ -585,11 +585,22 @@ class DeletingTests(_OnNewPath):
         self.assertEqual((self.hidden(other), self.hidden(delivered)), (False, False))
         self.assertEqual([each["runId"] for each in self.get("articles").data["articles"]], [other.run_id])
 
-    def test_a_topic_that_is_live_stays_covered(self):
+    def test_one_that_is_still_live_leaves_every_list_and_its_topic_stays_covered(self):
+        """Its founder disconnected the website and kept what was on it."""
+        def seen():
+            library = self.client_.get(f"/api/v1/vibe-marketing/editorial-catalog/articles/?company_id={self.company.pk}")
+            live = founder_journey._live_article(self.organization)
+            return ([row["runId"] for row in views._recent_written_topics(self.organization)],
+                    [row["runId"] for row in library.data["articles"]], library.data["total"], live and live.source_run_id)
+
         run = self.kept()
         row, topic = self.written(run)
-        WrittenArticle.objects.filter(pk=row.pk).update(publish_status="live")
+        WrittenArticle.objects.filter(pk=row.pk).update(publish_status="live", live_url=f"https://{self.organization.domain}/blog/street-trees")
+        kept_answer = views._bootstrap_state_fingerprint(self.organization, self.company, self.made.config)
+        self.assertEqual(seen(), ([run.run_id], [run.run_id], 1, run.run_id))
         deletion.delete(run.founder_article)
+        self.assertEqual(seen(), ([], [], 0, None))
+        self.assertNotEqual(views._bootstrap_state_fingerprint(self.organization, self.company, self.made.config), kept_answer)
         topic.refresh_from_db()
         self.assertEqual(topic.status, KeywordStatus.WRITTEN)
 

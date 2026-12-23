@@ -70,9 +70,9 @@ def going(website: "Website", article_id: str = "", *, disconnects: bool = False
 # --- before the press ----------------------------------------------------------------------------------------------
 
 def article(website: "Website", article_id: str, titles: Mapping[str, str]) -> Optional[Dict[str, Any]]:
-    """How to take this one off. None when it isn't on the website."""
+    """How to take this one off. None when it isn't on the website, or when that is disconnected."""
     what = going(website, article_id)
-    if not what.articles:
+    if website.left or not what.articles:
         return None
     words = f"{_so_many(what)}: this article and your articles page. The page comes back with your next article. {_OWN}" if what.page else \
         f"{_so_many(what)}: this article. Everything else on your website stays as it is."

@@ -124,6 +124,9 @@ Reading needs the right to read the startup, and the press needs the right to pu
 
 - `version` comes from the article itself, so a press publishes exactly what the founder saw. One that changed since then
   gives 409 with `detail`, the sentence to show, and nothing is published. The same goes for the articles page.
+- `liveVersion` is the version that visitors find and that we can still change, or empty. With one, the apps offer to take the
+  article off the website, and to delete it only after that (`publishing.holds`). It is empty once the website is
+  disconnected: what stayed there is the founder's own code, and they can delete the article here.
 - `state` is one of `not_connected`, `getting_ready`, `needs_you`, `on_us`, `cannot`, `leaving`, `not_ready`, `ready`,
   `publishing`, `removing`, `live`, `changed`. A screen needs it for its colours only: `words`, `button`, `other` and
   `label` (for a list) say everything.

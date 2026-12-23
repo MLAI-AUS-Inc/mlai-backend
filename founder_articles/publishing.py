@@ -53,16 +53,25 @@ def not_ready(article: Article) -> str:
             else f"{marked} places still need a look from you. They are marked in the article.")
 
 
-def of(organization):
-    """Every article of a startup that the founder has not deleted, newest first. The document is only read when it is needed."""
+def _deleted():
+    """Whether the founder deleted an article. Its run says so; the article itself is kept."""
     from content_factory.founder_journey import HIDDEN_CANCELLATIONS
     from content_factory.run_cancellation import DRAFT_DELETE_HIDES_STATUSES, DRAFT_DELETED_AT_KEY
     from workflow_runs.models import ContentFactoryRun
 
-    deleted = ContentFactoryRun.objects.filter(
+    return Exists(ContentFactoryRun.objects.filter(
         Q(status="cancelled", result__cancellation_reason__in=HIDDEN_CANCELLATIONS)
-        | Q(status__in=DRAFT_DELETE_HIDES_STATUSES, result__has_key=DRAFT_DELETED_AT_KEY), pk=OuterRef("run_id"))
-    return Article.objects.filter(~Exists(deleted), organization=organization).order_by("-updated_at").defer("document")
+        | Q(status__in=DRAFT_DELETE_HIDES_STATUSES, result__has_key=DRAFT_DELETED_AT_KEY), pk=OuterRef("run_id")))
+
+
+def of(organization):
+    """Every article of a startup that the founder has not deleted, newest first. The document is only read when it is needed."""
+    return Article.objects.filter(~_deleted(), organization=organization).order_by("-updated_at").defer("document")
+
+
+def deleted_runs(organization):
+    """The runs whose article the founder deleted, for the older lists, which know an article by its run."""
+    return Article.objects.filter(_deleted(), organization=organization).values("run__run_id")
 
 
 def listed(organization) -> List[Dict[str, Any]]:

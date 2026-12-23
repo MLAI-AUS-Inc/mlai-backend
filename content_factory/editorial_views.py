@@ -296,7 +296,7 @@ class EditorialArticlesView(EditorialCatalogView):
 
     def get(self, request):
         from django.db.models import Q
-        from .website_removal_manifest import current_articles
+        from .website_removal_manifest import shown_articles
         from .vibe_marketing_views import _serialize_written_article
         context, error = self._context(request)
         if error is not None:
@@ -305,7 +305,7 @@ class EditorialArticlesView(EditorialCatalogView):
             offset = max(0, int(request.query_params.get("offset", 0)))
         except (ValueError, TypeError):
             return Response({"error": "Invalid page offset"}, status=400)
-        base = current_articles(context.organization)
+        base = shown_articles(context.organization)
         query = base
         audience = request.query_params.get("audience_id", "")
         action = request.query_params.get("offer_id", "")
