@@ -981,7 +981,10 @@ def project_founder_journey(organization, *, user, company, now=None, run_id=Non
             decision = p2.line(copy_id, run=run, notify=p2.emailable(organization, user))
 
     if run_id is not None:
-        if decision.get("runId") not in {None, run_id}:
+        if saved_articles.marked(run) and is_owner_initiated_stop(run):
+            from founder_articles import unwritten
+            decision = unwritten.after_their_stop(run, decision)
+        elif decision.get("runId") not in {None, run_id}:
             decision = _decide("writing", "working", "still_working", next_kind="view_progress", run_id=run_id)
         else:
             decision["runId"] = run_id

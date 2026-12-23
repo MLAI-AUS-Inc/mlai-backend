@@ -36,6 +36,8 @@ except the ones that were denied or cancelled.
 - Then content-factory is asked once more. Only its `no_draft` closes the run. Half a draft is kept like a whole one.
 - Closing is for good and happens in the minute sweep, never while somebody looks. The points or the free article go back,
   the topic is free again, and the founder gets one letter that names the article. The status of the run stays as it is.
+- An article that its founder stopped takes the older way of settling the points and sends no letter. Its page says that
+  they stopped it and what became of the points (`after_their_stop`), and the home page goes on with their next step.
 
 ## The page
 

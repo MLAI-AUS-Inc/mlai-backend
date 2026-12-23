@@ -12,6 +12,7 @@ from content_factory import (
     article_publication_evidence as evidence, founder_notification_outbox as outbox, founder_stuck_alerts, founder_transitions, mcp_operations as tools,
     vibe_marketing_views as views, website_notification_transport as transport)
 from content_factory.failure_policy_engine import decide
+from content_factory.first_article_entitlement import release_entitlement
 from content_factory.founder_journey import project_founder_journey
 from content_factory.founder_journey_testing import make_named_legacy_org
 from content_factory.models import KeywordStatus, ResearchedKeyword
@@ -24,6 +25,7 @@ from founder_articles.tests.test_runs import _OnNewPath, _Sent
 from integrations.services.article_generation import maybe_auto_refund_terminal_failure
 from roo.models import Ledger
 from roo.services import PointsService
+from startup_updates.models import StartupProfile
 from workflow_runs.models import ContentFactoryRun
 
 # What is on for founders today. ALL_FLAGS_ON also holds switches that stay off.
@@ -216,6 +218,24 @@ class UnwrittenTests(_OnNewPath):
         theirs = self.stopped(status="cancelled", cancelled_by="owner", cancellation_reason="owner_cancelled", **settled)
         self.assertNotIn("We couldn't write this one", self.home())
         self.assertNotEqual(self.page(theirs)[1], "stopped")
+
+    def test_a_founder_who_stopped_an_article_reads_what_became_of_the_points(self):
+        StartupProfile.objects.update_or_create(organization=self.organization, defaults={"target_audience": "People with a small garden"})
+        done, proof = {"cancelled_by": "owner", "cancellation_reason": "owner_cancelled"}, {"article_cancellation_v1": {"outcome": "no_article_effect"}}
+        free = self.stopped(free=True, status="cancelled", **done, **proof, article_terminal_refund={"status": "not_required"})
+        release_entitlement(organization=None, run=free, reason="cancelled_without_delivery")
+        self.assertEqual(self.home(free), (None, "You stopped this article", "Your free article is still waiting for you.", "Write my first article · free"))
+        for facts, says in (
+                ({}, "We're checking the points for this article."),
+                ({**proof, "article_terminal_refund": {"status": "pending"}}, "We're checking the points for this article."),
+                ({**proof, "article_terminal_refund": {"status": "refunded"}}, "Refunded 12 points."),
+                ({**proof, "reconciliation_required": True}, "We're checking the points for this article."),
+                (proof, "This article used 12 points.")):
+            with self.subTest(facts=facts):
+                run = self.stopped(status="cancelled", **done, **facts)
+                self.assertEqual(self.home(run)[:3], (None, "You stopped this article", says))
+                self.assertNotEqual(self.home()[1], "You stopped this article")
+                self.assertNotIn("copyId", self.get(f"vibe-marketing/runs/{run.run_id}").data)
 
     def test_an_agent_hears_the_same_as_the_founder(self):
         self.replace(views, "_call_content_factory_run_status", return_value={"status": "failed", "current_step": "assemble_article"})

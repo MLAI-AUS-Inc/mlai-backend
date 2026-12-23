@@ -128,9 +128,23 @@ def points(run) -> Dict[str, Any]:
     """What became of the points of a run that is over, as the apps read it."""
     from content_factory.billing_lineage import original_article_spend_for_run, paid_article_request
 
-    status = _receipt(run).get("status")
-    if status == "refunded" and (spend := original_article_spend_for_run(run)):
-        return {"state": "refunded", "points": -spend.delta_microroo // 1_000_000}
+    result, status = _mapping(run.result), _receipt(run).get("status")
+    # Its founder stopped it when the draft was as good as there. Nothing goes back then.
+    kept = not status and bool(result.get("article_cancellation_v1")) and not result.get("reconciliation_required")
+    if (status == "refunded" or kept) and (spend := original_article_spend_for_run(run)):
+        return {"state": "kept" if kept else "refunded", "points": -spend.delta_microroo // 1_000_000}
     if status == "not_required" or not paid_article_request(_mapping(run.run_request)):
         return {"state": "no_charge", "points": None}
     return {"state": "pending", "points": None}
+
+
+def after_their_stop(run, decision: Mapping) -> Dict[str, Any]:
+    """The step for the page of an article that its founder stopped: what became of the points, whatever else waits for
+    them. ``decision`` is their next step. It stays only when it is to write another article."""
+    from content_factory.founder_journey_p2 import line
+
+    outcome, further = points(run), _mapping(decision["next"])
+    body = f"This article used {outcome['points']} points." if outcome["state"] == "kept" else line("stopped", run=run, outcome=outcome)["body"]
+    another = decision["state"] is None and further.get("kind") in ("write_article", "write_first_article")
+    return {"stage": "first_article", "state": None, "headline": "You stopped this article", "body": body, "action": None,
+            "next": further if another else None, "holdingReason": None, "runId": run.run_id, "supportCode": None}

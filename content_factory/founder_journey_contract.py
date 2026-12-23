@@ -216,7 +216,8 @@ def enrich_journey(payload, *, organization, company, config, user, run, connect
         "canUpgradeWebsite": bool(may_upgrade and website.get("hasWebsite") and not setup_done),
     }, deliveryMode=delivery, steps=steps, failure=failure)
     payload["article"] = None
-    if run is not None:
+    # The apps refuse an answer that holds the article of a run it doesn't speak of, like one its founder stopped.
+    if run is not None and (failure or payload.get("runId") == run.run_id):
         from .founder_article_controls import article_controls
         from founder_articles import progress as saved_progress, runs as saved_articles
         progress = saved_progress.lines(run) if saved_articles.marked(run) else _steps_of(run)
