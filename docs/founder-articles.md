@@ -15,6 +15,9 @@ a plain page. Publishing belongs to `website_adapter`, which asks `founder_artic
   `WEBSITE_ADAPTER_NEW_CONNECTIONS` is open for the person who asks. `founder_articles.website.writes_on_new_path` decides.
 - Such a run carries `run_request["saved_article"]` and never names a website. Content Factory writes it, and once it has a
   draft no later failure takes the draft away.
+- `ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE` asks a founder to connect a website before the first article. A website
+  on the new path counts from the moment it is connected: the article is written while the website is prepared
+  (`website.connected`).
 - `runs.collect` runs every minute. It fetches each finished draft once, keeps it, and brings in changes that founders asked
   for before they left. A kept draft counts as delivered everywhere: for refunds, for the free first article and for retries.
 - The founder gets one notice, by email and as a chat message, once the article can be opened

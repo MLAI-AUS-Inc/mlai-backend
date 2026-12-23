@@ -511,10 +511,13 @@ def website_gate_open(organization) -> bool:
     """Whether a first article may be written: the gate is off, or the website is connected.
 
     Connected means a GitHub website connection whose current generation has a
-    verified articles target (:func:`founder_journey_cohort.has_connected_website`).
+    verified articles target (:func:`founder_journey_cohort.has_connected_website`),
+    or a website on the new path, which is prepared while the article is written.
     MLAI never hosts founder blogs, so an article needs a website to go to.
     """
-    return not requires_connected_website() or cohorts.has_connected_website(organization)
+    from founder_articles import website
+    return (not requires_connected_website() or cohorts.has_connected_website(organization)
+            or website.connected(organization))
 
 
 def require_connected_website(organization) -> None:

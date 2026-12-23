@@ -183,10 +183,9 @@ def enrich_journey(payload, *, organization, company, config, user, run, connect
         failure = {"code": code if isinstance(code, str) and code in known else "UNREGISTERED_FAILURE_CODE",
             "copy": deepcopy(current_copy)}
     website = _mapping(payload.get("website"))
-    from .content_first_article import requires_connected_website
-    from .founder_journey_cohort import has_connected_website
+    from .content_first_article import requires_connected_website, website_gate_open
     gated = requires_connected_website()
-    website_connected = not gated or has_connected_website(organization)
+    website_connected = website_gate_open(organization)
     live = bool(stage == "done" and _mapping(payload.get("next")).get("kind") == "view_article")
     setup_done = website.get("publishAutomatically") == "on"
     statuses = {

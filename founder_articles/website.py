@@ -47,6 +47,16 @@ def _opened(setup_id: str, saved_at: str) -> look.Look:
     return look.read(model.objects.filter(pk=setup_id).values_list("look", flat=True).first())
 
 
+def connected(organization) -> bool:
+    """Whether a startup has connected a website on the new path, ready or not: an article is written while it is prepared."""
+    try:
+        adapter, connection = _adapter(), connection_of(organization)
+        return bool(adapter and connection and connection.state != connection.State.DISCONNECTED and adapter.on_new_path(connection))
+    except Exception:
+        logger.exception("Whether a website is connected could not be read.")
+        return False
+
+
 def look_of(organization) -> look.Look:
     """How articles look on this startup's website, or the plain page."""
     try:

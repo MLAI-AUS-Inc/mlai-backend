@@ -13,6 +13,8 @@ from rest_framework.test import APIClient
 from content_factory import failure_policy_engine, founder_notification_outbox as outbox, vibe_marketing_views as views
 from content_factory.article_publication_evidence import useful_delivery
 from content_factory.article_review_views import remote_review
+from content_factory.content_first_article import website_gate_open
+from content_factory.founder_journey import project_founder_journey
 from content_factory.founder_journey_testing import ALL_P1_FLAGS_ON, _article, _connect, make_named_legacy_org, make_new_journey_org
 from content_factory.founder_transitions import item_state
 from content_factory.models import KeywordStatus, ResearchedKeyword, WrittenArticle
@@ -26,6 +28,7 @@ from founder_articles.models import Article
 from founder_articles.tests.sample import article
 from founder_tools import startup_team
 from founder_tools.services import FounderCompanyContext
+from startup_updates.models import StartupProfile
 from workflow_runs.models import ContentFactoryRun
 
 LONG_AGO = timedelta(minutes=30)
@@ -110,6 +113,33 @@ class StartTests(_OnNewPath):
                 self.assertEqual((asked["delivery_mode"], asked["github_repo"]), ("content_only", ""))
                 self.assertIs(asked["delivery_mode_confirmed"], True)
                 self.assertFalse({*CONNECTION_FIELDS, "branch", "app_root"} & asked.keys())
+
+    @override_settings(**ALL_FLAGS_ON, ARTICLES_FIRST_ARTICLE_REQUIRES_CONNECTED_WEBSITE=True, ARTICLES_FREE_FIRST_ARTICLE_ENABLED=True)
+    def test_a_founder_who_connected_a_website_writes_while_it_is_prepared(self):
+        def home():
+            journey = project_founder_journey(self.organization, user=self.user, company=self.company)
+            step = next(step["state"] for step in journey["steps"] if step["id"] == "website")
+            return journey["next"]["kind"], journey["capabilities"]["canWriteArticle"], step == "done"
+
+        def first_article():
+            return self.post("first-article/start/", {"customTopic": "Street trees", "expectedCostPoints": 0})
+
+        StartupProfile.objects.create(organization=self.organization, short_description="We help cities look after trees.",
+                                      target_audience="People who plan streets")
+        self.assertEqual(home(), ("add_website", False, False))
+        self.assertEqual(first_article().data["reason"], "website_not_connected")
+        connection, _ = _connect(self.organization, self.made.config, repo="example/website")
+        connection.targets.update(verified_at=None)
+        self.assertEqual(home(), ("write_first_article", True, True))
+        self.adapter = adapter(on=False)
+        self.assertEqual(home(), ("add_website", False, False))
+        self.adapter = adapter()
+        for state, may_write in (("paused", True), ("revoked", True), ("disconnected", False), ("connected", True)):
+            with self.subTest(state):
+                connection.state = state
+                connection.save(update_fields=["state"])
+                self.assertIs(website_gate_open(self.organization), may_write)
+        self.assertEqual(first_article().status_code, 201)
 
     def test_a_startup_on_the_older_path_starts_as_before(self):
         self.adapter = adapter(on=False)
