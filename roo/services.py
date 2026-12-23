@@ -23,7 +23,7 @@ from django.db import (
     models,
     transaction,
 )
-from django.db.models import Count, Min
+from django.db.models import Count
 from django.utils import timezone
 
 from .models import (
@@ -1551,23 +1551,16 @@ class CoworkingService:
         # legacy fallback. Points and bookings always continue to use ``user``.
         from core.slack_founder_links import coworking_eligibility_user_ids
         from founder_tools.models import VibeRaisingCompany
-        from startup_updates.models import (
-            MonthlyUpdateDraft,
-            UserStartupBinding,
-        )
+        from startup_updates.models import UserStartupBinding
         from vibe_raising.registration import company_is_verified
-        from startup_updates.benefits import discount_approved_update_at
+        from startup_updates.benefits import discount_approved_update_at, discount_candidates, discount_role
 
         eligibility_user_ids = coworking_eligibility_user_ids(user)
         org_ids = list(
             UserStartupBinding.objects.filter(
                 user_id__in=eligibility_user_ids,
                 coworking_discount_eligible=True,
-            ).filter(
-                models.Q(role__iexact="founder")
-                | models.Q(role__iexact="director")
-                | models.Q(organization__founder_companies__profile__user_id__in=eligibility_user_ids)
-            ).values_list('organization_id', flat=True)
+            ).filter(discount_role()).values_list('organization_id', flat=True)
         )
         if not org_ids:
             return False
@@ -1595,14 +1588,7 @@ class CoworkingService:
         window_start = benefit_time - timedelta(
             days=CoworkingService.MONTHLY_UPDATE_DISCOUNT_WINDOW_DAYS
         )
-        candidates = MonthlyUpdateDraft.objects.filter(
-            organization_id__in=eligible_org_ids,
-            published_at__isnull=False,
-        ).annotate(first_approved_at=Min("revisions__approval__approved_at")).filter(
-            models.Q(first_approved_at__gt=window_start, first_approved_at__lte=now)
-            | models.Q(first_published_at__gt=window_start, first_published_at__lte=now)
-            | models.Q(first_approved_at__isnull=True, ready_at__gt=window_start, ready_at__lte=now)
-        )
+        candidates = discount_candidates(eligible_org_ids, window_start, now)
         return any(
             anchor is not None and window_start < anchor <= now
             for anchor in (discount_approved_update_at(draft) for draft in candidates)

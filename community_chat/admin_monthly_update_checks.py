@@ -18,6 +18,7 @@ from vibe_raising.registration import company_is_verified
 from vibe_raising.validators import normalize_abn
 
 from .admin_access import AdminError, monthly_checks_enabled
+from .admin_monthly_discounts import discount_rows
 from .admin_views import MlaiAdminView
 
 
@@ -31,7 +32,7 @@ class AdminMonthlyUpdateChecksView(MlaiAdminView):
 def _name(user):
     if user is None:
         return "Former member"
-    return user.full_name or f"Member {str(user.community_chat_profile_id)[:8]}"
+    return user.full_name or "Unnamed member"
 
 
 def _approvals(start, end):
@@ -45,7 +46,7 @@ def _approvals(start, end):
     ).annotate(first_id=Subquery(first.values("pk")[:1])).select_related(
         "actor", "revision__draft__organization",
     ).only(
-        "actor__first_name", "actor__last_name", "actor__community_chat_profile_id",
+        "actor__first_name", "actor__last_name",
         "approved_at", "content_hash", "audience_visibility", "requires_shared_update",
         "revision__audience", "revision__content_hash", "revision__structured_memo",
         "revision__draft__organization__name", "revision__draft__month",
@@ -53,24 +54,24 @@ def _approvals(start, end):
     ).order_by("-approved_at", "-pk")
 
 
-def _credits(drafts, month):
+def _credits(drafts, month=None):
     """Batch the same reference, legacy key and reversal rules as rewards.update_ledger."""
     legacy = {reward_key(d): str(d.pk) for d in drafts}
     ids = set(legacy.values())
     # Include this month's other business credits for an earlier allowance check,
     # even if the credited draft has since been removed.
-    rows = Ledger.objects.filter(
-        Q(reference_type="MONTHLY_UPDATE_DRAFT", reference_id__in=ids)
-        | Q(idempotency_key__in=legacy)
-        | Q(idempotency_key__startswith="monthly_update_reward:", idempotency_key__endswith=f":month:{month}"),
-        kind="EARN", source="STARTUP_UPDATE",
-    ).annotate(reversed_credit=Exists(Ledger.objects.filter(
+    match = Q(reference_type="MONTHLY_UPDATE_DRAFT", reference_id__in=ids) | Q(idempotency_key__in=legacy)
+    if month:
+        match |= Q(idempotency_key__startswith="monthly_update_reward:", idempotency_key__endswith=f":month:{month}")
+    rows = Ledger.objects.filter(match, kind="EARN", source="STARTUP_UPDATE").annotate(reversed_credit=Exists(Ledger.objects.filter(
         user_id=OuterRef("user_id"), kind="ADJUST", reference_type="VOLUNTEER_CORRECTION",
         reference_id=Cast(OuterRef("pk"), CharField()), delta_microroo=-OuterRef("delta_microroo"),
-    ))).select_related("user").only(
-        "user__first_name", "user__last_name", "user__community_chat_profile_id",
-        "reference_type", "reference_id", "idempotency_key", "created_at", "delta_microroo", "delta", "points_delta",
-    ).order_by("created_at", "pk")
+    ))).order_by("created_at", "pk")
+    fields = ["reference_type", "reference_id", "idempotency_key", "created_at"]
+    if month:
+        rows = rows.select_related("user")
+        fields += ["user__first_name", "user__last_name", "delta_microroo", "delta", "points_delta"]
+    rows = rows.only(*fields)
     credits, used = {}, {}
     for row in rows:
         key = row.idempotency_key or ""
@@ -94,7 +95,7 @@ def _no_receipt(approval, companies, used):
     revision = approval.revision
     draft = revision.draft
     at = draft.first_published_at or draft.ready_at or draft.published_at
-    if not at or not approval.actor_id:
+    if not at or not draft.published_at or not approval.actor_id:
         return [_reason("missing_evidence", "No linked credit. The original approval date or account is missing.")]
     if draft.month != reward_month_bounds(at)[0].date():
         return [_reason("reporting_month", "The reporting month differs from the first publication month in Melbourne.")]
@@ -162,9 +163,11 @@ def _row(approval, credit, companies, used):
         reasons.append(_reason("not_recorded", "The recorded credit does not match a known tier or disclosure."))
     if recipient and actor and credit.user_id != actor.pk:
         reasons.append(_reason("different_recipient", "The credit is linked to a different member, not the submitter."))
+    elif credit and not recipient and points:
+        status = "unknown"
+        reasons.append(_reason("recipient_unknown", "The ledger does not identify the recipient account."))
     return {
         "approval_id": str(approval.pk),
-        "submitter_id": str(actor.community_chat_profile_id) if actor else None,
         "submitter_name": _name(actor),
         "startup_name": draft.organization.name,
         "approved_at": approval.approved_at.isoformat(),
@@ -181,8 +184,11 @@ def monthly_checks(now):
     month = start.strftime("%Y-%m")
     approvals = list(_approvals(start, end))
     drafts = [approval.revision.draft for approval in approvals]
+    submitters = {approval.actor_id for approval in approvals if approval.actor_id}
+    discounts = discount_rows(now, submitters, lambda drafts: _credits(drafts)[0])
     response = {
-        "month": month, "timezone": MELBOURNE.key,
+        "discounts": discounts, "checked_at": now.isoformat(), "month_end": end.isoformat(),
+        "submitter_count": len(submitters), "month": month, "timezone": MELBOURNE.key,
         "full_points": MONTHLY_POINTS, "standard_points": STANDARD_POINTS, "results": [],
     }
     if not drafts:
