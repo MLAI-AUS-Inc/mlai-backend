@@ -240,6 +240,53 @@ class SocialCalendarTests(SimpleTestCase):
             self.assertEqual(socials._permalink(link, "twitter"), link)
             self.assertIsNone(socials._permalink(f"https://{host}.invalid/", "twitter"))
 
+    def test_youtube_requires_video_and_title_and_verifies_the_saved_audience(self):
+        rows = [ACCOUNTS[0], dict(ACCOUNTS[1], id="yt", platform="youtube")]
+        with patch(__name__ + ".ACCOUNTS", rows), override_settings(SOCIALS_ACCOUNTS=json.dumps(rows)):
+            self.assertEqual([a["id"] for a in self.call()["accounts"]], ["li"])
+            window = {"start": self.today.isoformat(), "end": (self.today + timedelta(days=14)).isoformat(),
+                      "include_youtube": "1"}
+            self.assertEqual([a["id"] for a in self.call(window=window)["accounts"]], ["li", "yt"])
+            body = dict(self.payload, account_id="yt", youtube_title="A short video")
+            self.call(body, expect=400)
+            self.call(dict(body, image_url=JPEG), expect=400)
+            for bad in ("", None, "x" * 101, "a<b", "title\ntext"):
+                self.call(dict(body, video_url=VIDEO, youtube_title=bad), expect=400)
+            self.call(dict(body, account_id="li", video_url=VIDEO), expect=400)
+            self.assertFalse(self.provider.writes)
+            body["video_url"] = VIDEO
+            post = self.call(body)["post"]
+            self.assertEqual(post["youtube_title"], "A short video")
+            raw = self.provider.posts[post["id"]]
+            opts = raw["platforms"][0]["platformOptions"]
+            self.assertEqual(opts, {"title": "A short video", "visibility": "public", "madeForKids": False})
+            self.assertEqual(self.call(body)["post"]["id"], post["id"])
+            self.assertEqual(self.call(window=window)["posts"], [post])
+            opts["visibility"] = "private"
+            self.assertFalse(self.call(window=window)["posts"][0]["can_edit"])
+            self.call(body, expect=503)
+            self.assertEqual(len(self.provider.writes), 1)
+
+    def test_only_explicitly_listed_external_youtube_jobs_are_visible_and_never_editable(self):
+        rows = [dict(ACCOUNTS[1], id="yt", platform="youtube", readonly_post_ids=["job-1"])]
+        with patch(__name__ + ".ACCOUNTS", rows), override_settings(SOCIALS_ACCOUNTS=json.dumps(rows)):
+            window = {"start": self.today.isoformat(), "end": (self.today + timedelta(days=14)).isoformat(),
+                      "include_youtube": "1"}
+            self.call(dict(self.payload, account_id="yt", youtube_title="My video", video_url=VIDEO))
+            raw = self.provider.posts["job-1"]
+            raw["externalId"] = "external"
+            self.provider.posts["other"] = dict(raw, id="other")
+            post, = self.call(window=window)["posts"]
+            self.assertTrue(post["imported"])
+            self.assertFalse(post["can_edit"])
+            self.assertEqual(post["id"], "job-1")
+            self.move(post, expect=409)
+            self.cancel(post, expect=409)
+            self.assertEqual(len(self.provider.writes), 1)
+            raw["platforms"][0]["profileId"] = "wrong"
+            self.assertEqual(self.call(window=window)["posts"], [])
+            self.assertFalse(self.call(window=window)["accounts"][0]["available"])
+
     def test_page_and_tiktok_are_mlai_only_and_recheck_before_writing(self):
         rows = [dict(ACCOUNTS[1], id="fb", platform="facebook", platform_user_id="123:page:13"), dict(ACCOUNTS[1], id="tt", platform="tiktok")]
         with patch(__name__ + ".ACCOUNTS", rows), override_settings(SOCIALS_ACCOUNTS=json.dumps(rows)):

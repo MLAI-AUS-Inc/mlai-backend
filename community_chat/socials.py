@@ -20,14 +20,14 @@ from django.core.validators import URLValidator
 from django.utils.crypto import constant_time_compare, salted_hmac
 
 from .admin_access import AdminError, require_mlai_admin
-from .socials_zernio import MEDIA_CDN, TEMP_MP4, ZernioClient, ZernioError, tiktok_options
+from .socials_zernio import MEDIA_CDN, TEMP_MP4, ZernioClient, ZernioError, tiktok_options, youtube_options
 
 logger = logging.getLogger(__name__)
 MELBOURNE = ZoneInfo("Australia/Melbourne")
 LEAD = timedelta(minutes=10)
 RESOURCE = re.compile(r"[A-Za-z0-9_-]{1,100}")
 PLATFORMS = {"linkedin": "linkedin.com", "instagram": "instagram.com",
-             "facebook": "facebook.com", "tiktok": "tiktok.com", "twitter": "x.com"}
+             "facebook": "facebook.com", "tiktok": "tiktok.com", "twitter": "x.com", "youtube": "youtube.com"}
 PUBLIC_URL = URLValidator(schemes=["https"])
 _MEDIA_SALT = "community_chat.socials.media.v1"
 
@@ -91,6 +91,7 @@ class Destination:
     organization_urn: str | None
     can_publish: bool
     api_key: str = field(repr=False)
+    readonly_post_ids: frozenset[str] = frozenset()
 
     @property
     def facebook_page_id(self):
@@ -165,7 +166,7 @@ def destinations_for(user):
             profile = _identifier(row["profile_id"])
             key = _text(keys[profile], 512)
             personal = row["owner"] != "mlai"
-            if personal and platform in ("facebook", "tiktok"):
+            if personal and platform in ("facebook", "tiktok", "youtube"):
                 return {}
             owner = _uuid(row["owner"]) if personal else "mlai"
             # One private provider profile/key may never double as a shared grant.
@@ -181,9 +182,13 @@ def destinations_for(user):
                     return {}
             elif org is not None:
                 return {}
+            imports = row.get("readonly_post_ids", [])
+            if not isinstance(imports, list) or (imports and platform != "youtube"):
+                return {}
             grant = Destination(account, platform, _text(row["label"], 100), profile,
                                 _text(row["platform_user_id"], 255), _text(row["username"], 255),
-                                owner, org, actor in publishers, key)
+                                owner, org, actor in publishers, key,
+                                frozenset(_identifier(value) for value in imports))
             if actor in viewers | publishers:
                 found[account] = grant
         return found
@@ -294,10 +299,13 @@ def _media(post):
     return None
 
 
-def _snapshot(grant, post):
+def _snapshot(grant, post, *, calendar_read=False):
     """Reject out-of-scope, mixed-target and unrecognised jobs before returning any text."""
     legs = post.get("platforms")
-    if not (grant.owns(post) and post.get("profileId", "") in (None, grant.profile) and isinstance(legs, list)
+    owned = grant.owns(post)
+    if not owned and not (calendar_read and post.get("id") in grant.readonly_post_ids):
+        raise CalendarError("conflict")
+    if not (post.get("profileId", "") in (None, grant.profile) and isinstance(legs, list)
             and len(legs) == 1 and isinstance(legs[0], dict)):
         raise CalendarError("conflict")
     leg = legs[0]
@@ -326,6 +334,11 @@ def _snapshot(grant, post):
     details = {"media_type": media[0]} if media else {}
     supported = media is not None and (grant.platform not in ("instagram", "tiktok") or bool(media))
     try:
+        if grant.platform == "youtube":
+            title = _text(options.get("title"), 100)
+            details["youtube_title"] = title
+            supported = (bool(media) and media[0] == "video" and options.get("visibility") == "public"
+                         and options.get("madeForKids") is False)
         if options.get("collaborators"):
             details["collaborators"] = _collaborators(options["collaborators"], grant)
         if options.get("reshareUrl"):
@@ -347,20 +360,22 @@ def _snapshot(grant, post):
         supported = False
     recycling = post.get("recycling") or {}
     editable = (
-        grant.can_publish and status == "scheduled" and actual == common
+        owned and grant.can_publish and status == "scheduled" and actual == common
         and not (grant.platform == "twitter" and (options.get("threadItems") or options.get("article")))
         and not post.get("fromQueue") and not post.get("recycledFromPostId")
         and isinstance(recycling, dict) and not recycling.get("enabled") and not post.get("warnings")
         and supported
         and actual >= datetime.now(timezone.utc) + LEAD
     )
+    if not owned:
+        details["imported"] = True
     content = leg.get("customContent") or post.get("content")
     return {
         "id": _identifier(post.get("id")), "account_id": grant.id,
         "content": content if isinstance(content, str) else "",
         "status": status, "scheduled_for": _iso(actual), "can_edit": editable,
         # Optional display fields such as username differ between list and detail.
-        "revision": _sign(post["id"], post["externalId"], _iso(_instant(post.get("updatedAt"))),
+        "revision": _sign(post["id"], post.get("externalId"), _iso(_instant(post.get("updatedAt"))),
                           state, actual.isoformat(), content, media, leg.get("id"), target, options,
                           common.isoformat()),
         "url": _permalink(leg.get("platformPostUrl"), grant.platform) if status == "published" else None,
@@ -405,9 +420,9 @@ def _load(grant, start, end):
         client = grant.client()
         rows = client.list_posts(grant.id, _iso(start), _iso(end))
         for raw in rows:
-            if not grant.owns(raw):
+            if not grant.owns(raw) and raw.get("id") not in grant.readonly_post_ids:
                 continue
-            row = _snapshot(grant, raw)
+            row = _snapshot(grant, raw, calendar_read=True)
             if start <= _instant(row["scheduled_for"]) < end:
                 if row["id"] in posts and posts[row["id"]] != row:
                     raise CalendarError("conflict")
@@ -430,13 +445,15 @@ def _load(grant, start, end):
         return account, []
 
 
-def calendar(user, start, end, *, include_x=False, selection=None):
+def calendar(user, start, end, *, include_x=False, include_youtube=False, selection=None):
     """Read the effective times on every refresh, including changes made outside Chat."""
     require_mlai_admin(user)
     grants = destinations_for(user)
     if selection is not None:
         grants = {k: g for k, g in grants.items() if g.can_publish and g.selection_id(user) in selection}
     # Older clients reject the entire response on an unknown network.
+    if not include_youtube:
+        grants = {k: g for k, g in grants.items() if g.platform != "youtube"}
     if not include_x:
         grants = {k: g for k, g in grants.items() if g.platform != "twitter"}
     if not grants:
@@ -490,6 +507,8 @@ def _verify(grant, client, post_id, target, marker, content, media, expected_opt
 def _create(grant, data):
     target = _when(data.get("scheduled_for"))
     allowed = {"account_id", "scheduled_for", "request_id", "content", "image_url", "video_url"}
+    if grant.platform == "youtube":
+        allowed.add("youtube_title")
     if grant.platform == "instagram":
         allowed.add("collaborators")
     if grant.organization_urn:
@@ -519,6 +538,10 @@ def _create(grant, data):
         expected_options["collaborators"] = collaborators
     if reshare:
         expected_options["reshareUrl"] = reshare
+    if grant.platform == "youtube":
+        if not video or "<" in content or ">" in content:
+            raise CalendarError()
+        expected_options = youtube_options(data.get("youtube_title"))
     if grant.platform == "tiktok":
         duration = data.get("duration_seconds")
         if (data.get("consent") is not True or not isinstance(data.get("own_brand"), bool)
@@ -538,6 +561,7 @@ def _create(grant, data):
     try:
         result = client.create_post(
             account_id=grant.id, platform=grant.platform, content=content, image_url=image,
+            youtube_title=data.get("youtube_title"),
             video_url=video, duration_seconds=data.get("duration_seconds"),
             collaborators=collaborators, reshare_url=reshare,
             organization_urn=grant.organization_urn, scheduled_for=_iso(target),

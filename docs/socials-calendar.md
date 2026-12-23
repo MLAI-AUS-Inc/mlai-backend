@@ -136,7 +136,7 @@ an older deployment cannot silently drop fields and create a text-only job.
 
 | Method and relative path | Request | Successful response |
 | --- | --- | --- |
-| `GET ?start=YYYY-MM-DD&end=YYYY-MM-DD&include_x=1` | 1–42 Melbourne calendar days, start inclusive and end exclusive | `accounts`, `posts`, `checked_at` |
+| `GET ?start=YYYY-MM-DD&end=YYYY-MM-DD&include_x=1&include_youtube=1` | 1–42 Melbourne calendar days, start inclusive and end exclusive | `accounts`, `posts`, `checked_at` |
 | `POST` at the base path | `account_id`, `request_id` (UUID), `content`, `scheduled_for`, optional `image_url` for X, LinkedIn and Facebook, required for Instagram and TikTok | `confirmed: true` and `post` |
 | `POST posts/` | Same identity, time and request fields. Add one of `video_url`, `image_url` or `reshare_url` and the applicable network fields below | `confirmed: true` and `post` |
 | `POST uploads/` | `account_id`, `request_id` (UUID) and `size_bytes` from 1 through 524288000 | `upload_url` and `upload_token` |
@@ -156,6 +156,20 @@ organisation can instead share an existing published post with `reshare_url`
 and optional commentary. Supply a LinkedIn post link or a share, ugcPost or
 groupPost URN. A personal member and the organisation use separate grants,
 profiles and keys. Do not change the team's default to the member.
+
+YouTube is opt-in for clients that send `include_youtube=1`. Connect the
+MLAI channel with posting access on the shared profile. Pin its channel ID
+in `platform_user_id` and its exact provider username. Personal YouTube
+destinations are disabled. Send `video_url` with an MP4, a single-line
+`youtube_title` (1–100 characters) and a description in `content`.
+Videos are public and marked as general audience. YouTube classifies
+square or vertical videos up to three minutes long as Shorts.
+
+To display previously scheduled YouTube videos, list their exact provider
+post IDs in the shared account's optional `readonly_post_ids` array.
+Verify the channel, profile and video before adding each ID. These jobs
+remain managed in Zernio. Chat checks the destination and profile on every
+read and excludes unsigned jobs from moves, cancellations and media reuse.
 
 Instagram requires 1–2,200 characters and a JPEG or a video for a Reel. Use
 `collaborators` for up to three different public Business or Creator handles

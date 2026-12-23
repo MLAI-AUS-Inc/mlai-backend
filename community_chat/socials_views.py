@@ -43,7 +43,8 @@ class SocialsCalendarView(SocialsPostView):
     def get(self, request):
         params = request.query_params
         result = socials.calendar(request.user, params.get("start"), params.get("end"),
-                                  include_x=params.get("include_x") == "1")
+                                  include_x=params.get("include_x") == "1",
+                                  include_youtube=params.get("include_youtube") == "1")
         # Old servers and read-only viewers should not offer a connection.
         if any(account["can_publish"] for account in result["accounts"]) and availability(socials_url())[0]:
             result["socials_mcp_url"] = socials_url()

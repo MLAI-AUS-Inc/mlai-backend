@@ -48,6 +48,14 @@ def _future(value: str) -> str:
     return value
 
 
+def youtube_options(title: str) -> dict:
+    """The Socials YouTube workflow only publishes public, general-audience videos."""
+    if (not isinstance(title, str) or not title.strip() or len(title) > 100
+            or any(ord(ch) < 32 or ch in "<>" for ch in title)):
+        raise ZernioError("invalid")
+    return {"title": title.strip(), "visibility": "public", "madeForKids": False}
+
+
 def tiktok_options(content: str, audience: str, own_brand: bool, *, video: bool) -> dict:
     """Use the same privacy, disclosure and interaction settings for writes and verification."""
     options = {
@@ -192,10 +200,13 @@ class ZernioClient:
         organization_urn: str | None = None, page_id: str | None = None,
         audience: str | None = None, consent: bool = False, own_brand: bool | None = None,
         video_url: str | None = None, duration_seconds: float | None = None,
+        youtube_title: str | None = None,
         collaborators: list[str] | None = None, reshare_url: str | None = None,
     ) -> dict:
         """Create one scheduled single-destination post."""
-        if (platform not in ("linkedin", "instagram", "facebook", "tiktok", "twitter")
+        if (platform not in ("linkedin", "instagram", "facebook", "tiktok", "twitter", "youtube")
+                or (platform == "youtube" and not video_url)
+                or (youtube_title is not None and platform != "youtube")
                 or (platform in ("instagram", "tiktok") and not (image_url or video_url))
                 or (image_url and video_url)
                 or (collaborators and platform != "instagram")
@@ -205,6 +216,8 @@ class ZernioClient:
                 or not isinstance(idempotency_key, str) or not re.fullmatch(r"[!-~]{1,255}", idempotency_key)):
             raise ZernioError("invalid")
         target = {"platform": platform, "accountId": _resource_id(account_id)}
+        if platform == "youtube":
+            target["platformOptions"] = youtube_options(youtube_title)
         if platform == "facebook":
             if not page_id or not page_id.isdecimal():
                 raise ZernioError("invalid")
