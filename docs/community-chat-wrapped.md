@@ -349,7 +349,10 @@ the snapshot has been taken; the worker retries a failed snapshot.
   year; `limit` is 1 to 100.
 - **One request**: `{"request": {...}, "events": [{"kind": "started", "at": "...", "actor": "member", "detail": {}}]}`.
 - **Selfie**: `{"url": "...", "expires_at": "...", "content_type": "image/jpeg", "size_bytes": 412345, "delete_by": "..."}`,
-  or `404 selfie_unavailable` once the photo has been deleted.
+  or `404 selfie_unavailable` once the photo has been deleted or its
+  `delete_by` deadline has passed, even if the worker has not removed the
+  file yet. The link never outlasts `delete_by`, and `selfie.available` in
+  the request object turns `false` at the same moment.
 - **Upload**: body
   `{"video": {"size_bytes": 14200311, "content_type": "video/mp4", "width": 1920, "height": 1080}, "poster": {"size_bytes": 181000, "content_type": "image/jpeg", "width": 1200, "height": 630}}`.
   `width` and `height` are optional. The video must be `video/mp4` of at most
@@ -396,7 +399,7 @@ photo again.
 | `COMMUNITY_CHAT_WRAPPED_ENABLED` | `false` | Master switch. Off refuses opt-in and turning sharing on (`available: false`). Status, turning sharing off, withdrawal, the share page and cleanup keep working, so switching off never strands a member's data or a public link |
 | `COMMUNITY_CHAT_WRAPPED_AUDIENCE` | `pilot` | `allowlist`: only `COMMUNITY_CHAT_WRAPPED_ACCOUNT_IDS`. `pilot`: the allowlist, MLAI admins and committee, and volunteers. `members`: every approved member |
 | `COMMUNITY_CHAT_WRAPPED_ACCOUNT_IDS` | empty | Comma-separated account IDs that are always in the rollout |
-| `COMMUNITY_CHAT_WRAPPED_YEAR` | `2026` | The year members opt in for. A live request from an earlier year stays visible to its member, who can still stop sharing it or delete it |
+| `COMMUNITY_CHAT_WRAPPED_YEAR` | `2026` | The year members opt in for. Do not move it from `2026` until year rollover has been designed (see below) |
 | `COMMUNITY_CHAT_WRAPPED_ALERT_CHANNEL` | empty | Slack channel ID for admin alerts. While it is empty every alert stays owed and is sent by the worker once a channel is set |
 | `COMMUNITY_CHAT_WRAPPED_SHARE_BASE_URL` | `COMMUNITY_CHAT_FRONTEND_URL` | Public origin of the share page |
 | `COMMUNITY_CHAT_WRAPPED_INVITE_URL` | `https://mlai.au/community` | Where "Make your own" goes |
@@ -407,6 +410,13 @@ Set `COMMUNITY_CHAT_WRAPPED_ALERT_CHANNEL` before turning
 `COMMUNITY_CHAT_WRAPPED_ENABLED` on. Without a channel no admin hears about a
 new request; `process_wrapped --status` then shows the unsent alerts as
 `alerts_owed`.
+
+Do not move `COMMUNITY_CHAT_WRAPPED_YEAR` from `2026` until year rollover has
+been designed. After it moves, a member who kept an earlier year's Wrapped
+sees that request as their status, with nothing telling the client that they
+can opt in for the new year. Once they do opt in for the new year, the earlier
+year's public link cannot be switched off or deleted unless they first delete
+the new year's Wrapped.
 
 A volunteer, for the pilot, is a member with an approved volunteer recognition
 or a recorded volunteer check-in. A member who already has a request keeps

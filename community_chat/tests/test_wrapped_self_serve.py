@@ -314,6 +314,27 @@ class WrappedSelfServeTests(TestCase):
         self.assertIn("poster.jpg", video["poster_url"])
         self.assertAlmostEqual(video["expires_at"], timezone.now() + timedelta(minutes=15), delta=timedelta(minutes=1))
 
+    def test_photo_past_its_deadline_is_not_handed_out_even_before_the_worker_deletes_it(self):
+        self.start()
+        row = self.row()
+        soon = timezone.now() + timedelta(minutes=2)
+        WrappedRequest.objects.filter(pk=row.pk).update(selfie_expires_at=soon)
+        last = self.call(views.AdminWrappedSelfieView, "get", self.operator, request_id=row.pk)
+        self.assertEqual((last.status_code, last.data["expires_at"], self.bucket.signed[-1]["expiration"]),
+                         (200, soon, soon))
+
+        WrappedRequest.objects.filter(pk=row.pk).update(selfie_expires_at=timezone.now() - timedelta(seconds=1))
+        signed = len(self.bucket.signed)
+        late = self.call(views.AdminWrappedSelfieView, "get", self.operator, request_id=row.pk)
+        self.assertEqual((late.status_code, late.data["error"]), (404, "selfie_unavailable"))
+        self.assertEqual(len(self.bucket.signed), signed)
+        self.assertEqual(WrappedEvent.objects.filter(request=row, kind="photo_viewed").count(), 1)
+        self.assertEqual(len(self.bucket.names()), 1)
+        detail = self.call(views.AdminWrappedDetailView, "get", self.operator, request_id=row.pk).data
+        self.assertEqual(detail["request"]["selfie"]["available"], False)
+        listed = self.call(views.AdminWrappedListView, "get", self.operator).data["requests"][0]
+        self.assertEqual(listed["selfie"]["available"], False)
+
     def test_upload_links_accept_only_the_declared_file_once(self):
         self.start()
         row = self.row()

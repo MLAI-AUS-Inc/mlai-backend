@@ -523,6 +523,11 @@ def _get(request_id, *, lock=False):
     return row
 
 
+def _photo_on_file(row):
+    """Whether the photo may still be read: stored, and not past its deletion deadline."""
+    return bool(row.selfie) and (row.selfie_expires_at is None or row.selfie_expires_at > timezone.now())
+
+
 def admin_request(row):
     selfie = row.selfie or {}
     return {
@@ -535,7 +540,7 @@ def admin_request(row):
         "consent_version": row.consent_version,
         "attempts": row.attempts,
         "selfie": {
-            "available": bool(row.selfie),
+            "available": _photo_on_file(row),
             "content_type": selfie.get("content_type"),
             "size_bytes": selfie.get("size_bytes"),
             "delete_by": row.selfie_expires_at,
@@ -599,9 +604,11 @@ def admin_detail(request_id):
 def selfie_link(actor, request_id):
     """A short link to the member's photo. Every issue is recorded."""
     row = _get(request_id)
-    if not row.selfie or row.state == State.WITHDRAWN:
+    if not _photo_on_file(row) or row.state == State.WITHDRAWN:
         raise WrappedError("selfie_unavailable", "The photo has been deleted.", 404)
     expiry = timezone.now() + SELFIE_LINK
+    if row.selfie_expires_at is not None:
+        expiry = min(expiry, row.selfie_expires_at)
     url = store.sign(row.selfie, expiry)
     _event(row, "photo_viewed", actor=actor)
     logger.info("Wrapped %s: photo link issued to admin account %s", row.pk, actor.pk)
