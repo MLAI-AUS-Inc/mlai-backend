@@ -313,6 +313,7 @@ class BesideTheOlderCode(_Older):
         self.app.leave("stay")
         self.assertIsNone(refused("publish"))
 
+    @override_settings(ARTICLES_WEBSITE_REMOVAL_ENABLED=False)
     def test_the_older_lists_offer_to_take_one_off(self):
         def offered():
             journey, config = {}, OrganizationContentConfig.objects.get()

@@ -265,6 +265,8 @@ class NoticeTests(_OnNewPath):
     def setUp(self):
         super().setUp()
         self.sent = _Sent()
+        self.user.email_verified_at = timezone.now()        # The live server writes to confirmed addresses only.
+        self.user.save(update_fields=["email_verified_at"])
         self.replace(outbox, "post_email", side_effect=self.sent.email)
         self.replace(outbox, "_devices", return_value=[])
 
