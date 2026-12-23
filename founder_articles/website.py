@@ -15,6 +15,9 @@ from . import look
 
 logger = logging.getLogger(__name__)
 NOT_CONNECTED = {"state": "not_connected", "words": "", "action": None}
+PLAIN_PAGE = {"not_connected": "This is a plain page. Connect your website to see your article as it will look there.",
+              "getting_ready": "This is a plain page. Once your website is ready, you see your article here as it will look there."}
+PLAIN_ELSE = "This is a plain page. On your website, your article will look like the rest of it."
 
 
 def _adapter():
@@ -69,6 +72,11 @@ def state_of(organization) -> Dict[str, Any]:
     except Exception:
         logger.exception("The state of a website could not be read.")
         return {**NOT_CONNECTED, "state": "unknown"}
+
+
+def notice(organization) -> str:
+    """Why an article stands on the plain page, for the screen around it. Nothing when it looks like their website."""
+    return "" if look_of(organization).of_website else PLAIN_PAGE.get(state_of(organization)["state"], PLAIN_ELSE)
 
 
 def start_check(organization, package: Mapping, user) -> Optional[str]:

@@ -67,11 +67,11 @@ TOOLS = [
         "expectedEditorialCatalogVersion": {"type": "integer", "minimum": 0},
         "expectedCostPoints": PRICE, "idempotencyKey": REQUEST_ID,
     }, ["requestedTopicCount", "expectedCostPoints", "idempotencyKey"], "article:generate", write=True, external=True),
-    _tool("generate_article", "Generate a private article draft", "Generate an article for founder review after the user accepts the current article Roo quote. Rechecks current website, repository and editorial authority before charging. Does not approve or publish. Use the approved editorialCatalog choices and websiteConnection from get_article_capabilities; retain the UUID for retries.", {
+    _tool("generate_article", "Generate a private article draft", "Generate an article for founder review after the user accepts the current article Roo quote. Rechecks current website, repository and editorial authority before charging. Does not approve or publish. Use the approved editorialCatalog choices and websiteConnection from get_article_capabilities, and leave websiteConnection out when none is returned; retain the UUID for retries.", {
         "topic": {"type": "string", "minLength": 1, "maxLength": 500}, "targetKeyword": {"type": "string", "minLength": 1, "maxLength": 500},
         "context": {"type": "string", "maxLength": 10000}, "editorialBrief": EDITORIAL,
         "websiteConnection": WEBSITE, "expectedCostPoints": PRICE, "idempotencyKey": REQUEST_ID,
-    }, ["topic", "websiteConnection", "expectedCostPoints", "idempotencyKey"], "article:generate", write=True, external=True),
+    }, ["topic", "expectedCostPoints", "idempotencyKey"], "article:generate", write=True, external=True),
     _tool("revise_article_draft", "Revise private article text", "Apply text edits to the current private revision of an article draft. Each edit names the field and its original text, so a draft changed since it was read is not overwritten. Does not publish, change website setup or spend Roo Points.", {
         "runId": RUN, "expectedRevision": {"type": "string", "minLength": 1, "maxLength": 200}, "idempotencyKey": REQUEST_ID,
         "textEdits": {"type": "array", "minItems": 1, "maxItems": 100, "items": object_schema({

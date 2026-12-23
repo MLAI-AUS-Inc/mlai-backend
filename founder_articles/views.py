@@ -19,6 +19,7 @@ from . import asked, deletion, lease, page, publishing, store, website
 from .document import NotAnArticle, current_notes
 from .edits import NoSuchPart
 from .models import Article, ArticleEdit
+from .package import as_text
 from .publishing import not_ready, package_of
 
 PRESS = re.compile(r"[a-z0-9-]{16,64}")
@@ -60,14 +61,11 @@ class _ArticleOf(MyStartupAccess):
         return getattr(self, "startup_context", None) is None
 
     def describe(self, article: Article) -> Dict[str, Any]:
-        """What the screen around the page needs."""
-        look = website.look_of(article.organization)
+        """What the screen around the page needs. ``notice`` says why the page doesn't look like their website, if so."""
         address = lease.issue(article, user=self.request.user, company_id=self.company.pk)
-        return {"id": str(article.pk), "runId": article.run.run_id if article.run_id else None, "title": article.document["title"],
-                "page": {"url": self.request.build_absolute_uri(address.address), "key": address.key, "expiresIn": lease.LIFETIME},
-                "showsWebsite": look.of_website, "website": website.state_of(article.organization),
-                "updatedAt": article.updated_at, "notes": len(current_notes(article.document)), "canDelete": self.may_delete,
-                **_state(article)}
+        return {"id": str(article.pk), "title": article.document["title"], "notice": website.notice(article.organization),
+                "page": {"url": self.request.build_absolute_uri(address.address), "key": address.key},
+                "notes": len(current_notes(article.document)), "canDelete": self.may_delete, **_state(article)}
 
 
 class ArticlesView(_ArticleOf, APIView):
@@ -93,6 +91,13 @@ class ArticleView(_ArticleOf, APIView):
         except deletion.NotPossible as exc:
             return Response({"detail": str(exc)}, status=409)
         return Response(status=204)
+
+
+class ArticleCopyView(_ArticleOf, APIView):
+    """The article for the clipboard, for a founder who also puts it somewhere else."""
+
+    def get(self, request, article_id):
+        return Response(as_text(self.article(article_id).document))
 
 
 class ArticlePageActionView(_ArticleOf, APIView):

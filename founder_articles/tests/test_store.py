@@ -91,6 +91,7 @@ class SavingTests(_WithArticle):
             address = f"/api/v1/my-startup/articles/{self.article.pk}"
             self.assertEqual(stranger.get(f"{address}?company_id={company.pk}").status_code, 404)
             self.assertEqual(stranger.post(f"{address}/page/undo?company_id={company.pk}", {"press": press()}, format="json").status_code, 404)
+            self.assertEqual(stranger.get(f"{address}/copy?company_id={company.pk}").status_code, 404)
             self.assertEqual(stranger.post(f"{address}/prepare?company_id={company.pk}", {}, format="json").status_code, 404)
         self.assertIn(APIClient().get(self.url()).status_code, (401, 403))
 
@@ -98,7 +99,8 @@ class SavingTests(_WithArticle):
 class OpeningTests(_WithArticle):
     def test_the_page_opens_from_its_address_alone_and_only_for_a_while(self):
         described = self.client_.get(self.url()).data
-        self.assertEqual((described["title"], described["number"], described["showsWebsite"], described["notes"]), ("How to pick a street tree", 0, False, 1))
+        self.assertEqual((described["title"], described["number"], described["notice"], described["notes"]),
+                         ("How to pick a street tree", 0, website.PLAIN_PAGE["not_connected"], 1))
         address = described["page"]["url"].replace("http://testserver", "")
         opened = APIClient().get(address)
         html = opened.content.decode()
@@ -121,7 +123,7 @@ class OpeningTests(_WithArticle):
     def test_a_website_that_is_broken_or_not_connected_changes_nothing_but_the_picture(self):
         with mock.patch.object(website, "_adapter", side_effect=RuntimeError("down")):
             described = self.client_.get(self.url())
-            self.assertEqual((described.status_code, described.data["showsWebsite"], described.data["website"]["state"]), (200, False, "unknown"))
+            self.assertEqual((described.status_code, described.data["notice"]), (200, website.PLAIN_ELSE))
             self.assertEqual(self.words("Still saved.").status_code, 200)
             prepared = self.client_.post(self.url("/prepare"), {}, format="json")
             self.assertEqual((prepared.status_code, prepared.data["check"]), (200, None))
@@ -139,6 +141,20 @@ class OpeningTests(_WithArticle):
             self.assertEqual(started.call_args.args[1]["version"], settled.data["version"])
         self.assertIn("One place", self.ask("undo", press=press()).data["notReady"])
         self.assertEqual(self.words("Another opening.").data["notReady"], "")
+
+    def test_the_screen_says_why_the_page_does_not_look_like_the_website(self):
+        with mock.patch.object(website, "state_of", return_value={"state": "getting_ready"}):
+            self.assertIn("Once your website is ready", self.client_.get(self.url()).data["notice"])
+        with mock.patch.object(website, "look_of", return_value=mock.Mock(of_website=True)):
+            self.assertEqual(self.client_.get(self.url()).data["notice"], "")
+
+    def test_the_whole_article_can_be_copied_as_it_is_now(self):
+        self.words("Copied <b>opening</b>.")
+        copied = self.client_.get(self.url("/copy")).data
+        self.assertTrue(copied["text"].startswith("# How to pick a street tree\n\n!["))
+        self.assertIn("Copied **opening**.", copied["text"])
+        self.assertTrue(copied["html"].startswith("<h1>How to pick a street tree</h1>\n<p><img src="))
+        self.assertIn("Copied <strong>opening</strong>.", copied["html"])
 
     def test_the_version_follows_the_words(self):
         first = self.client_.get(self.url()).data["version"]

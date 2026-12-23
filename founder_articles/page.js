@@ -296,8 +296,8 @@
         bar.say("Someone else changed this just now. Your words were kept, and theirs are under Undo.");
         continue;
       }
-      if (status === 0 || status === 408 || status === 429 || status >= 500) {
-        trouble = "waiting";
+      if (status === 0 || status === 401 || status === 408 || status === 429 || status >= 500) {
+        trouble = "waiting"; // Also after a sign-in ran out: the app asks for a new one.
         tell();
         await wait(pause);
         pause = Math.min(pause * 2, 15000);
@@ -334,6 +334,18 @@
       tell();
     }
     looking = false;
+  }
+
+  /* Someone who comes back here sees what was changed on another device meanwhile. */
+  let seen = Date.now();
+  async function catchUp() {
+    const calm = () => !sending && !dirty.size && !queue.length;
+    if (!calm() || Date.now() - seen < 20000) return;
+    seen = Date.now();
+    const { status, body } = await ask("latest", { number });
+    if (status !== 200 || body.number === number || !calm()) return;
+    takeIn(body);
+    tell();
   }
 
   /* ---------------------------------------------------------------- the caret */
@@ -761,13 +773,14 @@
     function aside(yes) { strip.toggleAttribute("data-aside", yes && !opened && innerWidth >= 700); }
     const tools = () => [...strip.querySelectorAll("button:not(:disabled)")];
     function focus() { aside(false); kept = selected(); tools()[0]?.focus(); }
-    function say(text) { note.textContent = text; note.hidden = false; clearTimeout(quiet); quiet = setTimeout(() => { note.hidden = true; }, 7000); }
+    function hush() { note.hidden = true; }
+    function say(text) { note.textContent = text; note.hidden = false; clearTimeout(quiet); quiet = setTimeout(hush, 7000); }
     root.addEventListener("keydown", (event) => {
       const at = tools().indexOf(root.activeElement), next = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
       if (event.key === "Escape" && (opened || at >= 0)) { event.stopPropagation(); close(); back(); }
       else if (at >= 0 && next) { event.preventDefault(); tools().at((at + next) % tools().length).focus(); }
     });
-    return { host, draw, settle, aside, focus, say, close, linkPanel, note: notePanel, holds: (event) => event.composedPath().includes(host) };
+    return { host, draw, settle, aside, focus, say, hush, close, linkPanel, note: notePanel, holds: (event) => event.composedPath().includes(host) };
   })();
 
   /* ---------------------------------------------------------------- what the founder does */
@@ -880,7 +893,7 @@
   addEventListener("resize", bar.settle);
   window.visualViewport?.addEventListener("resize", bar.settle);
   window.visualViewport?.addEventListener("scroll", bar.settle);
-  document.addEventListener("visibilitychange", () => { if (document.hidden) save(); });
+  document.addEventListener("visibilitychange", () => { if (document.hidden) save(); else catchUp(); });
   addEventListener("pagehide", () => save());
 
   /* A date on the page is the day of reading, written the way the website writes it. */
@@ -904,4 +917,8 @@
   hello();
   addEventListener("flutterInAppWebViewPlatformReady", hello);
   if (Object.keys(working).length) lookAgain();
+  if (!number) { // Nobody has changed anything yet.
+    bar.say(`${matchMedia("(pointer: coarse)").matches ? "Tap" : "Click"} any words to change them.`);
+    document.addEventListener("focusin", bar.hush, { once: true });
+  }
 })();

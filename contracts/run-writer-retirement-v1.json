@@ -6498,8 +6498,8 @@
     {
       "path": "content_factory/vibe_marketing_views.py",
       "function": "VibeMarketingRunView.get",
-      "function_sha256": "270f9695c96e2d7a437fcb61803c3ecfcf231c49d0df7ddd26dd291d83f49b10",
-      "reason": "Scoped visible new-cohort route descriptor returns before revision/status/provider/metadata/refund work; only actual article workflows route to the article journey. A run with the saved_article mark answers with its kept article before the older recovery work. Until its draft is kept it takes the same path as before and adds an article field; keeping the draft reads it from the writer and writes only the article's own row.",
+      "function_sha256": "6f17b90c8a0b2c8ff62067b3028119691c61bbc07d21d5260f08d74254a8b0da",
+      "reason": "Scoped visible new-cohort route descriptor returns before revision/status/provider/metadata/refund work; only actual article workflows route to the article journey. A run with the saved_article mark answers with its kept article before the older recovery work. Until its draft is kept it takes the same path as before and adds an article field; keeping the draft reads it from the writer and writes only the article's own row. While its finished draft is still on the way here, the answer shows it as running. That is an unsaved copy for the answer: the stored status stays.",
       "test_refs": [
         "content_factory.tests_founder_article_contract",
         "founder_articles/tests/test_runs.py"

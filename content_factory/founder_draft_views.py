@@ -116,13 +116,13 @@ def is_delivered_article(run) -> bool:
     review_draft run must be completed or waiting for approval (or carry a
     verified preview).
     """
-    from founder_articles.runs import article_of
+    from founder_articles.runs import article_of, marked
     from .article_publication_evidence import useful_delivery
     from .run_cancellation import DRAFT_DELETED_AT_KEY
     from .run_state import ARTICLE_WORKFLOWS
     from .run_reconciliation import authoritative_run
-    if article_of(run):
-        return True
+    if marked(run):
+        return article_of(run) is not None
     if authoritative_run(run):
         from .run_verified_delivery import verified_draft_ready
         return not _mapping(run.result).get(DRAFT_DELETED_AT_KEY) and verified_draft_ready(run)
@@ -137,12 +137,12 @@ def is_delivered_article(run) -> bool:
 
 def is_delivered_content_only(run) -> bool:
     """A content_only article run whose draft has been delivered and not discarded."""
-    from founder_articles.runs import article_of
+    from founder_articles.runs import article_of, marked
     from .article_publication_evidence import useful_delivery
     from .run_cancellation import DRAFT_DELETED_AT_KEY
     from .run_state import ARTICLE_WORKFLOWS
-    if article_of(run):
-        return True
+    if marked(run):
+        return article_of(run) is not None
     if run.workflow not in ARTICLE_WORKFLOWS or not is_content_only(run):
         return False
     if _mapping(run.result).get(DRAFT_DELETED_AT_KEY):

@@ -17,7 +17,7 @@ from .document import (AUTHOR_FIELDS, BUTTON, CODE, FILE, HEADING, ID, LIST, MAX
                        QUESTION, QUOTE, SOURCE, TEXT, checked_author, checked_part, checked_picture, line, new_id, position,
                        topics_of, web_name)
 
-MAX_COMMANDS = 60
+MAX_COMMANDS = 200
 _DETAILS = ("title", "description", "seo_title", "slug", "topics", "author", "main_picture", "notes")
 
 
@@ -246,6 +246,18 @@ def _keep_picture(document: Dict[str, Any], command: Mapping) -> None:
     if not isinstance(key, str) or not ID.fullmatch(key) or key in document["pictures"]:
         raise NotAnArticle("That picture could not be kept.")
     document["pictures"][key] = checked_picture(key, command.get("picture"))
+
+
+def in_paragraphs(part_id: str, texts: Sequence[str]) -> List[Dict[str, Any]]:
+    """The commands that put these paragraphs in the place of one."""
+    first, *more = texts
+    commands: List[Dict[str, Any]] = [{"do": "words", "part": part_id, "at": "text", "html": inline.to_html(first)}]
+    after = part_id
+    for text in more:
+        added = new_id()
+        commands.append({"do": "add", "after": after, "part": {"id": added, "kind": TEXT, "text": text}})
+        after = added
+    return commands
 
 
 # What the founder's app may send.

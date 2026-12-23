@@ -180,15 +180,30 @@ class KeepingTests(_OnNewPath):
             self.collect()
         self.assertEqual([call.kwargs["alert_reason"] for call in alert.call_args_list], ["finished_draft_not_saved"])
 
-    def test_the_run_leads_to_its_article(self):
-        run = self.run_(document=False)
-        with mock.patch.object(views, "_call_content_factory_run_status", return_value={}):
-            self.assertIsNone(self.get(f"vibe-marketing/runs/{run.run_id}").data["article"])
+    @override_settings(**ALL_FLAGS_ON)
+    def test_a_run_is_at_work_until_its_article_can_be_read_and_then_leads_to_it(self):
+        def seen():
             cache.clear()
-            self.found[run.run_id] = {"complete": True, "document": article()}
-            answer = self.get(f"vibe-marketing/runs/{run.run_id}")
-        self.assertEqual(answer.data["article"], {"id": str(Article.objects.get(run=run).pk), "title": "How to pick a street tree"})
-        self.assertNotIn("article", views._serialize_run(self.run_(marked=False), context=self.context()))
+            run_page, card = self.get(f"vibe-marketing/runs/{run.run_id}").data, self.get("journey").data
+            listed = next(each for each in views._recent_article_drafts(self.organization) if each["runId"] == run.run_id)
+            return (run_page["status"], run_page["article"], card["stage"], card["state"], listed["status"], listed["stageLabel"]), card
+
+        run = self.run_(document=False)
+        self.assertEqual(seen()[0], ("running", None, "writing", "working", "running", "In progress"))
+        self.found[run.run_id] = {"complete": True, "document": article()}
+        now, card = seen()
+        saved = Article.objects.get(run=run)
+        self.assertEqual(now, ("completed", {"id": str(saved.pk), "title": "How to pick a street tree"}, "review", "your_turn", "completed", "Ready for review"))
+        self.assertEqual(card["action"]["url"], f"/my-startup/articles/{saved.pk}?company_id={self.company.pk}")
+        self.assertEqual(ContentFactoryRun.objects.get(pk=run.pk).status, "completed")
+        self.assertNotIn("article", self.get(f"vibe-marketing/runs/{self.run_(marked=False).run_id}").data)
+
+    @override_settings(**ALL_FLAGS_ON)
+    def test_whoever_watches_a_run_does_not_wait_for_the_next_minute(self):
+        run = self.run_()
+        self.assertEqual(self.get("journey").data["stage"], "writing")
+        watched = self.client_.get(f"/api/v1/my-startup/journey?company_id={self.company.pk}&runId={run.run_id}").data
+        self.assertEqual((watched["stage"], watched["action"]["id"]), ("review", "review_draft"))
 
 
 class _Sent(list):
@@ -259,23 +274,23 @@ class HomeCardTests(_OnNewPath):
 
     def test_the_home_card_says_how_far_a_published_article_is(self):
         run = self.kept()
+        here = runs.address(run.founder_article, self.company.pk)
         progress = mock.Mock()
         self.replace(website, "_publishing", return_value=SimpleNamespace(progress=progress))
         self.replace(website, "connection_of", return_value=object())
         for flags in (ALL_P1_FLAGS_ON, ALL_FLAGS_ON):
             for now, state, headline, button in (
-                    ({"state": "publishing", "words": "", "link": ""}, "working", "Publishing…", ("next", "view_draft", None)),
-                    ({"state": "needs_you", "words": "Press this.", "link": ""}, "your_turn", "Your article isn't online yet", ("action", "review_draft", None)),
-                    ({"state": "on_us", "words": "We are on it.", "link": ""}, "working", "Your article isn't online yet", ("next", "view_draft", None)),
+                    ({"state": "publishing", "words": "", "link": ""}, "working", "Publishing…", ("next", "view_draft", here)),
+                    ({"state": "needs_you", "words": "Press this.", "link": ""}, "your_turn", "Your article isn't online yet", ("action", "review_draft", here)),
+                    ({"state": "on_us", "words": "We are on it.", "link": ""}, "working", "Your article isn't online yet", ("next", "view_draft", here)),
                     ({"state": "live", "words": "", "link": "https://example.test/blog/trees"}, "done", "Your article is live!", ("next", "view_article", "https://example.test/blog/trees")),
-                    ({"state": "live", "words": "", "link": ""}, "done", "Your article is live!", ("next", "view_draft", None)),
-                    (None, "your_turn", "Your draft is ready", ("action", "review_draft", None))):
+                    ({"state": "live", "words": "", "link": ""}, "done", "Your article is live!", ("next", "view_draft", here)),
+                    (None, "your_turn", "Your draft is ready", ("action", "review_draft", here))):
                 with self.subTest(p2=flags is ALL_FLAGS_ON, now=now), override_settings(**flags):
                     progress.return_value = now
                     card, (part, kind, link) = self.card(), button
                     self.assertEqual((card["state"], card["headline"], card[part].get("kind") or card[part]["id"], card["runId"]), (state, headline, kind, run.run_id))
-                    if part == "next":
-                        self.assertEqual(card["next"]["url"], link)
+                    self.assertEqual(card[part]["url"], link)
                     if now and now["words"]:
                         self.assertEqual(card["body"], now["words"])
         progress.side_effect = RuntimeError("the website app is unwell")
@@ -309,6 +324,7 @@ class TeamTests(_OnNewPath):
         self.assertEqual((len(listed["articles"]), listed["canDelete"]), (1, False))
         address = f"articles/{run.founder_article.pk}"
         self.assertIs(self.get(address).data["canDelete"], False)
+        self.assertIn("How to pick a street tree", self.get(f"{address}/copy").data["text"])
         saved = self.post(f"{address}/page/edits", {"number": 0, "press": uuid4().hex, "commands": [
             {"do": "words", "part": "intro", "at": "text", "html": "Theirs."}]})
         self.assertEqual((saved.status_code, saved.data["number"]), (200, 1), saved.data)

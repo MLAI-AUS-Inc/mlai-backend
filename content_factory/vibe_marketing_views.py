@@ -3570,10 +3570,8 @@ def _serialize_article_draft(run, *, written_keys):
     from .run_user_resume import project_reverified_draft
     run = project_reverified_draft(run)
     from founder_articles import runs as saved_articles
-    article = saved_articles.article_of(run)
-    if article is not None:
-        # It can be read, whatever stopped the run after its draft was written.
-        run, title = saved_articles.as_finished(run), article.document["title"]
+    run, article = saved_articles.shown(run)
+    title = article.document["title"] if article else title
     action_kind, action_label = _article_draft_action(run)
     return {
         "runId": run.run_id,
@@ -19626,10 +19624,12 @@ class VibeMarketingRunView(APIView):
             if resolved is not None:
                 run = ContentFactoryRun.objects.prefetch_related("steps").get(pk=resolved.pk)
         from founder_articles import runs as saved_articles
-        if saved_articles.marked(run) and (article := saved_articles.about(run)):
-            # The article is here. Nothing about its run can change it any more.
-            return _timed_vibe_response({**_serialize_run(run, context=context, mode=view), "article": article},
-                                        started_at=started_at, metric_name="vibe_run", view=view)
+        shown, article = saved_articles.shown(run, someone_waits=True)
+        if shown is not run:
+            # The draft is written, so there is nothing left to ask the writer about this run.
+            return _timed_vibe_response(
+                {**_serialize_run(shown, context=context, mode=view), "article": saved_articles.about(article)},
+                started_at=started_at, metric_name="vibe_run", view=view)
         if run.workflow in ARTICLE_WORKFLOWS:
             _recover_publish_child_for_run(run, request=request, context=context)
             run = ContentFactoryRun.objects.prefetch_related("steps").get(pk=run.pk)
@@ -19857,9 +19857,11 @@ class VibeMarketingRunView(APIView):
             # once. No-op unless the flag is on and the org is new-journey.
             from content_factory.startup_first_profile import apply_on_poll
             apply_on_poll(run)
+        # The writer may have said just now that it is finished.
+        run, article = saved_articles.shown(run, someone_waits=True)
         payload = _serialize_run(run, context=context, mode=view)
         if saved_articles.marked(run):
-            payload["article"] = saved_articles.about(run)
+            payload["article"] = saved_articles.about(article)
         if (run.run_request or {}).get("island_research_brief") and _run_pending_remote_dispatch(run):
             payload["status"] = "queued"
         if view == "status":

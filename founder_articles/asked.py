@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Mapping, Optional
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
-from . import inline, package, store, writer
+from . import edits, inline, package, store, writer
 from .document import HEADING, LIST, PICTURE, QUESTION, QUOTE, TEXT, NotAnArticle, new_id, position
 from .models import Article, ArticleEdit
 
@@ -210,11 +210,5 @@ def _commands(article: Article, part_id: str, about: Mapping, result: Mapping) -
     if kind == QUESTION:
         return [{"do": "words", "part": part_id, "at": "question", "html": inline.to_html(inline.from_plain(result["question"]))},
                 {"do": "set", "part": part_id, "values": {"items": result["items"]}}]
-    first, *more = [text for text in result["paragraphs"] if text.strip()]
-    commands: List[Dict[str, Any]] = [{"do": "words", "part": part_id, "at": "text", "html": inline.to_html(first)}]
-    after = part_id
-    for text in more if kind == TEXT else []:
-        added = new_id()
-        commands.append({"do": "add", "after": after, "part": {"id": added, "kind": TEXT, "text": text}})
-        after = added
-    return commands
+    paragraphs = [text for text in result["paragraphs"] if text.strip()]
+    return edits.in_paragraphs(part_id, paragraphs if kind == TEXT else paragraphs[:1])

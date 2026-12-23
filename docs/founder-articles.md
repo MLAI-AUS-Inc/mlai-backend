@@ -30,13 +30,15 @@ through messages. The app passes each request on with the founder's own sign-in.
 | Address, below `/api/v1/my-startup/` | |
 |---|---|
 | `GET articles` | every article of the startup, newest first, and `canDelete` |
-| `GET articles/<id>` | one article: `page` (`url` for 15 minutes, `key`), `showsWebsite`, `notes`, `number`, `undo`, `redo`, `working`, `failed`, `version`, `notReady`, `canDelete` |
+| `GET articles/<id>` | one article: `page` (`url` for 15 minutes, `key`), `notice` (why the page doesn't look like their website, or nothing), `notes`, `number`, `undo`, `redo`, `working`, `failed`, `version`, `notReady`, `canDelete` |
+| `GET articles/<id>/copy` | the article for the clipboard: `html`, and `text` as Markdown |
 | `DELETE articles/<id>` | 204, or 409 with `detail` while the website has it. Only the owner may |
 | `POST articles/<id>/page/<verb>` | what the page asks for: `edits`, `undo`, `redo`, `latest`, `change`, `picture` |
 | `POST articles/<id>/prepare` | the founder stopped typing: a connected website starts to build and check the real page |
 | `GET article-page/<token>/` | the page itself. Its address is the permission |
 
-A run on this path gives `article: {id, title}`, or `null` while its draft is on its way.
+A run on this path gives `article: {id, title}`, or `null` while its draft is on its way. Until then it shows as being
+written. In a founder's journey, `url` of the step to review the draft is the address of the article in the apps.
 
 **From the page to the app:** `{source: "mlai-article", v: 1, key, type}`, with `type`
 
@@ -46,7 +48,7 @@ A run on this path gives `article: {id, title}`, or `null` while its draft is on
 
 **From the app to the page:** `{source: "mlai-app", key, type}`, with `type`
 
-- `answer`: `id, status, body`. `status` is 0 when nothing came back, and the page tries again.
+- `answer`: `id, status, body`. `status` is 0 when nothing came back, and the page tries again. So it does after a 401.
 - `undo`, `redo`, `save` (send what is typed now), `check` (go to the next place that needs a look)
 - `show`: `part`, the part to go to. `look`: `appearance`, `"kindness"` for square corners
 
@@ -78,7 +80,23 @@ What only some articles have stands between `<!--mlai:if NAME-->` and `<!--mlai:
 
 A tag with `data-mlai-date` shows the day of reading, written the way the website writes a date.
 
+## A founder's own AI agent
+
+The article tools of the MLAI connector (`content_factory.mcp_operations`) work on these articles too, through `agents.py`:
+
+- `list_articles` has each article once, with the title it has now. `publishing` says where it stands on the website.
+- `get_article_draft` gives the whole article as Markdown and every text of it as a field. A field's `id` is the part, and
+  the place in it when it has more than one: `p1a2b3c4d5e.items.2`. Paragraphs, headings, lines and cells are Markdown. Titles,
+  picture descriptions, buttons, sources and code are plain.
+- `revise_article_draft` saves its edits, all or none, as one change that the founder can undo. A field whose text is no
+  longer `originalValue` refuses the request. `expectedRevision` is not needed for that, so an edit of another field is no
+  reason to refuse. A blank line makes a new paragraph, and an empty value takes a line or a paragraph out.
+- `generate_article` needs no `websiteConnection` for a startup on this path.
+- `prepare_article_publication` and `publish_article` say that the founder publishes it. An agent can't.
+
+A connection for private drafts only never reaches an article that has been published.
+
 ## Tests
 
 - `founder_articles.tests.test_words`, `test_document` and `test_page` need no database.
-- `founder_articles.tests.test_store` and `test_runs` need PostgreSQL.
+- `founder_articles.tests.test_store`, `test_runs` and `test_agents` need PostgreSQL.

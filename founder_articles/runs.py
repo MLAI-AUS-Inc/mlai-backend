@@ -11,6 +11,7 @@ from datetime import timedelta
 import logging
 import time
 from typing import Any, Dict, Mapping, Optional
+from urllib.parse import urlencode
 
 from django.core.cache import cache
 from django.utils import timezone
@@ -61,12 +62,30 @@ def moved(run) -> Optional[Dict[str, str]]:
             "code": "article_moved", "articleId": str(article.pk)} if article else None
 
 
-def as_finished(run):
-    """The run as a list should show it once its draft can be read. Only for showing: the run itself stays as it is."""
-    shown = copy(run)
-    shown.status, shown.resume_available = "completed", False
-    shown.result = {key: value for key, value in (run.result or {}).items() if key not in ("livePreview", "live_preview")}
-    return shown
+def shown(run, *, someone_waits: bool = False):
+    """The run as a founder should see it, and its article: finished once that can be read, and at work until then.
+
+    Only for showing: the run itself stays as it is. ``someone_waits``: a founder looks at this run now.
+    """
+    article = fetch(run, someone_waits=True) if someone_waits else article_of(run)
+    if article is None and not _on_its_way(run):
+        return run, None
+    seen = copy(run)
+    seen.status, seen.resume_available = "completed" if article else "running", False
+    seen.result = {key: value for key, value in (run.result or {}).items() if key not in ("livePreview", "live_preview")}
+    return seen, article
+
+
+def _on_its_way(run) -> bool:
+    """Whether a finished draft still has to come here. That takes a moment, and longer when the writer can't be reached."""
+    from content_factory.founder_journey import is_hidden_run
+
+    return marked(run) and run.status == "completed" and not is_hidden_run(run)
+
+
+def address(article, company_id) -> str:
+    """Where the apps show an article."""
+    return f"/my-startup/articles/{article.pk}?{urlencode({'company_id': str(company_id)})}"
 
 
 def request_of(data: Mapping) -> Dict[str, Any]:
@@ -167,7 +186,6 @@ def collect(now=None, *, clock=time.monotonic) -> Dict[str, Any]:
     return {"status": "completed", "saved": saved, "settled": settled}
 
 
-def about(run) -> Optional[Dict[str, str]]:
+def about(article: Optional[Article]) -> Optional[Dict[str, str]]:
     """What an app needs to open the article of a run instead of the run."""
-    article = fetch(run, someone_waits=True)
     return {"id": str(article.pk), "title": article.document["title"]} if article else None

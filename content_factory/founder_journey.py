@@ -790,7 +790,9 @@ def project_founder_journey(organization, *, user, company, now=None, run_id=Non
         setup_run = run if run.workflow in SETUP_WORKFLOWS else None
     else:
         run = latest_article_run(organization)
-    decision = published = _published_article(run)
+    from founder_articles import runs as saved_articles
+    run, article = saved_articles.shown(run, someone_waits=run_id is not None)
+    decision = published = _published_article(run, article)
     if decision is None:
         decision = _files_only_delivery(organization, run)
     facts = {"etaSeconds": None, "queuePosition": None, "switchTopicAvailable": False}
@@ -798,11 +800,10 @@ def project_founder_journey(organization, *, user, company, now=None, run_id=Non
     from . import founder_journey_p2 as p2
     from .p2_foundation import policy_v2_applies, p2_applies
     p2_active = p2_applies(organization)
-    from founder_articles.runs import article_of
     from .run_reconciliation import authoritative_run
     from .founder_draft_views import is_delivered_article
     if (decision is None and run is not None and run.status in {"failed", "blocked", "cancelled", "denied"}
-            and (authoritative_run(run) or article_of(run)) and is_delivered_article(run)):
+            and authoritative_run(run) and is_delivered_article(run)):
         # A later execution stop cannot revoke the independently earned body.
         # This affects presentation only; the article DTO retains typed status.
         live = _live_article(organization, run)
@@ -981,11 +982,6 @@ def project_founder_journey(organization, *, user, company, now=None, run_id=Non
             copy_id = "working_website_update" if decision["stage"] == "publishing" else "working_slow" if decision.get("holdingReason") == "slow" else "working"
             decision = p2.line(copy_id, run=run, notify=p2.emailable(organization, user))
 
-    if (run is not None and decision.get("runId") == run.run_id and decision is not published
-            and _mapping(decision.get("action")).get("id") == "review_draft" and article_of(run)):
-        from founder_articles.runs import READY
-        decision["body"] = READY
-
     if run_id is not None:
         if decision.get("runId") not in {None, run_id}:
             decision = _decide("writing", "working", "still_working", next_kind="view_progress", run_id=run_id)
@@ -1043,6 +1039,13 @@ def project_founder_journey(organization, *, user, company, now=None, run_id=Non
                 name = str(getattr(bound.authorized_by, "first_name", "") or "").strip().split()
                 if name and "@" not in name[0]:
                     payload["website"]["connectedBy"] = {"firstName": name[0][:100]}
+    if article is not None and payload["runId"] == run.run_id:
+        # It is read, changed and published on its own page.
+        for step in filter(None, (payload["action"], payload["next"])):
+            if (step.get("id") or step.get("kind")) in {"review_draft", "view_draft"}:
+                step["url"] = saved_articles.address(article, company_id)
+                if decision is not published:
+                    payload["body"] = saved_articles.READY
     if getattr(user, "is_staff", False) and getattr(settings, "MY_STARTUP_STAFF_CONSOLE_ENABLED", False):
         payload["staffConsole"] = True
     if include_setup:
@@ -1295,12 +1298,10 @@ def _live_article(organization, run=None):
     return articles.order_by("-live_verified_at", "-published_at").first()
 
 
-def _published_article(run):
+def _published_article(run, article):
     """How far an article is that the founder published from its own page. None for every other run."""
-    from founder_articles.runs import article_of
     from founder_articles.website import progress_of
 
-    article = article_of(run) if run is not None else None
     found = progress_of(article) if article is not None else None
     if not found:
         return None

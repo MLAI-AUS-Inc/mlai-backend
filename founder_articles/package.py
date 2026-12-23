@@ -104,6 +104,14 @@ def body_html(markdown: str) -> str:
     return _markdown().render(markdown)
 
 
+def as_text(document: Mapping) -> Dict[str, str]:
+    """The article to paste somewhere else: formatted, and as Markdown for places that only take plain text."""
+    main = document["main_picture"]
+    top = [_heading(1, inline.from_plain(document["title"])), _picture(document["pictures"][main]) if main else ""]
+    text = "\n\n".join(piece for piece in [*top, body_markdown(document)] if piece)
+    return {"html": body_html(text), "text": text}
+
+
 def _answer(items: List[str]) -> str:
     return "\n\n".join(inline.words(item) for item in items)
 
