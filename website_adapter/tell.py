@@ -12,7 +12,7 @@ from django.conf import settings
 from django.db.models import F, Q
 from django.utils import timezone
 
-from . import leaving, older, queue, ways_out
+from . import leaving, older, queue, registry, ways_out
 from .models import WebsiteJob
 from .shown import ENDED
 from .words import BESIDE, WITH_THE_FIRST, said
@@ -44,6 +44,8 @@ def sweep(now: Optional[datetime] = None) -> Dict[str, Any]:
     told, jobs = 0, WebsiteJob.objects.filter(created_at__gte=alerts_since()).select_related("connection__organization", "asked_by").defer("saved")
     for job in jobs.filter(waits | went_well | came_to_nothing)[:50]:
         news = job.state if job.state in queue.ENDED else job.problem
+        if news == _DONE:
+            registry.follow(job.connection_id)          # Once more, in case it was missed when the job ended.
         try:
             if job.state == WebsiteJob.NEEDS_US:
                 _tell_staff(job, news)
