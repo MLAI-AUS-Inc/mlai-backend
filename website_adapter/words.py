@@ -37,6 +37,8 @@ PROBLEMS: Mapping[str, _Said] = {
     "needs_review_on_github": _Said("GitHub wants a review or a passing check before your website's code may change. "
                                     "Once that is done, we carry on by ourselves.", LINK, "Open on GitHub"),
     "press_publish_at_host": _Said("It is in your code. {host} shows it to visitors once you press Publish there.", LINK, "Open {host}"),
+    "publish_it_yourself": _Said("It is in your website's code, but the page doesn't show yet. If you usually publish your website yourself, do that now. "
+                                 "We keep looking and tell you when it is live.", LINK, "Open {host}"),
     "site_does_not_build": _Said("The newest version of your own code doesn't build at {host}, so we changed nothing. "
                                  "We try again by ourselves once it does.", LINK, "See what {host} says"),
     "host_refused": _Said("{host} doesn't accept changes from your GitHub account for this website. Allow it there, and we carry on by ourselves.",
@@ -55,6 +57,8 @@ _OFF: Mapping[str, str] = {
     "reconnect_github": "We can't open your website's code on GitHub any more, so we can't take anything out of it. Connect GitHub again and "
                         "we carry on from here.",
     "press_publish_at_host": "It is out of your code. {host} shows your website without it once you press Publish there.",
+    "publish_it_yourself": "It is out of your website's code, but visitors can still open it. If you usually publish your website yourself, do that "
+                           "now. We keep looking and tell you when it is gone.",
     "site_does_not_build": "It is out of your code. The newest version of your own code doesn't build at {host}, so visitors still see your "
                            "website as it was before.",
     "host_could_not_build": "{host} couldn't build your website without it, so it is still there. We are looking into it.",
@@ -63,6 +67,7 @@ _OFF: Mapping[str, str] = {
 #: The same once more, for a founder who is disconnected by now. Nobody of ours looks there any more.
 _AFTER_LEAVING: Mapping[str, str] = {
     "press_publish_at_host": "{host} shows your website without it once you press Publish there.",
+    "publish_it_yourself": "Visitors can still open the pages until your website is published again. If you usually do that yourself, do it now.",
     "site_does_not_build": "Your newest code doesn't build at {host}. Until it does, visitors see your website as it was before.",
     "host_refused": "{host} didn't take this change from your GitHub account. Until your next update, visitors see your website as it was before.",
     "not_seen_live": "Visitors can still open the pages until {host} has updated your website.",

@@ -47,7 +47,8 @@ _MOST_LOOK = 8 * 1024 * 1024
 #: These are about the website as a whole, whatever the job was that ran into them.
 WHOLE_WEBSITE = frozenset({"reconnect_github", "choose_website"})
 #: Whether the founder did one of these is seen in seconds. The others need the whole website to be built again.
-SEEN_AT_ONCE = frozenset({"reconnect_github", "needs_review_on_github", "press_publish_at_host", "host_refused", "site_does_not_build"})
+SEEN_AT_ONCE = frozenset({"reconnect_github", "needs_review_on_github", "press_publish_at_host", "publish_it_yourself", "host_refused",
+                          "site_does_not_build"})
 
 
 class Lost(Exception):
