@@ -10,7 +10,7 @@ from django.utils import timezone
 
 import website_adapter
 from content_factory.models import OrganizationContentConfig
-from content_factory.website_connections import contract_for, transition_connection
+from content_factory.website_connections import contract_for, offboard_website_connections, transition_connection
 from content_factory.website_models import WebsiteConnection
 from content_factory.website_reconciliation import process_website_connection_operations
 from founder_tools.models import VibeRaisingCompany, VibeRaisingProfile
@@ -471,6 +471,15 @@ class Disconnecting(_OnTheirWebsite, TestCase):
             self.assertEqual((setup.facts, setup.method_version, queue.unfinished(connection)), ({}, 0, []), action)
             self.assertEqual(WebsiteChange.objects.filter(state="live").count(), 3)
             WebsiteConnection.objects.update(state="connected")
+
+    def test_a_startup_that_is_deleted(self):
+        self.app.leave("remove_all")
+        self.worker.claim()
+        queue.ask(self.website, "check", about=["another:v1"])
+        offboard_website_connections(self.website.organization, purge=True)
+        self.assertEqual([(job.kind, job.stop) for job in queue.unfinished(self.connection())], [("remove", "cancel")], "a worker is asked to stop")
+        self.connection().delete()
+        self.assertFalse(WebsiteChange.objects.exists() or WebsiteJob.objects.exists() or WebsiteSetup.objects.exists())
 
     def test_losing_access_on_github_forgets_nothing(self):
         waiting = queue.ask(self.website, "check", about=["another:v1"])

@@ -1929,6 +1929,8 @@ def offboard_website_connections(organization, *, user=None, purge=False):
             clear_metrics(website.pk)
             if not purge:
                 continue
+            from website_adapter.ending import let_go
+            let_go(website)
             from .website_operations import deletion_epoch
             watermark = max(deletion_epoch(website) + 1, website.configuration_version)
             website.blockers = [item for item in website.blockers if isinstance(item, dict) and item.get("code") != "website_data_deleted"] + [
