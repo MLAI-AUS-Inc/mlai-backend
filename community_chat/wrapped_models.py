@@ -35,7 +35,7 @@ class WrappedRequest(models.Model):
     )
     year = models.PositiveSmallIntegerField()
     state = models.CharField(max_length=16, choices=State.choices)
-    # The account's name when the member opted in. The member cannot edit it.
+    # The member's name when they opted in (``wrapped_snapshot.display_name``). They cannot edit it here.
     display_name = models.CharField(max_length=310, blank=True)
     # Whether the optional pixel-character consent is in force for this request.
     character = models.BooleanField(default=False)

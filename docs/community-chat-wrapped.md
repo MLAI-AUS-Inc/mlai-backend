@@ -58,8 +58,9 @@ Only approved members are accepted. Every response carries
 Every member endpoint except `photos/<n>/` answers with the status object.
 
 A member can always see their status, turn sharing off and withdraw, whatever
-the master switch, the audience or `COMMUNITY_CHAT_WRAPPED_YEAR` says. Opting
-in and turning sharing on are the only calls the rollout gates.
+the master switch, the audience or `COMMUNITY_CHAT_WRAPPED_YEAR` says. The
+rollout gates opting in and turning sharing on, and the two calls reserved for
+step 2 (`confirm/` and `photos/<n>/`).
 
 When the member has no live request for the current Wrapped year, `GET`,
 `share/` with `{"public": false}` and `DELETE` act on their newest live request
@@ -143,7 +144,7 @@ last year's back into reach.
 | `working` | `true` for `matching`, `queued`, `making` and `needs_attention`. Poll while it is `true`. |
 | `poll_after_seconds` | How long to wait before the next `GET`: `5` for `matching` and `making`, `30` for `queued` and `needs_attention`, otherwise `null`. |
 | `progress_label` | A sentence to show under the card for the current state. Empty for `none` and `withdrawn`. |
-| `name` | The name that appears on the video. It is the member's account name at opt-in and cannot be edited here. Empty before opt-in and after withdrawal. |
+| `name` | The name that appears on the video. It is the member's MLAI Chat profile name, or their account name when the profile has none, at opt-in and cannot be edited here. Empty before opt-in and after withdrawal. |
 | `character` | Whether the pixel-character consent is in force for this request. |
 | `consent` | The wording to show, and its version. Send `version` back with `start/`. |
 | `photo` | Upload limits. `attempts` counts photos sent for this request. |
@@ -187,7 +188,7 @@ and visible badges, and alerts the admins.
 
 JSON `{"people": ["<candidate id>"], "exclude_photos": ["<photo id>"]}`. Allowed
 only from `confirm`, which step 1 never reaches, so today it validates the body
-and answers `409 wrong_state`.
+and answers `409 wrong_state` (`404 wrapped_unavailable` outside the rollout).
 
 ### `POST wrapped/share/`
 
@@ -214,7 +215,7 @@ for a request from an earlier year.
 ### `GET wrapped/photos/<n>/`
 
 Reserved for the confirm grid in step 2. Answers `404 photo_not_found` in
-step 1.
+step 1 (`404 wrapped_unavailable` outside the rollout).
 
 ### Errors
 
@@ -224,7 +225,7 @@ bodies.
 
 | Status | `error` | When |
 | --- | --- | --- |
-| 404 | `wrapped_unavailable` | Opting in or turning sharing on while Wrapped is off, or the member is not in the rollout |
+| 404 | `wrapped_unavailable` | Opting in, turning sharing on, `confirm/` or `photos/<n>/` while Wrapped is off, or the member is not in the rollout |
 | 400 | `consent_required` | `consent_photo_match` was not `true` |
 | 409 | `consent_version_changed` | `consent_version` is not the current wording. The body also carries `consent`; show it and ask again |
 | 400 | `photo_required` | No `photo` file |
