@@ -19628,7 +19628,7 @@ class VibeMarketingRunView(APIView):
         if shown is not run:
             # The draft is written, so there is nothing left to ask the writer about this run.
             return _timed_vibe_response(
-                {**_serialize_run(shown, context=context, mode=view), "article": saved_articles.about(article)},
+                {**_serialize_run(shown, context=context, mode=view), **saved_articles.told(shown, article)},
                 started_at=started_at, metric_name="vibe_run", view=view)
         if run.workflow in ARTICLE_WORKFLOWS:
             _recover_publish_child_for_run(run, request=request, context=context)
@@ -19859,9 +19859,7 @@ class VibeMarketingRunView(APIView):
             apply_on_poll(run)
         # The writer may have said just now that it is finished.
         run, article = saved_articles.shown(run, someone_waits=True)
-        payload = _serialize_run(run, context=context, mode=view)
-        if saved_articles.marked(run):
-            payload["article"] = saved_articles.about(article)
+        payload = {**_serialize_run(run, context=context, mode=view), **saved_articles.told(run, article)}
         if (run.run_request or {}).get("island_research_brief") and _run_pending_remote_dispatch(run):
             payload["status"] = "queued"
         if view == "status":

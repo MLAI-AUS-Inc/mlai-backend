@@ -16,7 +16,7 @@ from urllib.parse import urlencode
 from django.core.cache import cache
 from django.utils import timezone
 
-from . import asked, store, website, writer
+from . import asked, progress, store, website, writer
 from .document import NotAnArticle
 from .models import Article
 from .publishing import not_ready, package_of
@@ -189,3 +189,8 @@ def collect(now=None, *, clock=time.monotonic) -> Dict[str, Any]:
 def about(article: Optional[Article]) -> Optional[Dict[str, str]]:
     """What an app needs to open the article of a run instead of the run."""
     return {"id": str(article.pk), "title": article.document["title"]} if article else None
+
+
+def told(run, article: Optional[Article]) -> Dict[str, Any]:
+    """What a marked run says besides what every run says: how to open its article, and how far the writing is until then."""
+    return {"article": about(article), "writing": None if article else progress.lines(run)} if marked(run) else {}

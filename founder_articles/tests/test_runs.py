@@ -186,17 +186,20 @@ class KeepingTests(_OnNewPath):
             cache.clear()
             run_page, card = self.get(f"vibe-marketing/runs/{run.run_id}").data, self.get("journey").data
             listed = next(each for each in views._recent_article_drafts(self.organization) if each["runId"] == run.run_id)
-            return (run_page["status"], run_page["article"], card["stage"], card["state"], listed["status"], listed["stageLabel"]), card
+            lines = [line["copy"]["body"] for line in run_page["writing"] or ()]
+            return (run_page["status"], run_page["article"], lines[-1:], card["stage"], card["state"], listed["status"], listed["stageLabel"]), card
 
         run = self.run_(document=False)
-        self.assertEqual(seen()[0], ("running", None, "writing", "working", "running", "In progress"))
+        self.assertEqual(seen()[0], ("running", None, ["Up next"], "writing", "working", "running", "In progress"))
         self.found[run.run_id] = {"complete": True, "document": article()}
         now, card = seen()
         saved = Article.objects.get(run=run)
-        self.assertEqual(now, ("completed", {"id": str(saved.pk), "title": "How to pick a street tree"}, "review", "your_turn", "completed", "Ready for review"))
+        self.assertEqual(now, ("completed", {"id": str(saved.pk), "title": "How to pick a street tree"}, [], "review", "your_turn", "completed",
+                               "Ready for review"))
         self.assertEqual(card["action"]["url"], f"/my-startup/articles/{saved.pk}?company_id={self.company.pk}")
         self.assertEqual(ContentFactoryRun.objects.get(pk=run.pk).status, "completed")
-        self.assertNotIn("article", self.get(f"vibe-marketing/runs/{self.run_(marked=False).run_id}").data)
+        older = self.get(f"vibe-marketing/runs/{self.run_(marked=False).run_id}").data
+        self.assertFalse({"article", "writing"} & set(older))
 
     @override_settings(**ALL_FLAGS_ON)
     def test_whoever_watches_a_run_does_not_wait_for_the_next_minute(self):

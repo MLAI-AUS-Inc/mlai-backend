@@ -38,8 +38,9 @@ through messages. The app passes each request on with the founder's own sign-in.
 | `GET article-page/<token>/` | the page itself. Its address is the permission |
 
 A run on this path gives `article: {id, title}`, or `null` while its draft is on its way. Until then it shows as being
-written. In a founder's journey, `url` of the step to review the draft is the address of the article in the apps, and
-`article.progress` holds six lines on how far the writing is (`progress.py`), each `Done`, `Now` or `Up next`.
+written, and `writing` holds six lines on how far that is (`progress.py`), each `Done`, `Now` or `Up next`. In a founder's
+journey the same lines are `article.progress`, and `url` of the step to review the draft is the address of the article in
+the apps.
 
 For a website on the new path, `websiteStatus` says that no older setup step is left (`website.no_older_steps`). Without it
 the apps put "Check your website" before the founder's article.
