@@ -1,0 +1,431 @@
+"""One press puts an article on a founder's website, and every screen says how far it is."""
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import hmac
+import json
+from unittest.mock import patch
+
+from django.db import connection as database
+from django.test import TestCase, TransactionTestCase, override_settings
+
+from content_factory.models import OrganizationContentConfig
+from founder_tools.models import VibeRaisingCompany
+
+from .. import publishing, queue, shown, tell
+from ..models import WebsiteChange, WebsiteJob
+from .support import KEY, App, Worker, Written, change, founder, later, website
+
+CHECK, PUBLISH = WebsiteJob.CHECK, WebsiteJob.PUBLISH
+
+
+class _Startup:
+    """A founder with a ready website, two finished articles, and the app open."""
+
+    def begin(self, **values):
+        self.written, self.worker = Written(), Worker()
+        patcher = patch.object(publishing, "_written", return_value=self.written)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.founder = founder()
+        self.website = website(self.founder, **values)
+        self.company = VibeRaisingCompany.objects.get(organization=self.website.organization)
+        self.app = App(self.founder, self.company)
+        self.one, self.two = self.written.write("How to pitch"), self.written.write("How to hire")
+
+    def jobs(self, kind=PUBLISH):
+        return list(WebsiteJob.objects.filter(kind=kind).order_by("created_at"))
+
+    def record(self, *changes):
+        """The list of changes, as an earlier job left it."""
+        job = queue.ask(self.website, WebsiteJob.CONNECT)
+        Worker("earlier").finish(Worker("earlier").claim("connect"), "done", changes=list(changes))
+        job.delete()
+
+    def article_change(self, article, **values):
+        address = f"/blog/{article.title.lower().replace(' ', '-')}"
+        return change(article_id=str(article.pk), article_version=article.version, **{"made": {"addresses": [address], "files": change()["made"]["files"]}, **values})
+
+    def live(self, article, **values):
+        """What a worker says when an article went in and a visitor finds it."""
+        there = self.article_change(article, state="live", **values)
+        return {**there, "landed": {"commit": "c1", "at": "2026-12-23T05:00:00+00:00", "address": f"https://example.test{there['made']['addresses'][0]}",
+                                    "seen_live_at": "2026-12-23T05:02:00+00:00"}}
+
+    def turn(self, state, **answer):
+        """The next turn of whatever work is due."""
+        job = self.worker.claim()
+        self.assertEqual(self.worker.finish(job, state, **answer).status_code, 200)
+        return job
+
+
+@override_settings(ROO_API_KEY=KEY)
+class Press(_Startup, TestCase):
+    def setUp(self):
+        self.begin()
+
+    def edit(self, article):
+        article.version = f"v{int(article.version[1:]) + 1}"
+
+    # --- from the press to the live page
+
+    def test_the_first_article_and_the_articles_page_go_live_with_one_press(self):
+        page = change("setup", made={"addresses": ["/blog"], "files": change()["made"]["files"]})
+        self.record(page)
+        seen = self.app.see()
+        self.assertEqual((seen["website"]["state"], seen["canPublish"], seen["articlesPage"]["id"], seen["articlesPage"]["state"]), ("ready", True, page["id"], "ready"))
+        article = seen["articles"][str(self.one.pk)]
+        self.assertEqual((article["state"], article["label"], article["words"], article["button"]),
+                         ("ready", "Not published", "This also puts your articles page on your website.", {"text": "Publish", "does": "publish", "link": "", "busy": False}))
+
+        answer = self.app.press(self.one, page=page["id"])
+        self.assertEqual((answer.status_code, answer.json()["articles"][str(self.one.pk)]["button"]["text"]), (202, "Starting…"))
+        self.assertEqual(self.app.see()["articlesPage"]["state"], "publishing")
+        job = self.worker.claim()
+        self.assertEqual((job["kind"], job["request"]["setup"], job["request"]["articles"][0]["title"], job["request"]["pressed"]["by"], job["author"]["login"]),
+                         ("publish", page["id"], "How to pitch", self.founder.pk, "ada-codes"))
+        self.worker.beat(job, step="Adding it to your website")
+        self.assertEqual(self.app.see(self.one)["button"], {"text": "Adding it to your website…", "does": "", "link": "", "busy": True})
+        self.worker.finish(job, "later", again_in=15, changes=[{**page, "state": "live"}, self.article_change(self.one, state="live")])
+        self.assertEqual(self.app.see(self.one)["state"], "publishing", "it is in their code, and no visitor has it yet")
+        later(seconds=15)
+        self.turn("done", changes=[{"id": row["id"], "landed": {"address": f"https://example.test{row['made']['addresses'][0]}", "seen_live_at": "2026-12-23T05:02:00+00:00"}}
+                                   for row in job_rows(self.website)])
+        article = self.app.see(self.one)
+        self.assertEqual((article["state"], article["label"], article["words"], article["liveVersion"], article["other"]), ("live", "Live", "", "v1", None))
+        self.assertEqual(article["button"], {"text": "View article", "does": "link", "link": "https://example.test/blog/how-to-pitch", "busy": False})
+        self.assertEqual(self.app.see()["articlesPage"]["button"]["link"], "https://example.test/blog")
+        self.assertEqual(self.app.see(self.two)["words"], "", "the next article brings no page")
+
+    def test_pressing_twice_publishes_once(self):
+        for _ in range(3):
+            self.assertEqual(self.app.press(self.one).status_code, 202)
+        self.turn("done", changes=[self.live(self.one)])
+        self.assertEqual(self.app.press(self.one).json()["articles"][str(self.one.pk)]["state"], "live")
+        self.assertEqual(len(self.jobs()), 1)
+
+    def test_only_what_the_founder_saw_is_published(self):
+        self.record(page := change("setup"))
+        seen = App(self.founder, self.company)
+        for wrong, said in ((lambda: self.app.press(self.one, page=""), "Your articles page changed"), (lambda: self.app.press(self.one, page=str(self.one.pk)), "Your articles page changed"),
+                            (lambda: self.edited_meanwhile(seen, page["id"]), "This article changed since you looked")):
+            answer = wrong()
+            self.assertEqual(answer.status_code, 409)
+            self.assertIn(said, answer.json()["detail"])
+            self.assertEqual(answer.json()["articles"][str(self.one.pk)]["state"], "ready", "the answer has what they need to press again")
+        self.assertEqual(self.jobs(), [])
+
+    def edited_meanwhile(self, app, page):
+        body = {"company_id": str(self.company.pk), "articlesPage": page, "articles": [{"id": str(self.one.pk), "version": "v0"}]}
+        return app.http.post("/api/v1/my-startup/publishing/", body, format="json")
+
+    def test_the_articles_page_can_go_first_and_a_blog_they_had_needs_none(self):
+        self.record(page := change("setup"))
+        self.assertEqual(self.app.press(page=page["id"]).status_code, 202)
+        self.assertEqual((self.jobs()[0].about, self.jobs()[0].request["articles"]), ([f"setup:{page['id']}"], []))
+        self.app.press(self.one, page=page["id"])
+        self.assertEqual(self.turn("done", changes=[{"id": page["id"], "state": "live"}])["request"]["setup"], page["id"], "nobody had begun, so both go together")
+        self.assertEqual(self.app.see(self.one)["words"], "")
+
+        self.record(change("setup", made={"files": []}))
+        self.website.website_setup.facts = {"host": "vercel", "articles_at": "/news"}
+        self.website.website_setup.save()
+        self.assertEqual((self.app.see()["articlesPage"]["state"], self.app.see()["articlesPage"]["button"]["link"]), ("live", "https://example.test/news"))
+        self.assertEqual(self.app.press(self.two).status_code, 202, "there is no page they would have to look at")
+
+    # --- an edit after the press
+
+    def test_an_edit_before_anybody_began_replaces_the_press(self):
+        self.app.press(self.one)
+        self.edit(self.one)
+        self.assertEqual((self.app.see(self.one)["state"], self.app.see(self.one)["button"]["text"]), ("ready", "Publish"))
+        self.app.press(self.one)
+        self.assertEqual([(job.state, job.about) for job in self.jobs()], [("cancelled", [f"{self.one.pk}:v1"]), ("queued", [f"{self.one.pk}:v2"])])
+
+    def test_an_edit_while_it_is_worked_on_stops_it_when_it_is_not_in_yet_and_loses_no_other_article(self):
+        self.app.press(self.one, self.two)
+        job = self.worker.claim()
+        self.worker.beat(job, step="Checking it with your newest code")
+        self.edit(self.one)
+        self.assertEqual(self.app.press(self.one).json()["articles"][str(self.one.pk)]["button"]["text"], "Waiting…")
+        self.assertFalse(self.worker.beat(job).json()["go_on"])
+        self.worker.finish(job, "cancelled")
+        again = self.worker.claim()
+        self.assertEqual(sorted((each["title"], each["version"]) for each in again["request"]["articles"]), [("How to hire", "v1"), ("How to pitch", "v2")])
+
+    def test_an_edit_of_what_is_going_live_waits_for_it(self):
+        self.app.press(self.one)
+        self.turn("later", again_in=15, changes=[self.article_change(self.one, state="live")])
+        self.edit(self.one)
+        now = self.app.see(self.one)
+        self.assertEqual((now["state"], now["button"]["text"]), ("changed", "Publish changes"))
+        self.assertIn("is going live now", now["words"])
+        self.app.press(self.one)
+        self.assertEqual((self.app.see(self.one)["button"]["text"], [job.state for job in self.jobs()]), ("Waiting…", ["queued", "queued"]))
+        self.assertIsNone(self.worker.claim())
+        later(seconds=15)
+        self.assertEqual(self.turn("done")["request"]["articles"][0]["version"], "v1")
+        self.assertEqual(self.turn("done", changes=[self.live(self.one, kind="article_edit")])["request"]["articles"][0]["version"], "v2")
+        self.assertEqual(self.app.see(self.one)["state"], "live")
+
+    def test_an_edit_replaces_what_waits_for_a_person_whether_it_is_in_or_not(self):
+        for merged in (False, True):
+            WebsiteJob.objects.all().delete()
+            self.app.press(self.one)
+            self.turn("needs_founder", problem="press_publish_at_host" if merged else "needs_review_on_github", again_in=300,
+                      changes=[self.article_change(self.one, state="live" if merged else "waiting")])
+            self.edit(self.one)
+            self.assertEqual(self.app.see(self.one)["state"], "changed" if merged else "ready")
+            self.app.press(self.one)
+            self.assertEqual([job.state for job in self.jobs()], ["cancelled", "queued"])
+
+    def test_a_live_article_that_was_edited(self):
+        self.record(self.live(self.one))
+        self.edit(self.one)
+        now = self.app.see(self.one)
+        self.assertEqual((now["state"], now["version"], now["liveVersion"], now["label"], now["button"]["text"], now["other"]["link"]),
+                         ("changed", "v2", "v1", "Live, without your last changes", "Publish changes", "https://example.test/blog/how-to-pitch"))
+        self.assertEqual(now["words"], "Your website still shows it without your last changes.")
+
+    # --- several articles, and checks
+
+    def test_presses_nobody_began_with_go_together(self):
+        for article in (self.one, self.two):
+            self.app.press(article)
+        self.assertEqual([job.state for job in self.jobs()], ["cancelled", "queued"])
+        self.assertEqual({each["title"] for each in self.turn("done")["request"]["articles"]}, {"How to pitch", "How to hire"})
+
+    def test_a_second_press_waits_behind_the_first(self):
+        self.app.press(self.one)
+        self.worker.beat(first := self.worker.claim(), step="Going live")
+        self.app.press(self.two)
+        behind = self.app.see(self.two)
+        self.assertEqual((behind["state"], behind["button"]["text"], behind["words"]),
+                         ("publishing", "Waiting…", "Something else on your website is being finished first. This one follows by itself."))
+        self.assertEqual(self.app.see(self.one)["button"]["text"], "Going live…")
+        self.worker.finish(first, "done", changes=[self.live(self.one)])
+        self.assertEqual(self.app.see(self.two)["button"]["text"], "Starting…")
+        queue.ask(self.website, CHECK, about=["another:v1"])
+        WebsiteJob.objects.filter(kind=CHECK).update(created_at=first_press(self.jobs()) - queue.timedelta(hours=1))
+        self.assertEqual(self.app.see(self.two)["button"]["text"], "Starting…", "a check nobody began with comes after a press")
+
+    def test_a_press_waits_for_the_check_of_this_very_version_and_for_no_other(self):
+        def check(article, version):
+            return queue.ask(self.website, CHECK, about=[queue.of_article(article.pk, version)])
+
+        waiting = check(self.one, "v1")
+        self.app.press(self.one)
+        waiting.refresh_from_db()
+        self.assertEqual(waiting.state, "cancelled", "a publish checks for itself")
+        for about, version, ends in ((self.one, "v1", None), (self.one, "v0", "cancel"), (self.two, "v1", "make_way")):
+            WebsiteJob.objects.all().delete()
+            check(about, version)
+            self.worker.beat(self.worker.claim(), step="Building a copy of your website")
+            self.app.press(self.one)
+            self.assertEqual(self.jobs(CHECK)[0].stop, ends or "")
+            self.assertEqual(self.app.see(self.one)["button"]["text"], "Waiting…" if ends else "Building a copy of your website…")
+
+    def test_an_article_that_could_not_go_with_the_others_is_ours_to_look_at(self):
+        self.app.press(self.one, self.two)
+        self.turn("done", changes=[self.live(self.one)], result={"left_out": [{"article_id": str(self.two.pk), "why": "Its table is too wide"}]})
+        self.assertEqual((self.app.see(self.one)["state"], self.app.see(self.two)["state"], self.app.see(self.two)["button"]), ("live", "on_us", None))
+        ours = self.jobs()[1]
+        self.assertEqual((ours.state, ours.problem, ours.problem_words, len(ours.request["articles"])), ("needs_us", "needs_a_person", "Its table is too wide", 1))
+        queue.again(ours)
+        self.assertEqual(self.turn("done", changes=[self.live(self.two)])["request"]["articles"][0]["title"], "How to hire")
+
+    # --- when it can't go on
+
+    def test_the_founder_reads_one_reason_and_what_to_press(self):
+        link = "https://github.com/ada/site/pull/7"
+        for problem, state, button, other in (
+                ("needs_review_on_github", "needs_founder", "Open on GitHub", None), ("host_refused", "needs_founder", "Open Vercel", "Try again"),
+                ("needs_setting", "needs_founder", "See which one", "Try again"), ("reconnect_github", "needs_founder", "Connect GitHub", None),
+                ("our_machine", "needs_us", "Try again", None), ("host_could_not_build", "needs_us", None, None), ("needs_a_person", "needs_us", None, None)):
+            WebsiteJob.objects.all().delete()
+            self.app.press(self.one)
+            self.turn(state, problem=problem, link=link)
+            now = self.app.see(self.one)
+            self.assertEqual((now["state"], now["button"] and now["button"]["text"], now["other"] and now["other"]["text"]),
+                             ("needs_you" if state == "needs_founder" else "on_us", button, other), problem)
+            self.assertTrue(now["words"].endswith("."), problem)
+
+    def test_it_looks_again_when_the_founder_comes_back_or_github_says_something(self):
+        for something in (lambda: self.app.see(), lambda: self.github("pull_request_review", {"action": "submitted", "repository": {"id": 42, "full_name": "ada/site"}}),
+                          lambda: self.github("installation", {"action": "created", "installation": {"id": 123}})):
+            WebsiteJob.objects.all().delete()
+            self.app.press(self.one)
+            for pause in ({"again_in": 3600}, {}):
+                self.turn("needs_founder", problem="reconnect_github", **pause)
+                something()
+                self.assertIsNone(self.worker.claim(), "it has only just looked")
+                WebsiteJob.objects.update(updated_at=self.jobs()[0].updated_at - queue.timedelta(seconds=30))
+                self.github("push", {"repository": {"id": 43}, "installation": {"id": 123}})
+                self.assertIsNone(self.worker.claim(), "that was somebody else's repository")
+                something()
+        self.turn("needs_founder", problem="needs_setting", again_in=3600)
+        WebsiteJob.objects.update(updated_at=self.jobs()[0].updated_at - queue.timedelta(seconds=30))
+        self.app.see()
+        self.assertIsNone(self.worker.claim(), "this one takes a whole build each time")
+        for odd in ([], {}, {"repository": "not an object", "installation": None}):
+            self.assertEqual(queue.heard_from_github(odd), 0)
+
+    def github(self, event, body):
+        """What GitHub sends, signed."""
+        raw = json.dumps(body).encode()
+        with self.settings(GITHUB_WEBHOOK_SECRET="a-secret-for-tests"):
+            answer = self.client.post("/api/content-factory/github/webhook", raw, content_type="application/json", HTTP_X_GITHUB_EVENT=event,
+                                      HTTP_X_HUB_SIGNATURE_256="sha256=" + hmac.new(b"a-secret-for-tests", raw, hashlib.sha256).hexdigest())
+        self.assertEqual(answer.status_code, 200, answer.content)
+
+    def test_trying_again_counts_even_while_it_is_just_looking(self):
+        self.app.press(self.one)
+        self.turn("needs_founder", problem="host_refused", again_in=3600)
+        first = self.jobs()[0].request["pressed"]
+        self.app.press(self.one)
+        self.assertEqual((self.jobs()[0].state, self.app.see(self.one)["state"]), ("queued", "publishing"))
+        self.assertNotEqual(self.jobs()[0].request["pressed"], first)
+        self.turn("needs_founder", problem="host_refused", again_in=0)
+        for ending, dies in ((("needs_founder", {"problem": "host_refused", "again_in": 3600}), False), (("cancelled", {}), False), (None, True)):
+            looking, before = self.worker.claim(), self.jobs()[0].request["pressed"]
+            self.app.press(self.one)
+            self.assertEqual(self.app.see(self.one)["state"], "publishing")
+            self.assertFalse(self.worker.beat(looking).json()["go_on"])
+            later(minutes=4) if dies else self.worker.finish(looking, ending[0], **ending[1])
+            job = self.worker.claim()
+            self.assertNotEqual(job["request"]["pressed"], before)
+            self.worker.finish(job, "needs_founder", problem="host_refused", again_in=0)
+
+    def test_our_own_trouble_shows_after_a_while(self):
+        self.app.press(self.one)
+        for turn, words in enumerate(("", "This takes longer than usual. We keep trying, and you can leave this page.")):
+            self.turn("again", words="GitHub: 502")
+            self.assertEqual((self.app.see(self.one)["state"], self.app.see(self.one)["words"]), ("publishing", words), turn)
+            later(hours=1)
+
+    def test_a_website_that_is_not_ready(self):
+        for standing, words, button in (("not_connected", "Connect your website", ("Connect your website", "connect")), ("getting_ready", "We are getting your website ready", ("Publish", "")),
+                                        ("leaving", "Your website is being disconnected.", ("Publish", "")), ("cannot", "Your articles live in another system", ("Publish", "")),
+                                        ("needs_you", "Nothing answers", ("Check the address", "address"))):
+            action = {"does": "address", "text": "Check the address", "link": ""} if standing == "needs_you" else None
+            said = {"needs_you": "Nothing answers at your website's address.", "cannot": "Your articles live in another system."}.get(standing, "Reading your code")
+            with patch.object(publishing, "state_of", return_value={"state": standing, "words": said, "action": action}):
+                now, answer = self.app.see(self.one), self.app.press(self.one)
+            self.assertEqual((now["state"], now["button"]["text"], now["button"]["does"]), (standing, *button))
+            self.assertIn(words, now["words"])
+            self.assertEqual((answer.status_code, answer.json()["detail"]), (409, now["words"]))
+        self.assertEqual(self.jobs(), [])
+
+    def test_an_article_that_is_not_finished(self):
+        self.one.not_ready = "A new picture is still being made."
+        self.assertEqual((self.app.see(self.one)["state"], self.app.see(self.one)["button"]["does"]), ("not_ready", ""))
+        self.assertEqual(self.app.press(self.one).json()["detail"], self.one.not_ready)
+        self.assertEqual(self.app.press(self.written.write("Another"), self.one).status_code, 409)
+        self.assertEqual(self.jobs(), [], "all of a press, or nothing")
+
+    def test_a_removal_shows_too(self):
+        self.record(self.live(self.one))
+        queue.ask(self.website, WebsiteJob.REMOVE, about=[f"article:{self.one.pk}"])
+        self.assertEqual((self.app.see(self.one)["state"], self.app.see(self.one)["button"]["text"], self.app.see(self.two)["state"]), ("removing", "Taking it off your website…", "ready"))
+        gone = change("removal", state="live", takes_out=[str(WebsiteChange.objects.get().pk)])
+        self.turn("done", changes=[gone])
+        self.assertEqual((self.app.see(self.one)["state"], self.app.press(self.one).status_code), ("ready", 202), "it can be published again")
+
+    # --- who may
+
+    def test_only_those_who_may_publish_can(self):
+        with patch.object(publishing, "may_publish", return_value=False):
+            now, answer = self.app.see(), self.app.press(self.one)
+        self.assertEqual((now["canPublish"], now["articles"][str(self.one.pk)]["button"]["does"], now["articles"][str(self.one.pk)]["words"]), (False, "", shown.NOT_YOURS))
+        self.assertEqual((answer.status_code, self.jobs()), (403, []))
+        stranger = founder()
+        website(stranger)
+        app = App(stranger, VibeRaisingCompany.objects.get(profile__user=stranger))
+        self.assertEqual(app.press(self.one, company=self.company).status_code, 404)
+
+    def test_what_makes_no_sense_is_refused(self):
+        for wrong in ({}, {"articles": "all"}, {"articles": [{"id": "x", "version": "v1"}]}, {"articles": [{"id": str(self.one.pk)}]}, {"articlesPage": 7},
+                      {"articles": [{"id": str(self.one.pk), "version": "v1"}] * 51}):
+            answer = self.app.http.post("/api/v1/my-startup/publishing", {"company_id": str(self.company.pk), **wrong}, format="json")
+            self.assertEqual(answer.status_code, 400, wrong)
+        self.assertEqual(self.app.http.post("/api/v1/my-startup/publishing", {"company_id": str(self.company.pk), "articles": [
+            {"id": str(self.website.pk), "version": "v1"}]}, format="json").status_code, 404)
+
+    def test_a_backend_without_articles_says_so_and_nothing_breaks(self):
+        with patch.object(publishing, "_written", return_value=None):
+            self.assertEqual(self.app.see()["articles"], {})
+            self.assertEqual(self.app.press(self.one).status_code, 404)
+
+
+def first_press(jobs):
+    return min(job.created_at for job in jobs)
+
+
+def job_rows(connection):
+    return [{"id": str(row.pk), "made": row.made} for row in WebsiteChange.objects.filter(connection=connection)]
+
+
+@override_settings(ROO_API_KEY=KEY, MY_STARTUP_TRANSITION_NOTIFICATIONS_ENABLED=True, COMMUNITY_CHAT_FRONTEND_URL="https://chat.mlai.au")
+class Afterwards(_Startup, TestCase):
+    """What people hear who closed the app after their press."""
+
+    def setUp(self):
+        self.begin()
+
+    def told(self):
+        for _ in range(2):
+            self.assertEqual(tell.sweep()["status"], "completed")
+        written = OrganizationContentConfig.objects.get(organization=self.website.organization).pillar_strategy or {}
+        letters = [each["subject"] for each in (written.get("founder_notices") or {}).get("outbox", {}).values() if each["channel"] == "email"]
+        return [each["details"]["problem"] for each in (written.get("ops_alerts") or {}).values()], letters
+
+    def test_a_publish_that_came_to_nothing(self):
+        for how, words in shown.ENDED.items():
+            WebsiteJob.objects.all().delete()
+            self.app.press(self.one)
+            self.turn("cancelled", result={how: True})
+            self.assertEqual((self.app.see(self.one)["state"], self.app.see(self.one)["words"]), ("ready", words))
+            staff, letters = self.told()
+        self.assertEqual((staff, letters), ([], ["Your article isn't on your website yet"] * 2))
+        self.app.press(self.one)
+        self.turn("done", changes=[self.live(self.one)])
+        self.assertEqual(self.app.see(self.one)["words"], "")
+
+    def test_several_articles_of_which_one_stayed_behind(self):
+        three = self.written.write("How to sell")
+        self.app.press(self.one, self.two, three)
+        self.turn("done", changes=[self.live(self.one), self.live(three)], result={"left_out": [{"article_id": str(self.two.pk), "why": "Its table is too wide"}]})
+        staff, letters = self.told()
+        self.assertEqual((staff, sorted(letters)), (["needs_a_person"], ["Your article isn't on your website yet", "Your articles are live!"]))
+        written = OrganizationContentConfig.objects.get(organization=self.website.organization).pillar_strategy
+        self.assertIn("2 articles are now on example.test.", [each["body"] for each in written["founder_notices"]["outbox"].values()])
+
+    def test_one_that_we_ended_ourselves_is_no_news(self):
+        self.app.press(self.one)
+        self.app.press(self.two)
+        self.assertEqual(self.told(), ([], []))
+
+    def test_our_staff_hears_when_nobody_takes_the_work(self):
+        self.app.press(self.one)
+        self.assertEqual(self.told()[0], [])
+        WebsiteJob.objects.update(updated_at=self.jobs()[0].updated_at - queue.timedelta(minutes=21))
+        self.assertEqual(self.told(), (["nobody_came"], []))
+        self.turn("later", again_in=30)
+        later(minutes=10)
+        self.assertEqual(self.told()[0], ["nobody_came"])
+
+
+@override_settings(ROO_API_KEY=KEY)
+class ManyAtOnce(_Startup, TransactionTestCase):
+    def test_a_press_on_several_devices_in_the_same_moment_is_one_job(self):
+        self.begin()
+        apps = [App(self.founder, self.company) for _ in range(6)]
+
+        def press(app):
+            try:
+                return app.press(self.one).status_code
+            finally:
+                database.close()
+
+        with ThreadPoolExecutor(len(apps)) as threads:
+            self.assertEqual(list(threads.map(press, apps)), [202] * 6)
+        self.assertEqual([job.state for job in self.jobs()], ["queued"])

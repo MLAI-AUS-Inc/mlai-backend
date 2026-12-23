@@ -1,0 +1,199 @@
+"""A founder's press on Publish.
+
+A press asks for exact versions: the articles as the founder saw them, and their articles page together with the first of
+those. It is one job in the queue before it is answered, so nothing gets lost, and pressing twice finds the same job.
+``shown.py`` says what the screens make of it.
+"""
+from __future__ import annotations
+
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
+
+from django.apps import apps
+from django.db import transaction
+from django.utils import timezone
+from django.utils.functional import cached_property
+
+from content_factory.models import OrganizationContentConfig
+from content_factory.publish_reviewed_draft import may_publish
+
+from . import queue, shown
+from .changes import what_is_on
+from .models import WebsiteChange, WebsiteJob, WebsiteSetup
+from .state import READY, state_of
+
+_MOST_AT_ONCE = 50
+
+
+class CantPublish(Exception):
+    """Nothing was published. ``words`` are what the founder reads."""
+
+    def __init__(self, words: str, status: int = 409) -> None:
+        super().__init__(words)
+        self.words, self.status = words, status
+
+
+def read(organization, user, *, only: Optional[Sequence[str]] = None) -> Dict[str, Any]:
+    """Where the articles of a startup, or ``only`` some of them, stand on its website."""
+    website = Website(organization)
+    if website.connection:
+        queue.founder_is_back(website.connection)
+    may = may_publish(user, organization)
+    return {"website": {**website.standing, "host": website.host}, "canPublish": may, "articlesPage": shown.articles_page(website, may=may),
+            "articles": {str(article.pk): shown.article(website, str(article.pk), _written().package_of(article)["version"],
+                                                        not_ready=_written().not_ready(article), may=may)
+                         for article in _articles(organization, only)}}
+
+
+def press(organization, user, *, articles: Sequence[Mapping[str, str]], articles_page: str = "") -> None:
+    """Publish these versions of articles, each ``{"id", "version"}``, and the articles page when it isn't there yet.
+    ``articles_page`` is the one the founder saw. Without any article only that page is published."""
+    if not may_publish(user, organization):
+        raise CantPublish(shown.NOT_YOURS, 403)
+    packages = _packages(organization, articles)
+    with transaction.atomic():
+        if connection := connection_of(organization):
+            queue.lock(connection.pk)
+        website = Website(organization, locked=True)
+        if website.standing["state"] != READY:
+            raise CantPublish(shown.website_first(website)[1])
+        if website.brings_page and str(website.setup.pk) != articles_page:
+            raise CantPublish("Your articles page changed since you looked. Look at it once more, then publish.")
+        page = {queue.of_setup(website.setup.pk): None} if website.setup else {}
+        _ask(website, packages if articles else page, page, {"by": user.pk, "at": timezone.now().isoformat()}, user)
+
+
+def _ask(website: "Website", asked: Dict[str, Any], page: Dict[str, Any], pressed: Mapping[str, Any], user) -> None:
+    for job in website.publishing():
+        if found := asked.keys() & set(job.about):          # It is on its way already, in this very version.
+            if job.problem:
+                queue.again(job, request={"pressed": pressed}, user=user)
+            asked = {name: package for name, package in asked.items() if name not in found}
+    asked = {name: package for name, package in asked.items() if not website.is_live(name)}
+    if asked:
+        asked = {**_make_way(website, asked), **asked}
+        queue.ask(website.connection, WebsiteJob.PUBLISH, about=sorted({**asked, **page}), user=user, request={
+            "articles": [package for package in asked.values() if package], "setup": str(website.setup.pk) if website.setup else "",
+            "pressed": pressed})
+
+
+def _make_way(website: "Website", asked: Mapping[str, Any]) -> Dict[str, Any]:
+    """End what the new job replaces, and give what is still wanted of it: a publish nobody began with, because both go
+    better together, and one with an older version of the same article that isn't in yet. A check goes too, because a
+    publish checks for itself. Only one that is just looking at this very version is waited for."""
+    wanted: Dict[str, Any] = {}
+    ids = set(map(queue.id_in, asked))
+    for job in website.publishing():
+        older = [name for name in job.about if queue.id_in(name) in ids]
+        if any(map(website.is_live, older)):
+            if job.problem:
+                queue.stop(job)         # It is in. Whatever it waits for, the newer version waits for that as well.
+        elif older or not job.step:
+            queue.stop(job)
+            packages = {queue.of_article(package["article_id"], package["version"]): package for package in job.request.get("articles") or ()}
+            wanted.update({name: package for name, package in packages.items() if queue.id_in(name) not in ids and not website.is_live(name)})
+    for job in website.jobs:
+        if job.kind != WebsiteJob.CHECK:
+            continue
+        working, same_article = job.state == WebsiteJob.WORKING, not ids.isdisjoint(map(queue.id_in, job.about))
+        if same_article and not (working and asked.keys() & set(job.about)):
+            queue.stop(job)
+        elif working and not same_article:
+            queue.stop(job, for_now=True)
+    return wanted
+
+
+# --- the articles -------------------------------------------------------------------------------------------------
+
+def _written():
+    """The app that keeps the articles. It knows nothing of publishing, and nothing here knows what is in an article."""
+    if not apps.is_installed("founder_articles"):
+        return None
+    from founder_articles import publishing
+
+    return publishing
+
+
+def _articles(organization, only: Optional[Sequence[str]] = None) -> Iterable[Any]:
+    written = _written()
+    if written is None:
+        return ()
+    articles = written.of(organization)
+    return articles if only is None else articles.filter(pk__in=only)
+
+
+def _packages(organization, asked: Sequence[Mapping[str, str]]) -> Dict[str, Any]:
+    """Each article as it goes to the website, when it still is what the founder saw."""
+    if len(asked) > _MOST_AT_ONCE:
+        raise CantPublish(f"Publish at most {_MOST_AT_ONCE} articles at a time.", 400)
+    found, packages = {str(article.pk): article for article in _articles(organization, [each["id"] for each in asked])}, {}
+    for each in asked:
+        article = found.get(each["id"])
+        if article is None:
+            raise CantPublish("We can't find this article any more.", 404)
+        if why := _written().not_ready(article):
+            raise CantPublish(why)
+        package = _written().package_of(article)
+        if package["version"] != each["version"]:
+            raise CantPublish("This article changed since you looked. Read it once more, then publish.")
+        packages[queue.of_article(each["id"], each["version"])] = package
+    return packages
+
+
+# --- the website ---------------------------------------------------------------------------------------------------
+
+def connection_of(organization):
+    config = OrganizationContentConfig.objects.select_related("website_connection").filter(organization=organization).first()
+    return config.website_connection if config else None
+
+
+class Website:
+    """A founder's website at this moment: what is on it, and what is on its way."""
+
+    def __init__(self, organization, *, locked: bool = False) -> None:
+        self.connection = connection_of(organization)
+        self.standing = state_of(self.connection)
+        self.host, self._facts, self._site = "", {}, ""
+        self.setup: Optional[WebsiteChange] = None      # The articles page, while it is not on their website.
+        self.on: List[WebsiteChange] = []
+        self.jobs: List[WebsiteJob] = []
+        record = WebsiteSetup.objects.filter(connection=self.connection).only("facts").first() if self.connection else None
+        if record is None:
+            return
+        self._facts, self._site = record.facts, queue.address_of(self.connection, record)
+        self.host = str(record.facts.get("host") or "")
+        rows = list(WebsiteChange.objects.filter(connection=self.connection).defer("contents", "checked"))
+        self.on = what_is_on(rows)
+        self.setup = next((row for row in reversed(rows) if row.kind == WebsiteChange.SETUP and row.state in (
+            WebsiteChange.WAITING, WebsiteChange.PUBLISHING)), None)
+        self.jobs = queue.unfinished(self.connection, locked=locked)
+
+    @property
+    def brings_page(self) -> bool:
+        """A first article comes with an articles page that visitors will see. A website that had one gets none."""
+        return self.setup is not None and bool(self.setup.made.get("files"))
+
+    def publishing(self) -> List[WebsiteJob]:
+        """The newest first."""
+        return [job for job in reversed(self.jobs) if job.kind == WebsiteJob.PUBLISH and not queue.is_ending(job)]
+
+    def newest(self, article_id: str) -> Optional[WebsiteChange]:
+        """How an article is on the website now."""
+        return next((row for row in reversed(self.on) if row.article_id == article_id), None)
+
+    def is_live(self, name: str) -> bool:
+        """``name`` is what a job is about: an article in one version, or an articles page."""
+        row = self.newest(queue.id_in(name))
+        return bool(row and queue.of_article(row.article_id, row.article_version) == name) or any(
+            row.kind == WebsiteChange.SETUP and queue.of_setup(row.pk) == name for row in self.on)
+
+    @cached_property
+    def cancelled(self) -> Dict[str, Mapping[str, Any]]:
+        """What the last publish of something said, when it ended without getting there."""
+        ended = WebsiteJob.objects.filter(connection=self.connection, kind=WebsiteJob.PUBLISH, state__in=queue.ENDED)
+        last = {name: job for job in ended.only("state", "about", "result").order_by("created_at") for name in job.about}
+        return {name: job.result for name, job in last.items() if job.state == WebsiteJob.CANCELLED}
+
+    def address(self, row: WebsiteChange) -> str:
+        """Where a visitor finds it."""
+        page = next(iter(row.made.get("addresses") or ()), "") or row.kind == WebsiteChange.SETUP and str(self._facts.get("articles_at") or "")
+        return str(row.landed.get("address") or "") or (f"{self._site.rstrip('/')}/{page.lstrip('/')}" if self._site and page else "")

@@ -35,10 +35,12 @@ ENDED = (WebsiteJob.DONE, WebsiteJob.CANCELLED)
 _WAITS_FOR_A_PERSON = (WebsiteJob.NEEDS_FOUNDER, WebsiteJob.NEEDS_US)
 #: A founder is waiting for the first ones. A check goes last: a press on Publish checks for itself.
 _ORDER = {WebsiteJob.DISCONNECT: 0, WebsiteJob.PUBLISH: 1, WebsiteJob.REMOVE: 1, WebsiteJob.CONNECT: 2, WebsiteJob.CHECK: 3}
-_CANCEL, _MAKE_WAY = "cancel", "make_way"
+_CANCEL, _MAKE_WAY, _ONCE_MORE = "cancel", "make_way", "once_more"
 _LARGE = ("saved", "request", "result")
 _SETUP = ("facts", "method", "look", "notes", "prepared_commit", "prepared_at")
 _MOST_LOOK = 8 * 1024 * 1024
+#: Whether the founder did one of these is seen in seconds. The others need the whole website to be built again.
+SEEN_AT_ONCE = frozenset({"reconnect_github", "needs_review_on_github", "press_publish_at_host", "host_refused", "site_does_not_build"})
 
 
 class Lost(Exception):
@@ -50,6 +52,26 @@ class Leaving(Exception):
 
 
 # --- asking for work -----------------------------------------------------------------------------------------------
+
+def of_article(article_id, version: str) -> str:
+    """What a job is ``about`` when it checks or publishes an article in one version."""
+    return f"{article_id}:{version}"
+
+
+def of_setup(change_id) -> str:
+    """The same for the articles page: the entry in the list of changes that adds it."""
+    return f"setup:{change_id}"
+
+
+def id_in(name: str) -> str:
+    """Which article a job is ``about``, in whatever version, or ``setup``. A removal says ``article:<id>``."""
+    kind, _, rest = name.partition(":")
+    return rest if kind == "article" else kind
+
+
+def is_ending(job: WebsiteJob) -> bool:
+    return job.stop == _CANCEL
+
 
 def unfinished(connection, *, locked: bool = False) -> List[WebsiteJob]:
     """Everything that is still to be done on a website, oldest first. ``locked`` keeps it as it is until the
@@ -72,7 +94,7 @@ def ask(connection, kind: str, *, request: Optional[Mapping[str, Any]] = None, a
     if kind != WebsiteJob.DISCONNECT and any(job.kind == WebsiteJob.DISCONNECT for job in others):
         raise Leaving
     for job in others:
-        if job.kind == kind and job.stop != _CANCEL and set(about) <= set(job.about):
+        if job.kind == kind and not is_ending(job) and set(about) <= set(job.about):
             return job
     if kind == WebsiteJob.DISCONNECT:
         for job in others:
@@ -82,14 +104,18 @@ def ask(connection, kind: str, *, request: Optional[Mapping[str, Any]] = None, a
 
 @transaction.atomic
 def again(job: WebsiteJob, *, request: Optional[Mapping[str, Any]] = None, user=None) -> None:
-    """Somebody asked for another go at a job that waits. ``request`` changes what it was asked, field by field."""
+    """Somebody asked for another go at a job that waits. ``request`` changes what it was asked, field by field. One that
+    is only looking whether its problem is gone has another go right after that."""
     job = _as_it_is(job)
-    if job.state == WebsiteJob.WORKING or job.state in ENDED:
+    if job.state in ENDED or job.state == WebsiteJob.WORKING and not job.problem:
         return
     job.request = {**job.request, **(request or {})}
-    job.state, job.not_before, job.attempts, job.problem, job.problem_words, job.link = WebsiteJob.QUEUED, None, 0, "", "", ""
-    job.asked_by = user or job.asked_by
-    job.save(update_fields=["request", "state", "not_before", "attempts", "problem", "problem_words", "link", "asked_by", "updated_at"])
+    if job.state == WebsiteJob.WORKING:
+        job.stop = job.stop or _ONCE_MORE
+    else:
+        job.state, job.not_before, job.attempts = WebsiteJob.QUEUED, None, 0
+    job.problem, job.problem_words, job.link, job.asked_by = "", "", "", user or job.asked_by
+    job.save(update_fields=["request", "state", "stop", "not_before", "attempts", "problem", "problem_words", "link", "asked_by", "updated_at"])
 
 
 @transaction.atomic
@@ -111,9 +137,30 @@ def _as_it_is(job: WebsiteJob) -> WebsiteJob:
 
 
 def look_now(jobs) -> int:
-    """Something happened that these jobs may be waiting for: an event at GitHub, or a founder who opened the screen."""
+    """Something happened that these jobs may be waiting for."""
     now = timezone.now()
-    return jobs.filter(not_before__gt=now, state__in=(WebsiteJob.QUEUED, *_WAITS_FOR_A_PERSON)).update(not_before=now)
+    waits = Q(not_before__gt=now, state__in=(WebsiteJob.QUEUED, *_WAITS_FOR_A_PERSON)) | Q(not_before=None, state=WebsiteJob.NEEDS_FOUNDER)
+    return jobs.filter(waits).update(not_before=now)
+
+
+def founder_is_back(connection) -> int:
+    """A founder has the screen open, so what they had to do may be done. Looked at every little while, for as long as
+    looking costs nothing."""
+    return look_now(_seen_at_once(quiet=20).filter(connection=connection))
+
+
+def heard_from_github(event: Any) -> int:
+    """Something happened in a repository, or with our access to it. It may be what a founder had to do."""
+    about = event if isinstance(event, dict) else {}
+    repository, installation = (about[name].get("id") if isinstance(about.get(name), dict) else None for name in ("repository", "installation"))
+    if not repository and not installation:
+        return 0
+    where = {"connection__repository_id": repository} if repository else {"connection__installation_id": str(installation)}
+    return look_now(_seen_at_once(quiet=10).filter(**where))
+
+
+def _seen_at_once(*, quiet: int):
+    return WebsiteJob.objects.filter(state=WebsiteJob.NEEDS_FOUNDER, problem__in=SEEN_AT_ONCE, updated_at__lt=timezone.now() - timedelta(seconds=quiet))
 
 
 # --- what the worker calls -----------------------------------------------------------------------------------------
@@ -137,16 +184,26 @@ def claim(worker: str, kinds: Sequence[str]) -> Optional[Dict[str, Any]]:
     return None
 
 
+def _due(moment) -> Q:
+    return (Q(state=WebsiteJob.QUEUED) & (Q(not_before=None) | Q(not_before__lte=moment)) | Q(state__in=_WAITS_FOR_A_PERSON, not_before__lte=moment)
+            | Q(state=WebsiteJob.WORKING, lease_until__lt=moment))
+
+
+def nobody_came(minutes: int):
+    """Work that could have been done for this long, on websites where nothing happened since. Our workers are down, or
+    too few."""
+    since = timezone.now() - timedelta(minutes=minutes)
+    lately = WebsiteJob.objects.filter(connection=OuterRef("connection"), updated_at__gt=since)
+    return WebsiteJob.objects.filter(_due(since), ~Exists(lately))
+
+
 def _next(kinds: Sequence[str]) -> Optional[WebsiteJob]:
-    now = timezone.now()
-    due = (Q(state=WebsiteJob.QUEUED) & (Q(not_before=None) | Q(not_before__lte=now)) | Q(state__in=_WAITS_FOR_A_PERSON, not_before__lte=now)
-           | Q(state=WebsiteJob.WORKING, lease_until__lt=now))
     there = WebsiteJob.objects.filter(connection=OuterRef("connection")).exclude(pk=OuterRef("pk"))
     busy = there.filter(state=WebsiteJob.WORKING)
     # Their host is at work on an older change of ours. A second one now would make it hard to say which of them it can't build.
     going_live = there.filter(state=WebsiteJob.QUEUED, not_before__isnull=False, attempts=0, problem="", created_at__lt=OuterRef("created_at"))
     first = Case(*(When(kind=kind, then=Value(place)) for kind, place in _ORDER.items()), output_field=IntegerField())
-    return (WebsiteJob.objects.select_for_update(skip_locked=True).filter(due, ~Exists(busy), ~Exists(going_live), kind__in=list(kinds))
+    return (WebsiteJob.objects.select_for_update(skip_locked=True).filter(_due(timezone.now()), ~Exists(busy), ~Exists(going_live), kind__in=list(kinds))
             .order_by(first, Coalesce("not_before", "created_at"), "created_at").first())
 
 
@@ -154,7 +211,7 @@ def _is_over(job: WebsiteJob) -> bool:
     """Its worker went quiet, and nobody has to carry on with it now."""
     if job.stop == _CANCEL:
         _end(job, WebsiteJob.CANCELLED)
-    elif job.stop == _MAKE_WAY:
+    elif job.stop:
         job.state = WebsiteJob.QUEUED
     elif job.attempts >= MOST_FAILURES:
         _failed(job, "Its worker went quiet")
@@ -219,13 +276,26 @@ def finish(job_id, worker: str, answer: Mapping[str, Any]) -> None:
         job.not_before = None if again_in is None or state in ENDED else timezone.now() + _seconds(again_in)
     else:
         raise NotAllowed(f"A job can't end as {state!r}")
-    if job.stop == _MAKE_WAY and job.state == WebsiteJob.CANCELLED:
-        job.state, job.not_before = WebsiteJob.QUEUED, None
+    if job.stop in (_MAKE_WAY, _ONCE_MORE) and job.state == WebsiteJob.CANCELLED or job.stop == _ONCE_MORE and job.state in _WAITS_FOR_A_PERSON:
+        job.state, job.not_before, job.problem, job.problem_words, job.link = WebsiteJob.QUEUED, None, "", "", ""
     elif job.stop == _CANCEL and job.state != WebsiteJob.DONE:
         job.state = WebsiteJob.CANCELLED
     if job.state in ENDED:
         _end(job, job.state)
     _save(job)
+    if job.state == WebsiteJob.DONE:
+        _leave_to_us(job)
+
+
+def _leave_to_us(job: WebsiteJob) -> None:
+    """Several articles were asked for and some could not go in with the others. Each of those stays asked for, as a job
+    that waits for our staff."""
+    why = {str(each.get("article_id")): str(each.get("why") or "") for each in job.result.get("left_out") or ()}
+    for package in (job.request.get("articles") or ()) if why else ():
+        if package["article_id"] in why:
+            WebsiteJob.objects.create(connection_id=job.connection_id, kind=job.kind, state=WebsiteJob.NEEDS_US, problem="needs_a_person",
+                                      problem_words=why[package["article_id"]][:4000], about=[of_article(package["article_id"], package["version"])],
+                                      request={**job.request, "articles": [package]}, asked_by_id=job.asked_by_id)
 
 
 def _known(problem: Any) -> str:

@@ -41,6 +41,7 @@ MEMBER_ACCESS = {
     ('community_chat.my_startup_views', 'ArticleView'): {'GET': 'read', 'HEAD': 'read', 'POST': 'write_articles'},
     ('community_chat.my_startup_views', 'ArticleRunActionView'): {'POST': 'publish'},
     ('content_factory.publish_reviewed_draft_views', 'PublishReviewedDraftView'): {'POST': 'publish'},
+    ('website_adapter.founder_views', 'PublishingView'): {'GET': 'read', 'HEAD': 'read', 'POST': 'publish'},
     ('founder_tools.startup_team_views', 'TeamView'): {'GET': 'read', 'HEAD': 'read'},
     ('founder_tools.startup_team_views', 'TeamMemberView'): {'PATCH': 'read', 'DELETE': 'read'},
 }

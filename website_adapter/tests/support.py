@@ -2,13 +2,17 @@
 import base64
 from datetime import timedelta
 import json
+from types import SimpleNamespace
 import uuid
 import zlib
 
 from django.contrib.auth import get_user_model
 from django.test import Client
 from django.utils import timezone
+from rest_framework.test import APIClient
 
+from community_chat.models import CommunityMemberProfile
+from community_chat.tests.test_account_profiles import credentials_for
 from content_factory.models import OrganizationContentConfig
 from content_factory.website_models import WebsiteConnection
 from founder_tools.models import VibeRaisingCompany, VibeRaisingProfile
@@ -83,6 +87,52 @@ class Worker:
 
     def finish(self, job, state, **body):
         return self.post(f"{job['id']}/finish/", state=state, **body)
+
+
+class Written:
+    """Stands in for the app that keeps a founder's articles. An edit gives an article another version."""
+
+    def __init__(self):
+        self.articles = []
+
+    def write(self, title, version="v1", not_ready=""):
+        self.articles.append(SimpleNamespace(pk=uuid.uuid4(), title=title, version=version, not_ready=not_ready))
+        return self.articles[-1]
+
+    def of(self, organization):
+        return _Rows(self.articles)
+
+    def not_ready(self, article):
+        return article.not_ready
+
+    def package_of(self, article):
+        return {"format": "mlai-article-2", "article_id": str(article.pk), "version": article.version, "title": article.title}
+
+
+class _Rows(list):
+    def filter(self, pk__in):
+        return [article for article in self if str(article.pk) in pk__in]
+
+
+class App:
+    """The chat app of one person, signed in, with one startup open."""
+
+    def __init__(self, user, company):
+        CommunityMemberProfile.objects.update_or_create(user=user, defaults={
+            "status": CommunityMemberProfile.Status.APPROVED, "first_name": "Ada", "adult_confirmed_at": timezone.now(), "policy_version": "1"})
+        self.company, self.http = company, APIClient()
+        self.http.credentials(HTTP_AUTHORIZATION=f"Bearer {credentials_for(user).access_token}")
+
+    def see(self, article=None):
+        """Everything the screens show, or one article."""
+        answer = self.http.get("/api/v1/my-startup/publishing", {"company_id": str(self.company.pk), **({"article": str(article.pk)} if article else {})})
+        assert answer.status_code == 200, answer.content
+        return answer.json()["articles"][str(article.pk)] if article else answer.json()
+
+    def press(self, *articles, page="", company=None):
+        """Publish these, in the version they have now."""
+        return self.http.post("/api/v1/my-startup/publishing", {"company_id": str((company or self.company).pk), "articlesPage": page, "articles": [
+            {"id": str(article.pk), "version": article.version} for article in articles]}, format="json")
 
 
 def later(**time):

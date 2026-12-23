@@ -109,7 +109,9 @@ class Told(TestCase):
 
     def test_our_staff_hears_what_is_ours(self):
         staff, letters = self.turn(state="needs_us", problem="not_seen_live", again_in=900)
-        self.assertEqual((len(staff), letters, staff[0]["state"], staff[0]["alert_reason"]), (1, [], "pending", "website_work_needs_us"))
+        self.assertEqual((len(staff), staff[0]["state"], staff[0]["alert_reason"]), (1, "pending", "website_work_needs_us"))
+        self.assertEqual([letter["subject"] for letter in letters], ["Your article isn't on your website yet"], "they pressed, and may have left")
+        self.assertIn("We keep looking", letters[0]["body"])
         said = {"work": "publish", "problem": "not_seen_live", "job": str(self.job.pk)}
         self.assertEqual({name: staff[0]["details"].get(name) for name in said}, said)
         self.assertEqual(WebsiteJob.objects.get().told, "not_seen_live")
