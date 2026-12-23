@@ -32,6 +32,10 @@ code changes before their first press on Publish. A repository belongs to one st
 because MLAI is in several, all of them are kept and the repository that is surely theirs decides
 (`back_from_github.which_account`).
 
+Some founders don't own their organisation on GitHub, so somebody else has to say yes first. GitHub tells us when they did,
+and the work begins without the founder (`back_from_github.let_in`), in the same way: with the one repository that is surely
+theirs and that they may write to. Otherwise they choose the next time they open the page.
+
 `GET /api/v1/my-startup/website/repositories` is the list to choose from, likeliest first, with one sentence and one button
 for who doesn't find theirs. GitHub is asked as the founder, for as long as their sign-in counts. After that only their own
 account is listed, because an organisation often lets our app see more than each of its people may see.

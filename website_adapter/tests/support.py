@@ -145,9 +145,11 @@ class GitHub:
                 return 201, {"token": f"ghs_{number}", "permissions": asked.get("permissions"), "expires_at": (timezone.now() + timedelta(minutes=59)).isoformat()}
             return 200, {"id": int(number), "permissions": self.may, "suspended_at": timezone.now().isoformat() if number in self.suspended else None}
         there = next((each for each in self.repositories if path in (f"repositories/{each['id']}", f"repos/{each['full_name']}")
-                      or path.startswith(f"repos/{each['full_name']}/contents")), None)
+                      or path.startswith((f"repos/{each['full_name']}/contents", f"repos/{each['full_name']}/collaborators/"))), None)
         if there is None:
             return 404, {"message": "Not Found"}
+        if "/collaborators/" in path:
+            return 200, {"permission": "write" if there["permissions"]["push"] else "read"}
         if "/contents" in path:
             name = path.partition("/contents")[2].strip("/")
             return (200, there["files"].get(name) or [{"name": each, "type": "file"} for each in there["files"]]) if not name or name in there["files"] else (404, {})

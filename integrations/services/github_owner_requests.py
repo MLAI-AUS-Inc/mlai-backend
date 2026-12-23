@@ -238,10 +238,22 @@ def _named_like(domain, repositories):
             and _normalised(str(repo["full_name"]).split("/", 1)[1]) in keys]
 
 
-def match_requests(repositories, *, requester="", now=None, ambiguous=None):
+def _on_the_new_path(config, request, repositories, *, requester, installation_id):
+    """The same choice as when this founder comes back from GitHub (``website_adapter``). ``None`` for the older setup."""
+    import website_adapter
+    from django.contrib.auth import get_user_model
+    user = get_user_model().objects.filter(pk=request.get("user_id")).first()
+    if not installation_id or not website_adapter.comes_here(config.website_connection, user):
+        return None
+    from website_adapter.back_from_github import let_in
+    return let_in(config, requester, repositories, installation_id)
+
+
+def match_requests(repositories, *, requester="", now=None, ambiguous=None, installation_id=""):
     """``[(config, request, repo)]``: each pending startup asked for by ``requester``
     with exactly one repository named like its domain, where no other pending
-    startup claims that repository.
+    startup claims that repository. On the new path the repository only has to
+    be theirs, whatever its name is.
 
     ``ambiguous``, when a list, receives ``(config, request)`` for every other
     pending startup asked for by ``requester`` (plan E13)."""
@@ -262,7 +274,9 @@ def match_requests(repositories, *, requester="", now=None, ambiguous=None):
             continue
         if requester not in [str(login).casefold() for login in request.get("github_logins") or []]:
             continue
-        matches = _named_like(config.organization.domain, repositories)
+        matches = _on_the_new_path(config, request, repositories, requester=requester, installation_id=installation_id)
+        if matches is None:
+            matches = _named_like(config.organization.domain, repositories)
         if request.get("inventory_only") is True:
             from integrations.services.github_callback_reasons import has_repository_setup
             if has_repository_setup(config):
@@ -319,7 +333,8 @@ def pick_up(event_type, payload) -> int:
     repositories = _installation_repositories(installation_id, payload, added=action == "added")
     connected = 0
     ambiguous = []
-    for config, request, repo in match_requests(repositories, requester=requester_login, ambiguous=ambiguous):
+    for config, request, repo in match_requests(repositories, requester=requester_login, ambiguous=ambiguous,
+                                                installation_id=installation_id):
         connected += _connect(config, request, repo, installation_id=str(installation_id), account=account)
     if repositories:
         now = timezone.now()

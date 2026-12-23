@@ -13,7 +13,7 @@ from content_factory.website_contract import WebsiteAuthorityError
 from content_factory.website_repository_selection import host_config_hints, rank_repositories
 from integrations.services import github_callback_reasons as github
 
-from . import comes_here, repositories as choice
+from . import access, comes_here, repositories as choice
 from .connecting import Taken
 
 logger = logging.getLogger(__name__)
@@ -60,6 +60,21 @@ def which_account(organization, user, *, user_token: str, **signed_in: Any) -> O
         logger.exception("website_accounts_unknown organization=%s", organization.pk)
         return None
     return found[0]["installationId"] if len(found) == 1 else None
+
+
+def let_in(config, login: str, repositories: Sequence[Mapping[str, Any]], installation_id) -> List[Mapping[str, Any]]:
+    """The owner of an organisation said yes to a founder who had asked for us, and the founder isn't here to choose. The
+    answer is the one of ``repositories`` that is theirs, if GitHub lets ``login`` change it, or nothing."""
+    try:
+        key = access.list_key(str(installation_id))
+        known = {each["id"]: each for each in access.listed(key, "installation/repositories", "repositories")}
+        # GitHub's event has little more than names. Permissions in this list are those of our app, so the person's come below.
+        there = [{**each, **known.get(each.get("id"), {}), "installationId": str(installation_id), "permissions": {"push": True}} for each in repositories]
+        found = _theirs(config, [each for each in there if not each.get("archived")])
+        return found if len(found) == 1 and access.may_change(key, found[0]["full_name"], login) else []
+    except (access.NoAccess, access.Unavailable) as why:
+        logger.warning("website_owner_said_yes_unread organization=%s why=%s", config.organization_id, why)
+        return []
 
 
 def _possible(repositories: Sequence[Mapping[str, Any]]) -> List[Mapping[str, Any]]:

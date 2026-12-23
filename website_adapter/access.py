@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import logging
 from typing import Any, Dict, List, Mapping, NamedTuple
+from urllib.parse import quote
 
 from django.core.cache import cache
 from django.utils.dateparse import parse_datetime
@@ -98,7 +99,7 @@ def listed(token: str, path: str, name: str) -> List[Dict[str, Any]]:
     """What GitHub shows whoever ``token`` belongs to: a founder who signed in, or our app in one account."""
     found: List[Dict[str, Any]] = []
     for page in range(1, _PAGES + 1):
-        answer = _send("GET", path, {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}, params={"per_page": 100, "page": page})
+        answer = _send("GET", path, _as(token), params={"per_page": 100, "page": page})
         if answer.status_code != 200:
             raise NoAccess(f"GitHub shows nothing at {path} ({answer.status_code}): {_said(answer)}")
         rows = _read(answer).get(name) or []
@@ -106,6 +107,16 @@ def listed(token: str, path: str, name: str) -> List[Dict[str, Any]]:
         if len(rows) < 100:
             break
     return found
+
+
+def may_change(token: str, repository: str, login: str) -> bool:
+    """Whether GitHub lets this person change what is in ``repository``."""
+    answer = _send("GET", f"repos/{repository}/collaborators/{quote(login, safe='')}/permission", _as(token))
+    return answer.status_code == 200 and _read(answer).get("permission") in ("admin", "write")
+
+
+def _as(token: str) -> Dict[str, str]:
+    return {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}
 
 
 def _ask(method: str, path: str, **request: Any) -> Any:
