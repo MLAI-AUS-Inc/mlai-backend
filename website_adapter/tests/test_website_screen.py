@@ -74,7 +74,7 @@ class WebsiteScreen(TestCase):
         now = self.connecting()
         self.assertEqual((now["state"], now["button"]), ("getting_ready", {"text": "Starting…", "does": "", "link": "", "busy": True}))
         self.assertIn("you can leave this page", now["words"])
-        self.assertEqual((now["other"], now["found"], now["website"]["repository"], now["canChange"]), (None, None, "ada/site", True))
+        self.assertEqual((now["other"], now["found"], now["website"]["repository"], now["canChange"], now["pollAfterMs"]), (None, None, "ada/site", True, 4000))
         self.worker.beat(self.worker.claim(), step="Opening your website")
         self.assertEqual(self.app.website()["button"]["text"], "Opening your website…")
         self.assertIn("longer than usual", self.connecting({"state": "again"}, {"state": "again"})["words"], "our second failure in a row")
@@ -246,6 +246,15 @@ class WebsiteScreen(TestCase):
                 self.assertEqual((told[0], more), (subject, []))
                 self.assertIn(body, told[1])
         self.connecting({"state": "cancelled"})
+        self.assertEqual(self.letters()[0], [])
+
+    def test_switching_letters_on_later_sends_nothing_old(self):
+        said = {"state": "needs_founder", "problem": "no_public_site"}
+        self.connecting(said)
+        with override_settings(ARTICLES_FOUNDER_JOURNEY_ALERTS_SINCE=str(timezone.now().date() + timedelta(days=2))):
+            self.assertEqual(tell.sweep(), {"status": "completed", "told": 0})
+        with override_settings(MY_STARTUP_TRANSITION_NOTIFICATIONS_ENABLED=False):
+            self.assertEqual(tell.sweep(), {"status": "shadow", "told": 1})
         self.assertEqual(self.letters()[0], [])
 
     def test_an_address_that_was_corrected_is_no_news(self):

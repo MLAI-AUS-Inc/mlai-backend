@@ -18,6 +18,55 @@ rollout only and goes when every website is on this path.
 `website_adapter.state_of(connection)` works out where a website stands from these facts each time somebody asks. It is
 never stored.
 
+## Connecting
+
+A founder presses Connect GitHub and nothing else. When GitHub sends them back, `back_from_github.came_back` takes the
+repository that belongs to their address: the only one they may write to, or the one that has their address as its
+website, in the settings for its host or as its name. `connecting.begin` makes the `WebsiteSetup` row and asks for a
+`connect` job. When nothing says which repository it is, the screen shows the list and they choose once. Nothing in their
+code changes before their first press on Publish.
+
+`/api/v1/my-startup/website`, for the web app, the desktop app and the phone. `GET` says where the website stands. `POST`
+is every press on that screen and gives the same answer, with `detail` when it can't be taken.
+
+| Sends | Means |
+|---|---|
+| nothing | try again. What they said before still counts |
+| `folder` | this folder holds the website (`""` is the top of the repository). Begins from the start |
+| `note` | what isn't right, in their own words. Begins from the start, and the agent reads it |
+| `address` | the address visitors use. A website that is ready stays ready, and only the address is looked at |
+| `branch` | the branch that is on their website |
+
+```json
+{"newPath": true, "state": "needs_you", "title": "Your website needs you", "words": "There is more than one website in this repository. ...",
+ "button": null, "other": {"text": "Choose a repository", "does": "choose_repository", "link": "", "busy": false},
+ "choices": [{"folder": "apps/web", "text": "apps/web"}], "website": {"address": "...", "link": "...", "repository": "...", "branch": "...", "folder": "...", "host": "..."},
+ "found": null, "canChange": true, "canStartOver": true, "pollAfterMs": 15000}
+```
+
+- `newPath` false: the older screens are the ones for this website.
+- `state` is one of `not_connected`, `getting_ready`, `needs_you`, `we_are_on_it`, `cannot`, `ready`, `leaving`. A screen
+  needs it for its colours only. `button.does` is `connect`, `reconnect_github`, `choose_repository`, `address`, `link`,
+  `try_again`, `articles`, or empty for one that only shows that we are at work (`busy`).
+- `pollAfterMs` is how soon a screen asks again. Asking also tells us that the founder is back, so what waits for them is
+  looked at at once.
+- A founder can be half way: an owner of their GitHub organisation has to approve first, or GitHub let us in and they have
+  not said which repository it is. `words` and the buttons say which one it is.
+- `found` says where articles go, with pictures of it, once the website is ready. `canStartOver` is false as soon as
+  something of ours is in their code: from then on only a disconnect takes it out.
+- Whoever is on the startup's team reads all of it, and only its owner can press.
+
+`shown_website.py` has every sentence and button, and `connecting.py` every press. When access is taken away on GitHub the
+connection is `revoked`, and what waits stays as it is: it goes on when the founder signs in again, or gives access back on
+GitHub itself (`connecting.access_returned`). Connecting and checking stop for the day at `WEBSITE_ADAPTER_DAILY_USD`, and our
+staff hears about it. Publishing goes on.
+
+Older code calls `website_adapter.leave_alone(connection)` before it changes anything, and its regular rounds leave out
+websites that have a `WebsiteSetup`. Older apps see where the website stands in their list of steps (`older_screens.py`).
+
+`start_check(connection, package, user)` tries an article on a copy of the website before anybody presses Publish, and
+`check_for(connection, article_id, version)` says what that showed.
+
 ## The queue
 
 - `queue.ask(connection, kind, request=, about=, user=)` puts work in. When everything it is `about` is on its way
@@ -62,7 +111,7 @@ Reading needs the right to read the startup, and the press needs the right to pu
   `publishing`, `removing`, `live`, `changed`. A screen needs it for its colours only: `words`, `button`, `other` and
   `label` (for a list) say everything.
 - `button.does` is `publish`, `connect`, `link`, `reconnect_github`, `choose_website`, `address`, or empty when it can't be
-  pressed. `busy` means: show a spinner with this text.
+  pressed. The last three open the website screen. `busy` means: show a spinner with this text.
 - A new version replaces an older one that isn't in their code yet, and follows one that is. Presses that no worker began
   with go together. A check makes way for a press.
 
@@ -76,7 +125,7 @@ the machine that asks. An answer of 409 means: this job is not yours any more, l
 | Address | Sends | Gets |
 |---|---|---|
 | `claim/` | `kinds` | `{"job": {...}}`, or 204 when there is nothing to do |
-| `<id>/beat/` | `step`, `saved`, `changes` | `{"go_on": true}`, or false when somebody asked it to stop |
+| `<id>/beat/` | `step`, `saved`, `changes`, `setup` | `{"go_on": true}`, or false when somebody asked it to stop |
 | `<id>/contents/` | `ids` | `{"contents": {id: ...}}`, the files of changes that a claim leaves out |
 | `<id>/token/` | `write` | `{"token", "seconds"}` for this one repository, or `{"problem": "reconnect_github"}` |
 | `<id>/files/` | `name`, `jpeg` | `{"name", "address"}` of a private picture. `files.to_open(address)` makes a link that a screen can show |
@@ -89,11 +138,13 @@ field, and any other is added with the next number.
 ## What a founder reads
 
 A worker names a problem by its code. `words.py` has the one sentence and the one button for each, and every app shows
-those. `tell.sweep` (one of the founder journey's minute sweeps) tells people once: the founder when it is live, when they
-have to do something and when what they pressed isn't done yet, and our staff when it is ours to do.
+those. `tell.sweep` (one of the founder journey's minute sweeps) tells people once: the founder when their website is ready,
+when an article is live, when they have to do something and when what they pressed isn't done yet, and our staff when it is
+ours to do.
 
 ## When a job needs us
 
 The alert "Work on a founder's website stopped and needs us" names the job. Its page in the Django admin (Website jobs)
-says what happened in `problem words`. "Try again now" there gives it another go. Never change a `WebsiteChange` by hand:
-it says what is in a founder's code.
+says what happened in `problem words`. "Try again now" there gives it another go. When what we found out about a website is
+wrong, choose "Work out this website again, from the start" on its row in Website setups. Never change a `WebsiteChange` by
+hand: it says what is in a founder's code.

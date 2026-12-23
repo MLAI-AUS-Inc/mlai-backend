@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 import logging
 from typing import Any, Dict, Optional, Tuple
 
+from django.conf import settings
 from django.db.models import F, Q
 from django.utils import timezone
 
@@ -28,13 +29,17 @@ _PRESSED = (WebsiteJob.CONNECT, WebsiteJob.PUBLISH, WebsiteJob.REMOVE, WebsiteJo
 
 
 def sweep(now: Optional[datetime] = None) -> Dict[str, Any]:
-    """Tell what nobody was told yet."""
+    """Tell what nobody was told yet, about work from ``ARTICLES_FOUNDER_JOURNEY_ALERTS_SINCE`` on. While
+    ``MY_STARTUP_TRANSITION_NOTIFICATIONS_ENABLED`` is off founders get no letters, and what they would have read counts as
+    told: switching it on later sends them nothing old."""
+    from content_factory.founder_journey_alerts import alerts_since
+
     now = now or timezone.now()
     lately = Q(ended_at__gte=now - _TOO_LATE)
     waits = Q(state__in=(WebsiteJob.NEEDS_FOUNDER, WebsiteJob.NEEDS_US)) & ~Q(told=F("problem"))
     done = lately & Q(state=WebsiteJob.DONE) & (Q(kind=WebsiteJob.PUBLISH) | Q(kind=WebsiteJob.CONNECT) & (Q(result__has_key="articles_at") | ~Q(problem=""))) & ~Q(told=_DONE)
     came_to_nothing = lately & Q(kind=WebsiteJob.PUBLISH, state=WebsiteJob.CANCELLED, result__has_any_keys=list(ENDED)) & ~Q(told=_CANCELLED)
-    told, jobs = 0, WebsiteJob.objects.select_related("connection__organization", "asked_by").defer("saved")
+    told, jobs = 0, WebsiteJob.objects.filter(created_at__gte=alerts_since()).select_related("connection__organization", "asked_by").defer("saved")
     for job in jobs.filter(waits | done | came_to_nothing)[:50]:
         news = job.state if job.state in queue.ENDED else job.problem
         try:
@@ -49,7 +54,7 @@ def sweep(now: Optional[datetime] = None) -> Dict[str, Any]:
     spent = queue.money_is_spent()
     for job in queue.nobody_came(_NOBODY_CAME).select_related("connection__organization").defer("saved", "request")[:5]:
         _tell_staff(job, "todays_money_is_spent" if spent and job.kind in queue.WAITS_FOR_MONEY else "nobody_came")
-    return {"status": "completed", "told": told}
+    return {"status": "completed" if settings.MY_STARTUP_TRANSITION_NOTIFICATIONS_ENABLED else "shadow", "told": told}
 
 
 def _tell_staff(job: WebsiteJob, news: str) -> None:

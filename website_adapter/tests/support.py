@@ -13,7 +13,6 @@ from django.contrib.auth import get_user_model
 from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
-import requests
 from rest_framework.test import APIClient
 
 from community_chat.models import CommunityMemberProfile
@@ -21,6 +20,7 @@ from community_chat.tests.test_account_profiles import credentials_for
 from content_factory.models import OrganizationContentConfig
 from content_factory.website_models import WebsiteConnection
 from founder_tools.models import VibeRaisingCompany, VibeRaisingProfile
+from integrations import http_client
 from integrations.models import GitHubInstallation
 from organizations.models import Organization
 
@@ -107,7 +107,7 @@ class GitHub:
         self.asked.append((method, address))
         path = unquote(urlsplit(address).path).strip("/")
         status, body = self._answer(method, path, json or {})
-        answer = requests.Response()
+        answer = http_client.requests.Response()
         answer.status_code, answer._content = status, body.encode() if isinstance(body, str) else _json(body)
         return answer
 
@@ -207,8 +207,9 @@ class App:
         """Press a button there, or save what somebody wrote."""
         return self.http.post("/api/v1/my-startup/website", {"company_id": str(self.company.pk), **said}, format="json")
 
-    def connect(self, github, **sign_in):
-        """Press Connect GitHub, let MLAI in there and come back. How the return says it went."""
+    def connect(self, github, *, setup_action="install", **sign_in):
+        """Press Connect GitHub, let MLAI in there and come back. How the return says it went. ``setup_action`` is what
+        GitHub calls it: a ``request`` waits for the owner of an organisation."""
         page = f"/my-startup/onboarding?step=repository&company_id={self.company.pk}"
         said = self.http.post("/api/v1/my-startup/vibe-marketing/github/connect", {
             "company_id": str(self.company.pk), "force_reconnect": True, "returnUrl": page, **sign_in}, format="json")
@@ -219,7 +220,8 @@ class App:
         there = parse_qs(urlsplit(sent["Location"]).query)
         with github:
             back = browser.get(reverse("github_callback"), {"code": "once", "state": there["state"][0], **(
-                {} if sign_in.get("existing_installation") else {"installation_id": github.installation, "setup_action": "install"})})
+                {} if sign_in.get("existing_installation") else {"setup_action": "request"} if setup_action == "request" else
+                {"installation_id": github.installation, "setup_action": setup_action})})
         assert back.status_code == 302, back.content
         return parse_qs(urlsplit(back["Location"]).query).get("github", [back["Location"]])[0]
 

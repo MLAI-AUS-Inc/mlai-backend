@@ -12,9 +12,13 @@ from typing import Any, Dict, Mapping
 
 def on_new_path(connection) -> bool:
     """Whether this app looks after a website. Older code asks this first, and leaves the website alone when it does."""
+    from content_factory.website_models import WebsiteConnection
+
     from .models import WebsiteSetup
 
-    return connection is not None and WebsiteSetup.objects.filter(connection=connection).exists()
+    if not isinstance(connection, WebsiteConnection) or connection._state.adding:       # Not in the database yet.
+        return False
+    return WebsiteSetup.objects.filter(connection=connection).exists()
 
 
 def new_path_open(user) -> bool:

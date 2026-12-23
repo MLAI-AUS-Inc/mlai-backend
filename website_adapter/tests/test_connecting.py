@@ -6,6 +6,7 @@ from django.test import TestCase, override_settings
 
 from content_factory.models import OrganizationContentConfig
 from content_factory.website_models import WebsiteConnection
+from integrations.models import GitHubInstallation
 
 from .. import connecting, heard_from_github, is_ready, on_new_path, queue
 from ..models import WebsiteChange, WebsiteJob, WebsiteSetup
@@ -58,6 +59,7 @@ class _Founder(TestCase):
 @override_settings(**ON)
 class FromGitHub(_Founder):
     def test_a_founder_connects_github_and_their_website_gets_ready(self):
+        GitHubInstallation.objects.all().delete()           # They have never been there.
         now = self.app.website()
         self.assertEqual((now["newPath"], now["state"], now["button"]["does"], now["website"]), (True, "not_connected", "connect", None))
 
@@ -112,7 +114,9 @@ class FromGitHub(_Founder):
         self.github.repository("ada/one")
         self.github.repository("ada/two")
         self.assertEqual(self.app.connect(self.github), "multiple_repos")
-        self.assertEqual((self.jobs(), self.app.website()["state"]), ([], "not_connected"))
+        now = self.app.website()
+        self.assertEqual((self.jobs(), now["state"], now["button"]["does"], now["other"]["does"]), ([], "not_connected", "choose_repository", "connect"))
+        self.assertIn("Which repository", now["words"], "also when they come back tomorrow")
         self.assertEqual(self.app.choose(self.github, "ada/two").status_code, 200)
         self.assertEqual((self.connection.github_repo, self.jobs(), self.app.website()["state"]), ("ada/two", [("connect", "queued")], "getting_ready"))
 
@@ -372,7 +376,7 @@ class AccessThatComesAndGoes(_Founder):
         self.worker.finish(self.worker.claim(), "done")
         WebsiteConnection.objects.update(state="disconnected")
         before = self.connection.generation
-        self.assertEqual(self.app.website()["button"]["does"], "connect")
+        self.assertEqual(self.app.website()["button"]["does"], "choose_repository")
         self.assertEqual(self.app.connect(self.github), "connected")
         self.assertEqual((self.connection.state, self.connection.generation, self.app.website()["state"]), ("connected", before + 1, "getting_ready"))
         self.assertEqual((self.setup.facts, self.setup.method_version), ({}, 0))

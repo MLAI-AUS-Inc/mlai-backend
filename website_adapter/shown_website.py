@@ -11,7 +11,10 @@ from urllib.parse import urlsplit
 
 from django.utils import timezone
 
+from content_factory.models import OrganizationContentConfig
 from content_factory.website_models import WebsiteConnection
+from integrations.services import github_owner_requests
+from integrations.services.github_installations import user_github_installations
 
 from . import comes_here, files, queue
 from .connecting import holds_ours
@@ -25,16 +28,20 @@ _TITLES = {NOT_CONNECTED: "Connect your website", GETTING_READY: "We are getting
            NEEDS_YOU: "Your website needs you", WE_ARE_ON_IT: "We are on it", CANNOT: "We can't add articles to this website",
            LEAVING: "Your website is being disconnected"}
 _CONNECT = "Connect GitHub, and we get your website ready for articles. Nothing on it changes before you publish."
+_OWNER = "An owner of your GitHub organisation has to approve this first. Once they do, we carry on by ourselves."
+_WHICH = "Which repository holds your website? Choose it, and we get it ready for articles. Nothing on your website changes before you publish."
 _WORKING = "We find the right place for your articles and try it on a copy of your website. This can take up to half an hour, and you can leave this page."
 _LONGER = "This takes longer than usual. We keep trying, and you can leave this page."
 _LONG = timedelta(minutes=20)           # In the queue, before we say so.
+#: In milliseconds, how soon a screen asks again: while we work, while something may have changed, and otherwise.
+_SOON, _LATER, _SELDOM = 4_000, 15_000, 60_000
 _LIVE = "Your articles page is on your website."
 _NOT_OPENED = "We couldn't open your website at {address}, so we went by its code alone."
 _NO_ADDRESS = "We don't know the address of your website yet, so we went by its code alone."
 _SEVERAL = "There is more than one website in this repository. Choose the one your articles belong to."
 _CHOOSE_AGAIN = "Choose the repository again, or another one, and we carry on."
 _NOT_YOURS = "Ask the owner of your startup to do this."
-_TRY_AGAIN, _REPOSITORY = button("Try again", "try_again"), button("Choose a repository", "choose_repository")
+_TRY_AGAIN, _REPOSITORY, _GITHUB = button("Try again", "try_again"), button("Choose a repository", "choose_repository"), button("Connect GitHub", "connect")
 
 
 class _Shown(NamedTuple):
@@ -54,6 +61,8 @@ def read(organization, user, *, may: bool) -> Dict[str, Any]:
         queue.founder_is_back(connection)
     state, job = website.standing["state"], website.job
     shown = _SHOWN[state](website, job)
+    if shown is _FIRST:
+        shown = _first(organization, user)
     if not may:
         kept = [each if each and (each["busy"] or each["does"] == "articles") else None for each in (shown.button, shown.other)]
         shown = _Shown(_NOT_YOURS if state in (NOT_CONNECTED, NEEDS_YOU, CANNOT) else shown.words, *kept)
@@ -61,15 +70,30 @@ def read(organization, user, *, may: bool) -> Dict[str, Any]:
     return {"newPath": True, "state": state, "title": _TITLES[state], "words": shown.words, "button": shown.button, "other": shown.other,
             "choices": _choices(job) if may and state == NEEDS_YOU else [], "website": _about(website) if there else None,
             "found": _found(website) if state == READY else None, "canChange": may,
-            "canStartOver": may and there and state != LEAVING and not holds_ours(connection)}
+            "canStartOver": may and there and state != LEAVING and not holds_ours(connection),
+            "pollAfterMs": _SOON if any(each and each["busy"] for each in (shown.button, shown.other)) else _LATER if state in (NEEDS_YOU, WE_ARE_ON_IT) else _SELDOM}
 
 
 # --- one or two sentences and what to press, for each state --------------------------------------------------------
 
+_FIRST = _Shown(_CONNECT, _GITHUB)
+
+
 def _not_connected(website: Website, job: Optional[WebsiteJob]) -> _Shown:
     if action := website.standing["action"]:
         return _Shown(website.standing["words"], {**action, "busy": False})
-    return _Shown(_CONNECT, button("Connect GitHub", "connect"))
+    return _FIRST
+
+
+def _first(organization, user) -> _Shown:
+    """They may have been to GitHub before, and be only half way."""
+    config = OrganizationContentConfig.objects.filter(organization=organization).first()
+    asked = (github_owner_requests.wait_status(config) or {}).get("state")
+    if asked == "waiting":
+        return _Shown(_OWNER, None, _GITHUB)
+    if asked == "ambiguous" or user_github_installations(user):
+        return _Shown(_WHICH, _REPOSITORY, _GITHUB)
+    return _FIRST
 
 
 def _getting_ready(website: Website, job: WebsiteJob) -> _Shown:
