@@ -2098,7 +2098,7 @@
         "run"
       ],
       "local_guard_mentioned": false,
-      "function_sha256": "51d65c175015bd0f6da043c35351016f56bc634400b40522723fb58d7c459f68",
+      "function_sha256": "e602ec83fe800e3839067a6dd8cd1088fa29057fe7ed427485ac4594be75d68c",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_verified_delivery.py",
@@ -2121,7 +2121,7 @@
       "direct_model_chain": true,
       "inferred_receivers": [],
       "local_guard_mentioned": false,
-      "function_sha256": "51d65c175015bd0f6da043c35351016f56bc634400b40522723fb58d7c459f68",
+      "function_sha256": "e602ec83fe800e3839067a6dd8cd1088fa29057fe7ed427485ac4594be75d68c",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_verified_delivery.py",
@@ -2510,7 +2510,7 @@
       "direct_model_chain": true,
       "inferred_receivers": [],
       "local_guard_mentioned": false,
-      "function_sha256": "64cb93642e92e88b3d0f9adf781e55168462b793f0184bc5dcedd383fbd02b52",
+      "function_sha256": "944b74fb159babd25a47d1f09fe3172e9959ba57f1a947a29555f4c7f267437b",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_ownership.py"
@@ -3719,7 +3719,7 @@
         "run"
       ],
       "local_guard_mentioned": true,
-      "function_sha256": "f67a33936b36ca9df2b5ee2122e5a4d565776d5505f01bf8e38f3ca50e93bdb4",
+      "function_sha256": "faaa14810b38ce32d60e0d0105d972e22714a80294f4fcc9be493c8a07c37156",
       "classification": "legacy_fenced",
       "test_refs": [
         "content_factory/tests_run_owned_cancellation.py",
@@ -4323,7 +4323,7 @@
         "candidate"
       ],
       "local_guard_mentioned": false,
-      "function_sha256": "a1a9c9849ad0bfda1704775a1d51737d0dd01bc86c82af511ffecec8d1bf3bd3",
+      "function_sha256": "8405aaa03b9567ac3ec864673e98c94e9bbdf1fe0e5325b2cd60d966193e97a4",
       "classification": "non_cf_model",
       "test_refs": [
         "content_factory/tests_dispatch_outcomes_unit.py",
@@ -7493,7 +7493,7 @@
     {
       "path": "content_factory/run_owned_observations.py",
       "function": "maybe_receive_owned_observation",
-      "function_sha256": "0d5930e06ee9d353e6226a508d17bbcfdd3fef4406fb2ef224f275b43e369000",
+      "function_sha256": "41d388997bc3a85f9ac3a53fe6c442cdbe679f2e7c12c49770bfcfe63f1881b4",
       "reason": "Typed observations keep lifecycle ownership and retain only the current execution-bound visual review evidence.",
       "test_refs": [
         "content_factory/tests_website_setup_preview_unit.py",
@@ -8349,6 +8349,33 @@
       ],
       "review": "Negotiated repair evidence is observed only after the owned observation routing guard. Sparse callbacks cannot manufacture repair evidence. Wire requests still return through admission identity validation. A queued HTTP acknowledgement preserves earlier callback evidence. Connection cleanup retires stale rechecks and recovery metadata. Cancellation continues to skip authoritative runs. The reservation excludes negotiated repair facts from execution identity. Its update still targets a website operation. Preview-only preparation retains owner review. These six dictionary updates still target operation receipts. Owned setup repair evidence is result metadata only. Retention rechecks the admitted ticket and stop intent under lock and rejects stale versions. Preview-only preparation requires review even without a pull request. Existing evidence and explicit owner authorization still govern merge.",
       "reviewed_at": "2026-12-18T06:28:10.328015+00:00"
+    },
+    {
+      "scope": "Removal of the never-enabled recheck, private help and repair facts",
+      "source_commit": "2ea916a12f1fd4d526561752bd713126d11c70d8",
+      "writer_contexts": [
+        "content_factory/setup_delivery_receiver.py:_project_state:6c35e5560fbee9c50db605e5a6906e085fc760a38c900a3f91b580f1314be761:1",
+        "content_factory/setup_delivery_receiver.py:_project_state:055117834388b72817c788df978d4cace1bcd3bb5572b227b455e26a56b1eb96:1",
+        "content_factory/vibe_marketing_views.py:_create_local_run_authorized:82293c0311f93155fc6ac6cf0550f75d56d1f8848e3816aac6f20dc90967ad55:1",
+        "content_factory/website_connections.py:transition_connection:85aa82ff6cfa862782d00e212631b6c8cdf066891f47a27eac4b501d6bb20ca6:1",
+        "content_factory/website_operations.py:reserve_workflow_operation:cacb577350e738e7433fae7c535b1c7d25dbcc19f338a87739ad562d0825aa45:1"
+      ],
+      "control_contexts": [
+        "content_factory/run_owned_observations.py:maybe_receive_owned_observation"
+      ],
+      "test_refs": [
+        "content_factory/tests_dispatch_outcomes_unit.py",
+        "content_factory/tests_run_owned_cancellation.py",
+        "content_factory/tests_run_ownership.py",
+        "content_factory/tests_run_verified_delivery.py",
+        "content_factory/tests_setup_delivery_unit.py",
+        "content_factory/tests_website_connections.py",
+        "content_factory/tests_website_nested_review_unit.py",
+        "content_factory/tests_website_removal.py",
+        "content_factory/tests_website_setup_preview.py",
+        "content_factory/tests_website_setup_preview_unit.py"
+      ],
+      "review": "The recheck of a stopped setup, its private help and the repair facts were never enabled for any organization and are removed. All five writer statements are unchanged. Setup projection no longer filters or observes repair facts, local run creation no longer looks for an earlier repair observation, disconnection no longer clears recheck rows, and the reservation digest no longer excludes the removed marker. Owned observations keep the exact visual review evidence only. Ownership guards, stop intent, approval and billing are unchanged."
     }
   ]
 }

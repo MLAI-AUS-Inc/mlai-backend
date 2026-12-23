@@ -751,6 +751,21 @@ The scoped review endpoint returns the latest directory update in `componentFeed
 
 An independently recovered setup or an accepted hosted revision can also be published through Chat. **Approve setup** opens the reviewed candidate as a draft. **Publish directory** separately asks GitHub to mark that exact pull request ready and merge it when repository checks and reviews allow. Backend verifies the current founder, website connection, saved preview revision, repository, branch and exact pull request head. It verifies GitHub's head again after changing draft status and uses the same head in the merge request. The background setup workers cannot merge these drafts. Chat can show pending checks and review requirements while GitHub retains control of its protection rules. After a merge, Chat shows **Live** only after independent public verification.
 
+### When a setup preview stops
+
+Both marketing bootstrap views return `articleSetupExperience: 2`, which describes the server's Articles sequencing contract. Older servers without this field still need the legacy entry points. The live overlay returns `articleGithubOwnerApproval` as `waiting`, `ambiguous` or `expired` only for the current person's request on the selected company. Every other read returns null.
+
+For a stopped preparation read `websiteJourney.operation.previewRecovery`. The same object appears on `websiteStatus` when that projection is enabled. The server checks the current site and child setup again on each read. A read never contacts Roo or creates a request.
+
+| State | What the founder sees |
+| --- | --- |
+| `review_required` | Open the named `runId` for review, or the checked `reviewUrl` on the selected GitHub repository. Neither shows that a preview was rendered. |
+| `paused` | The stop. An uncertain delivery also pauses and must never be replayed. |
+| `queued` | A saved request to the MLAI team waits for delivery. Show the opaque `reference` when present. |
+| `acknowledged` | Roo confirmed posting to the configured admin. This is delivery only, with no staff answer or deadline implied. |
+
+The winning preparation lease may reserve one Roo notice for an exhausted staff repair, or for a verified content-files handoff with no review, pending work or pull request. It uses the existing escalation recipient, eligibility date and scheduler. A stopped operation has no `nextAttemptAt`.
+
 ## Source pin for a new directory setup
 
 The Tthuynh acceptance fixture uses `founder-fixture-tthuynh-staging.mlai.au`

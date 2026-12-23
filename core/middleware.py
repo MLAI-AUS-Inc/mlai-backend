@@ -60,10 +60,7 @@ class DesktopAuthCorsMiddleware:
             allowed_headers = allowed_headers | {"x-mlai-slack-catalog-kinds"}
         if request.path.startswith("/api/v1/my-startup/"):
             allowed_headers = allowed_headers | {"idempotency-key"}
-        if request.path.startswith(self._AGENT_RUNTIME) or request.path in (
-            "/api/v1/my-startup/vibe-marketing/website-connection/recovery",
-            "/api/v1/my-startup/vibe-marketing/website-connection/recovery/",
-        ):
+        if request.path.startswith(self._AGENT_RUNTIME):
             # Device-bound agent calls name the signed-in desktop key.
             allowed_headers = allowed_headers | {"x-mlai-public-key"}
 
