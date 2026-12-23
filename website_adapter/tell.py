@@ -12,7 +12,7 @@ from django.conf import settings
 from django.db.models import F, Q
 from django.utils import timezone
 
-from . import leaving, queue, ways_out
+from . import leaving, older, queue, ways_out
 from .models import WebsiteJob
 from .shown import ENDED
 from .words import BESIDE, WITH_THE_FIRST, said
@@ -70,6 +70,8 @@ def _tell_staff(job: WebsiteJob, news: str) -> None:
 def _tell_founder(job: WebsiteJob, news: str) -> None:
     from content_factory.founder_transitions import notify_website_work
 
+    if queue.LOOK_BACK in job.about:
+        return                          # They only opened a screen, and read it there.
     off = job.kind in (WebsiteJob.REMOVE, WebsiteJob.DISCONNECT)
     if off and news in (_DONE, _CANCELLED):
         subject, body = ways_out.ended(job)
@@ -120,5 +122,5 @@ def _is_live(job: WebsiteJob, titles: Sequence[str]) -> Tuple[str, str, str, str
 def _host(job: WebsiteJob) -> str:
     from .models import WebsiteSetup
 
-    facts = WebsiteSetup.objects.filter(pk=job.connection_id).values_list("facts", flat=True).first() or {}
-    return str(facts.get("host") or "")
+    facts = WebsiteSetup.objects.filter(pk=job.connection_id).values_list("facts", flat=True).first()
+    return older.host_of(job.connection) if facts is None else str(facts.get("host") or "")

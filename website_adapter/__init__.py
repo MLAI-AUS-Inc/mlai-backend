@@ -34,6 +34,18 @@ def comes_here(connection, user) -> bool:
     return on_new_path(connection) or (connection is None or connection.state == "disconnected") and new_path_open(user)
 
 
+def is_leaving(connection) -> bool:
+    """Whether the founder is disconnecting a website, whoever looks after it. Nothing new goes on it from the press on."""
+    from content_factory.website_models import WebsiteConnection
+
+    from .models import WebsiteJob
+    from .queue import ENDED
+
+    if not isinstance(connection, WebsiteConnection) or connection._state.adding:
+        return False
+    return WebsiteJob.objects.filter(connection=connection, kind=WebsiteJob.DISCONNECT).exclude(state__in=ENDED).exists()
+
+
 def leave_alone(connection) -> None:
     """Older code calls this before it changes anything. It ends there when this app looks after the website."""
     if on_new_path(connection):

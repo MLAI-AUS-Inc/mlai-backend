@@ -47,8 +47,7 @@ def let_go(connection: WebsiteConnection) -> None:
     """Whatever ended this connection. Older code calls it too, when a startup gets another website or is removed."""
     from . import queue
 
-    if not WebsiteSetup.objects.filter(connection=connection).update(**_KNOWN_NOTHING, updated_at=timezone.now()):
-        return
+    WebsiteSetup.objects.filter(connection=connection).update(**_KNOWN_NOTHING, updated_at=timezone.now())
     for job in queue.unfinished(connection, locked=True):
         queue.stop(job)
     WebsiteChange.objects.filter(connection=connection, state=WebsiteChange.WAITING).update(state=WebsiteChange.DROPPED, updated_at=timezone.now())
@@ -58,7 +57,7 @@ def let_go(connection: WebsiteConnection) -> None:
 def follow(connection: WebsiteConnection) -> int:
     """This code was connected before, and a new connection was made for it, because another website came in between say.
     What we changed in it comes along, so that it can still be taken out, and with it the folder and the branch it is in.
-    Such a website stays with this app, whatever the switch for new ones says."""
+    A website that this app looked after stays with it, whatever the switch for new ones says."""
     if not connection.repository_id or WebsiteChange.objects.filter(connection=connection).exists():
         return 0
     before = WebsiteConnection.objects.filter(organization=connection.organization_id, repository_id=connection.repository_id, website_changes__isnull=False)
@@ -69,5 +68,6 @@ def follow(connection: WebsiteConnection) -> int:
     if any(row.made.get("files") for row in what_is_on(rows.defer("contents", "checked"))):
         connection.app_root, connection.branch = before.app_root, before.branch
         connection.save(update_fields=["app_root", "branch", "updated_at"])
-    WebsiteSetup.objects.get_or_create(connection=connection)
+    if WebsiteSetup.objects.filter(connection=before).exists():
+        WebsiteSetup.objects.get_or_create(connection=connection)
     return rows.update(connection=connection)

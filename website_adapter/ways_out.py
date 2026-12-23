@@ -2,14 +2,14 @@
 is left for them to do afterwards.
 
 A page stops working when it is ours. The articles page came with the first article, so it goes with the last one. When
-the founder wrote articles of their own there it stays, and only their code can tell. The words are part of the answer, so
+the founder put something of their own on it, it stays, and only their code can tell. The words are part of the answer, so
 that the web app, the desktop app and the phone say the same.
 """
 from __future__ import annotations
 
 from datetime import timedelta
 import re
-from typing import Any, Dict, List, Mapping, NamedTuple, Optional, TYPE_CHECKING, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, TYPE_CHECKING, Tuple
 
 from django.utils import timezone
 
@@ -17,10 +17,11 @@ from content_factory.website_models import WebsiteConnection
 from content_factory.website_repository_selection import installation_access_url
 from integrations.models import GitHubInstallation
 
-from . import queue
+from . import older, queue
 from .models import WebsiteChange, WebsiteJob
-from .shown import STAY, TAKE_OFF, button, is_out, on_its_way
-from .words import after_leaving
+from .shown import LATER, LONGER, ON_US, SOON, STAY, TAKE_OFF, WHILE, busy, button, is_out, leads, on_its_way
+from .state import NEEDS_YOU
+from .words import FOUNDER, after_leaving, said
 
 if TYPE_CHECKING:
     from .publishing import Website
@@ -28,10 +29,11 @@ if TYPE_CHECKING:
 REMOVE_ARTICLE, REMOVE_ALL, KEEP, TAKE_OUT = WAYS = TAKE_OFF, "remove_all", "disconnect_keep", "disconnect_take_out"
 BY_HAND = "by_hand"             # Opens what ``by_yourself.py`` says.
 _LONG, _SHORT = timedelta(days=14), timedelta(hours=1)      # For how long the last one is shown: with something left to do, and without.
-_OWN = "The articles page stays if you wrote articles of your own there."
+_OWN = "The articles page stays if there is something of your own on it."
+_PICTURES = "Pictures in older articles still come from MLAI, and keep working."
 #: What the founder may want to look at, by its name in the result of a job.
 _AFTERWARDS = {"still_named": "Your own pages still speak of something that is gone", "by_hand": "Good to know",
-               "edited": "You had changed these yourself, and they went too. The history on GitHub still has them"}
+               "edited": "You had changed what MLAI had added here, and that went too. The history on GitHub still has it"}
 CLOSED = "This was closed on GitHub, so nothing changed on your website."
 
 
@@ -46,14 +48,22 @@ class Going(NamedTuple):
         return sum(max(1, len(row.made.get("addresses") or ())) for row in (*self.articles, *([self.page] if self.page else [])))
 
 
-def going(website: "Website", article_id: str = "") -> Going:
-    """With this article, or with all of them. One that is on its way off doesn't count as one that stays."""
-    there = {row.article_id: row for row in website.on if row.article_id}
+def articles_of(on: Iterable[WebsiteChange]) -> Dict[str, WebsiteChange]:
+    """The articles that visitors find there, by id, each as it is there now. One from before this app has no address any more
+    when the founder deleted its page."""
+    there = {row.article_id: row for row in on if row.article_id}
+    return {each: row for each, row in there.items() if row.made.get("addresses") or not row.imported}
+
+
+def going(website: "Website", article_id: str = "", *, disconnects: bool = False) -> Going:
+    """With this article, or with all of them. One that is on its way off doesn't count as one that stays. The articles page
+    of an older website is looked after by the older code, so it only goes when its owner disconnects."""
+    there = articles_of(website.on)
     leaving = {queue.id_in(name) for job in website.jobs if job.kind == WebsiteJob.REMOVE and not queue.is_ending(job) for name in job.about}
     chosen = [row for each, row in there.items() if not article_id or each == article_id]
     stays = there.keys() - {row.article_id for row in chosen} - leaving
     page = next((row for row in website.on if row.kind == WebsiteChange.SETUP and row.made.get("files") and row.made.get("addresses")), None)
-    return Going(chosen, None if stays else page)
+    return Going(chosen, None if stays or website.older and not disconnects else page)
 
 
 # --- before the press ----------------------------------------------------------------------------------------------
@@ -70,9 +80,12 @@ def article(website: "Website", article_id: str, titles: Mapping[str, str]) -> O
 
 def everything(website: "Website", titles: Mapping[str, str]) -> List[Dict[str, Any]]:
     """What a founder can choose for the whole website."""
-    if website.connection is None or website.connection.state == WebsiteConnection.State.DISCONNECTED or not website.known:
+    if website.connection is None or website.connection.state == WebsiteConnection.State.DISCONNECTED or not (website.known or website.older):
         return []
-    what, nothing = going(website), Going([], None)
+    what, nothing = going(website, disconnects=True), Going([], None)
+    if website.older and not older.is_known(website):
+        return [_way(website, KEEP, "Disconnect and keep your articles", "No page stops working. What MLAI added to your website stays there, and MLAI can't "
+                     f"change it any more. {_PICTURES}", "Disconnect", nothing, titles)]
     if not what.pages and any(row.made.get("files") for row in website.on):
         return [_way(website, KEEP, "Disconnect your website", "No page stops working. What MLAI added to your code stays there.", "Disconnect", nothing, titles),
                 _way(website, TAKE_OUT, "Disconnect and take everything out", "No page stops working. All that MLAI added to your code goes, and the rest of it "
@@ -80,11 +93,14 @@ def everything(website: "Website", titles: Mapping[str, str]) -> List[Dict[str, 
     if not what.pages:
         return [_way(website, KEEP, "Disconnect your website", "Nothing from MLAI is on your website, so nothing changes there.", "Disconnect", nothing, titles)]
     ours, own, one = named(what), f" {_OWN}" if what.page else "", what.pages == 1
+    off = going(website)
+    remove_all = _way(website, REMOVE_ALL, "Take all articles off", f"{_so_many(off)}: {named(off)}. Your website stays connected, and you still have your "
+                      f"articles here.{own if off.page else ' Your articles page stays too.' if what.page else ''}", "Take all off", off, titles)
+    pictures = f" {_PICTURES}" if any(row.imported for row in what.articles) else ""
     return [
-        _way(website, REMOVE_ALL, "Take all articles off", f"{_so_many(what)}: {ours}. Your website stays connected, and you still have your articles here.{own}",
-             "Take all off", what, titles),
+        *([remove_all] if off.pages else []),
         _way(website, KEEP, "Disconnect and keep your articles", f"No page stops working: {ours} {'stays' if one else 'stay'} on your website, in your own code. "
-             f"MLAI can't change {'it' if one else 'them'} any more.", "Disconnect", nothing, titles),
+             f"MLAI can't change {'it' if one else 'them'} any more.{pictures}", "Disconnect", nothing, titles),
         _way(website, TAKE_OUT, "Disconnect and take everything out", f"{_so_many(what)}: {ours}. All that MLAI added to your code goes, and the rest of it stays "
              f"as it is.{own}", "Disconnect and take out", what, titles)]
 
@@ -154,9 +170,25 @@ def now(website: "Website", article_id: str = "") -> Optional[Dict[str, Any]]:
         which, "Disconnecting your website"), "state": state, "words": words, "buttons": buttons}
 
 
+def ask_again_in(now: Optional[Mapping[str, Any]]) -> int:
+    """How long a screen that shows this can wait before it asks how it is."""
+    return LATER if now is None else SOON if any(each["busy"] for each in now["buttons"]) else WHILE
+
+
+def looking(website: "Website", job: WebsiteJob) -> Dict[str, Any]:
+    """The same for the job that finds out what of ours is in the code of an older website. Until then nobody can say which
+    pages would stop working."""
+    if job.problem:
+        found = said(job.problem, host=website.host, link=job.link, off=True)
+        return {"does": queue.LOOK_BACK, "title": "We can't see yet what MLAI added to your website", "state": NEEDS_YOU if job.problem in FOUNDER else ON_US,
+                "words": found["words"], "buttons": [leads(found["action"])] if found["action"] else []}
+    return {"does": queue.LOOK_BACK, "title": "Finding what MLAI added to your website", "state": "looking",
+            "words": LONGER if job.attempts > 1 else "This takes about a minute. Then you can take it off.", "buttons": [busy("Looking", job.step)]}
+
+
 def last(website: "Website") -> Optional[Dict[str, Any]]:
     """How the last one ended, for as long as that says something."""
-    if website.connection is None or not website.known:
+    if website.connection is None or not (website.known or website.older):
         return None
     job = WebsiteJob.objects.filter(connection=website.connection, kind__in=(WebsiteJob.REMOVE, WebsiteJob.DISCONNECT), state__in=queue.ENDED).defer(
         "saved").order_by("-ended_at").first()
@@ -203,14 +235,14 @@ def is_left(job: WebsiteJob) -> bool:
 
 def _with(words: str, result: Mapping[str, Any]) -> str:
     if result.get("articles_page") == "theirs":
-        words += " Your articles page stays, because you wrote articles of your own there."
+        words += " Your articles page stays, because there is something of your own on it."
     if still := result.get("still_shown"):
         words += f" {after_leaving(still, host=str(result.get('host') or ''))}"
     return words
 
 
 def _line(each: Mapping[str, Any]) -> Dict[str, Any]:
-    return {"path": str(each.get("path") or ""), "line": each.get("line"), "words": str(each.get("words") or "")}
+    return {"path": str(each.get("path") or ""), "line": each.get("line"), "words": str(each.get("words") or ""), "link": str(each.get("link") or "")}
 
 
 def _access(connection: WebsiteConnection) -> Optional[str]:

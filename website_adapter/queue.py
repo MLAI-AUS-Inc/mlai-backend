@@ -22,7 +22,7 @@ from django.utils.dateparse import parse_datetime
 
 from content_factory.website_models import WebsiteConnection
 
-from . import changes as list_of_changes, ending
+from . import changes as list_of_changes, ending, older
 from .changes import NotAllowed
 from .models import WebsiteChange, WebsiteJob, WebsiteSetup
 from .words import PROBLEMS
@@ -41,6 +41,8 @@ WAITS_FOR_MONEY = frozenset({WebsiteJob.CONNECT, WebsiteJob.CHECK})
 _CANCEL, _MAKE_WAY, _ONCE_MORE = "cancel", "make_way", "once_more"
 #: What a disconnect is about: whether our articles stay in their code.
 KEEP, TAKE_OUT = "keep", "take_out"
+#: What a check is about that only finds out what of ours is in the code of an older website (``older.py``).
+LOOK_BACK = "look_back"
 _LARGE = ("saved", "request", "result")
 _SETUP = ("facts", "method", "look", "notes", "prepared_commit", "prepared_at")
 _MOST_LOOK = 8 * 1024 * 1024
@@ -181,12 +183,13 @@ def _seen_at_once(*, quiet: int):
 
 def claim(worker: str, kinds: Sequence[str]) -> Optional[Dict[str, Any]]:
     """The next job, with everything the worker needs to know. None when there is nothing to do."""
+    may = Q(kind__in=list(kinds))
     if money_is_spent():
-        kinds = [kind for kind in kinds if kind not in WAITS_FOR_MONEY]
+        may &= ~Q(kind__in=WAITS_FOR_MONEY) | Q(about__contains=[LOOK_BACK])        # Looking back costs nothing.
     for _ in range(20):
         try:
             with transaction.atomic():
-                job = _next(kinds)
+                job = _next(may)
                 if job is None:
                     return None
                 if job.state == WebsiteJob.WORKING and _is_over(job):
@@ -241,13 +244,13 @@ def nobody_came(minutes: int):
     return WebsiteJob.objects.filter(_due(since), ~Exists(lately))
 
 
-def _next(kinds: Sequence[str]) -> Optional[WebsiteJob]:
+def _next(may: Q) -> Optional[WebsiteJob]:
     there = WebsiteJob.objects.filter(connection=OuterRef("connection")).exclude(pk=OuterRef("pk"))
     busy = there.filter(state=WebsiteJob.WORKING)
     # Their host is at work on an older change of ours. A second one now would make it hard to say which of them it can't build.
     going_live = there.filter(state=WebsiteJob.QUEUED, not_before__isnull=False, attempts=0, problem="", created_at__lt=OuterRef("created_at"))
     first = Case(*(When(kind=kind, then=Value(place)) for kind, place in _ORDER.items()), output_field=IntegerField())
-    return (WebsiteJob.objects.select_for_update(skip_locked=True).filter(_due(timezone.now()), ~Exists(busy), ~Exists(going_live), kind__in=list(kinds))
+    return (WebsiteJob.objects.select_for_update(skip_locked=True).filter(_due(timezone.now()), may, ~Exists(busy), ~Exists(going_live))
             .order_by(first, Coalesce("not_before", "created_at"), "created_at").first())
 
 
@@ -339,6 +342,8 @@ def finish(job_id, worker: str, answer: Mapping[str, Any]) -> None:
     _save(job)
     if job.state == WebsiteJob.DONE:
         _go_on_with_the_others(job)
+        if kind in (WebsiteJob.REMOVE, WebsiteJob.DISCONNECT):
+            older.taken_off(job)
         if kind == WebsiteJob.DISCONNECT:
             ending.end(job)
 
@@ -431,7 +436,8 @@ def _with_its_website(job: WebsiteJob) -> Dict[str, Any]:
     connection = WebsiteConnection.objects.select_related("organization").get(pk=job.connection_id)
     setup = WebsiteSetup.objects.filter(pk=connection.pk).defer("look").first()
     rows = WebsiteChange.objects.filter(connection=connection).order_by("number")
-    return {"id": str(job.pk), "kind": job.kind, "request": {**job.request, **_as_live(job, rows)}, "saved": job.saved, "attempts": job.attempts,
+    request = {**job.request, **_as_live(job, rows), **older.look_back(job, connection, has_record=setup is not None)}
+    return {"id": str(job.pk), "kind": job.kind, "request": request, "saved": job.saved, "attempts": job.attempts,
             "website": about(connection, setup), "setup": _setup(setup), "author": author(job, connection),
             "changes": [list_of_changes.sent(row, contents=row.state in (WebsiteChange.WAITING, WebsiteChange.PUBLISHING)) for row in rows],
             "others": [{"id": str(other.pk), "kind": other.kind, "state": other.state} for other in unfinished(connection) if other.pk != job.pk]}

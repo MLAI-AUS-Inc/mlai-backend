@@ -28,13 +28,13 @@ _IN_SHORT = {"Checking it with your newest code": "Checking", "Adding it to a co
              "Taking it out again": "Taking it back", "Putting it back": "Putting it back", "Leaving your website as it is": "Stopping"}
 _DOING = {WebsiteJob.PUBLISH: (PUBLISHING, "Publishing"), WebsiteJob.REMOVE: (REMOVING, "Taking it off"), WebsiteJob.DISCONNECT: (LEAVING, "Disconnecting")}
 #: Milliseconds until a screen asks again. It also asks when the founder comes back to it.
-_SOON, _WHILE, _LATER = 3_000, 20_000, 60_000
+SOON, WHILE, LATER = 3_000, 20_000, 60_000
 NOT_YOURS = "Ask the owner of your startup to publish this."
 TAKE_OFF, STAY = "remove_article", "stay"
 #: While it goes on by itself.
 _LEAVE = {PUBLISHING: "You can leave this page. We'll tell you when it's live.", REMOVING: "You can leave this page. We'll tell you when it's done.",
           LEAVING: "You can leave this page. We'll tell you when it's done."}
-_LONGER = "This takes longer than usual. We keep trying, and you can leave this page."
+LONGER = "This takes longer than usual. We keep trying, and you can leave this page."
 _BEHIND = "Something else on your website is being finished first. This one follows by itself."
 _EARLIER = "The version from before your last change is going live now. Publish again for this one."
 _WITH_PAGE = "This also puts your articles page on your website."
@@ -80,8 +80,8 @@ def ask_again_in(website: "Website", things: Iterable[Optional[Mapping[str, Any]
     """How long a screen that shows ``things`` can wait before it asks how they are."""
     states = {website.standing["state"], *(thing["state"] for thing in things if thing)}
     if states & {PUBLISHING, REMOVING}:
-        return _SOON
-    return _WHILE if states & {GETTING_READY, LEAVING, NEEDS_YOU, WE_ARE_ON_IT, ON_US} else _LATER
+        return SOON
+    return WHILE if states & {GETTING_READY, LEAVING, NEEDS_YOU, WE_ARE_ON_IT, ON_US} else LATER
 
 
 def _as_sent(thing: _Thing, shown: _Shown, may: bool) -> Dict[str, Any]:
@@ -137,7 +137,7 @@ def on_its_way(website: "Website", job: WebsiteJob, *, name: str = "", view: But
     if job.problem:
         return _stopped(website, job, view)
     if job.state == WebsiteJob.QUEUED and job.attempts > 1:
-        return state, _LONGER, working_on_it, None
+        return state, LONGER, working_on_it, None
     if job.state == WebsiteJob.QUEUED and not job.step:
         working = next((other for other in website.jobs if other.state == WebsiteJob.WORKING), None)
         if working and name in working.about:         # It is being checked. That counts.

@@ -44,7 +44,7 @@ def said(website: Website) -> str:
     pages = [f"- `{page}`" for page in sorted({page for row in on for page in row.made.get("addresses") or ()})]
     return "\n\n".join([
         f"# Take out what MLAI added to {repository}",
-        f"This takes out {ways_out.named(ways_out.going(website))}. You can do it yourself, or give this whole text to your coding agent. Everything "
+        f"This takes out {ways_out.named(ways_out.going(website, disconnects=True))}. You can do it yourself, or give this whole text to your coding agent. Everything "
         "else in your code stays as it is. If you wrote something of your own in one of these places, keep it.",
         *_part("Delete these files", gone), *_part("Put these files back as they were before", back),
         *(["## Change these files", *changed] if changed else ()), *_part("Take out your own links to these pages, because they are gone now", pages),

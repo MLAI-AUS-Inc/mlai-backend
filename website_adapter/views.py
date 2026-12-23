@@ -10,7 +10,7 @@ from rest_framework.views import APIView
 
 from core.permissions import HasRooApiKey
 
-from . import access, changes, files, queue
+from . import access, changes, files, older, queue
 from .models import WebsiteChange, WebsiteJob
 
 _MOST_BYTES = 48 * 1024 * 1024
@@ -110,10 +110,10 @@ class TokenView(_Worker):
     def post(self, request, job_id):
         job = queue.held(job_id, self.worker)
         try:
-            key = access.key_for(job.connection, write=self.said.get("write") is True)
+            key = access.key_for(job.connection, write=self.said.get("write") is True, workflows=older.may_have_checks(job))
         except access.NoAccess as why:
             return Response({"problem": "reconnect_github", "words": str(why), "link": ""})
-        return Response({"token": key.token, "seconds": key.seconds})
+        return Response({"token": key.token, "seconds": key.seconds, "workflows": key.workflows})
 
 
 class FilesView(_Worker):

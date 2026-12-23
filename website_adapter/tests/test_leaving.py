@@ -10,7 +10,7 @@ from django.utils import timezone
 
 import website_adapter
 from content_factory.models import OrganizationContentConfig
-from content_factory.website_connections import contract_for, transition_connection
+from content_factory.website_connections import contract_for, offboard_website_connections, transition_connection
 from content_factory.website_models import WebsiteConnection
 from content_factory.website_reconciliation import process_website_connection_operations
 from founder_tools.models import VibeRaisingCompany, VibeRaisingProfile
@@ -170,6 +170,10 @@ class Press(_OnTheirWebsite, TestCase):
             self.assertEqual(len(answer.json()["ways"]), 3, "the answer has what they need to press again")
         self.assertEqual(WebsiteJob.objects.count(), 0)
 
+    def test_the_screen_of_one_article_has_the_other_ways_out_too(self):
+        self.assertEqual(self.app.leave("disconnect_take_out", self.one, pages=3).status_code, 202)
+        self.assertEqual({each["article_id"] for each in self.worker.claim()["request"]["articles"]}, {str(self.one.pk), str(self.two.pk)}, "it means the whole website")
+
     def test_two_that_nobody_began_with_go_together(self):
         self.app.leave("remove_article", self.one)
         self.app.leave("remove_article", self.two)
@@ -301,13 +305,16 @@ class Press(_OnTheirWebsite, TestCase):
     def test_what_the_founder_may_want_to_look_at(self):
         self.app.leave("remove_article", self.one)
         self.turn("done", changes=[self.gone(self.one)], result=self.told(
-            self.one, articles_page="theirs", still_named=[{"path": "app/page.tsx", "line": 12, "words": "Read How to pitch"}], by_hand=[{"path": "public/feed.xml", "words": "Made by your own script"}]))
+            self.one, articles_page="theirs", still_named=[{"path": "app/page.tsx", "line": 12, "words": "Read How to pitch"}], by_hand=[{"path": "public/feed.xml", "words": "Made by your own script"}],
+            edited=[{"path": "components/Header.tsx"}]))
         WebsiteJob.objects.update(ended_at=timezone.now() - timedelta(days=3))
         last = self.app.leaving()["last"]
-        self.assertEqual(last["words"], "How to pitch is no longer on example.test. Your articles page stays, because you wrote articles of your own there.")
+        self.assertEqual(last["words"], "How to pitch is no longer on example.test. Your articles page stays, because there is something of your own on it.")
         self.assertEqual(last["notes"], [
-            {"title": "Your own pages still speak of something that is gone", "items": [{"path": "app/page.tsx", "line": 12, "words": "Read How to pitch"}]},
-            {"title": "Good to know", "items": [{"path": "public/feed.xml", "line": None, "words": "Made by your own script"}]}])
+            {"title": "Your own pages still speak of something that is gone", "items": [{"path": "app/page.tsx", "line": 12, "words": "Read How to pitch", "link": ""}]},
+            {"title": "Good to know", "items": [{"path": "public/feed.xml", "line": None, "words": "Made by your own script", "link": ""}]},
+            {"title": "You had changed what MLAI had added here, and that went too. The history on GitHub still has it",       # Their header itself didn't.
+             "items": [{"path": "components/Header.tsx", "line": None, "words": "", "link": ""}]}])
         WebsiteJob.objects.update(ended_at=timezone.now() - timedelta(days=15))
         self.assertIsNone(self.app.leaving()["last"])
         WebsiteJob.objects.update(ended_at=timezone.now() - timedelta(hours=2), result=self.told(self.one))
@@ -468,6 +475,15 @@ class Disconnecting(_OnTheirWebsite, TestCase):
             self.assertEqual((setup.facts, setup.method_version, queue.unfinished(connection)), ({}, 0, []), action)
             self.assertEqual(WebsiteChange.objects.filter(state="live").count(), 3)
             WebsiteConnection.objects.update(state="connected")
+
+    def test_a_startup_that_is_deleted(self):
+        self.app.leave("remove_all")
+        self.worker.claim()
+        queue.ask(self.website, "check", about=["another:v1"])
+        offboard_website_connections(self.website.organization, purge=True)
+        self.assertEqual([(job.kind, job.stop) for job in queue.unfinished(self.connection())], [("remove", "cancel")], "a worker is asked to stop")
+        self.connection().delete()
+        self.assertFalse(WebsiteChange.objects.exists() or WebsiteJob.objects.exists() or WebsiteSetup.objects.exists())
 
     def test_losing_access_on_github_forgets_nothing(self):
         waiting = queue.ask(self.website, "check", about=["another:v1"])
