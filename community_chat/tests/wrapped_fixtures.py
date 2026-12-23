@@ -11,13 +11,9 @@ MP4 = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64
 JPEG_HEAD = b"\xff\xd8\xff\xe0"
 
 
-def photo(kind="JPEG", size=(640, 480), exif=None):
+def photo(kind="JPEG", size=(640, 480), **options):
     out = io.BytesIO()
-    picture = Image.new("RGB", size, (200, 120, 40))
-    if exif is not None:
-        picture.save(out, kind, exif=exif)
-    else:
-        picture.save(out, kind)
+    Image.new("RGB", size, (200, 120, 40)).save(out, kind, **options)
     return out.getvalue()
 
 

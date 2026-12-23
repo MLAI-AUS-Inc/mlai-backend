@@ -2,13 +2,20 @@
 
 import argparse
 import io
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
 import unittest
 from datetime import date, datetime, timezone as tz
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-import yaml
 from django.test import SimpleTestCase
 from django.urls import resolve, reverse
 from rest_framework.test import APIRequestFactory
@@ -182,25 +189,81 @@ class WrappedWorkerDeploymentTests(unittest.TestCase):
         PeriodicCommand().add_arguments(parser)
         self.assertEqual(parser.parse_args(["process_wrapped", "--poll-seconds", "30"]).command_name, "process_wrapped")
 
-    def test_worker_is_opt_in_stops_with_other_writers_and_supports_external_db(self):
-        worker = yaml.safe_load((ROOT / "docker-compose.yml").read_text())["services"]["wrapped-worker"]
-        self.assertEqual(worker["profiles"], ["wrapped"])
-        self.assertEqual(worker["environment"]["RUN_MIGRATIONS_ON_START"], "0")
-        self.assertIn("manage.py migrate --check --noinput", worker["command"])
-        self.assertIn("run_periodic_command process_wrapped", worker["command"])
-        self.assertIn("--health-file /tmp/mlai-wrapped.ok", worker["command"])
-        self.assertIn("mlai-wrapped.ok", " ".join(worker["healthcheck"]["test"]))
-        self.assertIn("wrapped-worker:", (ROOT / "docker-compose.external-db.yml").read_text())
-        runtime = (ROOT / "scripts/runtime-services.sh").read_text()
-        self.assertIn("wrapped_runtime_services=(wrapped-worker)", runtime)
-        self.assertIn('"${wrapped_runtime_services[@]}"', runtime.split("all_runtime_writer_services=(")[1])
+    def test_worker_is_opt_in_checks_the_schema_and_reports_health_from_its_own_file(self):
+        for managed in (False, True):
+            worker = _compose(managed)["services"]["wrapped-worker"]
+            self.assertEqual(worker["profiles"], ["wrapped"])
+            self.assertEqual(worker["environment"]["RUN_MIGRATIONS_ON_START"], "0")
+            self.assertEqual(worker["environment"].get("MLAI_DATABASE_MODE"), "external" if managed else None)
+            self.assertEqual(list(worker.get("depends_on") or {}), [] if managed else ["db"])
+
+            shell, flags, script = worker["command"]
+            self.assertEqual((shell, flags), ("sh", "-ec"))
+            check, run = (shlex.split(step) for step in script.split(";"))
+            self.assertEqual(check, ["python", "manage.py", "migrate", "--check", "--noinput"])
+            self.assertEqual(run[:4], ["exec", "python", "manage.py", "run_periodic_command"])
+            parser = argparse.ArgumentParser()
+            PeriodicCommand().add_arguments(parser)
+            options = parser.parse_args(run[4:])
+            self.assertEqual((options.command_name, options.poll_seconds, options.continue_on_error),
+                             ("process_wrapped", 30, True))
+
+            kind, *probe = worker["healthcheck"]["test"]
+            self.assertEqual(kind, "CMD")
+            with tempfile.TemporaryDirectory() as tmp:
+                beat = Path(tmp) / "beat"
+                probe[-1] = probe[-1].replace(options.health_file, str(beat))
+                probe[0] = sys.executable
+                self.assertEqual(subprocess.run(probe, timeout=10).returncode, 1)
+                beat.touch()
+                self.assertEqual(subprocess.run(probe, timeout=10).returncode, 0)
+                os.utime(beat, (time.time() - 3600,) * 2)
+                self.assertEqual(subprocess.run(probe, timeout=10).returncode, 1)
+
+    def test_worker_is_stopped_with_the_other_writers_but_not_started_by_default(self):
+        self.assertEqual(_bash('printf "%s\n" "${wrapped_runtime_services[@]}"'), ["wrapped-worker"])
+        self.assertIn("wrapped-worker", _bash('printf "%s\n" "${all_runtime_writer_services[@]}"'))
+        self.assertNotIn("wrapped-worker", _bash('printf "%s\n" "${runtime_services[@]}"'))
 
     def test_deploy_keeps_the_worker_draining_after_the_card_is_hidden(self):
-        script = (ROOT / "deploy.sh").read_text()
-        self.assertIn("read_env_value COMMUNITY_CHAT_WRAPPED_ENABLED", script)
-        self.assertIn("read_env_value COMMUNITY_CHAT_WRAPPED_WORKER_ENABLED", script)
-        self.assertIn('runtime_services+=("\\${wrapped_runtime_services[@]}")', script)
-        example = (ROOT / ".env.example").read_text()
-        for name in ("COMMUNITY_CHAT_WRAPPED_ENABLED=false", "COMMUNITY_CHAT_WRAPPED_WORKER_ENABLED=false",
-                     "COMMUNITY_CHAT_WRAPPED_AUDIENCE=pilot", "COMMUNITY_CHAT_WRAPPED_SELFIE_RETENTION_HOURS=24"):
-            self.assertIn(name, example)
+        deploy = (ROOT / "deploy.sh").read_text()
+        begin = deploy.index("    if printf '%s\\n' \"\\$(read_env_value COMMUNITY_CHAT_WRAPPED_ENABLED)\"")
+        end = "docker compose rm -f wrapped-worker || true\n    fi\n"
+        decision = deploy[begin:deploy.index(end, begin) + len(end)].replace("\\$", "$")
+        script = "\n".join([
+            'read_env_value() { case "$1" in COMMUNITY_CHAT_WRAPPED_ENABLED) printf "%s" "$CARD";; '
+            'COMMUNITY_CHAT_WRAPPED_WORKER_ENABLED) printf "%s" "$WORKER";; esac; }',
+            'docker() { echo "docker $*"; }',
+            decision,
+            'printf "%s\n" "${runtime_services[@]}"',
+        ])
+        for card, worker, kept in (("true", "false", True), ("false", "true", True), ("true", "true", True),
+                                   (" True ", "", True), ("false", "false", False), ("", "", False),
+                                   ("truthy", "off", False)):
+            with self.subTest(card=card, worker=worker):
+                lines = _bash(script, CARD=card, WORKER=worker)
+                self.assertEqual("wrapped-worker" in lines, kept)
+                self.assertEqual("docker compose stop wrapped-worker" in lines, not kept)
+                self.assertEqual("docker compose rm -f wrapped-worker" in lines, not kept)
+
+
+def _bash(script, **env):
+    """Lines printed by ``script`` after sourcing the real runtime service lists."""
+    return subprocess.run(
+        ["bash", "-c", "set -euo pipefail\nsource scripts/runtime-services.sh\n" + script],
+        cwd=ROOT, env={"PATH": os.environ["PATH"], **env}, text=True, capture_output=True, check=True, timeout=10,
+    ).stdout.splitlines()
+
+
+def _compose(managed):
+    """The merged Compose model, as ``docker compose`` reads the files on the host."""
+    files = ["docker-compose.yml"] + (["docker-compose.external-db.yml"] if managed else [])
+    with tempfile.TemporaryDirectory() as tmp:
+        for name in files:
+            shutil.copy(ROOT / name, Path(tmp) / name)
+        (Path(tmp) / ".env").write_text(
+            f"COMPOSE_FILE={':'.join(files)}\nMLAI_MANAGED_DATABASE_HOST=private-db.example.test\n")
+        return json.loads(subprocess.check_output(
+            ["docker", "compose", "--profile", "*", "config", "--format", "json"],
+            cwd=tmp, env={"PATH": os.environ["PATH"], "HOME": os.path.expanduser("~")}, timeout=60,
+        ))

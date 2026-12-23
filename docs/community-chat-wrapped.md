@@ -57,6 +57,18 @@ Only approved members are accepted. Every response carries
 
 Every member endpoint except `photos/<n>/` answers with the status object.
 
+A member can always see their status, turn sharing off and withdraw, whatever
+the master switch, the audience or `COMMUNITY_CHAT_WRAPPED_YEAR` says. Opting
+in and turning sharing on are the only calls the rollout gates.
+
+When the member has no live request for the current Wrapped year, `GET`,
+`share/` with `{"public": false}` and `DELETE` act on their newest live request
+from an earlier year, so last year's public link can still be switched off or
+deleted after the year moves on. `start/` and `share/` with `{"public": true}`
+only ever act on the current year. A member who opts in for the new year while
+last year's request is still live sees the new request; withdrawing it brings
+last year's back into reach.
+
 ### The status object
 
 ```json
@@ -125,8 +137,8 @@ Every member endpoint except `photos/<n>/` answers with the status object.
 
 | Field | Notes |
 | --- | --- |
-| `available` | `false` when Wrapped is switched off or the member is not in the current rollout. The client hides the card. Every other field is still present, with `state` `none`. The write endpoints answer `404 wrapped_unavailable`. |
-| `year` | The Wrapped year the backend is serving. |
+| `available` | Whether the member may opt in and turn sharing on. `false` when Wrapped is switched off or the member is not in the current rollout; `start/` and turning sharing on then answer `404 wrapped_unavailable`. Every other field is still present. When `state` is `none` or `withdrawn` the client hides the card. For any other state the client keeps showing the member's existing Wrapped with its "stop sharing" and "delete" controls, which always work. |
+| `year` | The year of the request this status describes. With no live request, the Wrapped year the backend is serving. |
 | `state` | One of the states above. |
 | `working` | `true` for `matching`, `queued`, `making` and `needs_attention`. Poll while it is `true`. |
 | `poll_after_seconds` | How long to wait before the next `GET`: `5` for `matching` and `making`, `30` for `queued` and `needs_attention`, otherwise `null`. |
@@ -180,7 +192,10 @@ and answers `409 wrong_state`.
 ### `POST wrapped/share/`
 
 JSON `{"public": true}` or `{"public": false}`. Allowed only from `ready`.
-Answers `200` with the status object.
+Answers `200` with the status object. Turning sharing off works when Wrapped is
+switched off, when the member has left the rollout and for a request from an
+earlier year. Turning it on needs the rollout and a request for the current
+year.
 
 Turning sharing on creates the link. Turning it off removes it: the share page,
 poster and video answer "not found" at once. Turning it on again creates a new
@@ -193,7 +208,8 @@ cannot be recalled. Say so beside the switch.
 Withdraws and deletes: the photo, the video, the poster, the stats snapshot and
 the public link. Both consents are recorded as withdrawn. Answers `200` with
 the status object in state `withdrawn` (or `none` when there was nothing to
-delete). The member can start again.
+delete). The member can start again. It works when Wrapped is switched off and
+for a request from an earlier year.
 
 ### `GET wrapped/photos/<n>/`
 
@@ -208,7 +224,7 @@ bodies.
 
 | Status | `error` | When |
 | --- | --- | --- |
-| 404 | `wrapped_unavailable` | Wrapped is off, or the member is not in the rollout |
+| 404 | `wrapped_unavailable` | Opting in or turning sharing on while Wrapped is off, or the member is not in the rollout |
 | 400 | `consent_required` | `consent_photo_match` was not `true` |
 | 409 | `consent_version_changed` | `consent_version` is not the current wording. The body also carries `consent`; show it and ask again |
 | 400 | `photo_required` | No `photo` file |
@@ -276,9 +292,8 @@ alert per shared video per hour at most.
 
 Base path `https://api.mlai.au/api/v1/community-chat/admin/wrapped/`. They use
 the MLAI Chat Admin gate (an MLAI admin on their own verified device
-installation) and additionally need the `admin` role or a superuser. When
-`COMMUNITY_CHAT_WRAPPED_OPERATOR_ACCOUNT_IDS` is set, only those accounts
-qualify. Everyone else gets `403 not_authorised`. An unknown request ID
+installation) and additionally need the `admin` role or a superuser.
+Everyone else gets `403 not_authorised`. An unknown request ID
 answers `404 not_found`, and a malformed body or query `400 invalid_request`.
 Every action is written to the request's event history.
 
@@ -378,16 +393,20 @@ photo again.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `COMMUNITY_CHAT_WRAPPED_ENABLED` | `false` | Master switch. Off hides the card (`available: false`) and refuses writes. The share page, withdrawal and cleanup keep working, so switching off never strands a member's data |
+| `COMMUNITY_CHAT_WRAPPED_ENABLED` | `false` | Master switch. Off refuses opt-in and turning sharing on (`available: false`). Status, turning sharing off, withdrawal, the share page and cleanup keep working, so switching off never strands a member's data or a public link |
 | `COMMUNITY_CHAT_WRAPPED_AUDIENCE` | `pilot` | `allowlist`: only `COMMUNITY_CHAT_WRAPPED_ACCOUNT_IDS`. `pilot`: the allowlist, MLAI admins and committee, and volunteers. `members`: every approved member |
 | `COMMUNITY_CHAT_WRAPPED_ACCOUNT_IDS` | empty | Comma-separated account IDs that are always in the rollout |
-| `COMMUNITY_CHAT_WRAPPED_OPERATOR_ACCOUNT_IDS` | empty | When set, only these admin accounts may use the admin endpoints |
-| `COMMUNITY_CHAT_WRAPPED_YEAR` | `2026` | The year being served |
-| `COMMUNITY_CHAT_WRAPPED_ALERT_CHANNEL` | empty | Slack channel ID for admin alerts. Empty sends none |
+| `COMMUNITY_CHAT_WRAPPED_YEAR` | `2026` | The year members opt in for. A live request from an earlier year stays visible to its member, who can still stop sharing it or delete it |
+| `COMMUNITY_CHAT_WRAPPED_ALERT_CHANNEL` | empty | Slack channel ID for admin alerts. While it is empty every alert stays owed and is sent by the worker once a channel is set |
 | `COMMUNITY_CHAT_WRAPPED_SHARE_BASE_URL` | `COMMUNITY_CHAT_FRONTEND_URL` | Public origin of the share page |
 | `COMMUNITY_CHAT_WRAPPED_INVITE_URL` | `https://mlai.au/community` | Where "Make your own" goes |
 | `COMMUNITY_CHAT_WRAPPED_SELFIE_RETENTION_HOURS` | `24` | Longest a photo is kept. Changing it changes what the consent wording promises |
 | `COMMUNITY_CHAT_WRAPPED_X_PLAYER_CARD_ENABLED` | `false` | Send X's player card tags instead of the large image card |
+
+Set `COMMUNITY_CHAT_WRAPPED_ALERT_CHANNEL` before turning
+`COMMUNITY_CHAT_WRAPPED_ENABLED` on. Without a channel no admin hears about a
+new request; `process_wrapped --status` then shows the unsent alerts as
+`alerts_owed`.
 
 A volunteer, for the pilot, is a member with an approved volunteer recognition
 or a recorded volunteer check-in. A member who already has a request keeps
@@ -401,16 +420,21 @@ version whenever the wording changes.
 ### Worker
 
 `python manage.py process_wrapped` runs one pass: it delivers admin alerts that
-failed to send, takes missing stats snapshots, deletes photos past their
-deadline, and empties storage for withdrawn or deleted requests. In production
+are still owed, takes missing stats snapshots, deletes photos past their
+deadline, and empties storage that a withdrawal, an account deletion or an
+operator's change could not empty at once. In production
 it runs as the `wrapped-worker` service (Compose profile `wrapped`) every 30
-seconds. `--status` prints counts only.
+seconds. `--status` prints counts only: requests per state, `alerts_owed`,
+`snapshots_missing`, `holding_media` (requests that still hold a photo, a
+video or a poster), `photos_past_deadline` and `cleanup_due`.
 
 `deploy.sh` starts the worker when `COMMUNITY_CHAT_WRAPPED_ENABLED` or
 `COMMUNITY_CHAT_WRAPPED_WORKER_ENABLED` is `true`. After switching Wrapped
 off, keep `COMMUNITY_CHAT_WRAPPED_WORKER_ENABLED=true` until
-`process_wrapped --status` shows no photos past their deadline and no cleanup
-due, so photos already stored are still deleted on time.
+`process_wrapped --status` shows `holding_media`, `photos_past_deadline` and
+`cleanup_due` all at zero. While any request still holds media, a later
+withdrawal or account deletion can leave storage for the worker to empty, and
+photos already stored must still be deleted on time.
 
 ### Privacy rules the code keeps
 
@@ -423,5 +447,6 @@ due, so photos already stored are still deleted on time.
   recorded as permission.
 - Badges and badge-derived stats follow the stricter sharing rule of the stat
   sheet: only for a published profile, and only badges other members can see.
-- Deleting the account, or its Chat profile, removes the request and schedules
-  its storage for removal.
+- Deleting the account, or its Chat profile, removes the request and empties
+  its storage as soon as the deletion commits. If storage cannot be reached,
+  the removal stays scheduled and the worker retries it.

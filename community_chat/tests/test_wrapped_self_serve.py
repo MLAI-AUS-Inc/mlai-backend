@@ -11,7 +11,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
 from django.test import TestCase, override_settings
 from django.utils import timezone
-from PIL import Image
+from PIL import Image, PngImagePlugin
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from community_chat import wrapped, wrapped_storage, wrapped_views as views
@@ -34,7 +34,7 @@ CONSENT = {"consent_version": wrapped.CONSENT_VERSION, "consent_photo_match": "t
     COMMUNITY_CHAT_WRAPPED_ALERT_CHANNEL="CWRAPPED", COMMUNITY_CHAT_WRAPPED_YEAR=2026,
     COMMUNITY_CHAT_WRAPPED_SHARE_BASE_URL="https://chat.example.test",
     COMMUNITY_CHAT_WRAPPED_INVITE_URL="https://mlai.example.test/community",
-    COMMUNITY_CHAT_WRAPPED_OPERATOR_ACCOUNT_IDS="", COMMUNITY_CHAT_WRAPPED_X_PLAYER_CARD_ENABLED=False,
+    COMMUNITY_CHAT_WRAPPED_X_PLAYER_CARD_ENABLED=False,
     COMMUNITY_CHAT_VOLUNTEER_COMMUNITY="wrapped.example.test", COMMUNITY_CHAT_FRONTEND_URL="https://chat.example.test",
 )
 class WrappedSelfServeTests(TestCase):
@@ -228,6 +228,19 @@ class WrappedSelfServeTests(TestCase):
         stored = Image.open(io.BytesIO(self.bucket.objects[self.row().selfie["key"]].data))
         self.assertEqual((dict(stored.getexif()), stored.size), ({}, (480, 640)))
 
+    def test_comments_and_text_are_removed_from_the_stored_photo(self):
+        note = b"taken at 12 Example Street"
+        text = PngImagePlugin.PngInfo()
+        text.add_text("Comment", note.decode())
+        uploads = (photo(comment=note), photo("PNG", pnginfo=text))
+        for upload in uploads:
+            self.assertIn(note, upload)
+            self.assertEqual(self.start(image=upload).status_code, 201)
+            data = self.bucket.objects[self.row().selfie["key"]].data
+            self.assertNotIn(note, data)
+            self.assertEqual(Image.open(io.BytesIO(data)).size, (640, 480))
+            self.call(views.WrappedView, "delete", self.ada)
+
     def test_one_wrapped_per_member_and_the_reserved_steps_change_nothing(self):
         self.assertEqual(self.start().status_code, 201)
         again = self.start()
@@ -373,8 +386,6 @@ class WrappedSelfServeTests(TestCase):
             for view, method, data, kwargs in calls:
                 response = self.call(view, method, person, data, **kwargs)
                 self.assertEqual((response.status_code, response.data["error"]), (403, "not_authorised"))
-        with self.settings(COMMUNITY_CHAT_WRAPPED_OPERATOR_ACCOUNT_IDS=str(committee.pk)):
-            self.assertEqual(self.call(views.AdminWrappedListView, "get", self.operator).status_code, 403)
         with patch("community_chat.admin_views.is_mlai_admin_request", return_value=False):
             self.assertEqual(self.call(views.AdminWrappedListView, "get", self.operator).status_code, 403)
         self.assertFalse(WrappedEvent.objects.filter(kind="photo_viewed").exists())
@@ -568,6 +579,62 @@ class WrappedSelfServeTests(TestCase):
             self.assertEqual(self.call(views.WrappedView, "delete", self.ada).data["state"], "withdrawn")
             self.assertEqual((self.bucket.names(), self.client.get(f"/wrapped/{code}").status_code), ([], 404))
 
+    def test_sharing_can_be_turned_off_but_not_on_while_the_switch_is_off_or_the_member_left_the_rollout(self):
+        self.ready()
+        for closed in ({"COMMUNITY_CHAT_WRAPPED_ENABLED": False},
+                       {"COMMUNITY_CHAT_WRAPPED_ENABLED": False, "COMMUNITY_CHAT_WRAPPED_ACCOUNT_IDS": ""}):
+            on = self.call(views.WrappedShareView, "post", self.ada, {"public": True})
+            code = on.data["share"]["url"].rsplit("/", 1)[1]
+            with self.settings(**closed):
+                status = self.status()
+                self.assertEqual((status["available"], status["state"], status["share"]["public"]), (False, "ready", True))
+                self.assertTrue(status["video"]["url"])
+                off = self.call(views.WrappedShareView, "post", self.ada, {"public": False})
+                self.assertEqual((off.status_code, off.data["share"]["public"], off.data["share"]["url"]), (200, False, None))
+                self.assertEqual(self.client.get(f"/wrapped/{code}").status_code, 404)
+                refused = self.call(views.WrappedShareView, "post", self.ada, {"public": True})
+                self.assertEqual((refused.status_code, refused.data["error"]), (404, "wrapped_unavailable"))
+                self.assertEqual(self.start().status_code, 404)
+                self.assertIsNone(self.row().share_code)
+
+    def test_last_years_wrapped_can_be_unshared_and_deleted_after_the_year_moves_on(self):
+        code = self.shared()
+        old = self.row()
+        with self.settings(COMMUNITY_CHAT_WRAPPED_YEAR=2027):
+            self.assertEqual(self.client.get(f"/wrapped/{code}").status_code, 200)
+            status = self.status()
+            self.assertEqual((status["state"], status["year"], status["share"]["url"]),
+                             ("ready", 2026, f"https://chat.example.test/wrapped/{code}"))
+            self.assertEqual(status["video"]["filename"], "mlai-wrapped-2026.mp4")
+            on = self.call(views.WrappedShareView, "post", self.ada, {"public": True})
+            self.assertEqual((on.status_code, on.data["error"], on.data["state"]), (409, "wrong_state", "none"))
+            off = self.call(views.WrappedShareView, "post", self.ada, {"public": False})
+            self.assertEqual((off.status_code, off.data["year"], off.data["share"]["public"]), (200, 2026, False))
+            self.assertEqual(self.client.get(f"/wrapped/{code}").status_code, 404)
+
+            started = self.start()
+            self.assertEqual((started.status_code, started.data["state"], started.data["year"]), (201, "queued", 2027))
+            new = self.row()
+            self.assertEqual((new.year, WrappedRequest.objects.get(pk=old.pk).state), (2027, "ready"))
+            self.assertEqual(self.status()["year"], 2027)
+
+            first = self.call(views.WrappedView, "delete", self.ada)
+            self.assertEqual((first.data["state"], WrappedRequest.objects.get(pk=new.pk).state), ("withdrawn", "withdrawn"))
+            self.assertEqual((self.status()["state"], self.status()["year"]), ("ready", 2026))
+            self.assertEqual(len(self.bucket.names(f"wrapped/{old.pk}/")), 2)
+            second = self.call(views.WrappedView, "delete", self.ada)
+            self.assertEqual((second.data["state"], WrappedRequest.objects.get(pk=old.pk).state), ("withdrawn", "withdrawn"))
+            self.assertEqual((self.bucket.names(), self.status()["state"]), ([], "withdrawn"))
+
+    def test_last_years_wrapped_can_be_deleted_while_the_switch_is_off_and_the_member_is_outside_the_rollout(self):
+        code = self.shared()
+        with self.settings(COMMUNITY_CHAT_WRAPPED_YEAR=2027, COMMUNITY_CHAT_WRAPPED_ENABLED=False,
+                           COMMUNITY_CHAT_WRAPPED_ACCOUNT_IDS=""):
+            self.assertEqual((self.status()["available"], self.status()["state"]), (False, "ready"))
+            self.assertEqual(self.call(views.WrappedView, "delete", self.ada).data["state"], "withdrawn")
+            self.assertEqual((self.bucket.names(), self.client.get(f"/wrapped/{code}").status_code), ([], 404))
+            self.assertEqual(self.status()["state"], "none")
+
     def test_an_upload_finished_after_withdrawal_is_refused_and_cleaned_up(self):
         self.start()
         row = self.row()
@@ -633,11 +700,17 @@ class WrappedSelfServeTests(TestCase):
         self.assertEqual((row.alert_due, row.stats, row.badges), ("", STATS, BADGES))
         self.assertEqual(wrapped.tick(), {"alerts": 0, "snapshots": 0, "photos_expired": 0, "prefixes_cleaned": 0})
 
-    @override_settings(COMMUNITY_CHAT_WRAPPED_ALERT_CHANNEL="")
-    def test_without_a_channel_no_alert_is_sent_or_left_owing(self):
-        self.assertEqual(self.start().status_code, 201)
-        self.slack.assert_not_called()
-        self.assertEqual(self.row().alert_due, "")
+    def test_without_a_channel_the_alert_stays_owed_until_one_is_set(self):
+        with self.settings(COMMUNITY_CHAT_WRAPPED_ALERT_CHANNEL=""):
+            self.assertEqual(self.start().status_code, 201)
+            self.assertEqual(wrapped.tick()["alerts"], 0)
+            self.slack.assert_not_called()
+            self.assertEqual((self.row().alert_due, wrapped.worker_status()["alerts_owed"]), ("new", 1))
+        self.assertEqual(wrapped.tick()["alerts"], 1)
+        channel, text = self.slack.call_args.args
+        self.assertEqual(channel, "CWRAPPED")
+        self.assertIn("New MLAI Wrapped 2026 request from Ada Lovelace", text)
+        self.assertEqual((self.row().alert_due, self.slack.call_count), ("", 1))
 
     def test_storage_cleanup_is_retried_until_it_is_verified(self):
         self.ready()
@@ -653,12 +726,23 @@ class WrappedSelfServeTests(TestCase):
         self.assertEqual(wrapped.tick()["prefixes_cleaned"], 1)
         self.assertEqual((self.bucket.names(), WrappedCleanup.objects.count()), ([], 0))
 
-    def test_deleting_the_account_schedules_its_media_for_removal(self):
+    def test_deleting_the_account_removes_its_media_without_the_worker(self):
+        self.ready()
+        with self.captureOnCommitCallbacks(execute=True):
+            self.ada.delete()
+        self.assertEqual((WrappedRequest.objects.count(), self.bucket.names(), WrappedCleanup.objects.count()),
+                         (0, [], 0))
+
+    def test_media_of_a_deleted_request_is_left_to_the_worker_when_storage_is_down(self):
         self.ready()
         row = self.row()
-        WrappedRequest.objects.filter(user=self.ada).delete()
+        self.bucket.fail_deletes = True
+        with self.captureOnCommitCallbacks(execute=True):
+            WrappedRequest.objects.filter(user=self.ada).delete()
         self.assertEqual(WrappedCleanup.objects.get().prefix, f"wrapped/{row.pk}/")
         self.assertEqual(len(self.bucket.names()), 2)
+        self.bucket.fail_deletes = False
+        WrappedCleanup.objects.update(due=timezone.now())
         out = io.StringIO()
         call_command("process_wrapped", stdout=out)
         self.assertEqual(json.loads(out.getvalue())["prefixes_cleaned"], 1)
@@ -666,8 +750,19 @@ class WrappedSelfServeTests(TestCase):
         out = io.StringIO()
         call_command("process_wrapped", "--status", stdout=out)
         self.assertEqual(json.loads(out.getvalue()), {
-            "states": {}, "alerts_owed": 0, "snapshots_missing": 0, "photos_past_deadline": 0, "cleanup_due": 0,
+            "states": {}, "alerts_owed": 0, "snapshots_missing": 0, "holding_media": 0,
+            "photos_past_deadline": 0, "cleanup_due": 0,
         })
+
+    def test_worker_status_counts_requests_that_still_hold_media(self):
+        self.assertEqual(wrapped.worker_status()["holding_media"], 0)
+        self.assertEqual(self.start().status_code, 201)
+        self.assertEqual(wrapped.worker_status()["holding_media"], 1)
+        self.upload(self.row())
+        status = wrapped.worker_status()
+        self.assertEqual((status["holding_media"], status["photos_past_deadline"], status["cleanup_due"]), (1, 0, 0))
+        self.call(views.WrappedView, "delete", self.ada)
+        self.assertEqual(wrapped.worker_status()["holding_media"], 0)
 
     def test_storage_failure_answers_503_and_leaves_no_request(self):
         with patch.object(wrapped_storage, "get_storage_bucket", side_effect=OSError("down")):

@@ -10,7 +10,7 @@ key, name and stat cleared, and a new opt-in creates a new row.
 import uuid
 
 from django.conf import settings
-from django.db import models
+from django.db import models, transaction
 from django.db.models import Q
 from django.db.models.signals import pre_delete
 from django.dispatch import receiver
@@ -112,6 +112,12 @@ class WrappedCleanup(models.Model):
 @receiver(pre_delete, sender=WrappedRequest, dispatch_uid="community_chat.wrapped_request_cleanup")
 def _schedule_media_removal(sender, instance, **kwargs):
     # Runs inside the caller's transaction, before the cascade loses the id.
-    WrappedCleanup.objects.update_or_create(
-        prefix=f"wrapped/{instance.pk}/", defaults={"due": timezone.now()},
-    )
+    prefix = f"wrapped/{instance.pk}/"
+    WrappedCleanup.objects.update_or_create(prefix=prefix, defaults={"due": timezone.now()})
+    transaction.on_commit(lambda: _purge(prefix), robust=True)
+
+
+def _purge(prefix):
+    from .wrapped import purge
+
+    purge(prefix)

@@ -50,7 +50,7 @@ def _cleanup(task):
         usage,
         MentorIntroState.objects.filter(mentor__user=user),
         MentorIntroVersion.objects.filter(mentor__user=user),
-        # Deleting a row schedules its private photo, video and poster for removal.
+        # Deleting a row removes its private photo, video and poster once this commits.
         WrappedRequest.objects.filter(user_id=user.pk),
     ]
     removed = sum(query.delete()[0] for query in targets)

@@ -105,7 +105,6 @@ OPERATOR_STATES = {
 NEEDS_THE_PHOTO = {State.MATCHING, State.CONFIRM, State.QUEUED, State.NEEDS_ATTENTION}
 COMMITTEE_ROLES = ("committee", "portfolio_lead", "admin")
 OPERATOR_ROLES = {"admin", "superuser"}
-AUDIENCES = ("allowlist", "pilot", "members")
 
 
 class WrappedError(Exception):
@@ -178,18 +177,17 @@ def in_audience(user):
 
 
 def available(user, row):
-    """A member with a live request keeps it when the audience narrows."""
-    return enabled() and (in_audience(user) or (row is not None and row.state != State.WITHDRAWN))
+    """Whether the member may opt in and share. A live request for the year keeps them in when the audience narrows."""
+    return enabled() and (
+        in_audience(user) or (row is not None and row.year == year() and row.state != State.WITHDRAWN)
+    )
 
 
 def is_operator(user):
-    """Who may see a member's photo and upload their video: admins, optionally a named few."""
+    """Who may see a member's photo and upload their video: admins."""
     from roo.permissions import mlai_admin_role
 
-    if mlai_admin_role(user) not in OPERATOR_ROLES:
-        return False
-    named = _ids("COMMUNITY_CHAT_WRAPPED_OPERATOR_ACCOUNT_IDS")
-    return not named or str(user.pk) in named
+    return mlai_admin_role(user) in OPERATOR_ROLES
 
 
 # -------------------------------------------------------------- small helpers
@@ -201,6 +199,21 @@ def current(user, *, lock=False):
         rows = rows.select_for_update()
     rows = sorted(rows, key=lambda row: (row.state != State.WITHDRAWN, row.created_at), reverse=True)
     return rows[0] if rows else None
+
+
+def reachable(user, *, lock=False):
+    """The request the member can see, stop sharing and delete, whatever the switch, audience or year.
+
+    This year's live request; else their newest live one from an earlier year,
+    whose public link may still be served; else this year's newest tombstone.
+    """
+    row = current(user, lock=lock)
+    if row is not None and row.state != State.WITHDRAWN:
+        return row
+    rows = WrappedRequest.objects.filter(user_id=user.pk, year__lt=year()).exclude(state=State.WITHDRAWN)
+    if lock:
+        rows = rows.select_for_update()
+    return rows.order_by("-year", "-created_at").first() or row
 
 
 def _lock_user(user):
@@ -278,12 +291,12 @@ def _video(row):
 def status(user, row=None, *, load=True):
     """The one object every member endpoint answers with."""
     if row is None and load:
-        row = current(user)
+        row = reachable(user)
     state = row.state if row is not None else "none"
     live = row is not None and state != State.WITHDRAWN
     return {
         "available": available(user, row),
-        "year": year(),
+        "year": row.year if live else year(),
         "state": state,
         "working": state in POLL,
         "poll_after_seconds": POLL.get(state),
@@ -341,9 +354,11 @@ def clean_photo(upload):
             upright = ImageOps.exif_transpose(picture)
             out = io.BytesIO()
             if kind == "JPEG":
-                upright.convert("RGB").save(out, "JPEG", quality=92)
+                clean = upright.convert("RGB")
             else:
-                (upright if upright.mode in ("RGB", "RGBA", "L") else upright.convert("RGBA")).save(out, "PNG")
+                clean = upright if upright.mode in ("RGB", "RGBA", "L") else upright.convert("RGBA")
+            clean.info = {}
+            clean.save(out, kind, **({"quality": 92} if kind == "JPEG" else {}))
     except WrappedError:
         raise
     except Exception:
@@ -442,8 +457,8 @@ def share(user, *, public):
         raise _invalid("Say whether the link is on or off.")
     with transaction.atomic():
         _lock_user(user)
-        row = current(user, lock=True)
-        if not available(user, row):
+        row = current(user, lock=True) if public else reachable(user, lock=True)
+        if public and not available(user, row):
             raise _unavailable()
         if row is None or row.state != State.READY or not row.video or not row.poster:
             raise _wrong_state(row.state if row is not None else "none")
@@ -468,10 +483,10 @@ def share(user, *, public):
 
 
 def withdraw(user, *, client_id="", platform=""):
-    """Delete the member's Wrapped. Works even when Wrapped is switched off."""
+    """Delete the member's Wrapped. Works whatever the switch, the audience or the year."""
     with transaction.atomic():
         _lock_user(user)
-        row = current(user, lock=True)
+        row = reachable(user, lock=True)
         if row is None or row.state == State.WITHDRAWN:
             return row
         _schedule(store.prefix(row.pk))
@@ -779,25 +794,24 @@ def _alert_text(row, kind):
 
 
 def deliver_alert(request_id):
-    """Send the owed admin alert once. A failure leaves it owed for the worker."""
+    """Send the owed admin alert once. A failure, or no channel, leaves it owed for the worker."""
     row = WrappedRequest.objects.filter(pk=request_id).exclude(alert_due="").first()
     if row is None:
         return False
     kind = row.alert_due
     channel = str(getattr(settings, "COMMUNITY_CHAT_WRAPPED_ALERT_CHANNEL", "") or "").strip()
-    sent = False
+    if not channel:
+        logger.warning("Wrapped %s: no alert channel is configured, so the %s alert stays owed", row.pk, kind)
+        return False
     try:
-        if channel:
-            from mlai.staging_integrations import require_staging_capability
-            require_staging_capability("slack")
-            from integrations.services.slack import SlackService
-            sent, _ = SlackService.send_message(channel, _alert_text(row, kind))
-        else:
-            logger.warning("Wrapped %s: no alert channel is configured, so the %s alert was not sent", row.pk, kind)
+        from mlai.staging_integrations import require_staging_capability
+        require_staging_capability("slack")
+        from integrations.services.slack import SlackService
+        sent, _ = SlackService.send_message(channel, _alert_text(row, kind))
     except Exception:
         logger.exception("Wrapped %s: the %s alert failed", row.pk, kind)
         return False
-    if sent or not channel:
+    if sent:
         WrappedRequest.objects.filter(pk=row.pk, alert_due=kind).update(alert_due="")
     return bool(sent)
 
@@ -888,6 +902,8 @@ def worker_status():
         "alerts_owed": WrappedRequest.objects.exclude(alert_due="").count(),
         "snapshots_missing": WrappedRequest.objects.filter(snapshot_at__isnull=True).exclude(
             state=State.WITHDRAWN).count(),
+        "holding_media": WrappedRequest.objects.filter(
+            Q(selfie__isnull=False) | Q(video__isnull=False) | Q(poster__isnull=False)).count(),
         "photos_past_deadline": WrappedRequest.objects.filter(selfie__isnull=False, selfie_expires_at__lte=now).count(),
         "cleanup_due": WrappedCleanup.objects.filter(due__lte=now).count(),
     }
