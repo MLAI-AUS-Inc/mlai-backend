@@ -82,6 +82,50 @@ def is_points_admin_user(user) -> bool:
     ).exists()
 
 
+def coworking_checkin_role(slack_id: str, *, allow_account_lookup: bool = True) -> Optional[str]:
+    """Current roster role for this Slack actor, scoped to coworking only.
+
+    An explicit Slack row takes precedence, including a removal or demotion.
+    Users and teams can also grant a role before the account links Slack.
+    Resolve those account-only rows at request time without copying grants.
+    """
+    from django.contrib.auth import get_user_model
+    from integrations.models import CommunityBridgeIdentityLink
+
+    if not re.fullmatch(r"[UW][A-Z0-9]+", slack_id or "") or slack_id in {
+        getattr(settings, "SLACK_BRIDGE_BOT_USER_ID", ""),
+        getattr(settings, "COMMUNITY_CHAT_ROO_SLACK_USER_ID", ""),
+    }:
+        return None
+
+    row = PointsAdmin.objects.select_related("user").filter(slack_user_id=slack_id).first()
+    if row is not None:
+        if not row.is_active:
+            return None
+        if row.user_id and (not row.user.is_active or row.user.slack_id not in (None, "", slack_id)):
+            return None
+        return row.role
+
+    if not allow_account_lookup:
+        return None
+    user = get_user_model().objects.filter(slack_id=slack_id).first()
+    workspace = getattr(settings, "COMMUNITY_CHAT_ROO_SLACK_WORKSPACE_ID", "")
+    if workspace:
+        link = CommunityBridgeIdentityLink.objects.select_related("user").filter(
+            slack_workspace_id=workspace, slack_user_id=slack_id,
+            verified_at__isnull=False, revoked_at__isnull=True, user__isnull=False,
+        ).first()
+        if link is not None:
+            if user is not None and user.pk != link.user_id:
+                return None
+            user = link.user
+    if user is None or not user.is_active or user.slack_id not in (None, "", slack_id):
+        return None
+    return PointsAdmin.objects.filter(
+        user=user, slack_user_id=f"account:{user.community_chat_profile_id}", is_active=True,
+    ).values_list("role", flat=True).first()
+
+
 def mlai_admin_role(user) -> Optional[str]:
     """'superuser', 'admin' or 'committee' for an active account, else None.
 

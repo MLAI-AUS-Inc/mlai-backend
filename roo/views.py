@@ -46,6 +46,8 @@ from .native_boost import (
 from .coworking_snapshot import build_booking_snapshot
 from .coding import roo_decimal_string
 from .permissions import (
+    FULL_POINTS_ADMIN_ROLES,
+    coworking_checkin_role,
     can_list_committee_candidate_emails,
     can_generate_coworking_reports,
     can_read_coworking_report_in_channel,
@@ -603,7 +605,24 @@ class PointsAdminViewSet(mixins.CreateModelMixin, mixins.UpdateModelMixin, views
         # Only Roo may assert a Slack actor for mutations. Preserve read access.
         if self.action in {'create', 'update', 'partial_update', 'destroy'}:
             return [HasIsolatedRooApiKey()]
+        if self.action == 'retrieve' and self.request.query_params.get('purpose') == 'coworking_checkin':
+            return [HasStrictRooApiKey()]
         return super().get_permissions()
+
+    def retrieve(self, request, *args, **kwargs):
+        if request.query_params.get('purpose') != 'coworking_checkin':
+            return super().retrieve(request, *args, **kwargs)
+        actor = kwargs['slack_user_id']
+        workspace = getattr(settings, 'COMMUNITY_CHAT_ROO_SLACK_WORKSPACE_ID', '')
+        role = coworking_checkin_role(
+            actor, allow_account_lookup=bool(workspace and request.query_params.get('slack_team_id') == workspace),
+        )
+        response = Response(
+            {'slack_user_id': actor, 'role': role, 'is_active': True} if role else {},
+            status=200 if role else 404,
+        )
+        response['Cache-Control'] = 'private, no-store'
+        return response
 
     def _require_super_admin_requester(self, request):
         requester_slack_id = self._clean_slack_id(
@@ -1944,9 +1963,14 @@ class CoworkingViewSet(viewsets.ViewSet):
 
     @action(detail=False, methods=['post'])
     def book(self, request):
-        """Book a coworking day. Users can only book for today."""
+        """Book for the member or check them in on an active admin's behalf."""
         if request.data.get('target_profile_id') not in (None, ''):
             return self._book_for_profile(request)
+        admin_slack_user_id = None
+        if 'admin_slack_user_id' in request.data:
+            admin_slack_user_id = clean_slack_id(request.data.get('admin_slack_user_id'))
+            if not admin_slack_user_id or not HasStrictRooApiKey().has_permission(request, self):
+                return Response({'error': 'Invalid coworking requester'}, status=403)
         slack_user_id = request.data.get('slack_user_id')
         booking_date_str = request.data.get('date')
         slack_channel_id = request.data.get('slack_channel_id')
@@ -1983,6 +2007,11 @@ class CoworkingViewSet(viewsets.ViewSet):
             return Response({'error': str(exc)}, status=status.HTTP_409_CONFLICT)
         if operation_receipt:
             return _coworking_replay_response(operation_receipt)
+
+        # A retry can recover a committed receipt, but a new charge needs
+        # current authority even if the check-in was queued while authorised.
+        if admin_slack_user_id and coworking_checkin_role(admin_slack_user_id) not in FULL_POINTS_ADMIN_ROLES:
+            return Response({'code': 'points_admin_required', 'error': 'Active Points Admin required'}, status=403)
         
         today = timezone.now().date()
         max_date = today + timedelta(days=7)
@@ -2030,7 +2059,7 @@ class CoworkingViewSet(viewsets.ViewSet):
         return _book_coworking_user(
             user=user,
             booking_date=booking_date,
-            created_by_slack_id=slack_user_id,
+            created_by_slack_id=admin_slack_user_id or slack_user_id,
             slack_channel_id=slack_channel_id,
             operation_id=operation_id,
             operation_fingerprint=operation_fingerprint,
@@ -2040,8 +2069,7 @@ class CoworkingViewSet(viewsets.ViewSet):
         """Admin check-in for an MLAI account that has no linked Slack user.
 
         The target is the canonical MLAI Chat profile ID from a verified bridge
-        mention. Unlike Slack-ID bookings (gated by Roo), this path checks the
-        requesting Points Admin here because no Slack identity backs the target.
+        mention. As with delegated Slack bookings, recheck the requesting admin.
         """
         admin_slack_user_id = clean_slack_id(request.data.get('admin_slack_user_id'))
         raw_profile_id = request.data.get('target_profile_id')
@@ -2074,7 +2102,9 @@ class CoworkingViewSet(viewsets.ViewSet):
             )
         except ValueError as exc:
             return Response({'error': str(exc)}, status=status.HTTP_409_CONFLICT)
-        if not is_points_admin(admin_slack_user_id):
+        if coworking_checkin_role(
+            admin_slack_user_id, allow_account_lookup=HasStrictRooApiKey().has_permission(request, self),
+        ) not in FULL_POINTS_ADMIN_ROLES:
             return Response(
                 {
                     'code': 'points_admin_required',
@@ -2187,7 +2217,7 @@ class CoworkingViewSet(viewsets.ViewSet):
                 target_slack_user_ids=target_slack_ids,
             )
 
-        if not is_points_admin(admin_slack_user_id):
+        if coworking_checkin_role(admin_slack_user_id) not in FULL_POINTS_ADMIN_ROLES:
             return Response(
                 {'error': 'Only Roo Points Admins can book coworking for other users'},
                 status=status.HTTP_403_FORBIDDEN,
