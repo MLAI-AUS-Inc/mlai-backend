@@ -3140,14 +3140,6 @@ MY_STARTUP_WEBSITE_PREFLIGHT_ENABLED = _env_is_true("MY_STARTUP_WEBSITE_PREFLIGH
 # all ask website_connections.resolve_run_source (follow, refuse or unchanged,
 # with a reason code) instead of each deciding alone. Off keeps the old paths.
 ARTICLES_SINGLE_SOURCE_RESOLVER_ENABLED = _env_is_true("ARTICLES_SINGLE_SOURCE_RESOLVER_ENABLED", False)
-# Workstream 3: repo health at connect. Stores host/build probe results on the
-# website connection, shows them in the journey, re-runs the host probe on push
-# and requires a green build probe for the current head before an article charge.
-ARTICLES_REPO_HEALTH_SHADOW_ENABLED = _env_is_true("ARTICLES_REPO_HEALTH_SHADOW_ENABLED", False)
-ARTICLES_REPO_HEALTH_ENABLED = _env_is_true("ARTICLES_REPO_HEALTH_ENABLED", False)
-# Opening a fix pull request on the founder's repo (lockfile or patch bump). Held
-# off until the owner approves a write to founder repositories.
-ARTICLES_REPO_HEALTH_FIX_PR_ENABLED = _env_is_true("ARTICLES_REPO_HEALTH_FIX_PR_ENABLED", False)
 
 # Website readiness record (content_factory.website_readiness). Shadow writes
 # the stored record and its check events beside today's computed answer and

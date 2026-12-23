@@ -1386,7 +1386,6 @@ def prepare_website_binding(config, *, user, repo, app_root="", branch="", site_
 
 def bind_verified_website(config, prepared, *, user, reconnect=False, expected=None, check_merge_ability=True):
     """Persist the result of prepare_website_binding without calling GitHub."""
-    from .repo_health_operations import queue as queue_build_probe
     metadata = prepared.metadata
     repo = metadata["github_repo"]
     app_root, branch, site_url = prepared.app_root, prepared.branch, prepared.site_url
@@ -1412,7 +1411,6 @@ def bind_verified_website(config, prepared, *, user, reconnect=False, expected=N
             # and cleared publish targets, auto-publish and discovery. "Reset
             # saved setup" starts over.
             _refresh_same_repository(config, current, metadata, user=user, reconnect=reconnect)
-            queue_build_probe(current)
             return current
         if same and current.state != "connected" and not reconnect:
             # Choosing the same repository again is the explicit reconnect.
@@ -1420,9 +1418,7 @@ def bind_verified_website(config, prepared, *, user, reconnect=False, expected=N
         if same and current.state == "paused" and _same_owner(current, metadata, user):
             # B20: resume keeps generation, proof, targets and runs. Pushes were
             # tracked while paused, so the verified source is still current.
-            resumed = _resume_paused(config, current, metadata, user=user)
-            queue_build_probe(resumed)
-            return resumed
+            return _resume_paused(config, current, metadata, user=user)
         restorable = revoked_proof(current, metadata, user) if same else None
         kept_config = ({name: getattr(config, name) for name in REPOSITORY_CONFIG_FIELDS if hasattr(config, name)}
             if restorable else None)
@@ -1465,7 +1461,6 @@ def bind_verified_website(config, prepared, *, user, reconnect=False, expected=N
         config.github_repo = metadata["github_repo"]
         config.github_installation_id = metadata["installation_id"]
         config.save(update_fields=["website_connection", "github_repo", "github_installation_id", "updated_at"])
-        queue_build_probe(connection)
     if restorable:
         # D17: the same repository, installation and owner reconnected after a
         # revoke. Proof comes back only after a fresh head read; runs never do.

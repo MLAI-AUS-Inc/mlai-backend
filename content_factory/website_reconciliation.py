@@ -839,10 +839,9 @@ def process_website_connection_operations(*, limit=20, now=None, connection_id=N
     # The live-status watch is advanced only by its own sweep; the generic
     # cancellation branch below would close it and restart its clock.
     from .website_live_status import ACTION as live_status_action
-    from .repo_health_operations import ACTION as probe_action
     from .website_lifecycle import advance_changes
     advance_changes(now=now, connection_id=connection_id, limit=limit)
-    excluded.extend((live_status_action, probe_action, "remove-articles"))
+    excluded.extend((live_status_action, "remove-articles"))
     if not accounting_enabled():
         excluded.append(usage_action)
     if not getattr(settings, "ARTICLES_OPERATIONAL_ALERTS_ENABLED", False):

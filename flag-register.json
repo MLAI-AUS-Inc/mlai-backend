@@ -666,24 +666,6 @@
       "expiry": "2027-02-28"
     },
     {
-      "name": "ARTICLES_REPO_HEALTH_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_REPO_HEALTH_FIX_PR_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_REPO_HEALTH_SHADOW_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
       "name": "ARTICLES_ROO_ESCALATION_SHADOW_ENABLED",
       "default": "false",
       "owner": "platform",

@@ -69,7 +69,6 @@ STAFF_HOLD_REASONS = {
     "article_staff_hold_24h": "An article has been held for staff for 24 hours",
 }
 ARTICLE_RECOVERY_REASONS = {
-    "repo_health_probe_stalled": "A website build probe needs staff reconciliation",
     "resume_reconciliation_required": "An article recovery needs staff to reconcile its dispatch",
 }
 PRIVATE_DETAILS = {
