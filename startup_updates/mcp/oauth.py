@@ -34,7 +34,7 @@ from community_chat.onboarding import require_community_access
 from founder_tools.membership import active_memberships, companies_for_user
 from founder_tools.models import VibeRaisingCompany
 from . import private_drafts
-from .config import ALL_SCOPES, DOT_MESSAGES_SCOPE, DOT_SCOPES, SCOPES, SOCIALS_SCOPE, availability, mcp_url, mlai_url, public_base, resource_scopes
+from .config import ALL_SCOPES, DOT_MESSAGES_SCOPE, DOT_SCOPES, SCOPES, SOCIALS_SCOPE, availability, is_mlai_resource, mcp_url, mlai_url, public_base, resource_scopes, socials_url
 
 CODE_TTL = 300
 INTENT_TTL = 600
@@ -240,8 +240,8 @@ def create_intent(query):
         resource = mlai_url() if getattr(settings, "MLAI_MCP_ENABLED", False) else mcp_url()
     supported = resource_scopes(resource)
     if not supported:
-        raise OAuthError("invalid_target", "Choose the MLAI or Valley MCP resource.")
-    if resource == mlai_url() and not availability(resource)[0]:
+        raise OAuthError("invalid_target", "Choose a supported MLAI MCP resource.")
+    if is_mlai_resource(resource) and not availability(resource)[0]:
         raise OAuthError("temporarily_unavailable", "MLAI agent connections are not enabled yet.")
     challenge = str(query.get("code_challenge") or "")
     if query.get("code_challenge_method") != "S256" or not re.fullmatch(r"[A-Za-z0-9_-]{43}", challenge):
@@ -249,10 +249,9 @@ def create_intent(query):
     # Some native hosts omit scope entirely. Offer the new catalogue for
     # explicit consent; the UI selects only basic reads by default and approval
     # requires an explicit subset. Existing tokens/refresh are never expanded.
-    default = SCOPES if resource == mcp_url() else ALL_SCOPES
     # Hosts may add generic scopes such as offline_access. Ignore what this
     # resource does not offer; a request with nothing supported still fails.
-    scopes = set(str(query.get("scope") or " ".join(sorted(default))).split()) & supported
+    scopes = set(str(query.get("scope") or " ".join(sorted(supported))).split()) & supported
     private = resource == mlai_url() and _private_client(client.get("client_name"), callback_origin(callback))
     if private:
         scopes &= private_drafts.SCOPES
@@ -278,7 +277,7 @@ def intent_for(request_id):
     value = cache.get(key("intent", request_id))
     if not value or value.get("expiresAt", 0) <= time.time():
         raise ValidationError("This agent connection expired. Start again in your agent.")
-    if value.get("resource") == mlai_url() and not availability(value["resource"])[0]:
+    if is_mlai_resource(value.get("resource")) and not availability(value["resource"])[0]:
         raise ValidationError("MLAI agent connections are not enabled yet.")
     client = client_for(value["client_id"])
     if value["redirect_uri"] not in client.get("redirect_uris", []) or not resource_scopes(value["resource"]) or set(value["scopes"]) - resource_scopes(value["resource"]):
@@ -386,7 +385,7 @@ def approve_intent(request_id, *, user, session, company_id, approve, scopes=Non
         if not approve:
             cache.delete(key("intent", request_id))
             return callback_url(intent, error="access_denied")
-        if intent["resource"] == mlai_url() and scopes is None:
+        if is_mlai_resource(intent["resource"]) and scopes is None:
             raise ValidationError("Choose the MLAI capabilities to authorise.")
         if scopes is not None and (not isinstance(scopes, list) or any(not isinstance(item, str) for item in scopes)):
             raise ValidationError("Permissions must be a list of scope names.")
@@ -405,6 +404,8 @@ def approve_intent(request_id, *, user, session, company_id, approve, scopes=Non
             raise ValidationError("Select personal agent permissions before choosing an agent.")
         if DOT_MESSAGES_SCOPE in selected and not native:
             raise ValidationError("Select personal agent permissions before letting the agent message people.")
+        if intent["resource"] == socials_url() and company_id:
+            raise ValidationError("The Socials connection cannot be linked to a startup.")
         needs_company = legacy or any(scope.startswith(("startup:", "article:")) for scope in selected)
         company = company_for(user, company_id) if needs_company or (company_id and not native) else None
         if intent.get("privateDraftsOnly") and "article:read" in selected:
@@ -478,7 +479,7 @@ def valid_grant(grant_id, *, scope=None):
     # the same moment as a revocation can never write the grant back as live.
     if not grant or grant.get("revoked") or cache.get(key("revoked", grant_id)) or grant.get("expiresAt", 0) <= time.time() or not resource_scopes(grant.get("resource")) or set(grant.get("scopes", [])) - resource_scopes(grant.get("resource")):
         raise AuthenticationFailed("Agent authorisation expired or was revoked.")
-    if grant["resource"] == mlai_url() and not availability(grant["resource"])[0]:
+    if is_mlai_resource(grant["resource"]) and not availability(grant["resource"])[0]:
         raise AuthenticationFailed("MLAI agent connections are not enabled yet.")
     if client_is_directory_app(grant):
         if not private_drafts.valid_selection(grant["scopes"]):
@@ -659,7 +660,7 @@ def _slide_grant(grant):
 
 def authenticate_token(raw_token, *, scope=None, resource=None):
     if not str(raw_token).startswith("valley_access_"):
-        raise AuthenticationFailed(f"Connect this agent to {'MLAI' if resource and resource == mlai_url() else 'Valley'} first.")
+        raise AuthenticationFailed(f"Connect this agent to {'MLAI' if is_mlai_resource(resource) else 'Valley'} first.")
     record = cache.get(key("access", raw_token))
     if not record:
         raise AuthenticationFailed("Agent access token expired.")

@@ -173,6 +173,15 @@ class SocialCalendarTests(SimpleTestCase):
         return self.call({"revision": post["revision"], "account_id": post["account_id"]},
                          action=post["id"] + "/cancel/", expect=expect)
 
+    @override_settings(MLAI_MCP_ENABLED=True, COMMUNITY_CHAT_STARTUP_UPDATES_ENABLED=True,
+                       DEBUG=True, VALLEY_MCP_PUBLIC_BASE_URL="https://api.example.test")
+    def test_offer_socials_mcp_only_to_publishers_when_enabled(self):
+        self.assertEqual(self.call()["socials_mcp_url"], "https://api.example.test/mcp/socials")
+        with self.settings(MLAI_MCP_ENABLED=False):
+            self.assertNotIn("socials_mcp_url", self.call())
+        self.user = VIEWER
+        self.assertNotIn("socials_mcp_url", self.call())
+
     def test_both_directions_move_then_cancel_preserves_ids_for_both_networks(self):
         for account in ("li", "ig"):
             with self.subTest(account=account):

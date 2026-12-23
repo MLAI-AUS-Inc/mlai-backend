@@ -1,6 +1,12 @@
 # Socials calendar
 
 **Admin → Socials calendar** shows new LinkedIn, Instagram, Facebook Page, TikTok and X jobs created in MLAI Chat or through the [committee MCP tools](mlai-mcp.md#committee-scheduling).
+Publishers can expand **Connect your AI to this calendar** for the dedicated
+MLAI Socials OAuth URL. The calendar response includes `socials_mcp_url` only
+when MCP is available and at least one returned account allows scheduling.
+Each person must consent to the exact accounts in Chat. Scheduled jobs stay in
+the calendar if that connection is later revoked.
+
 Zernio holds the only delivery queue. A move in Chat updates the same Zernio job.
 Moving that job in Zernio changes the time shown on the next Chat refresh.
 Desktop refreshes on focus, once a minute while active and on manual refresh.
