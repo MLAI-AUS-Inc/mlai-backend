@@ -229,6 +229,7 @@ class Press(_OnTheirWebsite, TestCase):
                 ("needs_review_on_github", "needs_founder", False, "wants a review", "Open on GitHub", "Keep it on your website"),
                 ("reconnect_github", "needs_founder", False, "so we can't take anything out of it", "Connect GitHub", "Keep it on your website"),
                 ("press_publish_at_host", "needs_founder", True, "It is out of your code. Vercel shows your website without it once", "Open Vercel", None),
+                ("publish_it_yourself", "needs_founder", True, "visitors can still open it. If you usually publish your website yourself", "Open Vercel", None),
                 ("site_does_not_build", "needs_founder", True, "visitors still see your website as it was", "See what Vercel says", None),
                 ("host_refused", "needs_founder", False, "doesn't accept changes", "Open Vercel", "Try again"),
                 ("host_could_not_build", "needs_us", False, "couldn't build your website without it, so it is still there", None, None),

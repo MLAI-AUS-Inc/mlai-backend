@@ -76,6 +76,9 @@ class State(TestCase):
         self.assertIn("press Publish there", words.said("press_publish_at_host", host="lovable")["words"])
         self.assertEqual(words.said("press_publish_at_host", host="lovable")["action"], {"does": "link", "text": "Open Lovable", "link": "https://lovable.dev/projects"})
         self.assertIsNone(words.said("needs_review_on_github")["action"], "a button that leads nowhere is worse than none")
+        self.assertEqual([words.said("publish_it_yourself", host=host)["action"] for host in ("netlify", "")],
+                         [{"does": "link", "text": "Open Netlify", "link": "https://app.netlify.com/"}, None], "a website somebody puts online by hand")
+        self.assertIn("until your website is published again", words.after_leaving("publish_it_yourself"))
 
 
 @override_settings(ROO_API_KEY=KEY, MY_STARTUP_TRANSITION_NOTIFICATIONS_ENABLED=True, COMMUNITY_CHAT_FRONTEND_URL="https://chat.mlai.au")
