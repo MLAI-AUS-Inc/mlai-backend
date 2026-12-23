@@ -18,6 +18,7 @@ from workflow_runs.models import ContentFactoryRun
 
 from .. import publishing, registry, tell
 from ..models import WebsiteChange
+from ..put_back import heard_from_github
 from .support import KEY, change, later, startup
 from .test_leaving import _OnTheirWebsite
 
@@ -129,6 +130,16 @@ class Registry(_Registry, TestCase):
         self.app.leave("disconnect_take_out")
         self.turn("done", changes=[self.gone(self.one, self.two, page=True)], result=self.told(self.one, self.two, articles_page="gone"))
         self.assertEqual(self.everybody(), set())
+
+    def test_one_that_somebody_put_back_on_github_is_live_there_again(self):
+        registry.follow(self.website.pk)
+        before = self.says(self.one)
+        self.app.leave("remove_article", self.one)
+        self.turn("done", changes=[{**self.gone(self.one), "landed": {"pull_request": 9}}], result=self.told(self.one))
+        self.assertEqual(self.everybody(), {"How to hire"})
+        with self.captureOnCommitCallbacks(execute=True):
+            heard_from_github("pull_request", {"action": "closed", "repository": {"id": 42}, "pull_request": {"merged": True, "body": "Reverts ada/site#9", "base": {"ref": "main"}}})
+        self.assertEqual((self.everybody(), self.says(self.one)), ({"How to pitch", "How to hire"}, before))
 
     def test_a_page_that_we_could_not_open_is_not_called_live(self):
         WebsiteChange.objects.all().delete()

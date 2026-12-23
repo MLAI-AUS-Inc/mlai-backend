@@ -184,3 +184,11 @@ def taken_off(job: WebsiteJob) -> None:
             connection=connection, generation=connection.generation, idempotency_key=f"{connection.pk}:website-job:{job.pk}", action=ACTION, state="completed",
             payload={"scope": "article", "website_job": str(job.pk), "inventory": {"selected": selected}},
             receipt={"status": "completed", "scope": "article", "message": "Taken off your website."})
+
+
+def put_back(connection_id, articles: Collection[str]) -> None:
+    """Somebody undid that on GitHub. So the receipt doesn't count any more, and the older app lists them as it did before."""
+    for receipt in WebsiteConnectionOperation.objects.filter(connection=connection_id, action=ACTION, state="completed", payload__has_key="website_job"):
+        if any(each["id"] in articles for each in receipt.payload["inventory"]["selected"]):
+            receipt.state, receipt.receipt = "cancelled", {**receipt.receipt, "status": "cancelled", "message": "Taking this off was undone on GitHub."}
+            receipt.save(update_fields=["state", "receipt", "updated_at"])

@@ -178,6 +178,10 @@ press is and how the one before ended. `?article=<id>` adds the way out for that
   (`result.articles_page`).
 - Whoever keeps their articles needs nobody for that. When no worker takes the job in ten minutes, `leaving.sweep`
   disconnects them. The minute sweep `tell.sweep` calls it first.
+- A founder may undo a removal on GitHub: with the button on our pull request, with `git revert`, or by setting their branch
+  back. GitHub's events say so (`put_back.py`). Then the articles are live here too, and there is a way to take them off
+  again. What still waited for the pages to go ends as `cancelled` with `undone_on_github`. After any other way of putting
+  them back they stay off our list, and the worker finds them the next time that everything is taken out.
 - `/api/v1/my-startup/leaving/by-hand` is a text for the owner: how to take everything out without us (`by_yourself.py`).
   A founder who left and kept the articles gets it, and one whose GitHub access is gone.
 
@@ -202,7 +206,8 @@ code ends there.
   founder disconnects and takes everything out.
 - From the press on a disconnect the older code puts nothing new on the website (`is_leaving`, in `validate_authority`).
 - The older lists of articles go by the receipts of removals. `older.taken_off` leaves one, so that an article that is off
-  the website is shown among those that aren't on it any more. `websiteJourney.leavesHere` tells the apps to offer "Remove
+  the website is shown among those that aren't on it any more. A removal that was undone on GitHub makes it void
+  (`older.put_back`). `websiteJourney.leavesHere` tells the apps to offer "Remove
   from website" there and to open these ways out for it. `removalEnabled` stays the switch of the older removal, so an app
   that doesn't know this page offers nothing it can't do.
 - Articles that were published the older way may load their pictures from MLAI. Those keep working, and the founder reads

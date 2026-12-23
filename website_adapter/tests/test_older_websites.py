@@ -230,6 +230,19 @@ class WaysOut(_Older):
         self.assertEqual({each["run_id"] for each in archive_records(self.website.organization).values()}, {"run- hire", "publish-11"})
         self.assertEqual((WebsiteConnectionOperation.objects.filter(action="remove-articles").count(), self.connection().state), (2, "connected"))
 
+    def test_the_older_lists_know_what_somebody_put_back_on_github(self):
+        self.looked()
+        for number, article in ((12, self.hire), (11, self.pitch)):
+            self.app.leave("remove_article", article)
+            self.turn("done", changes=[{**self.gone(number), "landed": {"pull_request": 90 + number, "commit": "c" * 40}}], result=self.told(article))
+        self.assertEqual((set(current_articles(self.website.organization)), self.app.leaving(self.hire)["article"]), ({self.draft}, None))
+        website_adapter.heard_from_github("pull_request", {"action": "closed", "repository": {"id": 42}, "pull_request": {
+            "merged": True, "body": "Reverts ada/site#102", "base": {"ref": "main"}}})
+        self.assertEqual((set(current_articles(self.website.organization)), set(archive_records(self.website.organization))), ({self.hire, self.draft}, {str(self.pitch.pk)}))
+        self.assertEqual((self.app.leaving(self.hire)["article"]["pages"], self.app.leaving(self.pitch)["article"]), (1, None))
+        self.assertEqual({row.state: row.receipt["message"] for row in WebsiteConnectionOperation.objects.filter(action="remove-articles")}, {
+            "completed": "Taken off your website.", "cancelled": "Taking this off was undone on GitHub."})
+
     def test_taking_everything_out_ends_what_the_older_code_has_going(self):
         run = ContentFactoryRun.objects.create(run_id="run-1", organization=self.website.organization, workflow="article_generation", status="running", github_repo="ada/site",
                                                run_request={"website_connection_id": str(self.website.pk), "connection_generation": 1})

@@ -138,16 +138,17 @@ def again(job: WebsiteJob, *, request: Optional[Mapping[str, Any]] = None, user=
 
 
 @transaction.atomic
-def stop(job: WebsiteJob, *, for_now: bool = False) -> None:
+def stop(job: WebsiteJob, *, for_now: bool = False, result: Optional[Mapping[str, Any]] = None) -> None:
     """End a job. One that is being worked on is asked to, and leaves at the next safe moment. ``for_now`` only makes way
-    for something more urgent: it is done afterwards."""
+    for something more urgent: it is done afterwards. ``result`` says why it ended, when nobody is working on it."""
     job = _as_it_is(job)
     if job.state == WebsiteJob.WORKING:
         job.stop = job.stop if for_now and job.stop else _MAKE_WAY if for_now else _CANCEL
         job.save(update_fields=["stop", "updated_at"])
     elif not for_now and job.state not in ENDED:
         _end(job, WebsiteJob.CANCELLED)
-        job.save(update_fields=["state", "ended_at", "saved", "not_before", "updated_at"])
+        job.result = dict(job.result if result is None else result)
+        job.save(update_fields=["state", "ended_at", "saved", "not_before", "result", "updated_at"])
 
 
 def _as_it_is(job: WebsiteJob) -> WebsiteJob:
