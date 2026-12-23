@@ -186,19 +186,19 @@ def _public(typed: str) -> str:
 _RETURNED = frozenset({("installation", "unsuspend"), ("installation", "new_permissions_accepted"), ("installation_repositories", "added")})
 
 
-@transaction.atomic
 def access_returned(event_type: str, payload: Any) -> int:
     """A founder took away our access on GitHub, and gives it back there. What waited for that goes on. Who installs our app
     anew has another installation, and says in MLAI Chat which website it is for."""
     said = payload if isinstance(payload, dict) else {}
     installation = said["installation"].get("id") if isinstance(said.get("installation"), dict) else None
     if not installation or (event_type, said.get("action")) not in _RETURNED:
-        return 0
+        return 0                                    # GitHub tells us of everything, and most of it needs no look at anything.
     access.forget(str(installation))
     ours = WebsiteConnection.objects.filter(website_setup__isnull=False, installation_id=str(installation), state=_REVOKED)
     if event_type == "installation_repositories":
         ours = ours.filter(repository_id__in=[each["id"] for each in said.get("repositories_added") or () if isinstance(each, dict) and type(each.get("id")) is int])
-    there = list(ours.values_list("pk", flat=True))
-    WebsiteConnection.objects.filter(pk__in=there).update(state=_CONNECTED, disconnected_at=None, updated_at=timezone.now())
-    queue.look_now(WebsiteJob.objects.filter(connection__in=there, problem="reconnect_github"))
+    with transaction.atomic():
+        there = list(ours.values_list("pk", flat=True))
+        WebsiteConnection.objects.filter(pk__in=there).update(state=_CONNECTED, disconnected_at=None, updated_at=timezone.now())
+        queue.look_now(WebsiteJob.objects.filter(connection__in=there, problem="reconnect_github"))
     return len(there)

@@ -6,8 +6,8 @@ decision log, `docs/decisions.md`, 23 December 2026.
 
 A website is looked after here when it has a `WebsiteSetup` row, and nothing else decides that. Older code asks
 `website_adapter.on_new_path(connection)` and leaves the website alone when the answer is yes.
-`WEBSITE_ADAPTER_NEW_CONNECTIONS` (`off`, `staff`, `on`) says which newly connected websites get a row. It is for the
-rollout only and goes when every website is on this path.
+`WEBSITE_ADAPTER_NEW_CONNECTIONS` (`off`, `staff`, `on`) says which newly connected websites get a row. A release can set
+it. It is for the rollout only and goes when every website is on this path.
 
 | Table | One row for |
 |---|---|
