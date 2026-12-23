@@ -31,9 +31,9 @@ logger = logging.getLogger(__name__)
 AWAY = "GitHub doesn't answer right now. Try again in a minute."
 _GIVE, _SIGN_IN = button("Give access", "connect"), button("Sign in to GitHub", "sign_in")
 _NOT_LISTED = "Not in the list? Give MLAI access to it on GitHub."
-_NONE = "We can't see a repository of yours yet. Give MLAI access to the one that holds your website."
+_NONE = "We can't see your website's code on GitHub yet. Give MLAI access to it."
 _SIGN_IN_FOR_MORE = "Not in the list? Sign in to GitHub again, and we show you all of them."
-_SIGN_IN_FIRST = "GitHub wants you to sign in again before we can show your repositories."
+_SIGN_IN_FIRST = "GitHub wants you to sign in again before we can show what you have there."
 _NOT_SEEN = "We can't see {name} on GitHub. Give MLAI access to it, then choose it again."
 _NOT_OPENED = "We can't open {name} on GitHub. Give MLAI access to it, then choose it again."
 
@@ -129,7 +129,7 @@ def _below(found: Seen) -> Tuple[str, Button]:
 def choose(organization, user, name: str) -> None:
     """The founder says that this repository holds their website. Raises ``CantConnect`` with the words for them."""
     if not comes_here(connection_of(organization), user):
-        raise CantConnect("Update your app to choose a repository.")
+        raise CantConnect("Update your app to choose your website's code.")
     name = name.strip()
     try:
         theirs = next((each for each in seen(user).repositories if each["full_name"].casefold() == name.casefold()), None)

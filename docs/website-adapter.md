@@ -46,14 +46,14 @@ is every press on that screen and gives the same answer, with `detail` when it c
 |---|---|
 | nothing | try again. What they said before still counts |
 | `repository` | `owner/name` from the list. It holds the website, and the work begins |
-| `folder` | this folder holds the website (`""` is the top of the repository). Begins from the start |
+| `folder` | this folder holds the website (`""` is the top folder). Begins from the start |
 | `note` | what isn't right, in their own words. Begins from the start, and the agent reads it |
 | `address` | the address visitors use. A website that is ready stays ready, and only the address is looked at |
-| `branch` | the branch that is on their website |
+| `branch` | the branch that is on their website. Until they say so, the worker looks which one their host puts online |
 
 ```json
 {"newPath": true, "state": "needs_you", "title": "Your website needs you", "words": "There is more than one website in this repository. ...",
- "button": null, "other": {"text": "Choose a repository", "does": "choose_repository", "link": "", "busy": false},
+ "button": null, "other": {"text": "Choose your website's code", "does": "choose_repository", "link": "", "busy": false},
  "choices": [{"folder": "apps/web", "text": "apps/web"}], "website": {"address": "...", "link": "...", "repository": "...", "branch": "...", "folder": "...", "host": "..."},
  "found": null, "canChange": true, "canStartOver": true, "pollAfterMs": 15000}
 ```

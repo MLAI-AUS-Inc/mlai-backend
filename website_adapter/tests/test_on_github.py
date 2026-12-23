@@ -139,7 +139,7 @@ class TheList(_Founder):
     def test_nothing_to_choose_from_says_what_to_do(self):
         listed = self.app.repositories(self.github).json()
         self.assertEqual((listed["repositories"], listed["button"]["does"]), ([], "connect"))
-        self.assertIn("can't see a repository of yours yet", listed["words"])
+        self.assertIn("can't see your website's code on GitHub yet", listed["words"])
         GitHubInstallation.objects.filter(user=self.user).delete()
         self.assertEqual(self.names(), [])
         self.signed_in("456", hours=-1, account_login="wattle-labs")
@@ -226,8 +226,8 @@ class Trips(_Founder):
 
     def test_each_end_has_its_words(self):
         for reason, says, button, other in (
-                (github.NO_REPO, "can't see a repository", "connect", "sign_in"), (github.REPOSITORY_ACCESS, "couldn't open your repository", "connect", "sign_in"),
-                (github.OWNED_ELSEWHERE, "another startup", "choose_repository", "connect"), (github.MULTIPLE_REPOS, "Which repository", "choose_repository", "connect"),
+                (github.NO_REPO, "can't see your website's code", "connect", "sign_in"), (github.REPOSITORY_ACCESS, "couldn't open your website's code", "connect", "sign_in"),
+                (github.OWNED_ELSEWHERE, "another startup", "choose_repository", "connect"), (github.MULTIPLE_REPOS, "Where is your website's code", "choose_repository", "connect"),
                 (github.AUTHORIZATION_FAILED, "didn't finish", "sign_in", "connect"), (github.STARTUP_CHANGED, "didn't finish", "sign_in", "connect"),
                 (github.UNAVAILABLE, "didn't answer", "sign_in", "connect"), (github.CANCELLED, "installed already", "connect", "sign_in"),
                 (github.CONNECTED, "we get your website ready", "connect", None)):
@@ -241,7 +241,7 @@ class Trips(_Founder):
         GitHubInstallation.objects.create(user=self.user, installation_id="123", github_user_name="ada-codes")
         self.app.to_github()
         words, button, _ = self.shows()
-        self.assertIn("Which repository", words)
+        self.assertIn("Where is your website's code", words)
         self.assertEqual(button[1], "choose_repository")
 
     def test_a_website_that_needs_its_access_back_says_what_is_still_missing(self):

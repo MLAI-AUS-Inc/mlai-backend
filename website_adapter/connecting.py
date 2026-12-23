@@ -26,7 +26,7 @@ from .words import CHOOSE
 
 _CONNECTED, _REVOKED, _DISCONNECTED = (WebsiteConnection.State[name] for name in ("CONNECTED", "REVOKED", "DISCONNECTED"))
 #: What a founder said about their website counts until they say something else.
-_KEPT = ("app_folder", "note")
+_KEPT = ("app_folder", "branch", "note")
 _HOST = re.compile(r"([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]")
 #: Buttons of older apps that mean: try again.
 _TRY_AGAIN = frozenset({"prepare", "reconnect", "verify", "verify-access", "reconcile", "readiness-check"})
@@ -43,7 +43,7 @@ class CantConnect(WebsiteAuthorityError):
 class Taken(CantConnect):
     """Another startup has this repository."""
 
-    WORDS = "This repository is connected to another startup on MLAI already. Choose another one, or write to us if it is yours."
+    WORDS = "This code is connected to another startup on MLAI already. Choose another website, or write to us if it is yours."
 
 
 # --- a repository is chosen ----------------------------------------------------------------------------------------
@@ -69,18 +69,19 @@ def _taken(connection) -> bool:
 @transaction.atomic
 def linked_again(connection, user, *, branch: str) -> None:
     """The founder chose the repository of a website of ours once more, or went through GitHub for it. What waited for that
-    goes on. After a disconnect it is as new. ``branch`` is the repository's main one, for when ours isn't there any more."""
+    goes on. After a disconnect it is as new. ``branch`` is the one GitHub shows first, for when ours isn't there any more."""
     was = connection.state
     if was != _CONNECTED:
         connection.state, connection.disconnected_at, connection.generation = _CONNECTED, None, connection.generation + 1
         connection.save(update_fields=["state", "disconnected_at", "generation", "updated_at"])
-    lost = any(job.problem == CHOOSE for job in queue.unfinished(connection))
-    if was == _DISCONNECTED:
+    lost = any(job.problem == CHOOSE for job in queue.unfinished(connection)) and branch != connection.branch
+    if was == _DISCONNECTED or lost:
         connection.branch = branch
         connection.save(update_fields=["branch", "updated_at"])
+    if was == _DISCONNECTED or lost and not holds_ours(connection):
         start_over(connection, user)
     else:
-        press(connection, user, branch=branch if lost else "")
+        press(connection, user)
 
 
 def make_room(connection) -> None:
@@ -153,9 +154,10 @@ def press(connection, user, *, folder: Optional[str] = None, branch: str = "", a
             said["note"] = note[:1000]
         if said and ours:
             raise CantConnect("Your articles are on your website already. Disconnect it first, and we take them out cleanly. Then connect it again.")
-        begins = bool(said) or bool(branch) and branch != connection.branch and not ours     # With our work on it, the branch has another name now.
-        if branch:
+        if branch and valid_branch(branch) != connection.branch:
             connection.branch = valid_branch(branch)
+            if not ours:                        # With our work on it, the branch has another name now.
+                said["branch"] = connection.branch
         if address:
             connection.site_url = _public(address)
             setup = WebsiteSetup.objects.select_for_update().only("facts").get(connection=connection)
@@ -165,7 +167,7 @@ def press(connection, user, *, folder: Optional[str] = None, branch: str = "", a
                 if job.kind == WebsiteJob.CONNECT:
                     queue.stop(job, for_now=True)       # It goes on from where it is, and then knows the new one.
         connection.save(update_fields=["app_root", "branch", "site_url", "updated_at"])
-        if begins:
+        if said:
             start_over(connection, user, **said)
         else:
             _carry_on(connection, user, **({"only": "address"} if address else {}))
@@ -184,7 +186,7 @@ def _folder(typed: str) -> str:
     except WebsiteAuthorityError:
         folder = None
     if folder is None or len(folder) > 500:
-        raise CantConnect("Write the folder as it is in your repository, for example apps/web.", 400)
+        raise CantConnect("Write the folder as it is on GitHub, for example apps/web.", 400)
     return folder
 
 

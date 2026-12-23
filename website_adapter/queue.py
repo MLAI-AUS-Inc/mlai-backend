@@ -285,6 +285,8 @@ def held(job_id, worker: str) -> WebsiteJob:
 def beat(job_id, worker: str, *, step: str = "", saved: Optional[Mapping[str, Any]] = None, changes: Sequence[Mapping[str, Any]] = (),
          setup: Optional[Mapping[str, Any]] = None) -> bool:
     """The worker is still there. False when somebody asked it to stop."""
+    if setup and (website := WebsiteJob.objects.filter(pk=job_id).values_list("connection_id", flat=True).first()):
+        lock(website)               # The founder may be changing the same at this moment.
     job = _held(job_id, worker)
     job.lease_until, job.step = timezone.now() + LEASE, step[:200] or job.step
     fields = ["lease_until", "step", "updated_at"]
@@ -394,9 +396,11 @@ def _save(job: WebsiteJob) -> None:
 
 
 def _save_setup(connection_id, setup: Optional[Mapping[str, Any]]) -> None:
-    """What a worker learnt about a website. Only what it sends is changed."""
+    """What a worker learnt about a website. Only what it sends is changed. ``branch`` is the one their host puts online."""
     if not setup:
         return
+    if branch := setup.get("branch"):
+        WebsiteConnection.objects.filter(pk=connection_id).update(branch=str(branch)[:255], updated_at=timezone.now())
     row = WebsiteSetup.objects.select_for_update().defer("look").filter(pk=connection_id).first()
     if row is None:
         raise NotAllowed("This website is not looked after here any more")

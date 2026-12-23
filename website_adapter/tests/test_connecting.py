@@ -116,7 +116,7 @@ class FromGitHub(_Founder):
         self.assertEqual(self.app.connect(self.github), "multiple_repos")
         now = self.app.website()
         self.assertEqual((self.jobs(), now["state"], now["button"]["does"], now["other"]["does"]), ([], "not_connected", "choose_repository", "connect"))
-        self.assertIn("Which repository", now["words"], "also when they come back tomorrow")
+        self.assertIn("Where is your website's code", now["words"], "also when they come back tomorrow")
         answer = self.app.choose(self.github, "ada/two")
         self.assertEqual((answer.status_code, answer.json()["state"], answer.json()["website"]["repository"]), (202, "getting_ready", "ada/two"))
         self.assertEqual((self.connection.github_repo, self.jobs()), ("ada/two", [("connect", "queued")]))
@@ -172,7 +172,7 @@ class LaterOn(_Founder):
         self.worker.finish(job, "needs_founder", problem="choose_website", result={"choices": ["apps/web", ""]}, setup={"facts": {"host": "vercel"}})
         now = self.app.website()
         self.assertEqual((now["state"], [each["folder"] for each in now["choices"]], now["button"]), ("needs_you", ["apps/web", ""], None))
-        self.assertEqual(now["choices"][1]["text"], "The top of the repository")
+        self.assertEqual(now["choices"][1]["text"], "The top folder")
         for folder in ("", "/apps/web/"):
             now = self.app.say(folder=folder)
             self.assertEqual((now.status_code, now.json()["state"], now.json()["choices"]), (202, "getting_ready", []))
@@ -247,9 +247,27 @@ class LaterOn(_Founder):
     def test_another_branch(self):
         self.connected()
         self.assertEqual(self.app.say(branch="website").status_code, 202)
-        self.assertEqual((self.connection.branch, self.worker.claim()["website"]["branch"]), ("website", "website"))
+        job = self.worker.claim()
+        self.assertEqual((self.connection.branch, job["website"]["branch"], job["request"]["branch"]), ("website", "website", "website"))
         for wrong in ("a..b", "-x", "a b", "x.lock"):
             self.assertEqual(self.refused(branch=wrong)[0], 400, wrong)
+        self.worker.finish(job, "again", words="the machine stopped")
+        self.app.say(branch="website", note="Under /news, please")
+        self.assertEqual(self.worker.claim()["request"]["branch"], "website", "it counts until they say something else")
+
+    def test_a_worker_sees_which_branch_is_online(self):
+        self.connected()
+        job = self.worker.claim()
+        self.assertNotIn("branch", job["request"], "nobody chose one")
+        self.assertTrue(self.worker.beat(job, setup={"branch": "live"}).json()["go_on"])
+        self.assertEqual((self.connection.branch, self.app.website()["website"]["branch"], self.setup.facts), ("live", "live", {}))
+        self.worker.finish(job, "again", words="the machine stopped")
+        self.app.say()
+        self.assertEqual(self.worker.claim()["website"]["branch"], "live")
+
+        self.app.say(branch="main")
+        self.worker.beat(job, setup={"branch": "live"})
+        self.assertEqual(self.connection.branch, "main", "the founder has said since that it is this one")
 
     def test_what_is_not_text_or_not_a_folder(self):
         self.connected()
@@ -294,7 +312,9 @@ class LaterOn(_Founder):
         self.assertIn("The branch main is gone", now["words"])
         self.github.repositories[0]["default_branch"] = "trunk"
         self.assertEqual(self.app.choose(self.github, "ada/site").status_code, 202)
-        self.assertEqual((self.connection.branch, self.app.website()["state"], self.worker.claim()["website"]["branch"]), ("trunk", "getting_ready", "trunk"))
+        job = self.worker.claim()
+        self.assertEqual((self.connection.branch, self.app.website()["state"], job["website"]["branch"]), ("trunk", "getting_ready", "trunk"))
+        self.assertNotIn("branch", job["request"], "they chose the code, and not the branch in it")
 
     def test_who_is_only_on_the_team_reads_and_changes_nothing(self):
         self.connected()

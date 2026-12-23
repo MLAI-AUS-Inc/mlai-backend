@@ -29,7 +29,7 @@ _TITLES = {NOT_CONNECTED: "Connect your website", GETTING_READY: "We are getting
            LEAVING: "Your website is being disconnected"}
 _CONNECT = "Connect GitHub, and we get your website ready for articles. Nothing on it changes before you publish."
 _OWNER = "An owner of your GitHub organisation has to approve this first. Once they do, we carry on by ourselves."
-_WHICH = "Which repository holds your website? Choose it, and we get it ready for articles. Nothing on your website changes before you publish."
+_WHICH = "Where is your website's code on GitHub? Choose it, and we get your website ready for articles. Nothing on it changes before you publish."
 _WORKING = ("We find the right place for your articles and try it on a copy of your website. This can take up to half an hour. "
             "You can leave this page, and we let you know when it is ready.")
 _LONGER = "This takes longer than usual. We keep trying, and you can leave this page."
@@ -39,10 +39,10 @@ _SOON, _LATER, _SELDOM = 4_000, 15_000, 60_000
 _LIVE = "Your articles page is on your website."
 _NOT_OPENED = "We couldn't open your website at {address}, so we went by its code alone."
 _NO_ADDRESS = "We don't know the address of your website yet, so we went by its code alone."
-_SEVERAL = "There is more than one website in this repository. Choose the one your articles belong to."
-_CHOOSE_AGAIN = "Choose the repository again, or another one, and we carry on."
+_SEVERAL = "There is more than one website in this code. Choose the one your articles belong to."
+_CHOOSE_AGAIN = "Choose where your website's code is, and we carry on."
 _NOT_YOURS = "Ask the owner of your startup to do this."
-_TRY_AGAIN, _REPOSITORY, _GITHUB = button("Try again", "try_again"), button("Choose a repository", "choose_repository"), button("Connect GitHub", "connect")
+_TRY_AGAIN, _REPOSITORY, _GITHUB = button("Try again", "try_again"), button("Choose your website's code", "choose_repository"), button("Connect GitHub", "connect")
 #: Signing in on GitHub is enough where MLAI is installed already. GitHub's page for that sends nobody back to us.
 _CHECK, _GIVE = button("Check access", "sign_in"), button("Give access", "connect")
 _ON_GITHUB = "Finish on GitHub, and we carry on here. Does GitHub say that MLAI is installed already? Then press Check access."
@@ -88,8 +88,8 @@ _NO_ANSWER = "GitHub didn't answer just now. Wait a minute, then try again."
 _NOT_FINISHED = _Shown("GitHub didn't finish connecting. Please try again.", button("Try again", "sign_in"), _GITHUB)
 #: How a trip to GitHub ended that brought no website. Any other end leaves them with the question which repository it is.
 _AFTER_A_TRIP = {
-    github.NO_REPO: _Shown("We can't see a repository of yours on GitHub that we may change. Give MLAI access to the one that holds your website.", _GIVE, _CHECK),
-    github.REPOSITORY_ACCESS: _Shown("We couldn't open your repository. Give MLAI access to it on GitHub, then try again.", _GIVE, _CHECK),
+    github.NO_REPO: _Shown("We can't see your website's code on GitHub yet. Give MLAI access to it.", _GIVE, _CHECK),
+    github.REPOSITORY_ACCESS: _Shown("We couldn't open your website's code on GitHub. Give MLAI access to it, and we carry on.", _GIVE, _CHECK),
     github.OWNED_ELSEWHERE: _Shown(Taken.WORDS, _REPOSITORY, _GITHUB), github.UNAVAILABLE: _Shown(_NO_ANSWER, button("Try again", "sign_in"), _GITHUB),
     **dict.fromkeys((github.AUTHORIZATION_FAILED, github.STATE_EXPIRED, github.STARTUP_CHANGED), _NOT_FINISHED)}
 #: The same for a website that only needs its access back.
@@ -181,7 +181,7 @@ def _detail(job: WebsiteJob) -> str:
 def _choices(job: WebsiteJob) -> List[Dict[str, str]]:
     """The websites in one repository, each by its folder."""
     folders = (job.result or {}).get("choices") or () if job.problem == CHOOSE else ()
-    return [{"folder": str(folder), "text": str(folder) or "The top of the repository"} for folder in folders]
+    return [{"folder": str(folder), "text": str(folder) or "The top folder"} for folder in folders]
 
 
 def _about(website: Website) -> Dict[str, str]:
