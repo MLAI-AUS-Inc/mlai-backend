@@ -39,6 +39,7 @@ subsystem-specific contracts and runbooks.
 
 ## Content Factory
 
+- [A founder's website](website-adapter.md) — the website record, the list of changes, the job queue and what its worker calls
 - [Content island map regions](content-island-regions.md) — stable groups, bootstrap contract and migration boundary
 
 - [Job to Run cutover](run-job-cutover.md) — parity, copied identity, historical coverage and rollback

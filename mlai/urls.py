@@ -41,6 +41,7 @@ urlpatterns = [
     path('api/v1/my-startup/', include('community_chat.my_startup_urls')),
     path('api/v1/my-startup/cybertest/', include('roo.cybertest_account_urls')),
     path('api/v1/my-startup/', include('founder_tools.my_startup.urls')),
+    path('api/v1/website-adapter/', include('website_adapter.urls')),
     path('api/v1/vibe-raising/', include('vibe_raising.urls')),
     path('api/v1/vibe-marketing/', include('content_factory.urls_vibe_marketing')),
     path('api/v1/mlai-studio/', include('mlai_studio.urls')),

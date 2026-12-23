@@ -34,6 +34,7 @@ class RunnerTests(SimpleTestCase):
             "content_factory.startup_first_profile:sweep",
             "content_factory.founder_notification_outbox:enqueue_ready_drafts",
             "content_factory.founder_notification_outbox:drain",
+            "website_adapter.tell:sweep",
         ))
 
     def test_a_missing_module_is_skipped_silently(self):

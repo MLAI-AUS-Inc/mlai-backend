@@ -60,7 +60,9 @@ BACKGROUND_REASONS = {
     "background_job_failure_spike": "Nightly job failures passed 5% of startups in one night",
 }
 # The connection invariant sweep (content_factory.website_connection_invariants, B22).
-INVARIANT_REASONS = {"connection_invariant": "A website connection is in a state that should never happen"}
+INVARIANT_REASONS = {"connection_invariant": "A website connection is in a state that should never happen",
+                     # Work on a website on the new path that waits for us (website_adapter.tell).
+                     "website_work_needs_us": "Work on a founder's website stopped and needs us"}
 # The ask ladder's per-action staff threshold (content_factory.founder_transitions, E7).
 ASK_LADDER_REASONS = {"ask_waiting": "A founder ask has waited past its staff threshold"}
 # Workstream 5: an article held for staff, and still held 24 hours later (content_factory.staff_hold_alerts).

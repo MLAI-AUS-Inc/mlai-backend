@@ -284,7 +284,7 @@ def _reserve(config, item, event, state, *, now, only_user=None):
     """Reserve metadata and ledger rows in the caller's organization transaction."""
     organization = config.organization
     company = _company(organization)
-    copy = _copy(event, state, organization)
+    copy = state.get("said") or _copy(event, state, organization)
     if not company or not copy:
         return 0
     ask = state.get("ask")
@@ -301,7 +301,7 @@ def _reserve(config, item, event, state, *, now, only_user=None):
             recipients = [only_user] if only_user.is_active else []
         else:
             recipients = [user for user in recipients if user.pk == only_user.pk]
-    link = projection.destination(organization, company.pk, run_id=state.get("run_id"), ask=ask, item=item)
+    link = state.get("link") or projection.destination(organization, company.pk, run_id=state.get("run_id"), ask=ask, item=item)
     if event == "research_ready" and state.get("topic_choices"):
         link = projection.destination(organization, company.pk, run_id=state["run_id"], ask="choose_research_topic")
     elif link and event == "research_ready":
@@ -880,7 +880,7 @@ def run_transition_sweep(now=None, limit=None):
     return {"checked": checked, "queued": created, "first_run_deferred": budget["deferred"], **drain(now)}
 
 
-def _notify(organization, item, event, *, only_user=None, first_name=None):
+def _notify(organization, item, event, *, only_user=None, **state):
     if not owns_notifications(organization):return 0
     from organizations.models import Organization
     with transaction.atomic():
@@ -888,7 +888,13 @@ def _notify(organization, item, event, *, only_user=None, first_name=None):
         config = OrganizationContentConfig.objects.select_for_update().filter(organization=organization).first()
         if config is None:return 0
         config.organization = organization
-        return _reserve(config, item, event, {"state": event, "first_name": first_name}, now=timezone.now(), only_user=only_user)
+        return _reserve(config, item, event, {"state": event, **state}, now=timezone.now(), only_user=only_user)
+
+
+def notify_website_work(organization, item, *, subject, body, button, link="", user=None):
+    """Say how work on a website went (``website_adapter.tell``), once for each ``item``. Without a link the button opens
+    the startup in the app."""
+    return _notify(organization, item, "website_work", only_user=user, said=(subject, body, button), link=link)
 
 
 def notify_staff_fixing(organization, op, event):

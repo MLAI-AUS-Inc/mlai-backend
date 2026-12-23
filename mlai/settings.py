@@ -275,6 +275,7 @@ INSTALLED_APPS = [
     'community_chat',
     'agent_runtime',
     'founder_tools',
+    'website_adapter',
     'data_access',
     'core',
     'esafety',
@@ -1441,6 +1442,9 @@ ARTICLES_FOUNDER_ALERT_SUMMARY_ENABLED = _env_is_true('ARTICLES_FOUNDER_ALERT_SU
 ARTICLES_WEBSITE_REMOVAL_CANARY_CONNECTION = os.getenv('ARTICLES_WEBSITE_REMOVAL_CANARY_CONNECTION', '')
 ARTICLES_WEBSITE_REMOVAL_ENABLED = _env_is_true('ARTICLES_WEBSITE_REMOVAL_ENABLED', False)
 ARTICLES_WEBSITE_BULK_REMOVAL_ENABLED = _env_is_true('ARTICLES_WEBSITE_BULK_REMOVAL_ENABLED', False)
+# Which newly connected websites the new path looks after (website_adapter): 'off', 'staff' or 'on'. A website that has
+# a WebsiteSetup row stays on the new path whatever this says. For the rollout only: it goes when every website is on.
+WEBSITE_ADAPTER_NEW_CONNECTIONS = os.getenv('WEBSITE_ADAPTER_NEW_CONNECTIONS', 'off')
 ARTICLES_WEBSITE_LIFECYCLE_ENABLED = os.getenv('ARTICLES_WEBSITE_LIFECYCLE_ENABLED', 'true').lower() == 'true'
 ARTICLES_WEBSITE_STATUS_V1_ENABLED = os.getenv('ARTICLES_WEBSITE_STATUS_V1_ENABLED', 'false').lower() == 'true'
 ARTICLES_WEBSITE_CONSISTENCY_ENABLED = os.getenv('ARTICLES_WEBSITE_CONSISTENCY_ENABLED', 'false').lower() == 'true'

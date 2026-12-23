@@ -112,6 +112,8 @@ P2_REASON_LABELS = {
     "background_job_failure_spike": "Nightly job failures passed 5% of startups in one night",
     # B22: website_connection_invariants, one per broken connection.
     "connection_invariant": "A website connection is in a state that should never happen",
+    # website_adapter.tell, one per job and problem.
+    "website_work_needs_us": "Work on a founder's website stopped and needs us",
     # E7: founder_transitions, one per ask that waited past its per-action threshold.
     "ask_waiting": "A founder ask has waited past its staff threshold",
     # Workstream 5: content_factory.staff_hold_alerts, behind ARTICLES_STAFF_HOLD_ALERTS_ENABLED.
@@ -178,7 +180,7 @@ PRODUCT_MONTHLY, PRODUCT_WEBSITE, PRODUCT_ARTICLES, PRODUCT_STARTUP = "monthly_u
 WEBSITE_REASONS = frozenset({
     "connection_invariant", "ladder_exhausted", "setup_attempts_spike", "repo_health_probe_stalled",
     "deploy_not_detected", "merge_rejected_twice", "pull_request_cap", "hosting_retired", "domain_claim_disputed",
-    "source_change_repeated",
+    "source_change_repeated", "website_work_needs_us",
 })
 WEBSITE_ASKS = frozenset({
     "approve_setup", "authorize_github", "approve_on_github", "waiting_github_owner_approval", "choose_repository",

@@ -98,8 +98,8 @@ def blocked_view(view_func, method, payload=None):
 
 class ContentServiceCapabilityMiddleware(MiddlewareMixin):
     def process_view(self, request, view_func, view_args, view_kwargs):
-        if writable():
-            return None
+        if writable() or not blocked_view(view_func, request.method.upper()):
+            return None         # Its body is left unread: other views have their own limits for it.
         payload = None
         if request.method.upper() not in SAFE_METHODS:
             try:
