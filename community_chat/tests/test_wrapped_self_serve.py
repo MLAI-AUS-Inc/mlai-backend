@@ -416,8 +416,9 @@ class WrappedSelfServeTests(TestCase):
             self.assertEqual(views.AdminWrappedListView.as_view(throttle_classes=[])(request).status_code, 400, query)
 
         detail = self.call(views.AdminWrappedDetailView, "get", self.operator, request_id=self.row(people[3]).pk).data
-        self.assertEqual([(event["kind"], event["actor"]) for event in detail["events"]],
-                         [("started", "member"), ("state_set", str(self.operator.pk))])
+        self.assertEqual([(event["kind"], event["actor"]) for event in detail["events"]], [
+            ("started", "member"), ("photo_deleted", str(self.operator.pk)), ("state_set", str(self.operator.pk)),
+        ])
 
     # ------------------------------------------------------------- sharing
 

@@ -1,6 +1,6 @@
 # MLAI Wrapped self-serve schema proposal
 
-Proposed file `community_chat/migrations/0029_wrapped.py`, depending on
+File `community_chat/migrations/0029_wrapped.py`, depending on
 `community_chat.0028_channel_section_override`. It backs the member Wrapped
 endpoints in [`community-chat-wrapped.md`](../community-chat-wrapped.md).
 
@@ -32,6 +32,12 @@ endpoints in [`community-chat-wrapped.md`](../community-chat-wrapped.md).
   tables. Consent rows with the two new purposes stay as evidence. Do not
   reverse while objects remain under `wrapped/` in storage.
 
-Approval status: recorded in the pull request that adds this file. Applying the
-migration to a shared or production database needs its own approval of the
-target migration plan.
+Approval: on 23 December 2026 the user approved creating this file as
+proposed and running its tests against a disposable local SQLite database.
+Applying it to any shared, staging or production database is not approved and
+needs its own approval of the target migration plan.
+
+The generated 0029 file has SHA-256
+`27fc73bcd11055e3ec706d56b98404230fe425b3a0ef6e25bd771d10f08837da`. It applied
+cleanly when Django built a disposable SQLite test database from the whole
+migration chain. It has not been applied to PostgreSQL.

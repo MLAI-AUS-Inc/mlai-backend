@@ -708,7 +708,7 @@ def set_state(actor, request_id, *, state, code="", message=""):
         if state in (State.NEEDS_PHOTO, State.FAILED) and row.selfie:
             purge_now.append(_folder(row.selfie))
             row.selfie = row.selfie_expires_at = None
-            _event(row, "photo_deleted", reason=state)
+            _event(row, "photo_deleted", actor=actor, reason=state)
         if state == State.FAILED and (row.video or row.poster):
             purge_now.append(_folder(row.video or row.poster))
             row.video = row.poster = row.share_code = row.shared_at = row.ready_at = None
