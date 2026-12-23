@@ -54,7 +54,6 @@ class UserSerializer(serializers.ModelSerializer):
 from content_factory.serializers import (
     AISaturationSerializer,
     ClusterBulkUpsertSerializer,
-    ComponentMappingSerializer,
     ContentFactoryHealingRecordSerializer,
     GeneratedComponentListSerializer,
     GeneratedComponentSerializer,
@@ -65,15 +64,12 @@ from content_factory.serializers import (
     ResearchFeedbackSerializer,
     ResearchedKeywordDetailSerializer,
     ResearchedKeywordListSerializer,
-    SEODashboardSerializer,
     SemanticClusterSerializer,
     WrittenArticleCreateSerializer,
     WrittenArticleSerializer,
 )
 from workflow_runs.serializers import (
-    ContentFactoryRunAttemptSerializer,
     ContentFactoryRunControlSerializer,
-    ContentFactoryRunStepSerializer,
     ContentFactoryRunSyncSerializer,
     ContentFactoryRunValleyJobSerializer,
 )

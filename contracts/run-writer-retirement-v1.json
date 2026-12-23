@@ -2579,29 +2579,6 @@
       "pending_owner": null
     },
     {
-      "identity": "content_factory/vibe_marketing_views.py:_pin_merged_setup_verification_scan:00ad7fe327a91da4d78a9bc91d7f05e67f50c0a75d630218435a4ff3b78c8a57:1",
-      "path": "content_factory/vibe_marketing_views.py",
-      "function": "_pin_merged_setup_verification_scan",
-      "line": 17721,
-      "kind": "inferred_run_save",
-      "fields": [
-        "updated_at"
-      ],
-      "statement_sha256": "00ad7fe327a91da4d78a9bc91d7f05e67f50c0a75d630218435a4ff3b78c8a57",
-      "duplicate_ordinal": 1,
-      "direct_model_chain": false,
-      "inferred_receivers": [
-        "config"
-      ],
-      "local_guard_mentioned": false,
-      "function_sha256": "38952512387304e2b0e5e5519d82a31f453a1a3d6cc866bc6ada2b68ac76a485",
-      "classification": "non_cf_model",
-      "test_refs": [],
-      "reason": "These saves update OrganizationContentConfig pending setup metadata, not canonical Run lifecycle or clocks.",
-      "guard": "Receiver config is OrganizationContentConfig; linked Run ID is only a configuration fact.",
-      "pending_owner": null
-    },
-    {
       "identity": "content_factory/vibe_marketing_views.py:_project_setup_pr_creation_failure:578ad8a7ed08fc030dcad72ee9208a0d9d37df8786afd9be77886fa5f0a40236:1",
       "path": "content_factory/vibe_marketing_views.py",
       "function": "_project_setup_pr_creation_failure",
@@ -6237,16 +6214,6 @@
     },
     {
       "path": "content_factory/failure_policy_engine.py",
-      "function": "_write_run",
-      "function_sha256": "980a2a8a5fa73242d40acca94229682ff46f70f881ee0ad691b7397baf529266",
-      "reason": "Private policy metadata writes use the already locked fresh Run, retain event-owner refusal and unrelated result fields, preserve the worker clock, and keep every original authority and decision check in apply. All five apply call sites and the lock-acquiring compatibility wrapper were manually reviewed.",
-      "test_refs": [
-        "content_factory/tests_p2_policy.py",
-        "content_factory/tests_run_policy_retirement.py"
-      ]
-    },
-    {
-      "path": "content_factory/failure_policy_engine.py",
       "function": "_execute_run",
       "function_sha256": "c93270374cf39f3980188429ef2d94ed4c86fdb32620d20d3c14764c6000b122",
       "reason": "Separately reviewed execution-effect policy selector and entrypoint excludes current owners or saved owned goal children before attempts or dispatch. Only an exact versioned refusal for this setup recovery key proves the task was never reserved. A conflict transfers the uncertain attempt to staff.",
@@ -8388,6 +8355,14 @@
         "content_factory.tests_founder_article_controls"
       ],
       "review": "The read-only repoHealth block in the founder journey was never enabled and is removed with its probes, addresses and sweep. The journey keeps every other projection. No run writer, lifecycle, approval or billing effect changes."
+    },
+    {
+      "scope": "Remove functions no production path calls",
+      "source_commit": "e68748dd541be83a32bb28fa38a97fd75ce77734",
+      "writer_contexts": [],
+      "control_contexts": [],
+      "test_refs": [],
+      "review": "Deletes the inventory pin of a merged setup, which no scan view called, and the policy writer that locked its own row, which only tests called. Every remaining writer keeps its body, its owner and its fences."
     }
   ]
 }

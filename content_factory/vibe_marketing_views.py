@@ -1516,10 +1516,6 @@ def _github_repo_company_conflict_response(*, context, requested_repo: str):
     )
 
 
-def _github_repo_matches(candidate: str, expected: str) -> bool:
-    return bool(candidate and expected and candidate.casefold() == expected.casefold())
-
-
 def _domain_host_variants(domain: str) -> set[str]:
     text = str(domain or "").strip().lower()
     if not text:
@@ -1727,131 +1723,6 @@ def _connected_github_response(config, *, status_value="already_connected"):
         "github_repo": config.github_repo,
         "github_user_name": config.github_user_name,
         "credential_source": "org",
-    }
-
-
-def _promote_user_github_credentials_to_org(config, integration, github_repo: str):
-    config.github_token_encrypted = integration.github_access_token
-    config.github_refresh_token_encrypted = integration.github_refresh_token
-    config.github_token_expires_at = integration.github_token_expires_at
-    config.github_user_name = integration.github_user_name
-    config.github_installation_id = integration.github_installation_id
-    config.github_scopes = integration.github_scopes or []
-    config.github_repo = github_repo
-    config.save(
-        update_fields=[
-            "github_token_encrypted",
-            "github_refresh_token_encrypted",
-            "github_token_expires_at",
-            "github_user_name",
-            "github_installation_id",
-            "github_scopes",
-            "github_repo",
-            "updated_at",
-        ]
-    )
-
-
-def _connect_with_existing_github_credentials(config, *, domain: str, actor_id: str, requested_repo: str):
-    configured_repo = _clean_github_repo(config.github_repo)
-    if config.github_token_encrypted and configured_repo:
-        try:
-            ensure_valid_org_token(domain)
-            config.refresh_from_db()
-            return _connected_github_response(config)
-        except (ArticleGenerationError, TokenRefreshError):
-            pass
-
-    # Once the founder-scoped registry exists it is the source of truth for
-    # installation/repository ownership. Do not promote the legacy single-row
-    # credential, whose installation id may belong to a different GitHub account.
-    # A registry of only stale (uninstalled) installations is NOT a source of
-    # truth — it lists no repos — so it must not block the legacy fallback
-    # (golden-repo baseline N1). user_has_registered_installation excludes rows
-    # GitHub confirms are gone; the reconciliation sweep durably deletes them.
-    try:
-        from integrations.services.github_installations import (
-            resolve_user_for_actor_id,
-            user_has_registered_installation,
-        )
-
-        registry_user = resolve_user_for_actor_id(actor_id)
-        if registry_user is not None and user_has_registered_installation(registry_user):
-            return None
-    except Exception:
-        logger.exception("github_registry_legacy_promotion_guard_failed actor_id=%s", actor_id)
-
-    integration = UserIntegration.objects.filter(slack_user_id=actor_id).first()
-    if not integration or not integration.github_access_token:
-        return None
-
-    integration_repo = _clean_github_repo(integration.github_repo)
-    target_repo = requested_repo or configured_repo
-    if not integration_repo or not _github_repo_matches(integration_repo, target_repo):
-        return None
-
-    try:
-        ensure_valid_token(actor_id)
-        integration.refresh_from_db()
-    except (ScanError, TokenRefreshError):
-        return None
-
-    _promote_user_github_credentials_to_org(config, integration, target_repo or integration_repo)
-    return {
-        "status": "already_connected",
-        "connection_state": "connected",
-        "github_repo": config.github_repo,
-        "github_user_name": config.github_user_name,
-        "credential_source": "user_promoted",
-    }
-
-
-def _connect_with_registry_installation(config, *, user, requested_repo: str):
-    """Bind a repo from the founder's shared GitHub installations — no re-auth.
-
-    When the founder already authorized an installation (possibly while setting up
-    a *different* company) that can serve ``requested_repo`` — or the repo already
-    recorded on this company — bind it to this company's config and report
-    'connected'. Returns None when nothing can be bound, so the caller falls back
-    to the GitHub install/OAuth flow. Returning without an ``auth_url`` is the
-    signal the frontend uses to proceed instead of re-authorizing.
-    """
-    target_repo = _clean_github_repo(requested_repo) or _clean_github_repo(config.github_repo)
-    if not target_repo:
-        return None
-    try:
-        from integrations.services.github_installations import installation_for_repo
-
-        inst = installation_for_repo(user, target_repo)
-    except Exception:
-        logger.exception("github_registry_connect_resolve_failed repo=%s", target_repo)
-        return None
-    if inst is None:
-        return None
-
-    update_fields = []
-    if _clean_github_repo(config.github_repo) != target_repo:
-        config.github_repo = target_repo
-        update_fields.append("github_repo")
-    resolved_installation_id = str(inst.installation_id or "").strip()
-    if resolved_installation_id and str(config.github_installation_id or "").strip() != resolved_installation_id:
-        config.github_installation_id = resolved_installation_id
-        update_fields.append("github_installation_id")
-    login = (inst.account_login or inst.github_user_name or "").strip()
-    if login and (config.github_user_name or "") != login:
-        config.github_user_name = login
-        update_fields.append("github_user_name")
-    if update_fields:
-        update_fields.append("updated_at")
-        config.save(update_fields=list(dict.fromkeys(update_fields)))
-
-    return {
-        "status": "connected",
-        "connection_state": "connected",
-        "github_repo": config.github_repo,
-        "github_user_name": config.github_user_name,
-        "installation_id": resolved_installation_id,
-        "credential_source": "user_registry",
     }
 
 
@@ -5469,32 +5340,6 @@ def _stamp_portable_auto_start(previous, answer, *, legacy_rearm, revision=""):
     return stamped
 
 
-def _start_portable_preview_of_unpreviewed_revision(run):
-    """Hosted publish found no rendered preview of the reviewed revision: ask the ladder for one.
-
-    Content Factory's ladder moves to a new review revision only inside a
-    start, and some revisions (allowing AI changes to a field) change with no
-    rebuild this backend can see. The owner's publish attempt is that start,
-    under the same floor as the automatic ones.
-    """
-    if not _portable_article_preview_run(run):
-        return run
-    previous = _stored_live_preview(run)
-    if _portable_auto_start_throttled(previous, timezone.now()):
-        return run
-    logger.info(
-        "content_factory_live_preview_rearm run_id=%s workflow=%s previous_status=%s previous_status_code=%s trigger=publish",
-        run.run_id,
-        run.workflow,
-        (previous.get("status") or "") if previous else "missing",
-        previous.get("content_factory_status_code"),
-    )
-    payload = _call_content_factory_live_preview(run_id=run.run_id, method="POST", payload={"force": False})
-    payload = _stamp_portable_auto_start(previous, payload, legacy_rearm=False,
-                                         revision=_known_article_review_revision(run))
-    return _persist_live_preview_payload(run, payload)
-
-
 def _article_preview_should_auto_prepare(run):
     if not run or run.workflow not in ARTICLE_WORKFLOWS:
         return False
@@ -7431,47 +7276,6 @@ def _merge_setup_pr_for_run(*, run, context, owner_publish=False, owner_consente
     )
 
 
-def _setup_pending_status_allows_auto_publish(run):
-    """Only auto-publish a freshly-created setup PR that hasn't already been merged,
-    queued for native auto-merge, or marked blocked — so the poll-driven hook fires once."""
-    setup = _run_mapping((getattr(run, "result", None) or {}).get("article_system_setup")) if run else {}
-    if setup.get("native_auto_merge_enabled"):
-        return False
-    status_value = str(setup.get("setupStatus") or setup.get("setup_status") or setup.get("status") or "").strip().lower()
-    merge_value = str(setup.get("mergeStatus") or setup.get("merge_status") or "").strip().lower()
-    if merge_value in {"merged", "publishing", "manual_merge_required", "checks_failed"}:
-        return False
-    return status_value in {"", "pr_created", "setup_pr_created", "not_merged"}
-
-
-def _maybe_auto_publish_setup(*, run, context):
-    """Explicit worker hook using the shared policy for an opted-in organisation.
-
-    Status GET handlers must never invoke this mutation hook.
-    """
-    if run is None or getattr(run, "workflow", "") != "article_system_setup":
-        return
-    if not _org_config_enables_auto_publish(context):
-        return
-    if not _setup_pending_status_allows_auto_publish(run):
-        return
-    # P1.14 (IF-P1-17): an organisation that needs the owner click merges a
-    # setup change only on that owner's "Add to my website" receipt. None
-    # (or no hook module yet) keeps today's policy.
-    from .website_views import setup_owner_approval_hooks
-    owner_approval = setup_owner_approval_hooks()
-    if owner_approval is not None and owner_approval.may_merge_setup(organization=context.organization, run=run) is False:
-        logger.info("vibe_marketing_setup_auto_publish_waits_for_owner run_id=%s", run.run_id)
-        return
-    owner_clicked = owner_approval is not None and owner_approval.may_merge_setup(
-        organization=context.organization, run=run) is True
-    try:
-        outcome = _attempt_setup_publish_merge(run=run, context=context, automatic=True,
-            **({"owner_consented": True} if owner_clicked else {}))
-        logger.info("vibe_marketing_setup_auto_publish run_id=%s outcome=%s", run.run_id, outcome.get("outcome"))
-    except Exception as exc:
-        logger.warning("vibe_marketing_setup_auto_publish_failed run_id=%s error=%s", run.run_id, exc)
-
 def _github_api_request(method, path, *, token, body=None, expected=(200,)):
     from .website_connections import authorize_backend_provider_mutation, record_backend_provider_outcome
     operation_id = authorize_backend_provider_mutation(method, path)
@@ -7573,74 +7377,6 @@ def _github_pull_checks_state_lenient(*, repo, pr_number, token):
     if incomplete_runs:
         return pull, {"state": "pending", "ready": False, "message": "GitHub Actions checks are still running."}
     return pull, {"state": "success", "ready": True, "message": "Checks are passing."}
-
-
-def _github_graphql_request(*, query, variables, token):
-    """Minimal GitHub GraphQL POST. _github_api_request is REST-only, so native
-    auto-merge (enablePullRequestAutoMerge) needs this sibling. Returns parsed 'data';
-    raises ValueError on transport error or a GraphQL 'errors' payload."""
-    response = http_client.request(
-        "POST",
-        "https://api.github.com/graphql",
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Accept": "application/vnd.github+json",
-            "X-GitHub-Api-Version": "2022-11-28",
-        },
-        json={"query": query, "variables": variables},
-        timeout=(3, 20),
-    )
-    try:
-        payload = response.json() if response.content else {}
-    except Exception:
-        payload = {}
-    if response.status_code != 200:
-        detail = payload.get("message") if isinstance(payload, dict) else ""
-        raise ValueError(detail or f"GitHub GraphQL returned {response.status_code}.")
-    errors = payload.get("errors") or []
-    if errors:
-        raise ValueError(" | ".join(str(item.get("message") or item) for item in errors))
-    return payload.get("data") or {}
-
-
-_ENABLE_AUTO_MERGE_MUTATION = (
-    "mutation EnableAutoMerge($pullRequestId: ID!, $mergeMethod: PullRequestMergeMethod!) {"
-    " enablePullRequestAutoMerge(input: {pullRequestId: $pullRequestId, mergeMethod: $mergeMethod})"
-    " { pullRequest { id number } } }"
-)
-
-
-def _enable_native_auto_merge(*, repo, pr_number, token, merge_method="SQUASH"):
-    """Best-effort GitHub native auto-merge. Never raises. Returns
-    {"status": "enabled"|"unavailable"|"already_merged", "message": str}.
-
-    Needs only pull_requests:read (node id) + pull_requests:write (mutation) — both of
-    which the minted token has. We deliberately do NOT try to flip the repo 'Allow
-    auto-merge' setting (needs administration:write the token lacks); if the repo
-    disallows auto-merge GitHub errors here and we report 'unavailable'."""
-    try:
-        pull = _github_api_request("GET", f"/repos/{repo}/pulls/{pr_number}", token=token)
-    except (ValueError, http_client.RequestException) as exc:
-        return {"status": "unavailable", "message": str(exc)}
-    if pull.get("merged"):
-        return {"status": "already_merged", "message": "Pull request is already merged."}
-    node_id = str(pull.get("node_id") or "").strip()
-    if not node_id:
-        return {"status": "unavailable", "message": "Pull request node id is unavailable."}
-    try:
-        _github_graphql_request(
-            query=_ENABLE_AUTO_MERGE_MUTATION,
-            variables={"pullRequestId": node_id, "mergeMethod": (merge_method or "SQUASH").upper()},
-            token=token,
-        )
-    except (ValueError, http_client.RequestException) as exc:
-        logger.info(
-            "vibe_marketing_setup_native_auto_merge_unavailable repo=%s pr_number=%s detail=%s",
-            repo, pr_number, exc,
-        )
-        return {"status": "unavailable", "message": str(exc)}
-    logger.info("vibe_marketing_setup_native_auto_merge_enabled repo=%s pr_number=%s", repo, pr_number)
-    return {"status": "enabled", "message": "Native auto-merge enabled."}
 
 
 def _pull_request_number_from_values(*values):
@@ -18331,22 +18067,6 @@ def _scan_should_force_refresh(config, request_data) -> bool:
     explicit = _request_value(request_data, "forceRefresh", "force_refresh", default=None)
     if explicit is not None:
         return _bool_from_request(explicit)
-    return True
-
-
-def _pin_merged_setup_verification_scan(config, run):
-    """Bind an ordinary inventory verification to a merged pending setup."""
-    raw = _run_mapping(getattr(config, "article_system", None))
-    pending = _run_mapping(raw.get("pending_article_system_setup"))
-    if not pending or not _article_system_setup_status_is_merged(
-        setup_status=str(pending.get("status") or pending.get("setupStatus") or pending.get("setup_status") or ""),
-        merge_status=str(pending.get("mergeStatus") or pending.get("merge_status") or ""),
-    ):
-        return False
-    pending = {**pending, "rescanRunId": run.run_id, "rescan_run_id": run.run_id,
-        "status": "merged_verifying", "setupStatus": "merged_verifying", "setup_status": "merged_verifying"}
-    config.article_system = {**raw, "pending_article_system_setup": pending}
-    config.save(update_fields=["article_system", "updated_at"])
     return True
 
 

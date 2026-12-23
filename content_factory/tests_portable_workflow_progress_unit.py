@@ -685,35 +685,6 @@ class PortablePreviewRearmTests(SimpleTestCase):
                 else:
                     self.assertNotEqual({key: stored.get(key) for key in stamps}, stamps)
 
-    def test_a_publish_without_a_rendered_preview_asks_the_ladder_for_it(self):
-        """Allowing AI on a field changes the revision with no rebuild this backend can see."""
-        stored = []
-
-        def persist(current, payload):
-            stored.append(payload)
-            return current
-
-        for label, run, changes, asked in (
-            ("ready", self.with_preview(self.ready(), result={"article_review_revision": "rev-1"}), {}, True),
-            ("missing", self.with_preview(None), {}, True),
-            ("just_asked", self.with_preview({**self.ready(), "autoStartAt": timezone.now().isoformat(), "autoStartCount": 1}), {}, False),
-            ("repository_draft", self.with_preview(self.ready()), {"github_repo": "owner/site"}, False),
-        ):
-            with self.subTest(label), self.artifacts(), \
-                    patch.object(views, "_call_content_factory_live_preview", return_value=dict(self.BUILDING)) as dispatch, \
-                    patch.object(views, "_persist_live_preview_payload", side_effect=persist):
-                for key, value in changes.items():
-                    setattr(run, key, value)
-                stored.clear()
-                views._start_portable_preview_of_unpreviewed_revision(run)
-                if asked:
-                    dispatch.assert_called_once_with(run_id=run.run_id, method="POST", payload={"force": False})
-                    self.assertTrue(stored[0]["autoStartAt"])
-                    self.assertEqual(stored[0]["previewRung"], "exact")
-                    self.assertEqual(stored[0].get("autoStartRevision"), run.result.get("article_review_revision"))
-                else:
-                    dispatch.assert_not_called()
-
     def test_every_automatic_start_logs_the_rearm_line(self):
         """Spec section 5 step 3 greps for this line; 1d1aebc0 may have no stored preview at all."""
         run = self.with_preview(None)

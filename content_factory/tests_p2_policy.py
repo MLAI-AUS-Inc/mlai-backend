@@ -502,15 +502,6 @@ class LockedPolicyMetadataTests(TransactionTestCase):
         self.assertEqual(run.result, {"callback": {"kept": True}, "self_heal_v1": {"attempts": 1}})
         self.assertEqual(run.updated_at, clock)
 
-    def test_unlocked_compatibility_writer_merges_fresh_callback_data(self):
-        fixture = make_p2_org()
-        stale = make_run(fixture.organization, result={"original": True})
-        ContentFactoryRun.objects.filter(pk=stale.pk).update(result={"original": True, "late_callback": {"kept": True}})
-        engine._write_run(stale, {"attempts": 2})
-        stale.refresh_from_db()
-        self.assertEqual(stale.result["late_callback"], {"kept": True})
-        self.assertEqual(stale.result["self_heal_v1"], {"attempts": 2})
-
     def test_locked_writer_refuses_without_a_transaction(self):
         fixture = make_p2_org()
         run = make_run(fixture.organization)

@@ -290,10 +290,6 @@ class GateTests(SimpleTestCase):
             self.assertFalse(rules.age_waived(website()))
         read.assert_not_called()
 
-    def test_verify_only_marker(self):
-        self.assertTrue(rules.is_verify_only(SimpleNamespace(payload={"verify_only": True})))
-        self.assertFalse(rules.is_verify_only(SimpleNamespace(payload={})))
-
     def test_delivery_failure_queues_only_for_source_codes_with_rules_on(self):
         with override_settings(**RULES_ON), patch("django.db.transaction.on_commit") as later, \
                 patch("content_factory.website_readiness.stored", return_value=record_row("checking")):

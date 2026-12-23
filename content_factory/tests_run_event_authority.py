@@ -11,7 +11,7 @@ from django.test import TestCase, TransactionTestCase, override_settings
 
 from organizations.models import Organization
 from workflow_runs.models import ContentFactoryRun, ContentFactoryRunStep, ContentFactoryRunStepAttempt
-from .run_event_authority import event_attempt_identity, event_digest, receive_authoritative_run_events
+from .run_event_authority import event_digest, receive_authoritative_run_events
 from .run_ownership import (
     EVENT_RESULT_KEY, OWNER_EXECUTION_KEY, WIRE_EXECUTION_KEY, WIRE_REQUEST_KEY,
     bind_admitted_run, current_execution_ticket, reserve_admitted_run, user_principal,
@@ -179,8 +179,6 @@ class EventAuthorityTests(TestCase):
         step = self.run.steps.get(step_key="write")
         self.assertEqual(step.attempts, 1, "reported attempts never become display ordinals")
         self.assertEqual(list(step.attempt_history.values_list("attempt", flat=True)), [1, 2])
-        self.assertEqual(event_attempt_identity(self.run, "write", 2), {
-            "execution_id": new_ticket["execution_id"], "generation": 0, "reported_attempt": 1})
         current = deepcopy(ContentFactoryRun.objects.values().get(pk=self.run.pk))
         response = self.receive([{"seq": 99, "status": "completed"}], old_ticket)
         self.assertEqual(response.status_code, 200)
@@ -195,7 +193,6 @@ class EventAuthorityTests(TestCase):
         self.assertEqual(response.status_code, 200)
         step = self.run.steps.get(step_key="optional")
         self.assertEqual((step.status, step.attempts), ("skipped", 0))
-        self.assertEqual(event_attempt_identity(self.run, "optional", 1)["reported_attempt"], 0)
 
     def test_local_terminal_and_backend_soft_stop_are_not_revived(self):
         self.receive([{"status": "running"}])

@@ -359,13 +359,13 @@ class IslandRefreshEnrolmentTests(TestCase):
         self._research(legacy)
         quiet = self._no_config_org("quiet-research.example.test")
         self._research(quiet)
-        eligible_before = [config.organization_id for config in island_refresh_scheduler._eligible_configs()]
+        eligible_before = [config.organization_id for config in island_refresh_scheduler._partition_configs()[0]]
 
         counts = apply_markers()
 
         self.assertEqual(counts["legacy_no_config"], 2)
         self.assertFalse(OrganizationContentConfig.objects.filter(organization__in=[legacy, quiet]).exists())
-        self.assertEqual([config.organization_id for config in island_refresh_scheduler._eligible_configs()],
+        self.assertEqual([config.organization_id for config in island_refresh_scheduler._partition_configs()[0]],
                          eligible_before)
         for org in (legacy, quiet):
             with self.subTest(domain=org.domain):

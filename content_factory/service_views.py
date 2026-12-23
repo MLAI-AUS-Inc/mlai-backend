@@ -7669,7 +7669,7 @@ from content_factory.serializers import (
     KeywordBulkUpsertSerializer, SemanticClusterSerializer,
     ClusterBulkUpsertSerializer, WrittenArticleSerializer,
     WrittenArticleCreateSerializer,
-    KeywordStatusUpdateSerializer, SEODashboardSerializer,
+    KeywordStatusUpdateSerializer,
     ResearchFeedbackSerializer, TopicFeedbackRequestSerializer,
     ContentIslandSerializer,
 )
