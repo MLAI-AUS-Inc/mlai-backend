@@ -246,6 +246,8 @@ def start_prepare(config, *, expected=None, company_id=None, user=None, retry=Fa
     if connection is None:
         from .website_connection_codes import not_connected
         raise not_connected("Select and authorize your website repository first.")
+    from website_adapter import leave_alone
+    leave_alone(connection)
     # A new-journey setup never merges without the owner's click, and that
     # stays true even if V2 is later switched off (G10).
     from .website_setup_owner_approval import require_owner_click

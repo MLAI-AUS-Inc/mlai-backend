@@ -95,7 +95,7 @@ _NATIVE_RETURNS = frozenset({"mobile", "desktop-dev"})
 _MAX_STATE_LENGTH = 8192
 _MAX_DECODED_BYTES = 65536
 # Bind-time failures worth one fresh installation token before asking again.
-_REMINT_FAILURES = frozenset({"github_repository_unavailable", "github_access_unverified"})
+REMINT_FAILURES = frozenset({"github_repository_unavailable", "github_access_unverified"})
 _TRANSIENT_FAILURES = frozenset({"github_repository_transient", "github_source_transient"})
 
 
@@ -632,7 +632,7 @@ def installation_choice(access_token, domain):
         return None, UNAVAILABLE
 
 
-def _repository_owned_elsewhere(organization, repo) -> bool:
+def repository_owned_elsewhere(organization, repo) -> bool:
     from content_factory.models import OrganizationContentConfig
     from content_factory.website_models import WebsiteConnection
     return (OrganizationContentConfig.objects.filter(github_repo__iexact=repo).exclude(organization=organization).exists()
@@ -677,7 +677,7 @@ def remint_installation_token(installation_id, repo) -> bool:
     return True
 
 
-def _failure_reason(exc) -> str:
+def failure_reason(exc) -> str:
     failure = getattr(exc, "code", "")
     if failure in _TRANSIENT_FAILURES or getattr(exc, "status", None) == 503:
         return UNAVAILABLE
@@ -774,6 +774,10 @@ def _first_inventory_binding(config, *, user, repo, installation_id):
 
 def bind_repository(*, config, user, company, repo, installation_id, owner_click, inventory_only=False) -> str:
     """Bind ``repo`` (a GitHub repository dict) and start setup; the reason to return with."""
+    import website_adapter
+    if website_adapter.comes_here(config.website_connection, user):
+        from website_adapter.back_from_github import connect
+        return connect(config, user, repo, installation_id)
     from content_factory import website_connections
     from content_factory.founder_journey_cohort import update_marker
     from content_factory.website_contract import WebsiteAuthorityError
@@ -805,10 +809,10 @@ def bind_repository(*, config, user, company, repo, installation_id, owner_click
                 expected=website_connections.contract_for(current) if current.state != "connected" else None)
         except WebsiteAuthorityError as exc:
             logger.warning("founder_github_rebind_refused org=%s", organization.pk)
-            return _failure_reason(exc)
+            return failure_reason(exc)
         _start_prepare(config, company=company, user=user)
         return CONNECTED
-    if _repository_owned_elsewhere(organization, full_name):
+    if repository_owned_elsewhere(organization, full_name):
         return OWNED_ELSEWHERE
     reminted = False
     while True:
@@ -821,13 +825,13 @@ def bind_repository(*, config, user, company, repo, installation_id, owner_click
                 bound = website_connections.bind_website(config, user=user, repo=full_name, app_root="", branch="")
             break
         except WebsiteAuthorityError as exc:
-            if not reminted and getattr(exc, "code", "") in _REMINT_FAILURES:
+            if not reminted and getattr(exc, "code", "") in REMINT_FAILURES:
                 reminted = True
                 # Re-mint the token the retry reads: the installation the bind resolves.
                 if remint_installation_token(bind_installation_id(user, full_name, installation_id), full_name):
                     continue
             logger.warning("founder_github_bind_refused org=%s", organization.pk)
-            return _failure_reason(exc)
+            return failure_reason(exc)
     from integrations.services.github_owner_requests import clear_request
     try:
         config.refresh_from_db()

@@ -379,6 +379,9 @@ def website_item_state(config, *, now, setup_run=None):
         if connection.state == "revoked":
             return {"state": "your_turn", "ask": "authorize_github", "run_id": None,
                 "since": getattr(connection, "updated_at", None)}
+        from website_adapter import on_new_path
+        if on_new_path(connection):
+            return {"state": "done", "ask": None, "run_id": None}       # website_adapter.tell says the rest.
         operation = WebsiteConnectionOperation.objects.filter(connection=connection, generation=connection.generation,
             action="prepare").order_by("-created_at", "-pk").first()
         notice = notice_for(operation, now=now) if operation else None

@@ -9,15 +9,46 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from community_chat.my_startup_views import MyStartupAccess
+from content_factory.website_contract import WebsiteAuthorityError
 
-from . import publishing
+from . import connecting, publishing, shown_website
 
 
-class PublishingView(MyStartupAccess, APIView):
+class _Founder(MyStartupAccess, APIView):
+    startup_read_bucket = "poll"
+
+    def _organization(self):
+        if self.company.organization is None:
+            raise NotFound("Startup not found.")
+        return self.company.organization
+
+
+class WebsiteView(_Founder):
+    """GET: where the startup's website stands, what we found there, and what to press.
+    POST: another go, with what the founder says about it: its ``folder``, its ``branch``, its ``address``, or in a ``note``
+    what isn't right. The answer is the same, and a press that can't be taken also says why."""
+
+    def get(self, request):
+        return Response(self._read())
+
+    def post(self, request):
+        said = {name: request.data[name] for name in ("folder", "branch", "address", "note") if request.data.get(name) is not None}
+        if not all(isinstance(each, str) for each in said.values()):
+            raise ValidationError({"detail": "Write it as text."})
+        try:
+            connecting.press(publishing.connection_of(self._organization()), request.user, **said)
+        except WebsiteAuthorityError as why:
+            return Response({**self._read(), "detail": str(why)}, status=why.status)
+        return Response(self._read(), status=202)
+
+    def _read(self) -> Dict[str, Any]:
+        """Somebody of the team who isn't its owner sees all of it, and changes nothing."""
+        return shown_website.read(self._organization(), self.request.user, may=getattr(self, "startup_context", None) is None)
+
+
+class PublishingView(_Founder):
     """GET: where the startup's articles stand on its website, or only the ones named in ``article``.
     POST: publish these versions. The answer is the same, and a press that can't be taken also says why."""
-
-    startup_read_bucket = "poll"
 
     def get(self, request):
         return Response(self._read([_article(each) for each in request.query_params.getlist("article")] or None))
@@ -32,11 +63,6 @@ class PublishingView(MyStartupAccess, APIView):
         except publishing.CantPublish as why:
             return Response({**self._read(names), "detail": why.words}, status=why.status)
         return Response(self._read(names), status=202)
-
-    def _organization(self):
-        if self.company.organization is None:
-            raise NotFound("Startup not found.")
-        return self.company.organization
 
     def _read(self, only) -> Dict[str, Any]:
         return publishing.read(self._organization(), self.request.user, only=only)

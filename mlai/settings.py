@@ -1445,6 +1445,9 @@ ARTICLES_WEBSITE_BULK_REMOVAL_ENABLED = _env_is_true('ARTICLES_WEBSITE_BULK_REMO
 # Which newly connected websites the new path looks after (website_adapter): 'off', 'staff' or 'on'. A website that has
 # a WebsiteSetup row stays on the new path whatever this says. For the rollout only: it goes when every website is on.
 WEBSITE_ADAPTER_NEW_CONNECTIONS = os.getenv('WEBSITE_ADAPTER_NEW_CONNECTIONS', 'off')
+# What connecting websites and checking articles may cost in one day, for all startups together, in US dollars. Over it
+# they wait until the next day and our staff hears about it. Publishing and taking things out go on.
+WEBSITE_ADAPTER_DAILY_USD = float(os.getenv('WEBSITE_ADAPTER_DAILY_USD', '100'))
 ARTICLES_WEBSITE_LIFECYCLE_ENABLED = os.getenv('ARTICLES_WEBSITE_LIFECYCLE_ENABLED', 'true').lower() == 'true'
 ARTICLES_WEBSITE_STATUS_V1_ENABLED = os.getenv('ARTICLES_WEBSITE_STATUS_V1_ENABLED', 'false').lower() == 'true'
 ARTICLES_WEBSITE_CONSISTENCY_ENABLED = os.getenv('ARTICLES_WEBSITE_CONSISTENCY_ENABLED', 'false').lower() == 'true'

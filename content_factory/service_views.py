@@ -3849,9 +3849,9 @@ class ContentFactoryGitHubWebhookView(APIView):
             return Response({"detail": "invalid json"}, status=status.HTTP_400_BAD_REQUEST)
         event_type = request.META.get("HTTP_X_GITHUB_EVENT", "")
         try:
-            from website_adapter.queue import heard_from_github
+            from website_adapter import heard_from_github
 
-            heard_from_github(payload)
+            heard_from_github(event_type, payload)
             summary = process_github_event(event_type, payload)
         except Exception:
             logger.exception("github_webhook_failed event=%s", event_type)

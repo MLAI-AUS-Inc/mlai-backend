@@ -86,10 +86,11 @@ class BeatView(_Worker):
     """The worker is still there. Its answer says whether to go on."""
 
     def post(self, request, job_id):
-        saved = self.said.get("saved")
-        if saved is not None and not isinstance(saved, dict):
-            raise changes.NotAllowed("Send what to keep as an object")
-        return Response({"go_on": queue.beat(job_id, self.worker, step=str(self.said.get("step") or ""), saved=saved, changes=_rows(self.said.get("changes")))})
+        saved, setup = self.said.get("saved"), self.said.get("setup")
+        if not isinstance(saved or {}, dict) or not isinstance(setup or {}, dict):
+            raise changes.NotAllowed("Send what to keep, and what was learnt, as an object")
+        return Response({"go_on": queue.beat(job_id, self.worker, step=str(self.said.get("step") or ""), saved=saved, setup=setup,
+                                             changes=_rows(self.said.get("changes")))})
 
 
 class ContentsView(_Worker):

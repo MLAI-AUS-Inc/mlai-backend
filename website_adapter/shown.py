@@ -47,7 +47,7 @@ class _Thing(NamedTuple):
 
 def article(website: "Website", article_id: str, version: str, *, not_ready: str, may: bool) -> Dict[str, Any]:
     name, live = queue.of_article(article_id, version), website.newest(article_id)
-    thing = _Thing(name, live, website.is_live(name), live and _view("View article", website.address(live)),
+    thing = _Thing(name, live, website.is_live(name), live and view("View article", website.address(live)),
                    _WITH_PAGE if website.brings_page else "", not_ready)
     return {"version": version, "liveVersion": live.article_version if live else "", **_as_sent(thing, _of(website, thing), may)}
 
@@ -58,24 +58,24 @@ def articles_page(website: "Website", *, may: bool) -> Optional[Dict[str, Any]]:
     if row is None:
         return None
     live = None if website.brings_page else row
-    thing = _Thing(queue.of_setup(row.pk), live, live is not None, live and _view("View your articles page", website.address(live)))
+    thing = _Thing(queue.of_setup(row.pk), live, live is not None, live and view("View your articles page", website.address(live)))
     return {"id": str(row.pk), **_as_sent(thing, _of(website, thing), may)}
 
 
 def _as_sent(thing: _Thing, shown: _Shown, may: bool) -> Dict[str, Any]:
-    state, words, button, other = shown
+    state, words, first, other = shown
     if not may:
-        if button and button["does"] == "publish":
-            words, button = NOT_YOURS, _button("Publish", "")
+        if first and first["does"] == "publish":
+            words, first = NOT_YOURS, button("Publish", "")
         other = None if other and other["does"] == "publish" else other
     label = _LABELS.get(state, _LABELS[CHANGED] if thing.live else "Not published")
-    return {"state": state, "label": label, "words": words, "button": button, "other": other}
+    return {"state": state, "label": label, "words": words, "button": first, "other": other}
 
 
 def _of(website: "Website", thing: _Thing) -> _Shown:
     same_article: List[WebsiteJob] = [job for job in reversed(website.jobs) if queue.id_in(thing.name) in map(queue.id_in, job.about)]
     if removal := next((job for job in same_article if job.kind == WebsiteJob.REMOVE), None):
-        return REMOVING, "", _busy(removal.step or "Taking it off your website"), None
+        return REMOVING, "", busy(removal.step or "Taking it off your website"), None
     publishing = [job for job in website.publishing() if job in same_article]
     if job := next((job for job in publishing if thing.name in job.about), None):
         return _on_its_way(website, thing, job)
@@ -83,7 +83,7 @@ def _of(website: "Website", thing: _Thing) -> _Shown:
         opened = thing.live.landed.get("seen_live_at") or thing.live.imported or not thing.live.made.get("files")
         return LIVE, "" if opened else _NOT_OPENED, thing.view, None
     if thing.not_ready:
-        return NOT_READY, thing.not_ready, _button("Publish", ""), thing.view
+        return NOT_READY, thing.not_ready, button("Publish", ""), thing.view
     if website.standing["state"] != READY:
         return *website_first(website), thing.view
     if any(not job.problem for job in publishing):
@@ -91,39 +91,39 @@ def _of(website: "Website", thing: _Thing) -> _Shown:
     else:
         ended = website.cancelled.get(thing.name, {})
         words = next((words for how, words in ENDED.items() if how in ended), _OLDER_LIVE if thing.live else thing.first)
-    return CHANGED if thing.live else READY, words, _button("Publish changes" if thing.live else "Publish", "publish"), thing.view
+    return CHANGED if thing.live else READY, words, button("Publish changes" if thing.live else "Publish", "publish"), thing.view
 
 
 def website_first(website: "Website") -> Tuple[str, str, Button]:
     """Nothing can be published before the website is ready for it."""
     state, words, action = (website.standing[name] for name in ("state", "words", "action"))
     if state == NOT_CONNECTED and not action:
-        return state, "Connect your website, and publish it there in one press.", _button("Connect your website", "connect")
+        return state, "Connect your website, and publish it there in one press.", button("Connect your website", "connect")
     if state == GETTING_READY:
         words = "We are getting your website ready. You can publish as soon as that is done."
     elif state == LEAVING:
         words = "Your website is being disconnected."
-    return ON_US if state == WE_ARE_ON_IT else state, words, {**action, "busy": False} if action else _button("Publish", "")
+    return ON_US if state == WE_ARE_ON_IT else state, words, {**action, "busy": False} if action else button("Publish", "")
 
 
 def _on_its_way(website: "Website", thing: _Thing, job: WebsiteJob) -> _Shown:
     if job.problem:
         return _stopped(website, thing, job)
     if job.state == WebsiteJob.QUEUED and job.attempts > 1:
-        return PUBLISHING, _LONGER, _busy(job.step or "Publishing"), None
+        return PUBLISHING, _LONGER, busy(job.step or "Publishing"), None
     if job.state == WebsiteJob.QUEUED and not job.step:
         working = next((other for other in website.jobs if other.state == WebsiteJob.WORKING), None)
         if working and thing.name in working.about:         # It is being checked. That counts.
-            return PUBLISHING, "", _busy(working.step or "Checking it"), None
+            return PUBLISHING, "", busy(working.step or "Checking it"), None
         first = [other for other in website.jobs if other.kind in (WebsiteJob.PUBLISH, WebsiteJob.REMOVE) and other.created_at < job.created_at]
         if working or any(not other.problem for other in first):
-            return PUBLISHING, _BEHIND, _busy("Waiting"), None
-        return PUBLISHING, "", _busy("Starting"), None
-    return PUBLISHING, "", _busy(job.step or "Publishing"), None
+            return PUBLISHING, _BEHIND, busy("Waiting"), None
+        return PUBLISHING, "", busy("Starting"), None
+    return PUBLISHING, "", busy(job.step or "Publishing"), None
 
 
 def _stopped(website: "Website", thing: _Thing, job: WebsiteJob) -> _Shown:
-    found, again = said(job.problem, host=website.host, link=job.link), _button("Try again", "publish")
+    found, again = said(job.problem, host=website.host, link=job.link), button("Try again", "publish")
     if job.state == WebsiteJob.NEEDS_US or job.problem not in FOUNDER:
         return ON_US, found["words"], again if job.problem == "our_machine" else None, thing.view
     if found["action"] is None:
@@ -133,14 +133,14 @@ def _stopped(website: "Website", thing: _Thing, job: WebsiteJob) -> _Shown:
     return NEEDS_YOU, found["words"], {**found["action"], "busy": False}, None if by_itself else again
 
 
-def _button(text: str, does: str, *, link: str = "", busy: bool = False) -> Dict[str, Any]:
+def button(text: str, does: str, *, link: str = "", busy: bool = False) -> Dict[str, Any]:
     """``does``: publish, connect, link, reconnect_github, choose_website or address. Empty when it can't be pressed."""
     return {"text": text, "does": does, "link": link, "busy": busy}
 
 
-def _busy(step: str) -> Dict[str, Any]:
-    return _button(f"{step}…", "", busy=True)
+def busy(step: str) -> Dict[str, Any]:
+    return button(f"{step}…", "", busy=True)
 
 
-def _view(text: str, link: str) -> Button:
-    return _button(text, "link", link=link) if link else None
+def view(text: str, link: str) -> Button:
+    return button(text, "link", link=link) if link else None

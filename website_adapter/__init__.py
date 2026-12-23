@@ -5,8 +5,10 @@ this file and nothing else of it. The agreement behind it is content-factory's `
 """
 from __future__ import annotations
 
-from typing import Any, Dict
+from typing import Any, Dict, Mapping
 
+
+# --- which websites are ours ---------------------------------------------------------------------------------------
 
 def on_new_path(connection) -> bool:
     """Whether this app looks after a website. Older code asks this first, and leaves the website alone when it does."""
@@ -23,8 +25,53 @@ def new_path_open(user) -> bool:
     return who == "on" or who == "staff" and bool(getattr(user, "is_staff", False))
 
 
+def comes_here(connection, user) -> bool:
+    """Whether what ``user`` does to connect a startup's website is for this app. ``connection`` is the one it has, or None."""
+    return on_new_path(connection) or (connection is None or connection.state == "disconnected") and new_path_open(user)
+
+
+def leave_alone(connection) -> None:
+    """Older code calls this before it changes anything. It ends there when this app looks after the website."""
+    if on_new_path(connection):
+        from .connecting import CantConnect
+
+        raise CantConnect("MLAI looks after this website in a newer way now. Update your app to see it.")
+
+
+# --- what others ask and tell --------------------------------------------------------------------------------------
+
 def state_of(connection) -> Dict[str, Any]:
     """Where a website stands: ``{"state", "words", "action"}``. Worked out from the facts each time, never stored."""
     from .state import state_of as work_out
 
     return work_out(connection)
+
+
+def is_ready(connection) -> bool:
+    """Whether a website is one of ours, and ready for articles."""
+    from .state import READY
+
+    return on_new_path(connection) and state_of(connection)["state"] == READY
+
+
+def heard_from_github(event_type: str, payload: Any) -> None:
+    """GitHub says that something happened in a repository, or with our access to it. It may be what a founder had to do."""
+    from . import connecting, queue
+
+    connecting.access_returned(event_type, payload)
+    queue.heard_from_github(payload)
+
+
+def start_check(connection, package: Mapping[str, Any], user=None):
+    """Try a finished article on a copy of the website, before anybody presses Publish. ``package`` is the article as it goes
+    to the website. The job, or None when there is nothing to try."""
+    from .trying import start
+
+    return start(connection, package, user)
+
+
+def check_for(connection, article_id: str, version: str):
+    """What that showed for one version of an article: ``{"address", "pictures", "remarks"}``. None while nobody knows."""
+    from .trying import seen
+
+    return seen(connection, article_id, version)

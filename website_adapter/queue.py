@@ -13,8 +13,9 @@ from datetime import timedelta
 import logging
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
+from django.conf import settings
 from django.db import IntegrityError, transaction
-from django.db.models import Case, Exists, IntegerField, OuterRef, Q, Value, When
+from django.db.models import Case, Exists, IntegerField, OuterRef, Q, Sum, Value, When
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
@@ -35,10 +36,14 @@ ENDED = (WebsiteJob.DONE, WebsiteJob.CANCELLED)
 _WAITS_FOR_A_PERSON = (WebsiteJob.NEEDS_FOUNDER, WebsiteJob.NEEDS_US)
 #: A founder is waiting for the first ones. A check goes last: a press on Publish checks for itself.
 _ORDER = {WebsiteJob.DISCONNECT: 0, WebsiteJob.PUBLISH: 1, WebsiteJob.REMOVE: 1, WebsiteJob.CONNECT: 2, WebsiteJob.CHECK: 3}
+#: What begins again tomorrow when today's money is spent.
+WAITS_FOR_MONEY = frozenset({WebsiteJob.CONNECT, WebsiteJob.CHECK})
 _CANCEL, _MAKE_WAY, _ONCE_MORE = "cancel", "make_way", "once_more"
 _LARGE = ("saved", "request", "result")
 _SETUP = ("facts", "method", "look", "notes", "prepared_commit", "prepared_at")
 _MOST_LOOK = 8 * 1024 * 1024
+#: These are about the website as a whole, whatever the job was that ran into them.
+WHOLE_WEBSITE = frozenset({"reconnect_github", "choose_website"})
 #: Whether the founder did one of these is seen in seconds. The others need the whole website to be built again.
 SEEN_AT_ONCE = frozenset({"reconnect_github", "needs_review_on_github", "press_publish_at_host", "host_refused", "site_does_not_build"})
 
@@ -167,6 +172,8 @@ def _seen_at_once(*, quiet: int):
 
 def claim(worker: str, kinds: Sequence[str]) -> Optional[Dict[str, Any]]:
     """The next job, with everything the worker needs to know. None when there is nothing to do."""
+    if money_is_spent():
+        kinds = [kind for kind in kinds if kind not in WAITS_FOR_MONEY]
     for _ in range(20):
         try:
             with transaction.atomic():
@@ -182,6 +189,14 @@ def claim(worker: str, kinds: Sequence[str]) -> Optional[Dict[str, Any]]:
         except IntegrityError:
             logger.info("website_job_taken worker=%s", worker)      # Other work on the same website began in the same moment.
     return None
+
+
+def money_is_spent() -> bool:
+    """Whether today's work on all websites has cost as much as it may in one day. What a founder pressed Publish for, or
+    wants taken out, goes on."""
+    today = timezone.now().replace(hour=0, minute=0, second=0, microsecond=0)
+    spent = WebsiteJob.objects.filter(updated_at__gte=today).aggregate(usd=Sum("usd"))["usd"] or 0
+    return spent >= settings.WEBSITE_ADAPTER_DAILY_USD
 
 
 def _due(moment) -> Q:
@@ -238,7 +253,8 @@ def held(job_id, worker: str) -> WebsiteJob:
 
 
 @transaction.atomic
-def beat(job_id, worker: str, *, step: str = "", saved: Optional[Mapping[str, Any]] = None, changes: Sequence[Mapping[str, Any]] = ()) -> bool:
+def beat(job_id, worker: str, *, step: str = "", saved: Optional[Mapping[str, Any]] = None, changes: Sequence[Mapping[str, Any]] = (),
+         setup: Optional[Mapping[str, Any]] = None) -> bool:
     """The worker is still there. False when somebody asked it to stop."""
     job = _held(job_id, worker)
     job.lease_until, job.step = timezone.now() + LEASE, step[:200] or job.step
@@ -247,7 +263,9 @@ def beat(job_id, worker: str, *, step: str = "", saved: Optional[Mapping[str, An
         job.saved = dict(saved)
         fields.append("saved")
     job.save(update_fields=fields)
-    list_of_changes.save(job.connection_id, changes)
+    if not _is_unwanted(job):
+        list_of_changes.save(job.connection_id, changes)
+        _save_setup(job.connection_id, setup)
     return not job.stop
 
 
@@ -263,6 +281,8 @@ def finish(job_id, worker: str, answer: Mapping[str, Any]) -> None:
         raise Lost
     if job.state != WebsiteJob.WORKING:
         return
+    if _is_unwanted(job):
+        answer = {"state": WebsiteJob.CANCELLED, "usd": answer.get("usd")}
     list_of_changes.save(job.connection_id, answer.get("changes") or ())
     _save_setup(job.connection_id, answer.get("setup"))
     job.saved, job.usd = dict(answer.get("saved") or {}), answer.get("usd") or 0
@@ -285,6 +305,12 @@ def finish(job_id, worker: str, answer: Mapping[str, Any]) -> None:
     _save(job)
     if job.state == WebsiteJob.DONE:
         _leave_to_us(job)
+
+
+def _is_unwanted(job: WebsiteJob) -> bool:
+    """The founder has said that it is another folder or another branch. What this job still finds out is about the wrong
+    website. Only connecting is like that: anything else that was done really happened."""
+    return job.kind == WebsiteJob.CONNECT and is_ending(job)
 
 
 def _leave_to_us(job: WebsiteJob) -> None:
@@ -378,7 +404,8 @@ def about(connection, setup: Optional[WebsiteSetup]) -> Dict[str, str]:
 
 
 def address_of(connection, setup: Optional[WebsiteSetup]) -> str:
-    address = connection.site_url or (setup.facts.get("address") if setup else "") or connection.organization.domain or ""
+    """Where visitors end up, once we have seen it. Until then what the founder typed."""
+    address = (setup.facts.get("address") if setup else "") or connection.site_url or connection.organization.domain or ""
     return address if not address or "://" in address else f"https://{address}"
 
 

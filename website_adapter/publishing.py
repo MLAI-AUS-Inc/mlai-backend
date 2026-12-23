@@ -19,7 +19,7 @@ from content_factory.publish_reviewed_draft import may_publish
 from . import queue, shown
 from .changes import what_is_on
 from .models import WebsiteChange, WebsiteJob, WebsiteSetup
-from .state import READY, state_of
+from .state import READY, standing
 
 _MOST_AT_ONCE = 50
 
@@ -151,15 +151,15 @@ class Website:
 
     def __init__(self, organization, *, locked: bool = False) -> None:
         self.connection = connection_of(organization)
-        self.standing = state_of(self.connection)
-        self.host, self._facts, self._site = "", {}, ""
+        self.standing, self.job = standing(self.connection)     # Where it stands, and the job that this is about.
+        self.host, self.facts, self.site = "", {}, ""
         self.setup: Optional[WebsiteChange] = None      # The articles page, while it is not on their website.
         self.on: List[WebsiteChange] = []
         self.jobs: List[WebsiteJob] = []
         record = WebsiteSetup.objects.filter(connection=self.connection).only("facts").first() if self.connection else None
         if record is None:
             return
-        self._facts, self._site = record.facts, queue.address_of(self.connection, record)
+        self.facts, self.site = record.facts, queue.address_of(self.connection, record)
         self.host = str(record.facts.get("host") or "")
         rows = list(WebsiteChange.objects.filter(connection=self.connection).defer("contents", "checked"))
         self.on = what_is_on(rows)
@@ -193,7 +193,19 @@ class Website:
         last = {name: job for job in ended.only("state", "about", "result").order_by("created_at") for name in job.about}
         return {name: job.result for name, job in last.items() if job.state == WebsiteJob.CANCELLED}
 
+    def packages_on(self, articles: Iterable[str]) -> Dict[str, Any]:
+        """These articles as they went to the website the last time, for the ones that are on it. Who puts a newer version in
+        their place has to know what the older one was."""
+        live = {article: row for article in articles if (row := self.newest(article))}
+        packages: Dict[str, Any] = {}
+        for article, row in live.items():
+            brought = WebsiteJob.objects.filter(connection=self.connection, kind=WebsiteJob.PUBLISH, about__contains=[queue.of_article(article, row.article_version)])
+            asked = brought.order_by("-created_at").values_list("request", flat=True).first() or {}
+            packages.update({article: package for package in asked.get("articles") or ()
+                             if (str(package.get("article_id")), str(package.get("version"))) == (article, row.article_version)})
+        return packages
+
     def address(self, row: WebsiteChange) -> str:
         """Where a visitor finds it."""
-        page = next(iter(row.made.get("addresses") or ()), "") or row.kind == WebsiteChange.SETUP and str(self._facts.get("articles_at") or "")
-        return str(row.landed.get("address") or "") or (f"{self._site.rstrip('/')}/{page.lstrip('/')}" if self._site and page else "")
+        page = next(iter(row.made.get("addresses") or ()), "") or row.kind == WebsiteChange.SETUP and str(self.facts.get("articles_at") or "")
+        return str(row.landed.get("address") or "") or (f"{self.site.rstrip('/')}/{page.lstrip('/')}" if self.site and page else "")

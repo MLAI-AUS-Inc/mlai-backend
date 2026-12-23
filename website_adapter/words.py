@@ -10,8 +10,13 @@ from typing import Any, Dict, Mapping, NamedTuple, Optional
 HOSTS = {"vercel": "Vercel", "netlify": "Netlify", "cloudflare": "Cloudflare", "github_pages": "GitHub Pages", "render": "Render",
          "lovable": "Lovable"}
 
-#: What the one button beside a sentence does: open a link, or one of the app's own screens.
-LINK, RECONNECT, CHOOSE, ADDRESS = "link", "reconnect_github", "choose_website", "address"
+#: Where new articles go on a website that is ready for them: with a page that we made, or beside the ones that are there.
+WITH_THE_FIRST = "We made an articles page in the style of your website. It goes on your website together with your first article."
+BESIDE = "Your new articles go where your other articles are."
+
+#: What the one button beside a sentence does: open a link, or one of the app's own screens. For ``AGAIN`` there is nothing
+#: to open: they do something elsewhere, and then have another go.
+LINK, RECONNECT, CHOOSE, ADDRESS, AGAIN = "link", "reconnect_github", "choose_website", "address", "again"
 
 
 class _Said(NamedTuple):
@@ -26,7 +31,8 @@ PROBLEMS: Mapping[str, _Said] = {
                               RECONNECT, "Connect GitHub"),
     "choose_website": _Said("We can't tell which website or branch your articles belong to. Choose it once and we carry on.",
                             CHOOSE, "Choose your website"),
-    "needs_setting": _Said("Your website can't be built without a private setting. Add it, and we carry on by ourselves.", LINK, "See which one"),
+    "needs_setting": _Said("Your website can't be built without a private key that only you have. Ask whoever built it to let it build without "
+                           "that key, then try again.", AGAIN),
     "no_public_site": _Said("Nothing answers at your website's address. Check the address and try again.", ADDRESS, "Check the address"),
     "needs_review_on_github": _Said("Your repository wants a review or a passing check first. Once that is done, we carry on by ourselves.",
                                     LINK, "Open on GitHub"),
@@ -66,6 +72,6 @@ def said(problem: str, *, host: str = "", link: str = "") -> Dict[str, Any]:
 
 
 def action(does: str, text: str, link: str = "") -> Optional[Dict[str, str]]:
-    if not does or does == LINK and not link:
+    if does in ("", AGAIN) or does == LINK and not link:
         return None
     return {"does": does, "text": text, "link": link}

@@ -14,28 +14,28 @@ from django.utils import timezone
 from . import queue
 from .models import WebsiteJob
 from .shown import ENDED
-from .words import said
+from .words import BESIDE, WITH_THE_FIRST, said
 
 logger = logging.getLogger(__name__)
 
 _DONE, _CANCELLED = "done", "cancelled"
 _TOO_LATE = timedelta(days=2)           # Older news is no news.
 _NOBODY_CAME = 20                       # Minutes, before our staff hears that work is left waiting.
-_NOT_YET = {WebsiteJob.PUBLISH: "Your article isn't on your website yet", WebsiteJob.CONNECT: "Connecting your website needs you",
+_NOT_YET = {WebsiteJob.PUBLISH: "Your article isn't on your website yet", WebsiteJob.CONNECT: "Your website isn't ready for articles yet",
             WebsiteJob.REMOVE: "Your article is still on your website", WebsiteJob.DISCONNECT: "Your website isn't disconnected yet"}
 #: A founder pressed a button and may have left. They hear that it isn't done, also when only we can do something.
-_PRESSED = (WebsiteJob.PUBLISH, WebsiteJob.REMOVE, WebsiteJob.DISCONNECT)
+_PRESSED = (WebsiteJob.CONNECT, WebsiteJob.PUBLISH, WebsiteJob.REMOVE, WebsiteJob.DISCONNECT)
 
 
 def sweep(now: Optional[datetime] = None) -> Dict[str, Any]:
     """Tell what nobody was told yet."""
     now = now or timezone.now()
-    published = Q(kind=WebsiteJob.PUBLISH, ended_at__gte=now - _TOO_LATE)
+    lately = Q(ended_at__gte=now - _TOO_LATE)
     waits = Q(state__in=(WebsiteJob.NEEDS_FOUNDER, WebsiteJob.NEEDS_US)) & ~Q(told=F("problem"))
-    went_live = published & Q(state=WebsiteJob.DONE) & ~Q(told=_DONE)
-    came_to_nothing = published & Q(state=WebsiteJob.CANCELLED, result__has_any_keys=list(ENDED)) & ~Q(told=_CANCELLED)
+    done = lately & Q(state=WebsiteJob.DONE) & (Q(kind=WebsiteJob.PUBLISH) | Q(kind=WebsiteJob.CONNECT) & (Q(result__has_key="articles_at") | ~Q(problem=""))) & ~Q(told=_DONE)
+    came_to_nothing = lately & Q(kind=WebsiteJob.PUBLISH, state=WebsiteJob.CANCELLED, result__has_any_keys=list(ENDED)) & ~Q(told=_CANCELLED)
     told, jobs = 0, WebsiteJob.objects.select_related("connection__organization", "asked_by").defer("saved")
-    for job in jobs.filter(waits | went_live | came_to_nothing)[:50]:
+    for job in jobs.filter(waits | done | came_to_nothing)[:50]:
         news = job.state if job.state in queue.ENDED else job.problem
         try:
             if job.state == WebsiteJob.NEEDS_US:
@@ -46,8 +46,9 @@ def sweep(now: Optional[datetime] = None) -> Dict[str, Any]:
             logger.exception("website_work_not_told job=%s news=%s", job.pk, news)
             continue
         told += WebsiteJob.objects.filter(pk=job.pk).update(told=news)
+    spent = queue.money_is_spent()
     for job in queue.nobody_came(_NOBODY_CAME).select_related("connection__organization").defer("saved", "request")[:5]:
-        _tell_staff(job, "nobody_came")
+        _tell_staff(job, "todays_money_is_spent" if spent and job.kind in queue.WAITS_FOR_MONEY else "nobody_came")
     return {"status": "completed", "told": told}
 
 
@@ -62,13 +63,19 @@ def _tell_staff(job: WebsiteJob, news: str) -> None:
 def _tell_founder(job: WebsiteJob, news: str) -> None:
     from content_factory.founder_transitions import notify_website_work
 
-    if news == _DONE:
-        subject, body, button, link = _went_live(job)
+    if news == _DONE and not job.problem:
+        subject, body, button, link = _connected(job) if job.kind == WebsiteJob.CONNECT else _went_live(job)
+    elif news == _DONE:
+        subject, body, button, link = "We can't add articles to your website", f"{said(job.problem)['words']} {job.result.get('detail') or ''}".strip(), "Open MLAI", ""
     else:
         words = next((words for how, words in ENDED.items() if how in job.result), "") if news == _CANCELLED else said(job.problem, host=_host(job))["words"]
         subject, body, button, link = _NOT_YET.get(job.kind, "Your website needs you"), words, "Open MLAI", ""
     about = "article" if job.kind in (WebsiteJob.PUBLISH, WebsiteJob.REMOVE) else "website"        # Decides who on a team may hear it.
     notify_website_work(job.connection.organization, f"{about}:{job.pk}:{news}", subject=subject, body=body, button=button, link=link, user=job.asked_by)
+
+
+def _connected(job: WebsiteJob) -> Tuple[str, str, str, str]:
+    return "Your website is ready for articles", WITH_THE_FIRST if job.result.get("changes_code") else BESIDE, "Write an article", ""
 
 
 def _went_live(job: WebsiteJob) -> Tuple[str, str, str, str]:

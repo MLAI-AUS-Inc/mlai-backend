@@ -194,7 +194,7 @@ def find_violations(*, now=None, connection_ids=None) -> list[Violation]:
     from .models import OrganizationContentConfig
     now = now or timezone.now()
     rows = (OrganizationContentConfig.objects.select_related("website_connection__organization")
-        .filter(website_connection__isnull=False, website_connection__state__in=["connected", "paused"]))
+        .filter(website_connection__isnull=False, website_connection__state__in=["connected", "paused"], website_connection__website_setup=None))
     if connection_ids is not None:
         rows = rows.filter(website_connection_id__in=list(connection_ids))
     found = []

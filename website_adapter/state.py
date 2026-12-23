@@ -1,12 +1,12 @@
 """Where a website stands, worked out from the facts each time somebody asks. It is never stored, so it can't be wrong."""
 from __future__ import annotations
 
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 from content_factory.website_models import WebsiteConnection
 
 from .models import WebsiteJob, WebsiteSetup
-from .queue import ENDED, unfinished
+from .queue import ENDED, WHOLE_WEBSITE, unfinished
 from .words import FOUNDER, said
 
 NOT_CONNECTED, GETTING_READY, READY, NEEDS_YOU, WE_ARE_ON_IT, CANNOT, LEAVING = STATES = (
@@ -17,23 +17,32 @@ _AT_WORK = (WebsiteJob.QUEUED, WebsiteJob.WORKING)
 def state_of(connection) -> Dict[str, Any]:
     """``{"state", "words", "action"}``. ``words`` is one sentence for the founder, or what is happening now. ``action``
     is the one thing to press, or None."""
+    return standing(connection)[0]
+
+
+def standing(connection) -> Tuple[Dict[str, Any], Optional[WebsiteJob]]:
+    """The same, and the job that it is about."""
     setup = WebsiteSetup.objects.filter(connection=connection).only("facts", "method_version").first() if connection else None
     if setup is None or connection.state == WebsiteConnection.State.DISCONNECTED:
-        return _is(NOT_CONNECTED)
+        return _is(NOT_CONNECTED), None
     host = str(setup.facts.get("host") or "")
     if connection.state == WebsiteConnection.State.REVOKED:
-        return _is(NOT_CONNECTED, **said("reconnect_github"))
+        return _is(NOT_CONNECTED, **said("reconnect_github")), None
     jobs = unfinished(connection)
     leaving = next((job for job in jobs if job.kind == WebsiteJob.DISCONNECT), None)
     if leaving:
-        return _of(leaving, host, at_work=LEAVING)
-    if locked_out := next((job for job in jobs if job.problem == "reconnect_github"), None):
-        return _of(locked_out, host, at_work=READY)
+        return _of(leaving, host, at_work=LEAVING), leaving
+    if held_up := next((job for job in jobs if job.problem in WHOLE_WEBSITE), None):
+        return _of(held_up, host, at_work=READY), held_up
     if setup.method_version:
-        return _is(READY)
-    connecting = WebsiteJob.objects.filter(connection=connection, kind=WebsiteJob.CONNECT).order_by("-created_at").only(
-        "state", "step", "problem", "link").first()
-    return _of(connecting, host, at_work=GETTING_READY) if connecting else _is(NOT_CONNECTED)
+        return _is(READY), None
+    connecting = last_connect(connection)
+    return (_of(connecting, host, at_work=GETTING_READY) if connecting else _is(NOT_CONNECTED)), connecting
+
+
+def last_connect(connection) -> Optional[WebsiteJob]:
+    jobs = WebsiteJob.objects.filter(connection=connection, kind=WebsiteJob.CONNECT)
+    return jobs.defer("saved", "request").order_by("-created_at").first()
 
 
 def _of(job: WebsiteJob, host: str, *, at_work: str) -> Dict[str, Any]:

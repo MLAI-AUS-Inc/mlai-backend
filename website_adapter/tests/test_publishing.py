@@ -239,7 +239,7 @@ class Press(_Startup, TestCase):
         link = "https://github.com/ada/site/pull/7"
         for problem, state, button, other in (
                 ("needs_review_on_github", "needs_founder", "Open on GitHub", None), ("host_refused", "needs_founder", "Open Vercel", "Try again"),
-                ("needs_setting", "needs_founder", "See which one", "Try again"), ("reconnect_github", "needs_founder", "Connect GitHub", None),
+                ("needs_setting", "needs_founder", "Try again", None), ("reconnect_github", "needs_founder", "Connect GitHub", None),
                 ("our_machine", "needs_us", "Try again", None), ("host_could_not_build", "needs_us", None, None), ("needs_a_person", "needs_us", None, None)):
             WebsiteJob.objects.all().delete()
             self.app.press(self.one)
@@ -308,7 +308,7 @@ class Press(_Startup, TestCase):
                                         ("needs_you", "Nothing answers", ("Check the address", "address"))):
             action = {"does": "address", "text": "Check the address", "link": ""} if standing == "needs_you" else None
             said = {"needs_you": "Nothing answers at your website's address.", "cannot": "Your articles live in another system."}.get(standing, "Reading your code")
-            with patch.object(publishing, "state_of", return_value={"state": standing, "words": said, "action": action}):
+            with patch.object(publishing, "standing", return_value=({"state": standing, "words": said, "action": action}, None)):
                 now, answer = self.app.see(self.one), self.app.press(self.one)
             self.assertEqual((now["state"], now["button"]["text"], now["button"]["does"]), (standing, *button))
             self.assertIn(words, now["words"])
