@@ -77,7 +77,7 @@ class FromGitHub(_Founder):
         self.assertEqual((job["website"]["repository"], job["website"]["branch"], job["website"]["address"], job["author"]["login"]),
                          ("ada/site", "trunk", "https://banksia.example", "ada-codes"))
         self.worker.beat(job, step="Making a place for your articles")
-        self.assertEqual(self.app.website()["button"]["text"], "Making a place for your articles…")
+        self.assertEqual([self.app.website()["button"][name] for name in ("text", "step")], ["Getting it ready…", "Making a place for your articles"])
         self.assertFalse(is_ready(self.connection))
         self.worker.finish(job, "done", changes=[change("setup")], setup={"facts": FOUND, "method": {"format": "mlai-method-1"}},
                            result={"address": FOUND["address"], "articles_at": "/blog", "changes_code": True, "pictures": PICTURES})
@@ -370,16 +370,38 @@ class AccessThatComesAndGoes(_Founder):
     def test_after_a_disconnect_it_is_as_new(self):
         self.connected()
         self.made_ready()
-        queue.ask(self.connection, WebsiteJob.DISCONNECT)
+        self.app.leave("disconnect_keep", pages=0)
         with self.assertRaises(connecting.CantConnect):
             connecting.start_over(self.connection, self.user)
         self.worker.finish(self.worker.claim(), "done")
-        WebsiteConnection.objects.update(state="disconnected")
         before = self.connection.generation
-        self.assertEqual(self.app.website()["button"]["does"], "choose_repository")
+        self.assertEqual((self.connection.state, self.app.website()["button"]["does"]), ("disconnected", "choose_repository"))
         self.assertEqual(self.app.connect(self.github), "connected")
         self.assertEqual((self.connection.state, self.connection.generation, self.app.website()["state"]), ("connected", before + 1, "getting_ready"))
         self.assertEqual((self.setup.facts, self.setup.method_version), ({}, 0))
+
+    def test_who_kept_the_articles_and_comes_back_after_another_website_can_still_take_them_out(self):
+        self.connected()
+        connecting.press(self.connection, self.user, folder="apps/web", branch="live")
+        self.made_ready()
+        first = self.connection
+        WebsiteChange.objects.filter(state="waiting").update(state="live", landed={"seen_live_at": "2026-12-23T00:00:00Z"})
+        self.assertEqual(self.app.leave("disconnect_keep").status_code, 202)
+        self.worker.finish(self.worker.claim(), "done", result={"kept": 0})
+        self.github.repository("ada/second", 88)
+        self.assertEqual(self.app.choose(self.github, "ada/second").status_code, 200)
+        self.assertEqual((self.connection.github_repo, self.app.leaving()["ways"][0]["words"]),
+                         ("ada/second", "Nothing from MLAI is on your website, so nothing changes there."))
+        self.app.leave("disconnect_keep")
+        self.worker.finish(self.worker.claim("disconnect"), "done", result={"kept": 0})
+
+        with self.settings(WEBSITE_ADAPTER_NEW_CONNECTIONS="off"):
+            self.assertEqual(self.app.choose(self.github, "ada/site").status_code, 200)
+        there = self.connection
+        self.assertNotEqual(there.pk, first.pk)
+        self.assertEqual((there.repository_id, there.app_root, there.branch, self.app.website()["state"]), (1000, "apps/web", "live", "getting_ready"))
+        self.assertEqual([row.state for row in there.website_changes.all()], ["live"])
+        self.assertIn("disconnect_take_out", [way["does"] for way in self.app.leaving()["ways"]])
 
 
 def _filled(about, word):

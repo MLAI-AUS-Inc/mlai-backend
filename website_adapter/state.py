@@ -51,7 +51,7 @@ def _of(job: WebsiteJob, host: str, *, at_work: str) -> Dict[str, Any]:
         return _is(CANNOT, **said(job.problem))
     if job.problem and job.state not in ENDED:
         ours = job.state == WebsiteJob.NEEDS_US or job.problem not in FOUNDER
-        return _is(WE_ARE_ON_IT if ours else NEEDS_YOU, **said(job.problem, host=host, link=job.link))
+        return _is(WE_ARE_ON_IT if ours else NEEDS_YOU, **said(job.problem, host=host, link=job.link, off=job.kind == WebsiteJob.DISCONNECT))
     if job.state in _AT_WORK:
         return _is(at_work, words=job.step)
     return _is(NOT_CONNECTED)

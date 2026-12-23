@@ -50,6 +50,23 @@ PROBLEMS: Mapping[str, _Said] = {
     "needs_a_person": _Said("This needs a person at MLAI. We have been told, and you don't have to do anything."),
 }
 FOUNDER = frozenset(code for code, said in PROBLEMS.items() if said.does)
+#: The same problems while something of ours is taken off a website. The other sentences are right either way.
+_OFF: Mapping[str, str] = {
+    "reconnect_github": "We can't open your website's code on GitHub any more, so we can't take anything out of it. Connect GitHub again and "
+                        "we carry on from here.",
+    "press_publish_at_host": "It is out of your code. {host} shows your website without it once you press Publish there.",
+    "site_does_not_build": "It is out of your code. The newest version of your own code doesn't build at {host}, so visitors still see your "
+                           "website as it was before.",
+    "host_could_not_build": "{host} couldn't build your website without it, so it is still there. We are looking into it.",
+    "not_seen_live": "It is out of your website's code, but visitors can still open it. We keep looking and tell you when it is gone.",
+}
+#: The same once more, for a founder who is disconnected by now. Nobody of ours looks there any more.
+_AFTER_LEAVING: Mapping[str, str] = {
+    "press_publish_at_host": "{host} shows your website without it once you press Publish there.",
+    "site_does_not_build": "Your newest code doesn't build at {host}. Until it does, visitors see your website as it was before.",
+    "host_refused": "{host} didn't take this change from your GitHub account. Until your next update, visitors see your website as it was before.",
+    "not_seen_live": "Visitors can still open the pages until {host} has updated your website.",
+}
 #: Where a founder finds their website at a host, when the host gave us no link of its own.
 _AT_HOST = {"vercel": "https://vercel.com/dashboard", "netlify": "https://app.netlify.com/", "cloudflare": "https://dash.cloudflare.com/",
             "lovable": "https://lovable.dev/projects", "render": "https://dashboard.render.com/"}
@@ -59,16 +76,23 @@ def host_name(host: str) -> str:
     return HOSTS.get(host, "your host")
 
 
-def said(problem: str, *, host: str = "", link: str = "") -> Dict[str, Any]:
-    """``{"words", "action"}`` for one problem. ``action`` is the one thing to press, or None."""
+def said(problem: str, *, host: str = "", link: str = "", off: bool = False) -> Dict[str, Any]:
+    """``{"words", "action"}`` for one problem. ``action`` is the one thing to press, or None. ``off``: it came up while
+    something was taken off their website."""
     found = PROBLEMS.get(problem) or PROBLEMS["needs_a_person"]
+    words = _OFF.get(problem, found.words) if off else found.words
     link = link or (_AT_HOST.get(host, "") if "{host}" in found.button else "")
+    return {"words": _fill(words, host), "action": action(found.does, _fill(found.button, host), link)}
 
-    def fill(text: str) -> str:
-        text = text.replace("{host}", host_name(host))
-        return text[:1].upper() + text[1:]
 
-    return {"words": fill(found.words), "action": action(found.does, fill(found.button), link)}
+def after_leaving(problem: str, *, host: str = "") -> str:
+    """Why visitors still see what is out of their code."""
+    return _fill(_AFTER_LEAVING.get(problem, _AFTER_LEAVING["not_seen_live"]), host)
+
+
+def _fill(text: str, host: str) -> str:
+    text = text.replace("{host}", host_name(host))
+    return text[:1].upper() + text[1:]
 
 
 def action(does: str, text: str, link: str = "") -> Optional[Dict[str, str]]:

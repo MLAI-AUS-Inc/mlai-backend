@@ -238,6 +238,19 @@ class App:
         return self.http.post("/api/v1/my-startup/publishing", {"company_id": str((company or self.company).pk), "articlesPage": page, "articles": [
             {"id": str(article.pk), "version": article.version} for article in articles]}, format="json")
 
+    def leaving(self, article=None):
+        """The ways out of the website, or of one article."""
+        answer = self.http.get("/api/v1/my-startup/leaving", {"company_id": str(self.company.pk), **({"article": str(article.pk)} if article else {})})
+        assert answer.status_code == 200, answer.content
+        return answer.json()
+
+    def leave(self, does, article=None, pages=None, company=None):
+        """Take one, as somebody who read how many pages stop working."""
+        seen = self.leaving(article) if pages is None else {}
+        pages = next((way["pages"] for way in [*seen.get("ways", ()), seen.get("article")] if way and way["does"] == does), 0) if pages is None else pages
+        return self.http.post("/api/v1/my-startup/leaving", {"company_id": str((company or self.company).pk), "does": does, "pages": pages,
+                                                             **({"article": str(article.pk)} if article else {})}, format="json")
+
 
 def later(**time):
     """Everything that waits, or is being worked on, was started this much longer ago."""

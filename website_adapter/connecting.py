@@ -66,9 +66,10 @@ def linked_again(connection, user, *, branch: str) -> None:
 
 
 def make_room(connection) -> None:
-    """The founder chose another repository. What we began in this one ends, unless something of ours is in its code."""
+    """The founder chose another repository. What we began in this one ends, unless something of ours is in its code. Who
+    disconnected and kept our articles has decided about that."""
     queue.lock(connection.pk)
-    if holds_ours(connection):
+    if connection.state != _DISCONNECTED and holds_ours(connection):
         raise CantConnect(f"Your articles are still in {connection.github_repo}. Disconnect this website first, and we take them out cleanly. "
                           "Then choose the other one.")
     _clear(connection)

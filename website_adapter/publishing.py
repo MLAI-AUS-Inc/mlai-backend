@@ -176,10 +176,11 @@ class Website:
         self.setup: Optional[WebsiteChange] = None      # The articles page, while it is not on their website.
         self.on: List[WebsiteChange] = []
         self.jobs: List[WebsiteJob] = []
+        self.known = False                              # Whether this app looks after it.
         record = WebsiteSetup.objects.filter(connection=self.connection).only("facts").first() if self.connection else None
         if record is None:
             return
-        self.facts, self.site = record.facts, queue.address_of(self.connection, record)
+        self.known, self.facts, self.site = True, record.facts, queue.address_of(self.connection, record)
         self.host = str(record.facts.get("host") or "")
         rows = list(WebsiteChange.objects.filter(connection=self.connection).defer("contents", "checked"))
         self.on = what_is_on(rows)

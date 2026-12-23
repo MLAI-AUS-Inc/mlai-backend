@@ -76,7 +76,7 @@ class WebsiteScreen(TestCase):
         self.assertIn("you can leave this page", now["words"])
         self.assertEqual((now["other"], now["found"], now["website"]["repository"], now["canChange"], now["pollAfterMs"]), (None, None, "ada/site", True, 4000))
         self.worker.beat(self.worker.claim(), step="Opening your website")
-        self.assertEqual(self.app.website()["button"]["text"], "Opening your website…")
+        self.assertEqual(self.app.website()["button"]["step"], "Opening your website")
         self.assertIn("longer than usual", self.connecting({"state": "again"}, {"state": "again"})["words"], "our second failure in a row")
         self.connecting()
         WebsiteJob.objects.filter(pk=self.job.pk).update(updated_at=timezone.now() - timedelta(minutes=25))
@@ -147,7 +147,7 @@ class WebsiteScreen(TestCase):
         self.site()
         queue.ask(self.website, WebsiteJob.DISCONNECT)
         now = self.app.website()
-        self.assertEqual((now["state"], now["button"]["text"], now["button"]["busy"], now["canStartOver"]), ("leaving", "Disconnecting…", True, False))
+        self.assertEqual((now["state"], now["button"]["text"], now["button"]["busy"], now["canStartOver"]), ("leaving", "Starting…", True, False))
         said = self.app.say(note="Wait")
         self.assertEqual(said.status_code, 409)
         self.assertIn("being disconnected", said.json()["detail"])
@@ -218,11 +218,11 @@ class WebsiteScreen(TestCase):
             answer = press(action)
             self.assertLess(answer.status_code, 300, (action, answer.content))
             self.assertEqual(website_adapter.state_of(self.website)["state"], "getting_ready", action)
-        for action in ("disconnect", "pause", "reset"):
+        for action in ("pause", "reset"):
             answer = press(action)
             self.assertIn(answer.status_code, (400, 404, 409), action)
             self.assertEqual(WebsiteConnection.objects.get().state, "connected", action)
-        self.assertIn("Update your app", press("disconnect").content.decode())
+        self.assertIn("Update your app", press("pause").content.decode())
 
     # --- letters
 
@@ -252,9 +252,9 @@ class WebsiteScreen(TestCase):
         said = {"state": "needs_founder", "problem": "no_public_site"}
         self.connecting(said)
         with override_settings(ARTICLES_FOUNDER_JOURNEY_ALERTS_SINCE=str(timezone.now().date() + timedelta(days=2))):
-            self.assertEqual(tell.sweep(), {"status": "completed", "told": 0})
+            self.assertEqual(tell.sweep(), {"status": "completed", "told": 0, "ended": 0})
         with override_settings(MY_STARTUP_TRANSITION_NOTIFICATIONS_ENABLED=False):
-            self.assertEqual(tell.sweep(), {"status": "shadow", "told": 1})
+            self.assertEqual(tell.sweep(), {"status": "shadow", "told": 1, "ended": 0})
         self.assertEqual(self.letters()[0], [])
 
     def test_an_address_that_was_corrected_is_no_news(self):

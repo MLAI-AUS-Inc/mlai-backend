@@ -181,6 +181,20 @@ class WebsiteConnectionView(APIView):
             return Response(exc.as_dict(), status=exc.status)
 
 
+def _disconnect(context, config, request):
+    """The press of an app from before the new path. A website that is looked after there leaves the new way."""
+    from website_adapter import on_new_path
+    if not on_new_path(getattr(config, "website_connection", None)):
+        from .website_disconnect import start_disconnect
+        return start_disconnect(config, user=request.user, data=dict(request.data))
+    from website_adapter import leaving
+    try:
+        leaving.press(context.organization, request.user, does=leaving.TAKE_OUT if request.data.get("remove_setup") is True else leaving.KEEP)
+    except leaving.CantLeave as why:
+        raise WebsiteAuthorityError("website_connection_changed", why.words, status=why.status) from None
+    return None
+
+
 class WebsiteConnectionActionView(APIView):
     """Independent pause/disconnect/reconnect/reset/cleanup consent actions."""
 
@@ -204,7 +218,9 @@ class WebsiteConnectionActionView(APIView):
                 observe_owner_http(request, context, config, action="connection:" + action)
             import website_adapter
             connection = getattr(config, "website_connection", None)
-            if action != "github-revoke" and website_adapter.on_new_path(connection):
+            if action == "disconnect":
+                operation = _disconnect(context, config, request)
+            elif action != "github-revoke" and website_adapter.on_new_path(connection):
                 from website_adapter.connecting import older_button
                 operation = None
                 older_button(connection, request.user, action)
@@ -230,9 +246,6 @@ class WebsiteConnectionActionView(APIView):
                     advance_prepare(operation.pk)
                     operation.refresh_from_db()
                 observe_owner_http(request, context, config, action="connection:prepare", initial_setup=True, operation=operation)
-            elif action == "disconnect":
-                from .website_disconnect import start_disconnect
-                operation = start_disconnect(config, user=request.user, data=dict(request.data))
             elif action == "github-revoke":
                 from .website_github_revocation import revocation_plan, apply_revocation
                 if request.data.get("phase", "plan") == "plan":

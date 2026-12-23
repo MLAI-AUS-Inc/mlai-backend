@@ -20,7 +20,7 @@ from . import comes_here, files, queue
 from .connecting import holds_ours
 from .models import WebsiteChange, WebsiteJob
 from .publishing import Website
-from .shown import Button, busy, button, leads
+from .shown import Button, busy, button, leads, on_its_way
 from .state import CANNOT, GETTING_READY, LEAVING, NEEDS_YOU, NOT_CONNECTED, READY, WE_ARE_ON_IT, last_connect
 from .words import BESIDE, CHOOSE, HOSTS, WITH_THE_FIRST
 
@@ -60,6 +60,8 @@ def read(organization, user, *, may: bool) -> Dict[str, Any]:
     if connection:
         queue.founder_is_back(connection)
     state, job = website.standing["state"], website.job
+    if state in (NEEDS_YOU, WE_ARE_ON_IT) and job.kind == WebsiteJob.DISCONNECT:
+        state = LEAVING
     shown = _SHOWN[state](website, job)
     if shown is _FIRST:
         shown = _first(organization, user)
@@ -98,7 +100,7 @@ def _first(organization, user) -> _Shown:
 
 def _getting_ready(website: Website, job: WebsiteJob) -> _Shown:
     late = job.state == WebsiteJob.QUEUED and (job.attempts > 1 or job.updated_at < timezone.now() - _LONG)
-    return _Shown(_LONGER if late else _WORKING, busy(job.step or "Starting"))
+    return _Shown(_LONGER if late else _WORKING, busy("Getting it ready", job.step) if job.step else busy("Starting"))
 
 
 def _ready(website: Website, job: Optional[WebsiteJob]) -> _Shown:
@@ -134,7 +136,9 @@ def _cannot(website: Website, job: WebsiteJob) -> _Shown:
 
 
 def _leaving(website: Website, job: WebsiteJob) -> _Shown:
-    return _Shown("", busy(job.step or "Disconnecting"))
+    """Its buttons are the ones of ``ways_out.py``."""
+    _, words, first, _ = on_its_way(website, job)
+    return _Shown(words, first if first and first["busy"] else None)
 
 
 _SHOWN = {NOT_CONNECTED: _not_connected, GETTING_READY: _getting_ready, READY: _ready, NEEDS_YOU: _needs_you, WE_ARE_ON_IT: _on_us, CANNOT: _cannot,

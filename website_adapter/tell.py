@@ -12,7 +12,7 @@ from django.conf import settings
 from django.db.models import F, Q
 from django.utils import timezone
 
-from . import queue
+from . import leaving, queue, ways_out
 from .models import WebsiteJob
 from .shown import ENDED
 from .words import BESIDE, WITH_THE_FIRST, said
@@ -35,12 +35,14 @@ def sweep(now: Optional[datetime] = None) -> Dict[str, Any]:
     from content_factory.founder_journey_alerts import alerts_since
 
     now = now or timezone.now()
-    lately = Q(ended_at__gte=now - _TOO_LATE)
+    ended = leaving.sweep(now)["ended"]        # They need nobody, so nobody has to hear that no worker came.
+    pressed = Q(kind__in=_PRESSED, ended_at__gte=now - _TOO_LATE)
     waits = Q(state__in=(WebsiteJob.NEEDS_FOUNDER, WebsiteJob.NEEDS_US)) & ~Q(told=F("problem"))
-    done = lately & Q(state=WebsiteJob.DONE) & (Q(kind=WebsiteJob.PUBLISH) | Q(kind=WebsiteJob.CONNECT) & (Q(result__has_key="articles_at") | ~Q(problem=""))) & ~Q(told=_DONE)
-    came_to_nothing = lately & Q(kind=WebsiteJob.PUBLISH, state=WebsiteJob.CANCELLED, result__has_any_keys=list(ENDED)) & ~Q(told=_CANCELLED)
+    only_the_address = Q(kind=WebsiteJob.CONNECT, problem="") & ~Q(result__has_key="articles_at")
+    went_well = pressed & Q(state=WebsiteJob.DONE) & ~only_the_address & ~Q(told=_DONE)
+    came_to_nothing = pressed & Q(state=WebsiteJob.CANCELLED, result__has_any_keys=list(ENDED)) & ~Q(told=_CANCELLED)
     told, jobs = 0, WebsiteJob.objects.filter(created_at__gte=alerts_since()).select_related("connection__organization", "asked_by").defer("saved")
-    for job in jobs.filter(waits | done | came_to_nothing)[:50]:
+    for job in jobs.filter(waits | went_well | came_to_nothing)[:50]:
         news = job.state if job.state in queue.ENDED else job.problem
         try:
             if job.state == WebsiteJob.NEEDS_US:
@@ -54,7 +56,7 @@ def sweep(now: Optional[datetime] = None) -> Dict[str, Any]:
     spent = queue.money_is_spent()
     for job in queue.nobody_came(_NOBODY_CAME).select_related("connection__organization").defer("saved", "request")[:5]:
         _tell_staff(job, "todays_money_is_spent" if spent and job.kind in queue.WAITS_FOR_MONEY else "nobody_came")
-    return {"status": "completed" if settings.MY_STARTUP_TRANSITION_NOTIFICATIONS_ENABLED else "shadow", "told": told}
+    return {"status": "completed" if settings.MY_STARTUP_TRANSITION_NOTIFICATIONS_ENABLED else "shadow", "told": told, "ended": ended}
 
 
 def _tell_staff(job: WebsiteJob, news: str) -> None:
@@ -68,7 +70,13 @@ def _tell_staff(job: WebsiteJob, news: str) -> None:
 def _tell_founder(job: WebsiteJob, news: str) -> None:
     from content_factory.founder_transitions import notify_website_work
 
-    if news == _DONE and job.problem:
+    off = job.kind in (WebsiteJob.REMOVE, WebsiteJob.DISCONNECT)
+    if off and news in (_DONE, _CANCELLED):
+        subject, body = ways_out.ended(job)
+        if ways_out.is_left(job):
+            body += " Something in your own pages may need a look: MLAI shows you where."
+        button, link = "Open MLAI", ""
+    elif news == _DONE and job.problem:
         subject, body, button, link = "We can't add articles to your website", f"{said(job.problem)['words']} {job.result.get('detail') or ''}".strip(), "Open MLAI", ""
     elif news == _DONE and job.kind == WebsiteJob.CONNECT:
         subject, body, button, link = _is_ready(job)
@@ -78,7 +86,7 @@ def _tell_founder(job: WebsiteJob, news: str) -> None:
             return                      # Each of them has a job of its own now, and that one tells.
         subject, body, button, link = _is_live(job, titles)
     else:
-        words = next((words for how, words in ENDED.items() if how in job.result), "") if news == _CANCELLED else said(job.problem, host=_host(job))["words"]
+        words = next((words for how, words in ENDED.items() if how in job.result), "") if news == _CANCELLED else said(job.problem, host=_host(job), off=off)["words"]
         only_the_page = job.kind == WebsiteJob.PUBLISH and not job.request.get("articles")
         subject = "Your articles page isn't on your website yet" if only_the_page else _NOT_YET.get(job.kind, "Your website needs you")
         body, button, link = words, "Open MLAI", ""
