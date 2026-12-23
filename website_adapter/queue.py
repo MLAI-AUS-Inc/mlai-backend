@@ -10,6 +10,7 @@ over is saved in one go or not at all. Whoever takes locks here takes the websit
 from __future__ import annotations
 
 from datetime import timedelta
+from functools import partial
 import logging
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
@@ -22,7 +23,7 @@ from django.utils.dateparse import parse_datetime
 
 from content_factory.website_models import WebsiteConnection
 
-from . import changes as list_of_changes, ending
+from . import changes as list_of_changes, ending, registry
 from .changes import NotAllowed
 from .models import WebsiteChange, WebsiteJob, WebsiteSetup
 from .words import PROBLEMS
@@ -36,6 +37,8 @@ ENDED = (WebsiteJob.DONE, WebsiteJob.CANCELLED)
 _WAITS_FOR_A_PERSON = (WebsiteJob.NEEDS_FOUNDER, WebsiteJob.NEEDS_US)
 #: A founder is waiting for the first ones. A check goes last: a press on Publish checks for itself.
 _ORDER = {WebsiteJob.DISCONNECT: 0, WebsiteJob.PUBLISH: 1, WebsiteJob.REMOVE: 1, WebsiteJob.CONNECT: 2, WebsiteJob.CHECK: 3}
+#: What puts something on a website or takes it off.
+_ON_THEIR_WEBSITE = (WebsiteJob.PUBLISH, WebsiteJob.REMOVE, WebsiteJob.DISCONNECT)
 #: What begins again tomorrow when today's money is spent.
 WAITS_FOR_MONEY = frozenset({WebsiteJob.CONNECT, WebsiteJob.CHECK})
 _CANCEL, _MAKE_WAY, _ONCE_MORE = "cancel", "make_way", "once_more"
@@ -337,6 +340,8 @@ def finish(job_id, worker: str, answer: Mapping[str, Any]) -> None:
     if job.state in ENDED:
         _end(job, job.state)
     _save(job)
+    if kind in _ON_THEIR_WEBSITE:
+        transaction.on_commit(partial(registry.follow, website))
     if job.state == WebsiteJob.DONE:
         _go_on_with_the_others(job)
         if kind == WebsiteJob.DISCONNECT:

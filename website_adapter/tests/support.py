@@ -193,12 +193,15 @@ class Written:
     def __init__(self):
         self.articles = []
 
-    def write(self, title, version="v1", not_ready=""):
-        self.articles.append(SimpleNamespace(pk=uuid.uuid4(), title=title, version=version, not_ready=not_ready))
+    def write(self, title, version="v1", not_ready="", run=""):
+        self.articles.append(SimpleNamespace(pk=uuid.uuid4(), title=title, version=version, not_ready=not_ready, run=run))
         return self.articles[-1]
 
     def of(self, organization):
         return _Rows(self.articles)
+
+    def listed(self, organization):
+        return [{"id": str(article.pk), "runId": article.run or None, "title": article.title} for article in self.articles]
 
     def not_ready(self, article):
         return article.not_ready

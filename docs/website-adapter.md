@@ -213,6 +213,19 @@ those. They use the same plain words as the apps, which have a list of the ones 
 people once: the founder when their website is ready, when an article is live, when they have to do something and when what
 they pressed isn't done yet, and our staff when it is ours to do.
 
+## What the rest of MLAI goes by
+
+The daily brief and its search numbers, two badges, what a startup has reached, the reports for our staff and the lists in
+older apps ask one older table which articles are live, `WrittenArticle`. The writer makes a row there for each article.
+After each turn of a job that may have changed what is on a website, `registry.follow` makes these rows say the same as the
+list of changes:
+
+- An article is `live` there, with its address, once we opened its page. When we couldn't, it stays `written`.
+- One that came off says what it said before it was published.
+- Our pull requests are never named there, because older code would look after them.
+- Nothing in this app reads that table. When writing there fails, the founder's article is live all the same, and the minute
+  sweep `tell.sweep` tries once more when the job is done.
+
 ## When a job needs us
 
 The alert "Work on a founder's website stopped and needs us" names the job. Its page in the Django admin (Website jobs)
