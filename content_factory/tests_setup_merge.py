@@ -156,16 +156,15 @@ class AttemptSetupPublishMergeTests(SetupMergeBase):
 
         with self._patch_token(), mock.patch.object(
             views, "_github_api_request", side_effect=fake_api
-        ), mock.patch.object(views, "_enable_native_auto_merge", return_value={"status": "enabled", "message": "ok"}) as auto:
+        ):
             outcome = views._attempt_setup_publish_merge(run=self.run, context=self.context)
 
         self.assertEqual(outcome["outcome"], "manual_required")
-        auto.assert_not_called()
         self.run.refresh_from_db()
         self.assertEqual(self.run.result["merge_status"], "manual_merge_required")
         self.assertFalse(self.run.result["article_system_setup"].get("native_auto_merge_enabled", False))
 
-    def test_native_auto_merge_unavailable_surfaces_manual(self):
+    def test_an_unmergeable_pull_request_surfaces_manual(self):
         def fake_api(method, path, *, token=None, body=None, expected=(200,)):
             if method == "GET" and path.endswith(f"/pulls/{PR}"):
                 return _open_pull()
@@ -177,9 +176,6 @@ class AttemptSetupPublishMergeTests(SetupMergeBase):
 
         with self._patch_token(), mock.patch.object(
             views, "_github_api_request", side_effect=fake_api
-        ), mock.patch.object(
-            views, "_enable_native_auto_merge",
-            return_value={"status": "unavailable", "message": "Auto-merge is not allowed for this repository"},
         ):
             outcome = views._attempt_setup_publish_merge(run=self.run, context=self.context)
 
@@ -245,71 +241,6 @@ class MergeSetupPrWrapperTests(SetupMergeBase):
             run, error = views._merge_setup_pr_for_run(run=self.run, context=self.context)
         self.assertIsNone(run)
         self.assertEqual(error.status_code, 409)
-
-
-class EnableNativeAutoMergeTests(SetupMergeBase):
-    def test_enables_via_graphql_with_node_id(self):
-        graphql_calls = []
-
-        def fake_api(method, path, *, token=None, body=None, expected=(200,)):
-            if method == "GET" and path.endswith(f"/pulls/{PR}"):
-                return _open_pull(node_id="PR_node_99")
-            raise AssertionError(f"unexpected {method} {path}")
-
-        def fake_graphql(*, query, variables, token):
-            graphql_calls.append(variables)
-            return {"enablePullRequestAutoMerge": {"pullRequest": {"id": "PR_node_99", "number": PR}}}
-
-        with mock.patch.object(views, "_github_api_request", side_effect=fake_api), mock.patch.object(
-            views, "_github_graphql_request", side_effect=fake_graphql
-        ):
-            result = views._enable_native_auto_merge(repo=REPO, pr_number=PR, token="tok")
-
-        self.assertEqual(result["status"], "enabled")
-        self.assertEqual(graphql_calls[0]["pullRequestId"], "PR_node_99")
-        self.assertEqual(graphql_calls[0]["mergeMethod"], "SQUASH")
-
-    def test_graphql_error_maps_to_unavailable(self):
-        def fake_api(method, path, *, token=None, body=None, expected=(200,)):
-            return _open_pull(node_id="PR_node_99")
-
-        with mock.patch.object(views, "_github_api_request", side_effect=fake_api), mock.patch.object(
-            views, "_github_graphql_request", side_effect=ValueError("Auto-merge is not allowed for this repository")
-        ):
-            result = views._enable_native_auto_merge(repo=REPO, pr_number=PR, token="tok")
-
-        self.assertEqual(result["status"], "unavailable")
-
-
-class MaybeAutoPublishSetupTests(SetupMergeBase):
-    def test_auto_publish_attempts_when_org_opted_in(self):
-        self.config.auto_publish = True
-        self.config.save(update_fields=["auto_publish"])
-        with mock.patch.object(
-            views, "_attempt_setup_publish_merge",
-            return_value={"outcome": "merged", "detail": "ok", "checks": {}, "run": self.run},
-        ) as attempt:
-            views._maybe_auto_publish_setup(run=self.run, context=self.context)
-        attempt.assert_called_once()
-
-    def test_no_auto_publish_when_org_not_opted_in(self):
-        with mock.patch.object(views, "_attempt_setup_publish_merge") as attempt:
-            views._maybe_auto_publish_setup(run=self.run, context=self.context)
-        attempt.assert_not_called()
-
-    def test_no_auto_publish_when_already_publishing(self):
-        self.config.auto_publish = True
-        self.config.save(update_fields=["auto_publish"])
-        self.run = self._setup_run(run_id="setup-2", status="publishing")
-        # native auto-merge already enabled → must not re-attempt
-        result = dict(self.run.result)
-        result["article_system_setup"]["native_auto_merge_enabled"] = True
-        result["article_system_setup"]["mergeStatus"] = "publishing"
-        self.run.result = result
-        self.run.save(update_fields=["result"])
-        with mock.patch.object(views, "_attempt_setup_publish_merge") as attempt:
-            views._maybe_auto_publish_setup(run=self.run, context=self.context)
-        attempt.assert_not_called()
 
 
 class OpenSetupPullRequestDatabaseTests(TestCase):

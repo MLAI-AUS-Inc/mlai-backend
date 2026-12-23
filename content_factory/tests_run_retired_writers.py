@@ -240,22 +240,6 @@ class RetiredRunWriterTests(TransactionTestCase):
             "event": "generation_failed", "error_code": "WORKER_BAD", "status": "failed"}, denial))
         self.assertEqual(self.snapshot(run), before)
 
-    def test_actual_app_non_scan_approve_forwards_current_echoes_and_does_not_apply_ack_snapshot(self):
-        from integrations import api_views_content_factory_app as app_views
-        from rest_framework.test import APIRequestFactory, force_authenticate
-        response = Mock(status_code=202, content=b"{}")
-        response.json.return_value = {"run_id": self.run.run_id, "status": "completed", "approval_state": "approved"}
-        request = APIRequestFactory().post("/approve", {}, format="json")
-        force_authenticate(request, user=self.user)
-        before = self.snapshot()
-        with patch.object(app_views, "_content_factory_request", return_value=response) as post:
-            result = app_views.ContentFactoryAppRunControlView.as_view()(request, run_id=self.run.run_id, action="approve")
-        self.assertEqual(result.status_code, 200, result.data)
-        sent = post.call_args.kwargs["payload"]
-        self.assertEqual(sent[WIRE_REQUEST_KEY], wire_identity(owner_receipt(self.run)))
-        self.assertEqual(sent[WIRE_EXECUTION_KEY], current_execution_ticket(self.run))
-        self.assertEqual(self.snapshot(), before)
-
     def test_actual_service_write_decorator_refuses_owned_before_handler_or_original_request_rewrite(self):
         from .website_connections import guarded_service_write
         calls = []

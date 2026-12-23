@@ -148,17 +148,6 @@ def record_free_setup_use(user, action: str, *, now: Optional[float] = None) -> 
         cache.set(key, [*recent, current], timeout=FREE_SETUP_RESEARCH_WINDOW_SECONDS)
 
 
-def enforce_free_setup_daily_cap(user, action: str, *, now: Optional[float] = None) -> None:
-    """Check the cap and record one use (a run that is certain to start)."""
-    check_free_setup_daily_cap(user, action, now=now)
-    record_free_setup_use(user, action, now=now)
-
-
-def get_content_factory_setup_cost_points(domain: Optional[str]) -> int:
-    """Website preparation and its verification steps are free for every company."""
-    return 0
-
-
 def mask_billing_email(email: str) -> str:
     """Identify an account without exposing its complete email address."""
     local, separator, host = str(email or "").partition("@")

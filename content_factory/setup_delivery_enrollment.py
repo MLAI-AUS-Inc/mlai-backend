@@ -10,7 +10,7 @@ SCOPE_FIELDS = ("domain", "github_repo", "website_connection_id", "connection_ge
 ORIGINAL_REQUEST_FIELDS = (*SCOPE_FIELDS, "workflow", "configuration_revision", "connection_target_id",
     "source_run_id", "parent_run_id", "source_scan_run_id", "source_setup_run_id",
     "article_surface_mode", "article_surface_url", "article_surface_hint", "delivery_mode",
-    "delivery_mode_confirmed", "article_quality_gate_policy", "workflow_order_v1", "repair_facts_v1")
+    "delivery_mode_confirmed", "article_quality_gate_policy", "workflow_order_v1")
 
 
 def article_stream(payload):
@@ -96,8 +96,6 @@ def enroll_setup_delivery(operation, payload, website, workflow, *, new_run=Fals
     """
     from .workflow_order import MARKER as ORDER_MARKER, reserve_marker
     payload.pop(ORDER_MARKER, None)
-    from .repair_facts_contract import KEY, MARKER as FACTS_MARKER, admitted
-    payload.pop(KEY, None)
     if workflow not in {"repo_scan", "article_system_setup"}:
         return enroll_article_delivery(operation,payload,website,workflow,new_run=new_run)
     if payload.get("review_update_operation_id") or payload.get("feedback_batch_id"):
@@ -121,11 +119,6 @@ def enroll_setup_delivery(operation, payload, website, workflow, *, new_run=Fals
     scope.setdefault("domain", website.organization.domain)
     scope.setdefault("github_repo", website.github_repo)
     reserve_marker(saved, payload, "setup_delivery", new_run=new_run)
-    reservation = saved.get("setup_delivery_request")
-    if workflow == "article_system_setup" and (admitted(reservation) or (
-            new_run and reservation is None
-            and getattr(settings, "CONTENT_FACTORY_REPAIR_FACTS_V1_ENABLED", False) is True)):
-        payload[KEY] = dict(FACTS_MARKER)
     original = {key: deepcopy(payload[key]) for key in ORIGINAL_REQUEST_FIELDS if key in payload}
     original.update(scope)
     original["setup_delivery_v1"] = dict(MARKER)

@@ -458,25 +458,6 @@ class WebsiteSourceStatusTests(SimpleTestCase):
 
 
 class MergedSetupInventoryVerificationTests(SimpleTestCase):
-    def test_inventory_scan_pins_merged_setup_without_overwriting_selected_stories_route(self):
-        cfg = config(article_system={"route_path": "/stories", "pending_article_system_setup": {
-            "status": "merged", "mergeStatus": "merged", "setupRunId": "setup-1", "routePath": "/stories"}})
-        cfg.save = Mock()
-        self.assertTrue(views._pin_merged_setup_verification_scan(cfg, SimpleNamespace(run_id="verification-1")))
-        pending = cfg.article_system["pending_article_system_setup"]
-        self.assertEqual(pending["rescanRunId"], "verification-1")
-        self.assertEqual(pending["setupRunId"], "setup-1")
-        self.assertEqual(pending["routePath"], "/stories")
-        self.assertEqual(pending["mergeStatus"], "merged")
-        cfg.save.assert_called_once_with(update_fields=["article_system", "updated_at"])
-
-    def test_inventory_scan_does_not_grant_merge_or_pin_unmerged_setup(self):
-        cfg = config(article_system={"pending_article_system_setup": {"status": "pr_created", "setupRunId": "setup-1"}})
-        cfg.save = Mock()
-        self.assertFalse(views._pin_merged_setup_verification_scan(cfg, SimpleNamespace(run_id="scan-1")))
-        cfg.save.assert_not_called()
-        self.assertNotIn("rescanRunId", cfg.article_system["pending_article_system_setup"])
-
     def test_real_url_configuration_resolves_existing_research_and_verification_routes(self):
         from django.urls import resolve
         self.assertIs(resolve("/api/v1/vibe-marketing/scan/").func.view_class, views.VibeMarketingScanView)

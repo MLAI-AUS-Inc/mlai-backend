@@ -332,23 +332,6 @@ def _lifecycle(projection):
     return {key: projection.get(key) for key in ("execution_id", "status", "current_step", "steps", "attempts", "order")}
 
 
-def event_attempt_identity(run, step_key, ordinal):
-    """Compatibility ordinal metadata; never a CF retry or spend counter."""
-    from .run_ownership import EVENT_RESULT_KEY
-    ledger = (run.result or {}).get(EVENT_RESULT_KEY, {})
-    mapping = ledger.get("attempt_ordinals", {}) if isinstance(ledger, dict) else {}
-    for encoded, number in mapping.items():
-        if number != ordinal:
-            continue
-        try:
-            execution, generation, step, reported = json.loads(encoded)
-        except (TypeError, ValueError):
-            continue
-        if step == step_key:
-            return {"execution_id": execution, "generation": generation, "reported_attempt": reported}
-    return None
-
-
 def _project_steps(run, ledger, projection):
     from workflow_runs.models import ContentFactoryRunStep, ContentFactoryRunStepAttempt
     for index, (name, current) in enumerate(projection["steps"].items()):

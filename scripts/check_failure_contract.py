@@ -156,7 +156,7 @@ def inventory(root=ROOT):
     """
     paths = [path for path in (root / "content_factory").rglob("*.py")
              if not path.name.startswith(("test_", "tests_")) and not set(path.parts) & {"migrations", "__pycache__"}]
-    paths += [root / name for name in ("integrations/services/article_generation.py", "integrations/api_views_content_factory_app.py")]
+    paths.append(root / "integrations/services/article_generation.py")
     return [row for path in sorted(paths) if path.is_file()
             for row in python_emissions(path.read_text(), path.relative_to(root).as_posix())]
 

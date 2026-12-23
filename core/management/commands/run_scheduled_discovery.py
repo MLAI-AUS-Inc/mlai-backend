@@ -21,7 +21,6 @@ from content_factory.founder_journey_sweeps import scheduled_founder_journey_swe
 from startup_updates.pulse_notifications import scheduled_pulse_sweeps
 from content_factory.founder_website_checks import scheduled_founder_website_checks
 from content_factory.self_heal_sweeps import scheduled_self_heal_sweeps
-from content_factory.article_recovery_checks import sweep as schedule_article_rechecks
 from content_factory.reconciliation import run_content_factory_reconciliation_sweep
 from content_factory.run_reconciliation import run_authoritative_reconciliation_sweep
 from content_factory.run_terminal_settlement import run_terminal_settlement_sweep
@@ -212,7 +211,6 @@ class Command(BaseCommand):
             # alert rules). Not gated by the founder-journey switch: each sweep
             # checks its own flag, and a missing or failing one never stops the next.
             ("self_heal_sweeps", scheduled_self_heal_sweeps),
-            ("article_rechecks", schedule_article_rechecks),
             # Paid booking recovery continues even when new instant admission is off.
             ("mentor_booking_operations", lambda: {"status": "completed", **process_due_bookings()}),
             ("mentor_calendar_sync", lambda: {"status": "completed", **sync_due_sessions()}),

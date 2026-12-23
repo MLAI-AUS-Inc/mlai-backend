@@ -240,36 +240,6 @@ class RooEscalationTests(TestCase):
         notices.reserve_setup(self.op)
         self.assertFalse(self.rows.exists())
 
-    def test_current_private_team_stop_binds_worker_receipt_and_hold(self):
-        workflow = WebsiteConnectionOperation.objects.create(
-            action="workflow", state="blocked", connection=self.site, generation=1,
-            idempotency_key="setup", payload={"attempt": 1, "run_id": self.run.run_id})
-        self.run.run_request.update(operation_id=str(workflow.pk), operation_attempt=1)
-        scope = dict(self.run.run_request)
-        outcome = {"stage": "verification", "reason": "verification_failed", "owner": "team",
-                   "next_action": "none", "progress": 40, "checkpoint": "original"}
-        stamp = digest([scope, self.run.run_id, 1, outcome])
-        self.run.result = {"generation": 1, "state_version": 5, "delivery_v1": {"enrolled": True,
-            "latest": {"scope": scope, "execution": [1, 5]},
-            "adapter_progress_v1": {"outcome": outcome, "generation": 1, "binding": stamp, "scope": digest(scope)}}}
-        self.op.receipt["staff_fixing"]["repair_stop"] = outcome["reason"]
-        self.op.receipt["adapter_hold"] = {"reason": outcome["reason"], "attempt": 1,
-                                           "key": digest([self.run.run_id, stamp, outcome["reason"]])}
-        self.run.run_request.update(private_setup_review_v2=True, adapter_pool="astra-private-v2")
-        self.run.save()
-        notices.reserve_setup(self.op)
-        self.assertFalse(self.rows.exists())
-        self.run.run_request = scope
-        self.run.save()
-        workflow.payload.update(private_setup_review_v2=True, adapter_pool="astra-private-v2")
-        workflow.save()
-        self.save()
-        self.assertEqual(self.rows.count(), 1)
-        self.run.result["state_version"] = 6
-        self.run.save()
-        self.assertEqual(notices.sweep(self.now), {"roo_fenced": 1})
-        self.factory.assert_not_called()
-
     def capture_rejection(self):
         from .website_connections import contract_for
         from . import website_setup_preview_views as views

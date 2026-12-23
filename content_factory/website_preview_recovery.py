@@ -5,8 +5,6 @@ different facts. None of them is a render, approval or permission to publish.
 """
 import re
 
-from django.conf import settings
-
 from . import article_roo_alerts as alerts
 from .website_content_files import HANDOFF, STATE, setup_delivered_not_live
 from .website_goal import mapping
@@ -81,11 +79,7 @@ def project(op):
         return None
     receipt = mapping(op.receipt)
     status = receipt.get("status")
-    notice = None
-    if status not in (HANDOFF, STATE) and settings.ARTICLES_RECOVERY_ENABLED:
-        from .article_recovery import requested_review
-        notice = requested_review(op)
-    if not notice and status not in (HANDOFF, STATE, "staff_fixing"):
+    if status not in (HANDOFF, STATE, "staff_fixing"):
         return None
     if status == "staff_fixing" and op.state == "needs_user":
         return None
@@ -96,8 +90,7 @@ def project(op):
         return {"state": "paused"}
     if status != "staff_fixing" and (files.get("pr_url") or op.state == "needs_user"):
         return _current_review(op, run_id, files) or {"state": "paused"}
-    if not notice and status != STATE:
-        notice = alerts.delivery_status(op=op)
+    notice = alerts.delivery_status(op=op) if status != STATE else None
     return {"state": "paused", "runId": run_id, **(notice or {})}
 
 
