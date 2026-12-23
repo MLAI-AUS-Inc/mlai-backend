@@ -44,7 +44,6 @@ class OwnedPolicyRetirementTests(TransactionTestCase):
                 self.assertTrue(engine.owns_recovery(self.run))
                 self.assertEqual(engine.apply(stale, self.forged)['status'], 'deferred')
                 self.assertEqual(engine._execute_run(stale, self.forged, now=self.now)['status'], 'deferred')
-                engine._write_run(stale, {'attempts': 99})
                 with transaction.atomic():
                     locked = ContentFactoryRun.objects.select_for_update().get(pk=stale.pk)
                     engine._write_locked_run(locked, {'attempts': 99})

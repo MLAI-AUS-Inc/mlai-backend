@@ -1,34 +1,6 @@
 from rest_framework import serializers
 
 
-class ContentFactoryRunAttemptSerializer(serializers.Serializer):
-    attempt = serializers.IntegerField()
-    status = serializers.CharField()
-    message = serializers.CharField(required=False, allow_blank=True, allow_null=True)
-    started_at = serializers.DateTimeField(required=False, allow_null=True)
-    completed_at = serializers.DateTimeField(required=False, allow_null=True)
-    artifacts = serializers.ListField(child=serializers.DictField(), required=False, default=list)
-    error = serializers.CharField(required=False, allow_blank=True, allow_null=True)
-    input_path = serializers.CharField(required=False, allow_blank=True, allow_null=True)
-    output_path = serializers.CharField(required=False, allow_blank=True, allow_null=True)
-    notes_path = serializers.CharField(required=False, allow_blank=True, allow_null=True)
-    status_path = serializers.CharField(required=False, allow_blank=True, allow_null=True)
-
-
-class ContentFactoryRunStepSerializer(serializers.Serializer):
-    name = serializers.CharField()
-    required = serializers.BooleanField(required=False, default=True)
-    status = serializers.CharField(required=False, default="pending")
-    attempts = serializers.IntegerField(required=False, default=0)
-    message = serializers.CharField(required=False, allow_blank=True, allow_null=True)
-    started_at = serializers.DateTimeField(required=False, allow_null=True)
-    completed_at = serializers.DateTimeField(required=False, allow_null=True)
-    artifacts = serializers.ListField(child=serializers.CharField(), required=False, default=list)
-    error = serializers.CharField(required=False, allow_blank=True, allow_null=True)
-    latest_attempt_path = serializers.CharField(required=False, allow_blank=True, allow_null=True)
-    attempt_history = ContentFactoryRunAttemptSerializer(many=True, required=False, default=list)
-
-
 class ContentFactoryRunSyncSerializer(serializers.Serializer):
     pulse_execution_token = serializers.IntegerField(required=False, allow_null=True, min_value=1)
     website_connection_id = serializers.UUIDField(required=False)

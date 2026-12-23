@@ -529,7 +529,7 @@ class PrivateStrategyKeyTests(FounderJourneyFixture):
                                   "startup_profile_details": {"founderProfiles": []}}
         config.save(update_fields=["pillar_strategy"])
         self.assertFalse(island_refresh_scheduler._has_pillar_strategy(config))
-        self.assertNotIn(config.pk, {item.pk for item in island_refresh_scheduler._eligible_configs()})
+        self.assertNotIn(config.pk, {item.pk for item in island_refresh_scheduler._partition_configs()[0]})
 
         # The positive control checks the strategy rule itself, so it holds whatever
         # extra gate (researched keywords, workshop windows) the scheduler applies.

@@ -352,11 +352,7 @@ def check_source_scan(website, op, *, now) -> None:
     per-website daily scan budget. An owned setup merge never reaches here
     with a scan to hold: the caller checks ``owned_merge_run_id`` first.
     """
-    if op.payload.get("owned_merge_run_id"):
-        return
-    from .article_recovery import enabled as recovery_enabled
-    assisted = recovery_enabled(getattr(website, "organization_id", None))
-    if not enabled() and not assisted:
+    if not enabled() or op.payload.get("owned_merge_run_id"):
         return
     try:
         latest = (website.operations.filter(generation=website.generation, action="prepare")
@@ -364,12 +360,6 @@ def check_source_scan(website, op, *, now) -> None:
     except Exception:  # noqa: BLE001 - no readable preparation means no stop to hold for
         logger.warning("website_prepare sticky_stop_latest_unavailable connection=%s", getattr(website, "pk", None))
         latest = None
-    if assisted:
-        from .article_recovery_checks import holds_push
-        if holds_push(website, latest):
-            raise ScanHeld("completed", held_receipt(latest))
-    if not enabled():
-        return
     if latest is not None and getattr(latest, "state", None) in STICKY_STATES:
         source_sha = str(op.payload.get("source_sha") or "")
         decision = decide(latest, website, source_sha)

@@ -654,60 +654,6 @@
       "expiry": "2027-02-28"
     },
     {
-      "name": "ARTICLES_RECOVERY_CHECK_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-03-31"
-    },
-    {
-      "name": "ARTICLES_RECOVERY_CONTINUE_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-03-31"
-    },
-    {
-      "name": "ARTICLES_RECOVERY_DIRECT_PROVIDERS",
-      "default": "",
-      "owner": "platform",
-      "expiry": "2027-03-31"
-    },
-    {
-      "name": "ARTICLES_RECOVERY_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-03-31"
-    },
-    {
-      "name": "ARTICLES_RECOVERY_ORGANIZATIONS",
-      "default": "",
-      "owner": "platform",
-      "expiry": "2027-03-31"
-    },
-    {
-      "name": "ARTICLES_RECOVERY_PROVIDERS",
-      "default": "",
-      "owner": "platform",
-      "expiry": "2027-03-31"
-    },
-    {
-      "name": "ARTICLES_RECOVERY_SEND_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-03-31"
-    },
-    {
-      "name": "ARTICLES_RECOVERY_SHADOW_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-03-31"
-    },
-    {
-      "name": "ARTICLES_RECOVERY_SUPPORT_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-03-31"
-    },
-    {
       "name": "ARTICLES_REGISTRY_REFUNDS_ENABLED",
       "default": "false",
       "owner": "platform",
@@ -716,24 +662,6 @@
     {
       "name": "ARTICLES_REPOSITORY_IDENTITY_REFRESH_ENABLED",
       "default": "true",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_REPO_HEALTH_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_REPO_HEALTH_FIX_PR_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-02-28"
-    },
-    {
-      "name": "ARTICLES_REPO_HEALTH_SHADOW_ENABLED",
-      "default": "false",
       "owner": "platform",
       "expiry": "2027-02-28"
     },
@@ -1413,12 +1341,6 @@
       "owner": "platform",
       "expiry": "permanent",
       "reason": "Operational setting (endpoint, credential, limit, timing or identity), not a rollout switch."
-    },
-    {
-      "name": "CONTENT_FACTORY_REPAIR_FACTS_V1_ENABLED",
-      "default": "false",
-      "owner": "platform",
-      "expiry": "2027-03-31"
     },
     {
       "name": "CONTENT_FACTORY_ROO_ESCALATION_ACCOUNT_ID",

@@ -135,20 +135,3 @@ class LegacyScanChildTests(TransactionTestCase):
         self.assertEqual(child.run_request["legacy_source_v1"], self.descriptor)
         self.parent.refresh_from_db()
         self.assertIsNone(owner_receipt(self.parent))
-
-    def test_actual_authenticated_app_scan_approval_sends_the_separate_owned_child(self):
-        from integrations import api_views_content_factory_app as app_views
-        from . import vibe_marketing_views as views
-        from rest_framework.test import APIRequestFactory, force_authenticate
-        response = Mock(status_code=202, content=b"{}")
-        response.json.return_value = {"run_id": self.parent.run_id, "scaffold_job_id": "legacy-app-setup-child"}
-        request = APIRequestFactory().post("/approve", {}, format="json")
-        force_authenticate(request, user=self.user)
-        with patch.object(views.http_client, "get", return_value=self.remote()), \
-                patch.object(app_views, "_content_factory_request", return_value=response) as post:
-            result = app_views.ContentFactoryAppRunControlView.as_view()(request, run_id=self.parent.run_id, action="approve")
-        self.assertEqual(result.status_code, 200, result.data)
-        sent = post.call_args.kwargs["payload"]
-        self.assertNotIn(WIRE_REQUEST_KEY, sent)
-        self.assertEqual(sent["child_dispatch_v1"]["legacy_source_v1"], self.descriptor)
-        self.assertIsNotNone(owner_receipt(ContentFactoryRun.objects.get(run_id="legacy-app-setup-child")))

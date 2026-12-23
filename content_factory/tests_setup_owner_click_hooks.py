@@ -2,11 +2,11 @@
 
 be-github-b owns ``content_factory.website_setup_owner_approval``. This
 package only calls it, through ``importlib``: the owner's approve of a setup
-run records the owner click before anything can merge, "manual" never merges
-server-side and returns the pull request, and the automatic setup publish
-waits for an "auto" receipt. A missing module, an organisation that needs no
-owner click and every legacy organisation keep today's path exactly. The
-hook module here is a stub injected through ``sys.modules``.
+run records the owner click before anything can merge, and "manual" never
+merges server-side and returns the pull request. A missing module, an
+organisation that needs no owner click and every legacy organisation keep
+today's path exactly. The hook module here is a stub injected through
+``sys.modules``.
 """
 import sys
 import types
@@ -111,17 +111,6 @@ class _SetupRunHarness:
         payload = remote.call_args.kwargs["payload"] if remote.called else None
         return response, payload, merge, events
 
-    def auto_publish(self, built, run, *, stub=None, absent=False):
-        modules = {SETUP_OWNER_APPROVAL_MODULE: None if absent or stub is None else stub}
-        context = FounderCompanyContext(profile=built.company.profile, company=built.company,
-                                        organization=built.organization)
-        with patch.dict(sys.modules, modules), \
-             patch.object(views, "_org_config_enables_auto_publish", return_value=True), \
-             patch.object(views, "_attempt_setup_publish_merge", return_value={"outcome": "merged"}) as merge:
-            views._maybe_auto_publish_setup(run=run, context=context)
-        return merge
-
-
 @override_settings(**ALL_P1_FLAGS_ON)
 class NewJourneyOwnerClickTests(_SetupRunHarness, TestCase):
     def setUp(self):
@@ -205,15 +194,6 @@ class NewJourneyOwnerClickTests(_SetupRunHarness, TestCase):
         self.assertEqual((stub.approvals, events), ([], []))
         merge.assert_not_called()
 
-    def test_auto_publish_waits_for_an_auto_receipt(self):
-        for may_merge, merges in ((False, False), (None, True), (True, True)):
-            with self.subTest(may_merge=may_merge):
-                merge = self.auto_publish(self.built, self.run, stub=OwnerApprovalStub(may_merge=may_merge))
-                self.assertEqual(merge.called, merges)
-                if merges:
-                    merge.assert_called_once()
-                    self.assertIs(merge.call_args.kwargs["automatic"], True)
-
     def test_the_owner_pressing_merge_setup_pr_still_merges(self):
         stub = OwnerApprovalStub(may_merge=False)
         context = FounderCompanyContext(profile=self.built.company.profile, company=self.built.company,
@@ -240,24 +220,22 @@ class NewJourneyOwnerClickTests(_SetupRunHarness, TestCase):
         self.assertEqual(payload, today_payload)
         self.assertEqual((stub.approvals, events), ([], ["content_factory"]))
         merge.assert_not_called()
-        self.assertTrue(self.auto_publish(self.built, self.run, absent=True).called)
 
 
 class LegacyOwnerClickTests(_SetupRunHarness, TestCase):
-    """G1 and G10 for this package: the legacy cohort's approve and auto-publish are unchanged."""
+    """G1 and G10 for this package: the legacy cohort's approve is unchanged."""
 
     def results(self, built, **hooks):
         run = self.make_setup_run(built)
         response, payload, merge, events = self.approve(built, run, data={"merge": "manual"}, **hooks)
-        auto = self.auto_publish(built, self.make_setup_run(built), **hooks)
         return {"status": response.status_code, "body": {**response.data, "runId": None},
-                "payload": payload, "merged_on_approve": merge.called, "auto_publish_merged": auto.called}
+                "payload": payload, "merged_on_approve": merge.called}
 
-    def test_every_named_legacy_org_keeps_todays_approve_and_auto_publish(self):
+    def test_every_named_legacy_org_keeps_todays_approve(self):
         for name in NAMED_LEGACY_ORGS:
             built = make_named_legacy_org(name)
             today = self.results(built, absent=True)
-            self.assertEqual((today["status"], today["auto_publish_merged"]), (200, True), name)
+            self.assertEqual(today["status"], 200, name)
             for label, flags in (("all P1 flags on", ALL_P1_FLAGS_ON), ("minus V2", WITHOUT_V2)):
                 for hooks in ({"absent": True}, {"stub": OwnerApprovalStub(may_merge=False)}):
                     with self.subTest(name=name, flags=label, hooks=sorted(hooks)), override_settings(**flags):
@@ -273,7 +251,6 @@ class LegacyOwnerClickTests(_SetupRunHarness, TestCase):
             update_marker(built.organization, owner_click_required=True)
         with override_settings(**WITHOUT_V2):
             stub = OwnerApprovalStub(may_merge=False)
-            self.assertFalse(self.auto_publish(built, self.make_setup_run(built), stub=stub).called)
             response, _payload, merge, _events = self.approve(built, self.make_setup_run(built),
                                                               data={"merge": "manual"}, stub=stub)
             self.assertEqual(response.data["merge"], "manual")

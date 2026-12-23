@@ -78,8 +78,7 @@ class ContentServiceCapabilityTests(unittest.TestCase):
         lazy = lambda request: self.fail("Lazy target must not execute")
         lazy.lazy_target = ("content_factory.publish_reviewed_draft_views", "PublishReviewedDraftView")
         self.assertEqual(self.request(lazy).status_code, 503)
-        for module, name in [("integrations.api_views_content_factory_app", "ContentFactoryAppDailyReplayView"),
-                             ("integrations.api_views", "GithubScaffoldView"),
+        for module, name in [("integrations.api_views", "GithubScaffoldView"),
                              ("content_factory.vibe_marketing_views", "VibeMarketingRunCommentsSubmitView"),
                              ("content_factory.vibe_marketing_views", "VibeMarketingRunCommentsAcceptRevisionView"),
                              ("community_chat.my_startup_journey_views", "FirstArticleStartView")]:

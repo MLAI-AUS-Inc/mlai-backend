@@ -5,7 +5,7 @@ from unittest.mock import patch
 from django.core.cache import cache
 from django.test import TestCase, override_settings
 
-from content_factory import (github_webhook, repo_health_operations, website_capability_record, website_connection_invariants, website_prepare,
+from content_factory import (github_webhook, website_capability_record, website_connection_invariants, website_prepare,
                              website_setup_doctor, website_source_sync)
 from content_factory.models import OrganizationContentConfig
 from content_factory.website_connections import authority_guard, contract_for
@@ -20,12 +20,12 @@ from .test_connecting import ON, _Founder
 PUSH = {"ref": "refs/heads/main", "after": "a" * 40, "repository": {"id": 42, "full_name": "ada/site"}, "installation": {"id": 123}}
 
 
-@override_settings(**ON, ARTICLES_REPO_HEALTH_ENABLED=True, ARTICLES_SOURCE_SYNC_ENABLED=True)
+@override_settings(**ON, ARTICLES_SOURCE_SYNC_ENABLED=True)
 class RegularRounds(TestCase):
     def setUp(self):
         cache.clear()
         self.addCleanup(cache.clear)
-        self.website, self.github = website(founder()), GitHub()
+        self.website, self.github = website(founder(), blockers=[{"code": "repository_source_changed"}]), GitHub()
         self.github.repository("ada/site", 42)
 
     def rounds(self):
@@ -34,16 +34,14 @@ class RegularRounds(TestCase):
             row = WebsiteConnection.objects.values().get()
             return row, WebsiteConnectionOperation.objects.count(), WebsiteScanSnapshot.objects.count(), len(self.github.asked)
 
-        did = {}
+        did = {"what is wrong with it": bool(website_connection_invariants.find_violations())}      # First: the others put it right.
         with self.github, ExitStack() as stack:
-            stack.enter_context(patch("content_factory.repo_health_operations.advance"))
             for name, each in {
-                    "the health of a repository": repo_health_operations.sweep, "a push": lambda: github_webhook.process_github_event("push", PUSH),
+                    "a push": lambda: github_webhook.process_github_event("push", PUSH),
                     "its newest commit": website_source_sync.sweep, "what it can do": website_capability_record.run_capability_record_sweep}.items():
                 before = left()
                 each()
                 did[name] = left() != before
-        did["what is wrong with it"] = bool(website_connection_invariants.find_violations())
         did["why it isn't ready"] = bool(website_setup_doctor.report()["startups"])
         return did
 
@@ -53,7 +51,7 @@ class RegularRounds(TestCase):
         WebsiteSetup.objects.all().delete()
         cache.clear()
         acted = self.rounds()
-        self.assertGreaterEqual(sum(acted.values()), 5, f"the same rounds do something on an older website: {acted}")
+        self.assertEqual(set(acted.values()), {True}, f"the same rounds do something on an older website: {acted}")
 
     def test_what_older_code_begins_ends_with_one_sentence(self):
         config = OrganizationContentConfig.objects.select_related("website_connection").get()

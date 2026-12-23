@@ -687,11 +687,7 @@ guard still protects run state and original payment evidence; typed unknown
 stops retain reconciliation obligations after PR cleanup. Setup-only typed stops
 can finish cancellation without closing the website's setup PR.
 
-## Baseline build probes and portable article starts
-
-With `ARTICLES_REPO_HEALTH_ENABLED`, a website bind and every selected-branch push queue a free baseline build. The scheduler also enrolls a bounded number of existing connections updated since the configured founder alert history horizon. Set ARTICLES_REPO_HEALTH_SHADOW_ENABLED to count eligible connections and due probes without dispatching or gating starts. Content Factory accepts the service-authenticated `POST /api/repo-health/probes`. Django issues a probe ID and random dispatch nonce bound to the organisation/domain, website connection and generation, GitHub installation and immutable repository, selected branch, application root and commit. A lost acknowledgment reuses the same identity. The builder returns the same tuple to `POST /api/content-factory/repo-health/authorize` before reading the repository and to `POST /api/content-factory/repo-health/result` with the `repo_health_build_probe.v1` result. Both accept the existing internal service key. Successful receipts are idempotent. Stale or revoked bindings return 409, unavailable source verification returns 503 and disabled endpoints return 404.
-
-The result stores its classification and commit. Build output stays out of the database. A result can arrive after the six-hour reconciliation deadline, provided its identity and source are still current. Staff can look up a stalled probe by operation ID. Qualify the Content Factory worker on an owned site before turning on the backend flag because it gates a connected article charge. A missing probe never grants publication authority.
+## Portable article starts
 
 `ARTICLES_PORTABLE_START_ALL_COHORTS_ENABLED` enables explicit private draft starts before website setup for both founder cohorts. The first-article card creates a content-only request. For other starts send `delivery_mode=content_only` and `delivery_mode_confirmed=true`. Starting this way grants no repository, merge or publication rights. Clients can opt in to private draft review annotations on the article-review GET or POST using `?draft_review_findings=1`. These annotations carry no preview or publication identity.
 
@@ -750,6 +746,21 @@ review again at `pollAfterMs`. Do not repeat a save to refresh permissions.
 The scoped review endpoint returns the latest directory update in `componentFeedback.latestBatch`, including text-only submissions. Chat follows `revisionRunId` for the child’s actual progress. A definite rejection before dispatch returns the selected comments to drafts and exposes a failed batch. An uncertain dispatch retains its identity for reconciliation. Existing verified previews use the saved source and candidate revisions when reserving an edit, including for connections created before run admission.
 
 An independently recovered setup or an accepted hosted revision can also be published through Chat. **Approve setup** opens the reviewed candidate as a draft. **Publish directory** separately asks GitHub to mark that exact pull request ready and merge it when repository checks and reviews allow. Backend verifies the current founder, website connection, saved preview revision, repository, branch and exact pull request head. It verifies GitHub's head again after changing draft status and uses the same head in the merge request. The background setup workers cannot merge these drafts. Chat can show pending checks and review requirements while GitHub retains control of its protection rules. After a merge, Chat shows **Live** only after independent public verification.
+
+### When a setup preview stops
+
+Both marketing bootstrap views return `articleSetupExperience: 2`, which describes the server's Articles sequencing contract. Older servers without this field still need the legacy entry points. The live overlay returns `articleGithubOwnerApproval` as `waiting`, `ambiguous` or `expired` only for the current person's request on the selected company. Every other read returns null.
+
+For a stopped preparation read `websiteJourney.operation.previewRecovery`. The same object appears on `websiteStatus` when that projection is enabled. The server checks the current site and child setup again on each read. A read never contacts Roo or creates a request.
+
+| State | What the founder sees |
+| --- | --- |
+| `review_required` | Open the named `runId` for review, or the checked `reviewUrl` on the selected GitHub repository. Neither shows that a preview was rendered. |
+| `paused` | The stop. An uncertain delivery also pauses and must never be replayed. |
+| `queued` | A saved request to the MLAI team waits for delivery. Show the opaque `reference` when present. |
+| `acknowledged` | Roo confirmed posting to the configured admin. This is delivery only, with no staff answer or deadline implied. |
+
+The winning preparation lease may reserve one Roo notice for an exhausted staff repair, or for a verified content-files handoff with no review, pending work or pull request. It uses the existing escalation recipient, eligibility date and scheduler. A stopped operation has no `nextAttemptAt`.
 
 ## Source pin for a new directory setup
 

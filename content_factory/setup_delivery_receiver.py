@@ -364,15 +364,6 @@ def _project_state(run, operation, envelope, *, website, proof_connection=None):
         from .website_setup_preview import merge_preview
         source = envelope["body"]["state_projection"]["result"]
         merged = merge_preview(run.result, merged, observation=incoming, incoming=source)
-    if envelope["workflow"] == "article_system_setup":
-        from .repair_facts_contract import KEY, admitted
-        # Never promote a preserved historical field from a sparse projection,
-        # nor materialize facts from an unnegotiated dispatch.
-        if (not authoritative or KEY not in source or not admitted(run.run_request)
-                or not admitted((operation.payload or {}).get("setup_delivery_request"))):
-            merged.pop(KEY, None)
-        if "adapter_outcome" not in source:
-            merged.pop("adapter_outcome", None)
     run.result = merged
     failure = projection["failure"]
     run.error = failure.get("user_message", "") if failure else ""
@@ -405,7 +396,6 @@ def _project_state(run, operation, envelope, *, website, proof_connection=None):
         # owns counting when a goal exists; delivery never invents that goal.
         occurrences.setdefault(key, {"failure": deepcopy(failure), "execution": list(_version(envelope))})
     if envelope["workflow"] == "article_system_setup":
-        from .repair_facts import observe
         # Keep the current phase separate from the protected build proof. The
         # latter can refer to a previous build while a second check is running.
         nested = source.get("article_system_setup")
@@ -417,7 +407,6 @@ def _project_state(run, operation, envelope, *, website, proof_connection=None):
         from .website_setup_progress import active_build_phase
         if active_build_phase(run.current_step, phase):
             metadata["setup_build_phase"] = phase
-        observe(run, operation, envelope, metadata, authoritative=authoritative)
     _save_metadata(run, metadata)
     observe_workflow_status(run, {"status": run.status, **envelope["execution"]})
     if proof_connection is not None:

@@ -76,8 +76,6 @@ def maybe_receive_owned_observation(payload, *, run_id=None, expected_kind=None)
                 run = bind_admitted_run(run, envelope["run_id"])
             from .website_setup_preview import retain_owned_preview
             retain_owned_preview(run, envelope, ticket)
-            from .repair_facts import retain_owned_observation
-            retain_owned_observation(run, envelope, ticket)
         else:
             envelope = None
             normalized = deepcopy(payload)
