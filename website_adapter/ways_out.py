@@ -33,7 +33,8 @@ _OWN = "The articles page stays if there is something of your own on it."
 _PICTURES = "Pictures in older articles still come from MLAI, and keep working."
 #: What the founder may want to look at, by its name in the result of a job.
 _AFTERWARDS = {"still_named": "Your own pages still speak of something that is gone", "by_hand": "Good to know",
-               "edited": "You had changed what MLAI had added here, and that went too. The history on GitHub still has it"}
+               "went": "These files went too, because they were there for nothing else. The history on GitHub still has them.",
+               "edited": "You had changed what MLAI had added here, and that went too. The history on GitHub still has it."}
 CLOSED = "This was closed on GitHub, so nothing changed on your website."
 
 
