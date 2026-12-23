@@ -12590,7 +12590,9 @@ def _bootstrap_state_fingerprint(organization, company, config) -> str:
     )
     keywords = ResearchedKeyword.objects.filter(organization=organization).aggregate(c=Count("id"), m=Max("metrics_updated_at"))
     feedback = TopicFeedback.objects.filter(organization=organization).aggregate(c=Count("id"), m=Max("updated_at"))
-    articles = WrittenArticle.objects.filter(organization=organization).aggregate(c=Count("id"), m=Max("created_at"))
+    # Our own publishing changes no run, so an article that goes live or comes off counts by itself.
+    articles = WrittenArticle.objects.filter(organization=organization).aggregate(
+        c=Count("id"), m=Max("created_at"), live=Count("id", filter=Q(publish_status=ArticlePublishStatus.LIVE)), seen=Max("live_verified_at"))
     baseline_updated = WebsiteBaselineSnapshot.objects.filter(organization=organization).aggregate(m=Max("updated_at"))["m"]
     from content_factory.models import NotificationChannel as _NotificationChannel
 
@@ -12612,7 +12614,7 @@ def _bootstrap_state_fingerprint(organization, company, config) -> str:
         runs["c"], runs["m"], run_states,
         keywords["c"], keywords["m"],
         feedback["c"], feedback["m"],
-        articles["c"], articles["m"],
+        articles["c"], articles["m"], articles["live"], articles["seen"],
         channels["c"], channels["m"],
         islands["c"], islands["m"], islands.get("r"),
         island_members["c"], island_members["m"],
