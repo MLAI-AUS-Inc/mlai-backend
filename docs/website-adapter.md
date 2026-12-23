@@ -37,7 +37,7 @@ never stored.
 
 What a job is `about` has one spelling for everybody: `<article id>:<version>` for an article that is checked or published
 (`queue.of_article`), `setup:<change id>` for the articles page (`queue.of_setup`), and `article:<article id>` for one that
-is taken off.
+is taken off (`queue.of_leaving`). Taking off all of them is about `setup` too. A disconnect is about `keep` or `take_out`.
 
 ## Publishing
 
@@ -67,6 +67,44 @@ Reading needs the right to read the startup, and the press needs the right to pu
   with go together. A check makes way for a press.
 
 `publishing.py` is the press, and `shown.py` has every state, sentence and button.
+
+## Taking things off, and disconnecting
+
+`/api/v1/my-startup/leaving`, for the same apps. `GET` gives each way out with the pages it takes away, how far the last
+press is and how the one before ended. `?article=<id>` adds the way out for that article. `POST` is the press: it answers
+202 with the same, and 409 or 403 with `detail`, the sentence to show, and the same.
+
+```json
+{"company_id": "...", "does": "remove_article", "pages": 2, "article": "<id, for one article>"}
+```
+
+```json
+{"website": {"state": "ready", "words": "", "action": null, "host": "vercel"},
+ "ways": [{"does": "remove_all", "title": "Take all articles off", "words": "3 pages will stop working: ...", "pages": 3,
+           "list": [{"title": "How to pitch", "link": "https://..."}], "button": "Take all off"}],
+ "article": null,
+ "now": {"does": "remove_all", "title": "...", "state": "removing", "words": "", "buttons": [{"text": "...", "does": "", "link": "", "busy": true}]},
+ "last": {"does": "...", "title": "...", "words": "...", "notes": [{"title": "...", "items": [{"path": "", "line": 3, "words": ""}]}], "buttons": []}}
+```
+
+- `does` is `remove_article`, `remove_all` (and stay connected), `disconnect_keep`, `disconnect_take_out`, or `stay` (leave
+  it as it is after all, while it isn't out of their code yet). Whoever may publish may take one article off. The rest is
+  the owner's.
+- `pages` is the number the founder read. When it isn't true any more, nothing is done.
+- A press begins one job, `remove` or `disconnect`. Pressing twice does it once. What it replaces is ended first: a publish
+  of the same article, a removal nobody began with, and with a disconnect all other work.
+- The articles page came with the first article and goes with the last one, unless the founder wrote articles of their own
+  there. Only their code can tell, so that is said beforehand and known afterwards (`result.articles_page`).
+- Whoever keeps their articles needs nobody for that. When no worker takes the job in ten minutes, `leaving.sweep`
+  disconnects them.
+- `/api/v1/my-startup/leaving/by-hand` is a text for the owner: how to take everything out without us (`by_yourself.py`).
+  A founder who left and kept the articles gets it, and one whose GitHub access is gone.
+
+`leaving.py` is the press, `ways_out.py` what the screens show, and `ending.py` the end of a connection. That end is the
+older code's `start_disconnect`: it forgets the keys, stops what runs on this website and gives the points back. After it
+the list of changes is still there, and what we knew about the website is forgotten. When the same code is connected again
+under a new connection, the list comes along (`ending.follow`). Our GitHub app is never uninstalled by us, because Security
+uses it too. The founder is told where to remove it.
 
 ## What Content Factory's worker calls
 

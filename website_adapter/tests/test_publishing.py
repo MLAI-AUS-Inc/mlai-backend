@@ -325,7 +325,7 @@ class Press(_Startup, TestCase):
     def test_a_removal_shows_too(self):
         self.record(self.live(self.one))
         queue.ask(self.website, WebsiteJob.REMOVE, about=[f"article:{self.one.pk}"])
-        self.assertEqual((self.app.see(self.one)["state"], self.app.see(self.one)["button"]["text"], self.app.see(self.two)["state"]), ("removing", "Taking it off your website…", "ready"))
+        self.assertEqual((self.app.see(self.one)["state"], self.app.see(self.one)["button"]["text"], self.app.see(self.two)["state"]), ("removing", "Starting…", "ready"))
         gone = change("removal", state="live", takes_out=[str(WebsiteChange.objects.get().pk)])
         self.turn("done", changes=[gone])
         self.assertEqual((self.app.see(self.one)["state"], self.app.press(self.one).status_code), ("ready", 202), "it can be published again")

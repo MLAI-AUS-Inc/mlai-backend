@@ -11,7 +11,7 @@ from typing import Any, Dict, Optional, Tuple
 from django.db.models import F, Q
 from django.utils import timezone
 
-from . import queue
+from . import queue, ways_out
 from .models import WebsiteJob
 from .shown import ENDED
 from .words import said
@@ -30,12 +30,12 @@ _PRESSED = (WebsiteJob.PUBLISH, WebsiteJob.REMOVE, WebsiteJob.DISCONNECT)
 def sweep(now: Optional[datetime] = None) -> Dict[str, Any]:
     """Tell what nobody was told yet."""
     now = now or timezone.now()
-    published = Q(kind=WebsiteJob.PUBLISH, ended_at__gte=now - _TOO_LATE)
+    pressed = Q(kind__in=_PRESSED, ended_at__gte=now - _TOO_LATE)
     waits = Q(state__in=(WebsiteJob.NEEDS_FOUNDER, WebsiteJob.NEEDS_US)) & ~Q(told=F("problem"))
-    went_live = published & Q(state=WebsiteJob.DONE) & ~Q(told=_DONE)
-    came_to_nothing = published & Q(state=WebsiteJob.CANCELLED, result__has_any_keys=list(ENDED)) & ~Q(told=_CANCELLED)
+    went_well = pressed & Q(state=WebsiteJob.DONE) & ~Q(told=_DONE)
+    came_to_nothing = pressed & Q(state=WebsiteJob.CANCELLED, result__has_any_keys=list(ENDED)) & ~Q(told=_CANCELLED)
     told, jobs = 0, WebsiteJob.objects.select_related("connection__organization", "asked_by").defer("saved")
-    for job in jobs.filter(waits | went_live | came_to_nothing)[:50]:
+    for job in jobs.filter(waits | went_well | came_to_nothing)[:50]:
         news = job.state if job.state in queue.ENDED else job.problem
         try:
             if job.state == WebsiteJob.NEEDS_US:
@@ -62,10 +62,16 @@ def _tell_staff(job: WebsiteJob, news: str) -> None:
 def _tell_founder(job: WebsiteJob, news: str) -> None:
     from content_factory.founder_transitions import notify_website_work
 
-    if news == _DONE:
+    off = job.kind in (WebsiteJob.REMOVE, WebsiteJob.DISCONNECT)
+    if off and news in (_DONE, _CANCELLED):
+        subject, body = ways_out.ended(job)
+        if ways_out.is_left(job):
+            body += " Something in your own pages may need a look: MLAI shows you where."
+        button, link = "Open MLAI", ""
+    elif news == _DONE:
         subject, body, button, link = _went_live(job)
     else:
-        words = next((words for how, words in ENDED.items() if how in job.result), "") if news == _CANCELLED else said(job.problem, host=_host(job))["words"]
+        words = next((words for how, words in ENDED.items() if how in job.result), "") if news == _CANCELLED else said(job.problem, host=_host(job), off=off)["words"]
         subject, body, button, link = _NOT_YET.get(job.kind, "Your website needs you"), words, "Open MLAI", ""
     about = "article" if job.kind in (WebsiteJob.PUBLISH, WebsiteJob.REMOVE) else "website"        # Decides who on a team may hear it.
     notify_website_work(job.connection.organization, f"{about}:{job.pk}:{news}", subject=subject, body=body, button=button, link=link, user=job.asked_by)

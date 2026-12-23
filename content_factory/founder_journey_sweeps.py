@@ -23,6 +23,7 @@ SWEEPS = (
     "content_factory.startup_first_profile:sweep",
     "content_factory.founder_notification_outbox:enqueue_ready_drafts",
     "content_factory.founder_notification_outbox:drain",
+    "website_adapter.leaving:sweep",
     "website_adapter.tell:sweep",
 )
 

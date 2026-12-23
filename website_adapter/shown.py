@@ -1,4 +1,4 @@
-"""What a founder's screens show about publishing an article: where it stands, one sentence, and what to press.
+"""What a founder's screens show about an article and its website: where it stands, one sentence, and what to press.
 
 All of it is worked out from what is on the website and what is on its way. The words and the buttons are part of the
 answer, so that the web app, the desktop app and the phone say the same.
@@ -19,7 +19,10 @@ NOT_READY, PUBLISHING, REMOVING, ON_US, LIVE, CHANGED = "not_ready", "publishing
 #: What a list says beside an article. In every other state it is live in an older version, or it is not published.
 _LABELS = {PUBLISHING: "Publishing", REMOVING: "Being taken off", NEEDS_YOU: "Needs you", ON_US: "We are on it", LIVE: "Live",
            CHANGED: "Live, without your last changes"}
+_DOING = {WebsiteJob.PUBLISH: (PUBLISHING, "Publishing"), WebsiteJob.REMOVE: (REMOVING, "Taking it off your website"),
+          WebsiteJob.DISCONNECT: (LEAVING, "Disconnecting your website")}
 NOT_YOURS = "Ask the owner of your startup to publish this."
+TAKE_OFF, STAY = "remove_article", "stay"
 _LONGER = "This takes longer than usual. We keep trying, and you can leave this page."
 _BEHIND = "Something else on your website is being finished first. This one follows by itself."
 _EARLIER = "The version from before your last change is going live now. Publish again for this one."
@@ -67,18 +70,18 @@ def _as_sent(thing: _Thing, shown: _Shown, may: bool) -> Dict[str, Any]:
     if not may:
         if button and button["does"] == "publish":
             words, button = NOT_YOURS, _button("Publish", "")
-        other = None if other and other["does"] == "publish" else other
+        button, other = (None if each and each["does"] in ("publish", TAKE_OFF, STAY) else each for each in (button, other))
     label = _LABELS.get(state, _LABELS[CHANGED] if thing.live else "Not published")
     return {"state": state, "label": label, "words": words, "button": button, "other": other}
 
 
 def _of(website: "Website", thing: _Thing) -> _Shown:
     same_article: List[WebsiteJob] = [job for job in reversed(website.jobs) if queue.id_in(thing.name) in map(queue.id_in, job.about)]
-    if removal := next((job for job in same_article if job.kind == WebsiteJob.REMOVE), None):
-        return REMOVING, "", _busy(removal.step or "Taking it off your website"), None
+    if removal := next((job for job in same_article if job.kind == WebsiteJob.REMOVE and not queue.is_ending(job)), None):
+        return on_its_way(website, removal, name=thing.name, view=thing.view)
     publishing = [job for job in website.publishing() if job in same_article]
     if job := next((job for job in publishing if thing.name in job.about), None):
-        return _on_its_way(website, thing, job)
+        return on_its_way(website, job, name=thing.name, view=thing.view)
     if thing.is_live:
         opened = thing.live.landed.get("seen_live_at") or thing.live.imported or not thing.live.made.get("files")
         return LIVE, "" if opened else _NOT_OPENED, thing.view, None
@@ -106,35 +109,47 @@ def website_first(website: "Website") -> Tuple[str, str, Button]:
     return ON_US if state == WE_ARE_ON_IT else state, words, {**action, "busy": False} if action else _button("Publish", "")
 
 
-def _on_its_way(website: "Website", thing: _Thing, job: WebsiteJob) -> _Shown:
+def on_its_way(website: "Website", job: WebsiteJob, *, name: str = "", view: Button = None) -> _Shown:
+    """How far a job is that puts something on their website or takes it off. ``name`` is what it is about, and ``view``
+    opens what is there now."""
+    state, doing = _DOING[job.kind]
     if job.problem:
-        return _stopped(website, thing, job)
+        return _stopped(website, job, view)
     if job.state == WebsiteJob.QUEUED and job.attempts > 1:
-        return PUBLISHING, _LONGER, _busy(job.step or "Publishing"), None
+        return state, _LONGER, _busy(job.step or doing), None
     if job.state == WebsiteJob.QUEUED and not job.step:
         working = next((other for other in website.jobs if other.state == WebsiteJob.WORKING), None)
-        if working and thing.name in working.about:         # It is being checked. That counts.
-            return PUBLISHING, "", _busy(working.step or "Checking it"), None
+        if working and name in working.about:         # It is being checked. That counts.
+            return state, "", _busy(working.step or "Checking it"), None
         first = [other for other in website.jobs if other.kind in (WebsiteJob.PUBLISH, WebsiteJob.REMOVE) and other.created_at < job.created_at]
         if working or any(not other.problem for other in first):
-            return PUBLISHING, _BEHIND, _busy("Waiting"), None
-        return PUBLISHING, "", _busy("Starting"), None
-    return PUBLISHING, "", _busy(job.step or "Publishing"), None
+            return state, _BEHIND, _busy("Waiting"), None
+        return state, "", _busy("Starting"), None
+    return state, "", _busy(job.step or doing), None
 
 
-def _stopped(website: "Website", thing: _Thing, job: WebsiteJob) -> _Shown:
-    found, again = said(job.problem, host=website.host, link=job.link), _button("Try again", "publish")
+def _stopped(website: "Website", job: WebsiteJob, view: Button) -> _Shown:
+    off = job.kind != WebsiteJob.PUBLISH
+    found, again = said(job.problem, host=website.host, link=job.link, off=off), _button("Try again", TAKE_OFF if off else "publish")
     if job.state == WebsiteJob.NEEDS_US or job.problem not in FOUNDER:
-        return ON_US, found["words"], again if job.problem == "our_machine" else None, thing.view
+        return ON_US, found["words"], again if job.problem == "our_machine" else None, view
+    keep = _button("Keep it on your website", STAY) if off and not is_out(job) else None
     if found["action"] is None:
-        return NEEDS_YOU, found["words"], again, None
+        return NEEDS_YOU, found["words"], again, keep
     # A host that refused looks again only at something new. For the rest we see by ourselves when it is done.
     by_itself = job.problem in queue.SEEN_AT_ONCE and job.problem != "host_refused"
-    return NEEDS_YOU, found["words"], {**found["action"], "busy": False}, None if by_itself else again
+    return NEEDS_YOU, found["words"], {**found["action"], "busy": False}, keep if by_itself else again
+
+
+def is_out(job: WebsiteJob) -> bool:
+    """What a job takes off is out of their code already. It only waits for the live page."""
+    return bool(job.result.get("merged"))
 
 
 def _button(text: str, does: str, *, link: str = "", busy: bool = False) -> Dict[str, Any]:
-    """``does``: publish, connect, link, reconnect_github, choose_website or address. Empty when it can't be pressed."""
+    """``does``: publish, connect, link, reconnect_github, choose_website or address. Empty when it can't be pressed. For
+    what is being taken off also ``TAKE_OFF``, to try that again, and ``STAY``, to leave it on after all: those are presses
+    of ``leaving.py``."""
     return {"text": text, "does": does, "link": link, "busy": busy}
 
 

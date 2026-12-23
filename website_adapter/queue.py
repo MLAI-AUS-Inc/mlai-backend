@@ -21,7 +21,7 @@ from django.utils.dateparse import parse_datetime
 
 from content_factory.website_models import WebsiteConnection
 
-from . import changes as list_of_changes
+from . import changes as list_of_changes, ending
 from .changes import NotAllowed
 from .models import WebsiteChange, WebsiteJob, WebsiteSetup
 from .words import PROBLEMS
@@ -36,6 +36,8 @@ _WAITS_FOR_A_PERSON = (WebsiteJob.NEEDS_FOUNDER, WebsiteJob.NEEDS_US)
 #: A founder is waiting for the first ones. A check goes last: a press on Publish checks for itself.
 _ORDER = {WebsiteJob.DISCONNECT: 0, WebsiteJob.PUBLISH: 1, WebsiteJob.REMOVE: 1, WebsiteJob.CONNECT: 2, WebsiteJob.CHECK: 3}
 _CANCEL, _MAKE_WAY, _ONCE_MORE = "cancel", "make_way", "once_more"
+#: What a disconnect is about: whether our articles stay in their code.
+KEEP, TAKE_OUT = "keep", "take_out"
 _LARGE = ("saved", "request", "result")
 _SETUP = ("facts", "method", "look", "notes", "prepared_commit", "prepared_at")
 _MOST_LOOK = 8 * 1024 * 1024
@@ -63,8 +65,13 @@ def of_setup(change_id) -> str:
     return f"setup:{change_id}"
 
 
+def of_leaving(article_id) -> str:
+    """What a job is ``about`` when it takes an article off, in whatever version it is there."""
+    return f"article:{article_id}"
+
+
 def id_in(name: str) -> str:
-    """Which article a job is ``about``, in whatever version, or ``setup``. A removal says ``article:<id>``."""
+    """Which article a job is ``about``, in whatever version, or ``setup``."""
     kind, _, rest = name.partition(":")
     return rest if kind == "article" else kind
 
@@ -103,9 +110,10 @@ def ask(connection, kind: str, *, request: Optional[Mapping[str, Any]] = None, a
 
 
 @transaction.atomic
-def again(job: WebsiteJob, *, request: Optional[Mapping[str, Any]] = None, user=None) -> None:
+def again(job: WebsiteJob, *, request: Optional[Mapping[str, Any]] = None, user=None, step: str = "") -> None:
     """Somebody asked for another go at a job that waits. ``request`` changes what it was asked, field by field. One that
-    is only looking whether its problem is gone has another go right after that."""
+    is only looking whether its problem is gone has another go right after that. ``step`` is what the founder reads until
+    then."""
     job = _as_it_is(job)
     if job.state in ENDED or job.state == WebsiteJob.WORKING and not job.problem:
         return
@@ -114,8 +122,8 @@ def again(job: WebsiteJob, *, request: Optional[Mapping[str, Any]] = None, user=
         job.stop = job.stop or _ONCE_MORE
     else:
         job.state, job.not_before, job.attempts = WebsiteJob.QUEUED, None, 0
-    job.problem, job.problem_words, job.link, job.asked_by = "", "", "", user or job.asked_by
-    job.save(update_fields=["request", "state", "stop", "not_before", "attempts", "problem", "problem_words", "link", "asked_by", "updated_at"])
+    job.problem, job.problem_words, job.link, job.asked_by, job.step = "", "", "", user or job.asked_by, step or job.step
+    job.save(update_fields=["request", "state", "stop", "not_before", "attempts", "problem", "problem_words", "link", "asked_by", "step", "updated_at"])
 
 
 @transaction.atomic
@@ -189,6 +197,26 @@ def _due(moment) -> Q:
             | Q(state=WebsiteJob.WORKING, lease_until__lt=moment))
 
 
+def take(job_id, worker: str) -> bool:
+    """Hold this one job, because nobody else comes for it. False while somebody is at work on its website."""
+    try:
+        with transaction.atomic():
+            website = WebsiteJob.objects.values_list("connection_id", flat=True).get(pk=job_id)
+            lock(website)
+            jobs, now = unfinished(website, locked=True), timezone.now()
+            for job in jobs:
+                if job.state == WebsiteJob.WORKING and (job.lease_until > now or job.pk != job_id and not _is_over(job)):
+                    return False
+            job = next((job for job in jobs if job.pk == job_id), None)
+            if job is None:
+                return False
+            job.state, job.worker, job.stop, job.lease_until = WebsiteJob.WORKING, worker, "", now + LEASE
+            job.save(update_fields=["state", "worker", "stop", "lease_until", "updated_at"])
+            return True
+    except IntegrityError:
+        return False
+
+
 def nobody_came(minutes: int):
     """Work that could have been done for this long, on websites where nothing happened since. Our workers are down, or
     too few."""
@@ -254,9 +282,12 @@ def beat(job_id, worker: str, *, step: str = "", saved: Optional[Mapping[str, An
 @transaction.atomic
 def finish(job_id, worker: str, answer: Mapping[str, Any]) -> None:
     """How a turn ended. All of it is saved, or none. An answer that came before is not taken twice."""
-    website = WebsiteJob.objects.filter(pk=job_id).values_list("connection_id", flat=True).first()
-    if website is None:
+    found = WebsiteJob.objects.filter(pk=job_id).values_list("connection_id", "kind").first()
+    if found is None:
         raise Lost
+    website, kind = found
+    if kind == WebsiteJob.DISCONNECT and answer.get("state") == WebsiteJob.DONE:
+        ending.lock(website)
     lock(website)
     job = WebsiteJob.objects.select_for_update().defer("saved").filter(pk=job_id, worker=worker).first()
     if job is None:
@@ -278,13 +309,15 @@ def finish(job_id, worker: str, answer: Mapping[str, Any]) -> None:
         raise NotAllowed(f"A job can't end as {state!r}")
     if job.stop in (_MAKE_WAY, _ONCE_MORE) and job.state == WebsiteJob.CANCELLED or job.stop == _ONCE_MORE and job.state in _WAITS_FOR_A_PERSON:
         job.state, job.not_before, job.problem, job.problem_words, job.link = WebsiteJob.QUEUED, None, "", "", ""
-    elif job.stop == _CANCEL and job.state != WebsiteJob.DONE:
-        job.state = WebsiteJob.CANCELLED
+    elif job.stop == _CANCEL and (job.state != WebsiteJob.DONE or KEEP in job.about):
+        job.state = WebsiteJob.CANCELLED        # Whoever kept the articles, and then wanted them out after all, gets that.
     if job.state in ENDED:
         _end(job, job.state)
     _save(job)
     if job.state == WebsiteJob.DONE:
         _leave_to_us(job)
+        if kind == WebsiteJob.DISCONNECT:
+            ending.end(job)
 
 
 def _leave_to_us(job: WebsiteJob) -> None:

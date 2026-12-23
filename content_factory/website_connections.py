@@ -1474,6 +1474,9 @@ def bind_verified_website(config, prepared, *, user, reconnect=False, expected=N
         else:
             connection = WebsiteConnection.objects.create(organization=config.organization, authorized_by=user, app_root=app_root,
                 site_url=site_url or config.organization.domain, **{**metadata, "branch": branch or metadata["branch"]})
+            # What MLAI added to this code before can still be taken out of it.
+            from website_adapter.ending import follow
+            follow(connection)
         target_blocker = None
         if connection.app_root:
             target_blocker = {"code": "APPLICATION_ROOT_VERIFICATION_REQUIRED", "message": "Inventory is available. Native website changes need an adapter verified for this application root."}
@@ -1622,7 +1625,12 @@ def transition_connection(config, *, action, expected, idempotency_key="", verif
         if watermark:
             connection.blockers.append({"code": "website_data_deleted", "deletion_epoch": watermark, "message": "Previous website data was removed."})
         connection.save()
-        if action in {"disconnect", "revoke"} and getattr(getattr(connection, "_state", None), "adding", None) is False:
+        saved = getattr(getattr(connection, "_state", None), "adding", None) is False
+        if action in {"disconnect", "purge"} and saved:
+            # A website on the new path keeps its list of changes and nothing else.
+            from website_adapter.ending import let_go
+            let_go(connection)
+        if action in {"disconnect", "revoke"} and saved:
             from .website_removal import stop_for_revocation
             stop_for_revocation(connection)
         from .website_readiness import shadow as readiness_shadow
