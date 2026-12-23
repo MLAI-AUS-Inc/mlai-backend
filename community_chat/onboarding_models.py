@@ -50,6 +50,9 @@ class CommunityMemberConsent(models.Model):
         ("terms", "Terms"),
         ("code_of_conduct", "Code of Conduct"),
         ("marketing_email", "Marketing email"),
+        # MLAI Wrapped (``wrapped.py``): each is asked and recorded separately.
+        ("wrapped_photo_match", "MLAI Wrapped: find me in event photos and make my video"),
+        ("wrapped_pixel_character", "MLAI Wrapped: draw my pixel character (sends my photo to OpenAI)"),
     ))
     granted = models.BooleanField()
     policy_version = models.CharField(max_length=80)
