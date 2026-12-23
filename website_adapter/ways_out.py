@@ -2,7 +2,7 @@
 is left for them to do afterwards.
 
 A page stops working when it is ours. The articles page came with the first article, so it goes with the last one. When
-the founder wrote articles of their own there it stays, and only their code can tell. The words are part of the answer, so
+the founder put something of their own on it, it stays, and only their code can tell. The words are part of the answer, so
 that the web app, the desktop app and the phone say the same.
 """
 from __future__ import annotations
@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 REMOVE_ARTICLE, REMOVE_ALL, KEEP, TAKE_OUT = WAYS = TAKE_OFF, "remove_all", "disconnect_keep", "disconnect_take_out"
 BY_HAND = "by_hand"             # Opens what ``by_yourself.py`` says.
 _LONG, _SHORT = timedelta(days=14), timedelta(hours=1)      # For how long the last one is shown: with something left to do, and without.
-_OWN = "The articles page stays if you wrote articles of your own there."
+_OWN = "The articles page stays if there is something of your own on it."
 _PICTURES = "Pictures in older articles still come from MLAI, and keep working."
 #: What the founder may want to look at, by its name in the result of a job.
 _AFTERWARDS = {"still_named": "Your own pages still speak of something that is gone", "by_hand": "Good to know",
@@ -235,7 +235,7 @@ def is_left(job: WebsiteJob) -> bool:
 
 def _with(words: str, result: Mapping[str, Any]) -> str:
     if result.get("articles_page") == "theirs":
-        words += " Your articles page stays, because you wrote articles of your own there."
+        words += " Your articles page stays, because there is something of your own on it."
     if still := result.get("still_shown"):
         words += f" {after_leaving(still, host=str(result.get('host') or ''))}"
     return words

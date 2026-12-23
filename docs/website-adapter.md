@@ -173,8 +173,9 @@ press is and how the one before ended. `?article=<id>` adds the way out for that
 - `pages` is the number the founder read. When it isn't true any more, nothing is done.
 - A press begins one job, `remove` or `disconnect`. Pressing twice does it once. What it replaces is ended first: a publish
   of the same article, a removal nobody began with, and with a disconnect all other work.
-- The articles page came with the first article and goes with the last one, unless the founder wrote articles of their own
-  there. Only their code can tell, so that is said beforehand and known afterwards (`result.articles_page`).
+- The articles page came with the first article and goes with the last one, unless the founder put something of their own on
+  it, such as an article or their events. Only their code can tell, so that is said beforehand and known afterwards
+  (`result.articles_page`).
 - Whoever keeps their articles needs nobody for that. When no worker takes the job in ten minutes, `leaving.sweep`
   disconnects them. The minute sweep `tell.sweep` calls it first.
 - `/api/v1/my-startup/leaving/by-hand` is a text for the owner: how to take everything out without us (`by_yourself.py`).

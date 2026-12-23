@@ -307,7 +307,7 @@ class Press(_OnTheirWebsite, TestCase):
             self.one, articles_page="theirs", still_named=[{"path": "app/page.tsx", "line": 12, "words": "Read How to pitch"}], by_hand=[{"path": "public/feed.xml", "words": "Made by your own script"}]))
         WebsiteJob.objects.update(ended_at=timezone.now() - timedelta(days=3))
         last = self.app.leaving()["last"]
-        self.assertEqual(last["words"], "How to pitch is no longer on example.test. Your articles page stays, because you wrote articles of your own there.")
+        self.assertEqual(last["words"], "How to pitch is no longer on example.test. Your articles page stays, because there is something of your own on it.")
         self.assertEqual(last["notes"], [
             {"title": "Your own pages still speak of something that is gone", "items": [{"path": "app/page.tsx", "line": 12, "words": "Read How to pitch", "link": ""}]},
             {"title": "Good to know", "items": [{"path": "public/feed.xml", "line": None, "words": "Made by your own script", "link": ""}]}])
