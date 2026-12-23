@@ -106,11 +106,15 @@ def _went_in(job: WebsiteJob) -> List[str]:
 def _is_live(job: WebsiteJob, titles: Sequence[str]) -> Tuple[str, str, str, str]:
     where = (job.connection.site_url or job.connection.organization.domain or "your website").split("://")[-1].strip("/")
     link = str(job.result.get("link") or "")
-    if not titles:
-        return "Your articles page is live!", f"It is now on {where}.", "View your articles page", link
-    if len(titles) == 1:
-        return "Your article is live!", f"{titles[0][:180]} is now on {where}.", "View article", link
-    return "Your articles are live!", f"{len(titles)} articles are now on {where}.", "View your articles", link
+    if len(titles) > 1:
+        whose, what, button = "Your articles are", f"{len(titles)} articles are", "View your articles"
+    elif titles:
+        whose, what, button = "Your article is", f"{titles[0][:180]} is", "View article"
+    else:
+        whose, what, button = "Your articles page is", "It is", "View your articles page"
+    if not job.result.get("opened", True):          # Their host says so, and we can't look for ourselves.
+        return f"{whose} published", f"{what} in your website's code. We couldn't open {where} to look at it.", button, link
+    return f"{whose} live!", f"{what} now on {where}.", button, link
 
 
 def _host(job: WebsiteJob) -> str:

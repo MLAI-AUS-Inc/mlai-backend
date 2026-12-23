@@ -107,6 +107,11 @@ class Told(TestCase):
                          ([], "Your article is live!", "How to pitch is now on example.test.", "https://example.test/blog/how-to-pitch"))
         self.assertEqual(ContentFactoryCallbackEvent.objects.filter(event_type="founder_transition").count(), 4, "each by email and in chat")
 
+    def test_a_website_we_can_not_open_is_not_called_live(self):
+        _, letters = self.turn(state="done", result={"link": "https://example.test/blog/how-to-pitch", "opened": False})
+        self.assertEqual([(letter["subject"], letter["body"]) for letter in letters],
+                         [("Your article is published", "How to pitch is in your website's code. We couldn't open example.test to look at it.")])
+
     def test_our_staff_hears_what_is_ours(self):
         staff, letters = self.turn(state="needs_us", problem="not_seen_live", again_in=900)
         self.assertEqual((len(staff), staff[0]["state"], staff[0]["alert_reason"]), (1, "pending", "website_work_needs_us"))
