@@ -366,12 +366,11 @@ class MergeWorkerTests(TransactionTestCase):
         run.run_request.pop("self_heal_policy_v1")
         self.assertFalse(p2_setup_example_candidate_allowed(run))
 
-    def test_legacy_run_fields_are_empty_with_every_p2_flag_on(self):
-        from .self_heal_testing import make_named_legacy_org
-        for name in ("la_vie", "talathrive", "vyavos", "pawshare", "mlai"):
-            legacy = make_named_legacy_org(name).organization
-            run = make_unstamped_run(legacy, result={"error_code": "SOURCE_CHANGED"})
-            self.assertEqual(worker.run_fields(run, organization=legacy), {})
+    def test_run_fields_are_empty_while_the_founder_journey_is_off(self):
+        run = make_unstamped_run(self.org, result={"error_code": "SOURCE_CHANGED"})
+        self.assertIn("copyId", worker.run_fields(run, organization=self.org))
+        with override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=False):
+            self.assertEqual(worker.run_fields(run, organization=self.org), {})
 
     def test_installation_wakes_only_current_bound_p2_work_and_never_merges(self):
         from .website_wakeups import wake_installation_work
@@ -535,8 +534,7 @@ class MergeWorkerTests(TransactionTestCase):
             self.assertIs(prepare._persist_prepare(op, now=self.now), op)
             notice.assert_not_called()
 
-    def test_serializer_wire_ids_outcome_seams_and_l1_full_payload(self):
-        from .self_heal_testing import fake_provider, make_named_legacy_org, ALL_P2_FLAGS_ON
+    def test_serializer_wire_ids_and_outcome_seams(self):
         run = self.run_fixture()
         run.result.update(error_code="BRANCH_PROTECTION_APPROVAL_REQUIRED", user_action={"id": "approve_on_github", "url": "https://github.com/fixture/site/pull/12"})
         with fake_provider("content_factory.no_delivery_refunds", points_outcome=lambda _: {"state": "refunded", "points": 12}, cancel_outcome=lambda _: {"state": "refund", "points": 12, "freeArticle": False}):
@@ -545,14 +543,6 @@ class MergeWorkerTests(TransactionTestCase):
             self.assertEqual(fields["userAction"]["id"], "approve_on_github")
             with override_settings(MY_STARTUP_CANONICAL_ACTION_IDS_ENABLED=False):
                 self.assertEqual(worker.run_fields(run, organization=self.org)["userAction"]["id"], "merge_pr")
-        built = make_named_legacy_org("talathrive")
-        legacy = make_unstamped_run(built.organization, workflow="topic_research", result={"error_code": "SOURCE_CHANGED"})
-        context = SimpleNamespace(organization=built.organization, profile=built.company.profile)
-        with patch.object(views, "_article_setup_state", return_value={}), patch.object(views, "_live_preview_from_run", return_value=None):
-            with override_settings(**{name: False for name in ALL_P2_FLAGS_ON}):
-                before = views._serialize_run(legacy, context=context, mode="summary", include_workflow_progress=False)
-            after = views._serialize_run(legacy, context=context, mode="summary", include_workflow_progress=False)
-        self.assertEqual(before, after)
 
     def test_inactive_approver_and_cross_organization_authority_are_refused(self):
         self.owner.is_active = False

@@ -647,12 +647,9 @@ class EmailNormalisationTests(CardFixture, TestCase):
             first_article._lock_normalised_email(built.organization.pk, built.owner)
         cursor.execute.assert_called_once_with("SELECT pg_advisory_xact_lock(%s)",
                                                [first_article._email_lock_key(f"jo@{domain}")])
-        legacy = make_named_legacy_org("mlai", domain=f"{uuid4().hex[:6]}-mlai.au", owner_email=f"jo+b@{domain}")
         cursor.execute.reset_mock()
-        with patch.object(first_article, "connection", fake):
-            first_article._lock_normalised_email(legacy.organization.pk, legacy.owner)
-            with override_settings(MY_STARTUP_NO_WEBSITE_ARTICLES_ENABLED=False):
-                first_article._lock_normalised_email(built.organization.pk, built.owner)
+        with patch.object(first_article, "connection", fake), override_settings(MY_STARTUP_NO_WEBSITE_ARTICLES_ENABLED=False):
+            first_article._lock_normalised_email(built.organization.pk, built.owner)
         cursor.execute.assert_not_called()
 
     def test_with_the_flag_off_todays_exact_match_applies(self):
@@ -663,16 +660,6 @@ class EmailNormalisationTests(CardFixture, TestCase):
         with override_settings(MY_STARTUP_NO_WEBSITE_ARTICLES_ENABLED=False):
             self.assertEqual(first_article.entitlement_state(b.organization, b.owner)["status"], "available")
         self.assertEqual(first_article.entitlement_state(b.organization, b.owner)["limit"], "account")
-
-    def test_a_legacy_org_keeps_todays_exact_match(self):
-        domain = f"{uuid4().hex[:6]}.example"
-        a = self.make_org(email=f"jo+a@{domain}")
-        self.assertStarted_for(a)
-        legacy = make_named_legacy_org("mlai", domain=f"{uuid4().hex[:6]}-mlai.au", owner_email=f"jo+b@{domain}")
-        now = timezone.now()
-        self.assertEqual(first_article._account_rows(legacy.owner, now=now, organization=legacy.organization), [])
-        # The same account on a new-journey startup matches the normalised email.
-        self.assertEqual(len(first_article._account_rows(legacy.owner, now=now, organization=a.organization)), 1)
 
 
 class SwitchTopicTests(CardFixture, TestCase):
@@ -816,8 +803,8 @@ class SwitchTopicTests(CardFixture, TestCase):
             self.assertIn("run_terminal", alerts.run_alert_reasons(run, now=run.created_at))
 
 
-class LegacyAndFlagTests(CardFixture, TestCase):
-    """G1 and G4: every first-article endpoint is 404 for a legacy org and with its flag off."""
+class FlagAndOlderStartupTests(CardFixture, TestCase):
+    """G4: every first-article endpoint is 404 with its flag off, and answers a startup from before as any other."""
 
     def endpoints(self, built):
         return [self.call(journey_views.FirstArticleCardView, built=built),
@@ -826,18 +813,16 @@ class LegacyAndFlagTests(CardFixture, TestCase):
                 self.call(journey_views.FirstArticleSwitchTopicView, method="post", built=built,
                           data={"runId": "run-x", "customTopic": "A topic"})]
 
-    def test_the_five_named_legacy_orgs_get_404_with_every_flag_on(self):
+    def test_a_startup_from_before_gets_the_card(self):
         for name in NAMED_LEGACY_ORGS:
             with self.subTest(name=name):
-                built = make_named_legacy_org(name)
-                before = ContentFactoryRun.objects.filter(organization=built.organization).count()
-                with patch.object(views, "start_article_generation") as start:
-                    statuses = [response.status_code for response in self.endpoints(built)]
-                self.assertEqual(statuses, [404, 404, 404])
-                start.assert_not_called()
-                self.assertEqual(ContentFactoryRun.objects.filter(organization=built.organization).count(), before)
+                response = self.call(journey_views.FirstArticleCardView, built=make_named_legacy_org(name))
+                self.assertEqual(response.status_code, 200, response.data)
+                # It has written articles before, so its next one costs points.
+                first = response.data["firstArticle"]
+                self.assertEqual((first["status"], first["limit"], first["free"]), ("unavailable", "established", False))
 
-    def test_flag_off_is_404_for_a_new_journey_org(self):
+    def test_flag_off_is_404(self):
         with override_settings(ARTICLES_FIRST_ARTICLE_CARD_ENABLED=False):
             statuses = [response.status_code for response in self.endpoints(self.built)]
         self.assertEqual(statuses, [404, 404, 404])
@@ -850,8 +835,7 @@ class LegacyAndFlagTests(CardFixture, TestCase):
         from django.urls import resolve
         for path, view in (("first-article", journey_views.FirstArticleCardView),
                            ("first-article/start", journey_views.FirstArticleStartView),
-                           ("first-article/switch-topic", journey_views.FirstArticleSwitchTopicView),
-                           ("founder-journey/opt-in", journey_views.FounderJourneyOptInView)):
+                           ("first-article/switch-topic", journey_views.FirstArticleSwitchTopicView)):
             for suffix in ("", "/"):
                 self.assertIs(resolve(f"/api/v1/my-startup/{path}{suffix}").func.view_class, view)
 

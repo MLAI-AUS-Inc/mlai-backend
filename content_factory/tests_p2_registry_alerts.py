@@ -327,15 +327,15 @@ class EnrichmentSeamTests(TestCase):
         self.assertEqual(calls, [])
 
 
-class LegacyAlertTests(TestCase):
-    """With every P2 flag on, a legacy org's alert keeps its reason, id and receipt shape.
+class ReceiptShapeTests(TestCase):
+    """The reason, id and receipt of an alert, here about a startup from before.
 
-    The only addition is the staff due time in the details, which the staff
-    console (for every startup, IF-P2-19) reads; the Slack text leaves it out.
+    The staff due time in the details is read by the staff console (IF-P2-19);
+    the Slack text leaves it out.
     """
 
     @override_settings(**ALL_FLAGS_ON)
-    def test_legacy_receipt_shape(self):
+    def test_receipt_shape(self):
         built = make_named_legacy_org("talathrive")
         with missing_provider(alerts.ENRICH_MODULE):
             alert_id = alerts.queue_founder_journey_alert(organization=built.organization, alert_reason="run_terminal",

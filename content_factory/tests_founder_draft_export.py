@@ -1,9 +1,8 @@
 """P1.10: copy-ready export while the preview rebuilds, and ``founderDraft`` (IF-P1-12).
 
-A content_only draft of a new-journey org can be copied while its preview is
-still rebuilding. Superseded and mismatched revisions are still refused, and a
-legacy org with the same review keeps today's fail-closed ``preview_pending``
-and never sees ``founderDraft``, even with every P1 flag on.
+A content_only draft can be copied while its preview is still rebuilding.
+Superseded and mismatched revisions are still refused, and with V2 off the
+same review keeps the fail-closed ``preview_pending`` and no ``founderDraft``.
 """
 from copy import deepcopy
 from unittest import mock
@@ -15,7 +14,7 @@ from rest_framework.test import APIClient
 from workflow_runs.models import ContentFactoryRun
 
 from .article_export import article_export
-from .founder_journey_testing import ALL_P1_FLAGS_ON, NAMED_LEGACY_ORGS, make_named_legacy_org, make_new_journey_org
+from .founder_journey_testing import ALL_P1_FLAGS_ON, make_new_journey_org
 from .models import OrganizationContentConfig
 
 FLAGS = ALL_P1_FLAGS_ON
@@ -181,26 +180,6 @@ class ReviewViewFounderDraftTests(TestCase):
         draft = self._get(built, run, snapshot(run.run_id)).json()["founderDraft"]
         self.assertIs(draft["tools"], True)
         self.assertIs(draft["copyWhilePreviewPending"], False)
-
-    def test_legacy_orgs_fail_closed_without_founder_draft_with_every_flag_on(self, *_mocks):
-        for name in NAMED_LEGACY_ORGS:
-            for marker in (True, False):
-                for flags in (FLAGS, V2_OFF):
-                    with self.subTest(org=name, marker=marker, v2=flags["MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED"]), \
-                            override_settings(**flags):
-                        built = make_named_legacy_org(name, marker=marker, domain=f"{name}-{uuid4().hex[:6]}.example.test",
-                                                      owner_email=f"{uuid4().hex[:8]}@synthetic.example.test")
-                        run = _content_only_run(built.organization)
-                        data = self._get(built, run, snapshot(run.run_id)).json()
-                        self.assertEqual(data["articleExport"]["status"], "unavailable")
-                        self.assertEqual(data["articleExport"]["reasonCode"], "preview_pending")
-                        self.assertNotIn("founderDraft", data)
-                        ready = self._get(built, run, snapshot(run.run_id, pending=False)).json()
-                        self.assertEqual(ready["articleExport"]["status"], "ready")
-                        self.assertNotIn("html", ready["articleExport"])
-                        self.assertNotIn("metaTitle", ready["articleExport"])
-                        self.assertNotIn("previewPending", ready["articleExport"])
-                        self.assertNotIn("founderDraft", ready)
 
     @override_settings(**V2_OFF)
     def test_new_journey_org_with_v2_off_gets_todays_review(self, *_mocks):

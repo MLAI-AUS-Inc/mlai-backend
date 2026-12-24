@@ -190,11 +190,11 @@ class OneStepJoinTests(_JoinTestCase):
         self.assertNotIn("next", response.data)
 
     def test_existing_founder_keeps_access_and_never_sees_the_join_form(self):
-        legacy = make_named_legacy_org("talathrive")
-        CommunityChatDevice.objects.create(user=legacy.owner, public_key="c" * 64, status="verified",
+        older = make_named_legacy_org("talathrive")
+        CommunityChatDevice.objects.create(user=older.owner, public_key="c" * 64, status="verified",
                                            verified_at=timezone.now())
         client = APIClient()
-        client.credentials(HTTP_AUTHORIZATION=f"Bearer {credentials_for(legacy.owner).access_token}")
+        client.credentials(HTTP_AUTHORIZATION=f"Bearer {credentials_for(older.owner).access_token}")
         with override_settings(**ALL_P1_FLAGS_ON):
             onboarding = client.get(self.url).data["onboarding"]
         self.assertFalse(onboarding["required"])

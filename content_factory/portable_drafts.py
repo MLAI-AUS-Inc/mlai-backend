@@ -215,10 +215,9 @@ def requests_content_only(payload):
             or flag(first("delivery_mode_confirmed", "deliveryModeConfirmed")))
 
 
-# P1.8 (IF-P1-10): for the new-journey cohort, any article started before the
-# website verifies is copy-ready, and a verified website upgrades an article
-# to a repository review draft only once the owner chose "Publish
-# automatically". Legacy organisations keep the 17 Oct rule above.
+# P1.8 (IF-P1-10): any article started before the website verifies is
+# copy-ready, and a verified website upgrades an article to a repository
+# review draft only once the owner chose "Publish automatically".
 COPY_READY_FLAG = "ARTICLES_COPY_READY_BEFORE_VERIFICATION_ENABLED"
 
 
@@ -229,10 +228,7 @@ def portable_starts_for_all():
 
 
 def copy_ready_before_verification(organization, config=None):
-    """True when ``ARTICLES_COPY_READY_BEFORE_VERIFICATION_ENABLED`` is on and the org is new-journey.
-
-    The switch is read first, so with it off no cohort read happens.
-    """
+    """True when ``ARTICLES_COPY_READY_BEFORE_VERIFICATION_ENABLED`` and the founder journey are on."""
     from django.conf import settings
     if organization is None or not getattr(settings, COPY_READY_FLAG, False):
         return False
@@ -241,7 +237,7 @@ def copy_ready_before_verification(organization, config=None):
 
 
 def publishes_automatically(organization, config=None):
-    """True when the cohort marker records the owner's "Publish automatically" choice."""
+    """True when the marker records the owner's "Publish automatically" choice."""
     from .founder_journey_cohort import read_marker
     marker = read_marker(organization, config) or {}
     return isinstance(marker.get("publishAutomatically"), dict)

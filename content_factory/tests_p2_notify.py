@@ -23,7 +23,7 @@ from . import founder_journey as journeys, founder_journey_p2 as projection, fou
 from . import founder_notification_outbox as drafts, website_notification_transport as transport
 REAL_POST_EMAIL = transport.post_email
 from .models import ContentFactoryCallbackEvent, OrganizationContentConfig
-from .self_heal_testing import ALL_FLAGS_ON, ALL_P1_FLAGS_ON, make_p2_org, make_named_legacy_org, make_stamped_run, fake_member_context, fake_provider
+from .self_heal_testing import ALL_FLAGS_ON, make_p2_org, make_named_legacy_org, make_stamped_run, make_unstamped_run, fake_member_context, fake_provider
 from .website_models import WebsiteConnection
 
 
@@ -259,8 +259,8 @@ class TransitionEmailRenderingTests(SimpleTestCase):
             for workflow, expected in (("article_system_setup", "approve_setup"),
                                        ("hosted_native_verification", "approve_setup"),
                                        ("article_generation", "review_draft")):
-                run = SimpleNamespace(run_id="run", workflow=workflow, status="approval_required",
-                                      approval_state="pending", result={})
+                run = SimpleNamespace(run_id="run", workflow=workflow, status="approval_required", approval_state="pending",
+                                      result={}, run_request={"self_heal_policy_v1": {"cohort": "p2"}})
                 self.assertEqual(transitions.item_state(org, run, config=config, now=timezone.now())["ask"], expected)
 
     def test_draft_notice_shows_the_article_screenshot(self):
@@ -583,16 +583,35 @@ class NotificationTests(TransactionTestCase):
         self.assertEqual(body["viewerRole"], "member")
         self.assertNotIn("team", body)
 
-    def test_legacy_payload_is_byte_identical_with_all_p2_flags_and_no_sends(self):
+    def test_every_startups_sends_are_owned_here(self):
+        # Plan E7 (D14, D15): the goal notifier stands down for all of them.
         for name in ("la_vie", "talathrive", "vyavos", "pawshare", "mlai"):
-            legacy = make_named_legacy_org(name)
-            with override_settings(**{key: False for key in ALL_FLAGS_ON if key not in ALL_P1_FLAGS_ON}):
-                before = journeys.project_founder_journey(legacy.organization, user=legacy.owner, company=legacy.company)
-            after = journeys.project_founder_journey(legacy.organization, user=legacy.owner, company=legacy.company)
-            self.assertEqual(before, after)
-            # Plan E7 (D14, D15): the ladder owns every cohort's sends, so the
-            # goal notifier stands down for legacy startups too.
-            self.assertTrue(transitions.owns_notifications(legacy.organization))
+            self.assertTrue(transitions.owns_notifications(make_named_legacy_org(name).organization))
+
+    def test_nobody_is_written_to_about_a_run_from_before_p2(self):
+        """P2 did not apply to its startup when it was started, so whatever state it was left in is history."""
+        waiting = {"draft_ready_v1": {"version": 1, "at": self.now.isoformat(), "revision": "review-1"}}
+        runs = [make_unstamped_run(self.org, status=status, result=result, run_request={"delivery_mode": "review_draft"})
+                for status, result in (("running", waiting), ("failed", {"error_code": "SOURCE_CHANGED"}),
+                                       ("awaiting_approval", {}), ("completed", {"delivery_mode": "review_draft"}))]
+        for run in runs:
+            with self.subTest(status=run.status):
+                self.assertIsNone(transitions.item_state(self.org, run, config=self.fixture.config, now=self.now))
+        self.assertEqual(transitions.run_transition_sweep(now=self.now, limit=500)["queued"], 0)
+        self.assertEqual(self.sent, [])
+        self.assertFalse(ContentFactoryCallbackEvent.objects.filter(event_type=transitions.EVENT_TYPE).exists())
+        # Of a run with the stamp the same state is told.
+        self.make_run(waiting, status="running")
+        transitions.run_transition_sweep(now=self.now, limit=500)
+        self.assertEqual([payload["to"] for payload, _ in self.sent], [[self.owner.email]])
+
+    def test_a_reminder_for_a_run_from_before_p2_is_dropped_before_it_is_sent(self):
+        run = self.ready()
+        self.reserve(run)
+        run.run_request.pop("self_heal_policy_v1")
+        run.save(update_fields=["run_request"])
+        self.assertEqual(transitions.drain(self.now)["sent"], 0)
+        self.assertEqual(self.sent, [])
 
     def test_flagoff_and_two_actual_claims_cannot_send_twice(self):
         with override_settings(MY_STARTUP_TRANSITION_NOTIFICATIONS_ENABLED=False):

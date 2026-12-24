@@ -2,17 +2,15 @@
 
 - :data:`ALL_P2_FLAGS_ON`: an ``override_settings`` dict with every P2 boolean
   switch (contract section 5.1) on. Pair it with P1's ``ALL_P1_FLAGS_ON``, or use
-  :data:`ALL_FLAGS_ON`, so new-journey organisations are in the P2 cohort.
+  :data:`ALL_FLAGS_ON`: P2 applies only while the founder journey is on.
 - :data:`P2_SETTING_DEFAULTS`: the documented code default of every P2 setting.
-- :func:`make_p2_org`: a new-journey organisation (in the P2 cohort while the P1
-  V2 switch is on); :func:`make_named_legacy_org` is P1's, re-exported.
+- :func:`make_p2_org`: a startup on the founder journey; :func:`make_named_legacy_org`
+  is P1's, re-exported.
 - :func:`make_run`: stamped and unstamped runs.
 - :func:`fake_provider`: installs a fake module for an IF-P2-24 seam and clears
   every ``_optional`` cache, so the seam sees it; and
   :func:`fake_member_context`, a fake ``founder_tools.startup_team``.
 - One builder per backend receipt in contract section 10.
-
-Every backend P2 package proves its legacy guarantee with these builders.
 """
 from __future__ import annotations
 
@@ -27,8 +25,6 @@ from django.utils import timezone
 from .founder_journey_testing import (  # noqa: F401 - re-exported for P2 packages
     ALL_P1_FLAGS_ON,
     FounderJourneyOrg,
-    NAMED_LEGACY_ORGS,
-    make_history_free_org,
     make_named_legacy_org,
     make_new_journey_org,
 )
@@ -38,7 +34,6 @@ P2_FLAG_NAMES = (
     "ARTICLES_FAILURE_POLICY_V2_ENABLED",
     "MY_STARTUP_CANONICAL_ACTION_IDS_ENABLED",
     "ARTICLES_SELF_HEAL_POLICY_ENABLED",
-    "ARTICLES_SELF_HEAL_REPORT_ENABLED",
     "ARTICLES_CHANNEL_SWITCH_ENABLED",
     "ARTICLES_SOURCE_REPIN_ENABLED",
     "ARTICLES_CONNECTION_REFUSAL_CODES_ENABLED",
@@ -61,7 +56,6 @@ P2_FLAG_NAMES = (
 # Documented code defaults of every P2 backend setting (contract section 5.1).
 P2_SETTING_DEFAULTS = {
     **{name: False for name in P2_FLAG_NAMES},
-    "ARTICLES_SELF_HEAL_LEGACY_ORGANIZATIONS": "",
     "ARTICLES_SELF_HEAL_SWEEP_LIMIT": 50,
     "ARTICLES_MERGE_WORKER_LIMIT": 20,
     "MY_STARTUP_TEAM_DOMAIN_DENYLIST": "",
@@ -82,7 +76,7 @@ P2_SEAM_PROVIDER_MODULES = (
 
 
 def make_p2_org(domain=None, **kwargs) -> FounderJourneyOrg:
-    """A new-journey organisation: in the P2 cohort while ``ALL_P1_FLAGS_ON`` (or ``ALL_FLAGS_ON``) is active."""
+    """A startup on the founder journey: P2 applies to it while ``ALL_P1_FLAGS_ON`` (or ``ALL_FLAGS_ON``) is active."""
     return make_new_journey_org(domain, **kwargs)
 
 
@@ -106,7 +100,7 @@ def make_stamped_run(organization, **kwargs):
 
 
 def make_unstamped_run(organization, **kwargs):
-    """A run with no stamp, which CF and every P2 path treat as legacy."""
+    """A run with no stamp: one from before P2, which no P2 path touches."""
     return make_run(organization, stamped=False, **kwargs)
 
 

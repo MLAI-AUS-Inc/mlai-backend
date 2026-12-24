@@ -2,8 +2,7 @@
 
 The new keys (Idempotency-Key, firstProfile, an omitted name, timezone, a
 create without a website) are honoured only while MY_STARTUP_ONE_FIELD_START_ENABLED
-is on and a startup added now joins the new journey. Otherwise the legacy
-create runs unchanged.
+and the founder journey are on. Otherwise the plain create runs unchanged.
 """
 import hashlib
 import threading
@@ -34,9 +33,7 @@ COMPANIES_URL = "/api/v1/founder-tools/companies/"
 FLAGS_ON = ALL_P1_FLAGS_ON
 WITHOUT_ONE_FIELD = {**ALL_P1_FLAGS_ON, "MY_STARTUP_ONE_FIELD_START_ENABLED": False}
 WITHOUT_V2 = {**ALL_P1_FLAGS_ON, "MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED": False}
-NOT_LAUNCHED = {**ALL_P1_FLAGS_ON, "MY_STARTUP_FOUNDER_JOURNEY_V2_LAUNCHED_AT": ""}
-LEGACY_SETTINGS = (("one-field flag off", WITHOUT_ONE_FIELD), ("V2 off", WITHOUT_V2),
-                   ("new startups legacy", NOT_LAUNCHED))
+SWITCHED_OFF = (("one-field flag off", WITHOUT_ONE_FIELD), ("V2 off", WITHOUT_V2))
 NO_WEBSITE = {"createNew": True, "firstProfile": True, "name": "Ledger Mates",
               "shortDescription": "Bookkeeping for tradies"}
 # Plan E5: a second startup with the same name in one profile is offered
@@ -161,20 +158,21 @@ class OneFieldCreateTests(_Base, TestCase):
         self.assertEqual(company.organization.domain, f"startup-{company.pk}.invalid")
 
     def test_a_create_bound_to_an_older_organisation_still_replays(self):
-        # The org predates launch, so it stays legacy and carries no create
-        # marker: the key is remembered for the replay instead.
         from founder_tools.services import PREVIOUS_OWNER_KEY
         from organizations.models import Organization
         older = Organization.objects.create(name="Older", domain="older.test")
         Organization.objects.filter(pk=older.pk).update(created_at=timezone.now() - timedelta(days=30))
-        # The founder deleted their startup here before launch and takes it back.
+        # The founder deleted their startup here once and takes it back. It has
+        # a marker already, which stays as it is: the key is remembered beside it.
+        marker = {"version": 1, "cohort": "legacy", "assignedAt": "2026-11-01T00:00:00+00:00", "assignedBy": "backfill"}
         OrganizationContentConfig.objects.create(
-            organization=older, pillar_strategy={PREVIOUS_OWNER_KEY: {"user_id": self.user.pk}})
+            organization=older, pillar_strategy={PREVIOUS_OWNER_KEY: {"user_id": self.user.pk}, MARKER_KEY: marker})
         body = {"createNew": True, "firstProfile": True, "domain": "older.test"}
         first = self.post(body, key="press-1")
         self.assertEqual(first.status_code, 201, first.data)
-        self.assertEqual(first.data["founderJourney"]["cohort"], "legacy")
+        self.assertEqual(first.data["founderJourney"]["cohort"], "new_journey")
         self.assertEqual(VibeRaisingCompany.objects.get().organization_id, older.pk)
+        self.assertEqual(read_marker(older), marker)
         replay = self.post(body, key="press-1")
         self.assertEqual(replay.status_code, 200, replay.data)
         self.assertEqual(replay.data, first.data)
@@ -225,17 +223,17 @@ class OneFieldCreateTests(_Base, TestCase):
         self.assertEqual((again.status_code, again.data["reason"]), (409, "already_added"))
 
 
-class LegacyCreateTests(_Base, TestCase):
+class PlainCreateTests(_Base, TestCase):
     """The new keys are ignored, and the response equals today's, unless the one-field path is on."""
 
-    def test_the_legacy_create_is_unchanged_for_every_off_switch(self):
+    def test_the_plain_create_is_unchanged_for_every_off_switch(self):
         with override_settings(**{name: False for name in FLAGS_ON if name.endswith("_ENABLED")}):
             baseline = self.post({"name": "Baseline", "domain": "baseline.test", "createNew": True})
         self.assertEqual(baseline.status_code, 200)
-        for label, flags in LEGACY_SETTINGS:
+        for label, flags in SWITCHED_OFF:
             with self.subTest(label), override_settings(**flags):
                 domain = f"{label.replace(' ', '-')}.test"
-                response = self.post({"name": "Legacy", "domain": domain, "createNew": True, "firstProfile": True,
+                response = self.post({"name": "Plain", "domain": domain, "createNew": True, "firstProfile": True,
                                       "timezone": "Mars/Olympus_Mons"}, key=f"key-{label}")
                 self.assertEqual(response.status_code, 200, response.data)
                 self.assertNotIn("founderJourney", response.data)
@@ -246,7 +244,7 @@ class LegacyCreateTests(_Base, TestCase):
                 marker = read_marker(company.organization)
                 self.assertTrue(marker is None or marker.get("createKeySha256") is None)
                 # The key is ignored: a second press is today's duplicate 409.
-                duplicate = self.post({"name": "Legacy", "domain": domain, "createNew": True,
+                duplicate = self.post({"name": "Plain", "domain": domain, "createNew": True,
                                        "firstProfile": True}, key=f"key-{label}")
                 self.assertEqual(duplicate.status_code, 409)
                 self.assertEqual(duplicate.data["code"], "duplicate_company_domain")
@@ -261,10 +259,10 @@ class LegacyCreateTests(_Base, TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertNotIn("founderJourney", response.data)
 
-    def test_legacy_linkedin_validation_still_accepts_a_bare_company_url(self):
+    def test_the_plain_linkedin_validation_still_accepts_a_bare_company_url(self):
         self.assertEqual(normalize_company_linkedin_url("linkedin.com/company/x"),
                          "https://www.linkedin.com/company/x")
-        response = self.post({"name": "Linked", "domain": "linked-legacy.test",
+        response = self.post({"name": "Linked", "domain": "linked-plain.test",
                               "companyLinkedInUrl": "linkedin.com/company/x"})
         self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual(response.data["companyLinkedInUrl"], "https://www.linkedin.com/company/x")

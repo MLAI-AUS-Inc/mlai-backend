@@ -181,15 +181,6 @@ class FounderArticleControlTests(JourneyFixture, TransactionTestCase):
             self.assertTrue(controls['canCancel'])
             self.assertEqual(controls['cancelOutcome'], {'state': 'kept', 'points': 12, 'freeArticle': False})
 
-    def test_legacy_v1_http_journey_remains_unchanged(self):
-        from .founder_journey_testing import make_named_legacy_org
-        old = make_named_legacy_org('la_vie')
-        run = make_run(old.organization)
-        response = self.http(run, user=old.owner, company=old.company)
-        self.assertEqual(response.status_code, 200, response.data)
-        self.assertNotEqual(response.data.get('contractVersion'), 2)
-        self.assertNotIn('article', response.data)
-
     def test_owned_typed_writing_without_verified_value_explains_a_hold_until_closed(self):
         from django.test import override_settings
         from .tests_run_event_authority import FLAGS, batch

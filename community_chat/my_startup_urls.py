@@ -47,7 +47,6 @@ ROUTES = (
     ("vibe-marketing/runs/<str:run_id>/cancel", views.CancelRunView),
     # P1 founder journey (each answers 404 while its flag is off).
     ("journey", journey.FounderJourneyView),
-    ("founder-journey/opt-in", journey.FounderJourneyOptInView),
     ("first-article", journey.FirstArticleCardView),
     ("first-article/start", journey.FirstArticleStartView),
     ("first-article/profile-intake", journey.FirstArticleProfileIntakeView),

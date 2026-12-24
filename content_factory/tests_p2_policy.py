@@ -2,14 +2,12 @@
 from django.db import connections
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
-from io import StringIO
 import json
 import time
 from unittest import skipUnless
 from unittest.mock import patch
 
 from django.core.cache import cache
-from django.core.management import call_command
 from django.db import close_old_connections, connection
 from django.test import TransactionTestCase, override_settings
 from django.utils import timezone
@@ -169,21 +167,29 @@ class PolicyTests(TransactionTestCase):
             time.sleep(0.01)
         self.assertEqual(remaining, [], 'Finished test workers must close their own PostgreSQL sessions.')
 
-    def test_legacy_dry_run_never_changes_runs_or_calls_providers(self):
-        legacy = make_named_legacy_org('pawshare')
-        run = make_run(legacy.organization, result={'error_code': 'REVIEW_PROVIDER_UNAVAILABLE'})
+    def test_a_run_from_before_p2_stays_as_it_is(self):
+        """Every startup has P2 now, whenever it came. What stopped before that is history, nothing to repair or give back."""
+        older = make_named_legacy_org('pawshare').organization
+        self.assertEqual(engine.policy_mode(older), 'policy')
+        before = [make_run(older, result={'error_code': 'REVIEW_PROVIDER_UNAVAILABLE'}),
+                  make_run(older, stamped=True, cohort='legacy', result={'error_code': 'EDITORIAL_REJECTED'})]
+        saved = list(ContentFactoryRun.objects.filter(organization=older).order_by('pk').values())
+        since = make_run(older, stamped=True, result={'error_code': 'REVIEW_PROVIDER_UNAVAILABLE'})
+        self.assertEqual(engine._candidates(self.now, 50), [since])
+        with patch.object(engine, '_execute_run') as execute, patch.object(engine, '_alert') as alert:
+            self.assertEqual(engine.run_policy_sweep(now=self.now)['checked'], 1)
+        execute.assert_not_called()        # The new one waits for its first minute.
+        alert.assert_not_called()
+        self.assertEqual(list(ContentFactoryRun.objects.filter(pk__in=[run.pk for run in before]).order_by('pk').values()), saved)
+
+    def test_an_observed_decision_changes_nothing_and_calls_nobody(self):
+        run = self.run_for()
         before = ContentFactoryRun.objects.values().get(pk=run.pk)
-        with patch.object(engine, '_execute_run') as remote:
-            decision = engine.decide(run, now=self.now)
-            receipt = engine.apply(run, decision, now=self.now)
+        with override_settings(ARTICLES_SELF_HEAL_POLICY_ENABLED=False), patch.object(engine, '_execute_run') as remote:
+            receipt = engine.apply(run, engine.decide(run, now=self.now), now=self.now)
         self.assertEqual(receipt['mode'], 'observe')
         self.assertEqual(before, ContentFactoryRun.objects.values().get(pk=run.pk))
         remote.assert_not_called()
-        out = StringIO()
-        call_command('self_heal_report', '--json', stdout=out)
-        report = json.loads(out.getvalue())
-        self.assertEqual(report[0]['action'], 'retry')
-        self.assertEqual(before, ContentFactoryRun.objects.values().get(pk=run.pk))
 
     def test_copy_ready_switch_is_once_and_preserves_original_authority_and_charge(self):
         run = self.run_for('PUBLISHING_ADAPTER_REQUIRED', run_request={'expected_source_sha': 'a' * 40, 'website_connection_id': 'original'})
@@ -210,13 +216,11 @@ class PolicyTests(TransactionTestCase):
                 self.assertEqual(receipt['dispatch_state'], 'pending')
         self.assertEqual(remote.call_count, 2)
 
-    def test_channel_switch_and_start_are_cohort_gated(self):
+    def test_channel_switch_and_start_need_their_switch(self):
         for flag in [False, True]:
             with override_settings(ARTICLES_CHANNEL_SWITCH_ENABLED=flag):
                 self.assertEqual(channel_switch.article_start_delivery_mode(organization=self.org,
                     request={'code': 'ARTICLE_SYSTEM_SETUP_REQUIRED'}), 'content_only' if flag else None)
-        legacy = make_named_legacy_org('pawshare')
-        self.assertIsNone(channel_switch.article_start_delivery_mode(organization=legacy.organization, request={'code': 'ARTICLE_SYSTEM_SETUP_REQUIRED'}))
 
     def test_ladder_alert_once_per_source(self):
         from types import SimpleNamespace
@@ -348,12 +352,13 @@ class PolicyTests(TransactionTestCase):
     def test_observe_batch_of_500_organizations_has_constant_queries_and_no_changes(self):
         from organizations.models import Organization
         from django.test.utils import CaptureQueriesContext
-        orgs = Organization.objects.bulk_create([Organization(domain=f'legacy-{i}.synthetic.test', name=f'Legacy {i}') for i in range(500)])
-        configs = OrganizationContentConfig.objects.bulk_create([OrganizationContentConfig(organization=org,
-            pillar_strategy={'founder_journey': {'version': 1, 'cohort': 'legacy'}}) for org in orgs])
-        ContentFactoryRun.objects.bulk_create([ContentFactoryRun(run_id=f'legacy-{org.pk}', organization=org,
-            status='failed', workflow='direct_generate', result={'error_code': 'REVIEW_PROVIDER_UNAVAILABLE'}) for org in orgs])
-        with patch.object(engine.logger, 'info'), patch.object(engine, '_execute_run') as execute:
+        orgs = Organization.objects.bulk_create([Organization(domain=f'crowd-{i}.synthetic.test', name=f'Crowd {i}') for i in range(500)])
+        OrganizationContentConfig.objects.bulk_create([OrganizationContentConfig(organization=org) for org in orgs])
+        ContentFactoryRun.objects.bulk_create([ContentFactoryRun(run_id=f'crowd-{org.pk}', organization=org,
+            status='failed', workflow='direct_generate', result={'error_code': 'REVIEW_PROVIDER_UNAVAILABLE'},
+            run_request={'self_heal_policy_v1': {'version': 1, 'cohort': 'p2', 'failure_policy': 'v2'}}) for org in orgs])
+        with override_settings(ARTICLES_SELF_HEAL_POLICY_ENABLED=False), \
+                patch.object(engine.logger, 'info'), patch.object(engine, '_execute_run') as execute:
             start = time.perf_counter()
             with CaptureQueriesContext(connection) as queries:
                 result = engine.run_policy_sweep(now=self.now, limit=500)

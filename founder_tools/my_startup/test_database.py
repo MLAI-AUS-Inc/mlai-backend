@@ -142,7 +142,7 @@ class StartupDatabaseTests(TestCase):
         self.assertEqual(self.foreign.organization.name, "Other")
         self.assertFalse(OrganizationContentConfig.objects.filter(organization=self.foreign.organization).exists())
 
-    @override_settings(MY_STARTUP_ONE_FIELD_START_ENABLED=True)
+    @override_settings(MY_STARTUP_ONE_FIELD_START_ENABLED=True, MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=True)
     def test_staff_and_superusers_cannot_create_against_a_foreign_domain(self):
         from content_factory.models import OrganizationContentConfig
         for superuser in (False, True):
@@ -151,8 +151,7 @@ class StartupDatabaseTests(TestCase):
                     self.owner.is_staff, self.owner.is_superuser = True, superuser
                     self.owner.save(update_fields=["is_staff", "is_superuser"])
                     before = VibeRaisingCompany.objects.count()
-                    with patch("content_factory.founder_journey_cohort.new_startup_cohort", return_value="new_journey"), \
-                            patch("founder_tools.views.queue_domain_claim_alert"):
+                    with patch("founder_tools.views.queue_domain_claim_alert"):
                         response = self.client.post(PREFIX + "founder-tools/companies/",
                             {"createNew": True, "firstProfile": first_profile,
                              "name": "Other", "domain": "other.test", "shortDescription": "Must not overwrite"},

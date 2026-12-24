@@ -12768,13 +12768,12 @@ def _overlay_live_bootstrap_fields(payload, *, context, request, config=None, la
         if serialized.get("runId") in progress["runs"]:
             serialized["workflowProgress"] = progress["runs"][serialized["runId"]]
     # P1 (IF-P1-02): per-viewer and never cached, so the V2 kill switch acts
-    # on the next read. Absent while V2 is off; "legacy" for the legacy cohort.
-    from content_factory.founder_journey_cohort import public_payload, v2_enabled
-    if v2_enabled():
-        viewer = getattr(request, "user", None) or getattr(getattr(context, "profile", None), "user", None)
-        founder_journey = public_payload(context.organization, config=website_config, user=viewer)
-        if founder_journey is not None:
-            payload["founderJourney"] = founder_journey
+    # on the next read. Absent while V2 is off.
+    from content_factory.founder_journey_cohort import public_payload
+    viewer = getattr(request, "user", None) or getattr(getattr(context, "profile", None), "user", None)
+    founder_journey = public_payload(viewer)
+    if founder_journey is not None:
+        payload["founderJourney"] = founder_journey
     lap("founder_journey")
     return payload
 
@@ -13095,157 +13094,6 @@ def _compute_bootstrap_payload(context, request=None, *, view="summary", config=
         "startPageMode": "topic_picker" if topic_picker_ready else "first_article_setup",
     }
     lap("payload")
-    return payload
-
-
-def _serialize_bootstrap_without_domain(company, *, user=None):
-    checks = {
-        "account": {"passed": True},
-        "websiteProfile": {
-            "passed": False,
-            "checks": {"domain": False, "brandOrContext": False, "competitorsOrSeedKeywords": False},
-        },
-        "github": {"passed": False, "connectionState": "missing_domain", "repoSet": False},
-        "baseline": {"passed": False, "runId": None, "collectedAt": None, "overallScore": None, "stale": False, "skipped": False},
-        "scan": {"passed": False},
-        "scaffold": {
-            "passed": False,
-            "published": False,
-            "setupBlocked": False,
-            "generationReady": False,
-            "setupRunId": None,
-            "setupStatus": None,
-            "rescanRunId": None,
-            "prUrl": None,
-            "previewUrl": None,
-        },
-        "research": {"passed": False},
-        "write": {"passed": False},
-        "contentPackage": {"passed": False},
-        "publish": {"passed": False},
-        "dailyAutomation": {"passed": False},
-    }
-    guided_steps, current_guided_step = _guided_steps(checks)
-    payload = {
-        "articleSetupExperience": 2,
-        "articleGithubOwnerApproval": None,
-        "company": {
-            "id": str(company.id),
-            "name": company.name,
-            "domain": company.domain,
-            "location": company.location,
-            "abn": company.abn,
-            "acn": getattr(company, "acn", None),
-            "abrVerifiedAt": company.abr_verified_at.isoformat() if getattr(company, "abr_verified_at", None) else None,
-            "registrationVerification": company_registration_status(company),
-            "avatarUrl": company_avatar_url(company),
-            "avatar_url": company_avatar_url(company),
-            "organizationId": None,
-            "companyLinkedInUrl": "",
-        },
-        "organization": {
-            "id": None,
-            "name": company.name,
-            "domain": company.domain or "",
-            "companyLinkedInUrl": "",
-            "competitors": [],
-            "seedKeywords": [],
-        },
-        "settings": {
-            "brandName": company.name,
-            "companyContext": "",
-            "articleDeliveryMode": getattr(settings, "CONTENT_FACTORY_DEFAULT_ARTICLE_DELIVERY_MODE", "content_only"),
-            "articleDeliveryModeEffective": "content_only",
-            "githubRepo": "",
-            "dailyDiscoveryEnabled": False,
-            "dailyDiscoveryPriority": 0,
-            "defaultTimezone": "",
-            "githubConnectionState": "missing_domain",
-            "articleVoice": None,
-        },
-        "checks": checks,
-        "articleCapabilities": article_capabilities(None),
-        "startupProfile": {
-            "founderNames": [],
-            "stage": "",
-            "organizationKind": "",
-            "notes": "",
-            "companyAliases": [company.name] if company.name else [],
-            "domainAliases": [],
-        },
-        "websiteBaseline": {"status": "missing", "passed": False, "skipped": False},
-        "googleBaselineConnection": {"connected": False, "hasBaselineScopes": False, "status": "needs_connection", "connectUrl": ""},
-        "articleSetupState": {
-            "repo": "",
-            "githubRepo": "",
-            "scanStatus": None,
-            "scanRunId": None,
-            "scanStale": False,
-            "scanNeedsRescan": False,
-            "setupRunId": None,
-            "setupStatus": None,
-            "setupBlocked": False,
-            "generationReady": False,
-            "generation_ready": False,
-            "published": False,
-            "source": "none",
-        },
-        "article_setup_state": {
-            "repo": "",
-            "githubRepo": "",
-            "scanStatus": None,
-            "scanRunId": None,
-            "scanStale": False,
-            "scanNeedsRescan": False,
-            "setupRunId": None,
-            "setupStatus": None,
-            "setupBlocked": False,
-            "generationReady": False,
-            "generation_ready": False,
-            "published": False,
-            "source": "none",
-        },
-        "latestRuns": [],
-        "latestRunsByWorkflow": {},
-        "topicCandidates": [],
-        "topicPillars": [],
-        "hiddenTopicCandidates": [],
-        "declinedTopicFeedback": [],
-        "draftArticles": [],
-        "writtenTopics": [],
-        "publishEvidence": {},
-        "guidedSteps": guided_steps,
-        "currentGuidedStep": current_guided_step,
-        "recommendedNextAction": {"key": "websiteProfile", "label": "Save website profile"},
-        "workflowProgress": _workflow_progress(checks=checks),
-        "hasCompletedArticleFlow": False,
-        "startPageMode": "first_article_setup",
-    }
-    # P1 (IF-P1-02): additive and present only while V2 is on. The viewer is
-    # resolved only then, so the flags-off path reads nothing extra.
-    from content_factory.founder_journey_cohort import public_payload, v2_enabled
-    if v2_enabled():
-        viewer = user if user is not None else getattr(getattr(company, "profile", None), "user", None)
-        founder_journey = public_payload(company.organization if company.organization_id else None, user=viewer)
-        if founder_journey is not None:
-            payload["founderJourney"] = founder_journey
-
-    # Name-only startups retain profile/context under their synthetic organization.
-    # The website-dependent capability gates above remain closed.
-    organization = company.organization if company.organization_id else None
-    if organization is not None:
-        from founder_tools.serializers import _serialize_marketing_settings
-        payload["startupProfile"].update(_serialize_startup_profile(organization) or {})
-        saved_settings = _serialize_marketing_settings(organization) or {}
-        payload["settings"].update(saved_settings)
-        payload["settings"]["githubConnectionState"] = "missing_domain"
-        payload["settings"]["articleDeliveryModeEffective"] = "content_only"
-        payload["company"].update({"organizationId": organization.pk,
-            "companyLinkedInUrl": organization.company_linkedin_url or ""})
-        payload["organization"].update({"id": organization.pk,
-            "companyLinkedInUrl": organization.company_linkedin_url or "",
-            "competitors": list(organization.competitors or []),
-            "seedKeywords": list(organization.seed_keywords or [])})
     return payload
 
 
@@ -16677,24 +16525,13 @@ class VibeMarketingBootstrapView(APIView):
         if error_response is not None:
             return error_response
         if not normalize_company_domain(company.domain):
-            # P1.6 (IF-P1-08): a new-journey startup with no website gets the
-            # real bootstrap (capabilities, firstArticle, founderJourney). It
-            # skips the website verification refresh: there is nothing to verify.
-            # The switch is read first, so with it off nothing new is read.
-            from .no_website_capabilities import applies as no_website_applies, no_website_articles_enabled
-            if (no_website_articles_enabled() and getattr(company, "organization_id", None)
-                    and no_website_applies(company.organization)):
-                context, error_response = _resolve_context_or_response(request, require_domain=False)
-                if error_response:
-                    return error_response
-                payload = _serialize_bootstrap(context, request=request, view=view)
-                return _timed_vibe_response(payload, started_at=started_at, metric_name="vibe_bootstrap", view=view)
-            return _timed_vibe_response(
-                _serialize_bootstrap_without_domain(company, user=getattr(request, "user", None)),
-                started_at=started_at,
-                metric_name="vibe_bootstrap",
-                view=view,
-            )
+            # P1.6 (IF-P1-08): a startup with no website gets the same answer.
+            # It skips the website verification refresh: there is nothing to verify.
+            context, error_response = _resolve_context_or_response(request, require_domain=False)
+            if error_response:
+                return error_response
+            payload = _serialize_bootstrap(context, request=request, view=view)
+            return _timed_vibe_response(payload, started_at=started_at, metric_name="vibe_bootstrap", view=view)
         from core.middleware import add_server_timing
         step = time.perf_counter()
         context, error_response = _resolve_context_or_response(request, require_domain=True)

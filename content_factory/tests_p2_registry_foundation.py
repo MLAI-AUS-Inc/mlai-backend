@@ -1,4 +1,4 @@
-"""The P2 foundation (be-registry): settings, the cohort and stamp, private keys and the test helpers.
+"""The P2 foundation (be-registry): settings, who P2 applies to and the stamp, private keys and the test helpers.
 
 Covers the acceptance lines for Settings, IF-P2-26 (including M12 and L3),
 IF-P2-28 and the IF-P2-24 seam helper.
@@ -50,7 +50,7 @@ class P2SettingsTests(SimpleTestCase):
         block = _settings_block()
         booleans = set(re.findall(r'^([A-Z][A-Z0-9_]+) = _env_is_true\("\1", False\)$', block, flags=re.M))
         self.assertEqual(booleans, set(ALL_P2_FLAGS_ON))
-        self.assertEqual(len(booleans), 22)
+        self.assertEqual(len(booleans), 21)
         others = set(re.findall(r'^([A-Z][A-Z0-9_]+) = (?:int\()?os\.getenv\("\1"', block, flags=re.M))
         self.assertEqual(booleans | others, set(P2_SETTING_DEFAULTS))
         self.assertTrue(all(value is True for value in ALL_P2_FLAGS_ON.values()))
@@ -73,41 +73,36 @@ class P2SettingsTests(SimpleTestCase):
                          ["idempotency-key"])
 
 
-class P2CohortTests(TestCase):
-    """IF-P2-26: ``p2_applies`` and ``legacy_opt_in_ids``."""
+class P2AppliesTests(TestCase):
+    """IF-P2-26: ``p2_applies``, the policy stamp and ``stamped``."""
 
     @override_settings(**ALL_P1_FLAGS_ON)
-    def test_new_journey_orgs_are_in_the_cohort(self):
-        self.assertTrue(p2_foundation.p2_applies(make_p2_org().organization))
+    def test_it_applies_to_every_startup(self):
+        for built in (make_p2_org(), make_named_legacy_org("la_vie")):
+            self.assertTrue(p2_foundation.p2_applies(built.organization))
 
-    @override_settings(**ALL_FLAGS_ON)
-    def test_legacy_orgs_only_by_opt_in(self):
-        legacy = make_named_legacy_org("la_vie").organization
-        self.assertFalse(p2_foundation.p2_applies(legacy))
-        with override_settings(ARTICLES_SELF_HEAL_LEGACY_ORGANIZATIONS=f" {legacy.pk} "):
-            self.assertTrue(p2_foundation.p2_applies(legacy))
-
-    def test_flags_off_nobody_is_in_the_cohort(self):
+    def test_flags_off_it_applies_to_nobody(self):
         self.assertFalse(p2_foundation.p2_applies(make_p2_org().organization))
         self.assertFalse(p2_foundation.p2_applies(None))
 
-    def test_malformed_opt_in_entries_are_ignored(self):
-        legacy = make_named_legacy_org("vyavos").organization
-        raw = f"abc, -3, 0, , 5x, {legacy.pk}.0, ٣, {legacy.pk + 1000}"
-        with override_settings(ARTICLES_SELF_HEAL_LEGACY_ORGANIZATIONS=raw):
-            self.assertEqual(p2_foundation.legacy_opt_in_ids(), frozenset({legacy.pk + 1000}))
-            self.assertFalse(p2_foundation.p2_applies(legacy))
-        with override_settings(ARTICLES_SELF_HEAL_LEGACY_ORGANIZATIONS=f"junk,{legacy.pk}"):
-            self.assertTrue(p2_foundation.p2_applies(legacy))
-
     @override_settings(**ALL_FLAGS_ON)
     def test_policy_v2_and_the_stamp(self):
-        p2 = make_p2_org().organization
-        legacy = make_named_legacy_org("mlai").organization
-        self.assertEqual(p2_foundation.policy_stamp(p2), {"version": 1, "cohort": "p2", "failure_policy": "v2"})
-        self.assertEqual(p2_foundation.policy_stamp(legacy), {"version": 1, "cohort": "legacy", "failure_policy": "pre_p2"})
-        with override_settings(ARTICLES_FAILURE_POLICY_V2_ENABLED=False):
-            self.assertEqual(p2_foundation.policy_stamp(p2), {"version": 1, "cohort": "p2", "failure_policy": "pre_p2"})
+        for built in (make_p2_org(), make_named_legacy_org("mlai")):
+            org = built.organization
+            self.assertEqual(p2_foundation.policy_stamp(org), {"version": 1, "cohort": "p2", "failure_policy": "v2"})
+            with override_settings(ARTICLES_FAILURE_POLICY_V2_ENABLED=False):
+                self.assertEqual(p2_foundation.policy_stamp(org), {"version": 1, "cohort": "p2", "failure_policy": "pre_p2"})
+            with override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=False):
+                self.assertEqual(p2_foundation.policy_stamp(org), {"version": 1, "cohort": "legacy", "failure_policy": "pre_p2"})
+
+    @override_settings(**ALL_FLAGS_ON)
+    def test_stamped_asks_the_run_and_never_its_startup(self):
+        org = make_p2_org().organization
+        self.assertTrue(p2_foundation.stamped(make_stamped_run(org)))
+        self.assertFalse(p2_foundation.stamped(make_unstamped_run(org)))
+        self.assertFalse(p2_foundation.stamped(make_stamped_run(org, cohort="legacy", failure_policy="pre_p2")))
+        self.assertFalse(p2_foundation.stamped(make_unstamped_run(org, run_request={"self_heal_policy_v1": "p2"})))
+        self.assertFalse(p2_foundation.stamped(None))
 
 
 class P2StampTests(TestCase):
@@ -137,13 +132,6 @@ class P2StampTests(TestCase):
         p2_foundation.stamp_run_request(payload, organization=p2)
         self.assertEqual(payload["merge_policy"], "something_else")
 
-    @override_settings(**ALL_FLAGS_ON)
-    def test_legacy_runs_get_a_legacy_stamp_and_no_merge_policy(self):
-        built = make_named_legacy_org("talathrive")
-        payload = p2_foundation.stamp_run_request({}, organization=built.organization, requester_user_id=built.owner.pk)
-        self.assertEqual(payload, {"self_heal_policy_v1": {"version": 1, "cohort": "legacy", "failure_policy": "pre_p2"}})
-        self.assertEqual(p2_foundation.stamp_run_request("not a dict", organization=built.organization), "not a dict")
-
 
 class MergePolicyTests(TestCase):
     """IF-P2-26 and IF-P2-15: ``merge_policy_for``, including M12 and L3."""
@@ -155,13 +143,6 @@ class MergePolicyTests(TestCase):
                          "backend_worker")
         with override_settings(ARTICLES_MERGE_WORKER_ENABLED=False):
             self.assertIsNone(p2_foundation.merge_policy_for(built.organization, requester_user_id=built.owner.pk))
-
-    @override_settings(**ALL_FLAGS_ON)
-    def test_none_for_a_legacy_org(self):
-        for name in ("talathrive", "vyavos", "pawshare", "la_vie", "mlai"):
-            with self.subTest(name=name):
-                built = make_named_legacy_org(name)
-                self.assertIsNone(p2_foundation.merge_policy_for(built.organization, requester_user_id=built.owner.pk))
 
     def test_m12_member_without_publish_rights_with_every_flag_off(self):
         built = make_named_legacy_org("talathrive")

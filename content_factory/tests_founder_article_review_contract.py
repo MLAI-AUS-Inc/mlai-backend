@@ -152,16 +152,3 @@ class FounderReviewContractTests(TransactionTestCase):
                 self.assertGreaterEqual(value.status_code, 400)
                 self.assertNotIn('articleReview', value.data)
         remote.assert_not_called()
-
-    def test_actual_legacy_cohort_success_has_no_new_envelope(self):
-        from .founder_journey_testing import make_named_legacy_org
-        legacy = make_named_legacy_org('la_vie')
-        run = ContentFactoryRun.objects.create(organization=legacy.organization, domain=legacy.organization.domain,
-            workflow='article_generation', run_id='legacy-review-contract', run_request={'delivery_mode': 'content_only'})
-        self.client.force_authenticate(legacy.owner)
-        body = {'articleId': run.run_id, 'revision': 'legacy-review-revision', 'fields': [], 'previewPending': True}
-        with patch('content_factory.vibe_marketing_views.http_client.request', return_value=paired.response(body)):
-            value = self.client.get(f'/api/v1/vibe-marketing/runs/{run.run_id}/article-review/?company_id={legacy.company.pk}')
-        self.assertEqual(value.status_code, 200, value.data)
-        self.assertNotIn('articleReview', value.data)
-        self.assertEqual(value.data['revision'], body['revision'])

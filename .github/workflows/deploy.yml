@@ -555,7 +555,7 @@ jobs:
           --noinput --verbosity=2 --failfast
 
     - name: Run founder journey cohort tests
-      run: python manage.py test content_factory.tests_founder_journey_cohort content_factory.tests_founder_journey_cohort_command content_factory.tests_founder_journey_cors content_factory.tests_founder_journey_sweeps --noinput --verbosity 2
+      run: python manage.py test content_factory.tests_founder_journey_cohort content_factory.tests_founder_journey_cors content_factory.tests_founder_journey_sweeps --noinput --verbosity 2
 
     - name: Run Pulse sync persistence and response tests
       run: python manage.py test content_factory.tests_pulse_sync startup_updates.tests_pulse_heartbeat startup_updates.tests_work_units startup_updates.tests_monthly_snapshot_archive startup_updates.tests_receipt_rows startup_updates.tests_curation_upload startup_updates.tests_snapshot_queue startup_updates.tests_timeline_pages startup_updates.tests_notion_index vibe_raising.tests_pulse_run_reads startup_updates.tests_failure_kinds_unit --verbosity 2
@@ -1997,7 +1997,6 @@ jobs:
         ARTICLES_RUN_JOB_READ_ENABLED: ${{ vars.ARTICLES_RUN_JOB_READ_ENABLED || '' }}
         MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED: ${{ vars.MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED || '' }}
         MY_STARTUP_FOUNDER_JOURNEY_API_ENABLED: ${{ vars.MY_STARTUP_FOUNDER_JOURNEY_API_ENABLED || '' }}
-        MY_STARTUP_FOUNDER_JOURNEY_OPT_IN_ENABLED: ${{ vars.MY_STARTUP_FOUNDER_JOURNEY_OPT_IN_ENABLED || '' }}
         COMMUNITY_CHAT_ONE_STEP_JOIN_ENABLED: ${{ vars.COMMUNITY_CHAT_ONE_STEP_JOIN_ENABLED || '' }}
         COMMUNITY_CHAT_INVITE_TOKENS_ENABLED: ${{ vars.COMMUNITY_CHAT_INVITE_TOKENS_ENABLED || '' }}
         MY_STARTUP_PENDING_MEMBER_ACCESS_ENABLED: ${{ vars.MY_STARTUP_PENDING_MEMBER_ACCESS_ENABLED || '' }}
@@ -2044,7 +2043,6 @@ jobs:
         ARTICLES_PORTABLE_START_ALL_COHORTS_ENABLED: ${{ vars.ARTICLES_PORTABLE_START_ALL_COHORTS_ENABLED || '' }}
         ARTICLES_FAILURE_POLICY_V2_ENABLED: ${{ vars.ARTICLES_FAILURE_POLICY_V2_ENABLED || '' }}
         ARTICLES_SELF_HEAL_POLICY_ENABLED: ${{ vars.ARTICLES_SELF_HEAL_POLICY_ENABLED || '' }}
-        ARTICLES_SELF_HEAL_REPORT_ENABLED: ${{ vars.ARTICLES_SELF_HEAL_REPORT_ENABLED || '' }}
         ARTICLES_SELF_HEAL_CLASS_BEFORE_WALL_ENABLED: ${{ vars.ARTICLES_SELF_HEAL_CLASS_BEFORE_WALL_ENABLED || '' }}
         ARTICLES_SELF_HEAL_PRESERVE_CODE_ENABLED: ${{ vars.ARTICLES_SELF_HEAL_PRESERVE_CODE_ENABLED || '' }}
         ARTICLES_DISPATCH_RELIABILITY_ENABLED: ${{ vars.ARTICLES_DISPATCH_RELIABILITY_ENABLED || '' }}
@@ -2129,9 +2127,7 @@ jobs:
         COMMUNITY_CHAT_INVITE_TOKEN_DEFAULT_TTL_HOURS: ${{ vars.COMMUNITY_CHAT_INVITE_TOKEN_DEFAULT_TTL_HOURS || '' }}
         COMMUNITY_CHAT_INVITE_TOKEN_MAX_TTL_HOURS: ${{ vars.COMMUNITY_CHAT_INVITE_TOKEN_MAX_TTL_HOURS || '' }}
         COMMUNITY_CHAT_DEVICE_AUTH_MAX_LIFETIME_SECONDS: ${{ vars.COMMUNITY_CHAT_DEVICE_AUTH_MAX_LIFETIME_SECONDS || '' }}
-        MY_STARTUP_FOUNDER_JOURNEY_V2_LAUNCHED_AT: ${{ vars.MY_STARTUP_FOUNDER_JOURNEY_V2_LAUNCHED_AT || '' }}
         MY_STARTUP_ONBOARDING_V3_LAUNCHED_AT: ${{ vars.MY_STARTUP_ONBOARDING_V3_LAUNCHED_AT || '' }}
-        MY_STARTUP_FOUNDER_JOURNEY_V2_DISABLED_ORGANIZATIONS: ${{ vars.MY_STARTUP_FOUNDER_JOURNEY_V2_DISABLED_ORGANIZATIONS || '' }}
         COMMUNITY_CHAT_INVITE_RESOLVE_RATE: ${{ vars.COMMUNITY_CHAT_INVITE_RESOLVE_RATE || '' }}
         MLAI_MCP_ENABLED: ${{ vars.MLAI_MCP_ENABLED || 'false' }}
         MLAI_MCP_COMMUNITY_ENABLED: ${{ vars.MLAI_MCP_COMMUNITY_ENABLED || 'false' }}

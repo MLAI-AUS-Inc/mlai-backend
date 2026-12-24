@@ -1,9 +1,9 @@
 """P1.9: the draft-ready outbox (IF-P1-11).
 
-A content_only draft of a new-journey org with no website connection gets
-exactly one "Your draft is ready" email (and one Chat DM when the founder has
-a verified device), however often the sweeps run and even when a send is
-replayed. Legacy orgs, the flag off and old runs get no rows at all (G9).
+A content_only draft of a startup with no website connection gets exactly one
+"Your draft is ready" email (and one Chat DM when the founder has a verified
+device), however often the sweeps run and even when a send is replayed. With
+the flag off, and for old runs, there are no rows at all (G9).
 """
 import json
 from datetime import timedelta
@@ -22,7 +22,7 @@ from workflow_runs.models import ContentFactoryRun
 from . import founder_notification_outbox as outbox
 from . import website_notification_transport as transport
 from .founder_journey_sweeps import run_founder_journey_sweeps
-from .founder_journey_testing import ALL_P1_FLAGS_ON, NAMED_LEGACY_ORGS, make_named_legacy_org, make_new_journey_org
+from .founder_journey_testing import ALL_P1_FLAGS_ON, make_named_legacy_org, make_new_journey_org
 from .models import ContentFactoryCallbackEvent, OrganizationContentConfig
 from .website_models import WebsiteConnection
 
@@ -263,36 +263,6 @@ class DraftReadyOutboxTests(TestCase):
         self.assertFalse(_rows().filter(processed_at__isnull=True).exists())
         self.assertEqual(len(self.providers.emails), 2)
 
-    @override_settings(**FLAGS)
-    def test_a_launch_window_marker_written_mid_run_does_not_hide_the_draft(self):
-        from . import founder_journey_cohort as cohort
-        built = make_new_journey_org(marker=False)
-        self.assertTrue(cohort.is_new_journey(built.organization))
-        run = _draft(built.organization, status="running", created_at=timezone.now() - timedelta(minutes=20))
-        # The founder connects GitHub while the article writes: the first sticky key writes the marker.
-        marker = cohort.update_marker(built.organization, github_return="connected")
-        self.assertEqual(marker["assignedBy"], "launch_window")
-        ContentFactoryRun.objects.filter(pk=run.pk).update(status="completed")
-        _sweep()
-        self.assertEqual({row.job_id for row in _rows()}, {run.run_id})
-        self.assertEqual([payload["to"] for payload, _ in self.providers.emails], [[built.owner.email]])
-
-    def test_nothing_is_enqueued_for_legacy_orgs_with_every_flag_on(self):
-        for name in NAMED_LEGACY_ORGS:
-            for marker in (True, False):
-                with self.subTest(org=name, marker=marker), override_settings(**FLAGS):
-                    built = make_named_legacy_org(name, marker=marker, domain=f"{name}-{uuid4().hex[:6]}.example.test",
-                                                  owner_email=f"{uuid4().hex[:8]}@synthetic.example.test")
-                    self._device(built.owner) if not CommunityChatDevice.objects.filter(public_key=DEVICE).exists() else None
-                    _draft(built.organization, requested_by=built.owner.pk)
-                    _draft(built.organization, status="awaiting_approval")
-                    _sweep()
-                    self.assertFalse(_rows().exists())
-                    # Their next article is kept in founder_articles, and that one is announced.
-                    self.assertTrue(outbox.can_notify(built.organization, built.owner))
-        self.assertEqual(self.providers.emails, [])
-        self.assertEqual(self.providers.events, [])
-
     def test_nothing_is_enqueued_with_the_flag_or_v2_off(self):
         _draft(self.org)
         for flags in (FLAG_OFF, V2_OFF):
@@ -305,17 +275,6 @@ class DraftReadyOutboxTests(TestCase):
         self.assertEqual(self.providers.emails, [])
 
     @override_settings(**FLAGS)
-    def test_drafts_ready_before_the_org_joined_are_not_announced(self):
-        built = make_named_legacy_org("talathrive", marker=True, domain=f"tt-{uuid4().hex[:6]}.example.test")
-        before = _draft(built.organization, created_at=timezone.now() - timedelta(hours=2))
-        from . import founder_journey_cohort as cohort
-        cohort.opt_in(built.organization, built.owner)
-        after = _draft(built.organization)
-        _sweep()
-        self.assertEqual({row.job_id for row in _rows()}, {after.run_id})
-        self.assertNotIn(before.run_id, {row.job_id for row in _rows()})
-
-    @override_settings(**FLAGS)
     def test_the_minute_sweeps_run_both_functions(self):
         _draft(self.org)
         result = run_founder_journey_sweeps()
@@ -324,7 +283,7 @@ class DraftReadyOutboxTests(TestCase):
         self.assertEqual(len(self.providers.emails), 1)
 
     def test_can_notify_truth_table(self):
-        legacy = make_named_legacy_org("vyavos", marker=True, domain=f"vy-{uuid4().hex[:6]}.example.test")
+        older = make_named_legacy_org("vyavos", marker=True, domain=f"vy-{uuid4().hex[:6]}.example.test")
         no_email = type("NoEmail", (), {"email": ""})()
         cases = (
             (FLAGS, self.org, self.owner, True),
@@ -333,7 +292,7 @@ class DraftReadyOutboxTests(TestCase):
             ({**FLAGS, "RESEND_API_KEY": ""}, self.org, self.owner, False),
             (FLAGS, self.org, no_email, False),
             (FLAGS, self.org, None, False),
-            (FLAGS, legacy.organization, legacy.owner, True),
+            (FLAGS, older.organization, older.owner, True),
             (FLAGS, None, self.owner, False),
         )
         for flags, org, user, expected in cases:

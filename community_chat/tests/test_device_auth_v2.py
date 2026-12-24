@@ -23,13 +23,12 @@ from community_chat.models import (
     CommunityChatBootstrapToken, CommunityChatDeviceAuthRequest, CommunityChatEmailCodeChallenge,
     CommunityMemberProfile,
 )
-from content_factory.founder_journey_testing import ALL_P1_FLAGS_ON, make_named_legacy_org
+from content_factory.founder_journey_testing import make_named_legacy_org
 
 BROWSER_ORIGIN = "https://chat.mlai.au"
 NATIVE_ORIGIN = "tauri://localhost"
 CODE = "123456"
 V2 = dict(COMMUNITY_CHAT_DEVICE_AUTH_V2_ENABLED=True)
-ALL_ON_WITHOUT_V2 = {**ALL_P1_FLAGS_ON, "MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED": False}
 
 
 def _public_key(private_int):
@@ -243,21 +242,14 @@ class DeviceAuthV2Tests(APITestCase):
         self.assertEqual(self.authorize(browser, request_id).status_code, 200)
         self.assertIsNone(cache.get(f"device-auth-fresh:{request_id}"))
 
-    @override_settings(**{**ALL_P1_FLAGS_ON, "COMMUNITY_CHAT_DEVICE_AUTH_ENABLED": True})
-    def test_legacy_founder_gets_flow_one_even_when_fresh(self):
-        legacy = make_named_legacy_org("talathrive")
+    @override_settings(**V2)
+    def test_a_founder_with_a_startup_from_before_gets_the_same_flow(self):
+        older = make_named_legacy_org("talathrive")
         request_id = self.started_id()
-        browser, _ = self.verify_code_in_browser(legacy.owner, device_request_id=request_id)
+        browser, _ = self.verify_code_in_browser(older.owner, device_request_id=request_id)
         read = self.read_authorize(browser, request_id).data
-        self.assertEqual(read["flow"], 1)
+        self.assertEqual(read["flow"], 2)
         self.assertTrue(read["fresh"])
-
-    @override_settings(**{**ALL_ON_WITHOUT_V2, "COMMUNITY_CHAT_DEVICE_AUTH_ENABLED": True})
-    def test_legacy_founder_keeps_flow_one_with_the_journey_switched_off(self):
-        legacy = make_named_legacy_org("la_vie", marker=False)
-        request_id = self.started_id()
-        browser, _ = self.verify_code_in_browser(legacy.owner, device_request_id=request_id)
-        self.assertEqual(self.read_authorize(browser, request_id).data["flow"], 1)
 
     @override_settings(**V2)
     def test_authorize_read_404s_for_unknown_consumed_and_expired_requests(self):

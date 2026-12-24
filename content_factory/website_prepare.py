@@ -825,15 +825,12 @@ def _canonical_article_route(route):
 def _page_ask_hidden(organization, config=None):
     """Whether this organisation's journey shows no "choose articles page" ask.
 
-    The new journey (and the P2 cohort built on it) retired that ask
+    The new journey retired that ask
     (``founder_journey.RETIRED_ACTIONS``); an operation resting on it there is
     a silent stall (Lilia Daily Planner, waiting since 9 Nov 2026).
     """
-    if organization is None or getattr(organization, "pk", None) is None:
-        return False
-    from .p2_foundation import legacy_opt_in_ids
     from .founder_journey_cohort import is_new_journey
-    return organization.pk in legacy_opt_in_ids() or is_new_journey(organization, config)
+    return is_new_journey(organization, config)
 
 
 def _page_choice_record(route, candidates, *, reason):

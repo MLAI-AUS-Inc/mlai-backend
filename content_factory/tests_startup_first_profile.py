@@ -13,7 +13,7 @@ from rest_framework.test import APIClient
 
 from content_factory import startup_first_profile as first_profile
 from content_factory.founder_journey_cohort import FIRST_PROFILE_KEY
-from content_factory.founder_journey_testing import ALL_P1_FLAGS_ON, make_named_legacy_org, make_new_journey_org
+from content_factory.founder_journey_testing import ALL_P1_FLAGS_ON, make_new_journey_org
 from content_factory.models import OrganizationContentConfig
 from content_factory.website_contract import WebsiteAuthorityError
 from founder_tools.models import VibeRaisingCompany
@@ -208,8 +208,8 @@ class FirstProfileAutofillRequestTests(_Base, TestCase):
                          "https://www.linkedin.com/company/x")
 
 
-class LegacyAutofillRequestTests(_Base, TestCase):
-    """researchDepth is ignored, and nothing new runs, for the legacy cohort or with a flag off."""
+class SwitchedOffAutofillRequestTests(_Base, TestCase):
+    """researchDepth is ignored, and nothing new runs, with a flag off."""
 
     def assert_today(self, response, fetcher):
         self.assertEqual(response.status_code, 202, response.data)
@@ -217,31 +217,6 @@ class LegacyAutofillRequestTests(_Base, TestCase):
         self.assertEqual(payload["research_depth"], "deep")
         self.assertNotIn("budget_seconds", payload)
         fetcher.assert_not_called()
-
-    def test_talathrive_with_every_flag_on(self):
-        self.assert_named_legacy_org_today("talathrive")
-
-    def test_pawshare_with_every_flag_on(self):
-        self.assert_named_legacy_org_today("pawshare")
-
-    def assert_named_legacy_org_today(self, name):
-        with override_settings(**FLAGS):
-            built = make_named_legacy_org(name)
-            client = APIClient()
-            client.force_authenticate(user=built.owner)
-            # Today a legacy autofill still needs the company name.
-            nameless, _ = self.autofill(company=built.company, client=client)
-            self.assertEqual(nameless.status_code, 400)
-            response, fetcher = self.autofill({"companyName": built.company.name},
-                                              company=built.company, client=client)
-            self.assert_today(response, fetcher)
-            config = OrganizationContentConfig.objects.get(organization=built.organization)
-            self.assertNotIn(FIRST_PROFILE_KEY, config.pillar_strategy)
-            ContentFactoryRun.objects.filter(workflow="startup_autofill").update(status="completed")
-            invalid, _ = self.autofill({"companyName": built.company.name,
-                                        "companyLinkedInUrl": "not a linkedin page"},
-                                       company=built.company, client=client)
-            self.assertEqual(invalid.status_code, 400)
 
     def test_a_new_journey_org_with_a_switch_off(self):
         for label, flags in (("one-field off", WITHOUT_ONE_FIELD), ("V2 off", WITHOUT_V2)):
@@ -473,7 +448,7 @@ class PollAndSweepTests(_Base, TestCase):
 
 
 class GateTests(_Base, TestCase):
-    def test_disabled_without_the_flag_and_skipped_for_legacy_orgs(self):
+    def test_disabled_without_the_flag_and_skipped_without_the_founder_journey(self):
         self.set_state(runId="fp-run-1")
         run = self.make_run()
         with override_settings(**WITHOUT_ONE_FIELD):
@@ -481,18 +456,6 @@ class GateTests(_Base, TestCase):
             self.assertEqual(first_profile.sweep(), {"status": "disabled"})
         with override_settings(**WITHOUT_V2):
             self.assertEqual(first_profile.apply_first_profile(run)["status"], "skipped")
-        legacy = make_named_legacy_org("vyavos")
-        legacy_run = ContentFactoryRun.objects.create(
-            run_id="legacy-fp", workflow="startup_autofill", domain=legacy.organization.domain,
-            organization=legacy.organization, status="completed",
-            run_request={"company_id": str(legacy.company.pk), "research_depth": "first_profile"},
-            result={"autofill": AUTOFILL})
-        with override_settings(**FLAGS):
-            self.assertEqual(first_profile.apply_first_profile(legacy_run)["status"], "skipped")
-        legacy.organization.refresh_from_db()
-        self.assertNotEqual(legacy.organization.seed_keywords, ["native garden design", "drought tolerant plants"])
-        config = OrganizationContentConfig.objects.get(organization=legacy.organization)
-        self.assertNotIn(FIRST_PROFILE_KEY, config.pillar_strategy)
         self.assertEqual(self.state().get("appliedRunId"), None)
 
 

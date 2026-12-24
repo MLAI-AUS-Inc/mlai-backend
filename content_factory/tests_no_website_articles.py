@@ -246,50 +246,33 @@ class NoWebsiteFirstArticleTests(_NoWebsiteBase, TestCase):
         self.debit.assert_not_called()
         self.research.assert_not_called()
 
-    def test_without_the_switches_today_a_no_website_start_needs_a_domain(self):
+    def test_without_the_switches_a_start_needs_a_domain(self):
         company = self.create_no_website_startup()
         for name, flags in (("no-website flag off", WITHOUT_FLAG), ("V2 off", WITHOUT_V2)):
             with self.subTest(name), override_settings(**flags):
                 start = self.client.post(f"{ARTICLE_URL}?company_id={company.pk}", PORTABLE_START, format="json")
                 self.assertEqual((start.status_code, start.data), (400, {"detail": "Company domain is required."}))
-                bootstrap = self.client.get(BOOTSTRAP_URL, {"company_id": str(company.pk)})
-                self.assertEqual(bootstrap.status_code, 200)
-                # Today's no-domain bootstrap: closed capability gates.
-                self.assertFalse(bootstrap.data["articleCapabilities"]["canGeneratePortableDraft"])
-                self.assertEqual(bootstrap.data["settings"]["githubConnectionState"], "missing_domain")
+                self.assertEqual(self.client.get(BOOTSTRAP_URL, {"company_id": str(company.pk)}).status_code, 200)
                 self.assertFalse(applies(company.organization))
         self.http.post.assert_not_called()
 
 
 @override_settings(**FLAGS_ON)
-class NoWebsiteLegacyTests(_NoWebsiteBase, TestCase):
-    """A no-website startup in a legacy organisation keeps today's behaviour with every flag on."""
-
-    def legacy_company(self):
-        # Made the legacy way, before launch: today's create, no marker, and an
-        # organisation older than LAUNCHED_AT.
+class NoWebsiteFromBeforeTests(_NoWebsiteBase, TestCase):
+    def test_a_startup_from_before_without_a_website_writes_like_a_new_one(self):
+        # Made the plain way, long ago, with no marker.
         with override_settings(MY_STARTUP_ONE_FIELD_START_ENABLED=False):
             company = self.create_no_website_startup({"createNew": True, "name": "Old Ledger",
                                                       "shortDescription": "Bookkeeping for tradies"})
         from organizations.models import Organization
-        from .founder_journey_cohort import cohort
         from .founder_journey_testing import LEGACY_CREATED_AT
         Organization.objects.filter(pk=company.organization_id).update(created_at=LEGACY_CREATED_AT)
         company.organization.refresh_from_db()
-        self.assertEqual(cohort(company.organization), "legacy")
-        return company
-
-    def test_legacy_no_website_startup_keeps_todays_bootstrap_and_refusals(self):
-        company = self.legacy_company()
-        self.assertFalse(applies(company.organization))
+        self.assertTrue(applies(company.organization))
         bootstrap = self.client.get(BOOTSTRAP_URL, {"company_id": str(company.pk)})
         self.assertEqual(bootstrap.status_code, 200)
-        self.assertEqual(bootstrap.data["settings"]["githubConnectionState"], "missing_domain")
-        self.assertFalse(bootstrap.data["articleCapabilities"]["canGeneratePortableDraft"])
-        self.assertEqual(bootstrap.data["founderJourney"]["cohort"], "legacy")
-        for url, body in ((ARTICLE_URL, PORTABLE_START), (DISCOVERY_URL, {"keywords": ["books"]}),
-                          (GITHUB_CONNECT_URL, {})):
-            with self.subTest(url=url):
-                response = self.client.post(f"{url}?company_id={company.pk}", body, format="json")
-                self.assertEqual((response.status_code, response.data), (400, {"detail": "Company domain is required."}))
+        self.assertTrue(bootstrap.data["articleCapabilities"]["canGeneratePortableDraft"])
+        self.assertEqual(bootstrap.data["founderJourney"]["cohort"], "new_journey")
+        response = self.client.post(f"{GITHUB_CONNECT_URL}?company_id={company.pk}", {}, format="json")
+        self.assertEqual((response.status_code, response.data["reason"]), (409, "no_website"))
         self.assert_nothing_left_the_backend()

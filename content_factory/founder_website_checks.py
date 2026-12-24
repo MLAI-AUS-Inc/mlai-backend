@@ -25,7 +25,7 @@ from .billing import free_setup_actions, reserve_free_setup_use
 from .founder_funnel import has_first_draft, mapping, timestamp
 from .models import OrganizationContentConfig, WebsiteBaselineSnapshot
 from .p2_foundation import p2_applies
-from .founder_journey_cohort import v2_enabled, is_disabled
+from .founder_journey_cohort import v2_enabled
 
 logger = logging.getLogger(__name__)
 KEY = 'website_check_schedule_v1'
@@ -82,7 +82,7 @@ def _claim(config_id, now):
     with transaction.atomic():
         org = Organization.objects.select_for_update().filter(pk=org_id).first()
         config = OrganizationContentConfig.objects.select_for_update().filter(pk=config_id, organization=org).first()
-        if org is None or config is None or not _enabled() or is_disabled(org) or not p2_applies(org) or not has_first_draft(org):
+        if org is None or config is None or not _enabled() or not p2_applies(org) or not has_first_draft(org):
             return 'skipped', None
         context = _context(org)
         if context is None:
@@ -159,10 +159,10 @@ def _dispatch(claim, now):
         quota_handle = reserve_free_setup_use(context.profile.user, 'website_baseline', receipt['key'], now=now.timestamp())
         if not _mutate(config_id, receipt, usage_reserved=True, quota_handle=quota_handle):
             return 'waiting'
-    # Fresh ownership, cohort and free eligibility immediately before dispatch.
+    # Fresh ownership and free eligibility immediately before dispatch.
     context.organization.refresh_from_db()
     current_context = _context(context.organization)
-    if (not _enabled() or is_disabled(context.organization) or not p2_applies(context.organization) or current_context is None
+    if (not _enabled() or not p2_applies(context.organization) or current_context is None
             or not _scope_matches(receipt, current_context)):
         _mutate(config_id, receipt, state='cancelled', reason='scope_changed')
         return 'skipped'

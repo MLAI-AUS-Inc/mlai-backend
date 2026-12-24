@@ -15,8 +15,7 @@ this module turns its result into a profile that is never empty:
   against the free-setup daily cap.
 
 Everything here is gated by ``MY_STARTUP_ONE_FIELD_START_ENABLED`` and
-``founder_journey_cohort.is_new_journey(org)``: a legacy organisation is never
-touched, whatever the flags say.
+``founder_journey_cohort.is_new_journey(org)``.
 
 State lives in ``OrganizationContentConfig.pillar_strategy["founder_first_profile"]``
 (no migration)::

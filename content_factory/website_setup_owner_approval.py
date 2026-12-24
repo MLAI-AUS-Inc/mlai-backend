@@ -30,9 +30,9 @@ MERGE_MANUAL = "manual"
 def requires_owner_click(organization) -> bool:
     """True when this organisation's setup changes need the owner's click before a merge.
 
-    That is every new-journey organisation, and (sticky) any organisation whose
-    raw marker already carries ``ownerClickRequired``, whatever V2 or the kill
-    switch now say.
+    That is every organisation while the founder journey is on, and (sticky) any
+    organisation whose raw marker already carries ``ownerClickRequired``,
+    whatever the switch now says.
     """
     from organizations.models import Organization
     if not isinstance(organization, Organization) or not organization.pk:
@@ -115,7 +115,7 @@ def approved_run_choice(*, organization, run):
 
 
 def require_owner_click(organization) -> None:
-    """Write the sticky ``ownerClickRequired`` key for a new-journey organisation once."""
+    """Write the sticky ``ownerClickRequired`` key once, while the founder journey is on."""
     from organizations.models import Organization
     from . import founder_journey_cohort as cohort
     if not isinstance(organization, Organization) or not cohort.is_new_journey(organization):

@@ -1,10 +1,9 @@
-"""P1.14: GitHub callback reasons for new-journey Chat flows, and G7 for everyone else.
+"""P1.14: GitHub callback reasons for Chat flows, and G7 for every other one.
 
 Every failure branch of ``github_callback`` and ``connect_browser`` returns a
-302 into the app with a typed reason for a new-journey Chat state; bad Chat
-states go only to the fixed route; and every other flow (flag off, legacy
-organisations with every P1 flag on, Slack, user-level OAuth, a missing or a
-non-chat state) keeps today's responses byte for byte.
+302 into the app with a typed reason for a Chat state; bad Chat states go only
+to the fixed route; and every other flow (flag off, Slack, user-level OAuth, a
+missing or a non-chat state) keeps today's responses byte for byte.
 """
 import base64
 import json
@@ -35,13 +34,11 @@ from website_adapter.models import WebsiteJob
 
 FRONTEND = "https://chat.example"
 FIXED_ROUTE = FRONTEND + "/my-startup/website?github=state_expired"
-# The return-for-every-Chat-connection kill switch (default on). Off, a legacy
-# organisation's Chat callback keeps its text pages.
+# The return-for-every-Chat-connection kill switch (default on).
 ALL_RETURNS_OFF = {"MY_STARTUP_GITHUB_CALLBACK_RETURN_FOR_ALL_ENABLED": False}
 FLAG_OFF = {**ALL_P1_FLAGS_ON, "MY_STARTUP_GITHUB_CALLBACK_REDIRECTS_ENABLED": False, **ALL_RETURNS_OFF}
 # The V2 kill switch (and production between turn-on steps 5 and 6): every P1 flag on but V2.
 V2_OFF = {**ALL_P1_FLAGS_ON, "MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED": False, **ALL_RETURNS_OFF}
-LEGACY_TODAY = {**ALL_P1_FLAGS_ON, **ALL_RETURNS_OFF}
 TODAY_BAD_STATE = (400, b"Invalid or expired state", None)
 COMMON = {
     "CACHES": {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}},
@@ -288,9 +285,9 @@ class BadChatStateTests(CallbackReasonTestBase):
             return _snapshot(self.client.get(reverse("github_callback"), self.params(state)))
 
     def test_v2_kill_switch_keeps_todays_400_for_every_bad_state(self):
-        """G3: with every P1 flag on but V2, no bad state is redirected, for any cohort."""
-        legacy = make_named_legacy_org("talathrive", domain=f"talathrive-{uuid.uuid4().hex[:6]}.example")
-        for name, built in (("new journey", self.new), ("legacy", legacy)):
+        """G3: with every P1 flag on but V2, no bad state is redirected."""
+        older = make_named_legacy_org("talathrive", domain=f"talathrive-{uuid.uuid4().hex[:6]}.example")
+        for name, built in (("new", self.new), ("from before", older)):
             states = {**self._bad_states(built), "unsigned": self._unsigned()}
             for label, raw in states.items():
                 with self.subTest(f"{name} {label}"), override_settings(**V2_OFF):
@@ -300,20 +297,16 @@ class BadChatStateTests(CallbackReasonTestBase):
                 self.assertEqual(self._revoked(built, V2_OFF), self._revoked(built, FLAG_OFF))
         self.assertIsNone((read_marker(self.new.organization) or {}).get("githubReturn"))
 
-    def test_legacy_expired_replayed_and_revoked_states_use_the_fixed_route(self):
-        """Every Chat-started connection, legacy too, can restart from an expired link in one click."""
-        legacy = make_named_legacy_org("vyavos", domain=f"vyavos-{uuid.uuid4().hex[:6]}.example")
-        states = self._bad_states(legacy)
+    def test_expired_replayed_and_revoked_states_of_a_startup_from_before_use_the_fixed_route(self):
+        """Every Chat-started connection can restart from an expired link in one click."""
+        older = make_named_legacy_org("vyavos", domain=f"vyavos-{uuid.uuid4().hex[:6]}.example")
+        states = self._bad_states(older)
         for label in ("expired", "replayed", "tampered"):
             with self.subTest(label):
                 response = self.callback({"code": "c", "installation_id": "77", "state": states[label]})
                 self.assertEqual(_snapshot(response), (302, b"", FIXED_ROUTE))
         with self.subTest("revoked session"):
-            self.assertEqual(self._revoked(legacy, ALL_P1_FLAGS_ON), (302, b"", FIXED_ROUTE))
-        with self.subTest("kill switch off keeps today's 400"):
-            with override_settings(**LEGACY_TODAY):
-                response = self.callback({"code": "c", "installation_id": "77", "state": states["expired"]})
-            self.assertEqual(_snapshot(response), TODAY_BAD_STATE)
+            self.assertEqual(self._revoked(older, ALL_P1_FLAGS_ON), (302, b"", FIXED_ROUTE))
 
     def test_v2_off_with_returns_for_all_on_still_uses_the_fixed_route(self):
         states = self._bad_states(self.new)
@@ -345,7 +338,7 @@ class BadChatStateTests(CallbackReasonTestBase):
 
 
 class G7UnchangedTests(CallbackReasonTestBase):
-    """Flag off, legacy Chat states, Slack and user-level OAuth: today's responses byte for byte."""
+    """Flag off, Slack and user-level OAuth: today's responses byte for byte. And Chat states of a startup from before."""
 
     BRANCHES = [
         ("missing code", {"code": None}, None, None),
@@ -386,7 +379,7 @@ class G7UnchangedTests(CallbackReasonTestBase):
         self.assertIn("/my-startup/website", results["success"][2])
         self.verify.assert_not_called()
 
-    LEGACY_REASONS = {
+    REASONS_FROM_BEFORE = {
         "missing code": reasons.AUTHORIZATION_FAILED,
         "missing installation": reasons.NO_REPO,
         "owner approval request": reasons.OWNER_APPROVAL_REQUESTED,
@@ -399,82 +392,73 @@ class G7UnchangedTests(CallbackReasonTestBase):
         "success": reasons.MULTIPLE_REPOS,
     }
 
-    def test_legacy_chat_state_returns_every_failure_to_chat_with_a_reason(self):
+    def test_a_startup_from_before_returns_every_failure_to_chat_with_a_reason(self):
         for name in ("talathrive", "pawshare"):
             with self.subTest(name):
-                legacy = make_named_legacy_org(name, domain=f"{name}-{uuid.uuid4().hex[:6]}.example")
-                before = read_marker(legacy.organization)
-                back = f"{FRONTEND}/my-startup/connections?company_id={legacy.company.pk}&connected=github"
-                make = lambda: self.chat_state(legacy, return_url=back)
+                older = make_named_legacy_org(name, domain=f"{name}-{uuid.uuid4().hex[:6]}.example")
+                before = read_marker(older.organization)
+                back = f"{FRONTEND}/my-startup/connections?company_id={older.company.pk}&connected=github"
+                make = lambda: self.chat_state(older, return_url=back)
                 now = self.run_table(make, ALL_P1_FLAGS_ON)
-                for label, reason in self.LEGACY_REASONS.items():
+                for label, reason in self.REASONS_FROM_BEFORE.items():
                     self.assertEqual(now[label], (302, b"", f"{back}&github={reason}"), label)
                 self.verify.assert_not_called()
-                self.assertEqual(read_marker(legacy.organization), before)
+                self.assertEqual(read_marker(older.organization), before)
 
-    def test_legacy_chat_state_with_the_kill_switch_off_is_byte_identical(self):
-        legacy = make_named_legacy_org("talathrive", domain=f"talathrive-{uuid.uuid4().hex[:6]}.example")
-        make = lambda: self.chat_state(legacy, return_url=f"{FRONTEND}/my-startup/connections?company_id={legacy.company.pk}&connected=github")
-        today = self.run_table(make, FLAG_OFF)
-        now = self.run_table(make, LEGACY_TODAY)
-        self.assertEqual(now, today)
-        for label, expected in self.TODAY.items():
-            self.assertEqual(now[label], expected)
+    def unlinked_from_before(self):
+        older = make_named_legacy_org("mlai", domain="banksia-older.studio")
+        older.config.website_connection = None
+        older.config.github_repo = None
+        older.config.save(update_fields=["website_connection", "github_repo"])
+        return older
 
-    def unlinked_legacy(self):
-        legacy = make_named_legacy_org("mlai", domain="banksia-legacy.studio")
-        legacy.config.website_connection = None
-        legacy.config.github_repo = None
-        legacy.config.save(update_fields=["website_connection", "github_repo"])
-        return legacy
-
-    def assertConnected(self, legacy):
+    def assertConnected(self, older):
         """The work on their website begins, the same way as for everybody, and nothing of the older setup does."""
         self.verify.assert_called_once()
         self.prepare.assert_not_called()
-        legacy.config.refresh_from_db()
-        self.assertEqual(legacy.config.website_connection.github_repo, "founder/banksia-studio")
-        self.assertEqual(list(WebsiteJob.objects.filter(connection=legacy.config.website_connection).values_list("kind", "state")),
+        older.config.refresh_from_db()
+        self.assertEqual(older.config.website_connection.github_repo, "founder/banksia-studio")
+        self.assertEqual(list(WebsiteJob.objects.filter(connection=older.config.website_connection).values_list("kind", "state")),
                          [("connect", "queued")])
 
-    def test_legacy_success_binds_the_one_repository_named_like_the_domain(self):
-        legacy = self.unlinked_legacy()
-        back = f"{FRONTEND}/my-startup/connections?company_id={legacy.company.pk}&connected=github"
-        response = self.callback(self.params(self.chat_state(legacy, return_url=back)),
-                                 get=[_json(USER), _json(_repos("founder/banksia-legacy-studio", "founder/other"))])
+    def test_a_startup_from_before_binds_the_one_repository_named_like_the_domain(self):
+        older = self.unlinked_from_before()
+        back = f"{FRONTEND}/my-startup/connections?company_id={older.company.pk}&connected=github"
+        response = self.callback(self.params(self.chat_state(older, return_url=back)),
+                                 get=[_json(USER), _json(_repos("founder/banksia-older-studio", "founder/other"))])
         self.assertEqual(response["Location"], back + "&github=connected")
-        self.assertConnected(legacy)
+        self.assertConnected(older)
 
-    def test_legacy_success_without_a_domain_match_lands_on_the_picker(self):
-        legacy = self.unlinked_legacy()
-        back = f"{FRONTEND}/my-startup/connections?company_id={legacy.company.pk}&connected=github"
-        response = self.callback(self.params(self.chat_state(legacy, return_url=back)),
+    def test_a_startup_from_before_without_a_domain_match_lands_on_the_picker(self):
+        older = self.unlinked_from_before()
+        back = f"{FRONTEND}/my-startup/connections?company_id={older.company.pk}&connected=github"
+        response = self.callback(self.params(self.chat_state(older, return_url=back)),
                                  get=[_json(USER), _json(_repos("founder/one", "founder/two"))])
         self.assertEqual(response["Location"], back + "&github=multiple_repos")
         self.verify.assert_not_called()
 
-    def test_legacy_success_never_replaces_a_different_connected_repository(self):
-        legacy = make_named_legacy_org("talathrive", domain="banksia-legacy.studio")
-        before = legacy.config.website_connection_id
-        back = f"{FRONTEND}/my-startup/connections?company_id={legacy.company.pk}&connected=github"
-        response = self.callback(self.params(self.chat_state(legacy, return_url=back)),
-                                 get=[_json(USER), _json(_repos("founder/banksia-legacy-studio", "founder/other"))])
+    def test_a_different_connected_repository_is_never_replaced(self):
+        older = make_named_legacy_org("talathrive", domain="banksia-older.studio")
+        before = older.config.website_connection_id
+        back = f"{FRONTEND}/my-startup/connections?company_id={older.company.pk}&connected=github"
+        response = self.callback(self.params(self.chat_state(older, return_url=back)),
+                                 get=[_json(USER), _json(_repos("founder/banksia-older-studio", "founder/other"))])
         self.assertEqual(response["Location"], back + "&github=multiple_repos")
         self.verify.assert_not_called()
-        legacy.config.refresh_from_db()
-        self.assertEqual(legacy.config.website_connection_id, before)
+        older.config.refresh_from_db()
+        self.assertEqual(older.config.website_connection_id, before)
 
     def test_what_an_unfinished_older_setup_left_is_in_nobodys_way(self):
-        for left in ({"article_template": "# Saved template"}, {"github_repo": "founder/banksia-legacy-studio"}):
+        for left in ({"article_template": "# Saved template"}, {"github_repo": "founder/banksia-older-studio"}):
             with self.subTest(left):
                 OrganizationContentConfig.objects.all().delete()
-                legacy = make_named_legacy_org("mlai", domain=f"b{uuid.uuid4().hex[:6]}.studio")
+                older = make_named_legacy_org("mlai", domain=f"b{uuid.uuid4().hex[:6]}.studio")
                 OrganizationContentConfig.objects.update(**{"website_connection": None, "github_repo": None, **left})
                 WebsiteConnection.objects.all().delete()
-                back = f"{FRONTEND}/my-startup/connections?company_id={legacy.company.pk}&connected=github"
-                response = self.callback(self.params(self.chat_state(legacy, return_url=back)))
+                back = f"{FRONTEND}/my-startup/connections?company_id={older.company.pk}&connected=github"
+                response = self.callback(self.params(self.chat_state(older, return_url=back)))
                 self.assertEqual(response["Location"], back + "&github=connected")
-                self.assertConnected(legacy)
+                self.assertConnected(older)
 
     def test_slack_and_user_level_oauth_with_every_flag_on_are_byte_identical(self):
         makers = {
@@ -611,11 +595,11 @@ class ConnectBrowserTests(CallbackReasonTestBase):
         self.prepare.assert_not_called()
         self.verify.assert_not_called()
 
-    def test_legacy_move_grants_access_without_replacing_a_website(self):
-        self.new = make_named_legacy_org("mlai", domain="banksia-legacy.studio")
+    def test_a_move_of_a_startup_from_before_grants_access_without_replacing_a_website(self):
+        self.new = make_named_legacy_org("mlai", domain="banksia-older.studio")
         site, url = self.grant_site(move=True)
         response = self.callback(self.params(self.grant_state(url), installation_id="88"),
-                                 get=[_json(USER), _json(_repos("another/banksia-legacy-studio"))])
+                                 get=[_json(USER), _json(_repos("another/banksia-older-studio"))])
         self.assertEqual(response["Location"], url + "&github=connected")
         self.new.config.refresh_from_db()
         self.assertEqual(self.new.config.website_connection_id, site.pk)
@@ -722,27 +706,24 @@ class ConnectBrowserTests(CallbackReasonTestBase):
             response = self.browse(used[:-2] + "zz")
             self.assertEqual(_snapshot(response)[:2], (400, TODAY_BAD_TICKET))
 
-    def test_bad_tickets_of_legacy_orgs_use_the_fixed_route(self):
-        legacy = make_named_legacy_org("vyavos", domain=f"vyavos-{uuid.uuid4().hex[:6]}.example")
-        used = self.ticket(legacy)
+    def test_bad_tickets_of_a_startup_from_before_use_the_fixed_route(self):
+        older = make_named_legacy_org("vyavos", domain=f"vyavos-{uuid.uuid4().hex[:6]}.example")
+        used = self.ticket(older)
         self.browse(used)
-        for kind, raw in {"replayed": used, "expired": self.ticket(legacy, age=3600)}.items():
+        for kind, raw in {"replayed": used, "expired": self.ticket(older, age=3600)}.items():
             with self.subTest(kind):
                 self.assertEqual(self.browse(raw)["Location"], FIXED_ROUTE)
         with self.subTest("tampered keeps today's 400"):
             self.assertEqual(_snapshot(self.browse(used[:-2] + "zz"))[:2], (400, TODAY_BAD_TICKET))
 
+    @override_settings(**V2_OFF)
     def test_bad_tickets_with_the_kill_switches_off_keep_todays_400(self):
-        """G1 and G3 with the return-for-all switch off: only a new-journey org's ticket, never with V2 off."""
-        legacy = make_named_legacy_org("vyavos", domain=f"vyavos-{uuid.uuid4().hex[:6]}.example")
-        for label, built, values in (("legacy, return-for-all off", legacy, LEGACY_TODAY),
-                                     ("new journey, V2 off", self.new, V2_OFF)):
-            with self.subTest(label), override_settings(**values):
-                used = self.ticket(built)
-                self.browse(used)
-                for kind, raw in {"replayed": used, "expired": self.ticket(built, age=3600)}.items():
-                    response = self.browse(raw)
-                    self.assertEqual(_snapshot(response), (400, TODAY_BAD_TICKET, None), kind)
+        """G3 with the return-for-all switch off."""
+        used = self.ticket(self.new)
+        self.browse(used)
+        for kind, raw in {"replayed": used, "expired": self.ticket(self.new, age=3600)}.items():
+            with self.subTest(kind):
+                self.assertEqual(_snapshot(self.browse(raw)), (400, TODAY_BAD_TICKET, None))
 
     def test_no_website_mints_no_state(self):
         placeholder = make_new_journey_org(domain=f"startup-{uuid.uuid4().hex[:8]}.invalid")
@@ -757,17 +738,14 @@ class ConnectBrowserTests(CallbackReasonTestBase):
         self.assertEqual(response["Location"], f"mlaichat://connections?company_id={self.new.company.pk}&provider=github")
         self.assertEqual(read_marker(self.new.organization)["githubReturn"]["reason"], reasons.UNAVAILABLE)
 
-    def test_flag_off_and_legacy_keep_todays_text_400s(self):
-        legacy = make_named_legacy_org("vyavos", domain=f"vyavos-{uuid.uuid4().hex[:6]}.example")
-        for label, built, values in (("flag off", self.new, FLAG_OFF), ("legacy", legacy, ALL_P1_FLAGS_ON)):
-            with self.subTest(label), override_settings(**values):
-                with override_settings(GITHUB_OAUTH_CLIENT_ID=""):
-                    response = self.browse(self.ticket(built))
-                self.assertEqual(_snapshot(response)[:2], (400, b"GitHub is not available yet. Please try again later."))
-                with override_settings(COMMUNITY_CHAT_STARTUP_UPDATES_ENABLED=False):
-                    response = self.browse(self.ticket(built))
-                self.assertEqual(_snapshot(response)[:2], (400, b"Startup connections are unavailable."))
+    def test_flag_off_keeps_todays_text_400s(self):
         with override_settings(**FLAG_OFF):
+            with override_settings(GITHUB_OAUTH_CLIENT_ID=""):
+                response = self.browse(self.ticket(self.new))
+            self.assertEqual(_snapshot(response)[:2], (400, b"GitHub is not available yet. Please try again later."))
+            with override_settings(COMMUNITY_CHAT_STARTUP_UPDATES_ENABLED=False):
+                response = self.browse(self.ticket(self.new))
+            self.assertEqual(_snapshot(response)[:2], (400, b"Startup connections are unavailable."))
             response = self.browse("not-a-ticket")
         self.assertEqual(_snapshot(response)[:2], (400, b"This connection link expired or was already used. Start again in MLAI Chat."))
         response = self.browse(self.ticket(self.new, provider="gmail")[:-2] + "zz")

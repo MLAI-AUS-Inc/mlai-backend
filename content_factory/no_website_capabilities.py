@@ -1,18 +1,16 @@
 """P1.6 (IF-P1-08): a startup with no website still writes copy-ready articles.
 
 A company saved without a domain has the placeholder organisation
-``startup-{pk}.invalid``. For the new-journey cohort, while
-``MY_STARTUP_NO_WEBSITE_ARTICLES_ENABLED`` is on, that startup:
+``startup-{pk}.invalid``. While the founder journey and
+``MY_STARTUP_NO_WEBSITE_ARTICLES_ENABLED`` are on, that startup:
 
-- gets the real bootstrap (capabilities, ``firstArticle``, ``founderJourney``)
-  instead of "Company domain is required.";
 - may write portable (copy-ready) articles from its one-line description, and
   is never sent to the repository step;
 - is told to add its website, without any GitHub state being minted or any
   topic research being dispatched, when it asks for GitHub or topics.
 
-Every other organisation (legacy, a real website, or any switch off) keeps
-today's behaviour: :func:`applies` is the only gate and is false for them.
+Every other organisation (a real website, or a switch off) keeps today's
+behaviour: :func:`applies` is the only gate and is false for them.
 """
 from __future__ import annotations
 
@@ -35,9 +33,9 @@ def no_website_articles_enabled() -> bool:
 
 
 def applies(organization, config=None) -> bool:
-    """True for a new-journey startup with no website while the switch is on.
+    """True for a startup with no website while the switch is on.
 
-    The switch is read first, so with it off no cohort or database read happens.
+    The switch is read first, so with it off no database read happens.
     """
     if organization is None or not no_website_articles_enabled():
         return False
@@ -80,11 +78,10 @@ def apply_no_website_capabilities(capabilities, *, organization, config=None):
 
 
 def resolve_no_website_context(request):
-    """The founder context when the selected startup is a new-journey one with no website, else None.
+    """The founder context when the selected startup has no website, else None.
 
-    Returns None (the caller keeps its own, unchanged resolution) whenever the
-    switch is off, the context cannot be resolved, or the startup has a
-    website or is legacy.
+    Returns None (the caller keeps its own, unchanged resolution) whenever a
+    switch is off, the context cannot be resolved, or the startup has a website.
     """
     if not no_website_articles_enabled():
         return None
@@ -105,7 +102,7 @@ def _portable_run_of(organization, run_id) -> bool:
 def portable_no_website_context(request, *, run_id=None):
     """The founder context when the domain requirement is waived for this request, else None.
 
-    It is waived only for a new-journey startup with no website
+    It is waived only for a startup with no website
     (:func:`applies`), and only for an explicit, confirmed portable request
     or for an operation on one of its original portable runs. With the switch
     off this returns None before any read, so the caller's own resolution runs

@@ -1,4 +1,4 @@
-"""Bounded, cohort-gated recovery using the shared failure registry and executors.
+"""Bounded recovery using the shared failure registry and executors.
 
 Decisions are pure reads. Applying one first reserves its attempt under the
 owning row lock; remote I/O happens after commit and keeps the same run identity.
@@ -14,11 +14,8 @@ from typing import Literal
 from uuid import uuid4
 
 from django.conf import settings
-from django.core.cache import cache
 from django.db import transaction
-from django.db.models import Case, IntegerField, OuterRef, Q, Subquery, TextField, Value, When
-from django.db.models.fields.json import KT
-from django.db.models.functions import Coalesce
+from django.db.models import OuterRef, Q, Subquery
 from django.utils import timezone
 
 from workflow_runs.models import ContentFactoryRun
@@ -126,7 +123,7 @@ class Decision:
 
 
 def policy_mode(organization):
-    """Return policy only with both rollout gates and current cohort membership."""
+    """Return policy only with both rollout gates on, for a startup P2 applies to."""
     return 'policy' if (getattr(settings, 'ARTICLES_SELF_HEAL_POLICY_ENABLED', False)
                         and p2_foundation.policy_v2_applies(organization)) else 'observe'
 
@@ -181,7 +178,7 @@ def _daily(config, now):
                 'pull_request_keys': list(stored.get('pull_request_keys') or [])}
     return {'version': 1, 'day': day, 'strategy_attempts': 0, 'rung_attempts': {},
             'pull_requests': 0, 'pull_request_keys': [], 'pull_request_slots': [],
-            **{key: stored[key] for key in ('ladder', 'dry_run') if key in stored}}
+            **{key: stored[key] for key in ('ladder',) if key in stored}}
 
 
 def _draft(result):
@@ -208,18 +205,9 @@ def decide(subject, *, now=None):
     """Choose one registry action without dispatching or changing any receipt."""
     if _event_owner(subject):
         return Decision('observe', None, 'execution_owned', 0, None, 'observe')
-    organization, _, _, _ = _parts(subject)
-    with registry_policy.organization_read_scope(organization, _config(organization)):
-        return _decide(subject, now=now)
-
-
-def _decide(subject, *, now=None, prospective=False):
-    if _event_owner(subject):
-        return Decision('observe', None, 'execution_owned', 0, None, 'observe')
     now = now or timezone.now()
     organization, result, request, operation = _parts(subject)
-    mode = 'policy' if (getattr(settings, 'ARTICLES_SELF_HEAL_POLICY_ENABLED', False)
-                        and registry_policy._policy_v2_for(organization)) else 'observe'
+    mode = policy_mode(organization)
     receipt = mapping(result.get('self_heal_v1'))
     attempts = _count(receipt.get('attempts'))
     attempt = attempts + 1
@@ -227,7 +215,7 @@ def _decide(subject, *, now=None, prospective=False):
     if code == 'sandbox_session_expired' or (code == 'setup_verification_required' and result.get('pr_creation_failure')):
         # Only the scoped verifier or approved PR flow can act on these receipts.
         return Decision('observe', None, 'execution_owned', 0, None, 'observe')
-    entry = registry_policy.report_entry(code) if prospective else registry_policy.effective_entry(code, organization)
+    entry = registry_policy.effective_entry(code, organization)
     limits = registry_policy.limits()
     first = min(stamp(receipt.get('first_failed_at')) or stamp(result.get('first_failed_at'))
                 or _failed_at(subject) or now, now)
@@ -240,7 +228,7 @@ def _decide(subject, *, now=None, prospective=False):
             # A research or discovery run has no website strategy or channel to change.
             action, at = 'stop', None
             reason = 'cap' if cap else 'terminal'
-        if mode == 'observe' and not prospective:
+        if mode == 'observe':
             return Decision(action, at, 'legacy_observe', attempt, cap, mode)
         if not _executor(action, organization):
             return Decision('observe', None, 'executor_off', attempt, cap, mode)
@@ -283,12 +271,12 @@ def _decide(subject, *, now=None, prospective=False):
         action = 'switch_channel' if _draft(result) and strategy_ok else 'stop'
         if mode == 'policy' and not _executor(action, organization):
             return Decision('observe', None, 'executor_off', attempt, 'wall', mode)
-        return Decision(action, None, 'wall' if mode == 'policy' or prospective else 'legacy_observe', attempt, 'wall', mode)
+        return Decision(action, None, 'wall' if mode == 'policy' else 'legacy_observe', attempt, 'wall', mode)
     if entry and entry.get('retry_policy') == 'retry_same_step' and now - first >= timedelta(hours=limits['max_elapsed_hours']):
         action = 'switch_channel' if _draft(result) and strategy_ok else 'stop'
         if mode == 'policy' and not _executor(action, organization):
             return Decision('observe', None, 'executor_off', attempt, 'transient_elapsed', mode)
-        return Decision(action, None, 'cap' if mode == 'policy' or prospective else 'legacy_observe', attempt, 'transient_elapsed', mode)
+        return Decision(action, None, 'cap' if mode == 'policy' else 'legacy_observe', attempt, 'transient_elapsed', mode)
     if (pending.get('state') in {'reserved', 'uncertain'} and pending.get('action') in ACTIONS
             and (strategy_ok or pending.get('action') not in STRATEGY_ACTIONS)):
         action = pending['action']
@@ -569,18 +557,9 @@ def _execute_run(run, decision, *, now):
     return {}
 
 
-def _recorded_entry(code, organization, config):
-    """The registry entry that a receipt or an alert names, by the config its caller has read already.
-
-    It only words a record. What an action may do is still asked live, by ``policy_mode``.
-    """
-    with registry_policy.organization_read_scope(organization, config):
-        return registry_policy.effective_entry(code, organization)
-
-
 def _stop_details(organization, original, cap, code):
     """Alert details for an engine stop: the original code, its class, the cap and the stop code (B2)."""
-    entry = _recorded_entry(original, organization, _config(organization)) if original else None
+    entry = registry_policy.effective_entry(original, organization) if original else None
     return {'cap': cap, 'stop_code': code, 'original_code': original or 'none',
             'failure_class': mapping(entry).get('failure_class') or 'unregistered'}
 
@@ -593,8 +572,7 @@ def apply(subject, decision, *, now=None):
         if _event_owner(subject):
             _fresh_owned_run(subject)
             return {'status': 'deferred', 'reason': 'execution_owned'}
-        # Observe-only legacy reports cannot mutate execution or policy state;
-        # avoid a per-row lock/query in the bounded historical batch report.
+        # An observed decision changes nothing, so it needs no lock and no query of its own.
         if decision.mode != 'observe' and _fresh_owned_run(subject):
             return {'status': 'deferred', 'reason': 'execution_owned'}
     elif _event_owner(subject):
@@ -602,8 +580,7 @@ def apply(subject, decision, *, now=None):
     if organization is None:
         return {'status': 'refused', 'detail': 'Not available yet.'}
     if decision.mode == 'observe' or policy_mode(organization) != 'policy':
-        # Legacy report state is private organisation metadata only. In
-        # particular, no legacy run snapshot or workflow authority is changed.
+        # Only said, never done: no run snapshot or workflow authority is changed.
         logger.info('self_heal_observed org=%s run=%s code=%s action=%s', organization.pk,
                     getattr(subject, 'run_id', None), _code(result), decision.action)
         return {'version': 1, 'mode': 'observe', 'code': _code(result), 'last_action': decision.action,
@@ -636,7 +613,7 @@ def apply(subject, decision, *, now=None):
             return old
         failed_at = min(run_failed_at(current) or now, now)
         receipt = {**old, 'version': 1, 'mode': 'policy', 'code': _code(mapping(current.result)),
-            'policy': mapping(_recorded_entry(_code(mapping(current.result)), organization, config)).get('retry_policy'),
+            'policy': mapping(registry_policy.effective_entry(_code(mapping(current.result)), organization)).get('retry_policy'),
             'attempts': _count(old.get('attempts')), 'first_failed_at': old.get('first_failed_at') or failed_at.isoformat(),
             'next_at': decision.at.isoformat() if decision.at else None, 'capped': bool(decision.cap),
             'rung': _rung(mapping(current.result), request),
@@ -865,21 +842,7 @@ def _apply_saved_operation(subject, decision, *, now):
             return receipt
 
 
-def _candidates(now, limit, organization_id=None):
-    from .founder_journey_cohort import launched_at, _disabled_entries, v2_enabled
-    preferred = Q(organization_id__in=p2_foundation.legacy_opt_in_ids())
-    if v2_enabled():
-        new = Q(organization__content_config__pillar_strategy__founder_journey__version=1,
-                organization__content_config__pillar_strategy__founder_journey__cohort='new_journey')
-        launch = launched_at()
-        if launch:
-            new |= Q(organization__created_at__gte=launch,
-                     organization__content_config__pillar_strategy__founder_journey__isnull=True)
-        disabled = _disabled_entries()
-        if disabled:
-            new &= ~Q(organization_id__in=[int(value) for value in disabled if value.isdecimal()])
-            new &= ~Q(organization__domain__in=list(disabled))
-        preferred |= new
+def _candidates(now, limit):
     from .run_reconciliation import legacy_event_rows
     from .founder_journey_alerts import FounderJourneyAlertConfigError, alerts_since, founder_run_q
     try:
@@ -890,11 +853,10 @@ def _candidates(now, limit, organization_id=None):
         return []
     # Scheduler runs are background work: never self-healed, alerted or charged (A2).
     # Nor is a run whose draft was kept: trying it again could only write a second article nobody asked for.
+    # Nor one from before P2 applied to its startup (p2_foundation.stamped).
     query = ContentFactoryRun.objects.filter(legacy_event_rows(), founder_run_q(), workflow__in=WORKFLOWS, organization__isnull=False,
-        created_at__gte=since, founder_article__isnull=True,
+        created_at__gte=since, founder_article__isnull=True, run_request__self_heal_policy_v1__cohort='p2',
         status__in=['failed', 'blocked', 'precondition_failed', 'preview_failed']).select_related('organization__content_config')
-    if organization_id is not None:
-        query = query.filter(organization_id=organization_id)
     # A marked test organisation (F1) is MLAI's own test traffic: never self-healed,
     # charged a strategy budget or alerted, so a red fixture stays red.
     from .founder_test_orgs import exclude_test_orgs
@@ -902,9 +864,8 @@ def _candidates(now, limit, organization_id=None):
     return list(query
         .filter(Q(result__self_heal_v1__next_at__isnull=True) | Q(result__self_heal_v1__next_at__lte=now.isoformat()))
         .filter(Q(result__self_heal_v1__last_action__isnull=True) | ~Q(result__self_heal_v1__last_action__in=['stop', 'none']))
-        .annotate(_policy_priority=Case(When(preferred, then=Value(0)), default=Value(1), output_field=IntegerField()),
-                  _failed_step_at=Subquery(_failed_step_at().filter(run=OuterRef('pk')).values('completed_at')[:1]))
-        .order_by('_policy_priority', 'updated_at', 'pk')[:limit])
+        .annotate(_failed_step_at=Subquery(_failed_step_at().filter(run=OuterRef('pk')).values('completed_at')[:1]))
+        .order_by('updated_at', 'pk')[:limit])
 
 
 def run_policy_sweep(now=None, limit=None):
@@ -921,63 +882,4 @@ def run_policy_sweep(now=None, limit=None):
         except Exception:
             summary['errors'] += 1
             logger.warning('self_heal_candidate_failed run_id=%s', run.run_id, exc_info=True)
-    from .website_models import WebsiteConnectionOperation
-    operations = WebsiteConnectionOperation.objects.filter(action='prepare', state__in=['pending', 'needs_attention', 'needs_user'],
-        receipt__failure_occurrence_id__isnull=False).filter(Q(receipt__self_heal_v1__next_at__isnull=True)
-            | Q(receipt__self_heal_v1__next_at__lte=now.isoformat()))
-    if class_before_wall_enabled():
-        # A founder ask the engine already parked waits for the founder (B1).
-        # Coalesce keeps rows without a receipt (NULL never drops them on Postgres).
-        operations = operations.annotate(_heal_action=Coalesce(KT('receipt__self_heal_v1__last_action'), Value(''),
-                                                               output_field=TextField())).exclude(
-            state='needs_user', _heal_action='await_owner')
-    operations = list(operations.select_related('connection__organization__content_config').order_by('updated_at')[:limit])
-    summary['goals_checked'] = len(operations)
-    for operation in operations:
-        try:
-            value = {**operation.receipt, '_operation': operation, '_organization': operation.connection.organization,
-                     'run_request': operation.payload}
-            apply(value, decide(value, now=now), now=now)
-        except Exception:
-            summary['errors'] += 1
-            logger.warning('self_heal_goal_failed operation_id=%s', operation.pk, exc_info=True)
     return summary
-
-
-def dry_run_report(*, organization_id=None, now=None, limit=500):
-    """Compute a read-only report using the P2 registry view for every candidate."""
-    now = now or timezone.now()
-    rows = _candidates(now, limit, organization_id=organization_id)
-    report = []
-    for run in rows:
-        config = _config(run.organization)
-        if registry_policy.cohort_for_report(run.organization, config):
-            continue
-        with registry_policy.organization_read_scope(run.organization, config):
-            decision = _decide(run, now=now, prospective=True)
-        report.append({'organization_id': run.organization_id, 'run_id': run.run_id,
-                       'code': _code(mapping(run.result)), 'action': decision.action, 'cap': decision.cap})
-    return report
-
-
-def run_dry_run_report_sweep(now=None, limit=None):
-    """Log the weekly legacy report and retain only private org report metadata."""
-    if not getattr(settings, 'ARTICLES_SELF_HEAL_REPORT_ENABLED', False):
-        return {'status': 'disabled'}
-    now = now or timezone.now()
-    key = f'self_heal:dry_run:week:{now.isocalendar().year}-{now.isocalendar().week}'
-    if not cache.add(key, True, timeout=7 * 86400):
-        return {'status': 'already_reported'}
-    report = dry_run_report(now=now, limit=limit or 500)
-    for row in report:
-        logger.info('self_heal_dry_run org=%s run=%s code=%s action=%s cap=%s', row['organization_id'], row['run_id'], row['code'], row['action'], row['cap'])
-    for organization_id in {row['organization_id'] for row in report}:
-        from organizations.models import Organization
-        organization = Organization.objects.get(pk=organization_id)
-        with transaction.atomic():
-            config = _locked_config(organization)
-            state = {**mapping(mapping(config.pillar_strategy).get('self_heal')),
-                     'dry_run': {'at': now.isoformat(), 'orgs': len({row['organization_id'] for row in report}),
-                                 'actions': sum(row['organization_id'] == organization_id for row in report)}}
-            _save_daily(config, state)
-    return {'status': 'completed', 'actions': len(report)}

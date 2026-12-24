@@ -9618,8 +9618,7 @@ def _sync_content_factory_run_snapshot(*, run_id: str, data: dict, step_states: 
     refund_empty_or_failed_research(run)
     from .no_generic_stop import alert_generic_stop
     alert_generic_stop(run)  # B10: staff hear about a generic stop at once.
-    if (getattr(settings, "ARTICLES_SELF_HEAL_POLICY_ENABLED", False)
-            or getattr(settings, "ARTICLES_SELF_HEAL_REPORT_ENABLED", False)):
+    if getattr(settings, "ARTICLES_SELF_HEAL_POLICY_ENABLED", False):
         _record_p2_pull_request(run, previous_pr_url)
     if (getattr(settings, "ARTICLES_REGISTRY_REFUNDS_ENABLED", False)
             or getattr(settings, "ARTICLES_NO_CODELESS_TERMINAL_ENABLED", False)):

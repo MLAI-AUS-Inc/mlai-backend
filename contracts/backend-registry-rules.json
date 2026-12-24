@@ -5,7 +5,7 @@
     "CORPUS_INCOMPLETE"
   ],
   "ratchets": {
-    "grandfathered_sweeps": 20,
+    "grandfathered_sweeps": 19,
     "render_gaps": 2,
     "stop_codes": 312
   },
@@ -107,10 +107,6 @@
       "digest": true,
       "shadow_flag": "ARTICLES_READINESS_RECHECK_RULES_ENABLED",
       "reason": "Website readiness weekly look: off unless the recheck rules are on for a listed domain. One branch-head read and one live page fetch per ready website a week; it records a check event and, after two failed looks, queues one verify-only check. It never alerts, so it has no history to hold back."
-    },
-    "self_heal:self_heal_report": {
-      "grandfathered": true,
-      "reason": "Shipped before F4 rule 7 with an on/off switch but no shadow mode; gated by ARTICLES_SELF_HEAL_REPORT_ENABLED."
     },
     "self_heal:staff_alert_rules": {
       "grandfathered": true,

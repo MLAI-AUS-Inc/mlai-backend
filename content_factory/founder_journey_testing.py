@@ -1,15 +1,12 @@
 """Test-only helpers for the P1 founder journey. Never import this from production code.
 
 - :data:`ALL_P1_FLAGS_ON`: an ``override_settings`` dict with every P1 backend
-  switch on and LAUNCHED_AT one day in the past.
-- :func:`make_named_legacy_org`: the five named legacy organisations (La Vie,
-  TalaThrive, Vyavos, PawShare, mlai.au) in their production shapes, with or
-  without a ``report_apply`` legacy marker. Both variants are created before
-  LAUNCHED_AT.
-- :func:`make_history_free_org` and :func:`make_new_journey_org`: the other
-  two cohorts the report and the gates distinguish.
-
-Every backend P1 package proves its legacy guarantee with these builders.
+  switch on.
+- :func:`make_named_legacy_org`: five startups from before the founder journey
+  (La Vie, TalaThrive, Vyavos, PawShare, mlai.au) in their production shapes,
+  with or without the marker that called them ``legacy``.
+- :func:`make_history_free_org`: a startup with no history and no marker.
+- :func:`make_new_journey_org`: a startup created on the founder journey.
 """
 from __future__ import annotations
 
@@ -25,7 +22,6 @@ from . import founder_journey_cohort as cohort_module
 P1_FLAG_NAMES = (
     "MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED",
     "MY_STARTUP_FOUNDER_JOURNEY_API_ENABLED",
-    "MY_STARTUP_FOUNDER_JOURNEY_OPT_IN_ENABLED",
     "COMMUNITY_CHAT_ONE_STEP_JOIN_ENABLED",
     "COMMUNITY_CHAT_INVITE_TOKENS_ENABLED",
     "MY_STARTUP_PENDING_MEMBER_ACCESS_ENABLED",
@@ -44,21 +40,14 @@ P1_FLAG_NAMES = (
 # Documented code defaults of every P1 backend setting (contract section 5).
 P1_SETTING_DEFAULTS = {
     **{name: False for name in P1_FLAG_NAMES},
-    "MY_STARTUP_FOUNDER_JOURNEY_V2_LAUNCHED_AT": "",
-    "MY_STARTUP_FOUNDER_JOURNEY_V2_DISABLED_ORGANIZATIONS": "",
     "COMMUNITY_CHAT_INVITE_TOKEN_DEFAULT_TTL_HOURS": 72,
     "COMMUNITY_CHAT_INVITE_TOKEN_MAX_TTL_HOURS": 336,
     "COMMUNITY_CHAT_INVITE_RESOLVE_RATE": "30/minute",
     "COMMUNITY_CHAT_DEVICE_AUTH_MAX_LIFETIME_SECONDS": 3600,
 }
 
-LAUNCHED_AT = datetime.now(dt_timezone.utc).replace(microsecond=0) - timedelta(days=1)
-ALL_P1_FLAGS_ON = {
-    **{name: True for name in P1_FLAG_NAMES},
-    "MY_STARTUP_FOUNDER_JOURNEY_V2_LAUNCHED_AT": LAUNCHED_AT.isoformat(),
-    "MY_STARTUP_FOUNDER_JOURNEY_V2_DISABLED_ORGANIZATIONS": "",
-}
-# A pre-launch creation time for every legacy builder.
+ALL_P1_FLAGS_ON = {name: True for name in P1_FLAG_NAMES}
+# When the startups from before the founder journey were created.
 LEGACY_CREATED_AT = datetime(2026, 3, 2, 9, 30, tzinfo=dt_timezone.utc)
 
 NAMED_LEGACY_ORGS = {
@@ -148,23 +137,20 @@ def _article(org, *, slug, published=True, run=None):
         source_run_id=getattr(run, "run_id", ""))
 
 
-def _write_legacy_marker(org, config):
+def _write_legacy_marker(config):
+    """The marker that ``founder_journey_cohort --apply`` wrote on a startup from before the founder journey."""
     config.refresh_from_db()
-    reasons = cohort_module.legacy_reasons(org, config)
-    inventory = cohort_module.founder_state_inventory(org, config)
-    marker = cohort_module._base_marker(cohort_module.LEGACY, "report_apply",
-                                        [*reasons, *(f"inventory:{signal}" for signal in inventory)])
+    marker = {**cohort_module._base_marker("report_apply"), "cohort": "legacy", "reasons": ["named_org"]}
     cohort_module._save_marker(config, marker)
     config.refresh_from_db()
 
 
 def make_named_legacy_org(name, *, marker=True, domain=None, owner_email=None) -> FounderJourneyOrg:
-    """Build one of the five named legacy organisations in its production shape.
+    """Build one of the five startups from before the founder journey in its production shape.
 
     ``name`` is ``"talathrive"``, ``"vyavos"``, ``"pawshare"``, ``"la_vie"``
     or ``"mlai"``. With ``marker=True`` the organisation also carries the
-    ``report_apply`` legacy marker that ``--apply`` writes; with
-    ``marker=False`` it has no marker. Both are created before LAUNCHED_AT.
+    marker that called it ``legacy``; with ``marker=False`` it has none.
 
     - TalaThrive and Vyavos: verified GitHub publishers (connected
       ``WebsiteConnection`` with a verified target) with delivered
@@ -202,26 +188,26 @@ def make_named_legacy_org(name, *, marker=True, domain=None, owner_email=None) -
         for index in range(2):
             built.articles.append(_article(org, slug=f"mlai-article-{index}"))
     if marker:
-        _write_legacy_marker(org, config)
+        _write_legacy_marker(config)
     config.refresh_from_db()
     built.config = config
     return built
 
 
 def make_history_free_org(domain=None, *, owner=True, created_at=LEGACY_CREATED_AT) -> FounderJourneyOrg:
-    """An organisation with no history and no state, created before LAUNCHED_AT, without a marker."""
+    """An organisation with no history, no state and no marker."""
     org, config = _organization(domain or f"fresh-{uuid4().hex[:8]}.example.test", "History free", created_at=created_at)
     user, company = _owner(org) if owner else (None, None)
     return FounderJourneyOrg(organization=org, config=config, owner=user, company=company)
 
 
 def make_new_journey_org(domain=None, *, marker=True, create_key_sha256=None, owner_email=None) -> FounderJourneyOrg:
-    """A startup created after :data:`LAUNCHED_AT`, with a ``create`` marker (or none, for launch-window only)."""
+    """A startup created just now, with its ``create`` marker (or none)."""
     org, config = _organization(domain or f"new-{uuid4().hex[:8]}.example.test", "New journey",
                                 created_at=timezone.now())
     user, company = _owner(org, email=owner_email)
     if marker:
-        fresh = cohort_module._base_marker(cohort_module.NEW_JOURNEY, "create", ["created_after_launch"])
+        fresh = cohort_module._base_marker("create")
         fresh.update(createKeySha256=create_key_sha256, createdCompanyId=str(company.pk))
         cohort_module._save_marker(config, fresh)
         config.refresh_from_db()

@@ -2908,8 +2908,7 @@ class VibeMarketingAutofillTests(TestCase):
             captured.update(json or {})
             return _Response(status_code=202, payload={"run_id": "article-exact-preview-restart-1", "status": "queued"})
 
-        with override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=False,
-                ARTICLES_SELF_HEAL_LEGACY_ORGANIZATIONS=str(organization.pk) if p2 else "",
+        with override_settings(MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED=p2,
                 ARTICLES_FAILURE_POLICY_V2_ENABLED=p2, ARTICLES_MERGE_WORKER_ENABLED=p2,
                 MY_STARTUP_TEAM_ENABLED=False), patch(
                 "content_factory.vibe_marketing_views.http_client.post", side_effect=fake_post) as post, patch.object(

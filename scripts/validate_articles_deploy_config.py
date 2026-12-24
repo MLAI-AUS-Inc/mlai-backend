@@ -29,10 +29,9 @@ FLAG_KEYS = (
     "ARTICLES_RUN_JOB_SHADOW_READ_ENABLED",
     "ARTICLES_RUN_JOB_READ_ENABLED",
     # P1 founder journey ("one simple path"): the master switch, then the join,
-    # sign-in and cohort-gated feature switches, in the P1 turn-on order.
+    # sign-in and feature switches, in the P1 turn-on order.
     "MY_STARTUP_FOUNDER_JOURNEY_V2_ENABLED",
     "MY_STARTUP_FOUNDER_JOURNEY_API_ENABLED",
-    "MY_STARTUP_FOUNDER_JOURNEY_OPT_IN_ENABLED",
     "COMMUNITY_CHAT_ONE_STEP_JOIN_ENABLED",
     "COMMUNITY_CHAT_INVITE_TOKENS_ENABLED",
     "MY_STARTUP_PENDING_MEMBER_ACCESS_ENABLED",
@@ -89,7 +88,6 @@ FLAG_KEYS = (
     "ARTICLES_PORTABLE_START_ALL_COHORTS_ENABLED",
     "ARTICLES_FAILURE_POLICY_V2_ENABLED",
     "ARTICLES_SELF_HEAL_POLICY_ENABLED",
-    "ARTICLES_SELF_HEAL_REPORT_ENABLED",
     "ARTICLES_SELF_HEAL_CLASS_BEFORE_WALL_ENABLED",
     "ARTICLES_SELF_HEAL_PRESERVE_CODE_ENABLED",
     "ARTICLES_DISPATCH_RELIABILITY_ENABLED",
@@ -202,14 +200,10 @@ POSITIVE_KEYS = (
 )
 ALERTS_SINCE = "ARTICLES_FOUNDER_JOURNEY_ALERTS_SINCE"
 WORKSHOP_WINDOWS = "ARTICLES_WORKSHOP_WINDOWS"
-# Startups created at or after this time join the new journey. The backend
-# ignores a naive time, which would leave the launch silently switched off.
-JOURNEY_LAUNCHED_AT = "MY_STARTUP_FOUNDER_JOURNEY_V2_LAUNCHED_AT"
 # Startups created at or after this time confirm their details (onboarding v3).
+# The backend ignores a naive time, which would leave the launch silently
+# switched off.
 ONBOARDING_LAUNCHED_AT = "MY_STARTUP_ONBOARDING_V3_LAUNCHED_AT"
-# Per-organisation kill switch: organisation ids or domains, comma separated.
-# An empty release value keeps the host's list, so clear it with "none".
-JOURNEY_DISABLED_ORGANIZATIONS = "MY_STARTUP_FOUNDER_JOURNEY_V2_DISABLED_ORGANIZATIONS"
 # A Django REST framework rate such as 30/minute. A malformed one breaks every
 # invite resolve at request time.
 INVITE_RESOLVE_RATE = "COMMUNITY_CHAT_INVITE_RESOLVE_RATE"
@@ -229,8 +223,7 @@ REMOVAL_CANARY_CONNECTION = "ARTICLES_WEBSITE_REMOVAL_CANARY_CONNECTION"
 # What connecting websites and checking articles may cost in one day (website_adapter). With 0 both wait until it is raised.
 ADAPTER_DAILY_USD = "WEBSITE_ADAPTER_DAILY_USD"
 KEYS = (RECOVERY_DOMAINS, READINESS_DOMAINS, SETUP_VISUAL_PREVIEW_DOMAINS, REMOVAL_CANARY_CONNECTION, ADAPTER_DAILY_USD, *FLAG_KEYS, *COUNT_KEYS, *POSITIVE_KEYS, ALERTS_SINCE, WORKSHOP_WINDOWS, CONTROL_USD, CONTROL_TOKENS,
-        JOURNEY_LAUNCHED_AT, ONBOARDING_LAUNCHED_AT, JOURNEY_DISABLED_ORGANIZATIONS, INVITE_RESOLVE_RATE, DISCOVERY_RECONCILIATION_SINCE, NIGHTLY_RECONCILIATION_SINCE)
-MAX_DISABLED_ORGANIZATIONS_LENGTH = 2000
+        ONBOARDING_LAUNCHED_AT, INVITE_RESOLVE_RATE, DISCOVERY_RECONCILIATION_SINCE, NIGHTLY_RECONCILIATION_SINCE)
 
 MAX_WORKSHOP_WINDOWS = 50
 # An explicit offset is required: the scheduler reads a naive time as UTC,
@@ -310,16 +303,12 @@ def validate_single(key: str, value: str, *, optional: bool = False) -> None:
             raise ValueError(f"{key} must contain exact, comma-separated startup domains")
     elif key == WORKSHOP_WINDOWS:
         _validate_workshop_windows(key, value)
-    elif key in {JOURNEY_LAUNCHED_AT, ONBOARDING_LAUNCHED_AT}:
+    elif key == ONBOARDING_LAUNCHED_AT:
         if _window_time(value) is None:
             raise ValueError(f"{key} must be an ISO 8601 time with an explicit offset")
     elif key in {DISCOVERY_RECONCILIATION_SINCE, NIGHTLY_RECONCILIATION_SINCE}:
         if value != "disabled" and _window_time(value) is None:
             raise ValueError(f"{key} must be an ISO 8601 time with an explicit offset or disabled")
-    elif key == JOURNEY_DISABLED_ORGANIZATIONS:
-        if (len(value) > MAX_DISABLED_ORGANIZATIONS_LENGTH
-                or not re.fullmatch(r"[A-Za-z0-9.-]+(?: *, *[A-Za-z0-9.-]+)*", value)):
-            raise ValueError(f"{key} must be comma-separated organisation ids or domains")
     elif key == INVITE_RESOLVE_RATE:
         if not re.fullmatch(r"[1-9][0-9]{0,6}/(?:s|sec|second|m|min|minute|h|hour|d|day)", value):
             raise ValueError(f"{key} must be a rate such as 30/minute")
